@@ -346,9 +346,8 @@ self-approval quota, general receipt framework, or separate paid review service.
 Keep a stable `Required` result for every PR. Never path-filter the entire required
 workflow into absence. The required job runs hygiene, Rust formatting, lint,
 headless build, and workspace tests. As the checks grow, use a fail-closed
-aggregate if needed.
-failed, canceled, missing, selection-failed, or unexpectedly skipped selected work
-must not become success. Deliberately unnecessary jobs may be skipped according
+aggregate if needed. Failed, canceled, missing, selection-failed, or unexpectedly
+skipped selected work must prevent success. Deliberately unnecessary jobs may be skipped according
 to the declared selection. Unknown/shared inputs select their affected consumers
 conservatively. Test selection logic when it becomes consequential; do not build
 a selector framework for a documentation-only repository.
