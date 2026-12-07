@@ -18,7 +18,10 @@ evidence belongs to M0-03/M0-04 once execution exists.
 | Runtime needs | The committed files only. Running the case needs no network, private file or toolchain. |
 | Optional rebuild tool | LLVM 18.1.3 (`llvm-mc`, `llvm-objcopy`, Ubuntu 24.04 `llvm-18` packages). Use it only to check that `program.bin` matches `program.s`. Do not regenerate it to accommodate an implementation. |
 
-Regenerate and compare from the repository root:
+Regenerate and compare from the repository root. The Ubuntu `llvm-18` packages
+install these tools as `llvm-mc-18` and `llvm-objcopy-18`, or under
+`/usr/lib/llvm-18/bin/`. The unversioned names below come from the `llvm`
+metapackage.
 
 ```bash
 llvm-mc -triple=mips64-unknown-none -mcpu=mips3 -filetype=obj cases/m0-integer-seed/program.s -o "${TMPDIR:-/tmp}/m0-integer-seed.o"
@@ -42,8 +45,9 @@ header, RSP, RDP, VI, AI, PI, SI or interrupt behavior is involved.
 | Memory | RDRAM physical `0x00000000`–`0x00003FFF` must exist. The program is copied to physical `0x00001000`–`0x0000108B`. |
 | Entry | PC = `0xFFFFFFFF_A0001000`: KSEG1 `0xA0001000` in 32-bit addressing, sign-extended to 64 bits. |
 | Byte order | Big-endian: `Config.BE = 1`, the VR4300 cold-reset default. Instruction decoding and the byte observations depend on it. `Status.RE` only reverses user-mode order, so it does not apply in kernel mode. |
-| CPU mode | Kernel mode with 32-bit addressing (`Status.KX = 0`). 64-bit operations are still valid, because the VR4300 always allows them in kernel mode (see [Basis](#basis-and-evidence-class)). Interrupts are not taken. No TLB entry is needed. |
-| Registers and memory | The program writes every register it reads, except r0. Other GPRs, HI/LO, other COP0 state (such as `Status.BEV/EXL/ERL/IE`) and RDRAM outside the program do not affect a correct run's declared observations. The loader must still set all of them deterministically, because state digests and snapshot identity depend on them. That is an M0-03 loader decision, not a property of this case. |
+| CPU mode | Kernel mode with 32-bit addressing (`Status.KX = 0`). 64-bit operations are still valid, because the VR4300 always allows them in kernel mode (see [Basis](#basis-and-evidence-class)). No TLB entry is needed. |
+| Interrupts | Must not be taken: the loader sets `Status.IE = 0` (or `EXL`/`ERL = 1`). An interrupt or any other exception before completion is a non-pass. |
+| Registers and memory | The program writes every register it reads, except r0. Other GPRs, HI/LO, other COP0 state (such as `Status.BEV`, apart from the interrupt rule above) and RDRAM outside the program do not affect a correct run's declared observations. The loader must still set all of them deterministically, because state digests and snapshot identity depend on them. That is an M0-03 loader decision, not a property of this case. |
 | External input | None. |
 
 KSEG1 is unmapped and uncached, so instruction fetches and data accesses go
@@ -71,8 +75,10 @@ operation, unaligned access, self-modifying code or branch-likely instruction.
 The case completes at the **first** time the CPU is about to execute the
 instruction at the full 64-bit virtual PC `0xFFFFFFFF_A0001084` (`done`). That
 point is reached by sequential flow, not through a branch or a delay slot.
-Exactly **69** instructions have retired by then, including the 10 executed
-delay-slot instructions.
+Exactly **69** instructions have retired by then. This count is a required
+observation. A retired instruction is one that completed without raising an
+exception. A branch and its delay-slot instruction each count once, so the 69
+include the 10 executed delay-slot instructions.
 
 - Any exception before that point is a non-pass.
 - A run that reaches the same physical address through another segment, for
