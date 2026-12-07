@@ -419,16 +419,18 @@ assembly tests were left unexecuted. The assembly test build names the
 The evaluated static libraries include C++ RSP decoder/JIT, disassembler,
 scalar and vector helpers and C GNU Lightning objects from
 `lightning/lib`. The debug configuration also includes `debug_rsp.cpp`
-and `debug_jit.cpp`. The Linux runner links the C++ runtime, GCC support,
-libc and libm. CMake links `dl` on non-Windows hosts. It did not build the
+and `debug_jit.cpp`. The Linux runner's dynamic dependency closure includes the C++ runtime,
+GCC support, libc and libm. CMake links `dl` on non-Windows hosts. It did not build the
 Mupen glue, LLVM alternative, Windows mmap shim or Android path in this
 experiment. The x86 SIMD path ran. The source's bundled `SSE2NEON.h`
 applies to ARM and has its own MIT notice.
 
 The top-level dual MIT/LGPLv3 offer covers the upstream project. The
-bundled Lightning tree has separate GPLv3/LGPLv3 terms and file notices.
-Preserve the CEN64 copyright in `rsp/vfunctions.cpp` and audit the
-CEN64-derived COP0/COP2, Ares-derived load/store pipeline and CXD4-derived
+bundled Lightning tree (2.2.1 in its `configure.ac`) has separate
+GPLv3/LGPLv3 terms and file notices. Preserve the CEN64 notices in
+`rsp/vfunctions.cpp`, `rsp/reciprocal.cpp`, `rsp/reciprocal.h` and
+`rsp/pipeline.h`. Audit the CEN64-derived COP0/COP2, Ares-derived
+load/store pipeline and CXD4-derived
 Mupen glue credited in `CREDITS.txt` before adopting or redistributing
 any of those files. Keep the Windows mmap shim's separate notice when
 that path is evaluated. Pinch64 adds none of these inputs to its build
