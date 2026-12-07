@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{GuestTime, VirtualAddress};
+use crate::{GuestTime, VirtualAddress, tlb::Tlb};
 
 /// COP0 register subset for the 32-bit kernel test profile.
 #[derive(Clone, Copy)]
@@ -13,6 +13,7 @@ pub(crate) struct Cop0 {
     pub(crate) compare: u32,
     pub(crate) watch_lo: u32,
     pub(crate) watch_hi: u8,
+    pub(crate) tlb: Tlb,
 }
 
 impl Default for Cop0 {
@@ -26,6 +27,7 @@ impl Default for Cop0 {
             compare: 0,
             watch_lo: 0,
             watch_hi: 0,
+            tlb: Tlb::default(),
         }
     }
 }
@@ -57,11 +59,12 @@ impl Cop0 {
             14 => Some(self.epc.0 as u32),
             18 => Some(self.watch_lo),
             19 => Some(u32::from(self.watch_hi)),
-            _ => None,
+            _ => self.tlb.read_word(register),
         }
     }
 
-    pub(crate) fn write_word(&mut self, register: u32, value: u32, time: GuestTime) -> bool {
+    pub(crate) fn write_word(&mut self, register: u32, source: u64, time: GuestTime) -> bool {
+        let value = source as u32;
         match register {
             9 => self.count_offset = value.wrapping_sub(Self::count_ticks(time)),
             11 => {
@@ -76,7 +79,7 @@ impl Cop0 {
             // Watch match and deferred delivery are not modeled yet.
             18 if value & 3 == 0 => self.watch_lo = value & !7,
             19 => self.watch_hi = value as u8 & 0xf,
-            _ => return false,
+            _ => return self.tlb.write_word(register, source),
         }
         true
     }
