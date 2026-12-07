@@ -31,6 +31,11 @@ derived cases where available. Identify provenance and limits. A reference engin
 and JIT sharing semantic lowering can establish agreement but may share a bug.
 Another emulator's output is useful comparison evidence, not automatic hardware
 truth. Distinguish demonstrated behavior, documented expectations, and hypotheses.
+Record the relevant source revision/section, fixture origin, or measurement
+conditions for consequential expectations. A separately prompted agent can still
+repeat the same mistaken assumption; different model names do not supply an
+independent oracle. If sources conflict, preserve the disagreement and qualify the
+claim instead of treating the most convenient result as hardware truth.
 
 Do not compute expected results with the production implementation or duplicate
 its algorithm in a test. Small explicit examples, independent golden values, and
@@ -43,6 +48,32 @@ behavior when practical, then verify the fix. A setup failure does not demonstra
 that an assertion works. Preserve a reproducible diagnostic or input and describe
 the affected contract. Unknown or unsupported behavior must not silently report
 success.
+
+## Validation integrity
+
+Do not obtain a pass by weakening the requirement, assertion, fixture, comparison
+field/tolerance, selected cases, required backend, failure propagation, or
+completion condition merely to accommodate the implementation. Regenerating a
+golden file from the candidate's output does not establish that output is correct.
+Missing, skipped, unsupported, or
+fallback-only evidence retains its actual meaning even when the process exits zero.
+
+Tests and harnesses can be wrong or brittle. Correct or remove them when justified
+by the accepted contract, independent evidence, or an intentional reviewed contract
+change. Explain what changed, why the old expectation was unsuitable, and how the
+necessary behavior remains checked; preserve any remaining acceptance gap. Flag
+material validator/fixture/selection changes in the PR so independent review can
+assess them under the accepted policy. Do not freeze incidental copy or internal
+structure to avoid changing a test, and do not expand tolerances to hide a real
+guest-visible difference.
+
+When changing a consequential comparator, result aggregator, or selector, exercise
+the affected failure path as well as success: for example, a deliberately wrong
+expectation, a missing required observation, or a selected job failure must not
+become a pass. Check the boundary that changed; this is not a requirement for a
+new mutation framework or a duplicate full suite. After an escaped defect, repair
+the underlying assumption and add or improve the smallest meaningful regression
+or diagnostic that would have exposed it.
 
 ## Observe the real contract
 

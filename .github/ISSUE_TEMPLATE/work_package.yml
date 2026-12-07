@@ -6,7 +6,7 @@ body:
     id: purpose
     attributes:
       label: Purpose and scope
-      description: Link the existing work-package ID when applicable. Check the roadmap before proposing a duplicate.
+      description: Link the existing work-package ID when applicable. State the observable outcome and scope exclusions. Check the roadmap before proposing a duplicate.
     validations:
       required: true
   - type: textarea
@@ -20,6 +20,6 @@ body:
     id: acceptance
     attributes:
       label: Acceptance and evidence
-      description: Define observable outcomes and the meaningful checks needed to establish them. Compilation, fallback-only execution, or a merge may not establish acceptance.
+      description: Define observable outcomes, their expected-result sources, and meaningful checks, including relevant failure cases. Identify unresolved assumptions. Compilation, fallback-only execution, or a merge may not establish acceptance.
     validations:
       required: true
