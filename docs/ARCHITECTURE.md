@@ -205,7 +205,10 @@ execute the handler. Returning at delivery also bounds a run when the
 first handler instruction faults again without advancing guest time. The handler can read
 BadVAddr, Count, Compare, Status, Cause and EPC via MFC0, write Count,
 Compare, Cause and EPC via MTC0, and return via ERET. Cause writes update
-IP0 and IP1 while preserving the remaining Cause fields.
+IP0 and IP1 while preserving the remaining Cause fields. Inactive WatchLo
+and WatchHi support readback and address-field writes. Attempts to enable
+watch matching exit before effects until active and postponed Watch
+exception behavior is modeled.
 
 The test coordinate gives each retired CPU instruction one nominal PClock.
 Count ticks on every second retirement boundary, wraps at 32 bits, and
@@ -216,9 +219,10 @@ for the test clock. CPU interrupt delivery, hardware pipeline timing,
 alternate vectors, TLB, caches and privilege changes are outside this profile.
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v3` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v4` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC (u64), Count offset
-(u32), Compare (u32), HI (u64) and LO (u64), all big-endian. The offset is relative to the low
+(u32), Compare (u32), WatchLo (u32), WatchHi (one byte), HI (u64) and LO
+(u64), all big-endian. The offset is relative to the low
 32 bits of floor(retired / 2).
 
 ### Direct cartridge execution test
@@ -258,7 +262,7 @@ model is present. DMA and the other PI registers continue to exit unsupported.
 
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
 SP local memory and scalar state, including a pending branch. The fingerprint
-uses the kernel test field order and tag `pinch64/cartridge-test-state/v6` plus a
+uses the kernel test field order and tag `pinch64/cartridge-test-state/v7` plus a
 zero byte. It appends the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM
 and IMEM in guest byte order, RSP PC (BE u16), SP_STATUS (one byte), the 32
 scalar registers (BE u32s), a one-byte pending-slot flag and, if pending, the

@@ -243,3 +243,48 @@ fn cause_writes_only_change_the_software_interrupt_bits() {
         machine.restore(&snapshot);
     }
 }
+
+#[test]
+fn inactive_watch_registers_read_back_and_reject_enabling() {
+    // NEC §6.3.8 gives the physical address fields and §6.4.17 makes
+    // clear that reads/writes with both enables clear cannot match.
+    let mut machine = load(
+        ENTRY,
+        &[
+            0x3408_2000, // ori t0, zero, $2000
+            0x4088_9000, // mtc0 t0, WatchLo, both enables clear
+            0x3409_000a, // ori t1, zero, $a
+            0x4089_9800, // mtc0 t1, WatchHi
+            0,
+            0,
+            0x4002_9000, // mfc0 v0, WatchLo
+            0x4003_9800, // mfc0 v1, WatchHi
+            0x3508_0003, // ori t0, t0, 3 (R/W enables)
+            0x4088_9000, // mtc0 t0, WatchLo, requested enable is uncovered
+        ],
+        &[],
+    );
+    reached(&mut machine, ENTRY + 24, 6, 6);
+    let snapshot = machine.snapshot();
+    for _ in 0..2 {
+        reached(&mut machine, ENTRY + 36, 3, 3);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(2), Some(0x2000));
+        assert_eq!(cpu.register(3), Some(0xa));
+        let before = machine.state_digest();
+        assert_eq!(
+            machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget: 1,
+                event_at: None,
+            }),
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word: 0x4088_9000 },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+    }
+}
