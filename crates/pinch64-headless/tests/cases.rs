@@ -299,6 +299,90 @@ fn portable_case_uses_its_selected_rdram_window_and_capability() {
 }
 
 #[test]
+fn device_cases_reject_unreached_input_and_unavailable_media() {
+    let later_input = variant("portable-unreached-input", |m| {
+        m["version"] = json!(2);
+        m["initial_state"]["environment"] = json!("m1-direct-test-load");
+        m["requires"]["capabilities"] = json!(["m1.si-controller"]);
+        m["m1"] = json!({"controller_inputs":[{"retired": 70, "buttons": 0, "x": 0, "y": 0}]});
+    });
+    let output = run(&[], &[&later_input]);
+    assert_eq!(output.status.code(), Some(1));
+    let result = json_report(&output);
+    let case = only_case(&result);
+    assert_eq!(case["outcome"], "error");
+    assert_eq!(case["comparisons"]["performed"], 0);
+    assert!(
+        case["reason"]
+            .as_str()
+            .unwrap()
+            .contains("required controller input")
+    );
+
+    let no_video = variant("portable-no-scanout", |m| {
+        m["version"] = json!(2);
+        m["initial_state"]["environment"] = json!("m1-direct-test-load");
+        m["requires"]["capabilities"] = json!(["m1.vi-rgba5551"]);
+        m["m1"] = json!({
+            "controller_inputs":[{"retired": 0, "buttons": 0, "x": 0, "y": 0}],
+            "video":{"width":1,"height":1,"rgba5551_be":"0001"}
+        });
+    });
+    let output = run(&[], &[&no_video]);
+    assert_eq!(output.status.code(), Some(1));
+    let result = json_report(&output);
+    let case = only_case(&result);
+    assert_eq!(case["outcome"], "unsupported");
+    assert_eq!(
+        case["comparisons"]["unavailable"],
+        json!(["video.width", "video.height", "video.rgba5551_be"])
+    );
+}
+
+#[test]
+fn incomplete_audio_is_a_counted_comparison_failure() {
+    let mut words: Vec<u32> = vec![
+        0x3c10_a450, // lui s0, AI base
+        0x3408_0001, // ori t0, zero, 1
+        0xae08_0008, // sw t0, AI_CONTROL
+        0x3409_0008, // ori t1, zero, 8
+        0xae09_0004, // sw t1, AI_LENGTH
+    ];
+    words.extend([0; 8]); // Allow the two stereo frames to complete.
+    words.extend([
+        0xae08_0010, // sw t0, AI_DACRATE (change rate)
+        0xae09_0004, // sw t1, AI_LENGTH
+    ]);
+    words.extend([0; 10]);
+    let program: Vec<_> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+    let path = variant("incomplete-audio", |m| {
+        m["version"] = json!(2);
+        m["initial_state"]["environment"] = json!("m1-direct-test-load");
+        m["requires"]["capabilities"] = json!(["m1.ai-pcm"]);
+        m["content"]["sha256"] = json!(sha256_hex(&program));
+        m["completion"]["stop_at_pc"] = json!("0xFFFFFFFFA0001064");
+        m["expected"] = json!({"registers": [], "memory": []});
+        m["m1"] = json!({
+            "audio": {"clock_hz": 48_681_818, "clocks_per_sample": 1, "samples": [[0,0],[0,0]]}
+        });
+    });
+    std::fs::write(path.with_file_name("program.bin"), program).unwrap();
+    let output = run(&[], &[&path]);
+    assert_eq!(output.status.code(), Some(1));
+    let result = json_report(&output);
+    let case = only_case(&result);
+    assert_eq!(case["outcome"], "fail");
+    assert_eq!(case["comparisons"]["expected"], 5);
+    assert_eq!(case["comparisons"]["performed"], 5);
+    assert_eq!(case["comparisons"]["passed"], 4);
+    assert_eq!(case["comparisons"]["failed"], 1);
+    assert_eq!(
+        case["comparisons"]["first_mismatch"]["field"],
+        "audio.capture"
+    );
+}
+
+#[test]
 fn unavailable_observation_is_unsupported_not_pass() {
     // Physical 0x4000 lies outside the implemented 16 KiB RAM window.
     let outside = variant("outside-ram", |m| {
@@ -323,8 +407,8 @@ fn malformed_incompatible_or_empty_cases_are_errors() {
     let cases: [(&str, Edit, &str); 6] = [
         (
             "future-version",
-            Box::new(|m| m["version"] = json!(2)),
-            "unsupported pinch64-case version 2",
+            Box::new(|m| m["version"] = json!(3)),
+            "unsupported pinch64-case version 3",
         ),
         (
             "other-format",

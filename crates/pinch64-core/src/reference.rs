@@ -35,6 +35,9 @@ impl Machine {
         };
         self.cpu.delay_slot = next_slot;
         self.cpu.time = time;
+        if let Some(devices) = self.devices.as_mut() {
+            devices.advance(time, &mut self.ram);
+        }
         Ok(())
     }
 
@@ -114,8 +117,7 @@ impl Machine {
                 return Ok(None);
             }
             0x2b => {
-                let range = self.access_range(address, 4, Access::Store)?;
-                self.ram[range].copy_from_slice(&(target as u32).to_be_bytes());
+                self.write_word(address, target as u32)?;
                 return Ok(None);
             }
             _ => return Err(unsupported),
@@ -153,6 +155,9 @@ impl Machine {
                 let right = word_operand(right).ok_or(unsupported)?;
                 sign_extend_word(left.wrapping_add(right))
             }
+            0x24 if shift == 0 => left & right,
+            0x25 if shift == 0 => left | right,
+            0x26 if shift == 0 => left ^ right,
             0x27 if shift == 0 => !(left | right),
             0x2a if shift == 0 => u64::from((left as i64) < (right as i64)),
             0x2b if shift == 0 => u64::from(left < right),
@@ -183,9 +188,35 @@ impl Machine {
     }
 
     fn read_word(&self, address: VirtualAddress, access: Access) -> Result<u32, ExecutionExit> {
-        let range = self.access_range(address, 4, access)?;
-        let bytes = self.ram[range].try_into().expect("checked word range");
-        Ok(u32::from_be_bytes(bytes))
+        let physical = Self::access_address(address, 4, access)?;
+        if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
+            let bytes = self.ram[range].try_into().expect("checked word range");
+            return Ok(u32::from_be_bytes(bytes));
+        }
+        if access == Access::Load
+            && let Some(value) = self
+                .devices
+                .as_ref()
+                .and_then(|d| d.read(physical.0, self.cpu.time))
+        {
+            return Ok(value);
+        }
+        Err(ExecutionExit::UnsupportedAddress { address, access })
+    }
+
+    fn write_word(&mut self, address: VirtualAddress, value: u32) -> Result<(), ExecutionExit> {
+        let access = Access::Store;
+        let physical = Self::access_address(address, 4, access)?;
+        if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
+            self.ram[range].copy_from_slice(&value.to_be_bytes());
+            return Ok(());
+        }
+        if let Some(devices) = self.devices.as_mut()
+            && devices.write(physical.0, value, self.cpu.time, &self.ram)
+        {
+            return Ok(());
+        }
+        Err(ExecutionExit::UnsupportedAddress { address, access })
     }
 
     fn access_range(
@@ -194,12 +225,22 @@ impl Machine {
         width: usize,
         access: Access,
     ) -> Result<Range<usize>, ExecutionExit> {
+        let physical = Self::access_address(address, width, access)?;
+        Self::ram_range(self.ram.len(), physical, width)
+            .ok_or(ExecutionExit::UnsupportedAddress { address, access })
+    }
+
+    fn access_address(
+        address: VirtualAddress,
+        width: usize,
+        access: Access,
+    ) -> Result<crate::PhysicalAddress, ExecutionExit> {
         if !address.0.is_multiple_of(width as u64) {
             return Err(ExecutionExit::AddressError { address, access });
         }
-        let unsupported = ExecutionExit::UnsupportedAddress { address, access };
-        let physical = address.kseg1_physical().ok_or(unsupported)?;
-        Self::ram_range(self.ram.len(), physical, width).ok_or(unsupported)
+        address
+            .kseg1_physical()
+            .ok_or(ExecutionExit::UnsupportedAddress { address, access })
     }
 }
 

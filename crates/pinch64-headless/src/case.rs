@@ -2,6 +2,7 @@
 
 //! Case manifest format `pinch64-case` version 1. See `cases/README.md`.
 
+use pinch64_core::{ControllerState, GuestTime};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
@@ -10,7 +11,6 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 pub const CASE_FORMAT: &str = "pinch64-case";
-pub const CASE_VERSION: u64 = 1;
 
 /// Host read bounds of this command, not limits of the case format. Inputs are
 /// rejected before decoding or hashing when they exceed them. The guest loader
@@ -33,6 +33,7 @@ pub struct Case {
     pub stop_at_pc: u64,
     pub instruction_budget: u64,
     pub expected: Expected,
+    pub controller_inputs: Vec<ControllerInput>,
 }
 
 #[derive(Debug, Default)]
@@ -40,11 +41,46 @@ pub struct Expected {
     pub retired: Option<u64>,
     pub registers: Vec<(u8, u64)>,
     pub memory: Vec<(u32, Vec<u8>)>,
+    pub video: Option<ExpectedVideo>,
+    pub audio: Option<ExpectedAudio>,
+    pub last_controller_sample: Option<u64>,
+}
+
+#[derive(Debug)]
+pub struct ControllerInput {
+    pub time: GuestTime,
+    pub state: ControllerState,
+}
+
+#[derive(Debug)]
+pub struct ExpectedVideo {
+    pub width: u16,
+    pub height: u16,
+    pub pixels: ExpectedBytes,
+}
+
+#[derive(Debug)]
+pub struct ExpectedAudio {
+    pub clock_hz: u32,
+    pub clocks_per_sample: u16,
+    pub frames: usize,
+    pub pcm: ExpectedBytes,
+}
+
+#[derive(Debug)]
+pub enum ExpectedBytes {
+    Exact(Vec<u8>),
+    Sha256(String),
 }
 
 impl Expected {
     pub fn count(&self) -> usize {
-        usize::from(self.retired.is_some()) + self.registers.len() + self.memory.len()
+        usize::from(self.retired.is_some())
+            + self.registers.len()
+            + self.memory.len()
+            + usize::from(self.video.is_some()) * 3
+            + usize::from(self.audio.is_some()) * 5
+            + usize::from(self.last_controller_sample.is_some())
     }
 }
 
@@ -150,13 +186,11 @@ fn invalid(message: impl Into<String>) -> CaseError {
     CaseError(message.into())
 }
 
-// Version 1 rejects unknown fields: it declares no ignorable extensions.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ManifestV1 {
+struct Manifest {
     #[allow(dead_code)]
     format: String,
-    #[allow(dead_code)]
     version: u64,
     id: String,
     #[allow(dead_code)]
@@ -168,6 +202,49 @@ struct ManifestV1 {
     completion: Completion,
     expected: ExpectedV1,
     comparison: Comparison,
+    #[serde(default)]
+    m1: Option<PortableV2>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PortableV2 {
+    #[serde(default)]
+    controller_inputs: Vec<ControllerInputV2>,
+    #[serde(default)]
+    video: Option<VideoV2>,
+    #[serde(default)]
+    audio: Option<AudioV2>,
+    #[serde(default, deserialize_with = "present_u64")]
+    last_controller_sample: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControllerInputV2 {
+    retired: u64,
+    buttons: u16,
+    x: i8,
+    y: i8,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VideoV2 {
+    width: u16,
+    height: u16,
+    rgba5551_be: Option<String>,
+    sha256: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AudioV2 {
+    clock_hz: u32,
+    clocks_per_sample: u16,
+    samples: Option<Vec<[i16; 2]>>,
+    sha256: Option<String>,
+    frames: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -324,17 +401,17 @@ pub fn load(manifest: &Path) -> Result<Case, CaseError> {
         None => return Err(invalid("manifest has no string \"format\" field")),
     }
     match value.get("version").and_then(|v| v.as_u64()) {
-        Some(CASE_VERSION) => {}
+        Some(1 | 2) => {}
         Some(other) => {
             return Err(invalid(format!(
-                "unsupported {CASE_FORMAT} version {other}; this build reads version {CASE_VERSION}"
+                "unsupported {CASE_FORMAT} version {other}; this build reads version 1 or version 2"
             )));
         }
         None => return Err(invalid("manifest has no integer \"version\" field")),
     }
-    require_v1_objects(&value)?;
-    let parsed: ManifestV1 = serde_json::from_value(value)
-        .map_err(|error| invalid(format!("invalid {CASE_FORMAT} v1 manifest: {error}")))?;
+    require_objects(&value)?;
+    let parsed: Manifest = serde_json::from_value(value)
+        .map_err(|error| invalid(format!("invalid {CASE_FORMAT} manifest: {error}")))?;
     validate(manifest, parsed)
 }
 
@@ -355,9 +432,8 @@ pub fn read_bounded(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>, Case
     Ok(bytes)
 }
 
-/// Version 1 declares every structure as a JSON object. Serde would also accept
-/// an array in field order, which the format does not permit.
-fn require_v1_objects(root: &Value) -> Result<(), CaseError> {
+/// Each record is a JSON object, even when Serde could decode positional fields.
+fn require_objects(root: &Value) -> Result<(), CaseError> {
     fn object<'a>(value: &'a Value, path: &str) -> Result<&'a Map<String, Value>, CaseError> {
         value
             .as_object()
@@ -382,6 +458,22 @@ fn require_v1_objects(root: &Value) -> Result<(), CaseError> {
                 for (index, entry) in entries.iter().enumerate() {
                     object(entry, &format!("expected.{list}[{index}]"))?;
                 }
+            }
+        }
+    }
+    if let Some(portable) = root.get("m1") {
+        let portable = object(portable, "m1")?;
+        for key in ["video", "audio"] {
+            if let Some(value) = portable.get(key) {
+                let fields = object(value, key)?;
+                if fields.values().any(Value::is_null) {
+                    return Err(invalid(format!("m1.{key} fields cannot be null")));
+                }
+            }
+        }
+        if let Some(entries) = portable.get("controller_inputs").and_then(Value::as_array) {
+            for (index, entry) in entries.iter().enumerate() {
+                object(entry, &format!("m1.controller_inputs[{index}]"))?;
             }
         }
     }
@@ -447,7 +539,7 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
 }
 
-fn validate(manifest: &Path, m: ManifestV1) -> Result<Case, CaseError> {
+fn validate(manifest: &Path, m: Manifest) -> Result<Case, CaseError> {
     if m.id.is_empty() {
         return Err(invalid("case id is empty"));
     }
@@ -495,6 +587,17 @@ fn validate(manifest: &Path, m: ManifestV1) -> Result<Case, CaseError> {
         })?;
         expected.memory.push((memory.physical.0, bytes));
     }
+    let controller_inputs = match (m.version, m.m1) {
+        (1, None) => Vec::new(),
+        (2, Some(portable)) if m.initial_state.environment == Environment::M1DirectTestLoad => {
+            validate_media(portable, &mut expected)?
+        }
+        _ => {
+            return Err(invalid(
+                "m1 device declarations require version 2 and m1-direct-test-load",
+            ));
+        }
+    };
     if expected.count() == 0 {
         return Err(invalid(
             "no expected observations: an empty comparison set cannot pass",
@@ -516,7 +619,95 @@ fn validate(manifest: &Path, m: ManifestV1) -> Result<Case, CaseError> {
         stop_at_pc: m.completion.stop_at_pc.0,
         instruction_budget: m.completion.instruction_budget,
         expected,
+        controller_inputs,
     })
+}
+
+fn validate_media(
+    portable: PortableV2,
+    expected: &mut Expected,
+) -> Result<Vec<ControllerInput>, CaseError> {
+    if let Some(video) = portable.video {
+        if !(1..=1023).contains(&video.width) || !(1..=511).contains(&video.height) {
+            return Err(invalid(
+                "m1.video dimensions are outside the diagnostic aperture",
+            ));
+        }
+        let size = 2 * usize::from(video.width) * usize::from(video.height);
+        let pixels = match (video.rgba5551_be, video.sha256) {
+            (Some(text), None) => {
+                let bytes = parse_bytes(&text)
+                    .filter(|bytes| bytes.len() == size)
+                    .ok_or_else(|| invalid("m1.video needs exactly two hex bytes per pixel"))?;
+                ExpectedBytes::Exact(bytes)
+            }
+            (None, Some(digest)) => ExpectedBytes::Sha256(media_sha256(digest)?),
+            _ => return Err(invalid("m1.video requires one of rgba5551_be or sha256")),
+        };
+        expected.video = Some(ExpectedVideo {
+            width: video.width,
+            height: video.height,
+            pixels,
+        });
+    }
+    if let Some(audio) = portable.audio {
+        if audio.clock_hz == 0 || audio.clocks_per_sample == 0 {
+            return Err(invalid("m1.audio requires a nonzero rate"));
+        }
+        let (frames, pcm) = match (audio.samples, audio.sha256, audio.frames) {
+            (Some(samples), None, None) if !samples.is_empty() => {
+                let pcm = samples
+                    .iter()
+                    .flatten()
+                    .flat_map(|sample| sample.to_be_bytes())
+                    .collect();
+                (samples.len(), ExpectedBytes::Exact(pcm))
+            }
+            (None, Some(digest), Some(frames)) if frames > 0 => {
+                (frames, ExpectedBytes::Sha256(media_sha256(digest)?))
+            }
+            _ => {
+                return Err(invalid(
+                    "m1.audio requires samples or a sha256 with frame count",
+                ));
+            }
+        };
+        expected.audio = Some(ExpectedAudio {
+            clock_hz: audio.clock_hz,
+            clocks_per_sample: audio.clocks_per_sample,
+            frames,
+            pcm,
+        });
+    }
+    expected.last_controller_sample = portable.last_controller_sample;
+    if portable
+        .controller_inputs
+        .windows(2)
+        .any(|pair| pair[0].retired >= pair[1].retired)
+    {
+        return Err(invalid(
+            "m1.controller_inputs must have strictly increasing retirement times",
+        ));
+    }
+    Ok(portable
+        .controller_inputs
+        .into_iter()
+        .map(|input| ControllerInput {
+            time: GuestTime::from_retired(input.retired),
+            state: ControllerState {
+                buttons: input.buttons,
+                x: input.x,
+                y: input.y,
+            },
+        })
+        .collect())
+}
+
+fn media_sha256(text: String) -> Result<String, CaseError> {
+    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(invalid("media sha256 must have 64 hex digits"));
+    }
+    Ok(text.to_ascii_lowercase())
 }
 
 #[cfg(test)]

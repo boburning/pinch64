@@ -72,6 +72,7 @@ impl CpuObservation {
 pub struct Machine {
     pub(crate) cpu: CpuObservation,
     pub(crate) ram: Box<[u8]>,
+    pub(crate) devices: Option<crate::m1::Devices>,
 }
 
 impl Machine {
@@ -92,6 +93,7 @@ impl Machine {
                 gpr: [0; 32],
             },
             ram: vec![0; ram_bytes].into_boxed_slice(),
+            devices: (ram_bytes == Self::M1_RAM_BYTES).then(crate::m1::Devices::default),
         }
     }
 
