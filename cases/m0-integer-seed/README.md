@@ -47,7 +47,8 @@ header, RSP, RDP, VI, AI, PI, SI or interrupt behavior is involved.
 | Byte order | Big-endian: `Config.BE = 1`, the VR4300 cold-reset default. Instruction decoding and the byte observations depend on it. `Status.RE` only reverses user-mode order, so it does not apply in kernel mode. |
 | CPU mode | Kernel mode with 32-bit addressing (`Status.KX = 0`). 64-bit operations are still valid, because the VR4300 always allows them in kernel mode (see [Basis](#basis-and-evidence-class)). No TLB entry is needed. |
 | Interrupts | Must not be taken: the loader sets `Status.IE = 0` (or `EXL`/`ERL = 1`). An interrupt or any other exception before completion is a non-pass. |
-| Registers and memory | The program writes every register it reads, except r0. Other GPRs, HI/LO, other COP0 state (such as `Status.BEV`, apart from the interrupt rule above) and RDRAM outside the program do not affect a correct run's declared observations. The loader must still set all of them deterministically, because state digests and snapshot identity depend on them. That is an M0-03 loader decision, not a property of this case. |
+| Watch | Must not trap: the loader sets `WatchLo.R = WatchLo.W = 0` (or `Status.EXL = 1`). VR4300 §6.4.17 (p. 198) says WatchLo/WatchHi are undefined after reset and may raise a Watch exception unless initialized. |
+| Registers and memory | The program writes every register it reads, except r0. Other GPRs, HI/LO, other COP0 state (such as `Status.BEV`, apart from the interrupt and Watch rules above), initial cache contents and RDRAM outside the program do not affect a correct run's declared observations. The loader must still set all of them deterministically, because state digests and snapshot identity depend on them. That is an M0-03 loader decision, not a property of this case. |
 | External input | None. |
 
 KSEG1 is unmapped and uncached, so instruction fetches and data accesses go
