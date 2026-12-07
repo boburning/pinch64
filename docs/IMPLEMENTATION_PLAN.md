@@ -499,7 +499,7 @@ All items are initially planned. A milestone closes on its stated scope and evid
 
 Use a small authored diagnostic or a suitable redistributable program built with the current N64 homebrew toolchain. Keep any direct-to-test boot path explicitly marked.
 
-D21 adds no compiler or cache requirement to M1. Thin adapters use the same core, and reference execution must not depend on precompiled artifacts. Demonstrate that on the PC; record other-host compilation/emulated/native evidence separately as it becomes available.
+D21 adds no compiler or cache requirement to M1. Thin adapters use the same core, and reference execution must not depend on precompiled artifacts. Demonstrate that reference contract on a capable authorized local/cloud runner; equivalent evidence needs no owner-PC rerun. Scope desktop/libretro input, output, audio, and replay evidence to the actual configuration exercised, and keep additional product-device qualification separate.
 
 **Exit:** visible output, input, audio, reset, and subset restoration/replay work through the PC desktop/libretro paths. Record portable preparation and remaining M1-04 host evidence; optional AVD execution, native ARM64, and physical Android runs do not block progression. Real-time speed, complete Android recovery, a polished UI, and broad compatibility are later work.
 

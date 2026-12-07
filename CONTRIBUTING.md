@@ -30,9 +30,11 @@ ID, scope, dependencies, acceptance criteria, and evidence needed for closure.
    Refresh for conflicts or relevant interactions, not unrelated base advances.
 6. Keep applicable acceptance gaps visible and close an issue only when its
    stated scope is satisfied. Under the [current host scope](docs/TESTING.md#current-host-verification-scope),
-   native checks beyond the owner's PC are deferred qualification, not a gate on
-   PC delivery. Mixed-host issues may retain that pending work while downstream
-   PC work uses their completed PC behavior. Confirm the remote merge and complete owned-resource
+   additional product-device qualification is deferred without gating PC delivery.
+   Applicable local/cloud execution evidence supports routine work, including the
+   required staged [M0 cloud demonstration](docs/DEVELOPMENT.md#m0-proof-from-a-fresh-cloud-checkout).
+   Mixed-host issues may retain pending device qualification while downstream PC
+   work uses their completed relevant behavior. Confirm the remote merge and complete owned-resource
    cleanup under the [runner lifecycle](docs/DEVELOPMENT.md#continuous-runner-lifecycle).
 
 The workflow is **Backlog → Ready → In progress → Review → Verification → Done**.
