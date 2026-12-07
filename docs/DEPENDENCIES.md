@@ -386,8 +386,11 @@ cmake --build build-debug --target rsp-runner --parallel 4
 
 The runner consumes big-endian DMEM and IMEM words. On the debug build
 it compares the returned PC, scalar and COP0 registers, DMEM and its
-CP2 representation across the Lightning backend and debug interpreter.
-The paths share vector helpers. One authored case used a zero DMEM word
+CP2 representation across the Lightning backend and debug C JIT.
+The debug path generates C at runtime, invokes host GCC to compile temporary
+shared objects, and loads them with `dlopen`/`dlsym`. This requires the host
+compiler and temporary filesystem during execution. The paths share vector
+helpers. One authored case used a zero DMEM word
 and these IMEM words, starting at PC zero:
 
 ```text
