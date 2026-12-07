@@ -145,6 +145,15 @@ by NEC VR4300 User's Manual U10504EJ7V0UM00 §§1.4.4, 3.2.3, and 5.2.6. The
 covered load/store/fetch range is the checked RAM window. The reference backend
 returns an explicit exit for instructions or addresses outside its subset.
 
+The M2 reference path supports LWU for the modeled word-load addresses and
+aligned LD/SD for KSEG1 RAM. These use the MIPS III instruction forms in
+MIPS IV Instruction Set rev. 3.2, Appendix A, entries LWU (A-104), LD (A-80)
+and SD (A-126). Doubleword device transactions are outside this subset.
+The directed tests check big-endian byte order, word extension, and
+before-effect exits that preserve an unretired delay slot. Run
+`cargo test --locked -p pinch64-core --test aligned_load_store`. These
+expectations are documentation-derived.
+
 ### Diagnostic cases and results
 
 ```sh
