@@ -216,3 +216,101 @@ fn rejects_invalid_loading_and_stops_at_the_faulting_delay_slot() {
     );
     assert_eq!(unknown.observe_cpu(), cpu);
 }
+
+#[test]
+fn branch_likely_retirement_exposes_only_executed_slots() {
+    // MIPS IV rev. 3.2, BEQL, BNEL, BGTZL and BLEZL entries. The taken
+    // path executes the slot at PC+4 then jumps to PC+12. Otherwise PC+8
+    // is the next instruction and the slot never retires.
+    for (setup, branch, taken) in [
+        (0x2401_0000, 0x5020_0002, true),  // beql r1, r0, +2 with r1=0
+        (0x2401_0001, 0x5020_0002, false), // beql with r1=1
+        (0x2401_0001, 0x5420_0002, true),  // bnel with r1=1
+        (0x2401_0000, 0x5420_0002, false), // bnel with r1=0
+        (0x2401_0000, 0x5820_0002, true),  // blezl r1, +2 with r1=0
+        (0x2401_ffff, 0x5820_0002, true),  // blezl with r1=-1
+        (0x2401_0001, 0x5820_0002, false), // blezl with r1=1
+        (0x2401_0001, 0x5c20_0002, true),  // bgtzl r1, +2 with r1=1
+        (0x2401_0000, 0x5c20_0002, false), // bgtzl with r1=0
+        (0x2401_ffff, 0x5c20_0002, false), // bgtzl with r1=-1
+    ] {
+        let program = encode(&[
+            setup,
+            branch,
+            0x2402_002a, // addiu r2, r0, 42 (slot)
+            0x2403_0063, // addiu r3, r0, 99 (fall-through)
+            0,
+        ]);
+        let mut machine = Machine::load_test_program(LOAD, ENTRY, &program).unwrap();
+        let at = GuestTime::from_retired(2);
+        assert_eq!(
+            machine.run(RunRequest {
+                event_at: Some(at),
+                ..request(None, 2)
+            }),
+            RunReport {
+                exit: ExecutionExit::EventDue { at },
+                retired: 2
+            },
+            "branch {branch:#010x}, setup {setup:#010x}"
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, VirtualAddress(ENTRY.0 + if taken { 8 } else { 12 }));
+        assert_eq!(cpu.register(2), Some(0));
+        let slot = DelaySlot {
+            branch_pc: VirtualAddress(ENTRY.0 + 4),
+            resume_pc: VirtualAddress(ENTRY.0 + 16),
+        };
+        assert_eq!(cpu.delay_slot, taken.then_some(slot));
+        let snapshot = machine.snapshot();
+        for _ in 0..2 {
+            assert_eq!(
+                machine.run(request(Some(slot.resume_pc), 1)),
+                RunReport {
+                    exit: ExecutionExit::ReachedPc,
+                    retired: 1
+                }
+            );
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.delay_slot, None);
+            assert_eq!(cpu.register(2), Some(if taken { 42 } else { 0 }));
+            assert_eq!(cpu.register(3), Some(if taken { 0 } else { 99 }));
+            machine.restore(&snapshot);
+        }
+    }
+}
+
+#[test]
+fn branch_likely_annuls_a_fault_only_on_the_untaken_path() {
+    for (branch, exit, retired) in [
+        (
+            0x5000_0002,
+            ExecutionExit::AddressError {
+                address: VirtualAddress(1),
+                access: Access::Store,
+            },
+            1,
+        ), // beql r0, r0, +2 (taken)
+        (0x5400_0002, ExecutionExit::ReachedPc, 2), // bnel r0, r0, +2 (untaken)
+    ] {
+        let program = encode(&[branch, 0xac00_0001, 0, 0]); // sw r0, 1(r0) in slot
+        let mut machine = Machine::load_test_program(LOAD, ENTRY, &program).unwrap();
+        assert_eq!(
+            machine.run(request(Some(VirtualAddress(ENTRY.0 + 12)), 3)),
+            RunReport { exit, retired }
+        );
+        let cpu = machine.observe_cpu();
+        if retired == 1 {
+            assert_eq!(cpu.pc, VirtualAddress(ENTRY.0 + 4));
+            assert_eq!(
+                cpu.delay_slot,
+                Some(DelaySlot {
+                    branch_pc: ENTRY,
+                    resume_pc: VirtualAddress(ENTRY.0 + 12),
+                })
+            );
+        } else {
+            assert_eq!(cpu.delay_slot, None);
+        }
+    }
+}
