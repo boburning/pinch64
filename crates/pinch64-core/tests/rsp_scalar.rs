@@ -184,3 +184,35 @@ fn break_in_a_taken_delay_slot_leaves_pc_at_the_target() {
     assert_eq!(cpu.register(2), Some(3));
     assert_eq!(cpu.register(3), Some(12));
 }
+
+#[test]
+fn rsp_bne_executes_its_nop_slot_on_both_paths() {
+    let mut machine = load(&[
+        0x2401_0002, // addiu r1, zero, 2
+        0x2421_ffff, // addiu r1, r1, -1
+        0x1420_fffe, // bne r1, zero, back to the decrement
+        0,           // nop (slot)
+        0xac01_0000, // sw r1, 0(zero)
+        0x0000_000d, // break
+    ]);
+    run_cpu(&mut machine, BEFORE_READBACK);
+    assert_eq!(
+        machine.run_rsp(8),
+        Some(RspRunReport {
+            exit: RspExit::BudgetExhausted,
+            retired: 8
+        })
+    );
+    assert_eq!(
+        machine.run_rsp(1),
+        Some(RspRunReport {
+            exit: RspExit::Break,
+            retired: 1
+        })
+    );
+    run_cpu(&mut machine, DONE);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(3));
+    assert_eq!(cpu.register(3), Some(0x18));
+    assert_eq!(cpu.register(4), Some(0));
+}
