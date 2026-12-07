@@ -103,9 +103,11 @@ fn fixture_inputs_reach_the_window_and_the_audio_stream() {
     }
     // SDL's disk driver wrote its (resampled) device output.
     assert!(std::fs::metadata(&disk).unwrap().len() > 0);
-    // The recording reproduces the script.
+    // The recording names the program (the README's SHA-256 of program.bin)
+    // and a fresh start, then reproduces the script.
     assert_eq!(
         std::fs::read_to_string(&record).unwrap(),
-        "0 0x8800 32 -16\n1 0x4021 0 127\n"
+        "program 7666cb24626b25b80eff4ce7c6c172fe33a4c1d123d295f0fa9076ddb6f53040\n\
+         start fresh\n0 0x8800 32 -16\n1 0x4021 0 127\n"
     );
 }

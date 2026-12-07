@@ -167,6 +167,7 @@ dependencies = [
  "clap",
  "pinch64-core",
  "pinch64-host",
+ "pinch64-libretro",
  "sdl3",
  "sdl3-sys",
 ]

@@ -45,6 +45,12 @@ just before the last present. Use `--scale 1` for one window pixel per guest pix
 `--input SCRIPT` replaces the keyboard with a script, and `--record SCRIPT`
 writes the input actually used. A script line `FIELD 0xBUTTONS X Y` holds that
 state from field `FIELD` on. Fields are counted from 0, and `#` starts a comment.
+A recording starts with two identity lines: `program SHA256` (the loaded
+program) and `start fresh` or `start state SHA256 FIELD` (the state file
+restored before field `FIELD`). A replay refuses a script whose identity lines
+name another program or start; hand-written scripts may omit them. A reset or
+state load from the keyboard ends the recording and the trace, because the
+sequence no longer describes one timeline.
 
 `--audio-dump FILE` writes exactly the PCM handed to SDL, as interleaved signed
 16-bit little-endian stereo. SDL's own output is resampled: SDL 3 opens
@@ -62,6 +68,55 @@ where `fixture.script` holds the fixture's two controller states:
 0 0x8800 32 -16
 1 0x4021 0 127
 ```
+
+## Replay and restore (M1-05)
+
+- `--trace FILE` writes one line per field in `pinch64-host`'s trace format:
+  - the field number;
+  - the core's canonical state digest;
+  - the presented XRGB8888 pixels (`WxH:` and their SHA-256);
+  - the PCM delivered during that field (`FRAMES:` and its SHA-256).
+- `--save-state-at FIELD` writes the `--state` file at the boundary before
+  field `FIELD`.
+- `--restore FILE --from-field FIELD` restores a state file before the first
+  field and numbers fields from there.
+
+State files are `pinch64-host`'s envelope. The libretro adapter serializes
+the same envelope, zero-padded, so a state from either adapter restores in the
+other.
+
+`tests/replay.rs` runs this binary and the libretro core with one recorded
+sequence. The libretro core is driven through its C entry points, with the
+digest read from its serialized state. The traces must agree field by field:
+
+- from a fresh load;
+- after libretro reloads its own state in place;
+- after either adapter restores either adapter's state into a fresh instance.
+
+The presented images and PCM must be the fixture README's. For example:
+
+```bash
+cargo test --locked -p pinch64-desktop --test replay
+```
+
+```bash
+SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy cargo run --locked -p pinch64-desktop -- --scale 1 --frames 8 --no-pacing --input fixture.script --record "${TMPDIR:-/tmp}/recorded.script" --trace "${TMPDIR:-/tmp}/whole.trace" --state "${TMPDIR:-/tmp}/split.state" --save-state-at 3 cases/m1-input-video-audio/program.bin
+```
+
+```bash
+SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy cargo run --locked -p pinch64-desktop -- --scale 1 --frames 5 --no-pacing --input fixture.script --restore "${TMPDIR:-/tmp}/split.state" --from-field 3 --trace "${TMPDIR:-/tmp}/continued.trace" cases/m1-input-video-audio/program.bin
+```
+
+The second trace equals the last five lines of the first.
+
+Coverage and limits:
+- The sequence is defined per guest field, the unit each adapter runs. Input
+  is held for the whole field.
+- Field numbers after a restore come from `--from-field`, not from the state.
+- RetroArch's own replay (BSV) and state files were not exercised with these
+  traces.
+- Input-only replay across different builds, complete-console snapshots and
+  netplay are outside M1.
 
 ## Building
 

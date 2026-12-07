@@ -23,6 +23,14 @@ Frontends call back into the core from inside callbacks. RetroArch 1.18 calls
 callback runs. A test drives the fixture through a fake frontend that re-enters
 the core this way, and it times out if a lock is held.
 
+`pinch64-desktop`'s `tests/replay.rs` drives this core through its C entry
+points with a recorded input sequence and compares per-field canonical
+observations with the desktop adapter (M1-05). It covers a fresh replay, a state
+reload in place, and state saved by either adapter restored in the other. In
+RetroArch 1.18.0, state saves and loads need `core_info_savestate_bypass` (or a
+core info file declaring save states, which this crate does not ship). Its
+state files wrap this core's buffer in a `RASTATE` `MEM ` block.
+
 Not provided: save RAM or memory maps, cheats, special content, core options,
 hardware rendering or Vulkan negotiation, and frontend-independent pacing. The
 frontend owns pacing, presentation, audio buffering and state files.

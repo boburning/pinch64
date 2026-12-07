@@ -66,6 +66,19 @@ struct Options {
     /// little-endian stereo, before SDL converts it for the device.
     #[arg(long, value_name = "FILE")]
     audio_dump: Option<PathBuf>,
+    /// Write one line per field: the canonical state digest, the presented
+    /// pixels and the delivered PCM (pinch64-host's trace format).
+    #[arg(long, value_name = "FILE")]
+    trace: Option<PathBuf>,
+    /// Save state to the --state file at the boundary before this field.
+    #[arg(long, value_name = "FIELD", requires = "state")]
+    save_state_at: Option<u64>,
+    /// Restore this state file before the first field.
+    #[arg(long, value_name = "FILE")]
+    restore: Option<PathBuf>,
+    /// Number the first field after --restore, as the field the state was saved before.
+    #[arg(long, value_name = "FIELD", default_value_t = 0, requires = "restore")]
+    from_field: u64,
 }
 
 fn main() -> ExitCode {
@@ -83,15 +96,41 @@ fn run(options: &Options) -> Result<(), String> {
     let program = std::fs::read(&options.program)
         .map_err(|e| format!("cannot read {}: {e}", options.program.display()))?;
     let mut session = Session::load(&program).map_err(|e| format!("cannot load program: {e:?}"))?;
+    let program_id = host::sha256_hex(&program);
+    let start = match &options.restore {
+        Some(path) => {
+            let bytes =
+                std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            session
+                .restore_state(&bytes)
+                .map_err(|e| format!("state not restored: {e:?}"))?;
+            script::Start::State {
+                sha256: host::sha256_hex(&bytes),
+                field: options.from_field,
+            }
+        }
+        None => script::Start::Fresh,
+    };
     let script = match &options.input {
-        Some(path) => Some(
-            std::fs::read_to_string(path)
+        Some(path) => {
+            let script = std::fs::read_to_string(path)
                 .map_err(|e| format!("cannot read {}: {e}", path.display()))
-                .and_then(|text| script::Script::parse(&text))?,
-        ),
+                .and_then(|text| script::Script::parse(&text))?;
+            script.check(&program_id, &start)?;
+            Some(script)
+        }
         None => None,
     };
-    let mut recorder = script::Recorder::default();
+    let mut recorder = script::Recorder::new(&program_id, &start);
+    let mut trace = match &options.trace {
+        Some(path) => Some(std::io::BufWriter::new(
+            std::fs::File::create(path)
+                .map_err(|e| format!("cannot create {}: {e}", path.display()))?,
+        )),
+        None => None,
+    };
+    // A reset or a state load from the keyboard leaves the recorded timeline.
+    let mut replayable = true;
 
     let sdl = sdl3::init().map_err(|e| e.to_string())?;
     let video = sdl.video().map_err(|e| e.to_string())?;
@@ -122,7 +161,9 @@ fn run(options: &Options) -> Result<(), String> {
     let mut pacer = Pacer::new(host::field_rate());
     let mut slot = None;
     let mut reported = Reported::default();
-    let mut fields = 0u64;
+    let mut fields = start.field();
+    let mut run = 0u64;
+    let mut presented = None;
 
     'fields: loop {
         for event in pump.poll_iter() {
@@ -136,9 +177,20 @@ fn run(options: &Options) -> Result<(), String> {
                     scancode: Some(key),
                     repeat: false,
                     ..
-                } => command(key, &mut session, &mut slot, options, &mut sound),
+                } => {
+                    let changed = command(key, &mut session, &mut slot, options, &mut sound);
+                    if changed && replayable && (options.record.is_some() || trace.is_some()) {
+                        replayable = false;
+                        eprintln!(
+                            "reset or state load: the recording and trace stop before field {fields}"
+                        );
+                    }
+                }
                 _ => {}
             }
+        }
+        if options.save_state_at == Some(fields) {
+            save_state(&session, options)?;
         }
         let state = match &script {
             Some(script) => script.state_at(fields),
@@ -147,23 +199,27 @@ fn run(options: &Options) -> Result<(), String> {
                 input::controller(|key| held.is_scancode_pressed(key))
             }
         };
-        recorder.record(fields, state);
+        if replayable {
+            recorder.record(fields, state);
+        }
         if let FieldOutcome::Halted(exit) = session.run_field(state)
             && !reported.halt
         {
             reported.halt = true;
             eprintln!("guest stopped: {exit:?} (F1 resets, F7 restores)");
         }
-        if let Some(batch) = session.take_audio() {
+        let batch = session.take_audio();
+        if let Some(batch) = &batch {
             if batch.incomplete && !reported.audio_gap {
                 reported.audio_gap = true;
                 eprintln!("guest audio capture was incomplete: delivering what was captured");
             }
-            sound.play(&audio, &batch)?;
+            sound.play(&audio, batch)?;
         }
         match session.video() {
             Ok(Some(frame)) => {
                 host::to_xrgb8888(frame, &mut pixels);
+                presented = Some((frame.width, frame.height));
                 let size = (u32::from(frame.width), u32::from(frame.height));
                 if texture.as_ref().is_none_or(|(_, current)| *current != size) {
                     let mut created = creator
@@ -192,8 +248,18 @@ fn run(options: &Options) -> Result<(), String> {
             let view = FRect::new(0.0, 0.0, VIEW.0 as f32, VIEW.1 as f32);
             canvas.copy(target, None, view).map_err(|e| e.to_string())?;
         }
+        if let Some(trace) = trace.as_mut().filter(|_| replayable) {
+            let line = host::trace_line(
+                fields,
+                &session.machine().state_digest(),
+                presented.map(|(width, height)| (width, height, pixels.as_slice())),
+                batch.as_ref().map_or(&[][..], |batch| &batch.samples),
+            );
+            writeln!(trace, "{line}").map_err(|e| format!("cannot write the trace: {e}"))?;
+        }
         fields += 1;
-        let last = options.frames.is_some_and(|limit| fields >= limit);
+        run += 1;
+        let last = options.frames.is_some_and(|limit| run >= limit);
         if last && let Some(path) = &options.screenshot {
             let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
             shot.save_bmp(path)
@@ -207,6 +273,14 @@ fn run(options: &Options) -> Result<(), String> {
             pacer.wait();
         }
     }
+    if options.save_state_at == Some(fields) {
+        save_state(&session, options)?;
+    }
+    if let Some(trace) = &mut trace {
+        trace
+            .flush()
+            .map_err(|e| format!("cannot write the trace: {e}"))?;
+    }
     sound.drain_if(options.frames.is_some())?;
     if let Some(path) = &options.record {
         std::fs::write(path, recorder.text())
@@ -218,18 +292,26 @@ fn run(options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+fn save_state(session: &Session, options: &Options) -> Result<(), String> {
+    let path = options.state.as_ref().expect("clap requires --state");
+    std::fs::write(path, session.save_state())
+        .map_err(|e| format!("cannot save state to {}: {e}", path.display()))
+}
+
 /// Reset and state keys. Failures are reported and leave the session running.
+/// Returns whether the guest timeline changed (a reset or a restored state).
 fn command(
     key: Scancode,
     session: &mut Session,
     slot: &mut Option<Vec<u8>>,
     options: &Options,
     sound: &mut Sound,
-) {
+) -> bool {
     match key {
         Scancode::F1 => {
             session.reset();
             sound.clear();
+            true
         }
         Scancode::F5 => {
             let bytes = session.save_state();
@@ -237,9 +319,10 @@ fn command(
                 && let Err(e) = std::fs::write(path, &bytes)
             {
                 eprintln!("cannot save state to {}: {e}", path.display());
-                return;
+                return false;
             }
             *slot = Some(bytes);
+            false
         }
         Scancode::F7 => {
             let bytes = match &options.state {
@@ -247,20 +330,26 @@ fn command(
                     Ok(bytes) => bytes,
                     Err(e) => {
                         eprintln!("cannot read state from {}: {e}", path.display());
-                        return;
+                        return false;
                     }
                 },
                 None => match slot {
                     Some(bytes) => bytes.clone(),
-                    None => return,
+                    None => return false,
                 },
             };
             match session.restore_state(&bytes) {
-                Ok(()) => sound.clear(),
-                Err(e) => eprintln!("state not restored: {e:?}"),
+                Ok(()) => {
+                    sound.clear();
+                    true
+                }
+                Err(e) => {
+                    eprintln!("state not restored: {e:?}");
+                    false
+                }
             }
         }
-        _ => {}
+        _ => false,
     }
 }
 

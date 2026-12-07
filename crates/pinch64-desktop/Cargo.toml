@@ -31,3 +31,7 @@ sdl3-sys = { version = "=0.7.4", features = [
     "no-sdl-sensor",
     "no-sdl-tray",
 ] }
+
+[dev-dependencies]
+# The replay test drives the libretro core through its C entry points.
+pinch64-libretro = { path = "../pinch64-libretro" }
