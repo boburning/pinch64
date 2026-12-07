@@ -3,7 +3,7 @@
 //! Case execution, comparison and result format `pinch64-result` version 1.
 //! See `cases/README.md` for the field contract.
 
-use crate::case::{self, Case, Environment};
+use crate::case::{self, Case, ControllerInput, Environment, ExpectedBytes};
 use pinch64_core::{ExecutionExit, Machine, PhysicalAddress, RunRequest, VirtualAddress};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -356,6 +356,11 @@ pub fn run_case(manifest: &Path, budgets: Budgets, skip: &[String]) -> CaseResul
         .filter(|capability| {
             capability.as_str() != "cpu.reference-interpreter"
                 && capability.strip_prefix("environment.") != Some(case.environment.as_str())
+                && !(case.environment == Environment::M1DirectTestLoad
+                    && matches!(
+                        capability.as_str(),
+                        "m1.si-controller" | "m1.vi-rgba5551" | "m1.ai-pcm"
+                    ))
         })
         .cloned()
         .collect();
@@ -387,7 +392,13 @@ pub fn run_case(manifest: &Path, budgets: Budgets, skip: &[String]) -> CaseResul
         initial.state_digest = Some(lower_hex(&machine.state_digest()));
     }
     let limit = budgets.instructions.unwrap_or(case.instruction_budget);
-    let execution = execute(&mut machine, case.stop_at_pc, limit, budgets.trace_entries);
+    let execution = execute(
+        &mut machine,
+        case.stop_at_pc,
+        limit,
+        budgets.trace_entries,
+        &case.controller_inputs,
+    );
     conclude(&case, &machine, execution, &mut result);
     result
 }
@@ -412,6 +423,7 @@ struct Execution {
     used: u64,
     trace: Option<Vec<TraceEntry>>,
     dropped: u64,
+    remaining_inputs: usize,
 }
 
 impl Execution {
@@ -431,53 +443,54 @@ impl Execution {
     }
 }
 
-fn execute(machine: &mut Machine, stop_at_pc: u64, limit: u64, trace_limit: usize) -> Execution {
-    let stop_at = Some(VirtualAddress(stop_at_pc));
-    if trace_limit == 0 {
-        let report = machine.run(RunRequest {
-            stop_at,
-            instruction_budget: limit,
-            event_at: None,
-        });
-        return Execution {
-            exit: report.exit,
-            used: report.retired,
-            trace: None,
-            dropped: 0,
-        };
-    }
-    // One-instruction requests observe each PC. Boundary order is unchanged:
-    // a reached stop PC precedes exhaustion of the remaining budget.
-    let mut entries = Vec::new();
-    let mut dropped = 0u64;
-    let mut used = 0u64;
+fn execute(
+    machine: &mut Machine,
+    stop_at_pc: u64,
+    limit: u64,
+    trace_limit: usize,
+    inputs: &[ControllerInput],
+) -> Execution {
+    let mut inputs = inputs.iter().peekable();
+    let mut trace = (trace_limit > 0).then(Vec::new);
+    let mut used = 0;
     let exit = loop {
-        let before = machine.observe_cpu();
+        // Once the optional trace is full, resume bounded bulk execution.
+        let record = trace
+            .as_ref()
+            .is_some_and(|entries| entries.len() < trace_limit);
+        let before = record.then(|| machine.observe_cpu());
+        let remaining = limit - used;
         let report = machine.run(RunRequest {
-            stop_at,
-            instruction_budget: u64::from(used < limit),
-            event_at: None,
+            stop_at: Some(VirtualAddress(stop_at_pc)),
+            instruction_budget: if record { remaining.min(1) } else { remaining },
+            event_at: inputs.peek().map(|input| input.time),
         });
-        if report.retired == 1 {
-            if entries.len() < trace_limit {
-                entries.push(TraceEntry {
-                    retired: before.time.retired(),
-                    pc: hex64(before.pc.0),
-                });
-            } else {
-                dropped += 1;
-            }
+        if let (Some(entries), Some(before)) = (trace.as_mut(), before)
+            && report.retired == 1
+        {
+            entries.push(TraceEntry {
+                retired: before.time.retired(),
+                pc: hex64(before.pc.0),
+            });
         }
         used += report.retired;
-        if report.exit != ExecutionExit::BudgetExhausted || used >= limit {
-            break report.exit;
+        match report.exit {
+            ExecutionExit::EventDue { .. } => {
+                let input = inputs.next().expect("scheduled controller input");
+                // Manifest validation restricts controller events to the M1 profile.
+                machine.set_controller(input.state);
+            }
+            ExecutionExit::BudgetExhausted if used < limit => (),
+            exit => break exit,
         }
     };
+    let dropped = trace.as_ref().map_or(0, |items| used - items.len() as u64);
     Execution {
         exit,
         used,
-        trace: Some(entries),
+        trace,
         dropped,
+        remaining_inputs: inputs.count(),
     }
 }
 
@@ -509,6 +522,14 @@ fn conclude(case: &Case, machine: &Machine, execution: Execution, result: &mut C
             "declared completion not reached: stopped with {reason} at {} after {} retired; no comparisons performed",
             hex64(cpu.pc.0),
             cpu.time.retired()
+        ));
+        return;
+    }
+    if execution.remaining_inputs != 0 {
+        result.outcome = Outcome::Error;
+        result.reason = Some(format!(
+            "declared completion reached before {} required controller input events",
+            execution.remaining_inputs
         ));
         return;
     }
@@ -599,7 +620,96 @@ fn compare(case: &Case, machine: &Machine, out: &mut Comparisons) {
                 .map(hex_bytes),
         );
     }
+    if let Some(expected) = case.expected.video.as_ref() {
+        let actual = machine.video_frame().ok().flatten();
+        check(
+            "video.width".into(),
+            expected.width.to_string(),
+            actual.map(|frame| frame.width.to_string()),
+        );
+        check(
+            "video.height".into(),
+            expected.height.to_string(),
+            actual.map(|frame| frame.height.to_string()),
+        );
+        compare_bytes(
+            "video.rgba5551_be",
+            &expected.pixels,
+            actual.map(|frame| frame.rgba5551_be.as_slice()),
+            &mut check,
+        );
+    }
+    if let Some(expected) = case.expected.audio.as_ref() {
+        let actual = machine.audio_samples();
+        check(
+            "audio.capture".into(),
+            "complete".into(),
+            actual.map(|batch| {
+                if batch.incomplete {
+                    "incomplete".into()
+                } else {
+                    "complete".into()
+                }
+            }),
+        );
+        check(
+            "audio.clock_hz".into(),
+            expected.clock_hz.to_string(),
+            actual.map(|batch| batch.clock_hz.to_string()),
+        );
+        check(
+            "audio.clocks_per_sample".into(),
+            expected.clocks_per_sample.to_string(),
+            actual.map(|batch| batch.clocks_per_sample.to_string()),
+        );
+        check(
+            "audio.frames".into(),
+            expected.frames.to_string(),
+            actual.map(|batch| batch.samples.len().to_string()),
+        );
+        let bytes: Option<Vec<_>> = actual.map(|batch| {
+            batch
+                .samples
+                .iter()
+                .flatten()
+                .flat_map(|sample| sample.to_be_bytes())
+                .collect()
+        });
+        compare_bytes(
+            "audio.samples_be",
+            &expected.pcm,
+            bytes.as_deref(),
+            &mut check,
+        );
+    }
+    if let Some(expected) = case.expected.last_controller_sample {
+        check(
+            "input.last_controller_sample".into(),
+            expected.to_string(),
+            machine
+                .last_controller_sample()
+                .map(|time| time.retired().to_string()),
+        );
+    }
     out.first_mismatch = out.mismatches.first().cloned();
+}
+
+fn compare_bytes(
+    field: &str,
+    expected: &ExpectedBytes,
+    actual: Option<&[u8]>,
+    check: &mut impl FnMut(String, String, Option<String>),
+) {
+    match expected {
+        ExpectedBytes::Exact(expected) => {
+            check(field.into(), hex_bytes(expected), actual.map(hex_bytes))
+        }
+        ExpectedBytes::Sha256(expected) => check(
+            format!("{field}.sha256"),
+            expected.clone(),
+            actual.map(|bytes| lower_hex(&Sha256::digest(bytes))),
+        ),
+    }
 }
 
 pub fn report(cases: Vec<CaseResult>) -> Report {
@@ -791,7 +901,7 @@ mod tests {
             trace_entries: 0,
         };
         let finish = |machine: &mut Machine| {
-            let execution = execute(machine, case.stop_at_pc, case.instruction_budget, 0);
+            let execution = execute(machine, case.stop_at_pc, case.instruction_budget, 0, &[]);
             let mut result = declared(&manifest, &case, budgets);
             conclude(&case, machine, execution, &mut result);
             (
@@ -809,7 +919,7 @@ mod tests {
         // Stop inside the first loop iteration, snapshot, finish, then restore
         // the completed machine to that boundary and finish again.
         let mut machine = load(&case, &program).unwrap();
-        let prefix = execute(&mut machine, case.stop_at_pc, 8, 0);
+        let prefix = execute(&mut machine, case.stop_at_pc, 8, 0, &[]);
         assert_eq!(prefix.exit, ExecutionExit::BudgetExhausted);
         assert_eq!(prefix.used, 8);
         let snapshot = machine.snapshot();

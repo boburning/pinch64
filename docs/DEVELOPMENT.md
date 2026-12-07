@@ -232,13 +232,12 @@ issue on the Project. Adding `status:ready`, `status:in-progress`, `status:revie
 or `status:verification` to an issue sets the matching Project Status, adds the
 issue to the Project if needed, and removes the issue's other `status:*` labels;
 the newest remaining status label wins. Labels on pull requests have no effect.
-The Project still owns status: labels are requests, not a second record. A label
-can be stale after someone moves the card directly or closes the issue, so read
-the Project where possible. To repeat a request whose label is already present,
-remove and re-add it. Backlog and Done have no labels. Done follows acceptance:
-the Project's built-in "Item closed" workflow sets it when an issue is closed after
-verification. Check the workflow run when a move does not appear; a failed or
-cancelled run means the Project was not updated.
+The Project owns status. To repeat a request whose label is already present,
+remove and re-add it. Backlog and Done have no labels. The Project's "Item
+closed" automation sets Done when an issue is closed after verification. On
+closure or when a label request finds a closed issue, the repository workflow
+preserves Done on the existing card and removes active status labels. Check the run and the Project when a requested move does
+not appear.
 
 The workflow reads `PROJECT_TOKEN` from the `project-board` environment, whose
 deployment branches are limited to `main`, so workflows on other branches cannot

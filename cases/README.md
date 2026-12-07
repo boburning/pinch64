@@ -88,6 +88,30 @@ change in field meaning or a new required field needs a new version; additive
 fields need either a new version or an explicit extension rule in this document.
 Pre-release versions may be retired rather than read forever.
 
+## Case manifest version 2
+
+Version 2 adds the required `m1` record for `m1-direct-test-load`. The other
+fields and validation rules above remain in effect. V1 files keep their original
+behavior. New device expectations contribute individual fields to the existing
+comparison result and count. Formats with unknown or duplicate members are
+rejected.
+
+- `controller_inputs` lists `{retired,buttons,x,y}` objects in strictly
+  increasing guest retirement order. Input is applied before executing the
+  instruction at that boundary. The command reports a non-pass when declared
+  completion comes before a remaining input.
+- `video` compares `width`, `height`, and the packed row-major RGBA5551 bytes.
+  Declare either `rgba5551_be` as hex byte pairs, or `sha256` of those bytes.
+- `audio` compares `clock_hz`, `clocks_per_sample`, the frame count, and the
+  signed stereo PCM. Declare either `samples` as signed 16-bit stereo pairs,
+  or `frames` and `sha256` of the interleaved big-endian pairs.
+- `last_controller_sample` compares the pre-instruction retirement position of
+  the last SI read request.
+
+The device capabilities are `m1.si-controller`, `m1.vi-rgba5551`, and
+`m1.ai-pcm`. They apply to the M1 diagnostic environment. A missing required
+scanout, audio batch or sample is an unavailable observation.
+
 ## Result: `pinch64-result` version 1
 
 `--format json` prints one document per invocation.
