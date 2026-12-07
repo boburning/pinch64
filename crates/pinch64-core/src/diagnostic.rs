@@ -80,7 +80,7 @@ impl Machine {
         let physical = entry
             .direct_physical(true)
             .ok_or(TestLoadError::InvalidEntry)?;
-        if !physical.0.is_multiple_of(4) || cartridge.read(physical, 4).is_none() {
+        if !physical.0.is_multiple_of(4) || cartridge.read_word(physical).is_none() {
             return Err(TestLoadError::InvalidEntry);
         }
         let mut machine = Self::new(entry);

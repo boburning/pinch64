@@ -78,9 +78,10 @@ impl CartridgeImage {
         &self.bytes
     }
 
-    pub(crate) fn read(&self, address: crate::PhysicalAddress, width: usize) -> Option<&[u8]> {
+    pub(crate) fn read_word(&self, address: crate::PhysicalAddress) -> Option<u32> {
         let start = usize::try_from(address.0.checked_sub(CARTRIDGE_ROM_BASE)?).ok()?;
-        self.bytes.get(start..start.checked_add(width)?)
+        let bytes = self.bytes.get(start..start.checked_add(4)?)?;
+        Some(u32::from_be_bytes(bytes.try_into().ok()?))
     }
 
     pub fn sha256(&self) -> [u8; 32] {

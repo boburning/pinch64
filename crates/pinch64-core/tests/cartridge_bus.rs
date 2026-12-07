@@ -13,15 +13,15 @@ fn image(last_instruction: u32, data: [u8; 8]) -> CartridgeImage {
     let words: [u32; 9] = [
         0x3c08_b000,      // lui t0, $b000
         0x3508_1030,      // ori t0, t0, $1030
-        0x9102_0000,      // lbu v0, 0(t0)
-        0x8503_0002,      // lh v1, 2(t0)
+        0x8d02_0000,      // lw v0, 0(t0)
         0x8d04_0004,      // lw a0, 4(t0)
-        0xdd05_0000,      // ld a1, 0(t0)
         0x3c09_9000,      // lui t1, $9000 (uncached KSEG0 alias)
         0x9d26_1034,      // lwu a2, $1034(t1)
+        0,                // nop
+        0,                // nop
         last_instruction, // deliberate unsupported ROM access
     ];
-    let mut bytes = vec![0; 0x103c];
+    let mut bytes = vec![0; 0x103a];
     bytes[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
     for (index, word) in words.into_iter().enumerate() {
         let at = 0x1000 + index * 4;
@@ -66,10 +66,8 @@ fn uncached_rom_fetch_and_load_use_the_same_normalized_bytes_after_restore() {
             }
         );
         let cpu = machine.observe_cpu();
-        assert_eq!(cpu.register(2), Some(0xab));
-        assert_eq!(cpu.register(3), Some(0xffff_ffff_ffff_8001));
+        assert_eq!(cpu.register(2), Some(0xffff_ffff_abcd_8001));
         assert_eq!(cpu.register(4), Some(0xffff_ffff_fedc_ba98));
-        assert_eq!(cpu.register(5), Some(0xabcd_8001_fedc_ba98));
         assert_eq!(cpu.register(6), Some(0x0000_0000_fedc_ba98));
         let before = machine.state_digest();
         assert_eq!(
@@ -92,7 +90,7 @@ fn uncached_rom_fetch_and_load_use_the_same_normalized_bytes_after_restore() {
 #[test]
 fn rom_reads_require_the_complete_range_and_entry_must_point_into_rom() {
     let mut machine = Machine::load_cartridge_test_program(
-        image(0xdd05_0008, [0; 8]), // ld a1, 8(t0), straddles the image end
+        image(0x8d05_0008, [0; 8]), // lw a1, 8(t0), straddles the image end
         VirtualAddress(0xffff_ffff_9000_1000),
     )
     .unwrap();
@@ -109,10 +107,36 @@ fn rom_reads_require_the_complete_range_and_entry_must_point_into_rom() {
         }
     );
     assert_eq!(machine.observe_cpu(), cpu);
-    for address in [ENTRY + 1, ENTRY + 0x3c, 0xb000_1000, 0xffff_ffff_a000_1000] {
+    for address in [ENTRY + 1, ENTRY + 0x38, 0xb000_1000, 0xffff_ffff_a000_1000] {
         assert!(matches!(
             Machine::load_cartridge_test_program(image(0, [0; 8]), VirtualAddress(address)),
             Err(TestLoadError::InvalidEntry)
         ));
+    }
+}
+
+#[test]
+fn unsupported_rom_load_widths_exit_without_reading_raw_lanes() {
+    let data = [0xab, 0xcd, 0x80, 1, 0xfe, 0xdc, 0xba, 0x98];
+    for (word, fault_address) in [
+        (0x9102_0000, ENTRY + 0x30), // lbu v0, 0(t0)
+        (0x8503_0002, ENTRY + 0x32), // lh v1, 2(t0), external PI lane quirk
+        (0xdd05_0000, ENTRY + 0x30), // ld a1, 0(t0)
+    ] {
+        let mut machine =
+            Machine::load_cartridge_test_program(image(word, data), VirtualAddress(ENTRY)).unwrap();
+        assert_eq!(run(&mut machine, 8).retired, 8);
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(fault_address),
+                    access: Access::Load,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
     }
 }

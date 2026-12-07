@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::cop0::Cop0;
-use crate::{
-    Access, DelaySlot, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
-    VirtualAddress,
-};
+use crate::{Access, DelaySlot, ExecutionExit, Machine, RunReport, RunRequest, VirtualAddress};
 use std::ops::Range;
 
 enum InstructionFlow {
@@ -134,7 +131,8 @@ impl Machine {
                 return self.conditional_branch(base as i64 > 0, true, signed, unsupported);
             }
             0x20 | 0x24 => {
-                let byte = self.read_data(address, 1)?[0];
+                let range = self.access_range(address, 1, Access::Load)?;
+                let byte = self.ram[range.start];
                 if opcode == 0x20 {
                     byte as i8 as i64 as u64
                 } else {
@@ -142,10 +140,8 @@ impl Machine {
                 }
             }
             0x21 | 0x25 => {
-                let bytes = self
-                    .read_data(address, 2)?
-                    .try_into()
-                    .expect("checked halfword range");
+                let range = self.access_range(address, 2, Access::Load)?;
+                let bytes = self.ram[range].try_into().expect("checked halfword range");
                 let halfword = u16::from_be_bytes(bytes);
                 if opcode == 0x21 {
                     halfword as i16 as i64 as u64
@@ -170,8 +166,8 @@ impl Machine {
                 return Ok(InstructionFlow::Sequential);
             }
             0x37 => {
-                let bytes = self
-                    .read_data(address, 8)?
+                let range = self.access_range(address, 8, Access::Load)?;
+                let bytes = self.ram[range]
                     .try_into()
                     .expect("checked doubleword range");
                 u64::from_be_bytes(bytes)
@@ -303,9 +299,16 @@ impl Machine {
 
     fn read_word(&self, address: VirtualAddress, access: Access) -> Result<u32, ExecutionExit> {
         let physical = self.access_address(address, 4, access)?;
-        if let Some(bytes) = self.read_memory(physical, 4) {
-            let bytes = bytes.try_into().expect("checked word range");
+        if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
+            let bytes = self.ram[range].try_into().expect("checked word range");
             return Ok(u32::from_be_bytes(bytes));
+        }
+        if let Some(value) = self
+            .cartridge
+            .as_ref()
+            .and_then(|rom| rom.read_word(physical))
+        {
+            return Ok(value);
         }
         if access == Access::Load
             && let Some(value) = self
@@ -316,18 +319,6 @@ impl Machine {
             return Ok(value);
         }
         Err(ExecutionExit::UnsupportedAddress { address, access })
-    }
-
-    fn read_memory(&self, physical: PhysicalAddress, width: usize) -> Option<&[u8]> {
-        self.observe_bytes(physical, width)
-            .or_else(|| self.cartridge.as_ref()?.read(physical, width))
-    }
-
-    fn read_data(&self, address: VirtualAddress, width: usize) -> Result<&[u8], ExecutionExit> {
-        let access = Access::Load;
-        let physical = self.access_address(address, width, access)?;
-        self.read_memory(physical, width)
-            .ok_or(ExecutionExit::UnsupportedAddress { address, access })
     }
 
     fn write_word(&mut self, address: VirtualAddress, value: u32) -> Result<(), ExecutionExit> {
