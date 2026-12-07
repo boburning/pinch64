@@ -455,7 +455,7 @@ Desktop: open an image, bind controllers, produce sound/video, pause/reset, pres
 
 Android: integrate system file access, surface recreation, background/resume, audio focus/device changes, controller/touch input, configuration changes, and recovery after process death. Recovery after process death is a persisted-session workflow, not preservation of an in-memory core.
 
-Exercise the native execution and platform boundaries early, then complete the Android product workflow after dependable desktop/libretro delivery. An early surface/lifecycle smoke result is not a claim that every Android recovery workflow is qualified.
+Prepare Android execution and platform boundaries early with suitable build/model/emulated checks on the PC or existing authorized test capacity. Native Android/device qualification belongs to the later Android product scope and does not gate current PC delivery. An emulated or partial surface/lifecycle result does not qualify physical-device behavior or every Android recovery workflow.
 
 Libretro: implement normal lifecycle, input/audio/video callbacks, serialization, controller devices, supported memory exposure, options with sensible defaults, and Vulkan negotiation. Respect frontend queue/synchronization, presentation, and save-persistence ownership. Probe required Vulkan capabilities through a real frontend before freezing the GPU feature profile.
 
@@ -471,7 +471,7 @@ All items are initially planned. A milestone closes on its stated scope and evid
 
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
-| M0-01 | Create the small workspace and host/core dependency boundaries | None | CPU diagnostic build has no GUI or native graphics dependency; exercise x86-64 and ARM64 compilation from the PC and identify target inputs. Cross-compilation does not claim native ARM64 execution, which is not a current progression gate. |
+| M0-01 | Create the small workspace and host/core dependency boundaries | None | CPU diagnostic build has no GUI or native graphics dependency; exercise x86-64 and ARM64 compilation on the PC or existing authorized build capacity and identify target inputs. Equivalent hosted build evidence needs no duplicate PC run. Cross-compilation does not claim native ARM64 execution, which is not a current progression gate. |
 | M0-02 | Define guest-state, address, time, operation, observation, and execution-exit contracts | M0-01 | Reset state and selected event ordering are reproducible; host objects and compiled artifacts are absent from authoritative serialized state. Define common safe exits, optional compiled coverage, and preservation of unfinished operations for the implemented subset. Define the D22 seam between deterministic guest progression and host-side measurement/quality intent without adding a controller or performance probes. This is contract work; it does not require a compiler or cache implementation. |
 | M0-03 | Build a minimal reference CPU/memory stepping seed, bounded execution, input recording, state digest, and snapshot harness | M0-02 | A tiny integer test program repeats identically and survives restore; the implemented subset is explicit. |
 | M0-04 | Create the minimal evidence/case manifest and structured result/comparison tools | M0-02 | Cases identify origin, expected observations, completion conditions, compared fields, and explicit outcomes; an incomplete, skipped, unsupported, or timed-out run cannot count as a pass. |
@@ -753,7 +753,7 @@ Measure:
 - Peak and sustained memory consumption.
 - Input-to-output latency.
 - Snapshot/restore/rollback cost.
-- Sustained Android behavior after warming up.
+- Sustained warmed-up Android behavior when its later host qualification is pursued; no Android run gates the current PC scope.
 - For D22/E16, acknowledged quality settings and changes, supported/absent metrics, transition and rollback cost, deadline/tail behavior, audio health, quality recovery, and comparable Auto versus fixed-quality results. Record power/mode and scene changes so cold/transient pressure is not confused with steady-state capacity.
 
 For developer tooling, measure the time and information needed to reproduce, localize, explain, and validate actual failures, along with subsystem build latency and diagnostic usefulness. An AI-development speedup remains a hypothesis until measured. Preserve correctness coverage when comparing workflows; faster runs achieved by skipping comparisons or silently using fallback are not improvements in the claimed task.

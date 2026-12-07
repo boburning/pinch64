@@ -15,9 +15,11 @@ qualified PC paths. The owner has a PC and Steam Deck; Steam Deck testing is
 optional, and no other test-device availability is assumed.
 
 Preserve portability through explicit contracts, capability checks, cross-builds,
-and useful simulated/emulated execution on the PC. Record compilation, emulated
-execution, actual native execution, adapter/driver checks, and performance as
-different evidence. Neither a cross-build nor a PC resource-limit experiment
+and useful simulated/emulated execution. Build and emulated checks may use the PC
+or existing authorized CI/test capacity; equivalent evidence needs no duplicate
+run on the owner's PC. Record compilation, emulated execution, actual native
+execution, adapter/driver checks, and performance as different evidence.
+Neither a cross-build nor a PC resource-limit experiment
 establishes native ARM64, handheld graphics, or handheld performance support.
 Standard already-authorized CI/build/test automation remains available; it does
 not create a requirement for another physical host or device lab.
