@@ -349,11 +349,14 @@ Hardware measurements remain outstanding.
 - Store rounding, FS, enables, current causes and sticky flags with the
   guest machine. Translate helper exceptions by meaning and apply guest
   operation rules. Computational and conversion operations that update
-  Cause record their current exception. MOV, loads, stores and register
-  transfers preserve Cause. Disabled exceptions accumulate in Flags. Enabled exceptions preserve the
-  destination and take a guest exception. E has no enable or sticky flag,
-  clears the other Cause bits, and takes a guest exception. Include the raw FPR and control bits in
-  guest snapshots when their implementation arrives.
+  Cause replace it with the current operation's exceptions. MOV, loads,
+  stores and FPR data transfers preserve Cause. CTC1 can write Cause and
+  Flags and can trigger an exception. Disabled exceptions accumulate in
+  Flags. Enabled exceptions preserve the destination and take a guest
+  exception. When an operation raises E, it clears the other Cause bits and
+  takes a guest exception. E has no enable or sticky flag. Include the raw
+  FPR and control bits in guest snapshots when their implementation arrives.
+
 
 ## Versions, provenance, and patches
 
