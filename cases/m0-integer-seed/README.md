@@ -41,8 +41,9 @@ header, RSP, RDP, VI, AI, PI, SI or interrupt behavior is involved.
 | --- | --- |
 | Memory | RDRAM physical `0x00000000`–`0x00003FFF` must exist. The program is copied to physical `0x00001000`–`0x0000108B`. |
 | Entry | PC = `0xFFFFFFFF_A0001000`: KSEG1 `0xA0001000` in 32-bit addressing, sign-extended to 64 bits. |
-| CPU mode | Kernel mode with 32-bit addressing (`Status.KX = 0`). Interrupts are not taken. No TLB entry is needed. |
-| Registers | The program writes every register it reads, except r0. Other GPRs, HI/LO and the initial contents of physical `0x00002000`–`0x0000200F` do not affect any declared observation. |
+| Byte order | Big-endian: `Config.BE = 1`, the VR4300 cold-reset default. Instruction decoding and the byte observations depend on it. `Status.RE` only reverses user-mode order, so it does not apply in kernel mode. |
+| CPU mode | Kernel mode with 32-bit addressing (`Status.KX = 0`). 64-bit operations are still valid, because the VR4300 always allows them in kernel mode (see [Basis](#basis-and-evidence-class)). Interrupts are not taken. No TLB entry is needed. |
+| Registers and memory | The program writes every register it reads, except r0. Other GPRs, HI/LO, other COP0 state (such as `Status.BEV/EXL/ERL/IE`) and RDRAM outside the program do not affect a correct run's declared observations. The loader must still set all of them deterministically, because state digests and snapshot identity depend on them. That is an M0-03 loader decision, not a property of this case. |
 | External input | None. |
 
 KSEG1 is unmapped and uncached, so instruction fetches and data accesses go
@@ -50,25 +51,35 @@ directly to RDRAM. The result therefore does not depend on a cache model.
 
 ## Instruction subset
 
-`LUI`, `ORI`, `ADDIU`, `ADDU`, `NOR`, `SLL` (including the canonical `NOP`,
-word `0x00000000`), `SRL`, `SRA`, `SLT`, `SLTU`, `SW`, `SB`, `LW`, `LB`, `LBU`,
-`BNE`, `BEQ`.
+Executed before completion (16 instructions): `LUI`, `ORI`, `ADDIU`, `ADDU`,
+`NOR`, `SLL`, `SRL`, `SRA`, `SLT`, `SLTU`, `SW`, `SB`, `LW`, `LB`, `LBU`, `BNE`.
+
+The program also contains `BEQ` and the canonical `NOP` (word `0x00000000`).
+They form the parking loop at `done`, which is never executed before the
+completion boundary. This case therefore does **not** cover them.
 
 All of these are MIPS I instructions. The case still requires MIPS III 64-bit
 GPR behavior: 32-bit results are sign-extended into 64-bit registers. It also
-covers one taken/not-taken branch delay slot loop, big-endian byte addressing
-within a word, and discarded writes to r0. The program takes no exceptions. It
+covers one `BNE` delay-slot loop (taken nine times, then not taken),
+big-endian byte addressing within a word, and one discarded write to r0. The
+program takes no exceptions. It
 contains no multiply/divide, 64-bit doubleword operation, COP0/COP1 access, cache
 operation, unaligned access, self-modifying code or branch-likely instruction.
 
 ## Completion condition
 
-The case completes when the CPU is **about to execute** the instruction at
-`done`: PC = `0xFFFFFFFF_A0001084`, reached by sequential flow, not through a
-branch or a delay slot. Exactly **69** instructions have retired at that point,
-including the 10 executed delay-slot instructions. The instruction at `done`
-loops forever, so execution that misses the completion boundary consumes its
-budget and must not count as a pass.
+The case completes at the **first** time the CPU is about to execute the
+instruction at the full 64-bit virtual PC `0xFFFFFFFF_A0001084` (`done`). That
+point is reached by sequential flow, not through a branch or a delay slot.
+Exactly **69** instructions have retired by then, including the 10 executed
+delay-slot instructions.
+
+- Any exception before that point is a non-pass.
+- A run that reaches the same physical address through another segment, for
+  example KSEG0 `0x80001084` after a spurious exception re-enters the program,
+  does not satisfy the condition.
+- The instruction at `done` loops forever, so execution that misses the
+  completion boundary consumes its budget and must not count as a pass.
 
 Guest cycles and the COP0 `Count` register are **not** expected observations.
 Uncached RDRAM fetch timing and pipeline behavior are outside this case.
@@ -103,12 +114,16 @@ Expected values at the completion boundary. Registers are full 64-bit values.
 
 Other GPRs are not written and are not compared.
 
-| Physical address | Expected word | Derivation |
-| --- | --- | --- |
-| `0x00002000` | `0x00000037` | `SW` of the sum. |
-| `0x00002004` | `0x80000000` | `SW` stores the low 32 bits of r13. |
-| `0x00002008` | `0x11AA3344` | `SW 0x11223344`, then `SB 0xAA` at byte offset 1, which is the second most significant byte. |
-| `0x0000200C` | `0x0000600D` | Completion sentinel. |
+Memory is specified as bytes in ascending physical-address order, independent of
+any host storage layout. The word column is the same four bytes read as a
+big-endian word.
+
+| Physical address | Bytes (ascending) | Big-endian word | Derivation |
+| --- | --- | --- | --- |
+| `0x00002000` | `00 00 00 37` | `0x00000037` | `SW` of the sum. |
+| `0x00002004` | `80 00 00 00` | `0x80000000` | `SW` stores the low 32 bits of r13. |
+| `0x00002008` | `11 AA 33 44` | `0x11AA3344` | `SW 0x11223344`, then `SB 0xAA` at byte offset 1, which is the second most significant byte. |
+| `0x0000200C` | `00 00 60 0D` | `0x0000600D` | Completion sentinel. |
 
 `0x00001000`–`0x0000108B` still holds `program.bin` unchanged. The program
 takes no exception, so it reaches the completion boundary without an exception
@@ -129,17 +144,29 @@ virtual-address map for 32-bit kernel mode:
   zero-extends its immediate. BNE (A-48) branches "after the instruction in the
   delay slot is executed". The SRL/SRA/ADDIU/ADDU "word value" preconditions
   (bits 63..31 equal) hold for every operand this program uses. Read from the
-  copy at <https://www.cs.cmu.edu/afs/cs/academic/class/15740-f97/public/doc/mips-isa.pdf>.
-- NEC *VR4300, VR4305, VR4310 64-Bit Microprocessor User's Manual*, document
-  U10504EJ7V0UM00, 7th edition (2000). The following sections apply:
+  copy at <https://www.cs.cmu.edu/afs/cs/academic/class/15740-f97/public/doc/mips-isa.pdf>
+  (file SHA-256 `f1e212bfeb9a4bd3e88f91c96a961c509078419eedd231664bbd3f657f58181c`).
+- NEC *VR4300, VR4305, VR4310 64-Bit Microprocessor User's Manual*, 7th edition
+  (2000). The cover reads Document No. U10504EJ7V0UMJ1; page footers read
+  U10504EJ7V0UM00. The following sections apply:
   - §1.4.4 and Figure 1-4: big-endian byte 0 is the most significant byte (p. 41).
   - §3.2.3: every jump/branch has one delay slot.
-  - §3.2 also notes that the VR4300 interlocks a load result used by the next
-    instruction. This program never does that.
+  - §3.2.1, "Scheduling a Load Delay Slot" (p. 61): the VR4300 interlocks a load
+    result used by the next instruction. This program never does that.
+  - §5.4.6, Config register `BE` (p. 153): big-endian is the cold-reset default.
+    The "Inverting Endian" text (p. 170) adds that `Status.RE` affects only user
+    mode.
+  - §6.3.5, Status register `KX` (p. 166, repeated on p. 169): "64-bit operation
+    is always valid in Kernel mode." KX selects only 64-bit *addressing*.
   - Chapter 5, Table 5-3 (p. 136) and the kseg1 description (p. 137): kseg1
     `0xA0000000`–`0xBFFFFFFF` is unmapped, the physical address is the virtual
     address minus `0xA0000000`, and caches are disabled.
-  - Chapter 16, "CPU Instruction Set Details".
+  - Chapter 16, "CPU Instruction Set Details". It gives separate "32" and "64"
+    operation forms; for example, its 32-bit ADDIU form does not mention
+    sign extension. In kernel mode the "64" forms apply, by §6.3.5 above, and
+    they match the MIPS IV sign-extension rules used here. The apparent conflict
+    is resolved by that reading; the hardware behavior is not independently
+    measured.
 
   Read from the Bitsavers mirror
   <https://bitsavers.mirrorservice.org/components/nec/mips/Vr4300-um_200008.pdf>
@@ -155,7 +182,9 @@ hardware evidence.
   produced the same 35 words as the hand encoding from the instruction formats.
 - **Behavior.** Unicorn 2.1.1, a QEMU-derived emulator in MIPS32 big-endian mode,
   ran the binary from KSEG1. Unwritten registers started with nonzero values, and
-  the result area started as `0xEE` bytes. Unicorn agreed with the low 32 bits of
+  the result area started as `0xEE` bytes. The script is recorded in the
+  description of [PR #50](https://github.com/boburning/pinch64/pull/50) and is
+  not retained in the repository. Unicorn agreed with the low 32 bits of
   every expected register, all four result words, the unchanged program bytes,
   and the 69 retired instructions before `done`. MIPS32 mode does not check the
   upper 32 bits of each register; those remain hand-derived from the MIPS III
@@ -170,4 +199,5 @@ hardware evidence.
   Hardware or a hardware-validated test ROM can strengthen them later.
 - The machine-readable case manifest arrives with M0-04. Until then, these tables
   are the reviewed source for its expected observations. Do not replace them
-  with Pinch64 output.
+  with Pinch64 output. When the manifest lands, keep one authoritative copy of
+  the values and let the other refer to it.
