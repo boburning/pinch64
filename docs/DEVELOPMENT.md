@@ -143,6 +143,21 @@ by NEC VR4300 User's Manual U10504EJ7V0UM00 §§1.4.4, 3.2.3, and 5.2.6. The
 covered load/store/fetch range is the checked RAM window. The reference backend
 returns an explicit exit for instructions or addresses outside its subset.
 
+### Diagnostic cases and results
+
+```sh
+cargo run --locked -p pinch64-headless -- case run cases/m0-integer-seed/case.json
+cargo run --locked -p pinch64-headless -- case run --format json cases/m0-integer-seed/mismatch-control.json
+cargo test --locked -p pinch64-headless --test cases
+```
+
+`pinch64 case run` loads `pinch64-case` manifests, executes each through the
+reference core, and reports one explicit outcome per case in text or the stable
+`pinch64-result` JSON. The negative control must fail at its first mismatch.
+[cases/README.md](../cases/README.md) defines both formats, the outcomes, budgets,
+exit status, and compatibility rules. A case README owns the derivation of its
+expected values; never regenerate them from Pinch64 output.
+
 ### Instructions, capabilities, and handoff
 
 AGENTS.md remains the shared policy. CLAUDE.md imports it using the supported

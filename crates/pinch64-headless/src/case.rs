@@ -1,0 +1,367 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Case manifest format `pinch64-case` version 1. See `cases/README.md`.
+
+use serde::Deserialize;
+use serde::de::{self, Deserializer};
+use std::fmt;
+use std::path::{Component, Path, PathBuf};
+
+pub const CASE_FORMAT: &str = "pinch64-case";
+pub const CASE_VERSION: u64 = 1;
+
+/// A validated case ready to run. Paths are resolved against the manifest.
+#[derive(Debug)]
+pub struct Case {
+    pub id: String,
+    pub expectation_basis: ExpectationBasis,
+    pub program_path: PathBuf,
+    pub program_sha256: String,
+    pub environment: Environment,
+    pub load_physical: u32,
+    pub entry_pc: u64,
+    pub backend: String,
+    pub capabilities: Vec<String>,
+    pub stop_at_pc: u64,
+    pub instruction_budget: u64,
+    pub expected: Expected,
+}
+
+#[derive(Debug, Default)]
+pub struct Expected {
+    pub retired: Option<u64>,
+    pub registers: Vec<(u8, u64)>,
+    pub memory: Vec<(u32, Vec<u8>)>,
+}
+
+impl Expected {
+    pub fn count(&self) -> usize {
+        usize::from(self.retired.is_some()) + self.registers.len() + self.memory.len()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExpectationBasis {
+    HardwareMeasured,
+    DocumentationDerived,
+    IndependentlyCrossChecked,
+    Inferred,
+    RegressionOnly,
+}
+
+impl ExpectationBasis {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HardwareMeasured => "hardware-measured",
+            Self::DocumentationDerived => "documentation-derived",
+            Self::IndependentlyCrossChecked => "independently-cross-checked",
+            Self::Inferred => "inferred",
+            Self::RegressionOnly => "regression-only",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Environment {
+    /// `Machine::load_test_program`: direct load, not cartridge boot.
+    M0DirectTestLoad,
+}
+
+impl Environment {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::M0DirectTestLoad => "m0-direct-test-load",
+        }
+    }
+}
+
+/// Why a manifest could not become a runnable case. Always an `error` outcome.
+#[derive(Debug)]
+pub struct CaseError(pub String);
+
+impl fmt::Display for CaseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn invalid(message: impl Into<String>) -> CaseError {
+    CaseError(message.into())
+}
+
+// Version 1 rejects unknown fields: it declares no ignorable extensions.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManifestV1 {
+    #[allow(dead_code)]
+    format: String,
+    #[allow(dead_code)]
+    version: u64,
+    id: String,
+    #[allow(dead_code)]
+    description: String,
+    origin: Origin,
+    content: Content,
+    initial_state: InitialState,
+    requires: Requires,
+    completion: Completion,
+    expected: ExpectedV1,
+    comparison: Comparison,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Origin {
+    #[allow(dead_code)]
+    source: String,
+    #[allow(dead_code)]
+    license: String,
+    #[allow(dead_code)]
+    provenance: String,
+    expectation_basis: ExpectationBasis,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Content {
+    program: String,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InitialState {
+    environment: Environment,
+    load_physical: Hex<u32>,
+    entry_pc: Hex<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Requires {
+    backend: String,
+    capabilities: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Completion {
+    stop_at_pc: Hex<u64>,
+    instruction_budget: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedV1 {
+    retired: Option<u64>,
+    #[serde(default)]
+    registers: Vec<RegisterV1>,
+    #[serde(default)]
+    memory: Vec<MemoryV1>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegisterV1 {
+    gpr: u8,
+    value: Hex<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryV1 {
+    physical: Hex<u32>,
+    bytes: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Comparison {
+    /// Every declared observation must equal its expectation exactly.
+    Exact,
+}
+
+/// A `0x`-prefixed hexadecimal string. JSON numbers cannot carry all 64-bit values.
+struct Hex<T>(T);
+
+impl<'de> Deserialize<'de> for Hex<u64> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        parse_hex(&text, 16).map(Hex).ok_or_else(|| {
+            de::Error::custom(format!("expected 0x-prefixed 64-bit hex, got {text:?}"))
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Hex<u32> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        parse_hex(&text, 8)
+            .and_then(|value| u32::try_from(value).ok())
+            .map(Hex)
+            .ok_or_else(|| {
+                de::Error::custom(format!("expected 0x-prefixed 32-bit hex, got {text:?}"))
+            })
+    }
+}
+
+fn parse_hex(text: &str, max_digits: usize) -> Option<u64> {
+    let digits = text.strip_prefix("0x")?.replace('_', "");
+    if digits.is_empty() || digits.len() > max_digits {
+        return None;
+    }
+    u64::from_str_radix(&digits, 16).ok()
+}
+
+/// Hex byte pairs, optionally separated by spaces, in ascending address order.
+fn parse_bytes(text: &str) -> Option<Vec<u8>> {
+    if text.split_whitespace().any(|token| token.len() % 2 != 0) {
+        return None;
+    }
+    let digits: String = text.split_whitespace().collect();
+    if digits.is_empty() {
+        return None;
+    }
+    (0..digits.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(digits.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// Read and validate a manifest. Format identity and version are checked before
+/// the version-specific fields, so a newer manifest is reported as such.
+pub fn load(manifest: &Path) -> Result<Case, CaseError> {
+    let text = std::fs::read_to_string(manifest)
+        .map_err(|error| invalid(format!("cannot read manifest: {error}")))?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| invalid(format!("malformed manifest JSON: {error}")))?;
+    match value.get("format").and_then(|f| f.as_str()) {
+        Some(CASE_FORMAT) => {}
+        Some(other) => {
+            return Err(invalid(format!(
+                "unknown case format {other:?}; expected {CASE_FORMAT:?}"
+            )));
+        }
+        None => return Err(invalid("manifest has no string \"format\" field")),
+    }
+    match value.get("version").and_then(|v| v.as_u64()) {
+        Some(CASE_VERSION) => {}
+        Some(other) => {
+            return Err(invalid(format!(
+                "unsupported {CASE_FORMAT} version {other}; this build reads version {CASE_VERSION}"
+            )));
+        }
+        None => return Err(invalid("manifest has no integer \"version\" field")),
+    }
+    let parsed: ManifestV1 = serde_json::from_value(value)
+        .map_err(|error| invalid(format!("invalid {CASE_FORMAT} v1 manifest: {error}")))?;
+    validate(manifest, parsed)
+}
+
+fn validate(manifest: &Path, m: ManifestV1) -> Result<Case, CaseError> {
+    if m.id.is_empty() {
+        return Err(invalid("case id is empty"));
+    }
+    let relative = Path::new(&m.content.program);
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+    {
+        return Err(invalid(
+            "content.program must be a relative path inside the manifest directory",
+        ));
+    }
+    let digest = m.content.sha256.to_ascii_lowercase();
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid("content.sha256 must be 64 hex digits"));
+    }
+
+    let mut expected = Expected {
+        retired: m.expected.retired,
+        ..Expected::default()
+    };
+    for register in m.expected.registers {
+        if register.gpr > 31 {
+            return Err(invalid(format!(
+                "GPR index {} is outside r0-r31",
+                register.gpr
+            )));
+        }
+        if expected
+            .registers
+            .iter()
+            .any(|(gpr, _)| *gpr == register.gpr)
+        {
+            return Err(invalid(format!("GPR r{} is listed twice", register.gpr)));
+        }
+        expected.registers.push((register.gpr, register.value.0));
+    }
+    for memory in m.expected.memory {
+        let bytes = parse_bytes(&memory.bytes).ok_or_else(|| {
+            invalid(format!(
+                "memory bytes at 0x{:08X} must be hex byte pairs",
+                memory.physical.0
+            ))
+        })?;
+        expected.memory.push((memory.physical.0, bytes));
+    }
+    if expected.count() == 0 {
+        return Err(invalid(
+            "no expected observations: an empty comparison set cannot pass",
+        ));
+    }
+    let Comparison::Exact = m.comparison;
+
+    let directory = manifest.parent().unwrap_or(Path::new(""));
+    Ok(Case {
+        id: m.id,
+        expectation_basis: m.origin.expectation_basis,
+        program_path: directory.join(relative),
+        program_sha256: digest,
+        environment: m.initial_state.environment,
+        load_physical: m.initial_state.load_physical.0,
+        entry_pc: m.initial_state.entry_pc.0,
+        backend: m.requires.backend,
+        capabilities: m.requires.capabilities,
+        stop_at_pc: m.completion.stop_at_pc.0,
+        instruction_budget: m.completion.instruction_budget,
+        expected,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hex_within_declared_width() {
+        assert_eq!(
+            parse_hex("0xFFFFFFFFA0001000", 16),
+            Some(0xffff_ffff_a000_1000)
+        );
+        assert_eq!(
+            parse_hex("0xffff_ffff_a000_1000", 16),
+            Some(0xffff_ffff_a000_1000)
+        );
+        assert_eq!(parse_hex("0x1_0000_0000_0000_0000", 16), None);
+        assert_eq!(parse_hex("FFFF", 16), None);
+        assert_eq!(parse_hex("0x", 16), None);
+        assert_eq!(parse_hex("0x1g", 16), None);
+    }
+
+    #[test]
+    fn parses_ordered_bytes() {
+        assert_eq!(
+            parse_bytes("11 AA 33 44"),
+            Some(vec![0x11, 0xaa, 0x33, 0x44])
+        );
+        assert_eq!(parse_bytes("0000600d"), Some(vec![0, 0, 0x60, 0x0d]));
+        assert_eq!(parse_bytes("1 2"), None);
+        assert_eq!(parse_bytes("123"), None);
+        assert_eq!(parse_bytes(""), None);
+        assert_eq!(parse_bytes("zz"), None);
+    }
+}

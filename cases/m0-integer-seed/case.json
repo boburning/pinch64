@@ -1,0 +1,140 @@
+{
+  "format": "pinch64-case",
+  "version": 1,
+  "id": "m0-integer-seed",
+  "description": "Original MIPS III integer seed program: sign extension, a BNE delay-slot loop, big-endian byte lanes and a discarded r0 write. See README.md.",
+  "origin": {
+    "source": "authored for Pinch64",
+    "license": "GPL-3.0-or-later",
+    "provenance": "README.md",
+    "expectation_basis": "documentation-derived"
+  },
+  "content": {
+    "program": "program.bin",
+    "sha256": "bced230f971319f35d2e1ba2a22b1481363cf31a76c929c65eb8942f67c3c06c"
+  },
+  "initial_state": {
+    "environment": "m0-direct-test-load",
+    "load_physical": "0x00001000",
+    "entry_pc": "0xFFFFFFFFA0001000"
+  },
+  "requires": {
+    "backend": "reference",
+    "capabilities": [
+      "cpu.reference-interpreter",
+      "environment.m0-direct-test-load"
+    ]
+  },
+  "completion": {
+    "stop_at_pc": "0xFFFFFFFFA0001084",
+    "instruction_budget": 1000
+  },
+  "expected": {
+    "retired": 69,
+    "registers": [
+      {
+        "gpr": 0,
+        "value": "0x0000000000000000"
+      },
+      {
+        "gpr": 2,
+        "value": "0x00000000000000AA"
+      },
+      {
+        "gpr": 3,
+        "value": "0x0000000000000044"
+      },
+      {
+        "gpr": 4,
+        "value": "0x0000000011223344"
+      },
+      {
+        "gpr": 5,
+        "value": "0xFFFFFFFFFFFFFFAA"
+      },
+      {
+        "gpr": 6,
+        "value": "0x0000000011AA3344"
+      },
+      {
+        "gpr": 7,
+        "value": "0xFFFFFFFFFFFFFFAA"
+      },
+      {
+        "gpr": 8,
+        "value": "0xFFFFFFFFA0002000"
+      },
+      {
+        "gpr": 9,
+        "value": "0x0000000000000000"
+      },
+      {
+        "gpr": 10,
+        "value": "0x0000000000000037"
+      },
+      {
+        "gpr": 11,
+        "value": "0x000000000000000A"
+      },
+      {
+        "gpr": 12,
+        "value": "0x000000007FFFFFFF"
+      },
+      {
+        "gpr": 13,
+        "value": "0xFFFFFFFF80000000"
+      },
+      {
+        "gpr": 14,
+        "value": "0xFFFFFFFFFFFFFFFF"
+      },
+      {
+        "gpr": 15,
+        "value": "0xFFFFFFFFFFFFFFFE"
+      },
+      {
+        "gpr": 16,
+        "value": "0x0000000008000000"
+      },
+      {
+        "gpr": 17,
+        "value": "0xFFFFFFFFF8000000"
+      },
+      {
+        "gpr": 18,
+        "value": "0x0000000000000001"
+      },
+      {
+        "gpr": 19,
+        "value": "0x0000000000000000"
+      },
+      {
+        "gpr": 20,
+        "value": "0x0000000000000001"
+      },
+      {
+        "gpr": 23,
+        "value": "0x000000000000600D"
+      }
+    ],
+    "memory": [
+      {
+        "physical": "0x00002000",
+        "bytes": "00 00 00 37"
+      },
+      {
+        "physical": "0x00002004",
+        "bytes": "80 00 00 00"
+      },
+      {
+        "physical": "0x00002008",
+        "bytes": "11 AA 33 44"
+      },
+      {
+        "physical": "0x0000200C",
+        "bytes": "00 00 60 0D"
+      }
+    ]
+  },
+  "comparison": "exact"
+}
