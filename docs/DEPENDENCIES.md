@@ -1,8 +1,10 @@
 # Dependencies and provenance
 
-Pinch64 is at repository bootstrap. No Cargo manifest, lockfile, or native
-integration exists yet. Planned choices and candidates below are not claims of
-installation or qualification. M0-05 records the first adopted inputs.
+The M0 Cargo workspace and lockfile record the core and headless packages.
+The [development guide](DEVELOPMENT.md#bootstrap-and-build-inputs) documents
+the pinned toolchain and linker inputs. The remaining choices below describe
+planned integrations and candidates. M0-05 records adopted inputs and fixture
+provenance.
 
 Choose dependencies to reduce the engineering Pinch64 must own while preserving
 its machine, host, privacy, and distribution contracts. Evaluate maintenance,

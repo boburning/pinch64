@@ -3,9 +3,9 @@
 A Rust N64 emulator being built around dependable defaults, deterministic guest
 execution, and one shared core for desktop, Android, libretro, and headless tools.
 
-**Status: planning and repository bootstrap.** There is no emulator executable,
-playable build, or compatibility claim yet. The initial `Required` CI check covers
-repository hygiene only. The first implementation assignment is M0.
+**Status: M0 headless workspace.** The `pinch64` executable reports its build
+version and command help. Guest execution and compatibility evidence follow in
+later work packages. `Required` covers repository hygiene and Rust checks.
 
 [Project board](https://github.com/users/boburning/projects/3) ·
 [Implementation issues](https://github.com/boburning/pinch64/issues) ·
@@ -105,9 +105,11 @@ requested native high reasoning effort, applicable checks, and a guarded PR merg
 Testing must establish behavior with independent expectations and reproducible
 failures; arbitrary coverage targets and exhaustive per-PR matrices are excluded.
 
-There is no Cargo workspace to build yet. Repository hygiene can be checked with
-`git diff --check` and `python3 -m json.tool renovate.json`. M0 will document the
-real build and diagnostic commands alongside their implementation.
+From a fresh checkout with Rustup and the platform linker available, run
+`cargo build --locked -p pinch64-headless` and
+`cargo run --locked -p pinch64-headless -- --version`. See the
+[setup and checks](docs/DEVELOPMENT.md#bootstrap-and-build-inputs) for native
+prerequisites, required CI commands, and the ARM64 cross-build.
 
 ## License and provenance
 

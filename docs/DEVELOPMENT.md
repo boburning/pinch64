@@ -7,17 +7,55 @@ and implementation choices.
 
 ## Bootstrap and build inputs
 
-The initial repository contains contracts, planning, and setup configuration.
-Its `Required` job checks repository hygiene, not emulation. M0-01 establishes the
-Rust workspace, pinned stable toolchain, lockfile, supported commands, and actual
-build/lint/test checks. Add commands here when they exist and have been exercised.
-Do not add a placeholder Cargo build or claim a scaffold runs games.
+The Cargo workspace contains `crates/pinch64-core` for shared guest machine
+code and `crates/pinch64-headless` for the command-line adapter. The adapter
+links the core. Files, command arguments and result presentation belong to the
+adapter. The workspace uses the standard library and has no external Cargo
+packages. `Cargo.lock` tracks the resolved workspace graph.
 
-Keep the reference/headless diagnostic slice usable without compiler, GPU, or UI
-dependencies. Add host prerequisites at the milestone that needs them. Pin build
-inputs and action commits, verify with lockfiles, and update related compatibility
-inputs together. Reuse Cargo and supported dependency tooling before introducing
-custom orchestration. See [DEPENDENCIES.md](DEPENDENCIES.md).
+Use Rustup from [the official Rust installer](https://rustup.rs/). On Linux, the
+native GNU build uses a C linker driver (`cc`), binutils, and the host C library
+development files. Debian's `build-essential` provides these inputs on the
+x86-64 Debian 13 cloud baseline. Git supplies the checkout. Python 3 is used by
+the Renovate configuration syntax check in CI.
+
+For a new Linux environment, install Rustup noninteractively with
+`sh rustup-init.sh -y --profile minimal --default-toolchain none` after
+[downloading the installer](https://sh.rustup.rs). Add its `bin` directory to
+`PATH` (normally `. "$HOME/.cargo/env"`). From the checkout root,
+`rustup toolchain install --no-self-update` installs the Rust version, Cargo,
+rustfmt, and Clippy selected by
+`rust-toolchain.toml`. First-time setup needs access to the Rustup installer and
+`static.rust-lang.org`. After installation, the current locked build also works
+with Cargo's `--offline` flag.
+
+```sh
+rustup toolchain install --no-self-update
+cargo build --locked -p pinch64-headless
+cargo run --locked -p pinch64-headless -- --version
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo tree --locked -p pinch64-headless -e features
+```
+
+For an ARM64 Linux compilation check from the same x86-64 checkout, install
+Rust's AArch64 musl target and link via the bundled LLVM linker and target
+startup objects. `readelf` from binutils identifies the linked executable.
+This command records cross-compilation and linking evidence.
+
+```sh
+rustup target add aarch64-unknown-linux-musl
+RUSTFLAGS='-C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes' \
+  cargo build --locked -p pinch64-headless --target aarch64-unknown-linux-musl
+readelf -h target/aarch64-unknown-linux-musl/debug/pinch64
+```
+
+Keep the reference/headless diagnostic slice independent of compiler, GPU,
+and UI packages. Add host prerequisites at the milestone that needs them.
+Pin build inputs and action commits, verify with lockfiles, and update related
+compatibility inputs together. Reuse Cargo and supported dependency tooling.
+See [DEPENDENCIES.md](DEPENDENCIES.md).
 
 For dependency and infrastructure work, follow the [agent workflow](DEPENDENCIES.md#agent-workflow)
 before introducing a mechanism. Keep ordinary selection rationale in its PR;
@@ -75,8 +113,7 @@ This is staged acceptance of the existing M0 work packages. It creates no forwar
 dependency from M0-01 to the later diagnostic packages, no required demonstration
 on every AI provider, and no repeated cold setup on every PR. Recheck the affected
 setup when its inputs change. Record the actual host, commit, commands, results,
-and remaining limits in the existing PR/issue. Until the workspace exists, the
-bootstrap hygiene checks are not proof that this execution workflow works.
+and remaining limits in the existing PR/issue.
 
 ### Instructions, capabilities, and handoff
 
@@ -308,10 +345,10 @@ self-approval quota, general receipt framework, or separate paid review service.
 ## CI and merge contract
 
 Keep a stable `Required` result for every PR. Never path-filter the entire required
-workflow into absence. The bootstrap job establishes hygiene only. As executable
-work lands, add the actual selected checks and a fail-closed aggregate if needed:
-failed, canceled, missing, selection-failed, or unexpectedly skipped selected work
-must not become success. Deliberately unnecessary jobs may be skipped according
+workflow into absence. The required job runs hygiene, Rust formatting, lint,
+headless build, and workspace tests. As the checks grow, use a fail-closed
+aggregate if needed. Failed, canceled, missing, selection-failed, or unexpectedly
+skipped selected work must prevent success. Deliberately unnecessary jobs may be skipped according
 to the declared selection. Unknown/shared inputs select their affected consumers
 conservatively. Test selection logic when it becomes consequential; do not build
 a selector framework for a documentation-only repository.

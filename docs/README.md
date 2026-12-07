@@ -1,7 +1,8 @@
 # Documentation
 
-Pinch64 is at repository bootstrap. These documents describe approved scope and
-development contracts; they do not establish implemented or qualified behavior.
+Pinch64 is establishing the M0 headless workspace. The development guide
+describes the available build. The plan and architecture record approved scope
+and development contracts.
 
 | Document | Purpose |
 | --- | --- |
