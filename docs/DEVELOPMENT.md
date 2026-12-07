@@ -167,7 +167,11 @@ JALR writes its selected link register and executes the slot before
 transferring. See MIPS IV rev. 3.2 Appendix A and NEC VR4300 User's Manual
 U10504EJ7V0UM00 chapter 16. The directed `reference` tests cover both
 paths, full-width predicates, indirect call/return and before-effect
-exits for uncovered encodings and non-restartable register overlaps.
+exits for uncovered encodings and non-restartable register overlaps. The
+NEC 64-bit BLEZ/BLEZL pseudocode on pp. 393–394 prints a conjunction
+between sign and zero tests. The entries' prose and MIPS IV A-42/A-43
+agree on less than or equal to zero. The directed tests use those
+predicates, with no new hardware measurement.
 
 The COP0 address-error test profile exercises exception entry, guest handler
 fetch and ERET with `cargo test --locked -p pinch64-core --test cop0_address_error`.
