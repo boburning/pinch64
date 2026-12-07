@@ -1,0 +1,165 @@
+{
+  "format": "pinch64-case",
+  "version": 2,
+  "id": "m1-input-video-audio",
+  "description": "Original M1 diagnostic: controller 1 through SI DMA and the PIF, a button-coloured 320x240 RGBA5551 framebuffer shown 1:1 by the VI, and two AI DMAs of a square wave. See README.md.",
+  "origin": {
+    "source": "authored for Pinch64",
+    "license": "GPL-3.0-or-later",
+    "provenance": "README.md",
+    "expectation_basis": "documentation-derived"
+  },
+  "content": {
+    "program": "program.bin",
+    "sha256": "7666cb24626b25b80eff4ce7c6c172fe33a4c1d123d295f0fa9076ddb6f53040"
+  },
+  "initial_state": {
+    "environment": "m1-direct-test-load",
+    "load_physical": "0x00001000",
+    "entry_pc": "0xFFFFFFFFA0001000"
+  },
+  "requires": {
+    "backend": "reference",
+    "capabilities": [
+      "cpu.reference-interpreter",
+      "environment.m1-direct-test-load",
+      "m1.si-controller",
+      "m1.vi-rgba5551",
+      "m1.ai-pcm"
+    ]
+  },
+  "completion": {
+    "stop_at_pc": "0xFFFFFFFFA0001288",
+    "instruction_budget": 20000000
+  },
+  "expected": {
+    "registers": [
+      {
+        "gpr": 2,
+        "value": "0x0000000001040140"
+      },
+      {
+        "gpr": 3,
+        "value": "0x0000000021007FFE"
+      },
+      {
+        "gpr": 8,
+        "value": "0x000000000000600D"
+      },
+      {
+        "gpr": 9,
+        "value": "0x0000000000000002"
+      },
+      {
+        "gpr": 10,
+        "value": "0xFFFFFFFFC0000000"
+      },
+      {
+        "gpr": 11,
+        "value": "0x0000000007C107C1"
+      },
+      {
+        "gpr": 12,
+        "value": "0x00000000003F003F"
+      },
+      {
+        "gpr": 13,
+        "value": "0x0000000007C107C1"
+      },
+      {
+        "gpr": 14,
+        "value": "0x00000000003F003F"
+      },
+      {
+        "gpr": 15,
+        "value": "0x0000000000000000"
+      },
+      {
+        "gpr": 16,
+        "value": "0x0000000000000002"
+      },
+      {
+        "gpr": 17,
+        "value": "0xFFFFFFFFA4400000"
+      },
+      {
+        "gpr": 18,
+        "value": "0xFFFFFFFFA4500000"
+      },
+      {
+        "gpr": 19,
+        "value": "0xFFFFFFFFA4800000"
+      },
+      {
+        "gpr": 20,
+        "value": "0x000000001FC007C0"
+      },
+      {
+        "gpr": 21,
+        "value": "0xFFFFFFFFA0002000"
+      },
+      {
+        "gpr": 24,
+        "value": "0x0000000040214021"
+      }
+    ],
+    "memory": [
+      {
+        "physical": "0x00002000",
+        "bytes": "01 04 01 88"
+      },
+      {
+        "physical": "0x00002004",
+        "bytes": "00 20 F0 FE"
+      },
+      {
+        "physical": "0x00002008",
+        "bytes": "01 04 01 40"
+      },
+      {
+        "physical": "0x0000200C",
+        "bytes": "21 00 7F FE"
+      },
+      {
+        "physical": "0x00002010",
+        "bytes": "00 00 88 01"
+      },
+      {
+        "physical": "0x00002018",
+        "bytes": "00 00 40 21"
+      },
+      {
+        "physical": "0x00002020",
+        "bytes": "00 00 60 0D"
+      }
+    ]
+  },
+  "comparison": "exact",
+  "m1": {
+    "controller_inputs": [
+      {
+        "retired": 0,
+        "buttons": 34816,
+        "x": 32,
+        "y": -16
+      },
+      {
+        "retired": 100000,
+        "buttons": 16417,
+        "x": 0,
+        "y": 127
+      }
+    ],
+    "video": {
+      "width": 320,
+      "height": 240,
+      "sha256": "e96a077b5e7b7dedf2d371a5466f1ddba1f01f7c7283761756c75e2b70af0acd"
+    },
+    "audio": {
+      "clock_hz": 48681818,
+      "clocks_per_sample": 1521,
+      "frames": 1024,
+      "sha256": "97382d587f8396eab61ddcb5929ba6bc4661f38960913d25d3c05f1c6356bf02"
+    }
+  }
+}

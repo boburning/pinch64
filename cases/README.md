@@ -8,17 +8,20 @@ a manifest through the real core and reports one explicit outcome per case.
 cargo run --locked -p pinch64-headless -- case run cases/m0-integer-seed/case.json
 cargo run --locked -p pinch64-headless -- case run --format json cases/m0-integer-seed/case.json
 cargo run --locked -p pinch64-headless -- case run cases/m0-integer-seed/mismatch-control.json
-cargo test --locked -p pinch64-headless --test cases
+cargo run --locked -p pinch64-headless -- case run cases/m1-input-video-audio/case.json
+cargo test --locked -p pinch64-headless --test cases --test m1_case
 ```
 
 | Case | Purpose | Correct result |
 | --- | --- | --- |
 | [`m0-integer-seed/case.json`](m0-integer-seed/README.md) | Original MIPS III integer program with documentation-derived expectations | `pass` |
 | `m0-integer-seed/mismatch-control.json` | Deliberate negative control: the same case with r10 expected as `0x38` instead of the derived `0x37` | `fail`, first mismatch `gpr.r10` |
+| [`m1-input-video-audio/case.json`](m1-input-video-audio/README.md) | Original M1 program: controller input through SI and the PIF, a button-coloured framebuffer shown by the VI and AI PCM, with documentation-derived expectations (version 2 manifest) | `pass` |
 
 A case README owns the provenance and derivation of its expected values. Its
 manifest must carry exactly those values; `tests/cases.rs` checks this for the
-seed case. Never regenerate expectations from Pinch64 output.
+seed case and `tests/m1_case.rs` for the M1 case. Never regenerate expectations
+from Pinch64 output.
 
 ## Command
 
