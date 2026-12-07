@@ -12,6 +12,7 @@ and development contracts.
 | [Development](DEVELOPMENT.md) | Portable local/cloud setup and M0 demonstration, evidence-first work, tradeoffs, instruction trust, independent review, coordination, CI, and cleanup |
 | [Testing](TESTING.md) | Capability-scoped local/cloud evidence, PC product qualification, optional Android development and owned devices, and independent expectations |
 | [Dependencies](DEPENDENCIES.md) | Agent selection workflow, supported reuse, qualification, provenance, updates, and removal |
+| [Diagnostic cases](../cases/README.md) | `pinch64-case` manifest and `pinch64-result` formats, outcomes, and the `pinch64 case run` command |
 
 [AGENTS.md](../AGENTS.md) is the authoritative shared agent entry point;
 [CONTRIBUTING.md](../CONTRIBUTING.md) applies to human and AI-assisted contributions.
