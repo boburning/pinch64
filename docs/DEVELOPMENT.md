@@ -235,9 +235,8 @@ the newest remaining status label wins. Labels on pull requests have no effect.
 The Project owns status. To repeat a request whose label is already present,
 remove and re-add it. Backlog and Done have no labels. The Project's "Item
 closed" automation sets Done when an issue is closed after verification. On
-closure with an active status label, or when a label request finds a closed
-issue, the repository workflow preserves Done on the existing card and removes
-active status labels. Check the run and the Project when a requested move does
+closure or when a label request finds a closed issue, the repository workflow
+preserves Done on the existing card and removes active status labels. Check the run and the Project when a requested move does
 not appear.
 
 The workflow reads `PROJECT_TOKEN` from the `project-board` environment, whose
