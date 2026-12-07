@@ -240,13 +240,20 @@ fetch from IMEM using the 12-bit PC and read or write DMEM using its byte
 lanes, including wrapping words. Unsupported or uncovered instructions stop
 before effects. DMA, IRQ and RDP command delivery remain outside the profile.
 
-The in-memory snapshot shares immutable ROM and copies mutable SP local
-memory and scalar state, including a pending branch. The fingerprint uses the
-kernel test field order and tag `pinch64/cartridge-test-state/v3` plus a
+The cartridge profile also exposes the PI timing fields for domains 1 and 2.
+Aligned word MMIO recognizes their 64-byte register mirrors. Writes retain the
+defined 8/8/4/2-bit fields; readback keeps undefined upper bits zero in this
+test profile. There is no transfer timing effect until the PI transaction
+model is present. DMA and the other PI registers continue to exit unsupported.
+
+The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
+SP local memory and scalar state, including a pending branch. The fingerprint
+uses the kernel test field order and tag `pinch64/cartridge-test-state/v4` plus a
 zero byte. It appends the canonical ROM SHA-256 after EPC, followed by DMEM
 and IMEM in guest byte order, RSP PC (BE u16), SP_STATUS (one byte), the 32
 scalar registers (BE u32s), a one-byte pending-slot flag and, if pending, the
-BE u16 slot resume PC.
+BE u16 slot resume PC. It appends the eight PI values as individual bytes in
+ascending register address order.
 
 ### M1 direct-load diagnostic
 

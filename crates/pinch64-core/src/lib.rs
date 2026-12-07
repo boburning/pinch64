@@ -13,6 +13,7 @@ mod diagnostic;
 mod execution;
 mod m1;
 mod machine;
+mod pi;
 mod reference;
 mod rsp;
 mod sp_memory;
