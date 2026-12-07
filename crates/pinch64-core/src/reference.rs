@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::cop0::Cop0;
+use crate::tlb::Translation;
 use crate::{Access, DelaySlot, ExecutionExit, Machine, RunReport, RunRequest, VirtualAddress};
 use std::ops::Range;
 
@@ -223,8 +224,17 @@ impl Machine {
                 let value = cop0.read_word(register, self.cpu.time).ok_or(unsupported)?;
                 self.write_register(rt, sign_extend_word(value));
             }
+            0x4020_0000 => {
+                let value = cop0.read_doubleword(register).ok_or(unsupported)?;
+                self.write_register(rt, value);
+            }
             0x4080_0000 => {
                 if !cop0.write_word(register, self.cpu.gpr[rt], self.cpu.time) {
+                    return Err(unsupported);
+                }
+            }
+            0x40a0_0000 => {
+                if !cop0.write_doubleword(register, self.cpu.gpr[rt]) {
                     return Err(unsupported);
                 }
             }
@@ -450,7 +460,7 @@ impl Machine {
         }
     }
 
-    fn read_word(&self, address: VirtualAddress, access: Access) -> Result<u32, ExecutionExit> {
+    fn read_word(&mut self, address: VirtualAddress, access: Access) -> Result<u32, ExecutionExit> {
         let physical = self.access_address(address, 4, access)?;
         if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
             let bytes = self.ram[range].try_into().expect("checked word range");
@@ -527,7 +537,7 @@ impl Machine {
     }
 
     fn access_range(
-        &self,
+        &mut self,
         address: VirtualAddress,
         width: usize,
         access: Access,
@@ -538,7 +548,7 @@ impl Machine {
     }
 
     fn access_address(
-        &self,
+        &mut self,
         address: VirtualAddress,
         width: usize,
         access: Access,
@@ -546,10 +556,24 @@ impl Machine {
         if !address.0.is_multiple_of(width as u64) {
             return Err(ExecutionExit::AddressError { address, access });
         }
-        address
-            .direct_physical(self.cop0.is_some())
-            .or_else(|| self.cop0.as_ref()?.tlb.translate(address, access))
-            .ok_or(ExecutionExit::UnsupportedAddress { address, access })
+        if let Some(physical) = address.direct_physical(self.cop0.is_some()) {
+            return Ok(physical);
+        }
+        let unsupported = ExecutionExit::UnsupportedAddress { address, access };
+        let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
+        match cop0.tlb.translate(address, access) {
+            Translation::Mapped(physical) => Ok(physical),
+            Translation::Uncovered => Err(unsupported),
+            Translation::Fault(fault) => {
+                self.cpu.pc = cop0.enter_tlb_fault(&self.cpu, address, access, fault);
+                self.cpu.delay_slot = None;
+                Err(ExecutionExit::TlbFaultDelivered {
+                    address,
+                    access,
+                    fault,
+                })
+            }
+        }
     }
 }
 

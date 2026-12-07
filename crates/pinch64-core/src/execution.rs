@@ -40,6 +40,14 @@ pub enum Access {
     Store,
 }
 
+/// The architectural reason a mapped access could not proceed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TlbFault {
+    Miss,
+    Invalid,
+    Modification,
+}
+
 /// Why execution returned control at a canonical boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExecutionExit {
@@ -70,6 +78,13 @@ pub enum ExecutionExit {
     /// COP0 recorded an integer overflow and selected the general exception vector.
     /// The faulting instruction did not retire. Resume with a new run request.
     ArithmeticOverflowDelivered,
+    /// COP0 recorded the translation fault and selected its exception vector.
+    /// The faulting instruction did not retire. Resume with a new run request.
+    TlbFaultDelivered {
+        address: VirtualAddress,
+        access: Access,
+        fault: TlbFault,
+    },
     /// Optimized coverage was unavailable at the canonical PC.
     UnknownTarget,
     /// A backend rejected an assumption before any effect of the next instruction.
