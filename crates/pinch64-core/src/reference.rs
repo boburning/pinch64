@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::cop0::Cop0;
 use crate::{Access, DelaySlot, ExecutionExit, Machine, RunReport, RunRequest, VirtualAddress};
 use std::ops::Range;
 
 enum InstructionFlow {
     Sequential,
     Delayed(DelaySlot),
-    AnnulSlot,
+    Redirect(VirtualAddress),
 }
 
 impl Machine {
@@ -19,7 +20,18 @@ impl Machine {
                 return RunReport { exit, retired };
             }
             if let Err(exit) = self.step() {
-                return RunReport { exit, retired };
+                let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
+                    (exit, self.cop0.as_mut())
+                else {
+                    return RunReport { exit, retired };
+                };
+                cop0.enter_address_error(&self.cpu, address, access);
+                self.cpu.pc = Cop0::GENERAL_VECTOR;
+                self.cpu.delay_slot = None;
+                return RunReport {
+                    exit: ExecutionExit::AddressErrorDelivered { address, access },
+                    retired,
+                };
             }
         }
     }
@@ -39,7 +51,7 @@ impl Machine {
                 (prior_slot.map_or(next_pc, |slot| slot.resume_pc), None)
             }
             InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
-            InstructionFlow::AnnulSlot => (VirtualAddress(pc.0.wrapping_add(8)), None),
+            InstructionFlow::Redirect(target) => (target, None),
         };
         self.cpu.pc = pc;
         self.cpu.delay_slot = delay_slot;
@@ -97,6 +109,7 @@ impl Machine {
             0x0c => base & u64::from(immediate),
             0x0d => base | u64::from(immediate),
             0x0f if rs == 0 => sign_extend_word(u32::from(immediate) << 16),
+            0x10 => return self.cop0_instruction(instruction, rt, unsupported),
             0x14 => return self.branch_likely(base == target, signed, unsupported),
             0x15 => return self.branch_likely(base != target, signed, unsupported),
             0x16 if rt == 0 => return self.branch_likely(base as i64 <= 0, signed, unsupported),
@@ -151,6 +164,30 @@ impl Machine {
             _ => return Err(unsupported),
         };
         self.write_register(rt, value);
+        Ok(InstructionFlow::Sequential)
+    }
+
+    fn cop0_instruction(
+        &mut self,
+        instruction: u32,
+        rt: usize,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
+        let register = (instruction >> 11) & 31;
+        match instruction & 0xffe0_07ff {
+            0x4000_0000 => {
+                let value = cop0.read_word(register).ok_or(unsupported)?;
+                self.write_register(rt, sign_extend_word(value));
+            }
+            0x4080_0000 if register == 14 => {
+                cop0.epc = VirtualAddress(sign_extend_word(self.cpu.gpr[rt] as u32));
+            }
+            _ if instruction == 0x4200_0018 && self.cpu.delay_slot.is_none() => {
+                return Ok(InstructionFlow::Redirect(cop0.exception_return()));
+            }
+            _ => return Err(unsupported),
+        }
         Ok(InstructionFlow::Sequential)
     }
 
@@ -213,7 +250,9 @@ impl Machine {
         if taken {
             Ok(InstructionFlow::Delayed(slot))
         } else {
-            Ok(InstructionFlow::AnnulSlot)
+            Ok(InstructionFlow::Redirect(VirtualAddress(
+                self.cpu.pc.0.wrapping_add(8),
+            )))
         }
     }
 
@@ -238,7 +277,7 @@ impl Machine {
     }
 
     fn read_word(&self, address: VirtualAddress, access: Access) -> Result<u32, ExecutionExit> {
-        let physical = Self::access_address(address, 4, access)?;
+        let physical = self.access_address(address, 4, access)?;
         if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
             let bytes = self.ram[range].try_into().expect("checked word range");
             return Ok(u32::from_be_bytes(bytes));
@@ -256,7 +295,7 @@ impl Machine {
 
     fn write_word(&mut self, address: VirtualAddress, value: u32) -> Result<(), ExecutionExit> {
         let access = Access::Store;
-        let physical = Self::access_address(address, 4, access)?;
+        let physical = self.access_address(address, 4, access)?;
         if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
             self.ram[range].copy_from_slice(&value.to_be_bytes());
             return Ok(());
@@ -275,12 +314,13 @@ impl Machine {
         width: usize,
         access: Access,
     ) -> Result<Range<usize>, ExecutionExit> {
-        let physical = Self::access_address(address, width, access)?;
+        let physical = self.access_address(address, width, access)?;
         Self::ram_range(self.ram.len(), physical, width)
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })
     }
 
     fn access_address(
+        &self,
         address: VirtualAddress,
         width: usize,
         access: Access,
@@ -289,7 +329,7 @@ impl Machine {
             return Err(ExecutionExit::AddressError { address, access });
         }
         address
-            .kseg1_physical()
+            .direct_physical(self.cop0.is_some())
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })
     }
 }

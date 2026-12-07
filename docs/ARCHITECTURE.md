@@ -166,8 +166,7 @@ Before leaving an instruction boundary, a backend must materialize GPRs, the
 next PC, retirement position, RAM effects, and pending branch state for the work
 that retired. An address-error exit reports the access and faulting virtual
 address before delivery, with the faulting PC and pending branch state intact.
-The direct diagnostic stops at that exit. COP0 exception delivery belongs to
-a later slice. An unmapped address or unsupported instruction exits before
+The M0 and M1 diagnostics stop at that exit. An unmapped address or unsupported instruction exits before
 that instruction has effects. Unavailable optimized coverage or a rejected
 assumption preserves the same boundary so the reference backend can continue
 where supported. The M0 code defines the exit contract for these future backends. The snapshot
@@ -188,6 +187,29 @@ checks and uses its own encoding tag. Snapshot restoration uses the in-memory
 value. A trace, execution budget, external input record, and host timing stay
 with the caller. Apply a recorded test byte at its retirement boundary in the
 original order at that time. The applied byte becomes part of canonical RAM.
+
+### Kernel address-error test profile
+
+The kernel direct-test loader enables a scoped COP0 and uses 32-bit kernel
+addressing, big-endian memory, BEV and ERL clear, and uncached KSEG0
+(Config.K0 = 2). KSEG0 and KSEG1 both translate to the same physical RAM
+window. Guest code at physical `0x180` is the general exception handler
+at `0xFFFFFFFF80000180`. This preparation supplies test RAM directly.
+
+An alignment exception updates BadVAddr and ExcCode without retiring or
+committing the faulting instruction. Entry sets EXL and consumes any pending
+delay slot. EPC records the branch PC when BD is set. A nested entry preserves
+EPC and BD. `AddressErrorDelivered` returns at the vector before handler
+fetch, at the faulting instruction's retirement position. A new run can
+execute the handler. Returning at delivery also bounds a run when the
+first handler instruction faults again without advancing guest time. The handler can read
+BadVAddr, Status, Cause and EPC via MFC0, write EPC via MTC0, and return via
+ERET. Boot and alternate vectors, TLB, caches, privilege changes and other
+COP0 operations are outside this profile.
+
+The in-memory snapshot includes the COP0 state. Its fingerprint uses the
+M0 field order with tag `pinch64/kernel-test-state/v1` plus a zero byte and
+appends BadVAddr (u64), Status (u32), Cause (u32) and EPC (u64), all big-endian.
 
 ### M1 direct-load diagnostic
 

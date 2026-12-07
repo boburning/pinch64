@@ -61,6 +61,12 @@ pub enum ExecutionExit {
         address: VirtualAddress,
         access: Access,
     },
+    /// COP0 recorded the fault and redirected to the general exception vector.
+    /// The faulting instruction did not retire. Resume with a new run request.
+    AddressErrorDelivered {
+        address: VirtualAddress,
+        access: Access,
+    },
     /// Optimized coverage was unavailable at the canonical PC.
     UnknownTarget,
     /// A backend rejected an assumption before any effect of the next instruction.
