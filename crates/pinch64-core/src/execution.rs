@@ -26,7 +26,10 @@ impl RunRequest {
         if retired_in_request >= self.instruction_budget {
             return Some(ExecutionExit::BudgetExhausted);
         }
-        None
+        cpu.time
+            .checked_next()
+            .is_none()
+            .then_some(ExecutionExit::RetirementExhausted)
     }
 }
 

@@ -68,4 +68,17 @@ fn stops_at_a_due_event_before_completion_and_budget() {
     );
     request.instruction_budget = 1;
     assert_eq!(request.boundary(&cpu, 0), None);
+
+    let mut exhausted = cpu;
+    exhausted.time = GuestTime::from_retired(u64::MAX);
+    request.event_at = None;
+    assert_eq!(
+        request.boundary(&exhausted, 0),
+        Some(ExecutionExit::RetirementExhausted)
+    );
+    request.stop_at = Some(entry);
+    assert_eq!(
+        request.boundary(&exhausted, 0),
+        Some(ExecutionExit::ReachedPc)
+    );
 }
