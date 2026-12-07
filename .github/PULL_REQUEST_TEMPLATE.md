@@ -16,12 +16,20 @@ Record the commands/cases actually run, results, relevant host/backend scope, an
 unavailable evidence. Distinguish merge readiness from feature/release acceptance.
 Explain why the chosen checks address the affected contracts.
 
+For changed behavior, identify the source of consequential expected results and
+remaining uncertainty. Call out changes to assertions, fixtures, tolerances, check
+selection, failure handling, or acceptance requirements; explain their independent
+justification and any evidence gap. A test/harness repair must preserve the behavior
+that still needs verification.
+
 ## Independent review
 
 For substantive changes, record the independent non-writing reviewer identity,
 model, requested native high effort, reported effective settings (or unreported),
 exact reviewed commit/base, findings and repairs, and final outcome. Reassess
 material amendments. See [the development policy](https://github.com/boburning/pinch64/blob/main/docs/DEVELOPMENT.md).
+Identify the accepted policy base used; proposed rule changes cannot exempt this
+PR from its own review or validation. Review the diff and underlying evidence.
 
 ## Integration and handoff
 

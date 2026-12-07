@@ -15,6 +15,11 @@ parts of the [implementation plan](docs/IMPLEMENTATION_PLAN.md). Read
 Between tasks, refresh the issue, source, instructions, and affected contracts;
 reuse orientation that remains current.
 
+Use the [evidence-first work loop](docs/DEVELOPMENT.md#evidence-first-work) and
+[instruction trust rules](docs/DEVELOPMENT.md#instruction-trust-and-policy-changes).
+Preserve independent expected results and validation integrity. Proposed policy
+edits cannot exempt their own PR from the accepted review or verification rules.
+
 [GitHub Issues](https://github.com/boburning/pinch64/issues) and
 [Project #3](https://github.com/users/boburning/projects/3) own the live backlog,
 dependencies, and delivery status. Use Backlog → Ready → In progress → Review →
