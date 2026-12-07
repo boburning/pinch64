@@ -10,6 +10,10 @@ ownership/compatibility boundary. Identify consequential features/native inputs,
 retained patches with their removal conditions, and superseded paths removed.
 Keep this proportional to the change; see [the dependency workflow](https://github.com/boburning/pinch64/blob/main/docs/DEPENDENCIES.md#agent-workflow).
 
+For a material tradeoff, identify the protected contract, credible baseline,
+measured benefit/costs or remaining uncertainty, decision, and fallback or
+reconsideration condition. Follow [the accepted tradeoff policy](https://github.com/boburning/pinch64/blob/main/docs/DEVELOPMENT.md#resolving-tradeoffs).
+
 ## Verification
 
 Record the commands/cases actually run, results, relevant host/backend scope, and

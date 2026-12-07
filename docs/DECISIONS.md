@@ -1,6 +1,6 @@
 # Decisions
 
-This is a navigation summary of the accepted [Implementation Plan v1.4 decision register](IMPLEMENTATION_PLAN.md#3-decision-register), including the December 7, 2026 compilation and automatic-quality updates. It records design decisions, not delivered features. GitHub issues and the [Project](https://github.com/users/boburning/projects/3) track implementation and evidence.
+This is a navigation summary of the accepted [Implementation Plan v1.5 decision register](IMPLEMENTATION_PLAN.md#3-decision-register), including the December 7, 2026 compilation, automatic-quality, and tradeoff-policy updates. It records design decisions, not delivered features. GitHub issues and the [Project](https://github.com/users/boburning/projects/3) track implementation and evidence.
 
 **Approved** means an accepted contract or starting choice. A starting implementation may be replaced when evidence justifies it. **Proposed** recommendations have not become individually finalized APIs. **Experiments** require a concrete question and an adopt, narrow, defer or reject result; they are not an obligation to ship every candidate.
 
@@ -15,7 +15,7 @@ This is a navigation summary of the accepted [Implementation Plan v1.4 decision 
 | D05 | Deterministic guest time and explicit unfinished operations | Approved | Host scheduling does not define guest event ordering. |
 | D06 | Guest caches/memory views distinct from host caches | Approved | Preserve observable guest state; acceleration caches are rebuildable. |
 | D07 | paraLLEl-RDP as initial production RDP implementation | Approved starting choice | Qualify the integration's timing, state, visibility and VI contracts. |
-| D08 | Current Vulkan tooling with explicit runtime capabilities | Approved | Set required features/limits from real desktop, Android and libretro integration. |
+| D08 | Current Vulkan tooling with explicit runtime capabilities | Approved | Qualify features/limits per actual host integration, starting with the PC; other-host evidence remains separate. |
 | D09 | Retain paraLLEl-RDP's existing shader pipeline | Approved starting choice | Slang migration or replacement rendering needs a demonstrated reason. |
 | D10 | Cranelift as first native CPU backend | Approved starting choice | Measure actual execution, reconstruction, compilation, memory and host behavior. |
 | D11 | MLIR to LLVM, with ORC/JITLink if adopted | Conditional experiment | Evaluate selected workloads only after a concrete limitation warrants it. |
@@ -30,13 +30,14 @@ This is a navigation summary of the accepted [Implementation Plan v1.4 decision 
 | D20 | Structured, reproducible agent investigation tools | Proposed incremental design | Stage cases, replay, divergence tools and reducers according to demonstrated usefulness. |
 | D21 | Optional persistent compilation/AOT over the shared machine | Approved architecture and staged roadmap | Common state/time/memory/device contracts; safe in-session fallback; native exports separately evaluated. |
 | D22 | Automatic performance and quality outside the guest machine | Approved architecture and staged roadmap | Adapt only qualified host quality; preserve guest timing, correctness and user intent. |
+| D23 | Engineering tradeoffs, default experience, and development targets | Approved policy | One fidelity contract; sustained native-resolution 1× target before optional quality. Only the owner's PC requires native verification for now; other-device claims remain unverified without blocking PC delivery. |
 
 ## D21 delivery boundaries
 
 | Stage | Work packages | Evidence boundary |
 | --- | --- | --- |
 | Common contracts | M0-02 | Define exits, state and unfinished operations for the implemented diagnostic subset. |
-| Demand JIT and safe lifetime | M3-02/M3-03 | Actual native execution on x86-64/AArch64, correct observations, visibility and transitions. |
+| Demand JIT and safe lifetime | M3-02/M3-03 | Actual native execution, correct observations, visibility and transitions on the qualified PC backend; AArch64 native qualification proceeds separately when available. |
 | Persistent reuse | M3-08 / E12 | Optional late-M3 evaluation after safe lifetime; validate artifacts and measure cold/warm benefit. |
 | Preparation of known code | M3-09 / E14 | Optional after qualified reuse; include preparation cost and preserve ordinary execution for missing coverage. |
 | Broader static discovery | M6-01 / E15 | Later evaluation after a dependable core and relevant host qualification. |
@@ -49,6 +50,30 @@ Portable state cannot depend on generated host code. ROM identity alone does not
 M0-02 defines the guest/host measurement seam. M3-04/M3-05 and E16 establish available controls, state/history preservation and transition costs; M3-07 measures attributable costs. M4-04 supplies pacing and audio/deadline observations before M4-08 implements the shared policy. M4-05/M4-06 integrate Android/libretro, and M5-04 qualifies sustained behavior.
 
 Live resolution changes remain conditional on renderer evidence. A fixed-scale or launch-only configuration is a valid baseline. Automatic mode cannot change guest clocks, timing/accuracy, required graphics behavior, or execution runtime. It separates temporary settings and learned hints from manual preferences, respects frontend ownership, and explains insufficient resources. It neither requires optional D21 caching nor adds another renderer/compiler prerequisite.
+
+## D23 delivery boundaries
+
+The accepted [engineering tradeoffs](ARCHITECTURE.md#engineering-tradeoffs) define
+priorities, baseline experience, resources and implementation defaults. The
+[development-target policy](TESTING.md#development-targets-and-release-qualification)
+assigns concrete host roles and separates targets from measured support claims;
+the [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) defines delegated choices
+and changes that require an owner decision.
+
+The owner's clarification makes the PC the only required native verification
+environment for now. The owned Steam Deck is optional; H700/RK3566 and other
+ARM64/Android devices are future candidates with no availability assumed. This
+replaces earlier non-PC native milestone gates, including M1 replay dependencies,
+dual-host M3 qualification, and first-beta ARM64/Android prerequisites. Preserve
+early portable design and suitable PC-based build/emulated checks; record other
+hosts as unverified and let relevant PC-qualified behavior satisfy downstream
+dependencies. See [current host verification scope](TESTING.md#current-host-verification-scope).
+
+M3-07 applies tradeoffs to integrated PC costs; M4-04 chooses sustainable buffering
+and latency margins; M4-08 applies conservative qualified Auto defaults; M5-04
+qualifies sustained results for the actual release scope. All 40 work-package IDs
+and D21/D22 mechanism ordering are retained. Later Android product qualification
+stays separate. Policy acceptance does not imply implemented capability.
 
 ## Reconsidering a choice
 

@@ -28,9 +28,11 @@ ID, scope, dependencies, acceptance criteria, and evidence needed for closure.
 5. Merge through the protected PR route after applicable `Required` checks and
    review pass. Keep the reviewed head steady; use the exact head constraint.
    Refresh for conflicts or relevant interactions, not unrelated base advances.
-6. Keep the issue in Verification while native, device, gameplay, recovery, or
-   other explicit acceptance remains outstanding. Close and mark Done only when
-   its criteria are satisfied. Confirm the remote merge and complete owned-resource
+6. Keep applicable acceptance gaps visible and close an issue only when its
+   stated scope is satisfied. Under the [current host scope](docs/TESTING.md#current-host-verification-scope),
+   native checks beyond the owner's PC are deferred qualification, not a gate on
+   PC delivery. Mixed-host issues may retain that pending work while downstream
+   PC work uses their completed PC behavior. Confirm the remote merge and complete owned-resource
    cleanup under the [runner lifecycle](docs/DEVELOPMENT.md#continuous-runner-lifecycle).
 
 The workflow is **Backlog → Ready → In progress → Review → Verification → Done**.

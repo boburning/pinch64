@@ -5,11 +5,11 @@ development contracts; they do not establish implemented or qualified behavior.
 
 | Document | Purpose |
 | --- | --- |
-| [Implementation plan](IMPLEMENTATION_PLAN.md) | Approved v1.4 plan, 40 work packages, staged experiments, acceptance, and research basis |
-| [Architecture](ARCHITECTURE.md) | Canonical machine, timing, memory, execution, state, and host boundaries |
-| [Decisions](DECISIONS.md) | D01–D22 and the distinction between approved choices, proposals, and experiments |
-| [Development](DEVELOPMENT.md) | Evidence-first work, instruction trust, independent review, runner coordination, CI, and cleanup |
-| [Testing](TESTING.md) | Independent expectations, validation integrity, diagnostic outcomes, and host qualification |
+| [Implementation plan](IMPLEMENTATION_PLAN.md) | Approved v1.5 plan, 40 work packages, staged experiments, acceptance, and research basis |
+| [Architecture](ARCHITECTURE.md) | Accepted tradeoff defaults, canonical machine, timing, memory, execution, state, and host boundaries |
+| [Decisions](DECISIONS.md) | D01–D23 and the distinction between approved choices, proposals, and experiments |
+| [Development](DEVELOPMENT.md) | Evidence-first work, tradeoff decisions, instruction trust, independent review, runner coordination, CI, and cleanup |
+| [Testing](TESTING.md) | PC-only required native verification for now, independent expectations, validation integrity, diagnostic outcomes, and scoped future host qualification |
 | [Dependencies](DEPENDENCIES.md) | Agent selection workflow, supported reuse, qualification, provenance, updates, and removal |
 
 [AGENTS.md](../AGENTS.md) is the authoritative shared agent entry point;

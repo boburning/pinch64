@@ -5,6 +5,40 @@ to support each claim. This document defines the strategy; no emulator or
 performance result exists merely because it appears in the plan. The bootstrap
 `Required` job checks repository hygiene. M0 introduces actual execution evidence.
 
+## Current host verification scope
+
+For the current phase, the owner's PC is the **only required native product
+verification environment**. No Steam Deck, other ARM64 machine, Android device,
+H700/RK3566 handheld, or other external host run is a prerequisite for routine
+implementation, merge, shared-milestone progression, or a release scoped to the
+qualified PC paths. The owner has a PC and Steam Deck; Steam Deck testing is
+optional, and no other test-device availability is assumed.
+
+Preserve portability through explicit contracts, capability checks, cross-builds,
+and useful simulated/emulated execution. Build and emulated checks may use the PC
+or existing authorized CI/test capacity; equivalent evidence needs no duplicate
+run on the owner's PC. Record compilation, emulated execution, actual native
+execution, adapter/driver checks, and performance as different evidence.
+Neither a cross-build nor a PC resource-limit experiment
+establishes native ARM64, handheld graphics, or handheld performance support.
+Standard already-authorized CI/build/test automation remains available; it does
+not create a requirement for another physical host or device lab.
+
+Qualify the OS, backend, driver, frontend, and workload actually exercised.
+Untested hosts remain unverified or experimental, and their native/performance
+claims await appropriate later evidence. Current PC acceptance can complete
+while that other-host qualification stays pending; downstream PC dependencies
+use the completed behavior. Do not count deferred checks as passes or require
+them to close before continuing PC work. Windows/Linux and ARM64/Android targets
+remain in the roadmap without an all-host release prerequisite.
+
+For unverified host-specific paths, keep production claims and default enablement
+within demonstrated coverage; use a qualified fallback or contain the path as
+experimental when needed. A known correctness or data-safety defect still needs
+repair or containment. Hardware unavailability does not waive that contract, and
+does not stop unrelated development. No extra device purchase or runner service
+is required by this scope.
+
 ## Choose the smallest useful boundary
 
 | Risk or contract | Preferred evidence |
@@ -22,7 +56,9 @@ Keep deep cases with the behavior owner. Add another layer when it exposes a
 distinct integration failure. Compilation does not prove execution; executing
 only a reference fallback does not qualify native code. A desktop diagnostic does
 not qualify Android lifecycle, and a mocked frontend does not qualify libretro
-negotiation. Cross-compilation does not substitute for actual early ARM64 checks.
+negotiation. Cross-compilation does not prove native ARM64 execution. The table
+describes evidence for the corresponding claim, under the current host scope;
+missing non-PC evidence leaves that claim pending without blocking PC work.
 
 ## Evidence and independent expectations
 
@@ -147,7 +183,39 @@ See [dependency updates](DEPENDENCIES.md#updates-and-verification).
 
 ## Performance and automatic quality
 
-Set budgets from measured baselines and the declared support floor. Record the
+### Development targets and release qualification
+
+D23 targets sustained intended **1× guest speed at qualified native resolution**
+on representative workloads within the declared PC scope. The owner's reported
+development PC has a Ryzen 7 5700X, 32 GB RAM, and Radeon RX 9070 XT with 16 GB
+graphics memory. Record actual OS/driver/runtime settings per run. These are
+development resources, not published minimum specifications or measured results.
+
+| Host or candidate | Development role | Qualification boundary |
+| --- | --- | --- |
+| Owner's PC | Primary development, native execution, graphics, workflow and performance verification | Required native evidence is confined to this PC for now; scope results to its actual OS/backend configurations. |
+| Owned Steam Deck | Optional future handheld/Linux comparison | No mandatory run, benchmark floor, milestone dependency, or release gate. |
+| H700/RK3566 and other ARM64/Android devices | Possible future portability and efficiency targets | No availability, native verification, minimum performance, or supported-device claim is assumed. |
+
+Keep caches, background work, and diagnostics bounded; measure CPU/RSP/GPU costs,
+cold/first-use stalls, memory and relevant constrained configurations on the PC.
+These checks help expose unnecessary cost without predicting handheld FPS.
+Other-device qualification is future work when that support claim is pursued.
+M0 retains diagnostic-subset acceptance; M3-07 measures runnable integrated
+workloads, and paced/sustained PC qualification follows M4/M5.
+
+For sustained qualification, include warmed-up native-resolution behavior and the
+relevant cold/first-use costs, separating optional enhancement settings. Report
+unmet targets, their likely cause and evidence limits; do not hide them by changing
+guest timing, accuracy, the workload claim, or the declared floor. Any proposed
+change to the accepted promise follows the [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs).
+
+### Measurement and control evidence
+
+Set numerical audio/cache/latency/quality budgets and support requirements from
+measured baselines and the proposed support envelope, then qualify the declared
+floor. Do not invent universal buffer sizes, cache caps, safe batch limits, or
+resolution ceilings before the relevant implementation evidence. Record the
 candidate, content/diagnostic identity, settings, backend, hardware/driver/runtime,
 measurement method, and relevant cold/warm state. Separate execution, compilation,
 loading, host waiting, and instrumentation costs. Report frame-time tails,

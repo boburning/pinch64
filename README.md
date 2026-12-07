@@ -24,8 +24,11 @@ Offline operation, no account requirement, no automatic telemetry, and deliberat
 diagnostic export are part of the approved scope.
 
 Windows and Linux are the first complete desktop targets, with a first-class
-libretro core. Actual ARM64 execution and Android integration happen early;
-the complete Android application follows desktop/libretro qualification.
+libretro core. For the current phase, native verification is required only on the
+owner's PC. Preserve ARM64/Android portability early; native qualification of
+other hosts remains pending without blocking PC development or release. Steam
+Deck testing is optional, and H700/RK3566 are possible future targets, with no
+device availability or support claim assumed. See [host verification scope](docs/TESTING.md#current-host-verification-scope).
 
 ## Engineering direction
 
@@ -55,7 +58,7 @@ own assignment, dependencies, evidence, and current status.
 | Milestone | Intended outcome | Packages |
 | --- | --- | ---: |
 | M0 | Contracts, small workspace, deterministic diagnostics, and measurement | 5 |
-| M1 | Diagnostic execution and early desktop/libretro/ARM64/Android boundaries | 5 |
+| M1 | PC desktop/libretro diagnostics and early portable host boundaries | 5 |
 | M2 | Coherent machine and reproducible gameplay | 6 |
 | M3 | Qualified accelerated execution and rendering | 9 |
 | M4 | Complete desktop/libretro workflows, followed by Android | 8 |
@@ -64,7 +67,8 @@ own assignment, dependencies, evidence, and current status.
 
 M3 includes two optional cache/preparation evaluations. Optional rewind/runahead
 and M6 research do not block beta. Full Android product qualification applies to
-the Android release. The [milestone exit criteria](docs/IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
+the Android release. Current milestones advance on their relevant PC-qualified
+behavior; unverified hosts do not block that path. The [milestone exit criteria](docs/IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
 define the evidence required; merging code alone does not satisfy them.
 
 ### First assignment

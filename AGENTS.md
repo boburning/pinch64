@@ -29,6 +29,13 @@ Markdown status backlog. A merge alone does not complete acceptance.
 
 ## Architecture boundaries
 
+- Apply [D23's tradeoff priorities and defaults](docs/ARCHITECTURE.md#engineering-tradeoffs)
+  and [decision authority](docs/DEVELOPMENT.md#resolving-tradeoffs). Preserve one
+  guest-fidelity contract; do not silently trade accepted behavior for speed.
+  For the current phase, the owner's PC is the only required native verification
+  environment. Follow [host verification scope](docs/TESTING.md#current-host-verification-scope):
+  no Steam Deck, ARM64, Android, or SBC run gates PC work, merge, milestone
+  progression, or PC release. Keep untested host claims explicitly unverified.
 - Keep one instance-owned canonical guest machine and deterministic guest time.
   Frontends and host scheduling do not supply a second hardware model.
 - Keep reference CPU/RSP diagnostic execution independent of compiler, GPU, and
@@ -47,8 +54,9 @@ Markdown status backlog. A merge alone does not complete acceptance.
   alternatives do not become simultaneous mandatory backends.
 - Keep desktop, Android, libretro, and headless adapters thin. Respect libretro's
   ownership of scheduling, presentation, audio buffering, and save delivery.
-  Exercise actual ARM64/Android boundaries early without making a complete mobile
-  product a prerequisite for the first desktop/libretro beta.
+  Preserve ARM64/Android portability through early design and suitable PC-based
+  build/emulated checks. Native checks beyond the PC are optional for now; later
+  host qualification must not become a dependency of the PC delivery path.
 - Keep automatic performance/quality decisions in the host/session policy. Only
   qualified controls may change. Preserve guest clocks, accuracy, required graphics
   work, memory effects, and event order. Manual preferences, learned starting hints,
