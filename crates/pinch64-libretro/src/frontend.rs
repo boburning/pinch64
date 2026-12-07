@@ -15,11 +15,12 @@
 //! So no lock is held while a frontend callback runs. The callbacks live in
 //! [`CALLBACKS`], copied out under a brief lock; the session and its buffers
 //! live in [`FRONTEND`], released before any callback; and the announced audio
-//! rate is an atomic, [`ANNOUNCED_RATE`].
+//! rate and maximum frame size are atomics, [`ANNOUNCED_RATE`] and
+//! [`ANNOUNCED_MAX`].
 
 use core::ffi::{c_char, c_uint, c_void};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use pinch64_core::{AudioBatch, VideoError};
 
@@ -81,6 +82,64 @@ fn announce_rate(rate: Option<(u32, u16)>) {
     ANNOUNCED_RATE.store(packed, Ordering::Relaxed);
 }
 
+/// Maximum frame size announced to the frontend, packed as `width << 16 |
+/// height`; 0 means the initial [`MAX_WIDTH`] × [`MAX_HEIGHT`].
+static ANNOUNCED_MAX: AtomicU32 = AtomicU32::new(0);
+
+fn announced_max() -> (u16, u16) {
+    match ANNOUNCED_MAX.load(Ordering::Relaxed) {
+        0 => (MAX_WIDTH as u16, MAX_HEIGHT as u16),
+        packed => ((packed >> 16) as u16, packed as u16),
+    }
+}
+
+fn announce_max(max: Option<(u16, u16)>) {
+    let packed = max.map_or(0, |(width, height)| {
+        (u32::from(width) << 16) | u32::from(height)
+    });
+    ANNOUNCED_MAX.store(packed, Ordering::Relaxed);
+}
+
+/// A frame larger than the announced maximum was refused by the frontend and
+/// reported; reset with the content.
+static REPORTED_SIZE_REFUSAL: AtomicBool = AtomicBool::new(false);
+
+/// The maximum to announce before presenting a `size` frame, if `max` is too
+/// small in either dimension. It only grows, so frames that fitted still fit.
+fn larger_max(max: (u16, u16), size: (u16, u16)) -> Option<(u16, u16)> {
+    (size.0 > max.0 || size.1 > max.1).then(|| (max.0.max(size.0), max.1.max(size.1)))
+}
+
+/// Tell the frontend the current rate and maximum frame size with
+/// `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`. They are recorded first, so a
+/// re-entrant `retro_get_system_av_info` during the frontend's driver
+/// reinitialisation already reports them, and restored if the frontend refuses.
+fn announce_av(
+    environment: sys::retro_environment_t,
+    rate: Option<(u32, u16)>,
+    max: (u16, u16),
+) -> bool {
+    let Some(environment) = environment else {
+        return false;
+    };
+    let previous = (announced_rate(), ANNOUNCED_MAX.load(Ordering::Relaxed));
+    announce_rate(rate);
+    announce_max(Some(max));
+    let mut info = av_info();
+    // SAFETY: frontend callback with a valid `retro_system_av_info`.
+    let accepted = unsafe {
+        environment(
+            sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO,
+            (&raw mut info).cast(),
+        )
+    };
+    if !accepted {
+        announce_rate(previous.0);
+        ANNOUNCED_MAX.store(previous.1, Ordering::Relaxed);
+    }
+    accepted
+}
+
 fn frontend() -> std::sync::MutexGuard<'static, Frontend> {
     FRONTEND
         .lock()
@@ -93,8 +152,10 @@ fn callbacks() -> std::sync::MutexGuard<'static, Callbacks> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Nominal M1 field geometry and the audio rate reported before the guest has
-/// programmed the AI. The frontend is told the guest rate once audio arrives.
+/// Nominal M1 field geometry, the initial maximum frame size, and the audio
+/// rate reported before the guest has programmed the AI. The frontend is told
+/// the guest rate once audio arrives, and a larger maximum before presenting a
+/// frame that exceeds it.
 const BASE_WIDTH: c_uint = 320;
 const BASE_HEIGHT: c_uint = 240;
 const MAX_WIDTH: c_uint = 640;
@@ -264,16 +325,19 @@ pub unsafe extern "C" fn retro_get_system_av_info(info: *mut sys::retro_system_a
     let Some(info) = (unsafe { info.as_mut() }) else {
         return;
     };
-    *info = av_info(announced_rate());
+    *info = av_info();
 }
 
-fn av_info(audio_rate: Option<(u32, u16)>) -> sys::retro_system_av_info {
+/// The announced timing and geometry.
+fn av_info() -> sys::retro_system_av_info {
+    let audio_rate = announced_rate();
+    let (max_width, max_height) = announced_max();
     sys::retro_system_av_info {
         geometry: sys::retro_game_geometry {
             base_width: BASE_WIDTH,
             base_height: BASE_HEIGHT,
-            max_width: MAX_WIDTH,
-            max_height: MAX_HEIGHT,
+            max_width: c_uint::from(max_width),
+            max_height: c_uint::from(max_height),
             aspect_ratio: 4.0 / 3.0,
         },
         timing: sys::retro_system_timing {
@@ -341,7 +405,20 @@ pub unsafe extern "C" fn retro_run() {
     if let Some(batch) = audio {
         submit_audio(callbacks.environment, callbacks.audio_batch, &batch);
     }
-    if let Some(video) = callbacks.video {
+    let fits = match larger_max(announced_max(), (width, height)) {
+        None => true,
+        Some(max) => {
+            let accepted = announce_av(callbacks.environment, announced_rate(), max);
+            if !accepted && !REPORTED_SIZE_REFUSAL.swap(true, Ordering::Relaxed) {
+                warn(
+                    callbacks.log,
+                    c"Pinch64: the frontend refused a larger maximum frame size; larger frames are not presented\n",
+                );
+            }
+            accepted
+        }
+    };
+    if fits && let Some(video) = callbacks.video {
         // SAFETY: `pixels` holds width × height XRGB8888 pixels with row pitch
         // width × 4, and stays alive for the call; the frontend copies it.
         unsafe {
@@ -416,25 +493,8 @@ fn submit_audio(
         return;
     }
     let rate = (batch.clock_hz, batch.clocks_per_sample);
-    let previous = announced_rate();
-    if previous != Some(rate)
-        && batch.clocks_per_sample != 0
-        && let Some(environment) = environment
-    {
-        // Announce first, so a re-entrant `retro_get_system_av_info` during the
-        // frontend's driver reinitialisation already reports the new rate.
-        announce_rate(Some(rate));
-        let mut info = av_info(Some(rate));
-        // SAFETY: frontend callback with a valid `retro_system_av_info`.
-        let accepted = unsafe {
-            environment(
-                sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO,
-                (&raw mut info).cast(),
-            )
-        };
-        if !accepted {
-            announce_rate(previous);
-        }
+    if announced_rate() != Some(rate) && batch.clocks_per_sample != 0 {
+        announce_av(environment, Some(rate), announced_max());
     }
     let Some(audio_batch) = audio_batch else {
         return;
@@ -530,6 +590,8 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
             state.reported_audio_gap = false;
             state.last_size = None;
             announce_rate(None);
+            announce_max(None);
+            REPORTED_SIZE_REFUSAL.store(false, Ordering::Relaxed);
             true
         }
         Err(_) => false,
@@ -621,6 +683,7 @@ pub unsafe extern "C" fn retro_unload_game() {
     let mut state = frontend();
     state.session = None;
     announce_rate(None);
+    announce_max(None);
     state.last_size = None;
 }
 
@@ -651,6 +714,9 @@ mod tests {
     /// audio rate through `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`.
     const FIXTURE: &[u8] = include_bytes!("../../../cases/m1-input-video-audio/program.bin");
 
+    /// The core is one process-wide libretro instance: tests take turns.
+    static INSTANCE: Mutex<()> = Mutex::new(());
+
     static ANNOUNCED_SAMPLE_RATE: AtomicU64 = AtomicU64::new(0);
     static SERIALIZE_SIZE: AtomicUsize = AtomicUsize::new(0);
     static VIDEO_FRAMES: AtomicUsize = AtomicUsize::new(0);
@@ -664,7 +730,7 @@ mod tests {
                 // SAFETY: test frontend; a writable struct is passed.
                 unsafe {
                     retro_set_environment(Some(environment));
-                    let mut info = av_info(None);
+                    let mut info = av_info();
                     retro_get_system_av_info(&raw mut info);
                     ANNOUNCED_SAMPLE_RATE
                         .store(info.timing.sample_rate.to_bits(), Ordering::SeqCst);
@@ -701,7 +767,134 @@ mod tests {
     }
 
     #[test]
+    fn the_announced_maximum_grows_to_fit_each_frame() {
+        let initial = (MAX_WIDTH as u16, MAX_HEIGHT as u16);
+        assert_eq!(larger_max(initial, (320, 240)), None);
+        assert_eq!(larger_max(initial, (640, 480)), None);
+        // An 800-pixel-wide field, as a direct-load program may configure.
+        assert_eq!(larger_max(initial, (800, 240)), Some((800, 480)));
+        assert_eq!(larger_max((800, 480), (640, 511)), Some((800, 511)));
+    }
+
+    /// Sets up an 800×240 scanout and idles. Assembled from this source with
+    /// `llvm-mc -triple=mips64-unknown-none -mcpu=mips3` and `llvm-objcopy -O
+    /// binary --only-section=.text` (LLVM 18.1.3):
+    ///
+    /// ```text
+    /// lui $17, 0xA440                                   # VI registers
+    /// lui $8, 0x0080; ori $8, $8, 0x03A0; sw $8, 0x24($17)  # H_VIDEO 0x80..0x3A0: 800 pixels
+    /// lui $8, 0x0025; ori $8, $8, 0x0205; sw $8, 0x28($17)  # V_VIDEO 0x25..0x205: 240 lines
+    /// lui $8, 0x0010; sw $8, 0x04($17)                  # ORIGIN 0x00100000
+    /// addiu $8, $0, 800; sw $8, 0x08($17)               # WIDTH 800
+    /// addiu $8, $0, 0x400; sw $8, 0x30($17); sw $8, 0x34($17)  # 1:1 scales
+    /// addiu $8, $0, 0x302; sw $8, 0x00($17)             # CTRL: RGBA5551
+    /// idle: beq $0, $0, idle; nop
+    /// ```
+    const WIDE_FIELD: [u32; 18] = [
+        0x3c11_a440,
+        0x3c08_0080,
+        0x3508_03a0,
+        0xae28_0024,
+        0x3c08_0025,
+        0x3508_0205,
+        0xae28_0028,
+        0x3c08_0010,
+        0xae28_0004,
+        0x2408_0320,
+        0xae28_0008,
+        0x2408_0400,
+        0xae28_0030,
+        0xae28_0034,
+        0x2408_0302,
+        0xae28_0000,
+        0x1000_ffff,
+        0x0000_0000,
+    ];
+
+    static ACCEPT_AV_INFO: AtomicBool = AtomicBool::new(true);
+    /// The largest maximum width the frontend accepted.
+    static ACCEPTED_MAX_WIDTH: AtomicU32 = AtomicU32::new(0);
+    /// Widths of the frames presented, each checked against the accepted maximum.
+    static PRESENTED: Mutex<Vec<(c_uint, c_uint)>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn negotiating_environment(command: c_uint, data: *mut c_void) -> bool {
+        match command {
+            sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO => {
+                let accept = ACCEPT_AV_INFO.load(Ordering::SeqCst);
+                if accept {
+                    // SAFETY: the core passes a `retro_system_av_info`.
+                    let info = unsafe { &*data.cast::<sys::retro_system_av_info>() };
+                    ACCEPTED_MAX_WIDTH.store(info.geometry.max_width, Ordering::SeqCst);
+                }
+                accept
+            }
+            sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT
+            | sys::RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS => true,
+            _ => false,
+        }
+    }
+
+    unsafe extern "C" fn checked_video(
+        _data: *const c_void,
+        width: c_uint,
+        _height: c_uint,
+        _pitch: usize,
+    ) {
+        PRESENTED
+            .lock()
+            .unwrap()
+            .push((width, ACCEPTED_MAX_WIDTH.load(Ordering::SeqCst)));
+    }
+
+    /// Run the wide program for two fields with a frontend that accepts or
+    /// refuses `SET_SYSTEM_AV_INFO`; the presented widths and their limits.
+    fn run_wide_field(accept: bool) -> (Vec<(c_uint, c_uint)>, c_uint) {
+        let program: Vec<u8> = WIDE_FIELD.iter().flat_map(|w| w.to_be_bytes()).collect();
+        ACCEPT_AV_INFO.store(accept, Ordering::SeqCst);
+        ACCEPTED_MAX_WIDTH.store(MAX_WIDTH, Ordering::SeqCst);
+        PRESENTED.lock().unwrap().clear();
+        // SAFETY: a single-threaded test frontend calling the entry points in
+        // the documented order with valid arguments.
+        let announced = unsafe {
+            retro_set_environment(Some(negotiating_environment));
+            retro_set_video_refresh(Some(checked_video));
+            retro_set_audio_sample_batch(Some(audio));
+            retro_set_input_poll(Some(poll));
+            retro_set_input_state(Some(input));
+            retro_init();
+            let game = sys::retro_game_info {
+                path: core::ptr::null(),
+                data: program.as_ptr().cast(),
+                size: program.len(),
+                meta: core::ptr::null(),
+            };
+            assert!(retro_load_game(&raw const game));
+            retro_run();
+            retro_run();
+            let mut info = av_info();
+            retro_get_system_av_info(&raw mut info);
+            retro_unload_game();
+            retro_deinit();
+            info.geometry.max_width
+        };
+        (PRESENTED.lock().unwrap().clone(), announced)
+    }
+
+    #[test]
+    fn a_frame_wider_than_announced_is_presented_only_after_the_frontend_accepts() {
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        let (presented, announced) = run_wide_field(true);
+        assert_eq!(presented, [(800, 800), (800, 800)]);
+        assert_eq!(announced, 800);
+
+        let (presented, announced) = run_wide_field(false);
+        assert_eq!(presented, []);
+        assert_eq!(announced, MAX_WIDTH);
+    }
+
+    #[test]
     fn frontend_callbacks_may_reenter_the_core() {
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
         let (done, finished) = mpsc::channel();
         std::thread::spawn(move || {
             // SAFETY: a single-threaded test frontend calling the entry points
