@@ -224,13 +224,14 @@ impl Machine {
                 self.write_register(rt, sign_extend_word(value));
             }
             0x4080_0000 => {
-                if !cop0.write_word(register, self.cpu.gpr[rt] as u32, self.cpu.time) {
+                if !cop0.write_word(register, self.cpu.gpr[rt], self.cpu.time) {
                     return Err(unsupported);
                 }
             }
             _ if instruction == 0x4200_0018 && self.cpu.delay_slot.is_none() => {
                 return Ok(InstructionFlow::Redirect(cop0.exception_return()));
             }
+            _ if cop0.tlb.execute(instruction) => {}
             _ => return Err(unsupported),
         }
         Ok(InstructionFlow::Sequential)
@@ -547,6 +548,7 @@ impl Machine {
         }
         address
             .direct_physical(self.cop0.is_some())
+            .or_else(|| self.cop0.as_ref()?.tlb.translate(address, access))
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })
     }
 }

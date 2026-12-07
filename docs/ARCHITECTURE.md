@@ -236,14 +236,32 @@ can be written without changing the clock phase. The instruction reads
 the counter before retirement. A tick to Compare latches Cause.IP7, and
 a Compare write clears the latch. This gives ordered timer observation
 for the test clock. CPU interrupt delivery, hardware pipeline timing,
-alternate vectors, TLB, caches and privilege changes are outside this profile.
+alternate vectors, caches and privilege changes are outside this profile.
+
+The 32-entry indexed TLB uses the architectural Index, PageMask,
+EntryHi, and EntryLo0/1 fields. TLBWI, TLBR and TLBP operate on guest-installed
+paired-page entries, including all standard masks from 4 KiB through 16 MiB.
+The five low Index bits select an entry. A saved entry is global when both
+G inputs were set, and TLBR returns that shared bit in both halves.
+One matching VPN and ASID or global tag selects the paired entry. Uncached
+translation maps a valid page into the same physical bus used by KSEG0 and
+KSEG1, with stores requiring D. Direct aliases retain priority. TLB misses,
+invalid or write-protected pages, cached accesses, multiple matches,
+unsupported masks, and reads of uninitialized entries stop at the
+unsupported boundary. Hardware reset contents, TLB exceptions, Random,
+Wired, TLBWR and 64-bit virtual addressing remain outside this profile.
+See NEC VR4300 U10504EJ7V0UM00 §5.3–5.4 and the
+[pinned VR4300 TLB tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/mod.rs).
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v4` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v5` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC (u64), Count offset
 (u32), Compare (u32), WatchLo (u32), WatchHi (one byte), HI (u64) and LO
 (u64), all big-endian. The offset is relative to the low
-32 bits of floor(retired / 2).
+32 bits of floor(retired / 2). The TLB follows with Index (u32), then the
+staged entry in EntryHi, EntryLo0, EntryLo1 and PageMask order (BE u64
+and three BE u32s). Each slot in index order has a one-byte presence flag
+and, if present, the entry in the same order.
 
 ### Direct cartridge execution test
 
@@ -296,7 +314,7 @@ and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
 SP local memory and scalar state, including a pending branch. The fingerprint
-uses the kernel test field order and tag `pinch64/cartridge-test-state/v7` plus a
+uses the kernel test field order and tag `pinch64/cartridge-test-state/v8` plus a
 zero byte. It appends the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM
 and IMEM in guest byte order, RSP PC (BE u16), SP_STATUS (one byte), the 32
 scalar registers (BE u32s), a one-byte pending-slot flag and, if pending, the

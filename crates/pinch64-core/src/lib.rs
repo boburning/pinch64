@@ -17,6 +17,7 @@ mod pi;
 mod reference;
 mod rsp;
 mod sp_memory;
+mod tlb;
 
 pub use cartridge::{
     CARTRIDGE_ROM_MAX_BYTES, CartridgeHeader, CartridgeImage, CartridgeImageError,
