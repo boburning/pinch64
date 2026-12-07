@@ -3,12 +3,20 @@
 //! Case manifest format `pinch64-case` version 1. See `cases/README.md`.
 
 use serde::Deserialize;
-use serde::de::{self, Deserializer};
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Value};
 use std::fmt;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 pub const CASE_FORMAT: &str = "pinch64-case";
 pub const CASE_VERSION: u64 = 1;
+
+/// Host read bounds of this command, not limits of the case format. Inputs are
+/// rejected before decoding or hashing when they exceed them. The guest loader
+/// separately rejects a program that does not fit its environment.
+pub const MANIFEST_READ_LIMIT: u64 = 1 << 20;
+pub const PROGRAM_READ_LIMIT: u64 = 1 << 20;
 
 /// A validated case ready to run. Paths are resolved against the manifest.
 #[derive(Debug)]
@@ -209,7 +217,10 @@ impl<'de> Deserialize<'de> for Hex<u32> {
 
 fn parse_hex(text: &str, max_digits: usize) -> Option<u64> {
     let digits = text.strip_prefix("0x")?.replace('_', "");
-    if digits.is_empty() || digits.len() > max_digits {
+    if digits.is_empty()
+        || digits.len() > max_digits
+        || !digits.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         return None;
     }
     u64::from_str_radix(&digits, 16).ok()
@@ -217,7 +228,10 @@ fn parse_hex(text: &str, max_digits: usize) -> Option<u64> {
 
 /// Hex byte pairs, optionally separated by spaces, in ascending address order.
 fn parse_bytes(text: &str) -> Option<Vec<u8>> {
-    if text.split_whitespace().any(|token| token.len() % 2 != 0) {
+    if text
+        .split_whitespace()
+        .any(|token| token.len() % 2 != 0 || !token.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
         return None;
     }
     let digits: String = text.split_whitespace().collect();
@@ -233,9 +247,8 @@ fn parse_bytes(text: &str) -> Option<Vec<u8>> {
 /// Read and validate a manifest. Format identity and version are checked before
 /// the version-specific fields, so a newer manifest is reported as such.
 pub fn load(manifest: &Path) -> Result<Case, CaseError> {
-    let text = std::fs::read_to_string(manifest)
-        .map_err(|error| invalid(format!("cannot read manifest: {error}")))?;
-    let value: serde_json::Value = serde_json::from_str(&text)
+    let bytes = read_bounded(manifest, MANIFEST_READ_LIMIT, "manifest")?;
+    let StrictValue(value) = serde_json::from_slice(&bytes)
         .map_err(|error| invalid(format!("malformed manifest JSON: {error}")))?;
     match value.get("format").and_then(|f| f.as_str()) {
         Some(CASE_FORMAT) => {}
@@ -255,9 +268,119 @@ pub fn load(manifest: &Path) -> Result<Case, CaseError> {
         }
         None => return Err(invalid("manifest has no integer \"version\" field")),
     }
+    require_v1_objects(&value)?;
     let parsed: ManifestV1 = serde_json::from_value(value)
         .map_err(|error| invalid(format!("invalid {CASE_FORMAT} v1 manifest: {error}")))?;
     validate(manifest, parsed)
+}
+
+/// Read a whole input only if it fits the host bound; one byte over is an error.
+pub fn read_bounded(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>, CaseError> {
+    let file = std::fs::File::open(path)
+        .map_err(|error| invalid(format!("cannot read {what} {}: {error}", path.display())))?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| invalid(format!("cannot read {what} {}: {error}", path.display())))?;
+    if bytes.len() as u64 > limit {
+        return Err(invalid(format!(
+            "{what} {} exceeds this command's {limit}-byte read limit",
+            path.display()
+        )));
+    }
+    Ok(bytes)
+}
+
+/// Version 1 declares every structure as a JSON object. Serde would also accept
+/// an array in field order, which the format does not permit.
+fn require_v1_objects(root: &Value) -> Result<(), CaseError> {
+    fn object<'a>(value: &'a Value, path: &str) -> Result<&'a Map<String, Value>, CaseError> {
+        value
+            .as_object()
+            .ok_or_else(|| invalid(format!("{path} must be a JSON object")))
+    }
+    let root = object(root, "the manifest")?;
+    for key in [
+        "origin",
+        "content",
+        "initial_state",
+        "requires",
+        "completion",
+        "expected",
+    ] {
+        if let Some(value) = root.get(key) {
+            object(value, key)?;
+        }
+    }
+    if let Some(expected) = root.get("expected").and_then(Value::as_object) {
+        for list in ["registers", "memory"] {
+            if let Some(entries) = expected.get(list).and_then(Value::as_array) {
+                for (index, entry) in entries.iter().enumerate() {
+                    object(entry, &format!("expected.{list}[{index}]"))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A JSON value that rejects duplicate object members at any depth. A later
+/// duplicate must not silently replace a declaration that a reader may have seen.
+struct StrictValue(Value);
+
+impl<'de> Deserialize<'de> for StrictValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(StrictVisitor).map(StrictValue)
+    }
+}
+
+struct StrictVisitor;
+
+impl<'de> Visitor<'de> for StrictVisitor {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+        Ok(Value::Bool(value))
+    }
+    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+    fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
+        Ok(serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number))
+    }
+    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+        Ok(Value::String(value.to_owned()))
+    }
+    fn visit_string<E>(self, value: String) -> Result<Value, E> {
+        Ok(Value::String(value))
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut values = Vec::new();
+        while let Some(StrictValue(value)) = seq.next_element()? {
+            values.push(value);
+        }
+        Ok(Value::Array(values))
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut members = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let StrictValue(value) = map.next_value()?;
+            if members.contains_key(&key) {
+                return Err(de::Error::custom(format!("duplicate member {key:?}")));
+            }
+            members.insert(key, value);
+        }
+        Ok(Value::Object(members))
+    }
 }
 
 fn validate(manifest: &Path, m: ManifestV1) -> Result<Case, CaseError> {
@@ -350,6 +473,8 @@ mod tests {
         assert_eq!(parse_hex("FFFF", 16), None);
         assert_eq!(parse_hex("0x", 16), None);
         assert_eq!(parse_hex("0x1g", 16), None);
+        assert_eq!(parse_hex("0x+37", 16), None);
+        assert_eq!(parse_hex("0x_", 16), None);
     }
 
     #[test]
@@ -363,5 +488,6 @@ mod tests {
         assert_eq!(parse_bytes("123"), None);
         assert_eq!(parse_bytes(""), None);
         assert_eq!(parse_bytes("zz"), None);
+        assert_eq!(parse_bytes("+0"), None);
     }
 }

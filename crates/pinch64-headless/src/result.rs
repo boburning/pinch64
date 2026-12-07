@@ -241,15 +241,30 @@ fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
     }
 }
 
-/// The command that reproduces one case with the effective overrides.
-fn reproduce(manifest: &Path, budgets: Budgets) -> String {
-    let mut command = format!("pinch64 case run {}", manifest.display());
+/// Quote one argument for a POSIX shell when it contains anything but plainly
+/// safe characters. Paths that are not valid UTF-8 are shown lossily.
+fn shell_word(word: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "_-./:=@%+,".contains(c);
+    if !word.is_empty() && word.chars().all(safe) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+/// The command that reproduces one case with the effective selection and overrides.
+fn reproduce(manifest: &Path, budgets: Budgets, skipped_id: Option<&str>) -> String {
+    let mut command = String::from("pinch64 case run");
     if let Some(limit) = budgets.instructions {
         let _ = write!(command, " --instruction-budget {limit}");
     }
     if budgets.trace_entries > 0 {
         let _ = write!(command, " --trace-budget {}", budgets.trace_entries);
     }
+    if let Some(id) = skipped_id {
+        let _ = write!(command, " --skip {}", shell_word(id));
+    }
+    let _ = write!(command, " {}", shell_word(&manifest.to_string_lossy()));
     command
 }
 
@@ -277,50 +292,47 @@ fn blank(manifest: &Path, outcome: Outcome, reason: String, budgets: Budgets) ->
         },
         comparisons: Comparisons::default(),
         trace: None,
-        reproduce: reproduce(manifest, budgets),
+        reproduce: reproduce(manifest, budgets, None),
     }
 }
 
-pub fn skipped(manifest: &Path, budgets: Budgets) -> CaseResult {
-    let mut result = blank(
-        manifest,
-        Outcome::Skip,
-        "skipped by explicit --skip selection; establishes no behavior".into(),
-        budgets,
-    );
-    // Identify the case when possible without treating a bad manifest as skipped work.
-    if let Ok(case) = case::load(manifest) {
-        result.case = Some(case.id);
-    }
-    result
-}
-
-/// Load, check, execute and compare one case.
-pub fn run_case(manifest: &Path, budgets: Budgets) -> CaseResult {
-    let case = match case::load(manifest) {
-        Ok(case) => case,
-        Err(error) => return blank(manifest, Outcome::Error, error.0, budgets),
-    };
+/// A result carrying the manifest's declarations before anything runs.
+fn declared(manifest: &Path, case: &Case, budgets: Budgets) -> CaseResult {
     let mut result = blank(manifest, Outcome::Error, String::new(), budgets);
     result.case = Some(case.id.clone());
     result.expectation_basis = Some(case.expectation_basis.as_str());
     result.backend.requested = Some(case.backend.clone());
     result.completion.declared_stop_pc = Some(hex64(case.stop_at_pc));
     result.comparisons.expected = case.expected.count();
-    let limit = budgets.instructions.unwrap_or(case.instruction_budget);
     result.budgets.instructions = Some(InstructionBudget {
-        limit,
+        limit: budgets.instructions.unwrap_or(case.instruction_budget),
         used: 0,
         exhausted: false,
     });
+    result
+}
 
-    let program = match std::fs::read(&case.program_path) {
+/// Load, check, execute and compare one case, or report it skipped when its id
+/// is selected out. A manifest that cannot be identified is an error, never a skip.
+pub fn run_case(manifest: &Path, budgets: Budgets, skip: &[String]) -> CaseResult {
+    let case = match case::load(manifest) {
+        Ok(case) => case,
+        Err(error) => return blank(manifest, Outcome::Error, error.0, budgets),
+    };
+    let mut result = declared(manifest, &case, budgets);
+    if skip.contains(&case.id) {
+        result.outcome = Outcome::Skip;
+        result.reason =
+            Some("skipped by explicit --skip selection; establishes no behavior".into());
+        result.reproduce = reproduce(manifest, budgets, Some(&case.id));
+        return result;
+    }
+
+    let program = match case::read_bounded(&case.program_path, case::PROGRAM_READ_LIMIT, "program")
+    {
         Ok(program) => program,
         Err(error) => {
-            result.reason = Some(format!(
-                "cannot read program {}: {error}",
-                case.program_path.display()
-            ));
+            result.reason = Some(error.0);
             return result;
         }
     };
@@ -364,77 +376,129 @@ pub fn run_case(manifest: &Path, budgets: Budgets) -> CaseResult {
         return result;
     }
 
-    let Environment::M0DirectTestLoad = case.environment;
-    let mut machine = match Machine::load_test_program(
-        PhysicalAddress(case.load_physical),
-        VirtualAddress(case.entry_pc),
-        &program,
-    ) {
+    let mut machine = match load(&case, &program) {
         Ok(machine) => machine,
-        Err(error) => {
-            result.reason = Some(format!("test loader rejected the case: {error:?}"));
+        Err(reason) => {
+            result.reason = Some(reason);
             return result;
         }
     };
     if let Some(initial) = result.initial_state.as_mut() {
         initial.state_digest = Some(lower_hex(&machine.state_digest()));
     }
+    let limit = budgets.instructions.unwrap_or(case.instruction_budget);
+    let execution = execute(&mut machine, case.stop_at_pc, limit, budgets.trace_entries);
+    conclude(&case, &machine, execution, &mut result);
+    result
+}
 
-    let stop_at = Some(VirtualAddress(case.stop_at_pc));
-    let mut trace = (budgets.trace_entries > 0).then(Vec::new);
+fn load(case: &Case, program: &[u8]) -> Result<Machine, String> {
+    let Environment::M0DirectTestLoad = case.environment;
+    Machine::load_test_program(
+        PhysicalAddress(case.load_physical),
+        VirtualAddress(case.entry_pc),
+        program,
+    )
+    .map_err(|error| format!("test loader rejected the case: {error:?}"))
+}
+
+/// What one bounded execution actually did.
+struct Execution {
+    exit: ExecutionExit,
+    /// Instructions retired by this execution.
+    used: u64,
+    trace: Option<Vec<TraceEntry>>,
+    dropped: u64,
+}
+
+impl Execution {
+    /// Whether the backend executed or attempted at least one guest instruction.
+    /// A first instruction that faults or lacks coverage was attempted; stopping
+    /// at a boundary before it was not.
+    fn attempted_work(&self) -> bool {
+        self.used > 0
+            || matches!(
+                self.exit,
+                ExecutionExit::AddressError { .. }
+                    | ExecutionExit::UnsupportedInstruction { .. }
+                    | ExecutionExit::UnsupportedAddress { .. }
+                    | ExecutionExit::UnknownTarget
+                    | ExecutionExit::RejectedAssumption
+            )
+    }
+}
+
+fn execute(machine: &mut Machine, stop_at_pc: u64, limit: u64, trace_limit: usize) -> Execution {
+    let stop_at = Some(VirtualAddress(stop_at_pc));
+    if trace_limit == 0 {
+        let report = machine.run(RunRequest {
+            stop_at,
+            instruction_budget: limit,
+            event_at: None,
+        });
+        return Execution {
+            exit: report.exit,
+            used: report.retired,
+            trace: None,
+            dropped: 0,
+        };
+    }
+    // One-instruction requests observe each PC. Boundary order is unchanged:
+    // a reached stop PC precedes exhaustion of the remaining budget.
+    let mut entries = Vec::new();
     let mut dropped = 0u64;
     let mut used = 0u64;
-    let exit = match trace.as_mut() {
-        None => {
-            let report = machine.run(RunRequest {
-                stop_at,
-                instruction_budget: limit,
-                event_at: None,
-            });
-            used = report.retired;
-            report.exit
+    let exit = loop {
+        let before = machine.observe_cpu();
+        let report = machine.run(RunRequest {
+            stop_at,
+            instruction_budget: u64::from(used < limit),
+            event_at: None,
+        });
+        if report.retired == 1 {
+            if entries.len() < trace_limit {
+                entries.push(TraceEntry {
+                    retired: before.time.retired(),
+                    pc: hex64(before.pc.0),
+                });
+            } else {
+                dropped += 1;
+            }
         }
-        // One-instruction requests observe each PC. Boundary order is unchanged:
-        // a reached stop PC precedes exhaustion of the remaining budget.
-        Some(entries) => loop {
-            let before = machine.observe_cpu();
-            let report = machine.run(RunRequest {
-                stop_at,
-                instruction_budget: u64::from(used < limit),
-                event_at: None,
-            });
-            if report.retired == 1 {
-                if entries.len() < budgets.trace_entries {
-                    entries.push(TraceEntry {
-                        retired: before.time.retired(),
-                        pc: hex64(before.pc.0),
-                    });
-                } else {
-                    dropped += 1;
-                }
-            }
-            used += report.retired;
-            if report.exit != ExecutionExit::BudgetExhausted || used >= limit {
-                break report.exit;
-            }
-        },
+        used += report.retired;
+        if report.exit != ExecutionExit::BudgetExhausted || used >= limit {
+            break report.exit;
+        }
     };
+    Execution {
+        exit,
+        used,
+        trace: Some(entries),
+        dropped,
+    }
+}
+
+/// Record what ran and decide the outcome. Only the declared stop, reached after
+/// actual guest work, with a complete and equal comparison set, is a pass.
+fn conclude(case: &Case, machine: &Machine, execution: Execution, result: &mut CaseResult) {
+    let exit = execution.exit;
     let cpu = machine.observe_cpu();
     let (reason, detail) = stop_reason(exit);
-    result.backend.executed = Some(BACKEND_REFERENCE);
+    let attempted = execution.attempted_work();
+    result.backend.executed = attempted.then_some(BACKEND_REFERENCE);
     result.completion.stop_reason = Some(reason);
     result.completion.stop_detail = detail;
     result.completion.pc = Some(hex64(cpu.pc.0));
     result.completion.retired = Some(cpu.time.retired());
     result.completion.reached = exit == ExecutionExit::ReachedPc;
     if let Some(budget) = result.budgets.instructions.as_mut() {
-        budget.used = used;
+        budget.used = execution.used;
         budget.exhausted = exit == ExecutionExit::BudgetExhausted;
     }
-    result.budgets.trace.recorded = trace.as_ref().map_or(0, Vec::len);
-    result.budgets.trace.dropped = dropped;
-    result.budgets.trace.truncated = dropped > 0;
-    result.trace = trace;
+    result.budgets.trace.recorded = execution.trace.as_ref().map_or(0, Vec::len);
+    result.budgets.trace.dropped = execution.dropped;
+    result.budgets.trace.truncated = execution.dropped > 0;
+    result.trace = execution.trace;
 
     if !result.completion.reached {
         result.outcome = classify_exit(exit);
@@ -443,10 +507,18 @@ pub fn run_case(manifest: &Path, budgets: Budgets) -> CaseResult {
             hex64(cpu.pc.0),
             cpu.time.retired()
         ));
-        return result;
+        return;
+    }
+    if !attempted {
+        result.outcome = Outcome::Error;
+        result.reason = Some(format!(
+            "the declared stop {} was reached before any guest instruction was attempted; no guest work was performed and no comparisons were made",
+            hex64(cpu.pc.0)
+        ));
+        return;
     }
 
-    compare(&case, &machine, &mut result.comparisons);
+    compare(case, machine, &mut result.comparisons);
     let c = &result.comparisons;
     (result.outcome, result.reason) = if !c.unavailable.is_empty() {
         (
@@ -476,7 +548,6 @@ pub fn run_case(manifest: &Path, budgets: Budgets) -> CaseResult {
     } else {
         (Outcome::Pass, None)
     };
-    result
 }
 
 /// Compare declared observations in manifest order at the completion boundary.
@@ -702,6 +773,50 @@ mod tests {
                 trace_entries: 0,
             },
         )
+    }
+
+    /// Snapshot restoration through the same execution, comparison and result
+    /// encoding path that `pinch64 case run` uses.
+    #[test]
+    fn restored_continuation_reaches_the_same_result() {
+        let manifest =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cases/m0-integer-seed/case.json");
+        let case = case::load(&manifest).unwrap();
+        let program = std::fs::read(&case.program_path).unwrap();
+        let budgets = Budgets {
+            instructions: None,
+            trace_entries: 0,
+        };
+        let finish = |machine: &mut Machine| {
+            let execution = execute(machine, case.stop_at_pc, case.instruction_budget, 0);
+            let mut result = declared(&manifest, &case, budgets);
+            conclude(&case, machine, execution, &mut result);
+            (
+                result.outcome,
+                serde_json::to_value(&result.completion).unwrap(),
+                serde_json::to_value(&result.comparisons).unwrap(),
+                machine.state_digest(),
+            )
+        };
+
+        let mut straight = load(&case, &program).unwrap();
+        let expected = finish(&mut straight);
+        assert_eq!(expected.0, Outcome::Pass);
+
+        // Stop inside the first loop iteration, snapshot, finish, then restore
+        // the completed machine to that boundary and finish again.
+        let mut machine = load(&case, &program).unwrap();
+        let prefix = execute(&mut machine, case.stop_at_pc, 8, 0);
+        assert_eq!(prefix.exit, ExecutionExit::BudgetExhausted);
+        assert_eq!(prefix.used, 8);
+        let snapshot = machine.snapshot();
+        let continued = finish(&mut machine);
+        machine.restore(&snapshot);
+        assert_eq!(machine.observe_cpu().time.retired(), 8);
+        let restored = finish(&mut machine);
+
+        assert_eq!(continued, expected);
+        assert_eq!(restored, expected);
     }
 
     #[test]
