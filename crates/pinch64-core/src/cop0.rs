@@ -11,6 +11,8 @@ pub(crate) struct Cop0 {
     pub(crate) epc: VirtualAddress,
     pub(crate) count_offset: u32,
     pub(crate) compare: u32,
+    pub(crate) watch_lo: u32,
+    pub(crate) watch_hi: u8,
 }
 
 impl Default for Cop0 {
@@ -22,6 +24,8 @@ impl Default for Cop0 {
             epc: VirtualAddress(0),
             count_offset: 0,
             compare: 0,
+            watch_lo: 0,
+            watch_hi: 0,
         }
     }
 }
@@ -29,6 +33,7 @@ impl Default for Cop0 {
 impl Cop0 {
     pub(crate) const GENERAL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0180);
     const EXL: u32 = 1 << 1;
+    const SOFTWARE_PENDING: u32 = 3 << 8;
     const TIMER_PENDING: u32 = 1 << 15;
     const BD: u32 = 1 << 31;
     const EXC_CODE: u32 = 0x1f << 2;
@@ -50,6 +55,8 @@ impl Cop0 {
             12 => Some(self.status),
             13 => Some(self.cause),
             14 => Some(self.epc.0 as u32),
+            18 => Some(self.watch_lo),
+            19 => Some(u32::from(self.watch_hi)),
             _ => None,
         }
     }
@@ -61,7 +68,14 @@ impl Cop0 {
                 self.compare = value;
                 self.cause &= !Self::TIMER_PENDING;
             }
+            13 => {
+                self.cause =
+                    (self.cause & !Self::SOFTWARE_PENDING) | (value & Self::SOFTWARE_PENDING)
+            }
             14 => self.epc = VirtualAddress(i64::from(value as i32) as u64),
+            // Watch match and deferred delivery are not modeled yet.
+            18 if value & 3 == 0 => self.watch_lo = value & !7,
+            19 => self.watch_hi = value as u8 & 0xf,
             _ => return false,
         }
         true
