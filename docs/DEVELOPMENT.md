@@ -168,6 +168,33 @@ at `698104725efad4b29079d857dfdebbd804e34c99`, in
 `target/mips/tcg/system/tlb_helper.c`. The harness uses authored instruction
 words in checked RAM and preserves the M0/M1 test loaders and M1 byte format.
 
+### Cartridge image inspection
+
+```sh
+cargo run --locked -p pinch64-headless -- cartridge inspect path/to/image.z64
+cargo test --locked -p pinch64-headless --test cli cartridge_inspection
+```
+
+The command reads raw cartridge images without modifying the input. It reports
+the canonical SHA-256, byte count, raw header entry word, hexadecimal game code,
+and ROM version. The byte signatures `80371240`, `37804012`, and `40123780`
+select native big-endian, swapped halfwords, and reversed words, respectively.
+Identity covers every normalized byte, so the same dump in each supported byte
+order has the same identity. Swapped dumps need complete swap units.
+Automatic detection requires the standard PI timing word. Images with
+other legal PI timing values are outside this command's detection scope.
+
+The cartridge loader requires the 64-byte header and complete IPL3 area through
+offset `0x0fff`. It limits a raw image to the size of the standard physical
+ROM aperture `0x10000000–0x1fbfffff`. The recognized PI header signatures and
+swap conventions were checked against Mupen64Plus at
+`eb403312affbf1e17ad3338367e9a998b2dc90a0` (`src/main/rom.c`).
+Header layout and ROM aperture follow the
+[N64brew ROM header](https://n64brew.dev/wiki/ROM_Header?oldid=5943) and
+[memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763). Inspection
+qualifies the raw container shape. CIC, header checksums, boot behavior,
+and cartridge hardware selection require separate guest evidence.
+
 ### Diagnostic cases and results
 
 ```sh

@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use sha2::{Digest, Sha256};
+use std::fmt;
+
+/// Size of the standard physical cartridge ROM aperture, 0x10000000–0x1FBFFFFF.
+pub const CARTRIDGE_ROM_MAX_BYTES: usize = 0x0fc0_0000;
+const HEADER_AND_IPL3_BYTES: usize = 0x1000;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CartridgeImageError {
+    TruncatedBootArea,
+    OutsideRomAperture,
+    UnknownSignature,
+    PartialSwapUnit,
+}
+
+impl fmt::Display for CartridgeImageError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::TruncatedBootArea => "incomplete cartridge header or IPL3",
+            Self::OutsideRomAperture => "image exceeds the cartridge ROM aperture",
+            Self::UnknownSignature => "unrecognized cartridge signature",
+            Self::PartialSwapUnit => "incomplete byte-order unit",
+        })
+    }
+}
+
+/// Raw image metadata. Boot code may adjust the entry word before jumping.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CartridgeHeader {
+    pub entry_word: u32,
+    pub game_code: [u8; 4],
+    pub version: u8,
+}
+
+/// Raw cartridge contents in guest byte order, with identity over the whole image.
+pub struct CartridgeImage {
+    bytes: Vec<u8>,
+    sha256: [u8; 32],
+}
+
+impl CartridgeImage {
+    /// Recognize the standard PI timing word in a raw z64, v64 or n64 dump
+    /// and normalize the bytes in place. Images with other PI timing words
+    /// fall outside automatic detection. IPL3 and the game have not been run.
+    pub fn from_bytes(mut bytes: Vec<u8>) -> Result<Self, CartridgeImageError> {
+        if bytes.len() < HEADER_AND_IPL3_BYTES {
+            return Err(CartridgeImageError::TruncatedBootArea);
+        }
+        if bytes.len() > CARTRIDGE_ROM_MAX_BYTES {
+            return Err(CartridgeImageError::OutsideRomAperture);
+        }
+
+        let unit = match bytes[..4] {
+            [0x80, 0x37, 0x12, 0x40] => 1,
+            [0x37, 0x80, 0x40, 0x12] => 2,
+            [0x40, 0x12, 0x37, 0x80] => 4,
+            _ => return Err(CartridgeImageError::UnknownSignature),
+        };
+        if !bytes.len().is_multiple_of(unit) {
+            return Err(CartridgeImageError::PartialSwapUnit);
+        }
+        if unit > 1 {
+            for group in bytes.chunks_exact_mut(unit) {
+                group.reverse();
+            }
+        }
+
+        Ok(Self {
+            sha256: Sha256::digest(&bytes).into(),
+            bytes,
+        })
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn sha256(&self) -> [u8; 32] {
+        self.sha256
+    }
+
+    pub fn header(&self) -> CartridgeHeader {
+        CartridgeHeader {
+            entry_word: u32::from_be_bytes(self.bytes[8..12].try_into().expect("validated header")),
+            game_code: self.bytes[0x3b..0x3f].try_into().expect("validated header"),
+            version: self.bytes[0x3f],
+        }
+    }
+}
