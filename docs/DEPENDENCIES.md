@@ -94,8 +94,12 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   `digest`, `block-buffer`, `crypto-common`, `hybrid-array`, `typenum`,
   `cfg-if` and, on AArch64, x86 and x86-64 only, `cpufeatures`. On AArch64
   Linux (GNU and musl), Android and Apple targets, `cpufeatures` adds `libc` for
-  CPU feature detection. Other targets, including LoongArch64 and RISC-V, select
-  neither. Command, encoding and UI crates stay in the adapter.
+  CPU feature detection. x86, x86-64 and other AArch64 targets select
+  `cpufeatures` without `libc`. Architectures outside AArch64, x86 and x86-64,
+  including LoongArch64 and RISC-V, select neither. `sha2` also contains
+  architecture-specific Rust intrinsics and inline assembly (for example
+  `src/sha256/loongarch64_asm.rs`), compiled by `rustc` for the matching target.
+  Command, encoding and UI crates stay in the adapter.
 - **Proc-macro inputs (headless only).** `clap_derive` and `serde_derive` run at
   build time through `syn`, `quote`, `proc-macro2` and `unicode-ident`.
 - **Build scripts.** `libc`, `proc-macro2`, `quote`, `serde`, `serde_core`,
@@ -108,7 +112,7 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   - `libc` reads target configuration. It runs `freebsd-version` or `emcc` only
     for FreeBSD or Emscripten targets, which no adopted target selects.
   - All of them emit `cfg` flags. None compiles C, links a native library, or
-    declares `links`, and no crate bundles native code.
+    declares `links`, and no crate ships a precompiled native library.
 - **Licenses.** Every package is `MIT OR Apache-2.0`, except `memchr`
   (`Unlicense OR MIT`), `zmij` (`MIT`) and `unicode-ident` (adds `Unicode-3.0`).
   The workspace crates are GPL-3.0-or-later by contributor policy. No third-party source is vendored
@@ -127,7 +131,8 @@ as the single advisory, license, source and ban check. It covers:
   workspace crates too. It admits `GPL-3.0-or-later` for any crate; keeping the
   workspace crates under it is contributor policy, not a scanner rule;
 - crates.io as the only source;
-- no wildcard version requirements on registry crates. cargo-deny allows
+- no unconstrained `*` version requirement on registry crates (bounded forms
+  such as `1.*` are permitted). cargo-deny allows
   unversioned path dependencies of unpublished crates wherever they point;
   keeping path dependencies inside the workspace is contributor policy.
 
