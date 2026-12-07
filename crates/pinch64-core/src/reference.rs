@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use crate::{Access, DelaySlot, ExecutionExit, Machine, RunReport, RunRequest, VirtualAddress};
+use std::ops::Range;
+
+impl Machine {
+    /// Execute covered instructions until the first requested stop or fault.
+    pub fn run(&mut self, request: RunRequest) -> RunReport {
+        let start = self.cpu.time.retired();
+        loop {
+            let retired = self.cpu.time.retired() - start;
+            if let Some(exit) = request.boundary(&self.cpu, retired) {
+                return RunReport { exit, retired };
+            }
+            if let Err(exit) = self.step() {
+                return RunReport { exit, retired };
+            }
+        }
+    }
+
+    fn step(&mut self) -> Result<(), ExecutionExit> {
+        let time = self
+            .cpu
+            .time
+            .checked_next()
+            .ok_or(ExecutionExit::RetirementExhausted)?;
+        let pc = self.cpu.pc;
+        let instruction = self.read_word(pc, Access::Fetch)?;
+        let prior_slot = self.cpu.delay_slot;
+        let next_slot = self.execute(instruction)?;
+
+        self.cpu.pc = match prior_slot {
+            Some(slot) => slot.resume_pc,
+            None => VirtualAddress(pc.0.wrapping_add(4)),
+        };
+        self.cpu.delay_slot = next_slot;
+        self.cpu.time = time;
+        Ok(())
+    }
+
+    // MIPS IV Instruction Set, rev. 3.2, Appendix A. Evaluate any fallible
+    // operand checks and memory access before writing the destination.
+    fn execute(&mut self, instruction: u32) -> Result<Option<DelaySlot>, ExecutionExit> {
+        let opcode = instruction >> 26;
+        let rs = ((instruction >> 21) & 31) as usize;
+        let rt = ((instruction >> 16) & 31) as usize;
+        let immediate = instruction as u16;
+        let signed = i64::from(immediate as i16);
+        let base = self.cpu.gpr[rs];
+        let target = self.cpu.gpr[rt];
+        let address = VirtualAddress(base.wrapping_add_signed(signed));
+        let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
+
+        let value = match opcode {
+            0 => {
+                self.special(instruction, rs, base, target)?;
+                return Ok(None);
+            }
+            0x04 | 0x05 => {
+                if self.cpu.delay_slot.is_some() {
+                    return Err(unsupported);
+                }
+                let taken = (base == target) == (opcode == 0x04);
+                let pc = self.cpu.pc;
+                let resume_pc = if taken {
+                    pc.0.wrapping_add(4).wrapping_add_signed(signed * 4)
+                } else {
+                    pc.0.wrapping_add(8)
+                };
+                return Ok(Some(DelaySlot {
+                    branch_pc: pc,
+                    resume_pc: VirtualAddress(resume_pc),
+                }));
+            }
+            0x09 => {
+                let word = word_operand(base).ok_or(unsupported)?;
+                sign_extend_word(word.wrapping_add_signed(i32::from(immediate as i16)))
+            }
+            0x0d => base | u64::from(immediate),
+            0x0f if rs == 0 => sign_extend_word(u32::from(immediate) << 16),
+            0x20 | 0x24 => {
+                let range = Self::access_range(address, 1, Access::Load)?;
+                let byte = self.ram[range.start];
+                if opcode == 0x20 {
+                    byte as i8 as i64 as u64
+                } else {
+                    u64::from(byte)
+                }
+            }
+            0x23 => sign_extend_word(self.read_word(address, Access::Load)?),
+            0x28 => {
+                let range = Self::access_range(address, 1, Access::Store)?;
+                self.ram[range.start] = target as u8;
+                return Ok(None);
+            }
+            0x2b => {
+                let range = Self::access_range(address, 4, Access::Store)?;
+                self.ram[range].copy_from_slice(&(target as u32).to_be_bytes());
+                return Ok(None);
+            }
+            _ => return Err(unsupported),
+        };
+        self.write_register(rt, value);
+        Ok(None)
+    }
+
+    fn special(
+        &mut self,
+        instruction: u32,
+        rs: usize,
+        left: u64,
+        right: u64,
+    ) -> Result<(), ExecutionExit> {
+        let rd = ((instruction >> 11) & 31) as usize;
+        let shift = (instruction >> 6) & 31;
+        let funct = instruction & 63;
+        let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
+        let value = match funct {
+            0 if rs == 0 => sign_extend_word((right as u32) << shift),
+            2 if rs == 0 => {
+                let word = word_operand(right).ok_or(unsupported)?;
+                sign_extend_word(word >> shift)
+            }
+            3 if rs == 0 => {
+                let word = word_operand(right).ok_or(unsupported)?;
+                sign_extend_word(((word as i32) >> shift) as u32)
+            }
+            0x21 if shift == 0 => {
+                let left = word_operand(left).ok_or(unsupported)?;
+                let right = word_operand(right).ok_or(unsupported)?;
+                sign_extend_word(left.wrapping_add(right))
+            }
+            0x27 if shift == 0 => !(left | right),
+            0x2a if shift == 0 => u64::from((left as i64) < (right as i64)),
+            0x2b if shift == 0 => u64::from(left < right),
+            _ => return Err(unsupported),
+        };
+        self.write_register(rd, value);
+        Ok(())
+    }
+
+    fn write_register(&mut self, index: usize, value: u64) {
+        if index != 0 {
+            self.cpu.gpr[index] = value;
+        }
+    }
+
+    fn read_word(&self, address: VirtualAddress, access: Access) -> Result<u32, ExecutionExit> {
+        let range = Self::access_range(address, 4, access)?;
+        let bytes = self.ram[range].try_into().expect("checked word range");
+        Ok(u32::from_be_bytes(bytes))
+    }
+
+    fn access_range(
+        address: VirtualAddress,
+        width: usize,
+        access: Access,
+    ) -> Result<Range<usize>, ExecutionExit> {
+        let unsupported = ExecutionExit::UnsupportedAddress { address, access };
+        let physical = address.kseg1_physical().ok_or(unsupported)?;
+        if width == 4 && !physical.0.is_multiple_of(4) {
+            return Err(ExecutionExit::AddressError { address, access });
+        }
+        Self::ram_range(physical, width).ok_or(unsupported)
+    }
+}
+
+fn sign_extend_word(word: u32) -> u64 {
+    word as i32 as i64 as u64
+}
+
+fn word_operand(value: u64) -> Option<u32> {
+    let word = value as u32;
+    (sign_extend_word(word) == value).then_some(word)
+}

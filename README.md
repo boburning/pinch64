@@ -3,9 +3,11 @@
 A Rust N64 emulator being built around dependable defaults, deterministic guest
 execution, and one shared core for desktop, Android, libretro, and headless tools.
 
-**Status: M0 headless workspace.** The `pinch64` executable reports its build
-version and command help. Guest execution and compatibility evidence follow in
-later work packages. `Required` covers repository hygiene and Rust checks.
+**Status: M0 reference diagnostics.** The shared core can load and step a
+small, direct-load MIPS integer program with repeatable inspection and
+restoration. The headless executable provides help and version. Structured
+diagnostic commands follow in M0-04. `Required` covers repository hygiene and
+Rust checks.
 
 [Project board](https://github.com/users/boburning/projects/3) ·
 [Implementation issues](https://github.com/boburning/pinch64/issues) ·
