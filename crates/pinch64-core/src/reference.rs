@@ -8,6 +8,7 @@ enum InstructionFlow {
     Sequential,
     Delayed(DelaySlot),
     Redirect(VirtualAddress),
+    ArithmeticOverflow,
 }
 
 impl Machine {
@@ -52,6 +53,15 @@ impl Machine {
             }
             InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
             InstructionFlow::Redirect(target) => (target, None),
+            InstructionFlow::ArithmeticOverflow => {
+                self.cop0
+                    .as_mut()
+                    .expect("overflow instructions require COP0")
+                    .enter_arithmetic_overflow(&self.cpu);
+                self.cpu.pc = Cop0::GENERAL_VECTOR;
+                self.cpu.delay_slot = None;
+                return Err(ExecutionExit::ArithmeticOverflowDelivered);
+            }
         };
         self.cpu.pc = pc;
         self.cpu.delay_slot = delay_slot;
@@ -117,6 +127,13 @@ impl Machine {
             0x07 if rt == 0 => {
                 return self.conditional_branch(base as i64 > 0, false, signed, unsupported);
             }
+            0x08 if self.cop0.is_some() => {
+                let word = word_operand(base).ok_or(unsupported)? as i32;
+                let value = word
+                    .checked_add(i32::from(immediate as i16))
+                    .map(|result| result as i64 as u64);
+                return Ok(self.write_arithmetic_result(rt, value));
+            }
             0x09 => {
                 let word = word_operand(base).ok_or(unsupported)?;
                 sign_extend_word(word.wrapping_add_signed(i32::from(immediate as i16)))
@@ -133,6 +150,13 @@ impl Machine {
             0x17 if rt == 0 => {
                 return self.conditional_branch(base as i64 > 0, true, signed, unsupported);
             }
+            0x18 if self.cop0.is_some() => {
+                let value = (base as i64)
+                    .checked_add(signed)
+                    .map(|result| result as u64);
+                return Ok(self.write_arithmetic_result(rt, value));
+            }
+            0x19 if self.cop0.is_some() => base.wrapping_add_signed(signed),
             0x20 | 0x24 => {
                 let range = self.access_range(address, 1, Access::Load)?;
                 let byte = self.ram[range.start];
@@ -260,10 +284,27 @@ impl Machine {
             0x14 if shift == 0 => right << doubleword_count,
             0x16 if shift == 0 => right >> doubleword_count,
             0x17 if shift == 0 => ((right as i64) >> doubleword_count) as u64,
+            0x20 | 0x22 if shift == 0 && self.cop0.is_some() => {
+                let left = word_operand(left).ok_or(unsupported)? as i32;
+                let right = word_operand(right).ok_or(unsupported)? as i32;
+                let value = if funct == 0x20 {
+                    left.checked_add(right)
+                } else {
+                    left.checked_sub(right)
+                };
+                return Ok(
+                    self.write_arithmetic_result(rd, value.map(|result| result as i64 as u64))
+                );
+            }
             0x21 if shift == 0 => {
                 let left = word_operand(left).ok_or(unsupported)?;
                 let right = word_operand(right).ok_or(unsupported)?;
                 sign_extend_word(left.wrapping_add(right))
+            }
+            0x23 if shift == 0 && self.cop0.is_some() => {
+                let left = word_operand(left).ok_or(unsupported)?;
+                let right = word_operand(right).ok_or(unsupported)?;
+                sign_extend_word(left.wrapping_sub(right))
             }
             0x24 if shift == 0 => left & right,
             0x25 if shift == 0 => left | right,
@@ -271,6 +312,18 @@ impl Machine {
             0x27 if shift == 0 => !(left | right),
             0x2a if shift == 0 => u64::from((left as i64) < (right as i64)),
             0x2b if shift == 0 => u64::from(left < right),
+            0x2c | 0x2e if shift == 0 && self.cop0.is_some() => {
+                let left = left as i64;
+                let right = right as i64;
+                let value = if funct == 0x2c {
+                    left.checked_add(right)
+                } else {
+                    left.checked_sub(right)
+                };
+                return Ok(self.write_arithmetic_result(rd, value.map(|result| result as u64)));
+            }
+            0x2d if shift == 0 && self.cop0.is_some() => left.wrapping_add(right),
+            0x2f if shift == 0 && self.cop0.is_some() => left.wrapping_sub(right),
             0x38 if rs == 0 => right << shift,
             0x3a if rs == 0 => right >> shift,
             0x3b if rs == 0 => ((right as i64) >> shift) as u64,
@@ -361,6 +414,15 @@ impl Machine {
     fn write_register(&mut self, index: usize, value: u64) {
         if index != 0 {
             self.cpu.gpr[index] = value;
+        }
+    }
+
+    fn write_arithmetic_result(&mut self, index: usize, value: Option<u64>) -> InstructionFlow {
+        if let Some(value) = value {
+            self.write_register(index, value);
+            InstructionFlow::Sequential
+        } else {
+            InstructionFlow::ArithmeticOverflow
         }
     }
 

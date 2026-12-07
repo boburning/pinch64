@@ -93,16 +93,24 @@ impl Cop0 {
         address: VirtualAddress,
         access: crate::Access,
     ) {
-        if self.status & Self::EXL == 0 {
-            self.epc = cpu.delay_slot.map_or(cpu.pc, |slot| slot.branch_pc);
-            self.cause = (self.cause & !Self::BD) | (u32::from(cpu.delay_slot.is_some()) << 31);
-        }
         let code = match access {
             crate::Access::Fetch | crate::Access::Load => 4,
             crate::Access::Store => 5,
         };
-        self.cause = (self.cause & !Self::EXC_CODE) | (code << 2);
+        self.enter_general_exception(cpu, code);
         self.bad_vaddr = address;
+    }
+
+    pub(crate) fn enter_arithmetic_overflow(&mut self, cpu: &crate::CpuObservation) {
+        self.enter_general_exception(cpu, 12);
+    }
+
+    fn enter_general_exception(&mut self, cpu: &crate::CpuObservation, code: u32) {
+        if self.status & Self::EXL == 0 {
+            self.epc = cpu.delay_slot.map_or(cpu.pc, |slot| slot.branch_pc);
+            self.cause = (self.cause & !Self::BD) | (u32::from(cpu.delay_slot.is_some()) << 31);
+        }
+        self.cause = (self.cause & !Self::EXC_CODE) | (code << 2);
         self.status |= Self::EXL;
     }
 
