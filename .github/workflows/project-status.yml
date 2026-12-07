@@ -10,10 +10,12 @@ on:
 permissions:
   issues: write
 
-# Serialize per issue. Each run recomputes the newest requested status from the
-# issue's current labels and history, so a later run converges on the final state.
+# Serialize status runs per issue. A newer pending run replaces an older one, and
+# each run recomputes the newest requested status from the issue's labels and
+# history, so the last run converges on the final state. Other labels get a
+# unique group so they cannot cancel a pending status run.
 concurrency:
-  group: project-status-${{ github.event.issue.number }}
+  group: project-status-${{ github.event.issue.number }}-${{ startsWith(github.event.label.name, 'status:') && 'status' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -22,12 +24,16 @@ jobs:
     if: startsWith(github.event.label.name, 'status:')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # PROJECT_TOKEN lives in this environment, which only main may use, so
+    # workflows on other branches cannot read it.
+    environment: project-board
     env:
       PROJECT_OWNER: boburning
       PROJECT_NUMBER: 3
       REPO: ${{ github.repository }}
       ISSUE_NUMBER: ${{ github.event.issue.number }}
       ISSUE_NODE_ID: ${{ github.event.issue.node_id }}
+      TRIGGER_LABEL: ${{ github.event.label.name }}
     steps:
       - name: Apply the newest status label to the Project
         shell: bash
@@ -46,13 +52,20 @@ jobs:
           # The newest status label still on the issue wins; older ones are removed.
           current="$(GH_TOKEN="${ISSUES_TOKEN}" gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/labels?per_page=100" \
             --jq '.[].name | select(startswith("status:"))')"
+          # A command substitution, unlike a process substitution, stops the step
+          # when any page of the history fails to load.
+          history="$(GH_TOKEN="${ISSUES_TOKEN}" gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/events?per_page=100" \
+            --jq '.[] | select(.event == "labeled") | .label.name | select(startswith("status:"))')"
+          if grep -Fxq -- "${TRIGGER_LABEL}" <<<"${current}" && ! grep -Fxq -- "${TRIGGER_LABEL}" <<<"${history}"; then
+            echo "::error::The label history does not yet include ${TRIGGER_LABEL}; re-run this job."
+            exit 1
+          fi
           chosen=""
           while IFS= read -r name; do
             if [[ -n "${name}" ]] && grep -Fxq -- "${name}" <<<"${current}"; then
               chosen="${name}"
             fi
-          done < <(GH_TOKEN="${ISSUES_TOKEN}" gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/events?per_page=100" \
-            --jq '.[] | select(.event == "labeled") | .label.name | select(startswith("status:"))')
+          done <<<"${history}"
           if [[ -z "${chosen}" ]]; then
             echo "No status label remains on #${ISSUE_NUMBER}; nothing to apply."
             exit 0
@@ -101,13 +114,22 @@ jobs:
             exit 1
           fi
 
-          # Adding an item that is already on the Project returns the existing item.
           # shellcheck disable=SC2016
-          item_id="$(GH_TOKEN="${PROJECT_TOKEN}" gh api graphql \
-            -f project="${project_id}" -f content="${ISSUE_NODE_ID}" -f query='
-              mutation($project: ID!, $content: ID!) {
-                addProjectV2ItemById(input: {projectId: $project, contentId: $content}) { item { id } }
-              }' --jq '.data.addProjectV2ItemById.item.id')"
+          item_id="$(GH_TOKEN="${PROJECT_TOKEN}" gh api graphql -f issue="${ISSUE_NODE_ID}" -f query='
+              query($issue: ID!) {
+                node(id: $issue) { ... on Issue { projectItems(first: 100) { nodes { id project { id } } } } }
+              }' | jq -r --arg p "${project_id}" '.data.node.projectItems.nodes[]? | select(.project.id == $p) | .id')"
+          if [[ -z "${item_id}" ]]; then
+            # shellcheck disable=SC2016
+            item_id="$(GH_TOKEN="${PROJECT_TOKEN}" gh api graphql \
+              -f project="${project_id}" -f content="${ISSUE_NODE_ID}" -f query='
+                mutation($project: ID!, $content: ID!) {
+                  addProjectV2ItemById(input: {projectId: $project, contentId: $content}) { item { id } }
+                }' --jq '.data.addProjectV2ItemById.item.id')"
+            # The Project's own item-added automation sets a default Status shortly
+            # after an add; let it land first so it does not overwrite this request.
+            sleep 20
+          fi
 
           # shellcheck disable=SC2016
           GH_TOKEN="${PROJECT_TOKEN}" gh api graphql \
