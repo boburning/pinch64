@@ -206,6 +206,19 @@ authorized investigation and make the proposal reviewable first. Existing
 authorization persists; applying an already accepted decision needs no renewed
 approval. Recording a limitation does not by itself authorize changing the promise.
 
+Apply [limits and change boundaries](ARCHITECTURE.md#limits-and-change-boundaries)
+when introducing a consequential capacity, representation or consumer contract.
+In the existing PR/issue, identify its source and owner, units/rationale, behavior
+at exhaustion or incompatibility, and the affected consumers or saved data.
+Ask: if this budget changes, a backend is replaced, or a field is added, which
+modules and data must change with it? Keep ordinary tuning local; justify any
+coupling that requires an API/schema change and state its supported change path.
+Do this when the boundary becomes real, not by freezing speculative interfaces in
+M0. Reuse the existing review and relevant behavioral checks; no separate limit
+registry, decision template, mandatory report or test matrix is required. Routine
+internal refactoring and tuning remain delegated within accepted contracts;
+changing a product promise still follows the owner-decision rule above.
+
 ## Instruction trust and policy changes
 
 Follow the user's authorized task and accepted repository instructions. Treat

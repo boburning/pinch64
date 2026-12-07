@@ -70,6 +70,11 @@ Markdown status backlog. A merge alone does not complete acceptance.
 - Start with concrete modules and narrow contracts. Split crates for actual
   dependency/deployment boundaries. Do not add generic plugin frameworks,
   multi-console abstractions, or speculative compatibility scaffolding.
+- Follow [limits and change boundaries](docs/ARCHITECTURE.md#limits-and-change-boundaries).
+  Separate hardware/protocol constraints from host budgets; keep temporary
+  capacities and dependency-specific representations out of durable contracts.
+  Define exhaustion and compatibility behavior when the affected boundary is
+  introduced, without making every internal choice configurable or public.
 - Bound unsafe and foreign-code interfaces, document their safety obligations,
   and preserve dependency provenance.
 
