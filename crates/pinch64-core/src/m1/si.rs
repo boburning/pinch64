@@ -42,7 +42,7 @@ impl Si {
 
     pub(super) fn write(&mut self, register: u32, value: u32, time: GuestTime, ram: &[u8]) -> bool {
         match register {
-            0 => self.dram = value & 0x00ff_ffff,
+            0 if self.pending.is_none() => self.dram = value & 0x00ff_ffff,
             0x04 | 0x10 if value & 0x7fc == PIF_RAM_ADDRESS & 0x7fc => {
                 let Some(due) = time.checked_next().and_then(GuestTime::checked_next) else {
                     return false;
@@ -99,6 +99,7 @@ impl Si {
             let mut transfer = self.pending.take().expect("due SI DMA");
             if let Some(start) = transfer.rdram_destination {
                 ram[start..start + PIF_BYTES].copy_from_slice(&transfer.bytes);
+                self.dram = (start + PIF_BYTES - 4) as u32;
             } else {
                 transfer.bytes[63] = 0;
             }
@@ -191,10 +192,17 @@ impl Si {
                 {
                     return None;
                 }
+                let start = dram as usize;
+                if !start.is_multiple_of(8) || start > crate::Machine::M1_RAM_BYTES - PIF_BYTES {
+                    return None;
+                }
                 let rdram_destination = if tag == 2 {
                     let address = reader.u32()? as usize;
-                    if !address.is_multiple_of(8)
-                        || address > crate::Machine::M1_RAM_BYTES - PIF_BYTES
+                    let mut configured = pif?;
+                    configured[3..7].copy_from_slice(&bytes[3..7]);
+                    if address != start
+                        || sampled_at.and_then(GuestTime::checked_next) != Some(time)
+                        || configured != bytes
                     {
                         return None;
                     }
@@ -218,5 +226,39 @@ impl Si {
             controller,
             sampled_at,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GuestTime, Si};
+    use crate::m1::codec::Reader;
+
+    #[test]
+    fn pending_read_requires_the_issued_sample_and_programmed_destination() {
+        let mut ram = vec![0; 128];
+        ram[..3].copy_from_slice(&[1, 4, 1]);
+        ram[7] = 0xfe;
+        ram[63] = 1;
+        let mut si = Si::default();
+        assert!(si.write(0x10, 0x7c0, GuestTime::from_retired(0), &ram));
+        si.advance(GuestTime::from_retired(2), &mut ram);
+        assert!(si.write(0, 64, GuestTime::from_retired(3), &ram));
+        assert!(si.write(0x04, 0x7c0, GuestTime::from_retired(4), &ram));
+        let time = GuestTime::from_retired(5);
+        let can_decode = |state: &Si| {
+            let mut bytes = Vec::new();
+            state.encode(&mut bytes);
+            Si::decode(&mut Reader::new(&bytes), time).is_some()
+        };
+        assert!(can_decode(&si));
+        let mut altered = si.clone();
+        altered.sampled_at = None;
+        assert!(!can_decode(&altered));
+        let mut altered = si.clone();
+        altered.pif = None;
+        assert!(!can_decode(&altered));
+        si.pending.as_mut().unwrap().rdram_destination = Some(72);
+        assert!(!can_decode(&si));
     }
 }

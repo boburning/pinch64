@@ -4,7 +4,6 @@ use pinch64_core::{
     ControllerState, ExecutionExit, GuestTime, Machine, PhysicalAddress, RunRequest, SnapshotError,
     VirtualAddress,
 };
-use sha2::{Digest, Sha256};
 
 const ENTRY: u64 = 0xffff_ffff_a000_1000;
 // ceil(3094 clocks/line * 263 lines * 93_750_000 / 48_681_818)
@@ -37,6 +36,7 @@ fn program() -> (Machine, VirtualAddress) {
     let pending = VirtualAddress(ENTRY + words.len() as u64 * 4);
     words.push(0x8e0a_0018); // lw t2, SI_STATUS – current read busy
     words.push(0x926b_0003); // lbu t3, 3(s3) – high button byte of SI response
+    words.push(0x8e0c_0000); // lw t4, SI_DRAM_ADDR – last word written
     words.push(0x000b_5a00); // sll t3, t3, 8
     words.push(0x356b_0001); // ori t3, t3, 1
     words.push(0xa66b_0010); // sh t3, 16(s3) – pixel 1 changes with input
@@ -117,14 +117,12 @@ fn guest_devices_sample_input_and_restore_pending_si() {
     assert_eq!(audio.samples, [[4660, -4661], [-32768, 32767]]);
     assert_eq!(machine.observe_cpu().register(9), Some(1));
     assert_eq!(machine.observe_cpu().register(10), Some(0x1001));
+    assert_eq!(machine.observe_cpu().register(12), Some(0x203c));
     assert_eq!(
         machine.observe_bytes(PhysicalAddress(0x2003), 4),
         Some([0x80, 0, 0xfd, 4].as_slice())
     );
-    assert_eq!(
-        machine.state_digest(),
-        <[u8; 32]>::from(Sha256::digest(&first_result))
-    );
+    let first_digest = machine.state_digest();
     assert!(
         machine
             .restore_m1_bytes(&snapshot[..snapshot.len() - 1])
@@ -136,7 +134,11 @@ fn guest_devices_sample_input_and_restore_pending_si() {
     assert_eq!(machine.m1_snapshot_bytes().unwrap(), first_result);
     let audio = machine.take_audio().unwrap();
     assert_eq!(audio.samples, [[4660, -4661], [-32768, 32767]]);
+    assert!(!audio.incomplete);
     assert!(machine.audio_samples().is_none());
+    assert_eq!(machine.state_digest(), first_digest);
+    machine.restore_m1_bytes(&first_result).unwrap();
+    assert_eq!(machine.audio_samples(), Some(&audio));
 
     machine.restore_m1_bytes(&reset).unwrap();
     run_to_field(&mut machine);

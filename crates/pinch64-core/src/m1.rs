@@ -109,7 +109,8 @@ impl Machine {
         self.devices.as_ref()?.ai.output()
     }
 
-    /// Hand already generated audio to the caller's buffer without changing DMA progress.
+    /// Drain the diagnostic audio capture. The guest and its state digest are unchanged.
+    /// Callers should handle an incomplete capture before delivery.
     pub fn take_audio(&mut self) -> Option<AudioBatch> {
         self.devices.as_mut()?.ai.take_output()
     }

@@ -209,7 +209,8 @@ outcomes.
   response space, `fe`, and control byte 1). A guest write DMA prepares PIF RAM.
   A guest read DMA samples input at the issuing instruction's pre-retirement
   time and transfers its result to RDRAM after one intervening retirement.
-  The modeled SI busy and completion bits follow that order. Direct PIF RAM
+  The modeled SI busy and completion bits follow that order, and the DRAM
+  address reads back as the last written word after the read DMA. Direct PIF RAM
   access, other channels and commands, serial waveform timing and CPU interrupt
   delivery remain outside this profile.
 - VI uses a fixed NTSC field of 263 lines with 3094 video clocks per line. The
@@ -221,15 +222,17 @@ outcomes.
 - AI reads one enabled, eight-byte-aligned PCM DMA at a time. It produces
   big-endian signed stereo samples in address order with `DACRATE + 1` video
   clocks per pair. The diagnostic output holds up to one maximum-length DMA
-  worth of unconsumed PCM. A required transfer that would exceed this profile
-  exits explicitly. Taking audio for host delivery leaves in-progress DMA and
-  sample timing intact. The host owns resampling, buffering and presentation.
+  worth of unconsumed PCM at one rate. A missed drain or rate change marks the
+  capture incomplete if samples are lost. It has no effect on DMA or on guest
+  register writes. The host owns resampling, buffering and presentation.
 
 The M1 snapshot and digest use the `pinch64/m1-state/v2` tag and the CPU field
 encoding used by M0, followed by 4 MiB of RDRAM and the modeled VI, SI and AI
 state. This includes the last scanout, held controller and last sample time,
-PIF RAM, pending SI/AI DMA and unconsumed PCM. Scalar fields are big-endian,
-with explicit tags for optional values. Restore validates before replacing
+PIF RAM and pending SI/AI DMA. The snapshot appends the unconsumed PCM and
+its capture status for replay. Draining the capture has no effect on the
+digest. Scalar fields are big-endian, with explicit tags for optional values.
+Restore validates before replacing
 live state. The exposed capacity is an upper bound for this profile and format:
 base RDRAM, maximum described VI aperture, AI transfer length and fixed metadata.
 Host padding and content identity checks belong to the adapter. Snapshots from

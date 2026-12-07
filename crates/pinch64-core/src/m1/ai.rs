@@ -10,6 +10,8 @@ pub struct AudioBatch {
     pub clock_hz: u32,
     pub clocks_per_sample: u16,
     pub samples: Vec<[i16; 2]>,
+    /// Delivery lost samples due to an undrained capture or a change in rate.
+    pub incomplete: bool,
 }
 
 #[derive(Clone)]
@@ -54,15 +56,7 @@ impl Ai {
                 }
                 let start = self.dram as usize;
                 let end = start + bytes;
-                let unconsumed_bytes = self
-                    .output
-                    .as_ref()
-                    .map_or(0, |batch| batch.samples.len() * 4);
-                if !self.enabled
-                    || self.transfer.is_some()
-                    || end > ram_bytes
-                    || unconsumed_bytes + bytes > MAX_DMA_BYTES
-                {
+                if !self.enabled || self.transfer.is_some() || end > ram_bytes {
                     return false;
                 }
                 self.transfer = Some(Transfer {
@@ -74,7 +68,7 @@ impl Ai {
             }
             8 if self.transfer.is_none() => self.enabled = value & 1 != 0,
             0x0c => (),
-            0x10 if self.transfer.is_none() && self.output.is_none() => {
+            0x10 if self.transfer.is_none() => {
                 self.dac_rate = (value & 0x3fff) as u16;
             }
             0x14 if value == 15 => (),
@@ -95,14 +89,20 @@ impl Ai {
         let bytes = &ram[dma.next_address..dma.next_address + 4];
         let left = i16::from_be_bytes([bytes[0], bytes[1]]);
         let right = i16::from_be_bytes([bytes[2], bytes[3]]);
-        self.output
-            .get_or_insert_with(|| AudioBatch {
-                clock_hz: NTSC_VIDEO_HZ as u32,
-                clocks_per_sample,
-                samples: Vec::new(),
-            })
-            .samples
-            .push([left, right]);
+        let batch = self.output.get_or_insert_with(|| AudioBatch {
+            clock_hz: NTSC_VIDEO_HZ as u32,
+            clocks_per_sample,
+            samples: Vec::new(),
+            incomplete: false,
+        });
+        if !batch.incomplete
+            && batch.clocks_per_sample == clocks_per_sample
+            && batch.samples.len() < MAX_DMA_BYTES / 4
+        {
+            batch.samples.push([left, right]);
+        } else {
+            batch.incomplete = true;
+        }
         dma.next_address += 4;
         dma.samples_read += 1;
         if dma.next_address == dma.end {
@@ -120,7 +120,7 @@ impl Ai {
 }
 
 impl Ai {
-    pub(super) const MAX_ENCODED: usize = 4 + 1 + 2 + 1 + 4 + 4 + 8 + 4 + 4 + MAX_DMA_BYTES;
+    pub(super) const MAX_ENCODED: usize = 4 + 1 + 2 + 1 + 4 + 4 + 8 + 4 + 4 + 2 + 1 + MAX_DMA_BYTES;
 
     pub(super) fn encode(&self, output: &mut Vec<u8>) {
         output.extend(self.dram.to_be_bytes());
@@ -133,12 +133,17 @@ impl Ai {
             output.extend(dma.start_tick.to_be_bytes());
             output.extend(dma.samples_read.to_be_bytes());
         }
-        let samples = self
-            .output
-            .as_ref()
-            .map_or(&[][..], |batch| batch.samples.as_slice());
-        output.extend((samples.len() as u32).to_be_bytes());
-        for [left, right] in samples {
+    }
+
+    pub(super) fn encode_output(&self, output: &mut Vec<u8>) {
+        let Some(batch) = self.output.as_ref() else {
+            output.extend(0u32.to_be_bytes());
+            return;
+        };
+        output.extend((batch.samples.len() as u32).to_be_bytes());
+        output.extend(batch.clocks_per_sample.to_be_bytes());
+        output.push(u8::from(batch.incomplete));
+        for [left, right] in &batch.samples {
             output.extend(left.to_be_bytes());
             output.extend(right.to_be_bytes());
         }
@@ -185,15 +190,17 @@ impl Ai {
             None
         };
         let count = reader.u32()? as usize;
-        let remaining = transfer
-            .as_ref()
-            .map_or(0, |dma| dma.end - dma.next_address);
-        if count > (MAX_DMA_BYTES - remaining) / 4 {
+        if count > MAX_DMA_BYTES / 4 {
             return None;
         }
         let output = if count == 0 {
             None
         } else {
+            let clocks_per_sample = reader.u16()?;
+            if !(1..=0x4000).contains(&clocks_per_sample) {
+                return None;
+            }
+            let incomplete = reader.flag()?;
             let stereo = reader.take(count * 4)?;
             let samples = stereo
                 .as_chunks::<4>()
@@ -208,8 +215,9 @@ impl Ai {
                 .collect();
             Some(AudioBatch {
                 clock_hz: NTSC_VIDEO_HZ as u32,
-                clocks_per_sample: dac_rate + 1,
+                clocks_per_sample,
                 samples,
+                incomplete,
             })
         };
         Some(Self {
@@ -219,5 +227,42 @@ impl Ai {
             transfer,
             output,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Ai, MAX_DMA_BYTES};
+
+    #[test]
+    fn draining_does_not_change_dma_or_register_behavior() {
+        let ram = vec![0; MAX_DMA_BYTES];
+        let mut retained = Ai::default();
+        assert!(retained.write(8, 1, 0, ram.len()));
+        assert!(retained.write(4, MAX_DMA_BYTES as u32, 0, ram.len()));
+        let mut tick = 1;
+        while retained.transfer.is_some() {
+            retained.advance(tick, &ram);
+            tick += 1;
+        }
+        let mut drained = retained.clone();
+        assert!(!drained.take_output().unwrap().incomplete);
+
+        for ai in [&mut retained, &mut drained] {
+            assert!(ai.write(0x10, 1, tick, ram.len()));
+            assert!(ai.write(4, 8, tick, ram.len()));
+        }
+        for next in tick + 1..tick + 12 {
+            retained.advance(next, &ram);
+            drained.advance(next, &ram);
+            assert_eq!(retained.read(0x0c), drained.read(0x0c));
+            assert_eq!(retained.read(4), drained.read(4));
+        }
+        assert!(retained.transfer.is_none());
+        assert!(retained.output().unwrap().incomplete);
+        let after_drain = drained.output().unwrap();
+        assert!(!after_drain.incomplete);
+        assert_eq!(after_drain.clocks_per_sample, 2);
+        assert_eq!(after_drain.samples, [[0, 0], [0, 0]]);
     }
 }

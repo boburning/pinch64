@@ -27,6 +27,7 @@ impl Machine {
         encode_cpu(&self.cpu, &mut bytes);
         bytes.extend_from_slice(&self.ram);
         devices.encode(&mut bytes);
+        devices.ai.encode_output(&mut bytes);
         Some(bytes)
     }
 
@@ -41,7 +42,7 @@ impl Machine {
         let payload = snapshot
             .strip_prefix(TAG)
             .ok_or(SnapshotError::Incompatible)?;
-        let mut reader = Reader(payload);
+        let mut reader = Reader::new(payload);
         let cpu = decode_cpu(&mut reader).ok_or(SnapshotError::InvalidState)?;
         let ram = reader
             .take(Self::M1_RAM_BYTES)
@@ -104,6 +105,10 @@ fn decode_cpu(reader: &mut Reader<'_>) -> Option<CpuObservation> {
 pub(super) struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
+    pub(super) fn new(bytes: &'a [u8]) -> Self {
+        Self(bytes)
+    }
+
     pub(super) fn take(&mut self, size: usize) -> Option<&'a [u8]> {
         let (value, rest) = self.0.split_at_checked(size)?;
         self.0 = rest;
