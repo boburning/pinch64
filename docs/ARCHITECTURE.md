@@ -210,6 +210,16 @@ and WatchHi support readback and address-field writes. Attempts to enable
 watch matching exit before effects until active and postponed Watch
 exception behavior is modeled.
 
+ADD, ADDI, SUB, DADD, DADDI and DSUB detect signed overflow at their
+respective word or doubleword widths. Overflow returns
+`ArithmeticOverflowDelivered` at the same general vector, with Cause.Ov
+and unchanged destination register, BadVAddr, and retirement position.
+An overflow in a delay slot records the branch PC and BD. Nested entry
+preserves EPC and BD under EXL. SUBU, DADDU, DADDIU and DSUBU wrap at
+their instruction width. The word operations retain the reference guard
+for sign-extended inputs. See NEC VR4300 U10504EJ7V0UM00 §6.4.15 and
+the individual instruction definitions.
+
 The test coordinate gives each retired CPU instruction one nominal PClock.
 Count ticks on every second retirement boundary, wraps at 32 bits, and
 can be written without changing the clock phase. The instruction reads
