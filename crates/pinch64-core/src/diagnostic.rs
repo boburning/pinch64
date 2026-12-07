@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{CpuObservation, GuestTime, Machine, PhysicalAddress, VirtualAddress};
+use crate::machine::HiLo;
+use crate::pi::PiDomains;
+use crate::rsp::{Rsp, RspRunReport};
+use crate::{CartridgeImage, CpuObservation, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TestLoadError {
@@ -28,8 +32,13 @@ pub enum TestWriteError {
 #[derive(Clone)]
 pub struct Snapshot {
     cpu: CpuObservation,
+    hi_lo: HiLo,
     ram: Box<[u8]>,
     devices: Option<crate::m1::Devices>,
+    cop0: Option<crate::cop0::Cop0>,
+    cartridge: Option<Arc<CartridgeImage>>,
+    rsp: Option<Rsp>,
+    pi_domains: Option<PiDomains>,
 }
 
 impl Machine {
@@ -40,7 +49,7 @@ impl Machine {
         entry: VirtualAddress,
         program: &[u8],
     ) -> Result<Self, TestLoadError> {
-        Self::load_words(Self::M0_RAM_BYTES, load_at, entry, program)
+        Self::load_words(Self::M0_RAM_BYTES, None, load_at, entry, program)
     }
 
     /// Direct-load the portable diagnostic with the N64 base 4 MiB RDRAM window.
@@ -49,11 +58,54 @@ impl Machine {
         entry: VirtualAddress,
         program: &[u8],
     ) -> Result<Self, TestLoadError> {
-        Self::load_words(Self::M1_RAM_BYTES, load_at, entry, program)
+        Self::load_words(Self::M1_RAM_BYTES, None, load_at, entry, program)
+    }
+
+    /// Direct-load a 32-bit kernel test with uncached KSEG0 and BEV clear.
+    /// Put the general exception handler at physical 0x180 in the test image.
+    pub fn load_kernel_test_program(
+        load_at: PhysicalAddress,
+        entry: VirtualAddress,
+        program: &[u8],
+    ) -> Result<Self, TestLoadError> {
+        Self::load_words(
+            Self::M0_RAM_BYTES,
+            Some(crate::cop0::Cop0::default()),
+            load_at,
+            entry,
+            program,
+        )
+    }
+
+    /// Start an uncached kernel test directly in an attached cartridge image.
+    /// The entry must select an aligned word in the ROM via KSEG0 or KSEG1.
+    pub fn load_cartridge_test_program(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+    ) -> Result<Self, TestLoadError> {
+        let physical = entry
+            .direct_physical(true)
+            .ok_or(TestLoadError::InvalidEntry)?;
+        if !physical.0.is_multiple_of(4) || cartridge.read_word(physical).is_none() {
+            return Err(TestLoadError::InvalidEntry);
+        }
+        let mut machine = Self::new(entry);
+        machine.cop0 = Some(crate::cop0::Cop0::default());
+        machine.cartridge = Some(Arc::new(cartridge));
+        machine.rsp = Some(Rsp::default());
+        machine.pi_domains = Some(PiDomains::default());
+        Ok(machine)
+    }
+
+    /// Run the cartridge test's scalar RSP for at most this many retirements.
+    /// Other profiles do not expose an RSP test execution entry point.
+    pub fn run_rsp(&mut self, instruction_budget: u64) -> Option<RspRunReport> {
+        Some(self.rsp.as_mut()?.run(instruction_budget))
     }
 
     fn load_words(
         ram_bytes: usize,
+        cop0: Option<crate::cop0::Cop0>,
         load_at: PhysicalAddress,
         entry: VirtualAddress,
         program: &[u8],
@@ -63,13 +115,16 @@ impl Machine {
         }
         let range =
             Self::ram_range(ram_bytes, load_at, program.len()).ok_or(TestLoadError::OutsideRam)?;
-        let entry_address = entry.kseg1_physical().ok_or(TestLoadError::InvalidEntry)?;
+        let entry_address = entry
+            .direct_physical(cop0.is_some())
+            .ok_or(TestLoadError::InvalidEntry)?;
         let entry_offset =
             usize::try_from(entry_address.0).map_err(|_| TestLoadError::InvalidEntry)?;
         if !entry_offset.is_multiple_of(4) || !range.contains(&entry_offset) {
             return Err(TestLoadError::InvalidEntry);
         }
         let mut machine = Self::with_ram(entry, ram_bytes);
+        machine.cop0 = cop0;
         machine.ram[range].copy_from_slice(program);
         Ok(machine)
     }
@@ -104,21 +159,35 @@ impl Machine {
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             cpu: self.cpu,
+            hi_lo: self.hi_lo,
             ram: self.ram.clone(),
             devices: self.devices.clone(),
+            cop0: self.cop0,
+            cartridge: self.cartridge.clone(),
+            rsp: self.rsp.clone(),
+            pi_domains: self.pi_domains,
         }
     }
 
     pub fn restore(&mut self, snapshot: &Snapshot) {
         self.cpu = snapshot.cpu;
+        self.hi_lo = snapshot.hi_lo;
         self.ram.clone_from(&snapshot.ram);
         self.devices.clone_from(&snapshot.devices);
+        self.cop0 = snapshot.cop0;
+        self.cartridge.clone_from(&snapshot.cartridge);
+        self.rsp.clone_from(&snapshot.rsp);
+        self.pi_domains = snapshot.pi_domains;
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
-        let tag = if self.ram.len() == Self::M0_RAM_BYTES {
+        let tag: &[u8] = if self.cartridge.is_some() {
+            b"pinch64/cartridge-test-state/v8\0"
+        } else if self.cop0.is_some() {
+            b"pinch64/kernel-test-state/v5\0"
+        } else if self.ram.len() == Self::M0_RAM_BYTES {
             b"pinch64/m0-state/v1\0"
         } else {
             b"pinch64/m1-state/v2\0"
@@ -142,6 +211,28 @@ impl Machine {
             let mut bytes = Vec::new();
             devices.encode(&mut bytes);
             hash.update(bytes);
+        }
+        if let Some(cop0) = &self.cop0 {
+            hash.update(cop0.bad_vaddr.0.to_be_bytes());
+            hash.update(cop0.status.to_be_bytes());
+            hash.update(cop0.cause.to_be_bytes());
+            hash.update(cop0.epc.0.to_be_bytes());
+            hash.update(cop0.count_offset.to_be_bytes());
+            hash.update(cop0.compare.to_be_bytes());
+            hash.update(cop0.watch_lo.to_be_bytes());
+            hash.update([cop0.watch_hi]);
+            hash.update(self.hi_lo.hi.to_be_bytes());
+            hash.update(self.hi_lo.lo.to_be_bytes());
+            cop0.tlb.hash_state(&mut hash);
+        }
+        if let Some(cartridge) = &self.cartridge {
+            hash.update(cartridge.sha256());
+        }
+        if let Some(rsp) = &self.rsp {
+            rsp.hash_state(&mut hash);
+        }
+        if let Some(domains) = &self.pi_domains {
+            hash.update(domains.fields());
         }
         hash.finalize().into()
     }

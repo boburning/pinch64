@@ -145,6 +145,128 @@ by NEC VR4300 User's Manual U10504EJ7V0UM00 §§1.4.4, 3.2.3, and 5.2.6. The
 covered load/store/fetch range is the checked RAM window. The reference backend
 returns an explicit exit for instructions or addresses outside its subset.
 
+The M2 reference path supports LWU for the modeled word-load addresses and
+aligned LD/SD for KSEG1 RAM. These use the MIPS III instruction forms in
+MIPS IV Instruction Set rev. 3.2, Appendix A, entries LWU (A-104), LD (A-80)
+and SD (A-126). Doubleword device transactions are outside this subset.
+The directed tests check big-endian byte order, word extension, and
+before-effect exits that preserve an unretired delay slot. Run
+`cargo test --locked -p pinch64-core --test aligned_load_store`. These
+expectations are documentation-derived.
+
+BEQL, BNEL, BLEZL and BGTZL use the branch-likely rules in MIPS IV
+Instruction Set rev. 3.2, Appendix A. A taken branch leaves a live delay slot
+for boundary observation, restore and fault reporting. An untaken branch
+annuls the slot, so the next retirement is at PC+8. Check both paths with
+`cargo test --locked -p pinch64-core --test reference branch_likely`.
+
+The reference signed branches cover BLEZ/BGTZ and the REGIMM
+BLTZ/BGEZ families, including likely and link forms. A REGIMM link
+writes GPR 31 before the slot, even on a fall-through or annulled path.
+JALR writes its selected link register and executes the slot before
+transferring. See MIPS IV rev. 3.2 Appendix A and NEC VR4300 User's Manual
+U10504EJ7V0UM00 chapter 16. The directed `reference` tests cover both
+paths, full-width predicates, indirect call/return and before-effect
+exits for uncovered encodings and non-restartable register overlaps. The
+NEC 64-bit BLEZ/BLEZL pseudocode on pp. 393–394 prints a conjunction
+between sign and zero tests. The entries' prose and MIPS IV A-42/A-43
+agree on less than or equal to zero. The directed tests use those
+predicates, with no new hardware measurement.
+
+The reference shift cases in `cargo test --locked -p pinch64-core
+--test reference_shifts` cover the word and doubleword variable count masks,
+sign extension, arithmetic fill and the extended immediate encodings.
+MIPS IV rev. 3.2 Appendix A declares non-sign-extended inputs undefined for
+the variable word-right shifts. The VR4300 manual's scalar shift figures
+describe 32-bit intermediates, and the
+[nemu64-test shift cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/shifts.rs)
+include immediate SRA behavior with upper bits differing that the simplified
+word description does not establish. The covered right-shift input is a
+sign-extended word. Nonword cases retain an unsupported exit pending
+dedicated VR4300 qualification.
+
+The COP0 address-error test profile exercises exception entry, guest handler
+fetch and ERET with `cargo test --locked -p pinch64-core --test cop0_address_error`.
+The source is NEC VR4300 User's Manual U10504EJ7V0UM00 §§5.2, 5.4.6,
+6.3.5–7, 6.4.2 and 6.4.7. Nested EXL behavior was cross-checked against QEMU
+at `698104725efad4b29079d857dfdebbd804e34c99`, in
+`target/mips/tcg/system/tlb_helper.c`. The harness uses authored instruction
+words in checked RAM and preserves the M0/M1 test loaders and M1 byte format.
+
+`cargo test --locked -p pinch64-core --test cop0_timer` controls COP0 Count
+and Compare through guest instructions. It checks wraparound, pending-bit
+order at a deterministic event boundary, persistence across further
+retirements, and acknowledgement after restore. Expectations follow NEC
+VR4300 §§6.3.3–6.3.4 and the profile's retirement-based test clock.
+The [nemu64-test Compare source](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/compare.rs)
+cross-checks the future-match rule. Its past-target pending assertion
+samples only when Count is below the past target. Pinch64's directed case
+reads Cause directly after writing a past Compare value.
+
+The kernel and cartridge profiles also cover word and doubleword
+multiply, plus full-width HI/LO transfers. `reference_multiply` checks
+signed and unsigned product halves, sign extension of each word half,
+zero-register destinations, and restore before product readback.
+Expected values follow MIPS IV rev. 3.2 Appendix A. The reference
+boundary makes the complete product available after retirement and
+does not model multiply pipeline latency or undefined hazard sequences.
+
+### Cartridge image inspection
+
+```sh
+cargo run --locked -p pinch64-headless -- cartridge inspect path/to/image.z64
+cargo test --locked -p pinch64-headless --test cli cartridge_inspection
+```
+
+The command reads raw cartridge images without modifying the input. It reports
+the canonical SHA-256, byte count, raw header entry word, hexadecimal game code,
+and ROM version. The byte signatures `80371240`, `37804012`, and `40123780`
+select native big-endian, swapped halfwords, and reversed words, respectively.
+Identity covers every normalized byte, so the same dump in each supported byte
+order has the same identity. Swapped dumps need complete swap units.
+Automatic detection requires the standard PI timing word. Images with
+other legal PI timing values are outside this command's detection scope.
+
+The cartridge loader requires the 64-byte header and complete IPL3 area through
+offset `0x0fff`. It limits a raw image to the size of the standard physical
+ROM aperture `0x10000000–0x1fbfffff`. The recognized PI header signatures and
+swap conventions were checked against Mupen64Plus at
+`eb403312affbf1e17ad3338367e9a998b2dc90a0` (`src/main/rom.c`).
+Header layout and ROM aperture follow the
+[N64brew ROM header](https://n64brew.dev/wiki/ROM_Header?oldid=5943) and
+[memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763). Inspection
+qualifies the raw container shape. CIC, header checksums, boot behavior,
+and cartridge hardware selection require separate guest evidence.
+
+`cargo test --locked -p pinch64-core --test cartridge_bus` exercises direct
+instruction fetch and aligned word loads from the normalized image.
+The authored test uses unfetched header/IPL3 bytes and verifies both uncached
+kernel aliases, complete-range reads, before-effect exits for unsupported
+widths and writes, and snapshot continuation with the same content identity.
+
+`cargo test --locked -p pinch64-core --test sp_local_memory` runs a cartridge
+test that installs CPU instructions in DMEM and calls them through the
+uncached mapping. It checks mirror access, IMEM isolation and replay from a
+live delay slot. The aperture and access scope follow N64brew
+[RSP Interface](https://n64brew.dev/wiki/Reality_Signal_Processor/Interface?oldid=5376)
+and [Memory Map](https://n64brew.dev/wiki/Memory_map?oldid=5763). The test
+does not run an RSP or PIF program.
+
+The focused `rsp_scalar` test runs uploaded ADDIU, BEQ/BNE, LW/SW, NOP and
+BREAK microcode under the bounded reference RSP entry. CPU readback checks
+the halted PC, status and DMEM results. The observations follow N64brew
+[RSP CPU core](https://n64brew.dev/wiki/Reality_Signal_Processor/CPU_Core?oldid=5539)
+and the interface above. The branch/BREAK fixture was also exercised through
+both pinned paraLLEl-RSP paths. See the [upstream evaluation](DEPENDENCIES.md#rsp-upstream-reuse-evaluation).
+The tests cover reference execution on the host with documented expectations.
+
+The `pi_domains` test programs the two timing domains through guest word
+transactions and reads the defined fields through a PI mirror. Its first
+domain uses the actual normalized ROM header. Expectations follow N64brew
+[Parallel Interface](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761)
+and [Memory Map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
+It covers register behavior and in-memory restore.
+
 ### Diagnostic cases and results
 
 ```sh

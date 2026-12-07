@@ -297,6 +297,182 @@ N64Recomp, N64ModernRuntime, ctrnative, and ARMSX2 remain research inputs under
 D21/D22, not incorporated runtime dependencies. The shared machine preserves its
 own state, timing, RSP, rendering, and host-quality contracts.
 
+### COP1 reference-helper evaluation
+
+Use Berkeley SoftFloat/TestFloat as an external IEEE arithmetic comparator.
+Defer a runtime dependency until the first COP1 arithmetic slice exercises
+FCR31 and checks the guest result and exception independently. Keep
+`rustc_apfloat` under consideration for operations it covers. Its direct
+rounding argument and returned status fit instance-owned state, and its
+current `Float` API lacks square root. SoftFloat provides binary32 and
+binary64 square root and signed conversions. Its rounding, tininess and
+exception status are C globals in the evaluated build. `THREAD_LOCAL`
+can make those fields thread-local, which still shares state between guest
+machines on the same thread. A runtime integration would need to set the
+controls and reset/capture status for every call with explicit ownership.
+Neither helper enters Pinch64's dependency graph at this stage.
+
+Evaluated inputs on Linux x86_64:
+
+- Berkeley [SoftFloat 3e](https://github.com/ucb-bar/berkeley-softfloat-3/tree/7ba7965422693f5f45b41378481f25916673d3b1) and
+  [TestFloat 3e](https://github.com/ucb-bar/berkeley-testfloat-3/tree/a9c849f1b0eb0264b626d9686ffae167d996e3be).
+  Built the C static library using upstream `build/Linux-x86_64-GCC` with
+  `SPECIALIZE_TYPE=8086-SSE` and TestFloat's `testsoftfloat` target with
+  `SOFTFLOAT_DIR` pointing to that exact tree.
+- [`rustc_apfloat`](https://crates.io/crates/rustc_apfloat/0.2.3+llvm-462a31f5a5ab)
+  `0.2.3+llvm-462a31f5a5ab`, crate SHA-256
+  `486c2179b4796f65bfe2ee33679acf0927ac83ecf583ad6c91c3b4570911b9ad`.
+  The scratch Cargo lock selected `bitflags 2.13.2` and `smallvec 1.16.6`.
+  It ran with the repository-pinned Rust 1.100.1 toolchain.
+
+`testsoftfloat -seed 1 -level 1 -rnear_even -tininessafter -exact OP`
+reported no errors under the default comparison rules for `f32_sqrt` (600 cases), `f64_sqrt` (768), `f32_add` (46,464),
+`f64_div` (46,464), `f32_to_i32` (600) and `f64_to_i64` (768). These
+rules tolerate differences in NaN encodings and allowed invalid integer
+results. `-exact` requests Inexact reporting for integer conversion.
+
+The directed probes used raw IEEE encodings and the corresponding
+SoftFloat operations, setting `softfloat_detectTininess` to
+`softfloat_tininess_afterRounding` and clearing `softfloat_exceptionFlags`
+before each call. The Rust probes used `Single::from_bits`,
+`add_r`/`mul_r`/`div_r` and `to_i128_r(32, round, ...)`. The table gives
+each helper's resulting bits and translates its status bits to names.
+Inputs are binary32 except for the marked binary64 case. Rounding is
+nearest-even unless specified. Integer outputs are shown as 32-bit words.
+
+| Operation and inputs (hex) | SoftFloat | rustc_apfloat |
+| --- | --- | --- |
+| Add `3f800000, 33800000` | `3f800000`, inexact | same |
+| Same sum, toward positive | `3f800001`, inexact | same |
+| Add `bf800000, b3800000`, toward negative | `bf800001`, inexact | same |
+| Add `3f800000, 33800000`, toward zero | `3f800000`, inexact | same |
+| Square root of `40000000` | `3fb504f3`, inexact | no API |
+| Square root of `4000000000000000` (binary64) | `3ff6a09e667f3bcd`, inexact | no API |
+| Divide `3f800000, 00000000` | `7f800000`, division by zero | same |
+| Add `7f800001, 3f800000` | `7fc00001`, invalid | same |
+| Add `7fc00001, 3f800000` | `7fc00001`, no status | same |
+| Add `00000001, 00000000` | `00000001`, no status | same |
+| Multiply `00800000, 3f000000` | `00400000`, no status | same |
+| Convert `3fc00000` to signed word | `00000002`, inexact | same |
+| Convert `4f000000` to signed word | `80000000`, invalid | `7fffffff`, invalid |
+
+The halfway sum follows from `1 + 2^-24`, whose nearest-even neighbor
+is 1. Signed rounding and the 1.5-to-2 conversion follow the same rules.
+The guest exception expectations come from NEC VR4300 User's Manual
+U10504EJ7V0UM00 §§7.2.4, 7.3, 8.2 and B.1.5, especially Tables 7-2,
+7-3, 8-1 and 8-2. Guest FCR31 rounds nearest-even, toward zero, toward positive or
+toward negative for RM bits 00 through 11, respectively. For both square-root results, the squared midpoints to the immediately
+adjacent representable values bracket 2, and squaring the reported result
+does not produce 2 exactly. These are documented and arithmetic expectations.
+Hardware measurements remain outstanding.
+
+- VR4300 treats the leading fraction bit as signaling when set, the
+  reverse of the evaluated helpers. For the two ADD inputs above, the first
+  NaN is quiet and takes Unimplemented Operation (E), and the second is
+  signaling and raises Invalid (V). With V enabled the destination is
+  preserved. With V disabled the guest supplies a legacy quiet NaN.
+  Establish the exact default payload before qualifying a value comparison.
+  Compare and transfer each need their own rules.
+- A subnormal arithmetic input takes E. The exact tiny multiplication
+  result above takes E with FS clear or when either Underflow or
+  Inexact is enabled. With FS set and both enables clear it flushes to positive zero for nearest-even and to
+  minimum positive normal for rounding toward positive. The flush records
+  both Underflow and Inexact even though the helpers deliver an exact
+  subnormal with no status.
+- Integer overflow conversion takes E and preserves the destination.
+  The helper return values for invalid conversions are discarded. Check the
+  conversion's guest-specific range and instruction rounding mode before
+  adopting helper status or writing the destination.
+- Store rounding, FS, enables, current causes and sticky flags with the
+  guest machine. Translate helper exceptions by meaning and apply guest
+  operation rules. Computational and conversion operations that update
+  Cause replace it with the current operation's exceptions. MOV, loads,
+  stores and FPR data transfers preserve Cause. CTC1 can write Cause and
+  Flags and can trigger an exception. Disabled exceptions accumulate in
+  Flags. Enabled exceptions preserve the destination and take a guest
+  exception. When an operation raises E, it clears the other Cause bits and
+  takes a guest exception. E has no enable or sticky flag. Include the raw
+  FPR and control bits in guest snapshots when their implementation arrives.
+
+
+### RSP upstream reuse evaluation
+
+Use the paraLLEl-RSP runner and selected vector helpers as external
+comparators, with separately derived expected values. Defer integrating the
+Lightning backend into Pinch64. Its current standalone entry points cannot
+bound guest work at the machine's scheduled observation points. Continue
+with a scalar reference slice over canonical SP local memory. Revisit native
+integration once it can return before a scheduled event, preserve a live
+slot, delegate ordered DMA/status effects, and restore without retaining
+native code or pointers in guest state.
+
+Evaluated [paraLLEl-RSP](https://github.com/libretro/parallel-rsp/tree/9ab776a2ce28899769c4f911403234cac62fc799)
+commit `9ab776a2ce28899769c4f911403234cac62fc799` (codeload archive SHA-256
+`e03ad7e3277a9f763aab0aff86da350cf93fecb66ef7f616298d84755fa6275d`).
+Built on Linux x86_64 with CMake 3.31.6, GCC/G++ 14.2.0, GNU binutils 2.44
+and glibc 2.41. Use the upstream CMake targets in a disposable tree:
+
+```sh
+cmake -S parallel-rsp -B build -DCMAKE_BUILD_TYPE=Release \
+  -DPARALLEL_RSP_DEBUG_JIT=OFF -DPARALLEL_RSP_TESTS=OFF
+cmake --build build --target rsp-runner rsp-vu-fuzzer --parallel 4
+cmake -S parallel-rsp -B build-debug -DCMAKE_BUILD_TYPE=Release \
+  -DPARALLEL_RSP_DEBUG_JIT=ON -DPARALLEL_RSP_TESTS=OFF
+cmake --build build-debug --target rsp-runner --parallel 4
+```
+
+The runner consumes big-endian DMEM and IMEM words. On the debug build
+it compares the returned PC, scalar and COP0 registers, DMEM and its
+CP2 representation across the Lightning backend and debug C JIT.
+The debug path generates C at runtime, invokes host GCC to compile temporary
+shared objects, and loads them with `dlopen`/`dlsym`. This requires the host
+compiler and temporary filesystem during execution. The paths share vector
+helpers. One authored case used a zero DMEM word
+and these IMEM words, starting at PC zero:
+
+```text
+24010005 10000002 24210007 24210063 ac010000 0000000d
+```
+
+The taken BEQ executes the increment by 7 in its slot, skips the increment
+by 99, stores 12 to DMEM word zero and reaches BREAK. Both paths reported
+r1 = 12 and PC `0x018` and the debug comparison passed. An external probe
+of the same C++ API checked DMEM word zero = 12 and `HALT | BROKE` = 3.
+The probe then rewrote IMEM word 2 to `24210002`, cleared status, set PC to
+zero and called `invalidate_imem()` before running. It observed r1 and
+DMEM word zero = 7, showing that the new instruction was executed.
+The standard fuzzer emitted the first 256 lines of its fixed-seed
+sequence. This was a harness smoke run. The full sweep and upstream
+assembly tests were left unexecuted. The assembly test build names the
+`mipsel-linux-gnu` GCC, assembler, linker and objcopy.
+
+| Boundary | Evaluated behavior and remaining integration |
+| --- | --- |
+| Scheduling and exits | `JIT::CPU::run()` exposes `MODE_BREAK`, `MODE_DMA_READ` and `MODE_CHECK_FLAGS`, with no event/retirement budget argument. A two-word `08000000 00000000` loop did not yield within a one-second external timeout (124). Host timeouts are useful for probes. Guest scheduling needs a bounded retirement or cycle contract. |
+| DMA and status | From reset PC with external register storage, `24010007 40811000 0000000d` returned DMA-read at PC 8 with RD_LEN = 7 before BREAK. Replacing the MTC0 with `40811800` set WR_LEN to 7 and continued to BREAK in the standalone build. `24010002 40812000 24020063 0000000d` returned check-flags at PC 8 with HALT set and r2 unmodified. The standalone modes are useful probe boundaries. Pinch64 still needs shared CPU/RSP register behavior, ordered DMA read and write phases, interrupts, and RDP handoff. The Mupen-specific integration path has separate synchronous transfer and callback behavior. |
+| State and invalidation | `CPUState` exposes scalar/vector state, flags, accumulators, reciprocal input/output, PC and branch control. It also contains pointers to memory and external registers, scratch fields and dirty-code state. Canonical state needs its own explicit fields and memory visibility. The upstream IMEM scan and native block cache can be inspected through the external comparator. A guest restore must supply the guest bytes/state and rebuild all compiled artifacts. |
+| Debugging and tests | Reuse the raw runner and local trace for focused input comparisons. The fuzzer hashes the host CP2 representation after invoking shared vector functions directly. Those hashes and shared agreement do not provide independent guest flag/accumulator evidence. Derive focused expected fields before comparing them and use hardware observations where the contract is disputed. |
+
+The evaluated static libraries include C++ RSP decoder/JIT, disassembler,
+scalar and vector helpers and C GNU Lightning objects from
+`lightning/lib`. The debug configuration also includes `debug_rsp.cpp`
+and `debug_jit.cpp`. The Linux runner's dynamic dependency closure includes the C++ runtime,
+GCC support, libc and libm. CMake links `dl` on non-Windows hosts. It did not build the
+Mupen glue, LLVM alternative, Windows mmap shim or Android path in this
+experiment. The x86 SIMD path ran. The source's bundled `SSE2NEON.h`
+applies to ARM and has its own MIT notice.
+
+The top-level dual MIT/LGPLv3 offer covers the upstream project. The
+bundled Lightning tree (2.2.1 in its `configure.ac`) has separate
+GPLv3/LGPLv3 terms and file notices. Preserve the CEN64 notices in
+`rsp/vfunctions.cpp`, `rsp/reciprocal.cpp`, `rsp/reciprocal.h` and
+`rsp/pipeline.h`. Audit the CEN64-derived COP0/COP2, Ares-derived
+load/store pipeline and CXD4-derived
+Mupen glue credited in `CREDITS.txt` before adopting or redistributing
+any of those files. Keep the Windows mmap shim's separate notice when
+that path is evaluated. Pinch64 adds none of these inputs to its build
+through this evaluation.
+
 ## Versions, provenance, and patches
 
 Choose supported, appropriately patched inputs that work together. Update coupled

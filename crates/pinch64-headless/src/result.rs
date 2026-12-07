@@ -190,7 +190,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
         .join(" ")
 }
 
-fn lower_hex(bytes: &[u8]) -> String {
+pub(crate) fn lower_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -201,7 +201,9 @@ pub fn classify_exit(exit: ExecutionExit) -> Outcome {
     match exit {
         ExecutionExit::ReachedPc => Outcome::Pass,
         ExecutionExit::BudgetExhausted => Outcome::TimedOut,
-        ExecutionExit::AddressError { .. } => Outcome::Fail,
+        ExecutionExit::AddressError { .. }
+        | ExecutionExit::AddressErrorDelivered { .. }
+        | ExecutionExit::ArithmeticOverflowDelivered => Outcome::Fail,
         ExecutionExit::UnsupportedInstruction { .. }
         | ExecutionExit::UnsupportedAddress { .. }
         | ExecutionExit::UnknownTarget
@@ -231,6 +233,11 @@ fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
             "address_error",
             Some(format!("{access:?} at {}", hex64(address.0))),
         ),
+        ExecutionExit::AddressErrorDelivered { address, access } => (
+            "address_error_delivered",
+            Some(format!("{access:?} at {}", hex64(address.0))),
+        ),
+        ExecutionExit::ArithmeticOverflowDelivered => ("arithmetic_overflow_delivered", None),
         ExecutionExit::UnknownTarget => ("unknown_target", None),
         ExecutionExit::RejectedAssumption => ("rejected_assumption", None),
     }
@@ -435,6 +442,8 @@ impl Execution {
             || matches!(
                 self.exit,
                 ExecutionExit::AddressError { .. }
+                    | ExecutionExit::AddressErrorDelivered { .. }
+                    | ExecutionExit::ArithmeticOverflowDelivered
                     | ExecutionExit::UnsupportedInstruction { .. }
                     | ExecutionExit::UnsupportedAddress { .. }
                     | ExecutionExit::UnknownTarget

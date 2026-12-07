@@ -166,8 +166,7 @@ Before leaving an instruction boundary, a backend must materialize GPRs, the
 next PC, retirement position, RAM effects, and pending branch state for the work
 that retired. An address-error exit reports the access and faulting virtual
 address before delivery, with the faulting PC and pending branch state intact.
-The direct diagnostic stops at that exit. COP0 exception delivery belongs to
-a later slice. An unmapped address or unsupported instruction exits before
+The M0 and M1 diagnostics stop at that exit. An unmapped address or unsupported instruction exits before
 that instruction has effects. Unavailable optimized coverage or a rejected
 assumption preserves the same boundary so the reference backend can continue
 where supported. The M0 code defines the exit contract for these future backends. The snapshot
@@ -188,6 +187,141 @@ checks and uses its own encoding tag. Snapshot restoration uses the in-memory
 value. A trace, execution budget, external input record, and host timing stay
 with the caller. Apply a recorded test byte at its retirement boundary in the
 original order at that time. The applied byte becomes part of canonical RAM.
+
+### Kernel address-error test profile
+
+The kernel direct-test loader enables a scoped COP0 and uses 32-bit kernel
+addressing, big-endian memory, BEV and ERL clear, and uncached KSEG0
+(Config.K0 = 2). KSEG0 and KSEG1 both translate to the same physical RAM
+window. Guest code at physical `0x180` is the general exception handler
+at `0xFFFFFFFF80000180`. This preparation supplies test RAM directly.
+
+An alignment exception updates BadVAddr and ExcCode without retiring or
+committing the faulting instruction. Entry sets EXL and consumes any pending
+delay slot. EPC records the branch PC when BD is set. A nested entry preserves
+EPC and BD. `AddressErrorDelivered` returns at the vector before handler
+fetch, at the faulting instruction's retirement position. A new run can
+execute the handler. Returning at delivery also bounds a run when the
+first handler instruction faults again without advancing guest time. The handler can read
+BadVAddr, Count, Compare, Status, Cause and EPC via MFC0, write Count,
+Compare, Cause and EPC via MTC0, and return via ERET. Cause writes update
+IP0 and IP1 while preserving the remaining Cause fields. Inactive WatchLo
+and WatchHi support readback and address-field writes. Attempts to enable
+watch matching exit before effects until active and postponed Watch
+exception behavior is modeled.
+
+ADD, ADDI, SUB, DADD, DADDI and DSUB detect signed overflow at their
+respective word or doubleword widths. Overflow returns
+`ArithmeticOverflowDelivered` at the same general vector, with Cause.Ov
+and unchanged destination register, BadVAddr, and retirement position.
+An overflow in a delay slot records the branch PC and BD. Nested entry
+preserves EPC and BD under EXL. SUBU, DADDU, DADDIU and DSUBU wrap at
+their instruction width. The word operations retain the reference guard
+for sign-extended inputs. See NEC VR4300 U10504EJ7V0UM00 §6.4.15 and
+the individual instruction definitions.
+
+DIV, DIVU, DDIV and DDIVU put the quotient in LO and the remainder in HI
+at retirement. Both word results sign-extend, including for DIVU. Signed
+division truncates toward zero. Minimum signed dividend divided by -1
+returns the original dividend as quotient and zero remainder. For a zero
+divisor, the remainder is the dividend and the quotient is all ones
+except for a negative signed dividend, which gives 1. These edge cases
+follow the [nemu64-test VR4300 expectations](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/div.rs).
+The test profile leaves multi-cycle division and HI/LO hazards outside its
+retirement model.
+
+The test coordinate gives each retired CPU instruction one nominal PClock.
+Count ticks on every second retirement boundary, wraps at 32 bits, and
+can be written without changing the clock phase. The instruction reads
+the counter before retirement. A tick to Compare latches Cause.IP7, and
+a Compare write clears the latch. This gives ordered timer observation
+for the test clock. CPU interrupt delivery, hardware pipeline timing,
+alternate vectors, caches and privilege changes are outside this profile.
+
+The 32-entry indexed TLB uses the architectural Index, PageMask,
+EntryHi, and EntryLo0/1 fields. TLBWI, TLBR and TLBP operate on guest-installed
+paired-page entries, including all standard masks from 4 KiB through 16 MiB.
+The five low Index bits select an entry. A saved entry is global when both
+G inputs were set, and TLBR returns that shared bit in both halves.
+The staging registers store 30 EntryLo bits. Installation retains only
+the supported 20 physical page number bits and the six attribute bits.
+One matching VPN and ASID or global tag selects the paired entry. Uncached
+translation maps a valid page into the same physical bus used by KSEG0 and
+KSEG1, with stores requiring D. Direct aliases retain priority. TLB misses,
+invalid or write-protected pages, cached accesses, multiple matches,
+unsupported masks, and reads of uninitialized entries stop at the
+unsupported boundary. Hardware reset contents, TLB exceptions, Random,
+Wired, TLBWR and 64-bit virtual addressing remain outside this profile.
+See NEC VR4300 U10504EJ7V0UM00 §5.3–5.4 and the
+[pinned VR4300 TLB tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/mod.rs).
+
+The in-memory snapshot includes the COP0 state. Its fingerprint uses the
+M0 field order with tag `pinch64/kernel-test-state/v5` plus a zero byte and
+appends BadVAddr (u64), Status (u32), Cause (u32), EPC (u64), Count offset
+(u32), Compare (u32), WatchLo (u32), WatchHi (one byte), HI (u64) and LO
+(u64), all big-endian. The offset is relative to the low
+32 bits of floor(retired / 2). The TLB follows with Index (u32), then the
+staged entry in EntryHi, EntryLo0, EntryLo1 and PageMask order (BE u64
+and three BE u32s). Each slot in index order has a one-byte presence flag
+and, if present, the entry in the same order.
+
+### Direct cartridge execution test
+
+The cartridge test loader starts the uncached kernel profile at an aligned
+ROM word selected by the test. The physical bus serves aligned instruction
+fetch and LW/LWU from the normalized image at `0x10000000`, through both
+unmapped kernel aliases. ROM writes, other read widths, and reads outside
+the image within the aperture return explicit unsupported exits. Narrow
+external PI accesses can select different lanes than raw byte indexing,
+and doubleword transactions require separate qualification. This profile
+keeps the retirement coordinate for ordering and leaves PI timing, DMA
+and normal PIF/CIC boot to their own slices.
+
+The cartridge profile includes separate 4 KiB SP DMEM and IMEM banks.
+Uncached aligned CPU word fetches, loads and stores use the same local bytes
+through all mirrors in the physical range `0x04000000–0x0403ffff`.
+Bit 12 selects the bank and bits 13–17 select the mirror. CPU local memory
+access requires a halted RSP in this profile. Simultaneous access and
+additional CPU access widths remain outside the covered behavior.
+
+The scalar RSP starts halted. CPU word accesses to SP_PC and SP_STATUS
+cover PC replacement while halted and the set/clear HALT and clear BROKE
+controls. CPU code can upload words to IMEM, select a start PC and release
+HALT. The direct test driver advances the RSP with its own retirement
+budget. This does not advance the VR4300 retirement position or define
+interprocessor clock scheduling. BREAK latches HALT and BROKE. Instructions
+fetch from IMEM using the 12-bit PC and read or write DMEM using its byte
+lanes, including wrapping words. Unsupported or uncovered instructions stop
+before effects. DMA, IRQ and RDP command delivery remain outside the profile.
+
+The RSP's covered scalar ALU performs wrapping ADDIU, ADDU and SUBU,
+register and immediate logical and comparison operations, LUI, and the six
+word shifts. Variable shifts use the low five count bits. SLTIU compares
+unsigned after sign-extending the immediate. Results remain 32-bit and
+writes to r0 are discarded. The table of DMEM readbacks also runs against
+the pinned paraLLEl-RSP comparator.
+
+The cartridge profile also exposes the PI timing fields for domains 1 and 2.
+Aligned word MMIO recognizes their 64-byte register mirrors. Writes retain the
+defined 8/8/4/2-bit fields; readback keeps undefined upper bits zero in this
+test profile. There is no transfer timing effect until the PI transaction
+model is present. DMA and the other PI registers continue to exit unsupported.
+
+Aligned CPU word loads of MI_VERSION return the common console revision value
+`0x02020102` at physical `0x04300004` and its 16-byte mirrors through
+`0x043fffff`. This fixed cartridge-profile value needs no mutable snapshot
+state. Other MI registers and other forms of access remain unsupported.
+See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
+and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
+
+The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
+SP local memory and scalar state, including a pending branch. The fingerprint
+uses the kernel test field order and tag `pinch64/cartridge-test-state/v8` plus a
+zero byte. It appends the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM
+and IMEM in guest byte order, RSP PC (BE u16), SP_STATUS (one byte), the 32
+scalar registers (BE u32s), a one-byte pending-slot flag and, if pending, the
+BE u16 slot resume PC. It appends the eight PI values as individual bytes in
+ascending register address order.
 
 ### M1 direct-load diagnostic
 
