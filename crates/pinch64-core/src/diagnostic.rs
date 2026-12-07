@@ -28,7 +28,7 @@ pub enum TestWriteError {
 #[derive(Clone)]
 pub struct Snapshot {
     cpu: CpuObservation,
-    ram: [u8; Machine::TEST_RAM_BYTES],
+    ram: Box<[u8]>,
 }
 
 impl Machine {
@@ -39,17 +39,36 @@ impl Machine {
         entry: VirtualAddress,
         program: &[u8],
     ) -> Result<Self, TestLoadError> {
+        Self::load_words(Self::M0_RAM_BYTES, load_at, entry, program)
+    }
+
+    /// Direct-load the portable diagnostic with the N64 base 4 MiB RDRAM window.
+    pub fn load_m1_program(
+        load_at: PhysicalAddress,
+        entry: VirtualAddress,
+        program: &[u8],
+    ) -> Result<Self, TestLoadError> {
+        Self::load_words(Self::M1_RAM_BYTES, load_at, entry, program)
+    }
+
+    fn load_words(
+        ram_bytes: usize,
+        load_at: PhysicalAddress,
+        entry: VirtualAddress,
+        program: &[u8],
+    ) -> Result<Self, TestLoadError> {
         if program.is_empty() || !program.len().is_multiple_of(4) || !load_at.0.is_multiple_of(4) {
             return Err(TestLoadError::InvalidProgram);
         }
-        let range = Self::ram_range(load_at, program.len()).ok_or(TestLoadError::OutsideRam)?;
+        let range =
+            Self::ram_range(ram_bytes, load_at, program.len()).ok_or(TestLoadError::OutsideRam)?;
         let entry_address = entry.kseg1_physical().ok_or(TestLoadError::InvalidEntry)?;
         let entry_offset =
             usize::try_from(entry_address.0).map_err(|_| TestLoadError::InvalidEntry)?;
         if !entry_offset.is_multiple_of(4) || !range.contains(&entry_offset) {
             return Err(TestLoadError::InvalidEntry);
         }
-        let mut machine = Self::new(entry);
+        let mut machine = Self::with_ram(entry, ram_bytes);
         machine.ram[range].copy_from_slice(program);
         Ok(machine)
     }
@@ -75,7 +94,8 @@ impl Machine {
         if record.at != self.cpu.time {
             return Err(TestWriteError::WrongTime);
         }
-        let range = Self::ram_range(record.address, 1).ok_or(TestWriteError::OutsideRam)?;
+        let range =
+            Self::ram_range(self.ram.len(), record.address, 1).ok_or(TestWriteError::OutsideRam)?;
         self.ram[range.start] = record.value;
         Ok(())
     }
@@ -83,19 +103,24 @@ impl Machine {
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             cpu: self.cpu,
-            ram: self.ram,
+            ram: self.ram.clone(),
         }
     }
 
     pub fn restore(&mut self, snapshot: &Snapshot) {
         self.cpu = snapshot.cpu;
-        self.ram = snapshot.ram;
+        self.ram.clone_from(&snapshot.ram);
     }
 
-    /// SHA-256 of the declared M0 canonical encoding in the architecture guide.
+    /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
-        hash.update(b"pinch64/m0-state/v1\0");
+        let tag = if self.ram.len() == Self::M0_RAM_BYTES {
+            b"pinch64/m0-state/v1\0"
+        } else {
+            b"pinch64/m1-state/v1\0"
+        };
+        hash.update(tag);
         hash.update(self.cpu.pc.0.to_be_bytes());
         hash.update(self.cpu.time.retired().to_be_bytes());
         for value in self.cpu.registers() {
@@ -109,7 +134,7 @@ impl Machine {
             }
             None => hash.update([0]),
         }
-        hash.update(self.ram.as_slice());
+        hash.update(self.ram.as_ref());
         hash.finalize().into()
     }
 }

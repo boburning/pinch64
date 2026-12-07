@@ -15,11 +15,6 @@ pub const RESULT_VERSION: u64 = 1;
 
 /// The execution backend this build can run.
 pub const BACKEND_REFERENCE: &str = "reference";
-/// Capabilities this build provides. A case requiring anything else is unsupported.
-pub const CAPABILITIES: &[&str] = &[
-    "cpu.reference-interpreter",
-    "environment.m0-direct-test-load",
-];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -358,7 +353,10 @@ pub fn run_case(manifest: &Path, budgets: Budgets, skip: &[String]) -> CaseResul
     result.missing_capabilities = case
         .capabilities
         .iter()
-        .filter(|c| !CAPABILITIES.contains(&c.as_str()))
+        .filter(|capability| {
+            capability.as_str() != "cpu.reference-interpreter"
+                && capability.strip_prefix("environment.") != Some(case.environment.as_str())
+        })
         .cloned()
         .collect();
     if case.backend != BACKEND_REFERENCE {
@@ -395,8 +393,11 @@ pub fn run_case(manifest: &Path, budgets: Budgets, skip: &[String]) -> CaseResul
 }
 
 fn load(case: &Case, program: &[u8]) -> Result<Machine, String> {
-    let Environment::M0DirectTestLoad = case.environment;
-    Machine::load_test_program(
+    let load = match case.environment {
+        Environment::M0DirectTestLoad => Machine::load_test_program,
+        Environment::M1DirectTestLoad => Machine::load_m1_program,
+    };
+    load(
         PhysicalAddress(case.load_physical),
         VirtualAddress(case.entry_pc),
         program,

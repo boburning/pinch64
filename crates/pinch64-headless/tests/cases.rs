@@ -274,6 +274,31 @@ fn missing_backend_or_capability_is_unsupported_without_execution() {
 }
 
 #[test]
+fn portable_case_uses_its_selected_rdram_window_and_capability() {
+    let portable = variant("portable-ram", |m| {
+        m["initial_state"]["environment"] = json!("m1-direct-test-load");
+        m["requires"]["capabilities"] = json!(["environment.m1-direct-test-load"]);
+        m["expected"]["memory"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"physical": "0x003ffffc", "bytes": "00000000"}));
+    });
+    let output = run(&[], &[&portable]);
+    let result = json_report(&output);
+    assert!(output.status.success());
+    assert_eq!(only_case(&result)["comparisons"]["passed"], 27);
+
+    let mismatched = variant("wrong-ram-capability", |m| {
+        m["requires"]["capabilities"] = json!(["environment.m1-direct-test-load"]);
+    });
+    let output = run(&[], &[&mismatched]);
+    assert_eq!(output.status.code(), Some(1));
+    let result = json_report(&output);
+    assert_eq!(only_case(&result)["outcome"], "unsupported");
+    assert_eq!(only_case(&result)["backend"]["executed"], Value::Null);
+}
+
+#[test]
 fn unavailable_observation_is_unsupported_not_pass() {
     // Physical 0x4000 lies outside the implemented 16 KiB RAM window.
     let outside = variant("outside-ram", |m| {

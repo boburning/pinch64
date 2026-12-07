@@ -189,6 +189,18 @@ value. A trace, execution budget, external input record, and host timing stay
 with the caller. Apply a recorded test byte at its retirement boundary in the
 original order at that time. The applied byte becomes part of canonical RAM.
 
+### M1 direct-load diagnostic
+
+The M1 loader enables the base 4 MiB RDRAM window at physical address zero.
+It shares the KSEG1 reference path and retains the M0 loader and state identity.
+Aligned halfword access uses big-endian bytes. A misaligned load or store exits
+before the faulting instruction changes state. `JR` transfers after its delay
+slot, with misaligned-target failure occurring on the subsequent fetch.
+
+The M1 RAM-only state fingerprint uses the `pinch64/m1-state/v1` tag and the
+same CPU-field encoding as M0, followed by the full 4 MiB window. The diagnostic
+address map is staged. Unimplemented device mappings exit explicitly.
+
 ## Memory, code and execution
 
 Distinguish virtual/physical addresses, register accesses and host pointers. Specify what cached/uncached CPU access, instruction fetch, DMA, RSP and graphics each observe. Guest cache state and instruction visibility are separate from host code caches. A physical RAM write is not a universal guest instruction-cache invalidation rule.

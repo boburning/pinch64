@@ -137,7 +137,9 @@ subset. Cartridge boot, exception delivery, caches, other devices, and cycle
 accuracy follow in later work.
 
 The interpreter covers LUI, ORI, ADDIU, ADDU, NOR, SLL, SRL, SRA, SLT, SLTU,
-SW, SB, LW, LB, LBU, BNE, and BEQ. Instruction and word operations follow MIPS IV
+SW, SB, LW, LB, LBU, BNE, and BEQ. The reference path also implements ANDI, LH,
+LHU, SH, J, JAL, and JR for packed values and subroutines.
+Instruction and word operations follow MIPS IV
 Instruction Set rev. 3.2 Appendix A, with KSEG1 and big-endian behavior scoped
 by NEC VR4300 User's Manual U10504EJ7V0UM00 §§1.4.4, 3.2.3, and 5.2.6. The
 covered load/store/fetch range is the checked RAM window. The reference backend

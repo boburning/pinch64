@@ -71,8 +71,8 @@ An optional field is either absent or a value of its type; `null` is an `error`.
 | `id`, `description` | Stable case identifier (used by `--skip`) and a human summary. |
 | `origin` | `source`, `license`, `provenance` (the document holding the derivation) and `expectation_basis`: one of `hardware-measured`, `documentation-derived`, `independently-cross-checked`, `inferred`, `regression-only`. |
 | `content` | `program`: a path relative to the manifest, without `..`. `sha256`: its content identity, checked before execution. |
-| `initial_state` | `environment` (`m0-direct-test-load`: `Machine::load_test_program`, not cartridge boot), `load_physical` and `entry_pc`. The result also reports the core's state digest after loading. |
-| `requires` | `backend` (this build executes only `reference`) and `capabilities` (this build provides `cpu.reference-interpreter` and `environment.m0-direct-test-load`). |
+| `initial_state` | `environment` (`m0-direct-test-load` for 16 KiB RDRAM or `m1-direct-test-load` for 4 MiB RDRAM, both direct test loaders), `load_physical` and `entry_pc`. The result also reports the core's state digest after loading. |
+| `requires` | `backend` (this build executes only `reference`) and `capabilities` (this build provides `cpu.reference-interpreter` and `environment.<selected environment>`). |
 | `completion` | `stop_at_pc`: the full 64-bit virtual PC about to execute when the case is complete. `instruction_budget`: the default protective budget. |
 | `expected` | `retired` (optional count), `registers` (ordered `{gpr, value}` entries for r0–r31) and `memory` (ordered `{physical, bytes}` entries: hexadecimal byte pairs, optionally space-separated, in ascending address order). At least one entry is required. |
 | `comparison` | `"exact"`: every declared observation must equal its expectation. |

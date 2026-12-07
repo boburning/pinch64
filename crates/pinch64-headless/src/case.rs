@@ -93,12 +93,14 @@ impl TryFrom<String> for ExpectationBasis {
 pub enum Environment {
     /// `Machine::load_test_program`: direct load, not cartridge boot.
     M0DirectTestLoad,
+    M1DirectTestLoad,
 }
 
 impl Environment {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::M0DirectTestLoad => "m0-direct-test-load",
+            Self::M1DirectTestLoad => "m1-direct-test-load",
         }
     }
 }
@@ -106,7 +108,12 @@ impl Environment {
 impl TryFrom<String> for Environment {
     type Error = String;
     fn try_from(name: String) -> Result<Self, String> {
-        named(&name, [Self::M0DirectTestLoad], Self::as_str, "environment")
+        named(
+            &name,
+            [Self::M0DirectTestLoad, Self::M1DirectTestLoad],
+            Self::as_str,
+            "environment",
+        )
     }
 }
 

@@ -68,17 +68,22 @@ impl CpuObservation {
     }
 }
 
-/// Instance-owned guest state for the M0 direct-load diagnostic environment.
+/// Instance-owned guest state for the direct-load diagnostic environments.
 pub struct Machine {
     pub(crate) cpu: CpuObservation,
-    pub(crate) ram: [u8; Self::TEST_RAM_BYTES],
+    pub(crate) ram: Box<[u8]>,
 }
 
 impl Machine {
-    pub(crate) const TEST_RAM_BYTES: usize = 0x4000;
+    pub(crate) const M0_RAM_BYTES: usize = 0x4000;
+    pub(crate) const M1_RAM_BYTES: usize = 4 * 1024 * 1024;
 
     /// Create the direct-test reset state at the supplied entry PC.
     pub fn new(entry: VirtualAddress) -> Self {
+        Self::with_ram(entry, Self::M0_RAM_BYTES)
+    }
+
+    pub(crate) fn with_ram(entry: VirtualAddress, ram_bytes: usize) -> Self {
         Self {
             cpu: CpuObservation {
                 pc: entry,
@@ -86,7 +91,7 @@ impl Machine {
                 delay_slot: None,
                 gpr: [0; 32],
             },
-            ram: [0; Self::TEST_RAM_BYTES],
+            ram: vec![0; ram_bytes].into_boxed_slice(),
         }
     }
 
@@ -96,7 +101,8 @@ impl Machine {
 
     /// Inspect bytes in the implemented physical RAM window without a CPU access.
     pub fn observe_bytes(&self, address: PhysicalAddress, length: usize) -> Option<&[u8]> {
-        self.ram.get(Self::ram_range(address, length)?)
+        self.ram
+            .get(Self::ram_range(self.ram.len(), address, length)?)
     }
 
     /// Inspect an aligned big-endian physical word without advancing guest time.
@@ -109,11 +115,12 @@ impl Machine {
     }
 
     pub(crate) fn ram_range(
+        ram_bytes: usize,
         address: PhysicalAddress,
         length: usize,
     ) -> Option<std::ops::Range<usize>> {
         let start = usize::try_from(address.0).ok()?;
         let end = start.checked_add(length)?;
-        (end <= Self::TEST_RAM_BYTES).then_some(start..end)
+        (end <= ram_bytes).then_some(start..end)
     }
 }
