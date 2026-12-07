@@ -17,8 +17,9 @@ use std::sync::Mutex;
 
 use pinch64_core::{AudioBatch, VideoError};
 
-use crate::session::{self, FieldOutcome, RetroPad, Session};
+use crate::retro::{self, RetroPad};
 use crate::sys;
+use pinch64_host::{self as host, FieldOutcome, Session};
 
 struct Frontend {
     environment: sys::retro_environment_t,
@@ -241,7 +242,7 @@ fn av_info(audio_rate: Option<(u32, u16)>) -> sys::retro_system_av_info {
             aspect_ratio: 4.0 / 3.0,
         },
         timing: sys::retro_system_timing {
-            fps: session::FIELD_RATE,
+            fps: host::FIELD_RATE,
             sample_rate: audio_rate.map_or(PROVISIONAL_SAMPLE_RATE, |(clock, per_sample)| {
                 f64::from(clock) / f64::from(per_sample)
             }),
@@ -270,7 +271,7 @@ pub unsafe extern "C" fn retro_run() {
     let pad = read_pad(state.input_poll, state.input_state);
     // A halted guest (a fault or a budget stop outside a field boundary) keeps
     // presenting its last frame; reset or a state load resumes it.
-    let _outcome: FieldOutcome = session.run_field(session::controller(pad));
+    let _outcome: FieldOutcome = session.run_field(retro::controller(pad));
 
     if let Some(batch) = session.take_audio() {
         submit_audio(
@@ -287,7 +288,7 @@ pub unsafe extern "C" fn retro_run() {
     };
     match session.video() {
         Ok(Some(frame)) => {
-            session::to_xrgb8888(frame, &mut state.pixels);
+            host::to_xrgb8888(frame, &mut state.pixels);
             state.last_size = Some((frame.width, frame.height));
         }
         // No new scanout: present the previous frame again. Before the first
@@ -324,7 +325,7 @@ fn read_pad(poll: sys::retro_input_poll_t, input: sys::retro_input_state_t) -> R
         // SAFETY: as above.
         unsafe { input(0, device, index, id) }
     };
-    let buttons = session::BUTTON_MAP
+    let buttons = retro::BUTTON_MAP
         .iter()
         .filter(|(id, _, _)| read(sys::RETRO_DEVICE_JOYPAD, 0, *id) != 0)
         .fold(0_u16, |bits, (id, _, _)| bits | (1 << id));
@@ -394,7 +395,7 @@ fn submit_audio(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_serialize_size() -> usize {
-    frontend().session.as_ref().map_or(0, Session::state_size)
+    frontend().session.as_ref().map_or(0, retro::state_size)
 }
 
 #[unsafe(no_mangle)]
@@ -407,7 +408,7 @@ pub unsafe extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool
     frontend()
         .session
         .as_ref()
-        .is_some_and(|session| session.save(out))
+        .is_some_and(|session| retro::save_state(session, out))
 }
 
 #[unsafe(no_mangle)]
@@ -420,7 +421,7 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     frontend()
         .session
         .as_mut()
-        .is_some_and(|session| session.restore(input))
+        .is_some_and(|session| retro::restore_state(session, input))
 }
 
 #[unsafe(no_mangle)]
@@ -484,7 +485,7 @@ fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> boo
         b"C Buttons X\0",
         b"C Buttons Y\0",
     ];
-    let joypad = session::BUTTON_MAP
+    let joypad = retro::BUTTON_MAP
         .iter()
         .zip(NAMES)
         .map(|((id, _, _), name)| (sys::RETRO_DEVICE_JOYPAD, 0, *id, name));

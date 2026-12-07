@@ -1,0 +1,10 @@
+[package]
+name = "pinch64-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Host-side support shared by the Pinch64 desktop and libretro adapters"
+
+[dependencies]
+pinch64-core = { path = "../pinch64-core" }

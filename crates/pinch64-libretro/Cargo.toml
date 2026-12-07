@@ -12,3 +12,4 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 pinch64-core = { path = "../pinch64-core" }
+pinch64-host = { path = "../pinch64-host" }

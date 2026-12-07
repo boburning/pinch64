@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/pinch64-core", "crates/pinch64-headless", "crates/pinch64-libretro"]
+members = ["crates/pinch64-core", "crates/pinch64-headless", "crates/pinch64-host", "crates/pinch64-libretro"]
 resolver = "3"
 
 [workspace.package]

@@ -10,7 +10,7 @@
 //! buffering and state files.
 
 mod frontend;
-pub mod session;
+pub mod retro;
 #[allow(
     dead_code,
     non_camel_case_types,
