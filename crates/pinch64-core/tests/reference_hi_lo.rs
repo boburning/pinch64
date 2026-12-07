@@ -140,3 +140,109 @@ fn uncovered_word_inputs_and_legacy_profile_exit_before_multiplication() {
         }
     );
 }
+
+const DIV: u32 = 0x0022_001a;
+const DIVU: u32 = 0x0022_001b;
+const DDIV: u32 = 0x0022_001e;
+const DDIVU: u32 = 0x0022_001f;
+const WORD_MIN: u64 = 0xffff_ffff_8000_0000;
+const DOUBLE_MIN: u64 = 0x8000_0000_0000_0000;
+
+// MIPS IV rev. 3.2 Appendix A and the directed VR4300 expectations in
+// nemu64-test 9a8b9f7d src/tests/arithmetic/div.rs for zero and min / -1.
+#[test]
+fn division_preserves_quotient_and_remainder_across_restore() {
+    for (word, dividend, divisor, hi, lo) in [
+        (DIV, -17i64 as u64, 5, -2i64 as u64, -3i64 as u64),
+        (DIV, 17, -5i64 as u64, 2, -3i64 as u64),
+        (DIV, -17i64 as u64, -5i64 as u64, -2i64 as u64, 3),
+        (DIVU, u64::MAX, 2, 1, 0x7fff_ffff),
+        (DIVU, u64::MAX, 1, 0, u64::MAX),
+        (DIVU, u64::MAX - 1, u64::MAX, u64::MAX - 1, 0),
+        (DDIV, -17i64 as u64, 5, -2i64 as u64, -3i64 as u64),
+        (DDIV, 0x1_0000_0001, 256, 1, 0x0100_0000),
+        (DDIVU, u64::MAX, 2, 1, 0x7fff_ffff_ffff_ffff),
+        (DDIVU, u64::MAX - 1, u64::MAX, u64::MAX - 1, 0),
+        (DIV, 0, 0, 0, u64::MAX),
+        (DIV, 3, 0, 3, u64::MAX),
+        (DIV, -3i64 as u64, 0, -3i64 as u64, 1),
+        (DIVU, WORD_MIN, 0, WORD_MIN, u64::MAX),
+        (DDIV, 0, 0, 0, u64::MAX),
+        (DDIV, 0x1_0000_0003, 0, 0x1_0000_0003, u64::MAX),
+        (DDIV, DOUBLE_MIN + 3, 0, DOUBLE_MIN + 3, 1),
+        (DDIVU, DOUBLE_MIN, 0, DOUBLE_MIN, u64::MAX),
+        (DIV, WORD_MIN, u64::MAX, 0, WORD_MIN),
+        (DDIV, DOUBLE_MIN, u64::MAX, 0, DOUBLE_MIN),
+    ] {
+        let mut machine = load(&[word, MFHI_R3, MFLO_R4], [dividend, divisor]);
+        assert_eq!(
+            stop(&mut machine, 16, 4),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: 4
+            },
+            "word {word:08x}, dividend {dividend:016x}, divisor {divisor:016x}"
+        );
+        let snapshot = machine.snapshot();
+        let digest = machine.state_digest();
+        for _ in 0..2 {
+            assert_eq!(
+                stop(&mut machine, 24, 2),
+                RunReport {
+                    exit: ExecutionExit::ReachedPc,
+                    retired: 2
+                }
+            );
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(3), Some(hi), "word {word:08x}: HI");
+            assert_eq!(cpu.register(4), Some(lo), "word {word:08x}: LO");
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.state_digest(), digest);
+        }
+    }
+}
+
+#[test]
+fn uncovered_division_inputs_exit_without_touching_hi_lo() {
+    for (word, inputs) in [
+        (DIV, [0x8000_0000, 0]),
+        (DIVU, [3, 0x1_0000_0000]),
+        (DIV | 0x40, [2, 2]),
+        (DIVU | 0x0800, [2, 2]),
+        (DDIV | 0x40, [2, 2]),
+        (DDIVU | 0x0800, [2, 2]),
+    ] {
+        let mut machine = load(&[0x0020_0011, 0x0040_0013, word], inputs);
+        assert_eq!(stop(&mut machine, 20, 5).exit, ExecutionExit::ReachedPc);
+        let before = machine.state_digest();
+        assert_eq!(
+            stop(&mut machine, 24, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word },
+                retired: 0
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+    for word in [DIV, DIVU, DDIV, DDIVU] {
+        let image = program(&[word], [4, 3]);
+        for mut machine in [
+            Machine::load_test_program(PhysicalAddress(0x1000), VirtualAddress(ENTRY), &image)
+                .unwrap(),
+            Machine::load_m1_program(PhysicalAddress(0x1000), VirtualAddress(ENTRY), &image)
+                .unwrap(),
+        ] {
+            assert_eq!(stop(&mut machine, 12, 3).exit, ExecutionExit::ReachedPc);
+            let before = machine.state_digest();
+            assert_eq!(
+                stop(&mut machine, 16, 1),
+                RunReport {
+                    exit: ExecutionExit::UnsupportedInstruction { word },
+                    retired: 0,
+                }
+            );
+            assert_eq!(machine.state_digest(), before);
+        }
+    }
+}

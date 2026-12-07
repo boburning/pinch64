@@ -220,6 +220,16 @@ their instruction width. The word operations retain the reference guard
 for sign-extended inputs. See NEC VR4300 U10504EJ7V0UM00 §6.4.15 and
 the individual instruction definitions.
 
+DIV, DIVU, DDIV and DDIVU put the quotient in LO and the remainder in HI
+at retirement. Both word results sign-extend, including for DIVU. Signed
+division truncates toward zero. Minimum signed dividend divided by -1
+returns the original dividend as quotient and zero remainder. For a zero
+divisor, the remainder is the dividend and the quotient is all ones
+except for a negative signed dividend, which gives 1. These edge cases
+follow the [nemu64-test VR4300 expectations](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/div.rs).
+The test profile leaves multi-cycle division and HI/LO hazards outside its
+retirement model.
+
 The test coordinate gives each retired CPU instruction one nominal PClock.
 Count ticks on every second retirement boundary, wraps at 32 bits, and
 can be written without changing the clock phase. The instruction reads

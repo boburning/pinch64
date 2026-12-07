@@ -278,7 +278,7 @@ impl Machine {
                 self.write_register(rd, self.cpu.pc.0.wrapping_add(8));
                 return Ok(InstructionFlow::Delayed(delay));
             }
-            0x10..=0x13 | 0x18 | 0x19 | 0x1c | 0x1d if self.cop0.is_some() => {
+            0x10..=0x13 | 0x18..=0x1f if self.cop0.is_some() => {
                 return self.hi_lo_instruction(instruction, rd, left, right, unsupported);
             }
             0x14 if shift == 0 => right << doubleword_count,
@@ -369,6 +369,29 @@ impl Machine {
                 };
                 self.hi_lo.hi = (product >> 64) as u64;
                 self.hi_lo.lo = product as u64;
+            }
+            0x1a | 0x1b | 0x1e | 0x1f if instruction & 0x0000_ffc0 == 0 => {
+                let word = matches!(funct, 0x1a | 0x1b);
+                let signed = matches!(funct, 0x1a | 0x1e);
+                let (dividend, divisor) = if word {
+                    let dividend = word_operand(left).ok_or(unsupported)?;
+                    let divisor = word_operand(right).ok_or(unsupported)?;
+                    if signed {
+                        (sign_extend_word(dividend), sign_extend_word(divisor))
+                    } else {
+                        (u64::from(dividend), u64::from(divisor))
+                    }
+                } else {
+                    (left, right)
+                };
+                let (quotient, remainder) = divide(dividend, divisor, signed);
+                if word {
+                    self.hi_lo.lo = sign_extend_word(quotient as u32);
+                    self.hi_lo.hi = sign_extend_word(remainder as u32);
+                } else {
+                    self.hi_lo.lo = quotient;
+                    self.hi_lo.hi = remainder;
+                }
             }
             _ => return Err(unsupported),
         }
@@ -525,6 +548,23 @@ impl Machine {
         address
             .direct_physical(self.cop0.is_some())
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })
+    }
+}
+
+fn divide(dividend: u64, divisor: u64, signed: bool) -> (u64, u64) {
+    match (divisor, signed) {
+        // VR4300 zero-divisor results from the pinned nemu64-test cases.
+        (0, true) if (dividend as i64) < 0 => (1, dividend),
+        (0, _) => (u64::MAX, dividend),
+        (_, true) => {
+            let dividend = dividend as i64;
+            let divisor = divisor as i64;
+            (
+                dividend.wrapping_div(divisor) as u64,
+                dividend.wrapping_rem(divisor) as u64,
+            )
+        }
+        (_, false) => (dividend / divisor, dividend % divisor),
     }
 }
 
