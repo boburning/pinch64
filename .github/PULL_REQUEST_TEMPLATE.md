@@ -15,7 +15,7 @@ Explain why the chosen checks address the affected contracts.
 For substantive changes, record the independent non-writing reviewer identity,
 model, requested native high effort, reported effective settings (or unreported),
 exact reviewed commit/base, findings and repairs, and final outcome. Reassess
-material amendments. See [the development policy](../docs/DEVELOPMENT.md).
+material amendments. See [the development policy](https://github.com/boburning/pinch64/blob/main/docs/DEVELOPMENT.md).
 
 ## Integration and handoff
 
