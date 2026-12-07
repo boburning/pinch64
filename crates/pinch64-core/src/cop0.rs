@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::VirtualAddress;
+use crate::{GuestTime, VirtualAddress};
 
 /// COP0 register subset for the 32-bit kernel test profile.
 #[derive(Clone, Copy)]
@@ -9,6 +9,8 @@ pub(crate) struct Cop0 {
     pub(crate) status: u32,
     pub(crate) cause: u32,
     pub(crate) epc: VirtualAddress,
+    pub(crate) count_offset: u32,
+    pub(crate) compare: u32,
 }
 
 impl Default for Cop0 {
@@ -18,6 +20,8 @@ impl Default for Cop0 {
             status: 0,
             cause: 0,
             epc: VirtualAddress(0),
+            count_offset: 0,
+            compare: 0,
         }
     }
 }
@@ -25,16 +29,47 @@ impl Default for Cop0 {
 impl Cop0 {
     pub(crate) const GENERAL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0180);
     const EXL: u32 = 1 << 1;
+    const TIMER_PENDING: u32 = 1 << 15;
     const BD: u32 = 1 << 31;
     const EXC_CODE: u32 = 0x1f << 2;
 
-    pub(crate) fn read_word(&self, register: u32) -> Option<u32> {
+    fn count_ticks(time: GuestTime) -> u32 {
+        // One nominal PClock per retirement in the kernel test profile.
+        (time.retired() / 2) as u32
+    }
+
+    fn count(&self, time: GuestTime) -> u32 {
+        Self::count_ticks(time).wrapping_add(self.count_offset)
+    }
+
+    pub(crate) fn read_word(&self, register: u32, time: GuestTime) -> Option<u32> {
         match register {
             8 => Some(self.bad_vaddr.0 as u32),
+            9 => Some(self.count(time)),
+            11 => Some(self.compare),
             12 => Some(self.status),
             13 => Some(self.cause),
             14 => Some(self.epc.0 as u32),
             _ => None,
+        }
+    }
+
+    pub(crate) fn write_word(&mut self, register: u32, value: u32, time: GuestTime) -> bool {
+        match register {
+            9 => self.count_offset = value.wrapping_sub(Self::count_ticks(time)),
+            11 => {
+                self.compare = value;
+                self.cause &= !Self::TIMER_PENDING;
+            }
+            14 => self.epc = VirtualAddress(i64::from(value as i32) as u64),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(crate) fn advance(&mut self, time: GuestTime) {
+        if time.retired().is_multiple_of(2) && self.count(time) == self.compare {
+            self.cause |= Self::TIMER_PENDING;
         }
     }
 

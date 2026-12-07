@@ -203,13 +203,22 @@ EPC and BD. `AddressErrorDelivered` returns at the vector before handler
 fetch, at the faulting instruction's retirement position. A new run can
 execute the handler. Returning at delivery also bounds a run when the
 first handler instruction faults again without advancing guest time. The handler can read
-BadVAddr, Status, Cause and EPC via MFC0, write EPC via MTC0, and return via
-ERET. Boot and alternate vectors, TLB, caches, privilege changes and other
-COP0 operations are outside this profile.
+BadVAddr, Count, Compare, Status, Cause and EPC via MFC0, write Count,
+Compare and EPC via MTC0, and return via ERET.
+
+The test coordinate gives each retired CPU instruction one nominal PClock.
+Count ticks on every second retirement boundary, wraps at 32 bits, and
+can be written without changing the clock phase. The instruction reads
+the counter before retirement. A tick to Compare latches Cause.IP7, and
+a Compare write clears the latch. This gives ordered timer observation
+for the test clock. CPU interrupt delivery, hardware pipeline timing,
+alternate vectors, TLB, caches and privilege changes are outside this profile.
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v1` plus a zero byte and
-appends BadVAddr (u64), Status (u32), Cause (u32) and EPC (u64), all big-endian.
+M0 field order with tag `pinch64/kernel-test-state/v2` plus a zero byte and
+appends BadVAddr (u64), Status (u32), Cause (u32), EPC (u64), Count offset
+(u32) and Compare (u32), all big-endian. The offset is relative to the low
+32 bits of floor(retired / 2).
 
 ### Direct cartridge execution test
 
@@ -248,8 +257,8 @@ model is present. DMA and the other PI registers continue to exit unsupported.
 
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
 SP local memory and scalar state, including a pending branch. The fingerprint
-uses the kernel test field order and tag `pinch64/cartridge-test-state/v4` plus a
-zero byte. It appends the canonical ROM SHA-256 after EPC, followed by DMEM
+uses the kernel test field order and tag `pinch64/cartridge-test-state/v5` plus a
+zero byte. It appends the canonical ROM SHA-256 after the COP0 fields, followed by DMEM
 and IMEM in guest byte order, RSP PC (BE u16), SP_STATUS (one byte), the 32
 scalar registers (BE u32s), a one-byte pending-slot flag and, if pending, the
 BE u16 slot resume PC. It appends the eight PI values as individual bytes in
