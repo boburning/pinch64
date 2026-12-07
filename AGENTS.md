@@ -32,10 +32,13 @@ Markdown status backlog. A merge alone does not complete acceptance.
 - Apply [D23's tradeoff priorities and defaults](docs/ARCHITECTURE.md#engineering-tradeoffs)
   and [decision authority](docs/DEVELOPMENT.md#resolving-tradeoffs). Preserve one
   guest-fidelity contract; do not silently trade accepted behavior for speed.
-  For the current phase, the owner's PC is the only required native verification
-  environment. Follow [host verification scope](docs/TESTING.md#current-host-verification-scope):
-  no Steam Deck, ARM64, Android, or SBC run gates PC work, merge, milestone
-  progression, or PC release. Keep untested host claims explicitly unverified.
+  Routine development, review, and merge do not require access to the owner's PC.
+  Follow [host verification scope](docs/TESTING.md#current-host-verification-scope)
+  and [portable development](docs/DEVELOPMENT.md#portable-local-and-cloud-development):
+  capable authorized local/cloud runners may supply applicable execution evidence.
+  The PC remains the current hardware-specific product/performance reference;
+  Steam Deck, ARM64, Android, and SBC qualification do not gate the PC path.
+  Keep untested host claims explicitly unverified.
 - Keep one instance-owned canonical guest machine and deterministic guest time.
   Frontends and host scheduling do not supply a second hardware model.
 - Keep reference CPU/RSP diagnostic execution independent of compiler, GPU, and
@@ -55,8 +58,8 @@ Markdown status backlog. A merge alone does not complete acceptance.
 - Keep desktop, Android, libretro, and headless adapters thin. Respect libretro's
   ownership of scheduling, presentation, audio buffering, and save delivery.
   Preserve ARM64/Android portability through early design and suitable PC-based
-  build/emulated checks. Native checks beyond the PC are optional for now; later
-  host qualification must not become a dependency of the PC delivery path.
+  build/execution checks. Additional product-device qualification is optional for
+  now; it must not become a dependency of the PC delivery path.
   [Android Studio/AVD preparation](docs/TESTING.md#optional-android-development-on-the-pc)
   is optional and may be deferred; its installation or success is not a new gate.
 - Keep automatic performance/quality decisions in the host/session policy. Only

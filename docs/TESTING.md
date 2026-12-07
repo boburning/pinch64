@@ -7,24 +7,38 @@ performance result exists merely because it appears in the plan. The bootstrap
 
 ## Current host verification scope
 
-For the current phase, the owner's PC is the **only required native product
-verification environment**. No Steam Deck, other ARM64 machine, Android device,
-H700/RK3566 handheld, or other external host run is a prerequisite for routine
-implementation, merge, shared-milestone progression, or a release scoped to the
-qualified PC paths. The owner reports a PC, Steam Deck, Xiaomi "9T/K20 Pro"
+**Routine development, review, and merge do not require access to the owner's
+PC.** Authorized local or cloud runners may supply applicable build and execution
+evidence when they have the capabilities needed by the changed behavior. Equivalent
+evidence needs no duplicate run on the owner's PC. The PC remains the current
+reference for hardware-specific gameplay, graphics, input/audio, and performance
+qualification; a cloud result does not establish those results on that PC.
+
+No Steam Deck, other ARM64 machine, Android device, H700/RK3566 handheld, or
+additional product-device run is a prerequisite for shared-milestone progression
+or a release scoped to the qualified PC paths. The owner reports a PC, Steam Deck,
+Xiaomi "9T/K20 Pro"
 (exact model/variant to confirm), and Xiaomi Redmi Note 7. The Deck and phones
 are available for optional testing; ownership does not establish qualification.
 See the [host inventory](#development-targets-and-release-qualification).
 
 Preserve portability through explicit contracts, capability checks, cross-builds,
-and useful simulated/emulated execution. Build and emulated checks may use the PC
-or existing authorized CI/test capacity; equivalent evidence needs no duplicate
-run on the owner's PC. Record compilation, emulated execution, actual native
-execution, adapter/driver checks, and performance as different evidence.
-Neither a cross-build nor a PC resource-limit experiment
-establishes native ARM64, handheld graphics, or handheld performance support.
-Standard already-authorized CI/build/test automation remains available; it does
-not create a requirement for another physical host or device lab.
+and useful execution. A compatible cloud host executing the reference diagnostic
+provides native execution evidence for that host, not merely compilation evidence.
+The same applies to a JIT case only when the relevant generated code actually
+executes and its CPU/OS/executable-memory requirements are met. Record compilation,
+simulated/emulated execution, actual native execution, adapter/driver checks, and
+performance separately. A Linux run does not qualify Windows-specific behavior;
+cross-builds or resource limits do not establish native ARM64 or handheld support.
+
+Select checks by the affected contract and actual capabilities. A CPU diagnostic
+must not acquire a GPU prerequisite. A rendering-dependent case needs a valid
+renderer; a dummy renderer or interpreter-only fallback cannot qualify renderer
+or JIT execution. Missing required capabilities produce the existing explicit
+non-pass outcome and leave affected acceptance pending. Continue unrelated work;
+do not waive required review/checks or enable an unqualified path to avoid a gap.
+Use the [portable development workflow](DEVELOPMENT.md#portable-local-and-cloud-development)
+with existing authorized CI/test capacity; no device lab or paid runner is added.
 
 Qualify the OS, backend, driver, frontend, and workload actually exercised.
 Untested hosts remain unverified or experimental, and their native/performance
@@ -243,7 +257,7 @@ development resources, not published minimum specifications or measured results.
 
 | Host or candidate | Development role | Qualification boundary |
 | --- | --- | --- |
-| Owner's PC | Primary development, native execution, graphics, workflow and performance verification | Required native evidence is confined to this PC for now; scope results to its actual OS/backend configurations. |
+| Owner's PC | Current hardware-specific gameplay, graphics, input/audio and performance reference; also a development host | Routine work may use applicable local/cloud evidence without PC access; qualify this PC's actual OS/backend configurations for claims about it. |
 | Owned Steam Deck | Optional future handheld/Linux comparison | No mandatory run, benchmark floor, milestone dependency, or release gate. |
 | Owner-reported Xiaomi "9T/K20 Pro" | Available for optional Android testing | Exact model/variant and installed environment remain to be confirmed; no native, renderer, or performance qualification is claimed. |
 | Owned Xiaomi Redmi Note 7 | Available for optional Android testing | Installed environment and capabilities remain unverified; no required run, minimum performance, or supported-device claim. |

@@ -30,7 +30,7 @@ This is a navigation summary of the accepted [Implementation Plan v1.5 decision 
 | D20 | Structured, reproducible agent investigation tools | Proposed incremental design | Stage cases, replay, divergence tools and reducers according to demonstrated usefulness. |
 | D21 | Optional persistent compilation/AOT over the shared machine | Approved architecture and staged roadmap | Common state/time/memory/device contracts; safe in-session fallback; native exports separately evaluated. |
 | D22 | Automatic performance and quality outside the guest machine | Approved architecture and staged roadmap | Adapt only qualified host quality; preserve guest timing, correctness and user intent. |
-| D23 | Engineering tradeoffs, default experience, and development targets | Approved policy | One fidelity contract; sustained native-resolution 1× target before optional quality. Only the owner's PC requires native verification for now; other-device claims remain unverified without blocking PC delivery. |
+| D23 | Engineering tradeoffs, default experience, and development targets | Approved policy | One fidelity contract; sustained native-resolution 1× target before optional quality. Applicable local/cloud execution evidence supports routine work without owner-PC access; the PC remains the hardware-specific product/performance reference and other-device claims remain separately scoped. |
 
 ## D21 delivery boundaries
 
@@ -60,15 +60,17 @@ assigns concrete host roles and separates targets from measured support claims;
 the [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) defines delegated choices
 and changes that require an owner decision.
 
-The owner's clarification makes the PC the only required native verification
-environment for now. The owned Steam Deck and owner-reported Xiaomi phones are
+The owner's clarification keeps the PC as the current hardware-specific product
+and performance reference without requiring PC access for routine development,
+review, or merge. Capable authorized local/cloud runners can supply applicable
+build and execution evidence. The owned Steam Deck and owner-reported Xiaomi phones are
 optional test resources; the [host inventory](TESTING.md#development-targets-and-release-qualification)
 records their unverified scope. H700/RK3566 and other unowned devices remain
-future candidates. This replaces earlier non-PC native milestone gates, including
-M1 replay dependencies,
-dual-host M3 qualification, and first-beta ARM64/Android prerequisites. Preserve
-early portable design and suitable PC-based build/emulated checks; record other
-hosts as unverified and let relevant PC-qualified behavior satisfy downstream
+future candidates. This replaces earlier additional-device milestone gates,
+including M1 replay dependencies, dual-host M3 qualification, and first-beta
+ARM64/Android prerequisites. Preserve early portable design and suitable
+build/execution checks; record untested host claims as unverified and let relevant
+qualified behavior for the PC path satisfy downstream
 dependencies. See [current host verification scope](TESTING.md#current-host-verification-scope).
 
 The December 7, 2026 clarification also records
@@ -76,6 +78,14 @@ The December 7, 2026 clarification also records
 as an optional roadmap route. Android Studio/AVD setup or success is not a new
 requirement; it may be deferred without blocking the current PC path. AVD, build,
 and optional phone evidence retain their actual scope.
+
+The approved [portable local/cloud workflow](DEVELOPMENT.md#portable-local-and-cloud-development)
+keeps one shared agent policy and repository-owned setup/commands. M0 proves a
+fresh cloud checkout and headless build, then actual public diagnostic execution,
+restoration, and a deliberately mismatched expectation as the existing packages
+implement those behaviors. Provider-specific capabilities and delivery tools do
+not waive review, required checks, or the scope of hardware evidence. No new work
+package, provider matrix, paid capacity, or implemented runtime is implied.
 
 M3-07 applies tradeoffs to integrated PC costs; M4-04 chooses sustainable buffering
 and latency margins; M4-08 applies conservative qualified Auto defaults; M5-04
