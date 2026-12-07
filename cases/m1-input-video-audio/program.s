@@ -6,18 +6,19 @@
 # entered at KSEG1 virtual 0xA0001000 (uncached, unmapped). All memory and
 # device accesses go through KSEG1, so no cache or TLB state is involved.
 #
-# Each frame the program waits for the VI to reach half-line 2, reads
-# controller 1 with a PIF joybus "read buttons" command (0x01) written and read
-# with single-word PIF RAM accesses, fills a 320x240 RGBA5551 framebuffer whose
-# top-left quadrant colour comes from the buttons, and queues one AI DMA of a
-# fixed square-wave buffer. After the second frame it waits for the AI to go
-# idle and passes `done` exactly once, then keeps running frames forever.
+# Each frame the program reads controller 1 with a PIF joybus "read buttons"
+# command (0x01) through SI DMA, fills a 320x240 RGBA5551 framebuffer whose
+# top-left quadrant colour comes from the buttons, queues one AI DMA of a fixed
+# square-wave buffer once the AI is idle, and waits for the VI to reach
+# half-line 2 again. After the second frame's audio is queued it waits for the
+# AI to go idle and passes `done` exactly once, then keeps running frames.
 #
 # Registers use numeric names; comments use O32 names (r8 = t0 ... r23 = s7).
 # Register roles that persist across the frame loop:
 #   s0 ($16) frame counter     s1 ($17) VI base 0xA4400000
 #   s2 ($18) AI base 0xA4500000  s3 ($19) SI base 0xA4800000
-#   s4 ($20) PIF RAM 0xBFC007C0  s5 ($21) result base 0xA0002000
+#   s4 ($20) PIF RAM address 0x1FC007C0, as written to the SI
+#   s5 ($21) result base 0xA0002000
 
         .set noreorder
         .set noat
@@ -27,8 +28,8 @@ start:
         lui     $17, 0xA440             # s1 = VI registers
         lui     $18, 0xA450             # s2 = AI registers
         lui     $19, 0xA480             # s3 = SI registers
-        lui     $20, 0xBFC0
-        ori     $20, $20, 0x07C0        # s4 = PIF RAM (KSEG1 0x1FC007C0)
+        lui     $20, 0x1FC0
+        ori     $20, $20, 0x07C0        # s4 = PIF RAM physical 0x1FC007C0
         lui     $21, 0xA000
         ori     $21, $21, 0x2000        # s5 = result area (physical 0x2000)
         addu    $16, $0, $0             # s0 = frames completed
@@ -59,9 +60,10 @@ frame_word:
         addiu   $8, $0, 15
         sw      $8, 0x14($18)           # AI_BITRATE
 
-# VI: NTSC non-interlaced timing, 320-wide 16-bit framebuffer at physical
-# 0x00100000, scale 0x200 x 0x400, VI_CTRL written last. VI_V_INTR and
-# VI_V_CURRENT are not written.
+# VI: NTSC non-interlaced timing with a 320x240 active area (H 0x6C..0x1AC
+# pixels, V 0x25..0x205 half-lines) shown 1:1 (both scales 0x400) from a
+# 320-wide 16-bit framebuffer at physical 0x00100000. VI_CTRL is written last.
+# VI_V_INTR and VI_V_CURRENT are not written.
         lui     $8, 0x03E5
         ori     $8, $8, 0x2239
         sw      $8, 0x14($17)           # VI_BURST     = 0x03E52239
@@ -73,11 +75,11 @@ frame_word:
         ori     $8, $8, 0x0C15
         sw      $8, 0x20($17)           # VI_H_SYNC_LEAP = 0x0C150C15
         lui     $8, 0x006C
-        ori     $8, $8, 0x02EC
-        sw      $8, 0x24($17)           # VI_H_VIDEO   = 0x006C02EC
+        ori     $8, $8, 0x01AC
+        sw      $8, 0x24($17)           # VI_H_VIDEO   = 0x006C01AC
         lui     $8, 0x0025
-        ori     $8, $8, 0x01FF
-        sw      $8, 0x28($17)           # VI_V_VIDEO   = 0x002501FF
+        ori     $8, $8, 0x0205
+        sw      $8, 0x28($17)           # VI_V_VIDEO   = 0x00250205
         lui     $8, 0x000E
         ori     $8, $8, 0x0204
         sw      $8, 0x2C($17)           # VI_V_BURST   = 0x000E0204
@@ -85,65 +87,67 @@ frame_word:
         sw      $8, 0x04($17)           # VI_ORIGIN    = 0x00100000
         addiu   $8, $0, 320
         sw      $8, 0x08($17)           # VI_WIDTH     = 320
-        addiu   $8, $0, 0x0200
-        sw      $8, 0x30($17)           # VI_X_SCALE   = 0x00000200
+        addiu   $8, $0, 0x0400
+        sw      $8, 0x30($17)           # VI_X_SCALE   = 0x00000400
         addiu   $8, $0, 0x0400
         sw      $8, 0x34($17)           # VI_Y_SCALE   = 0x00000400
         addiu   $8, $0, 0x3302
         sw      $8, 0x00($17)           # VI_CTRL      = 0x00003302
 
-frame:
-# Wait for a new field: leave half-line 2, then reach it again.
-        addiu   $9, $0, 2
-leave_line:
-        lw      $8, 0x10($17)           # VI_V_CURRENT
-        beq     $8, $9, leave_line
-        nop
-reach_line:
-        lw      $8, 0x10($17)
-        bne     $8, $9, reach_line
-        nop
-
-# Controller 1 read. PIF RAM block, written as 16 words, each after the SI
-# reports neither DMA nor I/O busy:
+# PIF command block in RDRAM at physical 0x00003000 (64 bytes, 8-byte
+# aligned), copied to PIF RAM by SI DMA each frame:
 #   word 0  01 04 01 00   send 1 byte, receive 4, command 0x01, receive area
 #   word 1  00 00 00 FE   rest of receive area, end of commands
 #   2..14   00 00 00 00
 #   word 15 00 00 00 01   PIF command byte: run joybus
-        addu    $10, $20, $0            # t2 = PIF RAM word pointer
-        lui     $11, 0x0104
-        ori     $11, $11, 0x0100        # t3 = word 0
-        addiu   $12, $0, 0x00FE         # t4 = word 1
-        addiu   $13, $0, 16             # t5 = words remaining
-pif_word:
-        lw      $8, 0x18($19)           # SI_STATUS
-        andi    $8, $8, 3
-        bne     $8, $0, pif_word
-        nop
-        sw      $11, 0($10)
-        addu    $11, $12, $0            # next word: word 1, then zeros
-        addu    $12, $0, $0
-        addiu   $13, $13, -1
-        addiu   $14, $0, 1
-        bne     $13, $14, pif_word      # stop before the last word
-        addiu   $10, $10, 4             # delay slot
-pif_last:
-        lw      $8, 0x18($19)
-        andi    $8, $8, 3
-        bne     $8, $0, pif_last
-        nop
-        addiu   $8, $0, 1
-        sw      $8, 0($10)              # word 15 = 0x00000001
-pif_idle:
-        lw      $8, 0x18($19)
-        andi    $8, $8, 3
-        bne     $8, $0, pif_idle
-        nop
-        lw      $2, 0($20)              # v0 = 01 04 01 b0  (b0 = A B Z St U D L R)
-        lw      $3, 4($20)              # v1 = b1 x  y  FE  (b1 = rst - L R CU CD CL CR)
+        lui     $8, 0xA000
+        ori     $8, $8, 0x3000          # t0 = command block (KSEG1)
+        lui     $9, 0x0104
+        ori     $9, $9, 0x0100
+        sw      $9, 0($8)               # word 0
+        addiu   $9, $0, 0x00FE
+        sw      $9, 4($8)               # word 1
+        addiu   $10, $0, 13             # t2 = zero words 2..14
+        addiu   $8, $8, 8
+zero_word:
+        sw      $0, 0($8)
+        addiu   $10, $10, -1
+        bne     $10, $0, zero_word
+        addiu   $8, $8, 4               # delay slot
+        addiu   $9, $0, 1
+        sw      $9, 0($8)               # word 15 = 0x00000001
 
-# Record the raw words: frame 0 at 0x2000/0x2004, frame 1 at 0x2008/0x200C;
-# later frames overwrite 0x2008/0x200C.
+frame:
+# Controller 1 read. Each SI access waits until SI_STATUS reports neither DMA
+# nor I/O busy. Write DMA: RDRAM 0x3000 -> PIF RAM. Read DMA: PIF RAM -> RDRAM
+# 0x3040. The read request is the controller sample.
+        addiu   $10, $0, 3              # t2 = SI busy mask
+si_idle_1:
+        lw      $8, 0x18($19)           # SI_STATUS
+        and     $8, $8, $10
+        bne     $8, $0, si_idle_1
+        nop
+        addiu   $8, $0, 0x3000
+        sw      $8, 0x00($19)           # SI_DRAM_ADDR     = 0x00003000
+        sw      $20, 0x10($19)          # SI_PIF_AD_WR64B  = 0x1FC007C0
+si_idle_2:
+        lw      $8, 0x18($19)
+        and     $8, $8, $10
+        bne     $8, $0, si_idle_2
+        nop
+        addiu   $8, $0, 0x3040
+        sw      $8, 0x00($19)           # SI_DRAM_ADDR     = 0x00003040
+        sw      $20, 0x04($19)          # SI_PIF_AD_RD64B  = 0x1FC007C0 (sample)
+si_idle_3:
+        lw      $8, 0x18($19)
+        and     $8, $8, $10
+        bne     $8, $0, si_idle_3
+        nop
+        lw      $2, 0x1040($21)         # v0 = 01 04 01 b0  (b0 = A B Z St U D L R)
+        lw      $3, 0x1044($21)         # v1 = b1 x  y  FE  (b1 = rst - L R CU CD CL CR)
+
+# Record the raw words: frame 0 at 0x2000/0x2004, frame 1 and later at
+# 0x2008/0x200C.
         beq     $16, $0, first_slot
         addu    $15, $21, $0            # delay slot: t7 = slot 0x2000
         addiu   $15, $21, 8             # t7 = slot 0x2008
@@ -196,11 +200,13 @@ row_next:
         bne     $15, $0, row
         nop
 
-# Queue one AI DMA of the 2048-byte buffer once the AI is not full.
-ai_full:
+# Queue one AI DMA of the 2048-byte buffer once the AI is neither full nor
+# busy, so at most one transfer is ever pending.
+        lui     $10, 0xC000             # t2 = AI full | busy mask
+ai_idle_1:
         lw      $8, 0x0C($18)           # AI_STATUS
-        srl     $8, $8, 31              # full bit
-        bne     $8, $0, ai_full
+        and     $8, $8, $10
+        bne     $8, $0, ai_idle_1
         nop
         lui     $8, 0x0001
         sw      $8, 0x00($18)           # AI_DRAM_ADDR = 0x00010000
@@ -211,18 +217,30 @@ ai_full:
 
         addiu   $16, $16, 1             # one more frame completed
         addiu   $9, $0, 2
-        bne     $16, $9, frame          # every frame except the second
+        bne     $16, $9, field          # every frame except the second
         nop
 
 # Second frame: wait until the AI is neither full nor busy, then pass `done`.
-        lui     $10, 0xC000
-ai_busy:
+ai_idle_2:
         lw      $8, 0x0C($18)
         and     $8, $8, $10
-        bne     $8, $0, ai_busy
+        bne     $8, $0, ai_idle_2
         nop
         addiu   $8, $0, 0x600D
         sw      $8, 0x20($21)           # [0x2020] = completion sentinel
 done:
-        beq     $0, $0, frame           # completion: about to execute this
+        nop                             # completion: about to execute this
+
+# Wait for a new field: leave half-line 2, then reach it again.
+field:
+        addiu   $9, $0, 2
+leave_line:
+        lw      $8, 0x10($17)           # VI_V_CURRENT
+        beq     $8, $9, leave_line
+        nop
+reach_line:
+        lw      $8, 0x10($17)
+        bne     $8, $9, reach_line
+        nop
+        beq     $0, $0, frame
         nop
