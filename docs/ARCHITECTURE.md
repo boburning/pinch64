@@ -108,11 +108,14 @@ Disposable compiled caches and learned startup hints may be invalidated/rebuilt
 without resetting saves or manual preferences. Failed decoding or conversion must
 not partially replace active state or destroy recoverable data.
 
-Honor external limits at the adapter boundary. For example, the
+Honor external limits at the adapter boundary. The standard
 [libretro serialization contract](https://docs.libretro.com/development/cores/developing-cores/#retro_serialize_size-retro_serialize-and-retro_unserialize)
 does not allow the reported state size to increase between content load and unload.
-Satisfy that promise without freezing the core's Rust layout or imposing the same
-buffer representation on standalone files. Review consequential choices through
+Variable-size states require an explicitly selected negotiation supported by the
+[pinned API and acknowledged by the frontend](https://github.com/libretro/libretro-common/blob/master/include/libretro.h);
+implementing that extension is not required now. Honor the actual agreement without
+freezing the core's Rust layout or imposing the same buffer representation on
+standalone files. Review consequential choices through
 the [existing tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) and use
 [focused capacity/format checks](TESTING.md#capacity-and-format-boundaries).
 
