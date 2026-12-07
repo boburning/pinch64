@@ -154,6 +154,12 @@ before-effect exits that preserve an unretired delay slot. Run
 `cargo test --locked -p pinch64-core --test aligned_load_store`. These
 expectations are documentation-derived.
 
+BEQL, BNEL, BLEZL and BGTZL use the branch-likely rules in MIPS IV
+Instruction Set rev. 3.2, Appendix A. A taken branch leaves a live delay slot
+for boundary observation, restore and fault reporting. An untaken branch
+annuls the slot, so the next retirement is at PC+8. Check both paths with
+`cargo test --locked -p pinch64-core --test reference branch_likely`.
+
 ### Diagnostic cases and results
 
 ```sh

@@ -3,6 +3,12 @@
 use crate::{Access, DelaySlot, ExecutionExit, Machine, RunReport, RunRequest, VirtualAddress};
 use std::ops::Range;
 
+enum InstructionFlow {
+    Sequential,
+    Delayed(DelaySlot),
+    AnnulSlot,
+}
+
 impl Machine {
     /// Execute covered instructions until the first requested stop or fault.
     pub fn run(&mut self, request: RunRequest) -> RunReport {
@@ -27,13 +33,16 @@ impl Machine {
         let pc = self.cpu.pc;
         let instruction = self.read_word(pc, Access::Fetch)?;
         let prior_slot = self.cpu.delay_slot;
-        let next_slot = self.execute(instruction)?;
-
-        self.cpu.pc = match prior_slot {
-            Some(slot) => slot.resume_pc,
-            None => VirtualAddress(pc.0.wrapping_add(4)),
+        let next_pc = VirtualAddress(pc.0.wrapping_add(4));
+        let (pc, delay_slot) = match self.execute(instruction)? {
+            InstructionFlow::Sequential => {
+                (prior_slot.map_or(next_pc, |slot| slot.resume_pc), None)
+            }
+            InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
+            InstructionFlow::AnnulSlot => (VirtualAddress(pc.0.wrapping_add(8)), None),
         };
-        self.cpu.delay_slot = next_slot;
+        self.cpu.pc = pc;
+        self.cpu.delay_slot = delay_slot;
         self.cpu.time = time;
         if let Some(devices) = self.devices.as_mut() {
             devices.advance(time, &mut self.ram);
@@ -43,7 +52,7 @@ impl Machine {
 
     // MIPS IV Instruction Set, rev. 3.2, Appendix A. Evaluate any fallible
     // operand checks and memory access before writing the destination.
-    fn execute(&mut self, instruction: u32) -> Result<Option<DelaySlot>, ExecutionExit> {
+    fn execute(&mut self, instruction: u32) -> Result<InstructionFlow, ExecutionExit> {
         let opcode = instruction >> 26;
         let rs = ((instruction >> 21) & 31) as usize;
         let rt = ((instruction >> 16) & 31) as usize;
@@ -67,7 +76,7 @@ impl Machine {
                 if opcode == 0x03 {
                     self.write_register(31, pc.wrapping_add(8));
                 }
-                return Ok(Some(delay));
+                return Ok(InstructionFlow::Delayed(delay));
             }
             0x04 | 0x05 => {
                 let taken = (base == target) == (opcode == 0x04);
@@ -77,7 +86,9 @@ impl Machine {
                 } else {
                     pc.0.wrapping_add(8)
                 };
-                return self.delay_slot(resume_pc, unsupported).map(Some);
+                return self
+                    .delay_slot(resume_pc, unsupported)
+                    .map(InstructionFlow::Delayed);
             }
             0x09 => {
                 let word = word_operand(base).ok_or(unsupported)?;
@@ -86,6 +97,10 @@ impl Machine {
             0x0c => base & u64::from(immediate),
             0x0d => base | u64::from(immediate),
             0x0f if rs == 0 => sign_extend_word(u32::from(immediate) << 16),
+            0x14 => return self.branch_likely(base == target, signed, unsupported),
+            0x15 => return self.branch_likely(base != target, signed, unsupported),
+            0x16 if rt == 0 => return self.branch_likely(base as i64 <= 0, signed, unsupported),
+            0x17 if rt == 0 => return self.branch_likely(base as i64 > 0, signed, unsupported),
             0x20 | 0x24 => {
                 let range = self.access_range(address, 1, Access::Load)?;
                 let byte = self.ram[range.start];
@@ -110,16 +125,16 @@ impl Machine {
             0x28 => {
                 let range = self.access_range(address, 1, Access::Store)?;
                 self.ram[range.start] = target as u8;
-                return Ok(None);
+                return Ok(InstructionFlow::Sequential);
             }
             0x29 => {
                 let range = self.access_range(address, 2, Access::Store)?;
                 self.ram[range].copy_from_slice(&(target as u16).to_be_bytes());
-                return Ok(None);
+                return Ok(InstructionFlow::Sequential);
             }
             0x2b => {
                 self.write_word(address, target as u32)?;
-                return Ok(None);
+                return Ok(InstructionFlow::Sequential);
             }
             0x37 => {
                 let range = self.access_range(address, 8, Access::Load)?;
@@ -131,12 +146,12 @@ impl Machine {
             0x3f => {
                 let range = self.access_range(address, 8, Access::Store)?;
                 self.ram[range].copy_from_slice(&target.to_be_bytes());
-                return Ok(None);
+                return Ok(InstructionFlow::Sequential);
             }
             _ => return Err(unsupported),
         };
         self.write_register(rt, value);
-        Ok(None)
+        Ok(InstructionFlow::Sequential)
     }
 
     fn special(
@@ -145,7 +160,7 @@ impl Machine {
         rs: usize,
         left: u64,
         right: u64,
-    ) -> Result<Option<DelaySlot>, ExecutionExit> {
+    ) -> Result<InstructionFlow, ExecutionExit> {
         let rd = ((instruction >> 11) & 31) as usize;
         let shift = (instruction >> 6) & 31;
         let funct = instruction & 63;
@@ -161,7 +176,9 @@ impl Machine {
                 sign_extend_word(((word as i32) >> shift) as u32)
             }
             0x08 if instruction & 0x001f_ffc0 == 0 => {
-                return self.delay_slot(left, unsupported).map(Some);
+                return self
+                    .delay_slot(left, unsupported)
+                    .map(InstructionFlow::Delayed);
             }
             0x21 if shift == 0 => {
                 let left = word_operand(left).ok_or(unsupported)?;
@@ -177,7 +194,27 @@ impl Machine {
             _ => return Err(unsupported),
         };
         self.write_register(rd, value);
-        Ok(None)
+        Ok(InstructionFlow::Sequential)
+    }
+
+    fn branch_likely(
+        &self,
+        taken: bool,
+        offset: i64,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let target = self
+            .cpu
+            .pc
+            .0
+            .wrapping_add(4)
+            .wrapping_add_signed(offset * 4);
+        let slot = self.delay_slot(target, unsupported)?;
+        if taken {
+            Ok(InstructionFlow::Delayed(slot))
+        } else {
+            Ok(InstructionFlow::AnnulSlot)
+        }
     }
 
     fn delay_slot(
