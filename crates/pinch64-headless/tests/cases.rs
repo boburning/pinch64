@@ -147,12 +147,9 @@ fn instruction_budget_boundary_separates_pass_from_timed_out() {
     );
     assert_eq!(case["comparisons"]["expected"], 26);
     assert_eq!(case["comparisons"]["performed"], 0);
-    assert!(
-        case["reproduce"]
-            .as_str()
-            .unwrap()
-            .ends_with("--instruction-budget 68")
-    );
+    let reproduce = case["reproduce"].as_str().unwrap();
+    assert!(reproduce.starts_with("pinch64 case run --instruction-budget 68 "));
+    assert!(reproduce.ends_with("case.json"));
 }
 
 #[test]
@@ -212,9 +209,27 @@ fn aggregate_reports_skips_and_every_non_pass_in_the_denominator() {
     let output = run(&["--skip", SEED], &[&seed_manifest(), &control_manifest()]);
     assert_eq!(output.status.code(), Some(1));
     let report = json_report(&output);
-    assert_eq!(report["cases"][0]["outcome"], "skip");
-    assert_eq!(report["cases"][0]["case"], SEED);
-    assert_eq!(report["cases"][0]["completion"]["stop_reason"], Value::Null);
+    let skipped = &report["cases"][0];
+    assert_eq!(skipped["outcome"], "skip");
+    assert_eq!(skipped["case"], SEED);
+    // A skip keeps the declarations it did not exercise, and runs nothing.
+    assert_eq!(skipped["backend"]["requested"], "reference");
+    assert_eq!(skipped["backend"]["executed"], Value::Null);
+    assert_eq!(
+        skipped["completion"]["declared_stop_pc"],
+        "0xFFFFFFFFA0001084"
+    );
+    assert_eq!(skipped["completion"]["stop_reason"], Value::Null);
+    assert_eq!(skipped["comparisons"]["expected"], 26);
+    assert_eq!(skipped["comparisons"]["performed"], 0);
+    assert_eq!(skipped["budgets"]["instructions"]["limit"], 1000);
+    assert_eq!(skipped["budgets"]["instructions"]["used"], 0);
+    assert!(
+        skipped["reproduce"]
+            .as_str()
+            .unwrap()
+            .starts_with("pinch64 case run --skip m0-integer-seed ")
+    );
     assert_eq!(report["cases"][1]["outcome"], "fail");
     assert_eq!(
         report["summary"],
@@ -366,6 +381,210 @@ fn guest_exception_before_completion_fails_and_missing_coverage_is_unsupported()
         assert_eq!(case["completion"]["pc"], "0xFFFFFFFFA0001008", "{name}");
         assert_eq!(case["completion"]["retired"], 2, "{name}");
         assert_eq!(case["comparisons"]["performed"], 0, "{name}");
+    }
+}
+
+/// A scratch case directory with the seed program and a manifest given as text.
+fn raw_variant(name: &str, text: &str) -> PathBuf {
+    let path = variant(name, |_| {});
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+fn seed_text() -> String {
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(seed_manifest()).unwrap()).unwrap();
+    serde_json::to_string_pretty(&manifest).unwrap()
+}
+
+fn expect_error(path: &Path, message: &str) {
+    let output = run(&[], &[path]);
+    assert_eq!(output.status.code(), Some(1), "{}", path.display());
+    let case = only_case(&json_report(&output)).clone();
+    assert_eq!(case["outcome"], "error", "{}", path.display());
+    let reason = case["reason"].as_str().unwrap();
+    assert!(reason.contains(message), "{}: {reason}", path.display());
+    assert_eq!(case["backend"]["executed"], Value::Null);
+}
+
+#[test]
+fn duplicate_members_and_positional_structures_are_rejected() {
+    let seed = seed_text();
+    for (name, from, to) in [
+        // The last duplicate would otherwise win and hide the first declaration.
+        (
+            "duplicate-retired",
+            r#""retired": 69"#,
+            r#""retired": 68, "retired": 69"#,
+        ),
+        (
+            "duplicate-version",
+            r#""version": 1"#,
+            r#""version": 2, "version": 1"#,
+        ),
+        (
+            "duplicate-nested",
+            r#""gpr": 10,"#,
+            r#""gpr": 11, "gpr": 10,"#,
+        ),
+    ] {
+        assert_eq!(seed.matches(from).count(), 1, "{name}");
+        expect_error(
+            &raw_variant(name, &seed.replacen(from, to, 1)),
+            "duplicate member",
+        );
+    }
+
+    type Edit = Box<dyn FnOnce(&mut Value)>;
+    let cases: [(&str, Edit, &str); 5] = [
+        (
+            "positional-expected",
+            Box::new(|m| m["expected"] = json!([69])),
+            "expected must be a JSON object",
+        ),
+        (
+            "positional-register",
+            Box::new(|m| m["expected"]["registers"][9] = json!([10, "0x0000000000000037"])),
+            "expected.registers[9] must be a JSON object",
+        ),
+        (
+            "positional-completion",
+            Box::new(|m| m["completion"] = json!(["0xFFFFFFFFA0001084", 1000])),
+            "completion must be a JSON object",
+        ),
+        (
+            "signed-hex",
+            Box::new(|m| m["expected"]["registers"][9]["value"] = json!("0x+37")),
+            "expected 0x-prefixed 64-bit hex",
+        ),
+        (
+            "signed-bytes",
+            Box::new(|m| m["expected"]["memory"][0]["bytes"] = json!("+0 00 00 37")),
+            "must be hex byte pairs",
+        ),
+    ];
+    for (name, edit, message) in cases {
+        expect_error(&variant(name, edit), message);
+    }
+}
+
+#[test]
+fn reaching_the_stop_without_guest_work_is_not_coverage() {
+    // Completion declared at the entry point needs no instruction at all.
+    let at_entry = variant("stop-at-entry", |m| {
+        m["completion"]["stop_at_pc"] = json!("0xFFFFFFFFA0001000");
+        m["expected"] = json!({"retired": 0});
+    });
+    for budget in [None, Some("0")] {
+        let args: Vec<&str> = budget
+            .map(|b| vec!["--instruction-budget", b])
+            .unwrap_or_default();
+        let output = run(&args, &[&at_entry]);
+        assert_eq!(output.status.code(), Some(1), "{budget:?}");
+        let case = only_case(&json_report(&output)).clone();
+        assert_eq!(case["outcome"], "error", "{budget:?}");
+        assert!(
+            case["reason"]
+                .as_str()
+                .unwrap()
+                .contains("before any guest instruction was attempted")
+        );
+        assert_eq!(case["backend"]["executed"], Value::Null);
+        assert_eq!(case["completion"]["reached"], true);
+        assert_eq!(case["completion"]["retired"], 0);
+        assert_eq!(case["comparisons"]["performed"], 0);
+    }
+
+    // A zero budget on an ordinary case stops before the first instruction.
+    let case = only_case(&json_report(&run(
+        &["--instruction-budget", "0"],
+        &[&seed_manifest()],
+    )))
+    .clone();
+    assert_eq!(case["outcome"], "timed_out");
+    assert_eq!(case["backend"]["executed"], Value::Null);
+    assert_eq!(case["completion"]["retired"], 0);
+
+    // A first instruction that the backend attempted and could not cover is work.
+    let bytes = 0x0000_000cu32.to_be_bytes();
+    let path = variant("first-instruction-unsupported", |m| {
+        m["content"]["sha256"] = json!(sha256_hex(&bytes));
+        m["completion"]["stop_at_pc"] = json!("0xFFFFFFFFA0001004");
+    });
+    std::fs::write(path.with_file_name("program.bin"), bytes).unwrap();
+    let case = only_case(&json_report(&run(&[], &[&path]))).clone();
+    assert_eq!(case["outcome"], "unsupported");
+    assert_eq!(case["backend"]["executed"], "reference");
+    assert_eq!(case["completion"]["stop_reason"], "unsupported_instruction");
+    assert_eq!(case["completion"]["retired"], 0);
+}
+
+#[test]
+fn inputs_are_read_within_bounds_and_one_byte_over_is_an_error() {
+    const LIMIT: usize = 1 << 20;
+    // Trailing JSON whitespace pads the seed manifest to exactly the limit.
+    let mut text = seed_text();
+    text.push_str(&" ".repeat(LIMIT - text.len()));
+    let at_limit = raw_variant("manifest-at-limit", &text);
+    let output = run(&[], &[&at_limit]);
+    assert_eq!(only_case(&json_report(&output))["outcome"], "pass");
+    text.push(' ');
+    expect_error(
+        &raw_variant("manifest-over-limit", &text),
+        "exceeds this command's 1048576-byte read limit",
+    );
+
+    // A program at the read limit is admitted and then rejected by the loader,
+    // which owns the guest environment's capacity.
+    for (name, size, message) in [
+        ("program-at-limit", LIMIT, "test loader rejected the case"),
+        (
+            "program-over-limit",
+            LIMIT + 1,
+            "exceeds this command's 1048576-byte read limit",
+        ),
+    ] {
+        let bytes = vec![0u8; size];
+        let path = variant(name, |m| m["content"]["sha256"] = json!(sha256_hex(&bytes)));
+        std::fs::write(path.with_file_name("program.bin"), &bytes).unwrap();
+        expect_error(&path, message);
+    }
+}
+
+#[test]
+fn reproduce_commands_rerun_paths_with_spaces_and_quotes() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("case dir with 'quote'");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(
+        repo().join("cases/m0-integer-seed/program.bin"),
+        dir.join("program.bin"),
+    )
+    .unwrap();
+    let manifest = dir.join("control with spaces.json");
+    std::fs::copy(control_manifest(), &manifest).unwrap();
+    let skipped = dir.join("seed copy.json");
+    std::fs::copy(seed_manifest(), &skipped).unwrap();
+
+    let report = json_report(&run(
+        &["--instruction-budget", "500", "--skip", SEED],
+        &[&manifest, &skipped],
+    ));
+    let binary = env!("CARGO_BIN_EXE_pinch64");
+    assert!(!binary.contains('\''));
+    for (index, outcome) in [(0, "fail"), (1, "skip")] {
+        let command = report["cases"][index]["reproduce"].as_str().unwrap();
+        let rerun = command.replacen("pinch64 ", &format!("'{binary}' "), 1);
+        let output = Command::new("sh")
+            .args(["-c", &format!("{rerun} --format json")])
+            .output()
+            .unwrap();
+        let again = json_report(&output);
+        assert_eq!(again["cases"].as_array().unwrap().len(), 1, "{command}");
+        assert_eq!(again["cases"][0]["outcome"], outcome, "{command}");
+        assert_eq!(
+            again["cases"][0]["budgets"]["instructions"]["limit"], 500,
+            "{command}"
+        );
     }
 }
 

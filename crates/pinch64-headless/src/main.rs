@@ -78,13 +78,7 @@ fn main() -> ExitCode {
     };
     let results = manifests
         .iter()
-        .map(|manifest| {
-            if case::load(manifest).is_ok_and(|case| skip.contains(&case.id)) {
-                result::skipped(manifest, budgets)
-            } else {
-                result::run_case(manifest, budgets)
-            }
-        })
+        .map(|manifest| result::run_case(manifest, budgets, &skip))
         .collect();
     let report = result::report(results);
     match format {

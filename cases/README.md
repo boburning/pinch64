@@ -29,30 +29,39 @@ seed case. Never regenerate expectations from Pinch64 output.
 | `--format text\|json` | Output encoding. Text is for people; JSON is the stable `pinch64-result` v1 contract below. |
 | `--instruction-budget N` | Override each manifest's retired-instruction budget. Exhausting it before completion is `timed_out`. |
 | `--trace-budget N` | Record up to N executed PCs per case (default 0, off). Further entries are counted as dropped and marked truncated. |
-| `--skip CASE_ID` | Report that case as `skip` without running it. |
+| `--skip CASE_ID` | Report that case as `skip` without running it. The result keeps the manifest's declarations; a manifest that cannot be read and identified is an `error`, never a skip. |
 
 Exit status is 0 only when at least one case passed and every other selected case
 was explicitly skipped. Any `fail`, `unsupported`, `timed_out` or `error`, or a
 run with no pass, exits 1. Command-line usage errors exit 2.
 
+The command reads at most 1 MiB (1,048,576 bytes) from each manifest and from
+each program before decoding or hashing it. A larger input is an `error`. These
+are host bounds of this command, not limits of the case format. The guest loader
+separately rejects a program that does not fit its environment, as an `error`.
+
 ## Outcomes
 
 | Outcome | Produced when |
 | --- | --- |
-| `pass` | The declared stop PC was reached and every declared comparison was performed and equal. The comparison set is never empty. |
+| `pass` | The declared stop PC was reached after the backend executed or attempted guest work, and every declared comparison was performed and equal. The comparison set is never empty. |
 | `fail` | A comparison differed, or a guest exception (currently an address error) ended execution before the declared completion. |
 | `skip` | `--skip` selected the case out. Establishes no behavior. |
 | `unsupported` | The requested backend or a required capability is unavailable, execution reached an instruction, address or optimized path the build does not cover, or a declared observation is outside what the build can observe. Nothing substitutes for the missing coverage. |
 | `timed_out` | The instruction budget ran out before the declared completion. No comparisons are performed. |
-| `error` | The manifest is unreadable, malformed, of an unknown format or version, or has no expectations; the program does not match its content hash; the loader rejects it; or execution stopped for a reason the runner does not schedule. |
+| `error` | The manifest is unreadable, malformed, of an unknown format or version, or has no expectations; the program does not match its content hash; the loader rejects it; the declared stop was reached before any guest instruction was attempted; or execution stopped for a reason the runner does not schedule. |
 
 Only `pass` counts as covered behavior. A process exit status, a reached PC or an
 absence of mismatches does not establish a pass on its own.
 
 ## Case manifest: `pinch64-case` version 1
 
-JSON. All 64-bit and address values are `0x`-prefixed hexadecimal strings
-(underscores allowed), because JSON numbers cannot carry every 64-bit value.
+JSON. Every structure below is a JSON object; an array in its place is an
+`error`. A duplicate member name at any depth is an `error`, so a later
+duplicate cannot replace a declaration. All 64-bit and address values are
+`0x`-prefixed strings of hexadecimal digits (underscores allowed between them),
+because JSON numbers cannot carry every 64-bit value. Signs and other characters
+are rejected.
 
 | Field | Meaning |
 | --- | --- |
@@ -63,7 +72,7 @@ JSON. All 64-bit and address values are `0x`-prefixed hexadecimal strings
 | `initial_state` | `environment` (`m0-direct-test-load`: `Machine::load_test_program`, not cartridge boot), `load_physical` and `entry_pc`. The result also reports the core's state digest after loading. |
 | `requires` | `backend` (this build executes only `reference`) and `capabilities` (this build provides `cpu.reference-interpreter` and `environment.m0-direct-test-load`). |
 | `completion` | `stop_at_pc`: the full 64-bit virtual PC about to execute when the case is complete. `instruction_budget`: the default protective budget. |
-| `expected` | `retired` (optional count), `registers` (ordered `{gpr, value}` entries for r0–r31) and `memory` (ordered `{physical, bytes}` entries, bytes in ascending address order). At least one entry is required. |
+| `expected` | `retired` (optional count), `registers` (ordered `{gpr, value}` entries for r0–r31) and `memory` (ordered `{physical, bytes}` entries: hexadecimal byte pairs, optionally space-separated, in ascending address order). At least one entry is required. |
 | `comparison` | `"exact"`: every declared observation must equal its expectation. |
 
 Version 1 declares no optional extensions, so unknown fields are an `error`. A
@@ -89,14 +98,14 @@ Each case entry contains:
 | `manifest`, `case` | Manifest path and case id (`null` if the manifest could not be identified). |
 | `outcome`, `reason` | One outcome from the table above; `reason` explains every non-pass and is `null` on a pass. |
 | `expectation_basis` | Copied from the manifest so consumers can weigh the evidence. |
-| `initial_state` | Environment, actual program SHA-256, load address, entry PC and post-load `state_digest`. |
-| `backend` | `requested`, actually `executed` (`null` when no guest work was attempted) and `fallback`. |
+| `initial_state` | Environment, actual program SHA-256, load address, entry PC and post-load `state_digest`; `null` when the program was not read, including on a skip. |
+| `backend` | `requested`, actually `executed` and `fallback`. `executed` is `null` when no guest instruction ran or was attempted, for example a stop at a boundary before the first instruction. A first instruction that faults or lacks coverage was attempted. |
 | `missing_capabilities` | Required capabilities this build lacks. |
 | `completion` | `declared_stop_pc`, `reached`, actual `stop_reason` and `stop_detail`, and the final `pc` and total `retired`. |
 | `budgets` | `instructions` (`limit`, `used`, `exhausted`) and `trace` (`limit`, `recorded`, `dropped`, `truncated`). |
 | `comparisons` | `expected`, `performed`, `passed`, `failed`, `unavailable` fields, all `mismatches` and the `first_mismatch` (`field`, `expected`, `actual`, guest `pc` and `retired` at the observation). |
 | `trace` | `null` unless tracing was requested; otherwise `{retired, pc}` entries for executed instructions. |
-| `reproduce` | The command that reruns this case with the same overrides. |
+| `reproduce` | The command that reruns this case with the same overrides and, for a skip, the same `--skip`. Arguments are quoted for a POSIX shell when needed. |
 
 Within version 1, later builds may add fields; consumers must ignore fields they
 do not know and must never infer a pass from a missing field. Removing or
