@@ -243,6 +243,8 @@ EntryHi, and EntryLo0/1 fields. TLBWI, TLBR and TLBP operate on guest-installed
 paired-page entries, including all standard masks from 4 KiB through 16 MiB.
 The five low Index bits select an entry. A saved entry is global when both
 G inputs were set, and TLBR returns that shared bit in both halves.
+The staging registers store 30 EntryLo bits. Installation retains only
+the supported 20 physical page number bits and the six attribute bits.
 One matching VPN and ASID or global tag selects the paired entry. Uncached
 translation maps a valid page into the same physical bus used by KSEG0 and
 KSEG1, with stores requiring D. Direct aliases retain priority. TLB misses,

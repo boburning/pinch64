@@ -70,8 +70,9 @@ fn run(machine: &mut Machine, pc: Option<u64>, budget: u64) -> RunReport {
 #[test]
 fn indexed_page_pair_translates_fetch_and_data_through_the_same_bus() {
     let mut program = Vec::new();
-    // ASID 0x31, even PFN 2, odd PFN 3, C=2, D=1, V=1.
-    write_pair(&mut program, 0x3f, 0, 0x0040_2031, 0x96, 0xd6);
+    // ASID 0x31, even PFN 2, odd PFN 3, C=2, D=1, V=1. The
+    // upper four staged PFN bits do not survive TLBWI.
+    write_pair(&mut program, 0x3f, 0, 0x0040_2031, 0x3c00_0096, 0x3c00_00d6);
     let setup = program.len() as u64;
     program.extend([
         0x3c04_0040, // lui a0, $0040
@@ -125,8 +126,15 @@ fn indexed_page_pair_translates_fetch_and_data_through_the_same_bus() {
 fn indexed_read_and_probe_use_the_saved_page_mask_and_combined_global_bit() {
     for (lo1, expected) in [(0xd7, 31), (0xd6, 0xffff_ffff_8000_0000)] {
         let mut program = Vec::new();
-        write_pair(&mut program, 0x8000_003f, 0x6000, 0x0040_602a, 0x97, lo1);
-        program.push(mfc0(6, INDEX));
+        write_pair(
+            &mut program,
+            0x8000_003f,
+            0x6000,
+            0x0040_602a,
+            0xfc00_0097,
+            0x1800_0000 | lo1,
+        );
+        program.extend([mfc0(6, INDEX), mfc0(9, ENTRY_LO0), mfc0(10, ENTRY_LO1)]);
         // Overwrite the staging registers. Probe uses ASID 0x51 and a VPN
         // within the saved 16 KiB page pair, even if PageMask is now zero.
         mtc0(&mut program, PAGE_MASK, 0);
@@ -157,6 +165,8 @@ fn indexed_read_and_probe_use_the_saved_page_mask_and_combined_global_bit() {
         let cpu = machine.observe_cpu();
         assert_eq!(cpu.register(6), Some(0xffff_ffff_8000_003f));
         assert_eq!(cpu.register(7), Some(expected));
+        assert_eq!(cpu.register(9), Some(0x3c00_0097));
+        assert_eq!(cpu.register(10), Some(u64::from(0x1800_0000 | lo1)));
         assert_eq!(cpu.register(2), Some(if lo1 == 0xd7 { 0x97 } else { 0x96 }));
         assert_eq!(cpu.register(3), Some(lo1 as u64));
         assert_eq!(cpu.register(4), Some(0x0040_002a));

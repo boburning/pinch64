@@ -6,7 +6,8 @@ use sha2::{Digest, Sha256};
 // NEC VR4300 §5.3–5.4 and nemu64-test's CP0 masking cases.
 const ENTRY_HI_VPN: u64 = 0xc000_00ff_ffff_e000;
 const ASID: u64 = 0xff;
-const ENTRY_LO: u32 = 0x3fff_ffff;
+const STAGED_ENTRY_LO: u32 = 0x3fff_ffff;
+const INSTALLED_ENTRY_LO: u32 = 0x03ff_ffff;
 const PAGE_MASK: u32 = 0x01ff_e000;
 const INDEX: u32 = 0x8000_003f;
 const GLOBAL: u32 = 1;
@@ -60,8 +61,8 @@ impl Tlb {
         let word = source as u32;
         match register {
             0 => self.index = word & INDEX,
-            2 => self.staging.lo[0] = word & ENTRY_LO,
-            3 => self.staging.lo[1] = word & ENTRY_LO,
+            2 => self.staging.lo[0] = word & STAGED_ENTRY_LO,
+            3 => self.staging.lo[1] = word & STAGED_ENTRY_LO,
             5 => self.staging.page_mask = word & PAGE_MASK,
             // EntryHi takes the register's region and VPN bits even on MTC0.
             10 => self.staging.hi = source & (ENTRY_HI_VPN | ASID),
@@ -90,7 +91,7 @@ impl Tlb {
                 entry.hi &= !u64::from(entry.page_mask);
                 let global = entry.lo[0] & entry.lo[1] & GLOBAL;
                 for lo in &mut entry.lo {
-                    *lo = (*lo & !GLOBAL) | global;
+                    *lo = (*lo & INSTALLED_ENTRY_LO & !GLOBAL) | global;
                 }
                 self.entries[index] = Some(entry);
             }
@@ -131,17 +132,19 @@ impl Tlb {
         }
         let tag = (address.0 & ENTRY_HI_VPN) | (self.staging.hi & ASID);
         let (_, entry) = self.lookup(tag).ok().flatten()?;
-        let page_size = (u64::from(entry.page_mask) | 0x1fff).div_ceil(2);
-        let odd = usize::from(address.0 & page_size != 0);
+        let page_size = (entry.page_mask | 0x1fff).div_ceil(2);
+        let virtual_word = address.0 as u32;
+        let odd = usize::from(virtual_word & page_size != 0);
         let lo = entry.lo[odd];
         let uncached = (lo >> 3) & 7 == 2;
         if lo & VALID == 0 || !uncached || (access == Access::Store && lo & DIRTY == 0) {
             return None;
         }
         let offset_mask = page_size - 1;
-        let physical_base = (u64::from(lo >> 6) << 12) & !offset_mask;
-        let physical = physical_base | (address.0 & offset_mask);
-        u32::try_from(physical).ok().map(PhysicalAddress)
+        let physical_base = ((lo >> 6) << 12) & !offset_mask;
+        Some(PhysicalAddress(
+            physical_base | (virtual_word & offset_mask),
+        ))
     }
 
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
