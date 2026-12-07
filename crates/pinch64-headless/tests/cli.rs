@@ -21,3 +21,84 @@ fn reports_version_and_rejects_unsupported_input() {
             .contains("--help")
     );
 }
+
+#[test]
+fn cartridge_inspection_normalizes_dump_order_and_identifies_revision() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-inspection");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Authored raw header, IPL3-sized zeroed area, and asymmetric bytes
+    // straddling the boot-code boundary. The code bytes are never executed.
+    let mut image = vec![0; 0x1004];
+    image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    image[8..12].copy_from_slice(&[0x80, 0, 4, 0]);
+    image[0x3b..0x40].copy_from_slice(b"NZTE\x07");
+    image[0xffc..].copy_from_slice(&[0x11, 0x22, 0x33, 0x44, 0xab, 0xcd, 0xef, 1]);
+
+    let binary = env!("CARGO_BIN_EXE_pinch64");
+    let inspect = |name: &str, bytes: &[u8]| {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let output = Command::new(binary)
+            .args(["cartridge", "inspect"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        output
+    };
+    for (name, unit) in [("image.z64", 1), ("image.v64", 2), ("image.n64", 4)] {
+        let mut dump = image.clone();
+        for bytes in dump.chunks_exact_mut(unit) {
+            bytes.reverse();
+        }
+        let result = inspect(name, &dump);
+        assert!(result.status.success(), "{:?}", result);
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert!(text.contains("Bytes 4100\n"));
+        assert!(text.contains("Header entry 0x80000400\n"));
+        assert!(text.contains("Game code 4e5a5445\n"));
+        assert!(text.contains("Version 7\n"));
+        assert!(text.contains("332a055b0ae49ffe12afc09f5f70e4410ca679ca173a7906ed900c9669585cb1"));
+    }
+
+    image[0x3f] = 8;
+    let revised = inspect("revision.rom", &image);
+    assert!(revised.status.success());
+    let text = String::from_utf8(revised.stdout).unwrap();
+    assert!(text.contains("Version 8\n"));
+    assert!(text.contains("494f35f1311a2b19467fd2f94012a27d567dda1d61f8e27e24ccc937688e3ae2"));
+
+    let mut halfword_dump = image[..0x1002].to_vec();
+    for pair in halfword_dump.as_chunks_mut::<2>().0 {
+        pair.swap(0, 1);
+    }
+    let complete_pair = inspect("complete-pair.v64", &halfword_dump);
+    assert!(complete_pair.status.success());
+    assert!(String::from_utf8_lossy(&complete_pair.stdout).contains("Bytes 4098\n"));
+    let incomplete_pair = inspect("incomplete-pair.v64", &halfword_dump[..0x1001]);
+    assert_eq!(incomplete_pair.status.code(), Some(1));
+    assert!(incomplete_pair.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&incomplete_pair.stderr).contains("incomplete byte-order unit")
+    );
+
+    let truncated = inspect("truncated.rom", &image[..0xfff]);
+    assert_eq!(truncated.status.code(), Some(1));
+    assert!(truncated.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&truncated.stderr).contains("incomplete cartridge header or IPL3")
+    );
+
+    image[..4].copy_from_slice(&[0x40, 0x12, 0x37, 0x80]);
+    let partial = inspect("partial-word.rom", &image[..0x1003]);
+    assert_eq!(partial.status.code(), Some(1));
+    assert!(partial.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&partial.stderr).contains("incomplete byte-order unit"));
+
+    image[0] = 0;
+    let unknown = inspect("unknown.rom", &image);
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(unknown.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("unrecognized cartridge signature"));
+}

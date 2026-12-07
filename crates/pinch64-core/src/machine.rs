@@ -16,6 +16,16 @@ impl VirtualAddress {
             .ok()
             .map(PhysicalAddress)
     }
+
+    pub(crate) fn direct_physical(self, kseg0_enabled: bool) -> Option<PhysicalAddress> {
+        const KSEG0_START: u64 = 0xffff_ffff_8000_0000;
+        const KSEG0_END: u64 = 0xffff_ffff_9fff_ffff;
+        if kseg0_enabled && (KSEG0_START..=KSEG0_END).contains(&self.0) {
+            Some(PhysicalAddress((self.0 - KSEG0_START) as u32))
+        } else {
+            self.kseg1_physical()
+        }
+    }
 }
 
 /// A guest bus address. Host indexing requires a checked range conversion.
@@ -68,11 +78,22 @@ impl CpuObservation {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HiLo {
+    pub(crate) hi: u64,
+    pub(crate) lo: u64,
+}
+
 /// Instance-owned guest state for the direct-load diagnostic environments.
 pub struct Machine {
     pub(crate) cpu: CpuObservation,
+    pub(crate) hi_lo: HiLo,
     pub(crate) ram: Box<[u8]>,
     pub(crate) devices: Option<crate::m1::Devices>,
+    pub(crate) cop0: Option<crate::cop0::Cop0>,
+    pub(crate) cartridge: Option<std::sync::Arc<crate::CartridgeImage>>,
+    pub(crate) rsp: Option<crate::rsp::Rsp>,
+    pub(crate) pi_domains: Option<crate::pi::PiDomains>,
 }
 
 impl Machine {
@@ -92,8 +113,13 @@ impl Machine {
                 delay_slot: None,
                 gpr: [0; 32],
             },
+            hi_lo: HiLo::default(),
             ram: vec![0; ram_bytes].into_boxed_slice(),
             devices: (ram_bytes == Self::M1_RAM_BYTES).then(crate::m1::Devices::default),
+            cop0: None,
+            cartridge: None,
+            rsp: None,
+            pi_domains: None,
         }
     }
 

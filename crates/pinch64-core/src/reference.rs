@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::cop0::Cop0;
 use crate::{Access, DelaySlot, ExecutionExit, Machine, RunReport, RunRequest, VirtualAddress};
 use std::ops::Range;
+
+enum InstructionFlow {
+    Sequential,
+    Delayed(DelaySlot),
+    Redirect(VirtualAddress),
+    ArithmeticOverflow,
+}
 
 impl Machine {
     /// Execute covered instructions until the first requested stop or fault.
@@ -13,7 +21,18 @@ impl Machine {
                 return RunReport { exit, retired };
             }
             if let Err(exit) = self.step() {
-                return RunReport { exit, retired };
+                let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
+                    (exit, self.cop0.as_mut())
+                else {
+                    return RunReport { exit, retired };
+                };
+                cop0.enter_address_error(&self.cpu, address, access);
+                self.cpu.pc = Cop0::GENERAL_VECTOR;
+                self.cpu.delay_slot = None;
+                return RunReport {
+                    exit: ExecutionExit::AddressErrorDelivered { address, access },
+                    retired,
+                };
             }
         }
     }
@@ -27,14 +46,29 @@ impl Machine {
         let pc = self.cpu.pc;
         let instruction = self.read_word(pc, Access::Fetch)?;
         let prior_slot = self.cpu.delay_slot;
-        let next_slot = self.execute(instruction)?;
-
-        self.cpu.pc = match prior_slot {
-            Some(slot) => slot.resume_pc,
-            None => VirtualAddress(pc.0.wrapping_add(4)),
+        let next_pc = VirtualAddress(pc.0.wrapping_add(4));
+        let (pc, delay_slot) = match self.execute(instruction)? {
+            InstructionFlow::Sequential => {
+                (prior_slot.map_or(next_pc, |slot| slot.resume_pc), None)
+            }
+            InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
+            InstructionFlow::Redirect(target) => (target, None),
+            InstructionFlow::ArithmeticOverflow => {
+                self.cop0
+                    .as_mut()
+                    .expect("overflow instructions require COP0")
+                    .enter_arithmetic_overflow(&self.cpu);
+                self.cpu.pc = Cop0::GENERAL_VECTOR;
+                self.cpu.delay_slot = None;
+                return Err(ExecutionExit::ArithmeticOverflowDelivered);
+            }
         };
-        self.cpu.delay_slot = next_slot;
+        self.cpu.pc = pc;
+        self.cpu.delay_slot = delay_slot;
         self.cpu.time = time;
+        if let Some(cop0) = self.cop0.as_mut() {
+            cop0.advance(time);
+        }
         if let Some(devices) = self.devices.as_mut() {
             devices.advance(time, &mut self.ram);
         }
@@ -43,7 +77,7 @@ impl Machine {
 
     // MIPS IV Instruction Set, rev. 3.2, Appendix A. Evaluate any fallible
     // operand checks and memory access before writing the destination.
-    fn execute(&mut self, instruction: u32) -> Result<Option<DelaySlot>, ExecutionExit> {
+    fn execute(&mut self, instruction: u32) -> Result<InstructionFlow, ExecutionExit> {
         let opcode = instruction >> 26;
         let rs = ((instruction >> 21) & 31) as usize;
         let rt = ((instruction >> 16) & 31) as usize;
@@ -58,6 +92,22 @@ impl Machine {
             0 => {
                 return self.special(instruction, rs, base, target);
             }
+            0x01 => {
+                let taken = match rt {
+                    0x00 | 0x02 | 0x10 | 0x12 => (base as i64) < 0, // BLTZ family
+                    0x01 | 0x03 | 0x11 | 0x13 => (base as i64) >= 0, // BGEZ family
+                    _ => return Err(unsupported),
+                };
+                let link = rt & 0x10 != 0;
+                if link && rs == 31 {
+                    return Err(unsupported);
+                }
+                let flow = self.conditional_branch(taken, rt & 2 != 0, signed, unsupported)?;
+                if link {
+                    self.write_register(31, self.cpu.pc.0.wrapping_add(8));
+                }
+                return Ok(flow);
+            }
             0x02 | 0x03 => {
                 let pc = self.cpu.pc.0;
                 // The region bits come from the delay slot's PC.
@@ -67,17 +117,22 @@ impl Machine {
                 if opcode == 0x03 {
                     self.write_register(31, pc.wrapping_add(8));
                 }
-                return Ok(Some(delay));
+                return Ok(InstructionFlow::Delayed(delay));
             }
-            0x04 | 0x05 => {
-                let taken = (base == target) == (opcode == 0x04);
-                let pc = self.cpu.pc;
-                let resume_pc = if taken {
-                    pc.0.wrapping_add(4).wrapping_add_signed(signed * 4)
-                } else {
-                    pc.0.wrapping_add(8)
-                };
-                return self.delay_slot(resume_pc, unsupported).map(Some);
+            0x04 => return self.conditional_branch(base == target, false, signed, unsupported),
+            0x05 => return self.conditional_branch(base != target, false, signed, unsupported),
+            0x06 if rt == 0 => {
+                return self.conditional_branch(base as i64 <= 0, false, signed, unsupported);
+            }
+            0x07 if rt == 0 => {
+                return self.conditional_branch(base as i64 > 0, false, signed, unsupported);
+            }
+            0x08 if self.cop0.is_some() => {
+                let word = word_operand(base).ok_or(unsupported)? as i32;
+                let value = word
+                    .checked_add(i32::from(immediate as i16))
+                    .map(|result| result as i64 as u64);
+                return Ok(self.write_arithmetic_result(rt, value));
             }
             0x09 => {
                 let word = word_operand(base).ok_or(unsupported)?;
@@ -86,6 +141,22 @@ impl Machine {
             0x0c => base & u64::from(immediate),
             0x0d => base | u64::from(immediate),
             0x0f if rs == 0 => sign_extend_word(u32::from(immediate) << 16),
+            0x10 => return self.cop0_instruction(instruction, rt, unsupported),
+            0x14 => return self.conditional_branch(base == target, true, signed, unsupported),
+            0x15 => return self.conditional_branch(base != target, true, signed, unsupported),
+            0x16 if rt == 0 => {
+                return self.conditional_branch(base as i64 <= 0, true, signed, unsupported);
+            }
+            0x17 if rt == 0 => {
+                return self.conditional_branch(base as i64 > 0, true, signed, unsupported);
+            }
+            0x18 if self.cop0.is_some() => {
+                let value = (base as i64)
+                    .checked_add(signed)
+                    .map(|result| result as u64);
+                return Ok(self.write_arithmetic_result(rt, value));
+            }
+            0x19 if self.cop0.is_some() => base.wrapping_add_signed(signed),
             0x20 | 0x24 => {
                 let range = self.access_range(address, 1, Access::Load)?;
                 let byte = self.ram[range.start];
@@ -106,24 +177,64 @@ impl Machine {
                 }
             }
             0x23 => sign_extend_word(self.read_word(address, Access::Load)?),
+            0x27 => u64::from(self.read_word(address, Access::Load)?),
             0x28 => {
                 let range = self.access_range(address, 1, Access::Store)?;
                 self.ram[range.start] = target as u8;
-                return Ok(None);
+                return Ok(InstructionFlow::Sequential);
             }
             0x29 => {
                 let range = self.access_range(address, 2, Access::Store)?;
                 self.ram[range].copy_from_slice(&(target as u16).to_be_bytes());
-                return Ok(None);
+                return Ok(InstructionFlow::Sequential);
             }
             0x2b => {
                 self.write_word(address, target as u32)?;
-                return Ok(None);
+                return Ok(InstructionFlow::Sequential);
+            }
+            0x37 => {
+                let range = self.access_range(address, 8, Access::Load)?;
+                let bytes = self.ram[range]
+                    .try_into()
+                    .expect("checked doubleword range");
+                u64::from_be_bytes(bytes)
+            }
+            0x3f => {
+                let range = self.access_range(address, 8, Access::Store)?;
+                self.ram[range].copy_from_slice(&target.to_be_bytes());
+                return Ok(InstructionFlow::Sequential);
             }
             _ => return Err(unsupported),
         };
         self.write_register(rt, value);
-        Ok(None)
+        Ok(InstructionFlow::Sequential)
+    }
+
+    fn cop0_instruction(
+        &mut self,
+        instruction: u32,
+        rt: usize,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
+        let register = (instruction >> 11) & 31;
+        match instruction & 0xffe0_07ff {
+            0x4000_0000 => {
+                let value = cop0.read_word(register, self.cpu.time).ok_or(unsupported)?;
+                self.write_register(rt, sign_extend_word(value));
+            }
+            0x4080_0000 => {
+                if !cop0.write_word(register, self.cpu.gpr[rt], self.cpu.time) {
+                    return Err(unsupported);
+                }
+            }
+            _ if instruction == 0x4200_0018 && self.cpu.delay_slot.is_none() => {
+                return Ok(InstructionFlow::Redirect(cop0.exception_return()));
+            }
+            _ if cop0.tlb.execute(instruction) => {}
+            _ => return Err(unsupported),
+        }
+        Ok(InstructionFlow::Sequential)
     }
 
     fn special(
@@ -132,10 +243,12 @@ impl Machine {
         rs: usize,
         left: u64,
         right: u64,
-    ) -> Result<Option<DelaySlot>, ExecutionExit> {
+    ) -> Result<InstructionFlow, ExecutionExit> {
         let rd = ((instruction >> 11) & 31) as usize;
         let shift = (instruction >> 6) & 31;
         let funct = instruction & 63;
+        let word_count = (left & 31) as u32;
+        let doubleword_count = (left & 63) as u32;
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
         let value = match funct {
             0 if rs == 0 => sign_extend_word((right as u32) << shift),
@@ -147,13 +260,52 @@ impl Machine {
                 let word = word_operand(right).ok_or(unsupported)?;
                 sign_extend_word(((word as i32) >> shift) as u32)
             }
+            0x04 if shift == 0 => sign_extend_word((right as u32) << word_count),
+            0x06 if shift == 0 => {
+                let word = word_operand(right).ok_or(unsupported)?;
+                sign_extend_word(word >> word_count)
+            }
+            0x07 if shift == 0 => {
+                let word = word_operand(right).ok_or(unsupported)?;
+                sign_extend_word(((word as i32) >> word_count) as u32)
+            }
             0x08 if instruction & 0x001f_ffc0 == 0 => {
-                return self.delay_slot(left, unsupported).map(Some);
+                return self
+                    .delay_slot(left, unsupported)
+                    .map(InstructionFlow::Delayed);
+            }
+            0x09 if instruction & 0x001f_07c0 == 0 && rs != rd => {
+                let delay = self.delay_slot(left, unsupported)?;
+                self.write_register(rd, self.cpu.pc.0.wrapping_add(8));
+                return Ok(InstructionFlow::Delayed(delay));
+            }
+            0x10..=0x13 | 0x18..=0x1f if self.cop0.is_some() => {
+                return self.hi_lo_instruction(instruction, rd, left, right, unsupported);
+            }
+            0x14 if shift == 0 => right << doubleword_count,
+            0x16 if shift == 0 => right >> doubleword_count,
+            0x17 if shift == 0 => ((right as i64) >> doubleword_count) as u64,
+            0x20 | 0x22 if shift == 0 && self.cop0.is_some() => {
+                let left = word_operand(left).ok_or(unsupported)? as i32;
+                let right = word_operand(right).ok_or(unsupported)? as i32;
+                let value = if funct == 0x20 {
+                    left.checked_add(right)
+                } else {
+                    left.checked_sub(right)
+                };
+                return Ok(
+                    self.write_arithmetic_result(rd, value.map(|result| result as i64 as u64))
+                );
             }
             0x21 if shift == 0 => {
                 let left = word_operand(left).ok_or(unsupported)?;
                 let right = word_operand(right).ok_or(unsupported)?;
                 sign_extend_word(left.wrapping_add(right))
+            }
+            0x23 if shift == 0 && self.cop0.is_some() => {
+                let left = word_operand(left).ok_or(unsupported)?;
+                let right = word_operand(right).ok_or(unsupported)?;
+                sign_extend_word(left.wrapping_sub(right))
             }
             0x24 if shift == 0 => left & right,
             0x25 if shift == 0 => left | right,
@@ -161,10 +313,112 @@ impl Machine {
             0x27 if shift == 0 => !(left | right),
             0x2a if shift == 0 => u64::from((left as i64) < (right as i64)),
             0x2b if shift == 0 => u64::from(left < right),
+            0x2c | 0x2e if shift == 0 && self.cop0.is_some() => {
+                let left = left as i64;
+                let right = right as i64;
+                let value = if funct == 0x2c {
+                    left.checked_add(right)
+                } else {
+                    left.checked_sub(right)
+                };
+                return Ok(self.write_arithmetic_result(rd, value.map(|result| result as u64)));
+            }
+            0x2d if shift == 0 && self.cop0.is_some() => left.wrapping_add(right),
+            0x2f if shift == 0 && self.cop0.is_some() => left.wrapping_sub(right),
+            0x38 if rs == 0 => right << shift,
+            0x3a if rs == 0 => right >> shift,
+            0x3b if rs == 0 => ((right as i64) >> shift) as u64,
+            0x3c if rs == 0 => right << (shift + 32),
+            0x3e if rs == 0 => right >> (shift + 32),
+            0x3f if rs == 0 => ((right as i64) >> (shift + 32)) as u64,
             _ => return Err(unsupported),
         };
         self.write_register(rd, value);
-        Ok(None)
+        Ok(InstructionFlow::Sequential)
+    }
+
+    fn hi_lo_instruction(
+        &mut self,
+        instruction: u32,
+        rd: usize,
+        left: u64,
+        right: u64,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let funct = instruction & 63;
+        match funct {
+            0x10 if instruction & 0x03ff_07c0 == 0 => self.write_register(rd, self.hi_lo.hi),
+            0x12 if instruction & 0x03ff_07c0 == 0 => self.write_register(rd, self.hi_lo.lo),
+            0x11 if instruction & 0x001f_ffc0 == 0 => self.hi_lo.hi = left,
+            0x13 if instruction & 0x001f_ffc0 == 0 => self.hi_lo.lo = left,
+            0x18 | 0x19 if instruction & 0x0000_ffc0 == 0 => {
+                let left = word_operand(left).ok_or(unsupported)?;
+                let right = word_operand(right).ok_or(unsupported)?;
+                let product = if funct == 0x18 {
+                    (i64::from(left as i32) * i64::from(right as i32)) as u64
+                } else {
+                    u64::from(left) * u64::from(right)
+                };
+                self.hi_lo.hi = sign_extend_word((product >> 32) as u32);
+                self.hi_lo.lo = sign_extend_word(product as u32);
+            }
+            0x1c | 0x1d if instruction & 0x0000_ffc0 == 0 => {
+                let product = if funct == 0x1c {
+                    (i128::from(left as i64) * i128::from(right as i64)) as u128
+                } else {
+                    u128::from(left) * u128::from(right)
+                };
+                self.hi_lo.hi = (product >> 64) as u64;
+                self.hi_lo.lo = product as u64;
+            }
+            0x1a | 0x1b | 0x1e | 0x1f if instruction & 0x0000_ffc0 == 0 => {
+                let word = matches!(funct, 0x1a | 0x1b);
+                let signed = matches!(funct, 0x1a | 0x1e);
+                let (dividend, divisor) = if word {
+                    let dividend = word_operand(left).ok_or(unsupported)?;
+                    let divisor = word_operand(right).ok_or(unsupported)?;
+                    if signed {
+                        (sign_extend_word(dividend), sign_extend_word(divisor))
+                    } else {
+                        (u64::from(dividend), u64::from(divisor))
+                    }
+                } else {
+                    (left, right)
+                };
+                let (quotient, remainder) = divide(dividend, divisor, signed);
+                if word {
+                    self.hi_lo.lo = sign_extend_word(quotient as u32);
+                    self.hi_lo.hi = sign_extend_word(remainder as u32);
+                } else {
+                    self.hi_lo.lo = quotient;
+                    self.hi_lo.hi = remainder;
+                }
+            }
+            _ => return Err(unsupported),
+        }
+        Ok(InstructionFlow::Sequential)
+    }
+
+    fn conditional_branch(
+        &self,
+        taken: bool,
+        likely: bool,
+        offset: i64,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let pc = self.cpu.pc.0;
+        let fall_through = pc.wrapping_add(8);
+        let resume_pc = if taken {
+            pc.wrapping_add(4).wrapping_add_signed(offset * 4)
+        } else {
+            fall_through
+        };
+        let slot = self.delay_slot(resume_pc, unsupported)?;
+        if likely && !taken {
+            Ok(InstructionFlow::Redirect(VirtualAddress(fall_through)))
+        } else {
+            Ok(InstructionFlow::Delayed(slot))
+        }
     }
 
     fn delay_slot(
@@ -187,11 +441,54 @@ impl Machine {
         }
     }
 
+    fn write_arithmetic_result(&mut self, index: usize, value: Option<u64>) -> InstructionFlow {
+        if let Some(value) = value {
+            self.write_register(index, value);
+            InstructionFlow::Sequential
+        } else {
+            InstructionFlow::ArithmeticOverflow
+        }
+    }
+
     fn read_word(&self, address: VirtualAddress, access: Access) -> Result<u32, ExecutionExit> {
-        let physical = Self::access_address(address, 4, access)?;
+        let physical = self.access_address(address, 4, access)?;
         if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
             let bytes = self.ram[range].try_into().expect("checked word range");
             return Ok(u32::from_be_bytes(bytes));
+        }
+        if let Some(value) = self
+            .cartridge
+            .as_ref()
+            .and_then(|rom| rom.read_word(physical))
+        {
+            return Ok(value);
+        }
+        // MI_VERSION repeats every 16 bytes within the 1 MiB MI window.
+        if access == Access::Load
+            && self.cartridge.is_some()
+            && physical.0 & 0xfff0_000f == 0x0430_0004
+        {
+            return Ok(0x0202_0102);
+        }
+        if let Some(value) = self
+            .rsp
+            .as_ref()
+            .and_then(|rsp| rsp.read_local_word(physical))
+        {
+            return Ok(value);
+        }
+        if access == Access::Load
+            && let Some(value) = self.rsp.as_ref().and_then(|rsp| rsp.read_reg(physical))
+        {
+            return Ok(value);
+        }
+        if access == Access::Load
+            && let Some(value) = self
+                .pi_domains
+                .as_ref()
+                .and_then(|pi| pi.read_word(physical))
+        {
+            return Ok(value);
         }
         if access == Access::Load
             && let Some(value) = self
@@ -206,9 +503,19 @@ impl Machine {
 
     fn write_word(&mut self, address: VirtualAddress, value: u32) -> Result<(), ExecutionExit> {
         let access = Access::Store;
-        let physical = Self::access_address(address, 4, access)?;
+        let physical = self.access_address(address, 4, access)?;
         if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
             self.ram[range].copy_from_slice(&value.to_be_bytes());
+            return Ok(());
+        }
+        if let Some(rsp) = self.rsp.as_mut()
+            && (rsp.write_local_word(physical, value) || rsp.write_reg(physical, value))
+        {
+            return Ok(());
+        }
+        if let Some(pi) = self.pi_domains.as_mut()
+            && pi.write_word(physical, value)
+        {
             return Ok(());
         }
         if let Some(devices) = self.devices.as_mut()
@@ -225,12 +532,13 @@ impl Machine {
         width: usize,
         access: Access,
     ) -> Result<Range<usize>, ExecutionExit> {
-        let physical = Self::access_address(address, width, access)?;
+        let physical = self.access_address(address, width, access)?;
         Self::ram_range(self.ram.len(), physical, width)
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })
     }
 
     fn access_address(
+        &self,
         address: VirtualAddress,
         width: usize,
         access: Access,
@@ -239,8 +547,26 @@ impl Machine {
             return Err(ExecutionExit::AddressError { address, access });
         }
         address
-            .kseg1_physical()
+            .direct_physical(self.cop0.is_some())
+            .or_else(|| self.cop0.as_ref()?.tlb.translate(address, access))
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })
+    }
+}
+
+fn divide(dividend: u64, divisor: u64, signed: bool) -> (u64, u64) {
+    match (divisor, signed) {
+        // VR4300 zero-divisor results from the pinned nemu64-test cases.
+        (0, true) if (dividend as i64) < 0 => (1, dividend),
+        (0, _) => (u64::MAX, dividend),
+        (_, true) => {
+            let dividend = dividend as i64;
+            let divisor = divisor as i64;
+            (
+                dividend.wrapping_div(divisor) as u64,
+                dividend.wrapping_rem(divisor) as u64,
+            )
+        }
+        (_, false) => (dividend / divisor, dividend % divisor),
     }
 }
 
