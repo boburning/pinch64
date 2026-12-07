@@ -5,53 +5,29 @@
 use pinch64_core::ControllerState;
 use pinch64_host::Session;
 
-/// Prefix of the adapter's fixed-size libretro state buffer.
-const STATE_MAGIC: &[u8; 8] = b"P64LRv1\0";
-const STATE_HEADER: usize = STATE_MAGIC.len() + 4;
-
 /// Fixed for the loaded content, as libretro requires.
 pub fn state_size(session: &Session) -> usize {
-    STATE_HEADER + session.snapshot_capacity()
+    session.state_capacity()
 }
 
-/// Write the core snapshot into a buffer of exactly [`state_size`] bytes:
-/// magic, little-endian payload length, payload, zero padding.
+/// Write the session's saved-state envelope into a buffer of exactly
+/// [`state_size`] bytes, zero-padded. The envelope is `pinch64-host`'s, so the
+/// desktop adapter's state files hold the same bytes without the padding.
 pub fn save_state(session: &Session, out: &mut [u8]) -> bool {
     if out.len() != state_size(session) {
         return false;
     }
-    let bytes = session.snapshot();
-    if bytes.len() > session.snapshot_capacity() {
-        return false;
-    }
-    let Ok(length) = u32::try_from(bytes.len()) else {
-        return false;
-    };
-    let (header, rest) = out.split_at_mut(STATE_HEADER);
-    header[..STATE_MAGIC.len()].copy_from_slice(STATE_MAGIC);
-    header[STATE_MAGIC.len()..].copy_from_slice(&length.to_le_bytes());
-    let (payload, padding) = rest.split_at_mut(bytes.len());
-    payload.copy_from_slice(&bytes);
+    let state = session.save_state();
+    let (used, padding) = out.split_at_mut(state.len());
+    used.copy_from_slice(&state);
     padding.fill(0);
     true
 }
 
-/// Restore a buffer written by [`save_state`]. A rejected buffer leaves the
-/// session unchanged.
+/// Restore a buffer written by [`save_state`] or a desktop state file for the
+/// same program. A rejected buffer leaves the session unchanged.
 pub fn restore_state(session: &mut Session, data: &[u8]) -> bool {
-    payload(data, session.snapshot_capacity())
-        .is_some_and(|payload| session.restore(payload).is_ok())
-}
-
-fn payload(data: &[u8], capacity: usize) -> Option<&[u8]> {
-    let rest = data.strip_prefix(STATE_MAGIC.as_slice())?;
-    let (length, rest) = rest.split_first_chunk::<4>()?;
-    let length = usize::try_from(u32::from_le_bytes(*length)).ok()?;
-    if length > capacity || rest.len() < length {
-        return None;
-    }
-    let (payload, padding) = rest.split_at(length);
-    padding.iter().all(|&byte| byte == 0).then_some(payload)
+    session.restore_state(data).is_ok()
 }
 
 /// RetroPad state read from the frontend for one field.
@@ -158,7 +134,7 @@ mod tests {
     }
 
     #[test]
-    fn state_buffers_round_trip_and_reject_damage() {
+    fn state_buffers_are_padded_envelopes_for_the_loaded_program() {
         let program = [0x1000_ffff_u32, 0]
             .iter()
             .flat_map(|w| w.to_be_bytes())
@@ -167,19 +143,19 @@ mod tests {
         let mut state = vec![0xAA; state_size(&session)];
         assert!(save_state(&session, &mut state));
         assert!(!save_state(&session, &mut state[1..]), "wrong buffer size");
+        let envelope = session.save_state();
+        assert_eq!(&state[..envelope.len()], envelope.as_slice());
+        assert!(state[envelope.len()..].iter().all(|&byte| byte == 0));
+        assert!(restore_state(&mut session, &state));
+        assert!(
+            restore_state(&mut session, &envelope),
+            "unpadded desktop file"
+        );
 
-        let mut damaged = state.clone();
-        damaged[0] ^= 1;
-        assert!(!restore_state(&mut session, &damaged), "bad magic");
         let mut damaged = state.clone();
         *damaged.last_mut().unwrap() = 1;
         assert!(!restore_state(&mut session, &damaged), "non-zero padding");
-        let mut damaged = state.clone();
-        damaged[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(
-            !restore_state(&mut session, &damaged),
-            "length beyond capacity"
-        );
-        assert!(restore_state(&mut session, &state));
+        let other = [program.as_slice(), &[0; 4]].concat();
+        assert!(!restore_state(&mut Session::load(&other).unwrap(), &state));
     }
 }

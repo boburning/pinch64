@@ -8,3 +8,5 @@ description = "Host-side support shared by the Pinch64 desktop and libretro adap
 
 [dependencies]
 pinch64-core = { path = "../pinch64-core" }
+# Program identity in saved state; the same version and features as pinch64-core.
+sha2 = { version = "0.11.3", default-features = false }

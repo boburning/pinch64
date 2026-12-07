@@ -168,6 +168,7 @@ dependencies = [
  "pinch64-core",
  "pinch64-host",
  "sdl3",
+ "sdl3-sys",
 ]
 
 [[package]]
@@ -186,6 +187,7 @@ name = "pinch64-host"
 version = "0.1.0"
 dependencies = [
  "pinch64-core",
+ "sha2",
 ]
 
 [[package]]

@@ -34,6 +34,8 @@ struct Callbacks {
     audio_batch: sys::retro_audio_sample_batch_t,
     input_poll: sys::retro_input_poll_t,
     input_state: sys::retro_input_state_t,
+    /// From `RETRO_ENVIRONMENT_GET_LOG_INTERFACE`, when the frontend offers one.
+    log: sys::retro_log_printf_t,
 }
 
 const NO_CALLBACKS: Callbacks = Callbacks {
@@ -42,6 +44,7 @@ const NO_CALLBACKS: Callbacks = Callbacks {
     audio_batch: None,
     input_poll: None,
     input_state: None,
+    log: None,
 };
 
 static CALLBACKS: Mutex<Callbacks> = Mutex::new(NO_CALLBACKS);
@@ -51,12 +54,15 @@ struct Frontend {
     /// The presented frame. `retro_run` moves it out while the frontend reads it.
     pixels: Vec<u32>,
     last_size: Option<(u16, u16)>,
+    /// An incomplete guest audio capture was already reported for this content.
+    reported_audio_gap: bool,
 }
 
 static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     session: None,
     pixels: Vec::new(),
     last_size: None,
+    reported_audio_gap: false,
 });
 
 /// Guest audio rate announced to the frontend, packed as
@@ -271,7 +277,7 @@ fn av_info(audio_rate: Option<(u32, u16)>) -> sys::retro_system_av_info {
             aspect_ratio: 4.0 / 3.0,
         },
         timing: sys::retro_system_timing {
-            fps: host::FIELD_RATE,
+            fps: host::field_rate(),
             sample_rate: audio_rate.map_or(PROVISIONAL_SAMPLE_RATE, |(clock, per_sample)| {
                 f64::from(clock) / f64::from(per_sample)
             }),
@@ -294,7 +300,7 @@ pub unsafe extern "C" fn retro_reset() {
 pub unsafe extern "C" fn retro_run() {
     let callbacks = *callbacks();
     let pad = read_pad(callbacks.input_poll, callbacks.input_state);
-    let (audio, pixels, (width, height)) = {
+    let (audio, audio_gap, pixels, (width, height)) = {
         let mut guard = frontend();
         let state = &mut *guard;
         let Some(session) = state.session.as_mut() else {
@@ -304,6 +310,8 @@ pub unsafe extern "C" fn retro_run() {
         // keeps presenting its last frame; reset or a state load resumes it.
         let _outcome: FieldOutcome = session.run_field(retro::controller(pad));
         let audio = session.take_audio();
+        let audio_gap = audio.as_ref().is_some_and(|batch| batch.incomplete)
+            && !std::mem::replace(&mut state.reported_audio_gap, true);
         match session.video() {
             Ok(Some(frame)) => {
                 host::to_xrgb8888(frame, &mut state.pixels);
@@ -321,9 +329,15 @@ pub unsafe extern "C" fn retro_run() {
             }
         }
         let size = state.last_size.expect("set above");
-        (audio, std::mem::take(&mut state.pixels), size)
+        (audio, audio_gap, std::mem::take(&mut state.pixels), size)
     };
 
+    if audio_gap {
+        warn(
+            callbacks.log,
+            c"Pinch64: guest audio capture was incomplete; delivering the captured samples\n",
+        );
+    }
     if let Some(batch) = audio {
         submit_audio(callbacks.environment, callbacks.audio_batch, &batch);
     }
@@ -340,6 +354,21 @@ pub unsafe extern "C" fn retro_run() {
         };
     }
     frontend().pixels = pixels;
+}
+
+/// One line through the frontend's log interface, if it offered one.
+fn warn(log: sys::retro_log_printf_t, message: &core::ffi::CStr) {
+    if let Some(log) = log {
+        // SAFETY: frontend log callback (module contract), given a "%s" format
+        // and one NUL-terminated string argument.
+        unsafe {
+            log(
+                sys::retro_log_level::RETRO_LOG_WARN,
+                c"%s".as_ptr(),
+                message.as_ptr(),
+            )
+        };
+    }
 }
 
 fn read_pad(poll: sys::retro_input_poll_t, input: sys::retro_input_state_t) -> RetroPad {
@@ -484,10 +513,21 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
         return false;
     }
     describe_inputs(environment);
+    let mut log = sys::retro_log_callback { log: None };
+    // SAFETY: frontend callback with a writable `retro_log_callback`.
+    if unsafe {
+        environment(
+            sys::RETRO_ENVIRONMENT_GET_LOG_INTERFACE,
+            (&raw mut log).cast(),
+        )
+    } {
+        callbacks().log = log.log;
+    }
     match Session::load(program) {
         Ok(session) => {
             let mut state = frontend();
             state.session = Some(session);
+            state.reported_audio_gap = false;
             state.last_size = None;
             announce_rate(None);
             true

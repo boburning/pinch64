@@ -28,7 +28,32 @@ pub const RETRO_REGION_NTSC: u32 = 0;
 pub const RETRO_ENVIRONMENT_GET_CAN_DUPE: u32 = 3;
 pub const RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: u32 = 10;
 pub const RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: u32 = 11;
+pub const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: u32 = 27;
 pub const RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: u32 = 32;
+#[repr(u32)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum retro_log_level {
+    RETRO_LOG_DEBUG = 0,
+    RETRO_LOG_INFO = 1,
+    RETRO_LOG_WARN = 2,
+    RETRO_LOG_ERROR = 3,
+    RETRO_LOG_DUMMY = 2147483647,
+}
+pub type retro_log_printf_t = ::core::option::Option<
+    unsafe extern "C" fn(level: retro_log_level, fmt: *const core::ffi::c_char, ...),
+>;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_log_callback {
+    pub log: retro_log_printf_t,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_log_callback"][::core::mem::size_of::<retro_log_callback>() - 8usize];
+    ["Alignment of retro_log_callback"][::core::mem::align_of::<retro_log_callback>() - 8usize];
+    ["Offset of field: retro_log_callback::log"]
+        [::core::mem::offset_of!(retro_log_callback, log) - 0usize];
+};
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
 pub enum retro_pixel_format {

@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The desktop adapter on the M1 diagnostic, through SDL's own offscreen video
+//! and disk audio drivers. Expected values come from
+//! cases/m1-input-video-audio/README.md, not from runs.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Pixels of a bottom-up or top-down 24/32-bit uncompressed BMP, top row first.
+fn bmp_pixels(bytes: &[u8]) -> (usize, usize, Vec<(u8, u8, u8)>) {
+    let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let i32_at = |at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    assert_eq!(&bytes[..2], b"BM");
+    let offset = u32_at(10) as usize;
+    let width = i32_at(18).unsigned_abs() as usize;
+    let height = i32_at(22);
+    let bits = u16::from_le_bytes([bytes[28], bytes[29]]);
+    let compression = u32_at(30);
+    assert!(bits == 24 || (bits == 32 && (compression == 0 || compression == 3)));
+    let step = usize::from(bits / 8);
+    let stride = (width * step).div_ceil(4) * 4;
+    let rows = height.unsigned_abs() as usize;
+    let mut pixels = Vec::with_capacity(width * rows);
+    for y in 0..rows {
+        let row = if height > 0 { rows - 1 - y } else { y };
+        for x in 0..width {
+            let at = offset + row * stride + x * step;
+            // BMP stores blue, green, red (and, for 32 bits, a fourth byte).
+            pixels.push((bytes[at + 2], bytes[at + 1], bytes[at]));
+        }
+    }
+    (width, rows, pixels)
+}
+
+#[test]
+fn fixture_inputs_reach_the_window_and_the_audio_stream() {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("desktop-headless");
+    std::fs::create_dir_all(&out).unwrap();
+    // Samples 1 and 2 of the fixture, held from fields 0 and 1.
+    let script = out.join("fixture.script");
+    std::fs::write(&script, "0 0x8800 32 -16\n1 0x4021 0 127\n").unwrap();
+    let (shot, pcm, disk, record) = (
+        out.join("shot.bmp"),
+        out.join("pcm.raw"),
+        out.join("disk.raw"),
+        out.join("record.script"),
+    );
+    let status = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+        .env("SDL_VIDEO_DRIVER", "offscreen")
+        .env("SDL_AUDIO_DRIVER", "disk")
+        .env("SDL_AUDIO_DISK_OUTPUT_FILE", &disk)
+        .args(["--scale", "1", "--frames", "6", "--no-pacing", "--input"])
+        .arg(&script)
+        .arg("--record")
+        .arg(&record)
+        .arg("--screenshot")
+        .arg(&shot)
+        .arg("--audio-dump")
+        .arg(&pcm)
+        .arg(repo().join("cases/m1-input-video-audio/program.bin"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    // The window shows the sample-2 framebuffer: README "Framebuffer" regions
+    // after 5-to-8-bit expansion.
+    let (width, height, pixels) = bmp_pixels(&std::fs::read(&shot).unwrap());
+    assert_eq!((width, height), (320, 240));
+    for (index, pixel) in pixels.iter().enumerate() {
+        let (x, y) = (index % width, index / width);
+        let expected = match (y < 120, x < 160) {
+            (true, true) => (66, 0, 132),
+            (true, false) => (255, 0, 0),
+            (false, true) => (0, 255, 0),
+            (false, false) => (0, 0, 255),
+        };
+        assert_eq!(*pixel, expected, "pixel ({x}, {y})");
+    }
+
+    // The PCM handed to SDL is the README's square-wave buffer, repeated in
+    // order: only whole guest samples, first halfword first.
+    let pcm = std::fs::read(&pcm).unwrap();
+    assert!(
+        pcm.len() >= 1024 * 4,
+        "at least the two DMAs before completion"
+    );
+    let (frames, partial) = pcm.as_chunks::<4>();
+    assert!(partial.is_empty(), "whole stereo frames only");
+    for (index, frame) in frames.iter().enumerate() {
+        let first = i16::from_le_bytes([frame[0], frame[1]]);
+        let second = i16::from_le_bytes([frame[2], frame[3]]);
+        let expected = if (index % 512) / 32 % 2 == 0 {
+            (4096, 2048)
+        } else {
+            (-4096, -2048)
+        };
+        assert_eq!((first, second), expected, "frame {index}");
+    }
+    // SDL's disk driver wrote its (resampled) device output.
+    assert!(std::fs::metadata(&disk).unwrap().len() > 0);
+    // The recording reproduces the script.
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap(),
+        "0 0x8800 32 -16\n1 0x4021 0 127\n"
+    );
+}

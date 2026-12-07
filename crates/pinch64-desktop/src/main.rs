@@ -50,7 +50,7 @@ struct Options {
     /// Run fields as fast as the host allows instead of at the guest field rate.
     #[arg(long)]
     no_pacing: bool,
-    /// On exit, save the presented window as PNG (use --scale 1 for 1:1 pixels).
+    /// On exit, save the presented window as BMP (use --scale 1 for 1:1 pixels).
     #[arg(long)]
     screenshot: Option<PathBuf>,
     /// File used by F5/F7. Without it, F5/F7 use one in-memory slot.
@@ -119,7 +119,7 @@ fn run(options: &Options) -> Result<(), String> {
         sound.dump = Some(std::io::BufWriter::new(file));
     }
     let mut pump = sdl.event_pump().map_err(|e| e.to_string())?;
-    let mut pacer = Pacer::new(host::FIELD_RATE);
+    let mut pacer = Pacer::new(host::field_rate());
     let mut slot = None;
     let mut reported = Reported::default();
     let mut fields = 0u64;
@@ -196,7 +196,7 @@ fn run(options: &Options) -> Result<(), String> {
         let last = options.frames.is_some_and(|limit| fields >= limit);
         if last && let Some(path) = &options.screenshot {
             let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
-            shot.save_png(path)
+            shot.save_bmp(path)
                 .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
         }
         canvas.present();
@@ -232,7 +232,7 @@ fn command(
             sound.clear();
         }
         Scancode::F5 => {
-            let bytes = session.snapshot();
+            let bytes = session.save_state();
             if let Some(path) = &options.state
                 && let Err(e) = std::fs::write(path, &bytes)
             {
@@ -255,7 +255,7 @@ fn command(
                     None => return,
                 },
             };
-            match session.restore(&bytes) {
+            match session.restore_state(&bytes) {
                 Ok(()) => sound.clear(),
                 Err(e) => eprintln!("state not restored: {e:?}"),
             }
