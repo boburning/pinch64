@@ -260,6 +260,104 @@ N64Recomp, N64ModernRuntime, ctrnative, and ARMSX2 remain research inputs under
 D21/D22, not incorporated runtime dependencies. The shared machine preserves its
 own state, timing, RSP, rendering, and host-quality contracts.
 
+### COP1 reference-helper evaluation
+
+Use Berkeley SoftFloat/TestFloat as an external IEEE arithmetic comparator.
+Defer a runtime dependency until the first COP1 arithmetic slice exercises
+FCR31 and checks the guest result and exception independently. Keep
+`rustc_apfloat` under consideration for operations it covers. Its direct
+rounding argument and returned status fit instance-owned state, and its
+current `Float` API lacks square root. SoftFloat provides binary32 and
+binary64 square root and signed conversions. Its rounding, tininess and
+exception status are C globals in the evaluated build. `THREAD_LOCAL`
+can make those fields thread-local, which still shares state between guest
+machines on the same thread. A runtime integration would need to set the
+controls and reset/capture status for every call with explicit ownership.
+Neither helper enters Pinch64's dependency graph at this stage.
+
+Evaluated inputs on Linux x86_64:
+
+- Berkeley [SoftFloat 3e](https://github.com/ucb-bar/berkeley-softfloat-3/tree/7ba7965422693f5f45b41378481f25916673d3b1) and
+  [TestFloat 3e](https://github.com/ucb-bar/berkeley-testfloat-3/tree/a9c849f1b0eb0264b626d9686ffae167d996e3be).
+  Built the C static library using upstream `build/Linux-x86_64-GCC` with
+  `SPECIALIZE_TYPE=8086-SSE` and TestFloat's `testsoftfloat` target with
+  `SOFTFLOAT_DIR` pointing to that exact tree.
+- [`rustc_apfloat`](https://crates.io/crates/rustc_apfloat/0.2.3+llvm-462a31f5a5ab)
+  `0.2.3+llvm-462a31f5a5ab`, crate SHA-256
+  `486c2179b4796f65bfe2ee33679acf0927ac83ecf583ad6c91c3b4570911b9ad`.
+  The scratch Cargo lock selected `bitflags 2.13.2` and `smallvec 1.16.6`.
+  It ran with the repository-pinned Rust 1.100.1 toolchain.
+
+`testsoftfloat -seed 1 -level 1 -rnear_even -tininessafter -exact OP`
+reported no errors under the default comparison rules for `f32_sqrt` (600 cases), `f64_sqrt` (768), `f32_add` (46,464),
+`f64_div` (46,464), `f32_to_i32` (600) and `f64_to_i64` (768). These
+rules tolerate differences in NaN encodings and allowed invalid integer
+results. `-exact` requests Inexact reporting for integer conversion.
+
+The directed probes used raw IEEE encodings and the corresponding
+SoftFloat operations, setting `softfloat_detectTininess` to
+`softfloat_tininess_afterRounding` and clearing `softfloat_exceptionFlags`
+before each call. The Rust probes used `Single::from_bits`,
+`add_r`/`mul_r`/`div_r` and `to_i128_r(32, round, ...)`. The table gives
+each helper's resulting bits and translates its status bits to names.
+Inputs are binary32 except for the marked binary64 case. Rounding is
+nearest-even unless specified. Integer outputs are shown as 32-bit words.
+
+| Operation and inputs (hex) | SoftFloat | rustc_apfloat |
+| --- | --- | --- |
+| Add `3f800000, 33800000` | `3f800000`, inexact | same |
+| Same sum, toward positive | `3f800001`, inexact | same |
+| Add `bf800000, b3800000`, toward negative | `bf800001`, inexact | same |
+| Add `3f800000, 33800000`, toward zero | `3f800000`, inexact | same |
+| Square root of `40000000` | `3fb504f3`, inexact | no API |
+| Square root of `4000000000000000` (binary64) | `3ff6a09e667f3bcd`, inexact | no API |
+| Divide `3f800000, 00000000` | `7f800000`, division by zero | same |
+| Add `7f800001, 3f800000` | `7fc00001`, invalid | same |
+| Add `7fc00001, 3f800000` | `7fc00001`, no status | same |
+| Add `00000001, 00000000` | `00000001`, no status | same |
+| Multiply `00800000, 3f000000` | `00400000`, no status | same |
+| Convert `3fc00000` to signed word | `00000002`, inexact | same |
+| Convert `4f000000` to signed word | `80000000`, invalid | `7fffffff`, invalid |
+
+The halfway sum follows from `1 + 2^-24`, whose nearest-even neighbor
+is 1. Signed rounding and the 1.5-to-2 conversion follow the same rules.
+The guest exception expectations come from NEC VR4300 User's Manual
+U10504EJ7V0UM00 §§7.2.4, 7.3, 8.2 and B.1.5, especially Tables 7-2,
+7-3, 8-1 and 8-2. Guest FCR31 rounds nearest-even, toward zero, toward positive or
+toward negative for RM bits 00 through 11, respectively. For both square-root results, the squared midpoints to the immediately
+adjacent representable values bracket 2, and squaring the reported result
+does not produce 2 exactly. These are documented and arithmetic expectations.
+Hardware measurements remain outstanding.
+
+- VR4300 treats the leading fraction bit as signaling when set, the
+  reverse of the evaluated helpers. For the two ADD inputs above, the first
+  NaN is quiet and takes Unimplemented Operation (E), and the second is
+  signaling and raises Invalid (V). With V enabled the destination is
+  preserved. With V disabled the guest supplies a legacy quiet NaN.
+  Establish the exact default payload before qualifying a value comparison.
+  Compare and transfer each need their own rules.
+- A subnormal arithmetic input takes E. The exact tiny multiplication
+  result above takes E with FS clear or when either Underflow or
+  Inexact is enabled. With FS set and both enables clear it flushes to positive zero for nearest-even and to
+  minimum positive normal for rounding toward positive. The flush records
+  both Underflow and Inexact even though the helpers deliver an exact
+  subnormal with no status.
+- Integer overflow conversion takes E and preserves the destination.
+  The helper return values for invalid conversions are discarded. Check the
+  conversion's guest-specific range and instruction rounding mode before
+  adopting helper status or writing the destination.
+- Store rounding, FS, enables, current causes and sticky flags with the
+  guest machine. Translate helper exceptions by meaning and apply guest
+  operation rules. Computational and conversion operations that update
+  Cause replace it with the current operation's exceptions. MOV, loads,
+  stores and FPR data transfers preserve Cause. CTC1 can write Cause and
+  Flags and can trigger an exception. Disabled exceptions accumulate in
+  Flags. Enabled exceptions preserve the destination and take a guest
+  exception. When an operation raises E, it clears the other Cause bits and
+  takes a guest exception. E has no enable or sticky flag. Include the raw
+  FPR and control bits in guest snapshots when their implementation arrives.
+
+
 ## Versions, provenance, and patches
 
 Choose supported, appropriately patched inputs that work together. Update coupled
