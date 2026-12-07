@@ -30,6 +30,11 @@ other hosts remains pending without blocking PC development or release. Steam
 Deck testing is optional, and H700/RK3566 are possible future targets, with no
 device availability or support claim assumed. See [host verification scope](docs/TESTING.md#current-host-verification-scope).
 
+[Android development on the PC](docs/TESTING.md#optional-android-development-on-the-pc)
+is documented as an optional roadmap route. Android Studio/AVD setup and the
+owner's available Xiaomi phones add optional testing opportunities without
+creating new milestone or PC-release requirements.
+
 ## Engineering direction
 
 - One instance-owned Rust machine with explicit guest state, guest time, memory

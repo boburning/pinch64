@@ -11,8 +11,10 @@ For the current phase, the owner's PC is the **only required native product
 verification environment**. No Steam Deck, other ARM64 machine, Android device,
 H700/RK3566 handheld, or other external host run is a prerequisite for routine
 implementation, merge, shared-milestone progression, or a release scoped to the
-qualified PC paths. The owner has a PC and Steam Deck; Steam Deck testing is
-optional, and no other test-device availability is assumed.
+qualified PC paths. The owner reports a PC, Steam Deck, Xiaomi "9T/K20 Pro"
+(exact model/variant to confirm), and Xiaomi Redmi Note 7. The Deck and phones
+are available for optional testing; ownership does not establish qualification.
+See the [host inventory](#development-targets-and-release-qualification).
 
 Preserve portability through explicit contracts, capability checks, cross-builds,
 and useful simulated/emulated execution. Build and emulated checks may use the PC
@@ -38,6 +40,54 @@ experimental when needed. A known correctness or data-safety defect still needs
 repair or containment. Hardware unavailability does not waive that contract, and
 does not stop unrelated development. No extra device purchase or runner service
 is required by this scope.
+
+## Optional Android development on the PC
+
+The owner approved documenting this optional route on December 7, 2026. Android
+Studio's [Android Emulator](https://developer.android.com/studio/run/emulator)
+and Android Virtual Devices (AVDs) can support M1-04 preparation, later M3-06
+resource integration, and M4-05 workflows as useful behavior becomes available.
+Installing, configuring, or successfully running an AVD is **not a requirement**
+for M0, M1 exit, routine development, merge, shared milestone progression, or the
+PC release. The route can be deferred; record missing coverage and continue the
+applicable PC work. This does not remove ordinary core/build checks or establish
+Android release qualification.
+
+When this route is used:
+
+1. Select compatible SDK, Emulator/system-image, and native build inputs at their
+   first use under the [dependency policy](DEPENDENCIES.md). Keep AVD data and
+   development saves isolated. Start with a configuration answering a concrete
+   integration question rather than a mandatory Android CI/device matrix.
+2. On the owner's x86-64 PC, prefer an x86_64 Android image with matching native
+   libraries. ARM64 Android artifacts remain separate cross-build outputs.
+   [Android ABIs](https://developer.android.com/ndk/guides/abis) distinguish these
+   targets. Use the supported [acceleration setup](https://developer.android.com/studio/run/emulator-acceleration):
+   Ryzen SVM/AMD-V with Windows Hypervisor Platform on Windows, or KVM on Linux.
+   An ARM image on an x86-64 PC does not use that matching-architecture VM
+   acceleration. No installed tooling or working AVD is claimed by this plan.
+3. Exercise the implemented Kotlin/native loading boundary, settings and input,
+   system file access, surface/activity recreation, and controlled background,
+   restart and recovery scenarios. Report the actual image/API level, ABI,
+   graphics backend and tested behavior. A device-profile name does not reproduce
+   that phone's hardware or manufacturer-specific behavior.
+4. Attempt [Vulkan integration](https://developer.android.com/ndk/guides/graphics/getting-started)
+   only against the capabilities the AVD actually exposes. Missing renderer
+   features leave that path unverified; other useful checks can continue. A
+   dummy renderer, disabled Vulkan, or desktop-only rendering cannot qualify
+   the Android Vulkan path.
+5. A [16 KB x86_64 AVD](https://developer.android.com/guide/practices/page-sizes)
+   is another optional focused check for native-library loading and page-size
+   assumptions. Record actual runtime page size, library/package alignment, and
+   compatibility-mode use. It does not establish native ARM64 or physical-device
+   16 KB support.
+
+AVD execution can expose Android integration defects and exercise the backend
+actually built for it. It does not establish native ARM64 JIT execution, a
+physical mobile GPU/driver result, sustained phone performance, battery cost, or
+physical input/audio latency. The [optional owned phones](#development-targets-and-release-qualification)
+may provide narrowly scoped evidence later, without becoming required hardware.
+Do not infer current Android-version, 16 KB, or Vulkan support from their names.
 
 ## Choose the smallest useful boundary
 
@@ -195,7 +245,15 @@ development resources, not published minimum specifications or measured results.
 | --- | --- | --- |
 | Owner's PC | Primary development, native execution, graphics, workflow and performance verification | Required native evidence is confined to this PC for now; scope results to its actual OS/backend configurations. |
 | Owned Steam Deck | Optional future handheld/Linux comparison | No mandatory run, benchmark floor, milestone dependency, or release gate. |
-| H700/RK3566 and other ARM64/Android devices | Possible future portability and efficiency targets | No availability, native verification, minimum performance, or supported-device claim is assumed. |
+| Owner-reported Xiaomi "9T/K20 Pro" | Available for optional Android testing | Exact model/variant and installed environment remain to be confirmed; no native, renderer, or performance qualification is claimed. |
+| Owned Xiaomi Redmi Note 7 | Available for optional Android testing | Installed environment and capabilities remain unverified; no required run, minimum performance, or supported-device claim. |
+| H700/RK3566 and other unowned ARM64/Android devices | Possible future portability and efficiency targets | No availability, native verification, minimum performance, or supported-device claim is assumed. |
+
+The phone inventory records availability reported on December 7, 2026, not
+verified specifications. Before interpreting a device result, record its exact
+model/variant, installed Android/API and firmware, ABI, page size, and relevant
+GPU/driver capabilities. Availability does not make either phone a mandatory
+reference device or a representative of every Android version or handheld.
 
 Keep caches, background work, and diagnostics bounded; measure CPU/RSP/GPU costs,
 cold/first-use stalls, memory and relevant constrained configurations on the PC.

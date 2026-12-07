@@ -61,13 +61,21 @@ the [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) defines delegated ch
 and changes that require an owner decision.
 
 The owner's clarification makes the PC the only required native verification
-environment for now. The owned Steam Deck is optional; H700/RK3566 and other
-ARM64/Android devices are future candidates with no availability assumed. This
-replaces earlier non-PC native milestone gates, including M1 replay dependencies,
+environment for now. The owned Steam Deck and owner-reported Xiaomi phones are
+optional test resources; the [host inventory](TESTING.md#development-targets-and-release-qualification)
+records their unverified scope. H700/RK3566 and other unowned devices remain
+future candidates. This replaces earlier non-PC native milestone gates, including
+M1 replay dependencies,
 dual-host M3 qualification, and first-beta ARM64/Android prerequisites. Preserve
 early portable design and suitable PC-based build/emulated checks; record other
 hosts as unverified and let relevant PC-qualified behavior satisfy downstream
 dependencies. See [current host verification scope](TESTING.md#current-host-verification-scope).
+
+The December 7, 2026 clarification also records
+[Android development on the PC](TESTING.md#optional-android-development-on-the-pc)
+as an optional roadmap route. Android Studio/AVD setup or success is not a new
+requirement; it may be deferred without blocking the current PC path. AVD, build,
+and optional phone evidence retain their actual scope.
 
 M3-07 applies tradeoffs to integrated PC costs; M4-04 chooses sustainable buffering
 and latency margins; M4-08 applies conservative qualified Auto defaults; M5-04

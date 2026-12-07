@@ -57,6 +57,8 @@ Markdown status backlog. A merge alone does not complete acceptance.
   Preserve ARM64/Android portability through early design and suitable PC-based
   build/emulated checks. Native checks beyond the PC are optional for now; later
   host qualification must not become a dependency of the PC delivery path.
+  [Android Studio/AVD preparation](docs/TESTING.md#optional-android-development-on-the-pc)
+  is optional and may be deferred; its installation or success is not a new gate.
 - Keep automatic performance/quality decisions in the host/session policy. Only
   qualified controls may change. Preserve guest clocks, accuracy, required graphics
   work, memory effects, and event order. Manual preferences, learned starting hints,
