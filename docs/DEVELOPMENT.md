@@ -173,6 +173,18 @@ between sign and zero tests. The entries' prose and MIPS IV A-42/A-43
 agree on less than or equal to zero. The directed tests use those
 predicates, with no new hardware measurement.
 
+The reference shift cases in `cargo test --locked -p pinch64-core
+--test reference_shifts` cover the word and doubleword variable count masks,
+sign extension, arithmetic fill and the extended immediate encodings.
+MIPS IV rev. 3.2 Appendix A declares non-sign-extended inputs undefined for
+the variable word-right shifts. The VR4300 manual's scalar shift figures
+describe 32-bit intermediates, and the
+[nemu64-test shift cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/shifts.rs)
+include immediate SRA behavior with upper bits differing that the simplified
+word description does not establish. The covered right-shift input is a
+sign-extended word. Nonword cases retain an unsupported exit pending
+dedicated VR4300 qualification.
+
 The COP0 address-error test profile exercises exception entry, guest handler
 fetch and ERET with `cargo test --locked -p pinch64-core --test cop0_address_error`.
 The source is NEC VR4300 User's Manual U10504EJ7V0UM00 §§5.2, 5.4.6,
