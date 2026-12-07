@@ -26,6 +26,90 @@ record. Use the actual selected version's supported facilities and complete the
 replacement, including removal of obsolete paths, when compatibility permits.
 Dependency-only PRs retain the applicable review, verification, and merge rules.
 
+## Portable local and cloud development
+
+The December 7, 2026 owner clarification makes independent cloud development an
+explicit project requirement. Routine work must not depend on access to the
+owner's PC, its private files, or a particular AI provider. Use the same repository
+contracts and ordinary build/test commands on capable authorized local or cloud
+runners. [Host verification scope](TESTING.md#current-host-verification-scope)
+defines which execution results can support a claim and what remains pending.
+
+### Reproducible setup and commands
+
+- M0-01 records the selected stable Rust toolchain, applicable Cargo.lock, actual
+  native prerequisites, and exercised build/format/lint/test commands. Scope the
+  headless target so reference work does not require Cranelift, graphics, UI,
+  audio devices, or Android tooling. Do not make every command build every adapter.
+- Keep authoritative setup steps and commands in the repository. Provider setup
+  fields may invoke them; personal skills, local shell configuration, environment
+  snapshots, and chat memory must not contain the only copy of a prerequisite.
+  Verify the needed versions and capabilities instead of relying on an image's
+  preinstalled defaults. Setup must be documented and noninteractive once the
+  environment's ordinary repository and dependency access is configured.
+- Distinguish dependency acquisition from test execution. Document the required
+  download sources; do not promise an offline first build without available
+  inputs. Ordinary reference diagnostics must run without an online service.
+  Keep caches disposable and derive required state from recorded inputs. Reusing
+  a prepared environment does not prove that a fresh checkout can reproduce it.
+- Use repository-relative paths and isolated temporary development data. Required
+  baseline fixtures must be authored or redistributable with recorded provenance,
+  available from committed inputs or documented pinned sources. Private games,
+  personal saves, and owner-specific paths are not baseline prerequisites.
+- Prefer Cargo and supported dependency tooling. A container/devcontainer is an
+  optional convenience if a concrete native-setup problem justifies it; it is not
+  a second build system or a prerequisite for the first Rust diagnostic. This
+  policy adds no paid capacity, permanent service, or exhaustive platform matrix.
+
+### M0 proof from a fresh cloud checkout
+
+M0-01 demonstrates the documented headless build from a fresh cloud checkout.
+As M0-03 and M0-04 implement execution and comparison, complete the same workflow
+with the tiny public diagnostic: explicit completion, independently specified
+observations, repeatable reset/continuation, snapshot restoration, and a precise
+failure for a deliberately mismatched expectation. No owner-PC connection,
+display, GPU, audio device, Android emulator, private game, or hidden local setup
+may be needed. M0-05 records the corresponding tool and fixture inputs.
+
+This is staged acceptance of the existing M0 work packages. It creates no forward
+dependency from M0-01 to the later diagnostic packages, no required demonstration
+on every AI provider, and no repeated cold setup on every PR. Recheck the affected
+setup when its inputs change. Record the actual host, commit, commands, results,
+and remaining limits in the existing PR/issue. Until the workspace exists, the
+bootstrap hygiene checks are not proof that this execution workflow works.
+
+### Instructions, capabilities, and handoff
+
+AGENTS.md remains the shared policy. CLAUDE.md imports it using the supported
+[@AGENTS.md mechanism](https://code.claude.com/docs/en/memory#share-one-file-with-other-coding-tools);
+do not maintain a second policy or depend on user-local agent configuration.
+Verify that the selected client loads the shared instructions. Keep durable
+decisions in the repository and current assignment/evidence in issues and PRs.
+
+Check the selected environment's actual capabilities before assigning specialized
+work: compatible CPU/OS, executable memory, graphics features, frontend/runtime,
+or optional virtualization. Reuse the existing case capability/outcome contract;
+do not create a universal runner registry. A missing capability limits the affected
+acceptance and default enablement, not unrelated work. A known correctness or
+data-safety failure still requires repair or containment.
+
+Provider tooling and GitHub operations also differ. Consult the current
+[Codex cloud environment](https://learn.chatgpt.com/docs/environments/cloud-environments)
+or [Claude cloud environment](https://code.claude.com/docs/en/cloud-environments)
+guidance when configuring one. Use supported, authorized repository operations
+without making a particular connector, CLI, Project API, or browser session a
+build prerequisite. When an operation is unavailable, record the exact remaining
+action in the issue/PR or handoff and let an authorized capable coordinator finish
+it. Missing Project-board mutation alone does not block independent implementation;
+preserve an observable claim and check for overlapping work through available
+issue/PR state. Never evade a denied action or claim an unfinished update succeeded.
+
+Independent high-effort review, required CI, and guarded merge still apply. A
+runner unable to obtain the required reviewer prepares the exact candidate for a
+capable review session and leaves merge pending; self-review and CI are not
+substitutes. Record requested and reported settings under the existing review
+policy. Use the existing coordination and cleanup rules across local/cloud work.
+
 ## Work tracking and integration
 
 The [Project](https://github.com/users/boburning/projects/3) and
@@ -35,13 +119,15 @@ progress. Keep stable IDs when grouping related delivery. A material architectur
 change belongs in its issue and the relevant decision record. Ordinary reversible
 implementation within accepted scope does not need repeated owner approval.
 
-For the current phase, use the [PC-only required native verification scope](TESTING.md#current-host-verification-scope).
+For the current phase, use the [host verification scope](TESTING.md#current-host-verification-scope)
+and [portable development workflow](#portable-local-and-cloud-development).
 Dependencies refer to the relevant completed PC behavior, not closure of every
 host's qualification. Record the PC acceptance and any deferred host evidence in
 the existing issue; continue dependent PC work even when a mixed-host issue stays
 open for later qualification. Do not request a Steam Deck, phone, SBC, or other
 native-device run as a condition of PC progress. Standard authorized CI remains
-available; this policy does not add a device lab or hosted-native runner requirement.
+available. Routine work can use applicable native cloud execution evidence; it
+does not wait for access to the owner's PC or add a device lab.
 
 Use Backlog → Ready → In progress → Review → Verification → Done. A PR describes
 the concrete problem, change, resulting behavior, actual verification, and limits.

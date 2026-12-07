@@ -24,9 +24,11 @@ Offline operation, no account requirement, no automatic telemetry, and deliberat
 diagnostic export are part of the approved scope.
 
 Windows and Linux are the first complete desktop targets, with a first-class
-libretro core. For the current phase, native verification is required only on the
-owner's PC. Preserve ARM64/Android portability early; native qualification of
-other hosts remains pending without blocking PC development or release. Steam
+libretro core. Routine development, review, and merge can use applicable execution
+evidence from capable authorized local/cloud runners without access to the owner's
+PC. That PC remains the current hardware-specific product/performance reference.
+Preserve ARM64/Android portability early; unverified product-device qualification
+remains pending without blocking the qualified PC path. Steam
 Deck testing is optional, and H700/RK3566 are possible future targets, with no
 device availability or support claim assumed. See [host verification scope](docs/TESTING.md#current-host-verification-scope).
 
@@ -93,6 +95,11 @@ complete frontend applications follow in their own milestones.
 
 Read [AGENTS.md](AGENTS.md) for the shared agent policy and
 [DEVELOPMENT.md](docs/DEVELOPMENT.md) for review, CI, integration, and cleanup.
+The [portable development workflow](docs/DEVELOPMENT.md#portable-local-and-cloud-development)
+keeps setup and commands in the repository and stages a fresh cloud checkout,
+headless build, and public diagnostic demonstration within M0. CLAUDE.md imports
+the same shared policy; no provider-specific handbook or owner-PC connection is
+required for ordinary work.
 Substantive changes require an independent non-writing reviewer at explicitly
 requested native high reasoning effort, applicable checks, and a guarded PR merge.
 Testing must establish behavior with independent expectations and reproducible

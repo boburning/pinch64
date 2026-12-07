@@ -72,8 +72,11 @@ do not enforce a dependency-count ceiling or treat every duplicate as a defect.
 These approved starting choices and evaluations come from
 [Implementation Plan v1.5](IMPLEMENTATION_PLAN.md). Preserve their staged scope.
 Apply the [current host verification scope](TESTING.md#current-host-verification-scope):
-qualify current native integrations on the owner's PC, preserve portable build
-boundaries, and leave other-host execution claims pending without blocking PC work.
+qualify integrations in capable authorized local/cloud environments and scope each
+result to the host actually exercised. The owner's PC remains the current
+hardware-specific product/performance reference; routine work needs no PC access.
+Follow the [portable setup contract](DEVELOPMENT.md#portable-local-and-cloud-development)
+and keep untested host claims pending without blocking unrelated work.
 
 | Component | Role | Adoption/qualification requirement |
 | --- | --- | --- |

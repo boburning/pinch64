@@ -6,7 +6,7 @@ This document summarizes the approved design in [Implementation Plan v1.5](IMPLE
 
 Pinch64 runs ordinary supported N64 cartridge images through one instance-owned Rust machine. Native compilation accelerates that machine; normal play does not require a decompilation, a recovered function map, or a separately compiled game port. Arbitrary RSP microcode runs through the modeled processor and device interfaces.
 
-Windows and Linux remain the first complete standalone targets, alongside a first-class libretro core and headless tools. The current delivery path requires native verification only on the owner's PC and qualifies each actual OS/backend configuration separately. Preserve ARM64/Android portability early through suitable design, cross-builds and emulated checks; native qualification beyond the PC is optional for now and complete Android product qualification remains later work. Unverified hosts do not block PC milestones or release. Initial host scope is 64-bit. macOS, 64DD, netplay, additional systems, and broader enhancements remain expansion work.
+Windows and Linux remain the first complete standalone targets, alongside a first-class libretro core and headless tools. Routine work can use applicable native execution evidence from capable authorized local/cloud runners without access to the owner's PC. The PC remains the current hardware-specific product/performance reference; qualify each actual OS/backend configuration separately under the [host policy](TESTING.md#current-host-verification-scope). Preserve ARM64/Android portability early through suitable design, cross-builds and execution checks; additional product-device qualification is optional for now and complete Android product qualification remains later work. Unverified hosts do not block the qualified PC path. Initial host scope is 64-bit. macOS, 64DD, netplay, additional systems, and broader enhancements remain expansion work.
 
 ## Engineering tradeoffs
 
@@ -48,11 +48,24 @@ These are ownership boundaries, not a mandate for one crate per row. Start with 
 
 Keep reference CPU/RSP diagnostic builds independent of compiler, Vulkan and GUI dependencies. A full-machine case requiring RDP results still needs a valid renderer. Use concrete modules and narrow state access; add traits at actual substitution boundaries. Proposed interface names in the full plan are explanatory, not a stable public ABI.
 
+Keep OS-specific files, executable-memory APIs, windows, audio and graphics in the
+owning host integration. Default distributables must not silently inherit the
+development CPU's instruction set; capability-specific code needs an explicit
+supported target or runtime check and a qualified baseline. Use the
+[portable development workflow](DEVELOPMENT.md#portable-local-and-cloud-development)
+without speculative abstractions for every future host.
+
 ## Canonical state and guest time
 
 Canonical state contains everything modeled that can affect a later guest observation: CPU registers/control/translation/cache state; RSP registers, vectors, accumulators and flags; physical/local memory; device registers; interrupt and transfer progress; RDP/TMEM/auxiliary state; VI/AI progression; cartridge/accessory state; and serializable guest events.
 
 State can be explicitly owned inside a reused foreign component; its meaning must still be captured completely. Host pointers, compiled addresses, compiler IR, Vulkan handles and native thread stacks are not authoritative serialized state. Early state tests qualify only the implemented subset.
+
+Define guest numeric widths, byte order, stable observation order, and the
+serialized representation explicitly. Native Rust object layout, unordered
+container iteration, and host-specific paths are not canonical serialization
+contracts. Keep the implemented portable subset reproducible across eligible
+execution environments.
 
 Use exact integer/rational clock conversions and documented event ordering. Distinguish an operation's request, resource access, visible effects, emulated completion/interrupt, and host computation completion. Retain explicit progress for interruptible operations so continuation neither repeats nor loses effects. Add timing detail from N64 evidence; a universal cycle-by-cycle simulator is not required before the first diagnostic.
 
