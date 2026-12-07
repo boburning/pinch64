@@ -6,3 +6,9 @@
 
 /// Build version of the shared core.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+mod execution;
+mod machine;
+
+pub use execution::{Access, ExecutionExit, RunReport, RunRequest};
+pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
