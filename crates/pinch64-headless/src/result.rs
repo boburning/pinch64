@@ -201,7 +201,9 @@ pub fn classify_exit(exit: ExecutionExit) -> Outcome {
     match exit {
         ExecutionExit::ReachedPc => Outcome::Pass,
         ExecutionExit::BudgetExhausted => Outcome::TimedOut,
-        ExecutionExit::AddressError { .. } => Outcome::Fail,
+        ExecutionExit::AddressError { .. } | ExecutionExit::AddressErrorDelivered { .. } => {
+            Outcome::Fail
+        }
         ExecutionExit::UnsupportedInstruction { .. }
         | ExecutionExit::UnsupportedAddress { .. }
         | ExecutionExit::UnknownTarget
@@ -229,6 +231,10 @@ fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
         ),
         ExecutionExit::AddressError { address, access } => (
             "address_error",
+            Some(format!("{access:?} at {}", hex64(address.0))),
+        ),
+        ExecutionExit::AddressErrorDelivered { address, access } => (
+            "address_error_delivered",
             Some(format!("{access:?} at {}", hex64(address.0))),
         ),
         ExecutionExit::UnknownTarget => ("unknown_target", None),
@@ -435,6 +441,7 @@ impl Execution {
             || matches!(
                 self.exit,
                 ExecutionExit::AddressError { .. }
+                    | ExecutionExit::AddressErrorDelivered { .. }
                     | ExecutionExit::UnsupportedInstruction { .. }
                     | ExecutionExit::UnsupportedAddress { .. }
                     | ExecutionExit::UnknownTarget

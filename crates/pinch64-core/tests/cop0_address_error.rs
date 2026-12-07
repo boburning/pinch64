@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+    Access, ExecutionExit, GuestTime, Machine, PhysicalAddress, RunReport, RunRequest,
+    VirtualAddress,
 };
 
 const ENTRY: u64 = 0xffff_ffff_a000_1000;
@@ -41,6 +42,26 @@ fn reached(machine: &mut Machine, pc: u64, budget: u64, retired: u64) {
     );
 }
 
+fn delivered(machine: &mut Machine, address: u64, access: Access, retired: u64) {
+    assert_eq!(
+        machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: retired + 1,
+            event_at: Some(GuestTime::from_retired(
+                machine.observe_cpu().time.retired() + retired + 1
+            )),
+        }),
+        RunReport {
+            exit: ExecutionExit::AddressErrorDelivered {
+                address: VirtualAddress(address),
+                access
+            },
+            retired,
+        }
+    );
+    assert_eq!(machine.observe_cpu().pc, VirtualAddress(VECTOR));
+}
+
 fn cop0_registers(machine: &Machine) -> [u64; 4] {
     [8, 9, 10, 11].map(|index| machine.observe_cpu().register(index).unwrap())
 }
@@ -74,12 +95,12 @@ fn delay_slot_store_traps_and_handler_returns_through_epc() {
 
     reached(&mut machine, ENTRY + 12, 3, 3);
     let before_fault = machine.snapshot();
-    reached(&mut machine, VECTOR, 1, 0);
+    delivered(&mut machine, 0xffff_ffff_a000_2001, Access::Store, 0);
     assert_eq!(machine.observe_cpu().delay_slot, None);
     assert_eq!(machine.observe_word(PhysicalAddress(0x2000)), Some(0));
     let entry_digest = machine.state_digest();
     machine.restore(&before_fault);
-    reached(&mut machine, VECTOR, 1, 0);
+    delivered(&mut machine, 0xffff_ffff_a000_2001, Access::Store, 0);
     assert_eq!(machine.state_digest(), entry_digest);
     let in_handler = machine.snapshot();
 
@@ -112,12 +133,13 @@ fn a_second_address_error_preserves_restart_pc_and_branch_bit() {
         ],
         &handler,
     );
-    reached(&mut machine, VECTOR + 16, 7, 6);
+    delivered(&mut machine, 1, Access::Store, 2);
+    reached(&mut machine, VECTOR + 16, 4, 4);
     assert_eq!(
         cop0_registers(&machine),
         [1, 0xffff_ffff_8000_0014, ENTRY + 4, 2]
     );
-    reached(&mut machine, VECTOR, 1, 0);
+    delivered(&mut machine, 3, Access::Load, 0);
     reached(&mut machine, VECTOR + 16, 4, 4);
     assert_eq!(
         cop0_registers(&machine),
@@ -139,7 +161,8 @@ fn misaligned_fetch_after_jump_slot_records_the_target_without_bd() {
         ],
         &READ_COP0,
     );
-    reached(&mut machine, VECTOR + 16, 9, 8);
+    delivered(&mut machine, ENTRY + 3, Access::Fetch, 4);
+    reached(&mut machine, VECTOR + 16, 4, 4);
     assert_eq!(cop0_registers(&machine), [ENTRY + 3, 0x10, ENTRY + 3, 2]);
     assert_eq!(machine.observe_cpu().register(2), Some(42));
 }
@@ -157,10 +180,22 @@ fn kernel_alias_executes_handler_written_through_uncached_bus() {
         ],
         &[0x0000_000c], // replace the initial SYSCALL
     );
-    reached(&mut machine, VECTOR + 4, 6, 5);
+    delivered(&mut machine, 0xffff_ffff_a000_0001, Access::Store, 4);
+    reached(&mut machine, VECTOR + 4, 1, 1);
     assert_eq!(
         machine.observe_word(PhysicalAddress(0x180)),
         Some(0x2403_002a)
     );
     assert_eq!(machine.observe_cpu().register(3), Some(42));
+}
+
+#[test]
+fn a_faulting_first_handler_instruction_returns_without_retirement() {
+    let mut machine = load(ENTRY, &[0xac00_0001], &[0x8c02_0003]);
+    delivered(&mut machine, 1, Access::Store, 0);
+    let start = machine.observe_cpu().time;
+    for _ in 0..2 {
+        delivered(&mut machine, 3, Access::Load, 0);
+        assert_eq!(machine.observe_cpu().time, start);
+    }
 }

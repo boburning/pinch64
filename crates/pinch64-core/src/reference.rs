@@ -28,6 +28,10 @@ impl Machine {
                 cop0.enter_address_error(&self.cpu, address, access);
                 self.cpu.pc = Cop0::GENERAL_VECTOR;
                 self.cpu.delay_slot = None;
+                return RunReport {
+                    exit: ExecutionExit::AddressErrorDelivered { address, access },
+                    retired,
+                };
             }
         }
     }

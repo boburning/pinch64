@@ -199,8 +199,10 @@ at `0xFFFFFFFF80000180`. This preparation supplies test RAM directly.
 An alignment exception updates BadVAddr and ExcCode without retiring or
 committing the faulting instruction. Entry sets EXL and consumes any pending
 delay slot. EPC records the branch PC when BD is set. A nested entry preserves
-EPC and BD. The next boundary is the vector at the same retirement position,
-where run requests can observe it before handler fetch. The handler can read
+EPC and BD. `AddressErrorDelivered` returns at the vector before handler
+fetch, at the faulting instruction's retirement position. A new run can
+execute the handler. Returning at delivery also bounds a run when the
+first handler instruction faults again without advancing guest time. The handler can read
 BadVAddr, Status, Cause and EPC via MFC0, write EPC via MTC0, and return via
 ERET. Boot and alternate vectors, TLB, caches, privilege changes and other
 COP0 operations are outside this profile.
