@@ -203,6 +203,14 @@ cross-checks the future-match rule. Its past-target pending assertion
 samples only when Count is below the past target. Pinch64's directed case
 reads Cause directly after writing a past Compare value.
 
+The kernel and cartridge profiles also cover word and doubleword
+multiply, plus full-width HI/LO transfers. `reference_multiply` checks
+signed and unsigned product halves, sign extension of each word half,
+zero-register destinations, and restore before product readback.
+Expected values follow MIPS IV rev. 3.2 Appendix A. The reference
+boundary makes the complete product available after retirement and
+does not model multiply pipeline latency or undefined hazard sequences.
+
 ### Cartridge image inspection
 
 ```sh

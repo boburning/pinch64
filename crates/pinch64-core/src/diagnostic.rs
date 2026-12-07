@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::machine::HiLo;
 use crate::pi::PiDomains;
 use crate::rsp::{Rsp, RspRunReport};
 use crate::{CartridgeImage, CpuObservation, GuestTime, Machine, PhysicalAddress, VirtualAddress};
@@ -31,6 +32,7 @@ pub enum TestWriteError {
 #[derive(Clone)]
 pub struct Snapshot {
     cpu: CpuObservation,
+    hi_lo: HiLo,
     ram: Box<[u8]>,
     devices: Option<crate::m1::Devices>,
     cop0: Option<crate::cop0::Cop0>,
@@ -157,6 +159,7 @@ impl Machine {
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             cpu: self.cpu,
+            hi_lo: self.hi_lo,
             ram: self.ram.clone(),
             devices: self.devices.clone(),
             cop0: self.cop0,
@@ -168,6 +171,7 @@ impl Machine {
 
     pub fn restore(&mut self, snapshot: &Snapshot) {
         self.cpu = snapshot.cpu;
+        self.hi_lo = snapshot.hi_lo;
         self.ram.clone_from(&snapshot.ram);
         self.devices.clone_from(&snapshot.devices);
         self.cop0 = snapshot.cop0;
@@ -180,9 +184,9 @@ impl Machine {
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         let tag: &[u8] = if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v5\0"
+            b"pinch64/cartridge-test-state/v6\0"
         } else if self.cop0.is_some() {
-            b"pinch64/kernel-test-state/v2\0"
+            b"pinch64/kernel-test-state/v3\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
             b"pinch64/m0-state/v1\0"
         } else {
@@ -215,6 +219,8 @@ impl Machine {
             hash.update(cop0.epc.0.to_be_bytes());
             hash.update(cop0.count_offset.to_be_bytes());
             hash.update(cop0.compare.to_be_bytes());
+            hash.update(self.hi_lo.hi.to_be_bytes());
+            hash.update(self.hi_lo.lo.to_be_bytes());
         }
         if let Some(cartridge) = &self.cartridge {
             hash.update(cartridge.sha256());

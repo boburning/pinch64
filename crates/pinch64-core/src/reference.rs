@@ -254,6 +254,9 @@ impl Machine {
                 self.write_register(rd, self.cpu.pc.0.wrapping_add(8));
                 return Ok(InstructionFlow::Delayed(delay));
             }
+            0x10..=0x13 | 0x18 | 0x19 | 0x1c | 0x1d if self.cop0.is_some() => {
+                return self.hi_lo_instruction(instruction, rd, left, right, unsupported);
+            }
             0x14 if shift == 0 => right << doubleword_count,
             0x16 if shift == 0 => right >> doubleword_count,
             0x17 if shift == 0 => ((right as i64) >> doubleword_count) as u64,
@@ -277,6 +280,45 @@ impl Machine {
             _ => return Err(unsupported),
         };
         self.write_register(rd, value);
+        Ok(InstructionFlow::Sequential)
+    }
+
+    fn hi_lo_instruction(
+        &mut self,
+        instruction: u32,
+        rd: usize,
+        left: u64,
+        right: u64,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let funct = instruction & 63;
+        match funct {
+            0x10 if instruction & 0x03ff_07c0 == 0 => self.write_register(rd, self.hi_lo.hi),
+            0x12 if instruction & 0x03ff_07c0 == 0 => self.write_register(rd, self.hi_lo.lo),
+            0x11 if instruction & 0x001f_ffc0 == 0 => self.hi_lo.hi = left,
+            0x13 if instruction & 0x001f_ffc0 == 0 => self.hi_lo.lo = left,
+            0x18 | 0x19 if instruction & 0x0000_ffc0 == 0 => {
+                let left = word_operand(left).ok_or(unsupported)?;
+                let right = word_operand(right).ok_or(unsupported)?;
+                let product = if funct == 0x18 {
+                    (i64::from(left as i32) * i64::from(right as i32)) as u64
+                } else {
+                    u64::from(left) * u64::from(right)
+                };
+                self.hi_lo.hi = sign_extend_word((product >> 32) as u32);
+                self.hi_lo.lo = sign_extend_word(product as u32);
+            }
+            0x1c | 0x1d if instruction & 0x0000_ffc0 == 0 => {
+                let product = if funct == 0x1c {
+                    (i128::from(left as i64) * i128::from(right as i64)) as u128
+                } else {
+                    u128::from(left) * u128::from(right)
+                };
+                self.hi_lo.hi = (product >> 64) as u64;
+                self.hi_lo.lo = product as u64;
+            }
+            _ => return Err(unsupported),
+        }
         Ok(InstructionFlow::Sequential)
     }
 
