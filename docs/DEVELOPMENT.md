@@ -10,8 +10,9 @@ and implementation choices.
 The Cargo workspace contains `crates/pinch64-core` for shared guest machine
 code and `crates/pinch64-headless` for the command-line adapter. The adapter
 links the core. Files, command arguments and result presentation belong to the
-adapter. The workspace uses the standard library and has no external Cargo
-packages. `Cargo.lock` tracks the resolved workspace graph.
+adapter. `Cargo.lock` tracks the workspace graph, including the `sha2` package
+used to fingerprint canonical diagnostic state. The first build downloads the
+locked Rust crates from crates.io.
 
 Use Rustup from [the official Rust installer](https://rustup.rs/). On Linux, the
 native GNU build uses a C linker driver (`cc`), binutils, and the host C library
@@ -26,8 +27,8 @@ For a new Linux environment, install Rustup noninteractively with
 `rustup toolchain install --no-self-update` installs the Rust version, Cargo,
 rustfmt, and Clippy selected by
 `rust-toolchain.toml`. First-time setup needs access to the Rustup installer and
-`static.rust-lang.org`. After installation, the current locked build also works
-with Cargo's `--offline` flag.
+`static.rust-lang.org`. After acquiring the toolchain and locked dependencies,
+repeat the build with Cargo's `--offline` flag.
 
 ```sh
 rustup toolchain install --no-self-update
@@ -114,6 +115,33 @@ dependency from M0-01 to the later diagnostic packages, no required demonstratio
 on every AI provider, and no repeated cold setup on every PR. Recheck the affected
 setup when its inputs change. Record the actual host, commit, commands, results,
 and remaining limits in the existing PR/issue.
+
+### Reference stepping and restoration
+
+```sh
+cargo test --locked -p pinch64-core --test reference
+```
+
+The first-party directed program is encoded in the test as documented MIPS
+instruction words. The test runs its KSEG1 branch and integer load/store path,
+records two inputs at its live delay slot, and verifies completion, direct state
+observations, repeatability, and restored continuation. It also exercises
+before-effect exits for an unaligned store and a missing instruction.
+
+For a direct-load case use `Machine::load_test_program` with aligned big-endian
+program bytes and an aligned KSEG1 entry within them. The initial modeled RAM
+window is physical `0x0000` through `0x3fff`. Call `Machine::run` with a full
+virtual stop PC and an instruction budget. Inspect the actual exit, retired
+work, CPU fields and physical RAM. The loader sets up just the diagnostic
+subset. Cartridge boot, exception delivery, caches, other devices, and cycle
+accuracy follow in later work.
+
+The interpreter covers LUI, ORI, ADDIU, ADDU, NOR, SLL, SRL, SRA, SLT, SLTU,
+SW, SB, LW, LB, LBU, BNE, and BEQ. Instruction and word operations follow MIPS IV
+Instruction Set rev. 3.2 Appendix A, with KSEG1 and big-endian behavior scoped
+by NEC VR4300 User's Manual U10504EJ7V0UM00 §§1.4.4, 3.2.3, and 5.2.6. The
+covered load/store/fetch range is the checked RAM window. The reference backend
+returns an explicit exit for instructions or addresses outside its subset.
 
 ### Instructions, capabilities, and handoff
 

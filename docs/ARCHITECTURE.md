@@ -170,9 +170,24 @@ The direct diagnostic stops at that exit. COP0 exception delivery belongs to
 a later slice. An unmapped address or unsupported instruction exits before
 that instruction has effects. Unavailable optimized coverage or a rejected
 assumption preserves the same boundary so the reference backend can continue
-where supported. The M0 code defines the exit contract for these future
-backends. The snapshot harness in M0-03 will retain this state as an in-memory
-value, with no external snapshot schema in M0-02.
+where supported. The M0 code defines the exit contract for these future backends. The snapshot
+harness retains the CPU fields and full RAM window as an in-memory value for
+this core build.
+
+The optional diagnostic fingerprint is SHA-256 of this byte sequence, in order:
+
+1. The literal ASCII `pinch64/m0-state/v1` and one zero byte.
+2. Next virtual PC and retirement position, as two big-endian `u64`s.
+3. GPRs r0–r31 in index order, as big-endian `u64`s.
+4. A byte `0` if no delay slot is pending. Otherwise byte `1`, then the branch
+   PC and post-slot resume PC as big-endian `u64`s.
+5. Exactly `0x4000` RAM bytes, in ascending physical address order from zero.
+
+Callers compare explicit required observations. The fingerprint aids divergence
+checks and uses its own encoding tag. Snapshot restoration uses the in-memory
+value. A trace, execution budget, external input record, and host timing stay
+with the caller. Apply a recorded test byte at its retirement boundary in the
+original order at that time. The applied byte becomes part of canonical RAM.
 
 ## Memory, code and execution
 

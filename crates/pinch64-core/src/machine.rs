@@ -75,7 +75,7 @@ pub struct Machine {
 }
 
 impl Machine {
-    const TEST_RAM_BYTES: usize = 0x4000;
+    pub(crate) const TEST_RAM_BYTES: usize = 0x4000;
 
     /// Create the direct-test reset state at the supplied entry PC.
     pub fn new(entry: VirtualAddress) -> Self {
