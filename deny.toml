@@ -9,8 +9,11 @@ all-features = false
 no-default-features = false
 
 [advisories]
-# RustSec vulnerabilities, unsound and unmaintained notices fail the check by
-# default. An exception needs an entry here with the advisory id and a reason.
+# RustSec vulnerabilities always fail. Unsound and unmaintained notices default
+# to direct dependencies only; check them across the whole graph. An exception
+# needs an entry here with the advisory id and a reason.
+unsound = "all"
+unmaintained = "all"
 yanked = "deny"
 ignore = []
 
@@ -29,13 +32,17 @@ confidence-threshold = 0.93
 exceptions = []
 
 [licenses.private]
-# Check the workspace crates too: they must stay GPL-3.0-or-later.
+# Check unpublished crates against the same allow-list. GPL-3.0-or-later for the
+# workspace crates is contributor policy; this list does not enforce it.
 ignore = false
 
 [bans]
 # Duplicate versions are reported for investigation, not banned by count.
 multiple-versions = "warn"
 wildcards = "deny"
+# Unversioned path dependencies of unpublished crates are allowed. cargo-deny
+# does not restrict them to the workspace; keeping path dependencies inside the
+# workspace is contributor policy.
 allow-wildcard-paths = true
 highlight = "all"
 deny = []

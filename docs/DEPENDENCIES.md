@@ -92,19 +92,26 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 
 - **Core boundary.** `pinch64-core` depends only on `sha2`. Its transitives are
   `digest`, `block-buffer`, `crypto-common`, `hybrid-array`, `typenum`,
-  `cfg-if` and `cpufeatures`, which pulls `libc` for CPU feature detection
-  only on AArch64 Linux, Android and Apple targets and on LoongArch64 Linux.
-  Command, encoding and UI crates stay in the adapter.
+  `cfg-if` and, on AArch64, x86 and x86-64 only, `cpufeatures`. On AArch64
+  Linux (GNU and musl), Android and Apple targets, `cpufeatures` adds `libc` for
+  CPU feature detection. Other targets, including LoongArch64 and RISC-V, select
+  neither. Command, encoding and UI crates stay in the adapter.
 - **Proc-macro inputs (headless only).** `clap_derive` and `serde_derive` run at
   build time through `syn`, `quote`, `proc-macro2` and `unicode-ident`.
 - **Build scripts.** `libc`, `proc-macro2`, `quote`, `serde`, `serde_core`,
-  `serde_json` and `zmij` have build scripts. Each was inspected: they probe
-  versions of the compiler and, for `libc`, of `freebsd-version` or `emcc` on
-  those hosts only, then emit `cfg` flags. No crate declares `links`, builds C
-  code or bundles a native library.
+  `serde_json` and `zmij` have build scripts. Each was inspected:
+  - `quote`, `zmij`, `serde` and `serde_core` query the compiler version.
+    `serde`, `serde_core` and `serde_json` also generate a Rust `private.rs`,
+    and `serde_json` a `private_test.rs`, in their build output directory.
+  - `proc-macro2` compiles its shipped Rust probe files with the compiler to
+    detect proc-macro features.
+  - `libc` reads target configuration. It runs `freebsd-version` or `emcc` only
+    for FreeBSD or Emscripten targets, which no adopted target selects.
+  - All of them emit `cfg` flags. None compiles C, links a native library, or
+    declares `links`, and no crate bundles native code.
 - **Licenses.** Every package is `MIT OR Apache-2.0`, except `memchr`
   (`Unlicense OR MIT`), `zmij` (`MIT`) and `unicode-ident` (adds `Unicode-3.0`).
-  The workspace crates are GPL-3.0-or-later. No third-party source is vendored
+  The workspace crates are GPL-3.0-or-later by contributor policy. No third-party source is vendored
   or patched, and no `[patch]` or git source exists.
 
 ### Policy check
@@ -113,10 +120,16 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 as the single advisory, license, source and ban check. It covers:
 
 - every target, not just the build host;
-- RustSec vulnerability, unsound and unmaintained notices, plus yanked crates;
-- a license allow-list limited to the licenses actually present;
+- RustSec vulnerability, unsound and unmaintained notices across the whole
+  graph (`unsound` and `unmaintained` set to `all`; cargo-deny's default checks
+  only direct dependencies), plus yanked crates;
+- a license allow-list limited to the licenses actually present, applied to
+  workspace crates too. It admits `GPL-3.0-or-later` for any crate; keeping the
+  workspace crates under it is contributor policy, not a scanner rule;
 - crates.io as the only source;
-- no wildcard requirements outside workspace paths.
+- no wildcard version requirements on registry crates. cargo-deny allows
+  unversioned path dependencies of unpublished crates wherever they point;
+  keeping path dependencies inside the workspace is contributor policy.
 
 Duplicate versions warn for investigation rather than being banned by count.
 The configuration has no exceptions. Install the tool with
@@ -135,9 +148,9 @@ crate dependencies. As a negative check, removing `MIT` from the allow-list made
 license check fail, and so did emptying `allow-registry` for the sources check.
 
 The advisory check downloads the database, so its result depends on the date.
-It must also run when `Cargo.lock` is unchanged. The required-CI step and a
-recurring advisory check are coordinated with the CI owner under #20. Until
-they land, run the commands above when dependencies change.
+It must also run when `Cargo.lock` is unchanged. A required-CI step and a
+weekly scheduled run are proposed separately by the CI owner in #58. Until a
+hosted check is in place, run the commands above when dependencies change.
 
 ### Toolchain and inputs outside Cargo
 
