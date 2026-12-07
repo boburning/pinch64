@@ -199,7 +199,9 @@ order at a deterministic event boundary, persistence across further
 retirements, and acknowledgement after restore. Expectations follow NEC
 VR4300 §§6.3.3–6.3.4 and the profile's retirement-based test clock.
 The [nemu64-test Compare source](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/compare.rs)
-provides a cross-check for future and past Compare values.
+cross-checks the future-match rule. Its past-target pending assertion
+samples only when Count is below the past target. Pinch64's directed case
+reads Cause directly after writing a past Compare value.
 
 ### Cartridge image inspection
 
