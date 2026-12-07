@@ -79,6 +79,22 @@ impl Machine {
             0 => {
                 return self.special(instruction, rs, base, target);
             }
+            0x01 => {
+                let taken = match rt {
+                    0x00 | 0x02 | 0x10 | 0x12 => (base as i64) < 0, // BLTZ family
+                    0x01 | 0x03 | 0x11 | 0x13 => (base as i64) >= 0, // BGEZ family
+                    _ => return Err(unsupported),
+                };
+                let link = rt & 0x10 != 0;
+                if link && rs == 31 {
+                    return Err(unsupported);
+                }
+                let flow = self.conditional_branch(taken, rt & 2 != 0, signed, unsupported)?;
+                if link {
+                    self.write_register(31, self.cpu.pc.0.wrapping_add(8));
+                }
+                return Ok(flow);
+            }
             0x02 | 0x03 => {
                 let pc = self.cpu.pc.0;
                 // The region bits come from the delay slot's PC.
@@ -90,17 +106,13 @@ impl Machine {
                 }
                 return Ok(InstructionFlow::Delayed(delay));
             }
-            0x04 | 0x05 => {
-                let taken = (base == target) == (opcode == 0x04);
-                let pc = self.cpu.pc;
-                let resume_pc = if taken {
-                    pc.0.wrapping_add(4).wrapping_add_signed(signed * 4)
-                } else {
-                    pc.0.wrapping_add(8)
-                };
-                return self
-                    .delay_slot(resume_pc, unsupported)
-                    .map(InstructionFlow::Delayed);
+            0x04 => return self.conditional_branch(base == target, false, signed, unsupported),
+            0x05 => return self.conditional_branch(base != target, false, signed, unsupported),
+            0x06 if rt == 0 => {
+                return self.conditional_branch(base as i64 <= 0, false, signed, unsupported);
+            }
+            0x07 if rt == 0 => {
+                return self.conditional_branch(base as i64 > 0, false, signed, unsupported);
             }
             0x09 => {
                 let word = word_operand(base).ok_or(unsupported)?;
@@ -110,10 +122,14 @@ impl Machine {
             0x0d => base | u64::from(immediate),
             0x0f if rs == 0 => sign_extend_word(u32::from(immediate) << 16),
             0x10 => return self.cop0_instruction(instruction, rt, unsupported),
-            0x14 => return self.branch_likely(base == target, signed, unsupported),
-            0x15 => return self.branch_likely(base != target, signed, unsupported),
-            0x16 if rt == 0 => return self.branch_likely(base as i64 <= 0, signed, unsupported),
-            0x17 if rt == 0 => return self.branch_likely(base as i64 > 0, signed, unsupported),
+            0x14 => return self.conditional_branch(base == target, true, signed, unsupported),
+            0x15 => return self.conditional_branch(base != target, true, signed, unsupported),
+            0x16 if rt == 0 => {
+                return self.conditional_branch(base as i64 <= 0, true, signed, unsupported);
+            }
+            0x17 if rt == 0 => {
+                return self.conditional_branch(base as i64 > 0, true, signed, unsupported);
+            }
             0x20 | 0x24 => {
                 let range = self.access_range(address, 1, Access::Load)?;
                 let byte = self.ram[range.start];
@@ -217,6 +233,11 @@ impl Machine {
                     .delay_slot(left, unsupported)
                     .map(InstructionFlow::Delayed);
             }
+            0x09 if instruction & 0x001f_07c0 == 0 && rs != rd => {
+                let delay = self.delay_slot(left, unsupported)?;
+                self.write_register(rd, self.cpu.pc.0.wrapping_add(8));
+                return Ok(InstructionFlow::Delayed(delay));
+            }
             0x21 if shift == 0 => {
                 let left = word_operand(left).ok_or(unsupported)?;
                 let right = word_operand(right).ok_or(unsupported)?;
@@ -234,25 +255,25 @@ impl Machine {
         Ok(InstructionFlow::Sequential)
     }
 
-    fn branch_likely(
+    fn conditional_branch(
         &self,
         taken: bool,
+        likely: bool,
         offset: i64,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        let target = self
-            .cpu
-            .pc
-            .0
-            .wrapping_add(4)
-            .wrapping_add_signed(offset * 4);
-        let slot = self.delay_slot(target, unsupported)?;
-        if taken {
-            Ok(InstructionFlow::Delayed(slot))
+        let pc = self.cpu.pc.0;
+        let fall_through = pc.wrapping_add(8);
+        let resume_pc = if taken {
+            pc.wrapping_add(4).wrapping_add_signed(offset * 4)
         } else {
-            Ok(InstructionFlow::Redirect(VirtualAddress(
-                self.cpu.pc.0.wrapping_add(8),
-            )))
+            fall_through
+        };
+        let slot = self.delay_slot(resume_pc, unsupported)?;
+        if likely && !taken {
+            Ok(InstructionFlow::Redirect(VirtualAddress(fall_through)))
+        } else {
+            Ok(InstructionFlow::Delayed(slot))
         }
     }
 

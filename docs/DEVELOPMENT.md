@@ -160,6 +160,15 @@ for boundary observation, restore and fault reporting. An untaken branch
 annuls the slot, so the next retirement is at PC+8. Check both paths with
 `cargo test --locked -p pinch64-core --test reference branch_likely`.
 
+The reference signed branches cover BLEZ/BGTZ and the REGIMM
+BLTZ/BGEZ families, including likely and link forms. A REGIMM link
+writes GPR 31 before the slot, even on a fall-through or annulled path.
+JALR writes its selected link register and executes the slot before
+transferring. See MIPS IV rev. 3.2 Appendix A and NEC VR4300 User's Manual
+U10504EJ7V0UM00 chapter 16. The directed `reference` tests cover both
+paths, full-width predicates, indirect call/return and before-effect
+exits for uncovered encodings and non-restartable register overlaps.
+
 The COP0 address-error test profile exercises exception entry, guest handler
 fetch and ERET with `cargo test --locked -p pinch64-core --test cop0_address_error`.
 The source is NEC VR4300 User's Manual U10504EJ7V0UM00 §§5.2, 5.4.6,

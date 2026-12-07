@@ -314,3 +314,157 @@ fn branch_likely_annuls_a_fault_only_on_the_untaken_path() {
         }
     }
 }
+
+#[test]
+fn signed_branches_and_links_resolve_before_their_slots() {
+    // MIPS IV rev. 3.2 Appendix A. Each branch tests r1, targets PC+12,
+    // and writes r31=PC+8 on its link form even when the branch falls through.
+    // The likely forms annul only an untaken slot.
+    for (instruction, source, taken, likely, link) in [
+        (0x1820_0002, 0, true, false, false), // blez r1, +2
+        (0x1820_0002, 1, false, false, false),
+        (0x1c20_0002, 1, true, false, false), // bgtz r1, +2
+        (0x1c20_0002, 0xffff, false, false, false),
+        (0x0420_0002, 0xffff, true, false, false), // bltz r1, +2
+        (0x0421_0002, 0, true, false, false),      // bgez r1, +2
+        (0x0422_0002, 0, false, true, false),      // bltzl r1, +2
+        (0x0423_0002, 0, true, true, false),       // bgezl r1, +2
+        (0x0430_0002, 0xffff, true, false, true),  // bltzal r1, +2
+        (0x0430_0002, 1, false, false, true),
+        (0x0431_0002, 0xffff, false, false, true), // bgezal r1, +2
+        (0x0431_0002, 1, true, false, true),
+        (0x0432_0002, 1, false, true, true), // bltzall r1, +2
+        (0x0432_0002, 0xffff, true, true, true),
+        (0x0433_0002, 0, true, true, true), // bgezall r1, +2
+        (0x0433_0002, 0xffff, false, true, true),
+    ] {
+        let program = encode(&[
+            0x2401_0000 | source, // addiu r1, zero, source
+            instruction,
+            0x03e0_1025, // or r2, ra, zero (observe the link in the slot)
+            0,
+            0,
+        ]);
+        let mut machine = Machine::load_test_program(LOAD, ENTRY, &program).unwrap();
+        assert_eq!(
+            machine.run(request(None, 2)),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 2
+            },
+            "instruction {instruction:#010x}, source {source:#06x}"
+        );
+        let expected_link = if link { ENTRY.0 + 12 } else { 0 };
+        assert_eq!(machine.observe_cpu().register(31), Some(expected_link));
+        let resume = VirtualAddress(ENTRY.0 + if taken { 16 } else { 12 });
+        let annulled = likely && !taken;
+        let slot = (!annulled).then_some(DelaySlot {
+            branch_pc: VirtualAddress(ENTRY.0 + 4),
+            resume_pc: resume,
+        });
+        assert_eq!(machine.observe_cpu().delay_slot, slot);
+        assert_eq!(
+            machine.observe_cpu().pc,
+            if annulled {
+                resume
+            } else {
+                VirtualAddress(ENTRY.0 + 8)
+            }
+        );
+        assert_eq!(
+            machine.run(request(Some(resume), 1)),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: u64::from(!annulled)
+            }
+        );
+        assert_eq!(
+            machine.observe_cpu().register(2),
+            Some(if annulled { 0 } else { expected_link })
+        );
+    }
+}
+
+#[test]
+fn jalr_writes_its_selected_link_register_and_returns() {
+    // JALR at PC+8 links into r5, exposes the value to its slot and runs
+    // the call target. JR returns to the instruction following the slot.
+    let program = encode(&[
+        0x3c01_a000, // lui r1, $a000
+        0x3421_1018, // ori r1, r1, $1018
+        0x0020_2809, // jalr r5, r1
+        0x00a0_1025, // or r2, r5, zero
+        0,
+        0,
+        0x00a0_0008, // jr r5
+        0x2403_002a, // addiu r3, zero, 42
+    ]);
+    let mut machine = Machine::load_test_program(LOAD, ENTRY, &program).unwrap();
+    let return_pc = VirtualAddress(ENTRY.0 + 16);
+    assert_eq!(
+        machine.run(request(Some(return_pc), 6)),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 6
+        }
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(return_pc.0));
+    assert_eq!(cpu.register(3), Some(42));
+    assert_eq!(cpu.register(5), Some(return_pc.0));
+    assert_eq!(cpu.register(31), Some(0));
+}
+
+#[test]
+fn unsupported_link_encodings_preserve_the_current_boundary() {
+    for (prefix, word) in [
+        ([0, 0], 0x07f1_0001),           // bgezal ra, +1 (undefined source)
+        ([0, 0], 0x0020_0809),           // jalr r1, r1 (undefined overlap)
+        ([0, 0], 0x0021_2809),           // malformed JALR (rt field)
+        ([0, 0x1000_0001], 0x0411_0001), // bgezal zero in a live slot
+        ([0, 0x1000_0001], 0x0020_2809), // jalr r5, r1 in a live slot
+    ] {
+        let program = encode(&[prefix[0], prefix[1], word]);
+        let mut machine = Machine::load_test_program(LOAD, ENTRY, &program).unwrap();
+        assert_eq!(
+            machine.run(request(None, 2)).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let before = machine.observe_cpu();
+        assert_eq!(
+            machine.run(request(None, 1)),
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word },
+                retired: 0
+            }
+        );
+        assert_eq!(machine.observe_cpu(), before);
+    }
+}
+
+#[test]
+fn signed_branch_uses_the_full_register_width() {
+    let program = encode(&[
+        0x3c01_a000, // lui r1, $a000
+        0xdc28_1018, // ld r8, $1018(r1)
+        0x0500_0002, // bltz r8, +2 (positive in 64 bits, negative in 32)
+        0x2402_002a, // addiu r2, zero, 42 (non-likely slot)
+        0,
+        0,
+        0x0000_0001, // data: high word
+        0x8000_0000, // data: low word
+    ]);
+    let mut machine = Machine::load_test_program(LOAD, ENTRY, &program).unwrap();
+    assert_eq!(
+        machine.run(request(Some(VirtualAddress(ENTRY.0 + 16)), 4)),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 4
+        }
+    );
+    assert_eq!(
+        machine.observe_cpu().register(8),
+        Some(0x0000_0001_8000_0000)
+    );
+    assert_eq!(machine.observe_cpu().register(2), Some(42));
+}
