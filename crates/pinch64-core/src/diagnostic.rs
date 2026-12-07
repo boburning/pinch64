@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::sp_memory::SpLocalMemory;
 use crate::{CartridgeImage, CpuObservation, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -33,6 +34,7 @@ pub struct Snapshot {
     devices: Option<crate::m1::Devices>,
     cop0: Option<crate::cop0::Cop0>,
     cartridge: Option<Arc<CartridgeImage>>,
+    sp_memory: Option<SpLocalMemory>,
 }
 
 impl Machine {
@@ -86,6 +88,7 @@ impl Machine {
         let mut machine = Self::new(entry);
         machine.cop0 = Some(crate::cop0::Cop0::default());
         machine.cartridge = Some(Arc::new(cartridge));
+        machine.sp_memory = Some(SpLocalMemory::default());
         Ok(machine)
     }
 
@@ -149,6 +152,7 @@ impl Machine {
             devices: self.devices.clone(),
             cop0: self.cop0,
             cartridge: self.cartridge.clone(),
+            sp_memory: self.sp_memory.clone(),
         }
     }
 
@@ -158,13 +162,14 @@ impl Machine {
         self.devices.clone_from(&snapshot.devices);
         self.cop0 = snapshot.cop0;
         self.cartridge.clone_from(&snapshot.cartridge);
+        self.sp_memory.clone_from(&snapshot.sp_memory);
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         let tag: &[u8] = if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v1\0"
+            b"pinch64/cartridge-test-state/v2\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v1\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
@@ -200,6 +205,9 @@ impl Machine {
         }
         if let Some(cartridge) = &self.cartridge {
             hash.update(cartridge.sha256());
+        }
+        if let Some(memory) = &self.sp_memory {
+            hash.update(memory.bytes());
         }
         hash.finalize().into()
     }

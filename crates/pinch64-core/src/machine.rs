@@ -85,6 +85,7 @@ pub struct Machine {
     pub(crate) devices: Option<crate::m1::Devices>,
     pub(crate) cop0: Option<crate::cop0::Cop0>,
     pub(crate) cartridge: Option<std::sync::Arc<crate::CartridgeImage>>,
+    pub(crate) sp_memory: Option<crate::sp_memory::SpLocalMemory>,
 }
 
 impl Machine {
@@ -108,6 +109,7 @@ impl Machine {
             devices: (ram_bytes == Self::M1_RAM_BYTES).then(crate::m1::Devices::default),
             cop0: None,
             cartridge: None,
+            sp_memory: None,
         }
     }
 

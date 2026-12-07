@@ -14,6 +14,7 @@ mod execution;
 mod m1;
 mod machine;
 mod reference;
+mod sp_memory;
 
 pub use cartridge::{
     CARTRIDGE_ROM_MAX_BYTES, CartridgeHeader, CartridgeImage, CartridgeImageError,

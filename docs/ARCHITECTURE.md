@@ -223,9 +223,16 @@ and doubleword transactions require separate qualification. This profile
 keeps the retirement coordinate for ordering and leaves PI timing, DMA
 and normal PIF/CIC boot to their own slices.
 
-The in-memory snapshot shares the immutable ROM object. The state fingerprint
-uses the kernel test field order, the tag `pinch64/cartridge-test-state/v1`
-plus a zero byte, and the canonical ROM SHA-256 appended after EPC.
+The cartridge profile includes separate 4 KiB SP DMEM and IMEM banks.
+Uncached aligned CPU word fetches, loads and stores use the same local bytes
+through all mirrors in the physical range `0x04000000–0x0403ffff`.
+Bit 12 selects the bank and bits 13–17 select the mirror. SP register,
+other access widths, RSP execution and contention remain outside this profile.
+
+The in-memory snapshot shares immutable ROM and copies mutable SP local
+memory. The state fingerprint uses the kernel test field order and tag
+`pinch64/cartridge-test-state/v2` plus a zero byte. It appends the canonical
+ROM SHA-256 after EPC, followed by DMEM and IMEM in guest byte order.
 
 ### M1 direct-load diagnostic
 

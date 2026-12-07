@@ -310,6 +310,13 @@ impl Machine {
         {
             return Ok(value);
         }
+        if let Some(value) = self
+            .sp_memory
+            .as_ref()
+            .and_then(|memory| memory.read_word(physical))
+        {
+            return Ok(value);
+        }
         if access == Access::Load
             && let Some(value) = self
                 .devices
@@ -326,6 +333,11 @@ impl Machine {
         let physical = self.access_address(address, 4, access)?;
         if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
             self.ram[range].copy_from_slice(&value.to_be_bytes());
+            return Ok(());
+        }
+        if let Some(memory) = self.sp_memory.as_mut()
+            && memory.write_word(physical, value)
+        {
             return Ok(());
         }
         if let Some(devices) = self.devices.as_mut()

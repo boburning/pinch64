@@ -214,6 +214,14 @@ The authored test uses unfetched header/IPL3 bytes and verifies both uncached
 kernel aliases, complete-range reads, before-effect exits for unsupported
 widths and writes, and snapshot continuation with the same content identity.
 
+`cargo test --locked -p pinch64-core --test sp_local_memory` runs a cartridge
+test that installs CPU instructions in DMEM and calls them through the
+uncached mapping. It checks mirror access, IMEM isolation and replay from a
+live delay slot. The aperture and access scope follow N64brew
+[RSP Interface](https://n64brew.dev/wiki/Reality_Signal_Processor/Interface?oldid=5376)
+and [Memory Map](https://n64brew.dev/wiki/Memory_map?oldid=5763). The test
+does not run an RSP or PIF program.
+
 ### Diagnostic cases and results
 
 ```sh
