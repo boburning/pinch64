@@ -5,23 +5,24 @@ name: Project status
 # status owner. See docs/DEVELOPMENT.md#project-status-labels.
 on:
   issues:
-    types: [labeled]
+    types: [labeled, closed]
 
 permissions:
   issues: write
 
-# Serialize status runs per issue. A newer pending run replaces an older one, and
-# each run recomputes the newest requested status from the issue's labels and
-# history, so the last run converges on the final state. Other labels get a
-# unique group so they cannot cancel a pending status run.
+# Serialize label and closure runs per issue. A newer pending run replaces an
+# older one and reads the live issue state. Unrelated labels use unique groups
+# so they cannot cancel a pending status run.
 concurrency:
-  group: project-status-${{ github.event.issue.number }}-${{ startsWith(github.event.label.name, 'status:') && 'status' || github.run_id }}
+  group: project-status-${{ github.event.issue.number }}-${{ (github.event.action == 'closed' || startsWith(github.event.label.name, 'status:')) && 'status' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   sync:
     name: Sync Project status
-    if: startsWith(github.event.label.name, 'status:')
+    if: >-
+      startsWith(github.event.label.name, 'status:') ||
+      (github.event.action == 'closed' && contains(format(',{0}', join(github.event.issue.labels.*.name, ',')), ',status:'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     # PROJECT_TOKEN lives in this environment, which only main may use, so
@@ -35,7 +36,7 @@ jobs:
       ISSUE_NODE_ID: ${{ github.event.issue.node_id }}
       TRIGGER_LABEL: ${{ github.event.label.name }}
     steps:
-      - name: Apply the newest status label to the Project
+      - name: Reconcile the issue status on the Project
         shell: bash
         env:
           ISSUES_TOKEN: ${{ github.token }}
@@ -49,47 +50,53 @@ jobs:
             exit 1
           fi
 
-          # The newest status label still on the issue wins; older ones are removed.
-          current="$(GH_TOKEN="${ISSUES_TOKEN}" gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/labels?per_page=100" \
-            --jq '.[].name | select(startswith("status:"))')"
-          # A command substitution, unlike a process substitution, stops the step
-          # when any page of the history fails to load.
-          history="$(GH_TOKEN="${ISSUES_TOKEN}" gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/events?per_page=100" \
-            --jq '.[] | select(.event == "labeled") | .label.name | select(startswith("status:"))')"
-          if grep -Fxq -- "${TRIGGER_LABEL}" <<<"${current}" && ! grep -Fxq -- "${TRIGGER_LABEL}" <<<"${history}"; then
-            echo "::error::The label history does not yet include ${TRIGGER_LABEL}; re-run this job."
-            exit 1
-          fi
+          issue_url="repos/${REPO}/issues/${ISSUE_NUMBER}"
+          issue="$(GH_TOKEN="${ISSUES_TOKEN}" gh api "${issue_url}")"
+          current="$(jq -r '.labels[].name | select(startswith("status:"))' <<<"${issue}")"
+          state="$(jq -er '.state | select(. == "open" or . == "closed")' <<<"${issue}")"
+
+          prune_labels() {
+            while IFS= read -r name; do
+              if [[ -n "${name}" && "${name}" != "${chosen}" ]]; then
+                # shellcheck disable=SC2016
+                encoded="$(jq -rn --arg v "${name}" '$v | @uri')"
+                GH_TOKEN="${ISSUES_TOKEN}" gh api -X DELETE "${issue_url}/labels/${encoded}" > /dev/null
+                echo "Removed status label ${name}."
+              fi
+            done <<<"${current}"
+          }
+
           chosen=""
-          while IFS= read -r name; do
-            if [[ -n "${name}" ]] && grep -Fxq -- "${name}" <<<"${current}"; then
-              chosen="${name}"
-            fi
-          done <<<"${history}"
-          if [[ -z "${chosen}" ]]; then
-            echo "No status label remains on #${ISSUE_NUMBER}; nothing to apply."
-            exit 0
-          fi
-
-          case "${chosen}" in
-            status:ready) option="Ready" ;;
-            status:in-progress) option="In progress" ;;
-            status:review) option="Review" ;;
-            status:verification) option="Verification" ;;
-            *)
-              echo "::error::Unknown label '${chosen}'. Use status:ready, status:in-progress, status:review, or status:verification."
+          if [[ "${state}" == "closed" ]]; then
+            option="Done"
+          else
+            # A command substitution stops the step if any history page fails.
+            history="$(GH_TOKEN="${ISSUES_TOKEN}" gh api --paginate "${issue_url}/events?per_page=100" \
+              --jq '.[] | select(.event == "labeled") | .label.name | select(startswith("status:"))')"
+            if grep -Fxq -- "${TRIGGER_LABEL}" <<<"${current}" && ! grep -Fxq -- "${TRIGGER_LABEL}" <<<"${history}"; then
+              echo "::error::The label history does not yet include ${TRIGGER_LABEL}; re-run this job."
               exit 1
-              ;;
-          esac
-
-          while IFS= read -r name; do
-            if [[ -n "${name}" && "${name}" != "${chosen}" ]]; then
-              # shellcheck disable=SC2016
-              encoded="$(jq -rn --arg v "${name}" '$v | @uri')"
-              GH_TOKEN="${ISSUES_TOKEN}" gh api -X DELETE "repos/${REPO}/issues/${ISSUE_NUMBER}/labels/${encoded}" > /dev/null
-              echo "Removed superseded label ${name}."
             fi
-          done <<<"${current}"
+            while IFS= read -r name; do
+              if [[ -n "${name}" ]] && grep -Fxq -- "${name}" <<<"${current}"; then
+                chosen="${name}"
+              fi
+            done <<<"${history}"
+            case "${chosen}" in
+              status:ready) option="Ready" ;;
+              status:in-progress) option="In progress" ;;
+              status:review) option="Review" ;;
+              status:verification) option="Verification" ;;
+              "")
+                echo "No status label remains on #${ISSUE_NUMBER}; nothing to apply."
+                exit 0
+                ;;
+              *)
+                echo "::error::Unknown label '${chosen}'. Use status:ready, status:in-progress, status:review, or status:verification."
+                exit 1
+                ;;
+            esac
+          fi
 
           # shellcheck disable=SC2016
           project="$(GH_TOKEN="${PROJECT_TOKEN}" gh api graphql \
@@ -120,6 +127,11 @@ jobs:
                 node(id: $issue) { ... on Issue { projectItems(first: 100) { nodes { id project { id } } } } }
               }' | jq -r --arg p "${project_id}" '.data.node.projectItems.nodes[]? | select(.project.id == $p) | .id')"
           if [[ -z "${item_id}" ]]; then
+            if [[ "${state}" == "closed" ]]; then
+              prune_labels
+              echo "Closed issue #${ISSUE_NUMBER} has no card on Project ${PROJECT_NUMBER}."
+              exit 0
+            fi
             # shellcheck disable=SC2016
             item_id="$(GH_TOKEN="${PROJECT_TOKEN}" gh api graphql \
               -f project="${project_id}" -f content="${ISSUE_NODE_ID}" -f query='
@@ -141,4 +153,5 @@ jobs:
                 }) { projectV2Item { id } }
               }' > /dev/null
 
+          prune_labels
           echo "Set #${ISSUE_NUMBER} to '${option}' on Project ${PROJECT_NUMBER}." | tee -a "$GITHUB_STEP_SUMMARY"
