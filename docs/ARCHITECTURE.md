@@ -220,6 +220,14 @@ their instruction width. The word operations retain the reference guard
 for sign-extended inputs. See NEC VR4300 U10504EJ7V0UM00 §6.4.15 and
 the individual instruction definitions.
 
+Big-endian LWL/LWR, LDL/LDR, SWL/SWR and SDL/SDR merge the selected byte
+lanes of canonical RAM and the register. LWL and complete LWR sign-extend
+the new word. Partial LWR preserves the upper 32 register bits, consistent
+with the 32-bit addressing entries in the NEC VR4300 tables and the
+[ares interpreter](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp).
+These operations translate the original unaligned byte address and keep
+the existing unsupported boundary outside RAM.
+
 DIV, DIVU, DDIV and DDIVU put the quotient in LO and the remainder in HI
 at retirement. Both word results sign-extend, including for DIVU. Signed
 division truncates toward zero. Minimum signed dividend divided by -1

@@ -2,7 +2,10 @@
 
 use crate::cop0::Cop0;
 use crate::tlb::Translation;
-use crate::{Access, DelaySlot, ExecutionExit, Machine, RunReport, RunRequest, VirtualAddress};
+use crate::{
+    Access, DelaySlot, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
+    VirtualAddress,
+};
 use std::ops::Range;
 
 enum InstructionFlow {
@@ -158,6 +161,20 @@ impl Machine {
                 return Ok(self.write_arithmetic_result(rt, value));
             }
             0x19 if self.cop0.is_some() => base.wrapping_add_signed(signed),
+            0x1a | 0x1b | 0x22 | 0x26 if self.cop0.is_some() => {
+                let width = if opcode >= 0x20 { 4 } else { 8 };
+                let left = matches!(opcode, 0x1a | 0x22);
+                let (memory, register) = self.merge_ranges(address, width, left, Access::Load)?;
+                let loads_word_sign = width == 4 && register.start == 4;
+                let mut bytes = target.to_be_bytes();
+                bytes[register].copy_from_slice(&self.ram[memory]);
+                let value = u64::from_be_bytes(bytes);
+                if loads_word_sign {
+                    sign_extend_word(value as u32)
+                } else {
+                    value
+                }
+            }
             0x20 | 0x24 => {
                 let range = self.access_range(address, 1, Access::Load)?;
                 let byte = self.ram[range.start];
@@ -187,6 +204,13 @@ impl Machine {
             0x29 => {
                 let range = self.access_range(address, 2, Access::Store)?;
                 self.ram[range].copy_from_slice(&(target as u16).to_be_bytes());
+                return Ok(InstructionFlow::Sequential);
+            }
+            0x2a | 0x2c..=0x2e if self.cop0.is_some() => {
+                let width = if matches!(opcode, 0x2a | 0x2e) { 4 } else { 8 };
+                let left = matches!(opcode, 0x2a | 0x2c);
+                let (memory, register) = self.merge_ranges(address, width, left, Access::Store)?;
+                self.ram[memory].copy_from_slice(&target.to_be_bytes()[register]);
                 return Ok(InstructionFlow::Sequential);
             }
             0x2b => {
@@ -534,6 +558,31 @@ impl Machine {
             return Ok(());
         }
         Err(ExecutionExit::UnsupportedAddress { address, access })
+    }
+
+    fn merge_ranges(
+        &mut self,
+        address: VirtualAddress,
+        width: usize,
+        left: bool,
+        access: Access,
+    ) -> Result<(Range<usize>, Range<usize>), ExecutionExit> {
+        // Translate the original byte address before choosing its aligned
+        // memory lanes. COP0 needs that address if translation faults.
+        let physical = self.access_address(address, 1, access)?;
+        let offset = physical.0 as usize & (width - 1);
+        let (start, length, register_start) = if left {
+            (physical, width - offset, 8 - width)
+        } else {
+            (
+                PhysicalAddress(physical.0 - offset as u32),
+                offset + 1,
+                7 - offset,
+            )
+        };
+        let memory = Self::ram_range(self.ram.len(), start, length)
+            .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
+        Ok((memory, register_start..register_start + length))
     }
 
     fn access_range(
