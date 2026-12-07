@@ -35,6 +35,14 @@ progress. Keep stable IDs when grouping related delivery. A material architectur
 change belongs in its issue and the relevant decision record. Ordinary reversible
 implementation within accepted scope does not need repeated owner approval.
 
+For the current phase, use the [PC-only required native verification scope](TESTING.md#current-host-verification-scope).
+Dependencies refer to the relevant completed PC behavior, not closure of every
+host's qualification. Record the PC acceptance and any deferred host evidence in
+the existing issue; continue dependent PC work even when a mixed-host issue stays
+open for later qualification. Do not request a Steam Deck, phone, SBC, or other
+native-device run as a condition of PC progress. Standard authorized CI remains
+available; this policy does not add a device lab or hosted-native runner requirement.
+
 Use Backlog → Ready → In progress → Review → Verification → Done. A PR describes
 the concrete problem, change, resulting behavior, actual verification, and limits.
 Link the owning issue. Use `Refs #…` until closure is warranted; do not let merge
@@ -101,8 +109,8 @@ For a material tradeoff, use the existing PR or issue to record:
 
 Keep this proportional: these are decision questions, not a new report, benchmark
 quota, or requirement to measure unrelated dimensions. Evidence needs follow the
-changed boundary and milestone. The Steam Deck development target does not turn
-early diagnostic work into full-speed gameplay qualification.
+changed boundary, milestone, and current host scope. Optional Steam Deck or future
+SBC investigations do not become current native-verification prerequisites.
 
 Involve the owner when a concrete proposal would change an accepted product
 promise: intentionally reduce default fidelity, drop an accepted host/feature,

@@ -6,7 +6,7 @@ This document summarizes the approved design in [Implementation Plan v1.5](IMPLE
 
 Pinch64 runs ordinary supported N64 cartridge images through one instance-owned Rust machine. Native compilation accelerates that machine; normal play does not require a decompilation, a recovered function map, or a separately compiled game port. Arbitrary RSP microcode runs through the modeled processor and device interfaces.
 
-Windows and Linux receive the first complete standalone workflows, alongside a first-class libretro core and headless tools. Actual ARM64 execution and Android integration begin early; complete Android product qualification follows desktop/libretro. Initial host scope is 64-bit. macOS, 64DD, netplay, additional systems, and broader enhancements remain expansion work.
+Windows and Linux remain the first complete standalone targets, alongside a first-class libretro core and headless tools. The current delivery path requires native verification only on the owner's PC and qualifies each actual OS/backend configuration separately. Preserve ARM64/Android portability early through suitable design, cross-builds and emulated checks; native qualification beyond the PC is optional for now and complete Android product qualification remains later work. Unverified hosts do not block PC milestones or release. Initial host scope is 64-bit. macOS, 64DD, netplay, additional systems, and broader enhancements remain expansion work.
 
 ## Engineering tradeoffs
 
@@ -29,7 +29,7 @@ Classify a material choice as an equivalent implementation optimization, a host 
 | Acceleration and ownership | Start with Cranelift demand JIT and measure it; a concrete limitation may trigger a bounded alternative experiment before qualification succeeds. D21 keeps qualified demand compilation and safe code lifetime ahead of optional reuse/preparation; extra production optimization tiers need measured benefit. Evaluate paraLLEl-RSP while retaining arbitrary-microcode coverage. Capability-specific SIMD and bounded justified unsafe/FFI are allowed. Share semantics across hosts; host implementations may differ. Asynchronous host/compiler work may proceed within ownership contracts; parallel guest CPU/RSP execution remains a later measured equivalence experiment. |
 | Complexity and diagnosis | Prefer removing redundant work, improving locality, safe batching, guarded reuse/specialization, and useful host capabilities before larger mechanisms. This is a heuristic, not a mandatory checklist. Start with clear ownership and justified copies; remove measured expensive copies safely. Use concrete modules, meaningful narrow wrappers, mature dependencies, ordinary CLI diagnostics and opt-in bounded traces. A localized complex optimization can earn its cost through evidence. |
 
-The [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) defines proportional evidence and decision authority. D23 adds no work package or early device/performance gate; existing D21/D22 staging and focused validation still apply.
+The [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) defines proportional evidence and decision authority. D23 adds no work package; D21/D22 mechanism ordering and focused validation still apply within each host scope. Its [current host policy](TESTING.md#current-host-verification-scope) replaces earlier cross-host milestone gates: PC-qualified behavior can advance while other-host qualification stays pending.
 
 ## Ownership
 

@@ -5,6 +5,38 @@ to support each claim. This document defines the strategy; no emulator or
 performance result exists merely because it appears in the plan. The bootstrap
 `Required` job checks repository hygiene. M0 introduces actual execution evidence.
 
+## Current host verification scope
+
+For the current phase, the owner's PC is the **only required native product
+verification environment**. No Steam Deck, other ARM64 machine, Android device,
+H700/RK3566 handheld, or other external host run is a prerequisite for routine
+implementation, merge, shared-milestone progression, or a release scoped to the
+qualified PC paths. The owner has a PC and Steam Deck; Steam Deck testing is
+optional, and no other test-device availability is assumed.
+
+Preserve portability through explicit contracts, capability checks, cross-builds,
+and useful simulated/emulated execution on the PC. Record compilation, emulated
+execution, actual native execution, adapter/driver checks, and performance as
+different evidence. Neither a cross-build nor a PC resource-limit experiment
+establishes native ARM64, handheld graphics, or handheld performance support.
+Standard already-authorized CI/build/test automation remains available; it does
+not create a requirement for another physical host or device lab.
+
+Qualify the OS, backend, driver, frontend, and workload actually exercised.
+Untested hosts remain unverified or experimental, and their native/performance
+claims await appropriate later evidence. Current PC acceptance can complete
+while that other-host qualification stays pending; downstream PC dependencies
+use the completed behavior. Do not count deferred checks as passes or require
+them to close before continuing PC work. Windows/Linux and ARM64/Android targets
+remain in the roadmap without an all-host release prerequisite.
+
+For unverified host-specific paths, keep production claims and default enablement
+within demonstrated coverage; use a qualified fallback or contain the path as
+experimental when needed. A known correctness or data-safety defect still needs
+repair or containment. Hardware unavailability does not waive that contract, and
+does not stop unrelated development. No extra device purchase or runner service
+is required by this scope.
+
 ## Choose the smallest useful boundary
 
 | Risk or contract | Preferred evidence |
@@ -22,7 +54,9 @@ Keep deep cases with the behavior owner. Add another layer when it exposes a
 distinct integration failure. Compilation does not prove execution; executing
 only a reference fallback does not qualify native code. A desktop diagnostic does
 not qualify Android lifecycle, and a mocked frontend does not qualify libretro
-negotiation. Cross-compilation does not substitute for actual early ARM64 checks.
+negotiation. Cross-compilation does not prove native ARM64 execution. The table
+describes evidence for the corresponding claim, under the current host scope;
+missing non-PC evidence leaves that claim pending without blocking PC work.
 
 ## Evidence and independent expectations
 
@@ -149,22 +183,24 @@ See [dependency updates](DEPENDENCIES.md#updates-and-verification).
 
 ### Development targets and release qualification
 
-D23 sets the available Steam Deck as the initial constrained x86-64 development
-target: aim for sustained intended **1× guest speed at qualified native resolution**
-on representative beta workloads. This target awaits implementation and measured
-qualification. It establishes neither a public minimum specification, an all-game
-guarantee, nor a Windows hardware floor.
+D23 targets sustained intended **1× guest speed at qualified native resolution**
+on representative workloads within the declared PC scope. The owner's reported
+development PC has a Ryzen 7 5700X, 32 GB RAM, and Radeon RX 9070 XT with 16 GB
+graphics memory. Record actual OS/driver/runtime settings per run. These are
+development resources, not published minimum specifications or measured results.
 
-| Available host | Development role | Qualification boundary |
+| Host or candidate | Development role | Qualification boundary |
 | --- | --- | --- |
-| User's Windows desktop | Primary Windows and discrete-GPU integration; performance headroom | Its success alone does not establish the constrained-host floor. |
-| Actual Steam Deck | Constrained CPU/integrated-GPU Linux target, memory pressure and sustained handheld behavior | Identify the tested model, power/runtime settings and workload; report whether the native-resolution 1× objective is met. |
-| Available real Android device | Early ARM64 execution, lifecycle, storage and surface integration | Sustained Android performance has a separate later product qualification; the current phone is not automatically its support floor. |
+| Owner's PC | Primary development, native execution, graphics, workflow and performance verification | Required native evidence is confined to this PC for now; scope results to its actual OS/backend configurations. |
+| Owned Steam Deck | Optional future handheld/Linux comparison | No mandatory run, benchmark floor, milestone dependency, or release gate. |
+| H700/RK3566 and other ARM64/Android devices | Possible future portability and efficiency targets | No availability, native verification, minimum performance, or supported-device claim is assumed. |
 
-Select further vendor/device checks for a concrete portability risk or release
-claim. M0 retains its diagnostic-subset acceptance. M3-07 measures integrated
-costs on runnable workloads; paced audio/deadline/latency and sustained gameplay
-qualification follow M4/M5. D23 adds no earlier full-speed or thermal gate.
+Keep caches, background work, and diagnostics bounded; measure CPU/RSP/GPU costs,
+cold/first-use stalls, memory and relevant constrained configurations on the PC.
+These checks help expose unnecessary cost without predicting handheld FPS.
+Other-device qualification is future work when that support claim is pursued.
+M0 retains diagnostic-subset acceptance; M3-07 measures runnable integrated
+workloads, and paced/sustained PC qualification follows M4/M5.
 
 For sustained qualification, include warmed-up native-resolution behavior and the
 relevant cold/first-use costs, separating optional enhancement settings. Report

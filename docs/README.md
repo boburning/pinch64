@@ -9,7 +9,7 @@ development contracts; they do not establish implemented or qualified behavior.
 | [Architecture](ARCHITECTURE.md) | Accepted tradeoff defaults, canonical machine, timing, memory, execution, state, and host boundaries |
 | [Decisions](DECISIONS.md) | D01–D23 and the distinction between approved choices, proposals, and experiments |
 | [Development](DEVELOPMENT.md) | Evidence-first work, tradeoff decisions, instruction trust, independent review, runner coordination, CI, and cleanup |
-| [Testing](TESTING.md) | Independent expectations, validation integrity, diagnostic outcomes, development targets, and host qualification |
+| [Testing](TESTING.md) | PC-only required native verification for now, independent expectations, validation integrity, diagnostic outcomes, and scoped future host qualification |
 | [Dependencies](DEPENDENCIES.md) | Agent selection workflow, supported reuse, qualification, provenance, updates, and removal |
 
 [AGENTS.md](../AGENTS.md) is the authoritative shared agent entry point;

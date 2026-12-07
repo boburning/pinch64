@@ -71,16 +71,19 @@ do not enforce a dependency-count ceiling or treat every duplicate as a defect.
 
 These approved starting choices and evaluations come from
 [Implementation Plan v1.5](IMPLEMENTATION_PLAN.md). Preserve their staged scope.
+Apply the [current host verification scope](TESTING.md#current-host-verification-scope):
+qualify current native integrations on the owner's PC, preserve portable build
+boundaries, and leave other-host execution claims pending without blocking PC work.
 
 | Component | Role | Adoption/qualification requirement |
 | --- | --- | --- |
 | Rust/Cargo | D02; machine, tools, shared host logic | Pin the stable toolchain, commit applicable lockfiles, and use locked verification. Keep diagnostic dependencies small. |
 | [paraLLEl-RDP](https://github.com/Themaister/parallel-rdp) | D07/D09; initial production renderer and existing shaders | Qualify the selected renderer, Granite subset, shader inputs, and native build together. Reuse export/conformance/replay tools. Preserve source-memory visibility, completion, auxiliary state, VI, lifetime, and snapshots. |
-| Vulkan integration/tooling | D08; graphics host interface | Separate SDK version from runtime requirements. Inspect current upstream profiles and fallback code, then exercise required/optional capabilities on actual desktop/Android and through libretro negotiation. |
+| Vulkan integration/tooling | D08; graphics host interface | Separate SDK version from runtime requirements. Inspect upstream profiles and fallback code, then exercise required/optional capabilities through the PC desktop/libretro paths. Qualify Android and other drivers separately when pursued. |
 | [Cranelift](https://cranelift.dev/) | D10; first native CPU backend | Select a compatible patched crate family. Evaluate existing module/JIT allocation, symbols, and relocation facilities before custom machinery. Qualify native execution, guest exits, code lifetime, and deployment cost. |
 | [paraLLEl-RSP](https://github.com/libretro/parallel-rsp) | D18; reuse evaluation | Inspect actual native inputs and reuse relevant instruction/fuzzer tools. Check exits, scheduling, DMA/status, state, invalidation, and debugging. A comparator remains a valid outcome. |
 | SDL3 and egui | D13; desktop services and initial/developer UI | Reuse SDL services before another platform stack. A minimal SDL diagnostic can precede UI. When UI is needed, qualify the native SDL/binding/event-adapter/egui/renderer combination and GPU ownership together. |
-| Kotlin and Android native tooling | D13; thin Android shell | Select a supported AGP/Kotlin/Gradle/JDK/NDK set. Reuse supported Kotlin/build integration and evaluate JNI/cargo-ndk before custom glue. Exercise native loading, storage, surfaces, lifecycle, and native page-size requirements early. |
+| Kotlin and Android native tooling | D13; thin Android shell | Select a supported AGP/Kotlin/Gradle/JDK/NDK set. Reuse supported Kotlin/build integration and evaluate JNI/cargo-ndk before custom glue. Use suitable PC-based build/emulated checks for loading, storage, surfaces, lifecycle and page-size assumptions; physical-device qualification remains later, separately scoped evidence. |
 | [Libretro headers/interfaces](https://github.com/libretro/libretro-common/blob/master/include/libretro.h) | D14; frontend adapter | Pin canonical interfaces actually used and verify wrapper/generated-binding coverage. Qualify ABI, callback/resource ownership, and Vulkan negotiation against a real frontend. |
 | [nemu64-test](https://github.com/thelemmy/nemu64-test), [libdragon](https://github.com/n64brew/libdragon) | Diagnostic/evidence candidates | Pin redistributable fixtures and their build inputs separately from the emulator toolchain. Reuse suitable diagnostic output and tests as behavior becomes implemented. |
 
