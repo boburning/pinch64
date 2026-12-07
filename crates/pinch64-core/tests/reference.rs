@@ -159,7 +159,7 @@ fn rejects_invalid_loading_and_stops_at_the_faulting_delay_slot() {
         0x3c08_a000, // lui r8, 0xa000
         0x1000_0001, // beq r0, r0, +1 word
         0xad08_0001, // sw r8, 1(r8), an unaligned store in the delay slot
-        0xffff_ffff, // unsupported SD if executed
+        0x0000_000c, // SYSCALL (exception delivery outside the reference subset)
     ]);
     assert!(matches!(
         Machine::load_test_program(LOAD, ENTRY, &program[..3]),
@@ -210,7 +210,7 @@ fn rejects_invalid_loading_and_stops_at_the_faulting_delay_slot() {
     assert_eq!(
         unknown.run(request(None, 1)),
         RunReport {
-            exit: ExecutionExit::UnsupportedInstruction { word: 0xffff_ffff },
+            exit: ExecutionExit::UnsupportedInstruction { word: 0x0000_000c },
             retired: 0,
         }
     );

@@ -106,6 +106,7 @@ impl Machine {
                 }
             }
             0x23 => sign_extend_word(self.read_word(address, Access::Load)?),
+            0x27 => u64::from(self.read_word(address, Access::Load)?),
             0x28 => {
                 let range = self.access_range(address, 1, Access::Store)?;
                 self.ram[range.start] = target as u8;
@@ -118,6 +119,18 @@ impl Machine {
             }
             0x2b => {
                 self.write_word(address, target as u32)?;
+                return Ok(None);
+            }
+            0x37 => {
+                let range = self.access_range(address, 8, Access::Load)?;
+                let bytes = self.ram[range]
+                    .try_into()
+                    .expect("checked doubleword range");
+                u64::from_be_bytes(bytes)
+            }
+            0x3f => {
+                let range = self.access_range(address, 8, Access::Store)?;
+                self.ram[range].copy_from_slice(&target.to_be_bytes());
                 return Ok(None);
             }
             _ => return Err(unsupported),
