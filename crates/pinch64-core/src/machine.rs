@@ -86,6 +86,7 @@ pub struct Machine {
     pub(crate) cop0: Option<crate::cop0::Cop0>,
     pub(crate) cartridge: Option<std::sync::Arc<crate::CartridgeImage>>,
     pub(crate) rsp: Option<crate::rsp::Rsp>,
+    pub(crate) pi_domains: Option<crate::pi::PiDomains>,
 }
 
 impl Machine {
@@ -110,6 +111,7 @@ impl Machine {
             cop0: None,
             cartridge: None,
             rsp: None,
+            pi_domains: None,
         }
     }
 

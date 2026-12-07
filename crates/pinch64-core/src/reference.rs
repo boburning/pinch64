@@ -344,6 +344,14 @@ impl Machine {
         }
         if access == Access::Load
             && let Some(value) = self
+                .pi_domains
+                .as_ref()
+                .and_then(|pi| pi.read_word(physical))
+        {
+            return Ok(value);
+        }
+        if access == Access::Load
+            && let Some(value) = self
                 .devices
                 .as_ref()
                 .and_then(|d| d.read(physical.0, self.cpu.time))
@@ -362,6 +370,11 @@ impl Machine {
         }
         if let Some(rsp) = self.rsp.as_mut()
             && (rsp.write_local_word(physical, value) || rsp.write_reg(physical, value))
+        {
+            return Ok(());
+        }
+        if let Some(pi) = self.pi_domains.as_mut()
+            && pi.write_word(physical, value)
         {
             return Ok(());
         }

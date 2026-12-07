@@ -242,6 +242,13 @@ and the interface above. The branch/BREAK fixture was also exercised through
 both pinned paraLLEl-RSP paths. See the [upstream evaluation](DEPENDENCIES.md#rsp-upstream-reuse-evaluation).
 The tests cover reference execution on the host with documented expectations.
 
+The `pi_domains` test programs the two timing domains through guest word
+transactions and reads the defined fields through a PI mirror. Its first
+domain uses the actual normalized ROM header. Expectations follow N64brew
+[Parallel Interface](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761)
+and [Memory Map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
+It covers register behavior and in-memory restore.
+
 ### Diagnostic cases and results
 
 ```sh
