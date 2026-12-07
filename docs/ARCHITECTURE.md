@@ -291,8 +291,11 @@ HALT. The direct test driver advances the RSP with its own retirement
 budget. This does not advance the VR4300 retirement position or define
 interprocessor clock scheduling. BREAK latches HALT and BROKE. Instructions
 fetch from IMEM using the 12-bit PC and read or write DMEM using its byte
-lanes, including wrapping words. Unsupported or uncovered instructions stop
-before effects. DMA, IRQ and RDP command delivery remain outside the profile.
+lanes, including misaligned and wrapping scalar halfwords and words. The
+byte and halfword loads select signed or unsigned register extension, and
+the corresponding stores update only their selected lanes. Unsupported or
+uncovered instructions stop before effects. DMA, IRQ and RDP command
+delivery remain outside the profile.
 
 The RSP's covered scalar ALU performs wrapping ADDIU, ADDU and SUBU,
 register and immediate logical and comparison operations, LUI, and the six

@@ -313,3 +313,71 @@ fn scalar_alu_rejects_unqualified_encodings_before_effects() {
         assert_eq!(machine.state_digest(), before);
     }
 }
+
+#[test]
+fn rsp_scalar_byte_and_halfword_accesses_preserve_dmem_lanes() {
+    // N64brew RSP CPU Core rev. 5539. Check the same byte patterns
+    // against the pinned paraLLEl-RSP comparator.
+    for (loads, expected) in [
+        ([0x8424_0000, 0x9425_0000], [0xffff_cdefu32, 0x0000_cdef]), // LH/LHU at $fff
+        ([0x8024_0002, 0x9025_0002], [0xffff_ff80, 0x0000_0080]),    // LB/LBU at $001
+        ([0x8c24_fffd, 0x8c05_0000], [0x89ab_cdcd, 0xef80_5678]),    // raw neighbor words
+    ] {
+        let mut machine = load(&[
+            0x2401_1fff, // addiu r1, zero, $1fff
+            0x3c02_89ab, // lui r2, $89ab
+            0x3442_cdef, // ori r2, r2, $cdef
+            0x3403_9980, // ori r3, zero, $9980
+            0x3c08_1234, // lui r8, $1234
+            0x3508_5678, // ori r8, r8, $5678
+            0xac08_0000, // sw r8, 0(zero)
+            0xac22_fffd, // sw r2, -3(r1) (last DMEM word)
+            0xa422_0000, // sh r2, 0(r1): cd at $fff, ef at $000
+            0xa023_0002, // sb r3, 2(r1): 80 at $001
+            loads[0],
+            loads[1],
+            0xac04_0000, // sw r4, 0(zero)
+            0xac05_0004, // sw r5, 4(zero)
+            0x0000_000d, // break
+        ]);
+        // Five setup instructions, seven per copied word, five to release HALT.
+        let upload_retirements = 5 + 7 * 15 + 5;
+        let uploaded = machine.run(RunRequest {
+            stop_at: Some(VirtualAddress(BEFORE_READBACK)),
+            instruction_budget: upload_retirements,
+            event_at: None,
+        });
+        assert_eq!(uploaded.exit, ExecutionExit::ReachedPc);
+        assert_eq!(uploaded.retired, upload_retirements);
+        let cpu_time = machine.observe_cpu().time;
+        assert_eq!(
+            machine.run_rsp(9),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: 9,
+            })
+        );
+        let before = machine.state_digest();
+        let snapshot = machine.snapshot();
+        for _ in 0..2 {
+            assert_eq!(
+                machine.run_rsp(6),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: 6,
+                })
+            );
+            assert_eq!(machine.observe_cpu().time, cpu_time);
+            run_cpu(&mut machine, DONE);
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(2), Some(3));
+            assert_eq!(cpu.register(3), Some(60));
+            for (register, word) in (4..=5).zip(expected) {
+                assert_eq!(cpu.register(register), Some(word as i32 as i64 as u64));
+            }
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.state_digest(), before);
+        }
+    }
+}

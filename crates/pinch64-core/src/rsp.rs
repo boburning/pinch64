@@ -124,6 +124,7 @@ impl Rsp {
         let right = self.registers[rt];
         let immediate = u32::from(word as u16);
         let offset = i32::from(word as i16);
+        let address = left.wrapping_add_signed(offset);
         let slot_pc = pc.wrapping_add(4) & Self::PC_MASK;
         let mut next_slot = None;
         let mut broke = false;
@@ -151,13 +152,27 @@ impl Rsp {
             0x0d => self.write_register(rt, left | immediate),
             0x0e => self.write_register(rt, left ^ immediate),
             0x0f if rs == 0 => self.write_register(rt, immediate << 16),
-            0x23 => self.write_register(
+            0x20 => self.write_register(
                 rt,
-                self.memory.read_dmem_word(left.wrapping_add_signed(offset)),
+                i8::from_be_bytes(self.memory.read_dmem(address)) as i32 as u32,
             ),
-            0x2b => self
+            0x21 => self.write_register(
+                rt,
+                i16::from_be_bytes(self.memory.read_dmem(address)) as i32 as u32,
+            ),
+            0x23 => self.write_register(rt, u32::from_be_bytes(self.memory.read_dmem(address))),
+            0x24 => {
+                self.write_register(rt, u8::from_be_bytes(self.memory.read_dmem(address)).into())
+            }
+            0x25 => self.write_register(
+                rt,
+                u16::from_be_bytes(self.memory.read_dmem(address)).into(),
+            ),
+            0x28 => self.memory.write_dmem(address, &[right as u8]),
+            0x29 => self
                 .memory
-                .write_dmem_word(left.wrapping_add_signed(offset), right),
+                .write_dmem(address, &(right as u16).to_be_bytes()),
+            0x2b => self.memory.write_dmem(address, &right.to_be_bytes()),
             _ => return Err(unsupported),
         }
 
