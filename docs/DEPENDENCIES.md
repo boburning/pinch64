@@ -289,9 +289,10 @@ Evaluated inputs on Linux x86_64:
   It ran with the repository-pinned Rust 1.100.1 toolchain.
 
 `testsoftfloat -seed 1 -level 1 -rnear_even -tininessafter -exact OP`
-reported no differences between SoftFloat and TestFloat's slow reference
-for `f32_sqrt` (600 cases), `f64_sqrt` (768), `f32_add` (46,464),
-`f64_div` (46,464), `f32_to_i32` (600) and `f64_to_i64` (768).
+reported no errors under the default comparison rules for `f32_sqrt` (600 cases), `f64_sqrt` (768), `f32_add` (46,464),
+`f64_div` (46,464), `f32_to_i32` (600) and `f64_to_i64` (768). These
+rules tolerate differences in NaN encodings and allowed invalid integer
+results. `-exact` requests Inexact reporting for integer conversion.
 
 The directed probes used raw IEEE encodings and the corresponding
 SoftFloat operations, setting `softfloat_detectTininess` to
@@ -321,8 +322,8 @@ nearest-even unless specified. Integer outputs are shown as 32-bit words.
 The halfway sum follows from `1 + 2^-24`, whose nearest-even neighbor
 is 1. Signed rounding and the 1.5-to-2 conversion follow the same rules.
 The guest exception expectations come from NEC VR4300 User's Manual
-U10504EJ7V0UM00 §§7.1, 7.3 and 8.2, especially Tables 7-2, 7-3, 8-1 and
-8-2. Guest FCR31 rounds nearest-even, toward zero, toward positive or
+U10504EJ7V0UM00 §§7.2.4, 7.3, 8.2 and B.1.5, especially Tables 7-2,
+7-3, 8-1 and 8-2. Guest FCR31 rounds nearest-even, toward zero, toward positive or
 toward negative for RM bits 00 through 11, respectively. For both square-root results, the squared midpoints to the immediately
 adjacent representable values bracket 2, and squaring the reported result
 does not produce 2 exactly. These are documented and arithmetic expectations.
@@ -336,8 +337,8 @@ Hardware measurements remain outstanding.
   Establish the exact default payload before qualifying a value comparison.
   Compare and transfer each need their own rules.
 - A subnormal arithmetic input takes E. The exact tiny multiplication
-  result above takes E with FS clear. With FS set and the Underflow and
-  Inexact enables clear it flushes to positive zero for nearest-even and to
+  result above takes E with FS clear or when either Underflow or
+  Inexact is enabled. With FS set and both enables clear it flushes to positive zero for nearest-even and to
   minimum positive normal for rounding toward positive. The flush records
   both Underflow and Inexact even though the helpers deliver an exact
   subnormal with no status.
@@ -347,10 +348,11 @@ Hardware measurements remain outstanding.
   adopting helper status or writing the destination.
 - Store rounding, FS, enables, current causes and sticky flags with the
   guest machine. Translate helper exceptions by meaning and apply guest
-  operation rules. Cause reflects the current operation, while disabled
-  exceptions accumulate in Flags. Enabled exceptions preserve the
-  destination and take a guest exception. E has no enable or sticky flag
-  and takes a guest exception. Include the raw FPR and control bits in
+  operation rules. Computational and conversion operations that update
+  Cause record their current exception. MOV, loads, stores and register
+  transfers preserve Cause. Disabled exceptions accumulate in Flags. Enabled exceptions preserve the
+  destination and take a guest exception. E has no enable or sticky flag,
+  clears the other Cause bits, and takes a guest exception. Include the raw FPR and control bits in
   guest snapshots when their implementation arrives.
 
 ## Versions, provenance, and patches
