@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a reproducible defect in implemented behavior or documentation.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Do not upload game images, proprietary firmware, private saves, or credentials. Identify external content by revision/hash where appropriate.
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and observed behavior
+      description: Describe the public behavior or contract that differs.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction and evidence
+      description: Include the smallest useful steps or redistributable case, exact build, host/backend, and relevant settings. State if the failure is intermittent.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Known scope and related work
+      description: Link related issues or work-package IDs and explain any unavailable evidence.

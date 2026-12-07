@@ -1,0 +1,224 @@
+# Development and delivery
+
+[AGENTS.md](../AGENTS.md) is the agent entry point. This guide owns review, CI,
+merge, coordination, and cleanup procedures. [Testing](TESTING.md) owns evidence
+standards; [architecture](ARCHITECTURE.md) and [decisions](DECISIONS.md) own machine
+and implementation choices.
+
+## Bootstrap and build inputs
+
+The initial repository contains contracts, planning, and setup configuration.
+Its `Required` job checks repository hygiene, not emulation. M0-01 establishes the
+Rust workspace, pinned stable toolchain, lockfile, supported commands, and actual
+build/lint/test checks. Add commands here when they exist and have been exercised.
+Do not add a placeholder Cargo build or claim a scaffold runs games.
+
+Keep the reference/headless diagnostic slice usable without compiler, GPU, or UI
+dependencies. Add host prerequisites at the milestone that needs them. Pin build
+inputs and action commits, verify with lockfiles, and update related compatibility
+inputs together. Reuse Cargo and supported dependency tooling before introducing
+custom orchestration. See [DEPENDENCIES.md](DEPENDENCIES.md).
+
+## Work tracking and integration
+
+The [Project](https://github.com/users/boburning/projects/3) and
+[Issues](https://github.com/boburning/pinch64/issues) own live status. Select a Ready
+work package, inspect its dependencies and acceptance criteria, and mark it In
+progress. Keep stable IDs when grouping related delivery. A material architecture
+change belongs in its issue and the relevant decision record. Ordinary reversible
+implementation within accepted scope does not need repeated owner approval.
+
+Use Backlog → Ready → In progress → Review → Verification → Done. A PR describes
+the concrete problem, change, resulting behavior, actual verification, and limits.
+Link the owning issue. Use `Refs #…` until closure is warranted; do not let merge
+keywords close an issue with outstanding device/gameplay/restore acceptance.
+Normative contracts and their implementation change together. Historical evidence
+remains dated evidence, not an editable claim about the current build.
+
+In this pre-release foundation, remove obsolete internal APIs, unused exports,
+superseded paths, and temporary workarounds. Do not retain adapters for hypothetical
+consumers. Preserve accepted functionality and user data; establish explicit
+upgrade/compatibility contracts before durable external releases.
+
+## Independent review
+
+Every substantive PR authored or materially modified by an agent must receive
+review from a **fresh, independent, non-writing subagent at high reasoning effort
+before merge**. The reviewer must not have helped design or implement the
+candidate. The implementation owner retains integration, CI waits, issue updates,
+and delivery; the reviewer reports findings and ends.
+
+**Scope.** Consequences determine whether review is required. Machine behavior,
+state ownership, unsafe/FFI code, executable memory, persistence, permissions,
+source/save preservation, native integration, normative policy, and validation or
+merge authority require independent review. Only clearly inert prose corrections
+or mechanical formatting with no material behavior/trust/policy consequence may
+use delivering-agent review plus applicable CI; explain that exception in the PR.
+Consequential human-authored changes also need independent technical review.
+
+**Native effort setting.** Choose an available coding/review model within existing
+account/provider/spending limits. Explicitly select `high` through the client's
+native reasoning/effort setting. Inherited effort qualifies only when the client
+reports it as high; a model name or a prompt to think harder is insufficient.
+Record requested model/effort and reported effective settings. If the client
+accepts the request without reporting effective settings, record them as
+unreported. If delegation or required effort is unavailable, finish useful work
+and checks, record the review blocker, and keep the PR unmerged until a supported
+review session supplies it. Do not silently substitute self-review/lower effort.
+
+**Packet.** Supply the owning issue/acceptance criteria, exact candidate commit,
+target base, complete diff, relevant contracts, consequential decisions, checks
+actually run/results, and known limitations or skipped checks. Let the reviewer
+inspect additional source. The reviewer identifies examined scope, concrete
+findings with paths or reproductions, unresolved acceptance questions, and an
+outcome. A missing or empty review is not a pass.
+
+**Repair and reassessment.** Repair confirmed correctness, safety, data-loss,
+compatibility, and acceptance defects, or supply evidence refuting them. Return
+the repair delta and affected interactions to the same reviewer where practical,
+retaining high effort; otherwise provide a fresh reviewer the updated packet.
+Resolve material acceptance questions before merge. Cosmetic preferences and
+unrelated improvements are advisory. No reviewer-count, score, or review-round
+quota applies; continue only while findings or changed boundaries need assessment.
+
+**PR record.** Record reviewer identity/model, requested high effort, effective
+settings or unreported, exact reviewed commit, findings/repairs, and final outcome.
+Confirm the reviewer did not change the candidate head/worktree. Material later
+changes need reassessment of the delta and interactions on the new head. Identify
+harmless amendments and explain why prior review still applies. Keep the final
+head steady during checks and merge against its exact SHA.
+
+This is a contributor requirement. GitHub's `Required` check does not attest that
+independent review occurred or which reasoning setting ran. Do not add a
+self-approval quota, general receipt framework, or separate paid review service.
+
+## CI and merge contract
+
+Keep a stable `Required` result for every PR. Never path-filter the entire required
+workflow into absence. The bootstrap job establishes hygiene only. As executable
+work lands, add the actual selected checks and a fail-closed aggregate if needed:
+failed, canceled, missing, selection-failed, or unexpectedly skipped selected work
+must not become success. Deliberately unnecessary jobs may be skipped according
+to the declared selection. Unknown/shared inputs select their affected consumers
+conservatively. Test selection logic when it becomes consequential; do not build
+a selector framework for a documentation-only repository.
+
+Use focused local feedback. A duplicate full local suite is not a prerequisite for
+equivalent required hosted evidence. Broaden checks for a concrete interaction or
+required gate. Native/device evidence follows [TESTING.md](TESTING.md); a passing
+compile or synthetic diagnostic does not finish unrelated platform qualification.
+
+Cancel superseded automatic revisions of the same PR or `main`; keep manual
+qualification independent. The latest `main` integration run covers the full
+applicable baseline so canceled earlier pushes cannot leave gaps. A canceled run
+does not verify its commit. Failed integration requires repair or revert and
+combined-source verification before further dependent delivery.
+
+Freeze the candidate during final checks. Retry a failed job on unchanged inputs
+only for a diagnosed transient; avoid rerunning successful independent work.
+Changed source, dependencies, workflows, or generated inputs require affected
+checks on the repaired head. Investigate repeated failures instead of retrying
+until green. Use existing step timings before adding caches, sharding, or services.
+
+Main safeguards require a PR, resolved review threads, the stable `Required` check,
+and protection from deletion/force pushes. Avoid mandatory rebases after unrelated
+merges. Refresh for conflicts and relevant interactions, then merge with an
+expected-head constraint. An auto-merge/queue request is not a completed merge.
+Verify actual repository rules and results rather than inferring enforcement from
+this document. Review, CI, feature acceptance, and release qualification remain
+distinct; native/gameplay gaps stay on the issue in Verification.
+
+Use standard public-repository hosted runners within the included allowance or
+already authorized local capacity. Keep permissions read-only unless a specific
+step requires a reviewed narrower grant, checkout credentials nonpersistent,
+actions commit-pinned, and jobs bounded. Keep the spending budget at zero and
+cache capacity within the included allowance; do not authorize paid runners,
+larger runners, storage expansion, new recurring services, or automatic publishing
+through a workflow change. Retain useful tool/download caches. Avoid recurring
+matrices and artifact uploads without a specific evidence need and cost review.
+
+## Continuous runner lifecycle
+
+One implementation owner may deliver consecutive PRs. Use a separate branch and
+owned disposable worktree for each delivery where supported. Keep a persistent
+coordinator outside disposable paths. Worktrees share Git metadata/configuration;
+separate paths alone do not establish exclusive ownership.
+
+### Start or resume
+
+1. Inspect current issue/PR state, instructions, repository/remote, branch, local
+   changes, and `git worktree list --porcelain`. Establish task ownership of paths
+   and processes before reusing them.
+2. Fetch the intended base. Start independent work from refreshed `origin/main`.
+   Record dependencies for stacked work. Fast-forward an idle owned local main;
+   preserve divergent/shared checkouts and create another worktree instead of
+   resetting them.
+3. Keep temporary files, fixtures, profiles, and databases in disposable task
+   paths, separate from ordinary user games/saves. Track process/session handles
+   or process groups when starting background work. Keep mutable build/install
+   outputs specific to their checkout; retain reusable download/tool caches.
+4. Before a planned pause, retain a concise checkpoint in existing client state:
+   issue/PR, branch/worktree/candidate, review/check status, owned active resources,
+   remaining work, and next authorized action. Keep private operational details
+   private and safe delivery evidence in the existing issue/PR.
+
+### Coordinate delegated work
+
+Delegate independent tasks with an objective, acceptance criteria, relevant
+contracts/context, explicit file ownership, and a completion condition. Identify
+read-only work. The implementation owner orders shared mutations and assesses the
+combined diff. Required independent reviewers still receive the complete packet
+and native high effort. Workers return findings/changes, checks, and blockers.
+
+Use completion notifications and interruptible waits; continue useful independent
+work while a worker runs. Avoid repeated status polling that cannot change a
+decision. Coordinate expensive shared validation to avoid duplicating unchanged
+suites. Record the input/commit of reused evidence and reassess affected checks
+after integration. A side question does not cancel the active task.
+
+### Complete a merged PR
+
+1. Use the expected-head constraint when merging. Confirm GitHub reports the
+   reviewed candidate merged into the intended repository/base. Record its head
+   and merge commit, refresh the target, and confirm it contains the merge result.
+   Preserve resources if the outcome is uncertain.
+2. Record actual verification and outstanding acceptance. Preserve useful logs or
+   reproductions before removing their directory, with private content excluded
+   from public evidence. Apply the current `main` integration contract.
+3. Finish workers and stop only task-owned processes using their shutdown/session
+   controls. Confirm exit. After restart, verify identity/start time before using
+   a saved PID. Do not kill all processes with a common name or clear others' locks.
+4. Inspect tracked, untracked, and ignored content. A clean tracked diff does not
+   prove disposability. Preserve unexpected changes and valuable files. Original
+   games/saves, ordinary profiles, and others' files are never cleanup targets.
+5. Confirm the worktree's current `HEAD` still equals the captured merged candidate,
+   including detached worktrees. Preserve extra commits, unknown state, or an
+   active merge/rebase. Leave the worktree and verify its resolved path, repository,
+   and lack of active users. Use `git worktree remove` for directly created
+   worktrees or the client's completion flow for client-managed ones. If removal
+   refuses, retain/report it; do not force it.
+6. Remove only the completed task branch after verifying its exact repository/ref,
+   actual merge, unchanged tip, absence of default/base/protection status, and no
+   active users or open PR head/base references. Prefer expected-tip leases for
+   remote deletion. Without one, recheck immediately before scoped deletion;
+   preserve uncertain/shared branches. Enable GitHub's normal merged-head deletion
+   and resolve shared use before merge.
+7. Report cleanup separately from merge and acceptance. Refresh instructions/base
+   before selecting the next issue. A new conversation, repeated approval, or
+   duplicate full suite is not required solely to cross that boundary.
+
+Never replace ownership checks with broad recursive deletion, `git reset --hard`,
+`git clean -fdx`, forced worktree removal, or indiscriminate cache pruning. Git
+reachability alone does not prove GitHub merge status, especially after squash or
+rebase. Use forced local branch deletion only for the exact verified disposable
+branch after all checks above. `git fetch --prune` refreshes stale remote-tracking
+refs; `git worktree prune` removes stale metadata, not live worktrees.
+
+### Recover interruption
+
+Reconcile the checkpoint with current GitHub/local state before repeating work.
+An open PR retains its branch/evidence. An already merged PR needs only remaining
+verification/cleanup; do not re-merge it. A closed unmerged PR does not authorize
+discarding recoverable work. Already removed owned resources count as completed
+cleanup, not proof of merge. Preserve uncertain resources, identify blockers, and
+continue unrelated work in a clean worktree when safe.

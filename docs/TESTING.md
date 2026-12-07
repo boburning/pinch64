@@ -1,0 +1,150 @@
+# Testing and qualification
+
+Test the observable machine and host contracts, with enough independent evidence
+to support each claim. This document defines the strategy; no emulator or
+performance result exists merely because it appears in the plan. The bootstrap
+`Required` job checks repository hygiene. M0 introduces actual execution evidence.
+
+## Choose the smallest useful boundary
+
+| Risk or contract | Preferred evidence |
+| --- | --- |
+| CPU/RSP arithmetic, decode, flags, exceptions | Focused semantic cases with independently specified expectations |
+| Guest timing, DMA, interrupts, memory/cache visibility | Deterministic machine diagnostics and ordered guest observations |
+| Execution backend transitions | The same covered case through reference/IR/native paths, with actual executed-backend evidence |
+| RDP/VI state and integration | Existing paraLLEl-RDP tests/captures plus focused memory, timing, scanout, and restore cases |
+| Saves, snapshots, unfinished operations | Round-trip and continuation cases at meaningful boundaries, including pending work |
+| Unsafe/FFI, executable memory, resource lifetime | Focused boundary/recovery checks on the affected real host |
+| Desktop, Android, and libretro ownership | The actual adapter/runtime for the changed lifecycle, callback, storage, or negotiation contract |
+| Performance and automatic quality | Reproducible measured workloads, trace-based policy tests, and qualified real-host controls |
+
+Keep deep cases with the behavior owner. Add another layer when it exposes a
+distinct integration failure. Compilation does not prove execution; executing
+only a reference fallback does not qualify native code. A desktop diagnostic does
+not qualify Android lifecycle, and a mocked frontend does not qualify libretro
+negotiation. Cross-compilation does not substitute for actual early ARM64 checks.
+
+## Evidence and independent expectations
+
+Use hardware observations, reliable primary specifications, and independently
+derived cases where available. Identify provenance and limits. A reference engine
+and JIT sharing semantic lowering can establish agreement but may share a bug.
+Another emulator's output is useful comparison evidence, not automatic hardware
+truth. Distinguish demonstrated behavior, documented expectations, and hypotheses.
+
+Do not compute expected results with the production implementation or duplicate
+its algorithm in a test. Small explicit examples, independent golden values, and
+algebraic/invariant properties can each be useful. Property generation and fuzzing
+should target a defined boundary; optional solver assistance must resolve a real
+uncertainty rather than becoming a universal proof prerequisite.
+
+For a consequential regression, demonstrate that the case rejects defective
+behavior when practical, then verify the fix. A setup failure does not demonstrate
+that an assertion works. Preserve a reproducible diagnostic or input and describe
+the affected contract. Unknown or unsupported behavior must not silently report
+success.
+
+## Observe the real contract
+
+Assert guest-visible results, ordered effects, and preserved state. Keep exact
+checks for bytes, numeric semantics, event ordering, access permissions, structured
+errors, code identity, and atomic publication when those are the contract. Let
+incidental wording, helper arrangement, unrelated output order, and progress-event
+counts change. A coherent behavior may require several assertions; do not split
+tests solely to satisfy a count or style target.
+
+Compare canonical state at compatible observation boundaries. Materialize relevant
+state held in native registers and synchronize or explicitly represent pending
+renderer work. Hashing whichever fields happen to be in a Rust struct does not
+prove complete state equality. Inspection must not advance the machine or trigger
+guest bus side effects.
+
+Snapshot evidence grows with implemented hardware. Test continuation, not only
+serialization equality: pending transfers, interrupt progress, code changes,
+resource generations, and rendering history can affect later observations. Do not
+serialize host pointers/handles/native stacks as guest state. Test that old work
+cannot write restored resources; checking callback generations alone cannot prove
+that an earlier GPU job has lost access to memory.
+
+Native execution checks identify entered/executed blocks, attributable guest work,
+covered operations, and fallback reasons. Include relevant exits, exception
+precision, mapping changes, overlays, instruction-cache visibility, and invalidated
+links. RAM writes are not automatically guest instruction-cache invalidations.
+Missing optimized coverage must fall back before an invalid effect occurs.
+
+Use existing paraLLEl-RDP comparison/capture tools before inventing replacements.
+Retain memory inputs/updates, auxiliary state, VI state, and history required to
+reproduce a chosen graphics case. Commands from one frame may be insufficient for
+feedback-dependent behavior. A dummy renderer cannot qualify a case needing real
+graphics effects.
+
+## Reliability and proportionality
+
+Use deterministic synthetic inputs and control application-owned clocks/order
+where timing is the subject. Await observable conditions with bounded deadlines;
+arbitrary sleeps and whole-test retries do not repair races. Separate host timeout
+protection from emulated guest timing assertions. Isolate mutable caches, files,
+profiles, and processes, and retain useful failure diagnostics.
+
+When a check fails, distinguish a defect, intended contract change, incidental
+coupling, and an environment failure before changing expectations. Report a
+retry-pass as intermittent evidence. Disabling a test preserves the missing
+evidence and affected acceptance requirement.
+
+Consolidate overlapping cases while retaining unique assertions. Remove tests
+that only echo mocks, implementation structure, or upstream defaults without
+exercising Pinch64 policy. Use coverage to find unexamined risks, without universal
+percentage targets, test-count goals, obligatory mutation jobs, per-game source
+assertions, or exhaustive game/host/backend matrices.
+
+Select broader combinations for a concrete interaction risk or milestone gate.
+Keep ordinary CI focused; real-host sustained runs and release qualification have
+their own cadence. Do not duplicate expensive unchanged suites across workers or
+repeat full local checks when applicable CI already supplies the evidence.
+
+## Performance and automatic quality
+
+Set budgets from measured baselines and the declared support floor. Record the
+candidate, content/diagnostic identity, settings, backend, hardware/driver/runtime,
+measurement method, and relevant cold/warm state. Separate execution, compilation,
+loading, host waiting, and instrumentation costs. Report frame-time tails,
+deadlines, audio health, latency, memory, and transition costs where relevant;
+average FPS alone is insufficient.
+
+Distinguish intended guest speed, VI cadence, available game-frame observations,
+and presentation rate. Naturally slower games must not be forced to produce a
+different guest frame rate to satisfy a host target.
+
+Test the shared automatic-quality policy using synthetic traces for sustained
+CPU/GPU pressure, transient/recurring stalls, recovery, missing metrics, scene
+changes, stale acknowledgments, manual overrides, and threshold noise. Keep host
+clocks, I/O, platform mutation, and canonical guest state outside pure decisions.
+Verify that queued changes cannot override later user choices or resource
+generations.
+
+Each enabled live control needs separate renderer/state/history and transition/
+rollback evidence. Preserve native guest memory effects, required readbacks,
+event order, and rendering work. Enhanced images at different scales need not be
+pixel-identical; native state and retained visual history address different risks.
+Unqualified live scaling stays unavailable or launch-only. Fixed-scale/launch-only
+success does not qualify a live transition.
+
+Measure useful fixed configurations against automatic behavior on the selected
+host classes. Qualify sustained thermal/power behavior for an Android release and
+frontend ownership/missing metrics for libretro. Do not add long thermal tests to
+every PR or reduce guest accuracy/timing to reach an arbitrary performance target.
+
+## Fixtures, reports, and completion
+
+Use first-party synthetic or appropriately licensed redistributable diagnostics
+and retain provenance. Keep copyrighted games/BIOS, personal saves, credentials,
+and private user libraries out of fixtures. Game-derived graphics captures may
+contain protected data and remain local unless separately cleared for publication.
+Tracing is opt-in, bounded, and explicit about truncation; no automatic telemetry
+is needed.
+
+Record actual commands/cases, candidate, results, reproduction details, and limits
+in the existing PR/issue or a useful dated evidence record. Separate compilation,
+executed backend, adapter, device, gameplay, and release claims. A feature remains
+in Verification while explicit acceptance is incomplete. Passing tests do not
+establish universal compatibility, and a merge does not establish release readiness.

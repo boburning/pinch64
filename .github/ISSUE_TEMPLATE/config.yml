@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Pinch64 roadmap
+    url: https://github.com/users/boburning/projects/3
+    about: Check existing work and the current assignment before adding a new package.

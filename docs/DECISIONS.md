@@ -1,0 +1,57 @@
+# Decisions
+
+This is a navigation summary of the accepted [Implementation Plan v1.4 decision register](IMPLEMENTATION_PLAN.md#3-decision-register), including the December 7, 2026 compilation and automatic-quality updates. It records design decisions, not delivered features. GitHub issues and the [Project](https://github.com/users/boburning/projects/3) track implementation and evidence.
+
+**Approved** means an accepted contract or starting choice. A starting implementation may be replaced when evidence justifies it. **Proposed** recommendations have not become individually finalized APIs. **Experiments** require a concrete question and an adopt, narrow, defer or reject result; they are not an obligation to ship every candidate.
+
+## Register
+
+| ID | Decision | Status | Key constraint |
+| --- | --- | --- | --- |
+| D01 | One instance-owned canonical guest machine | Approved | All hosts, engines, rendering and state restoration use the same machine. |
+| D02 | Rust core with bounded unsafe/foreign boundaries | Approved | Keep ownership explicit and unsafe/FFI obligations localized. |
+| D03 | Reference execution plus executable semantic IR | Approved | Shared semantics show agreement, not independent hardware truth. |
+| D04 | Separate CPU and RSP semantics within shared infrastructure | Approved | Share useful mechanisms without conflating processor behavior. |
+| D05 | Deterministic guest time and explicit unfinished operations | Approved | Host scheduling does not define guest event ordering. |
+| D06 | Guest caches/memory views distinct from host caches | Approved | Preserve observable guest state; acceleration caches are rebuildable. |
+| D07 | paraLLEl-RDP as initial production RDP implementation | Approved starting choice | Qualify the integration's timing, state, visibility and VI contracts. |
+| D08 | Current Vulkan tooling with explicit runtime capabilities | Approved | Set required features/limits from real desktop, Android and libretro integration. |
+| D09 | Retain paraLLEl-RDP's existing shader pipeline | Approved starting choice | Slang migration or replacement rendering needs a demonstrated reason. |
+| D10 | Cranelift as first native CPU backend | Approved starting choice | Measure actual execution, reconstruction, compilation, memory and host behavior. |
+| D11 | MLIR to LLVM, with ORC/JITLink if adopted | Conditional experiment | Evaluate selected workloads only after a concrete limitation warrants it. |
+| D12 | Copy-and-patch compilation | Conditional experiment | Investigate a demonstrated compilation-latency or footprint problem. |
+| D13 | SDL3 desktop services, egui initial/developer UI, Kotlin Android shell | Approved starting choices | Host services remain outside the machine; initial UI stays small. |
+| D14 | Thin libretro adapter over the same core | Approved | Exercise lifecycle, input/output, serialization and graphics negotiation early. |
+| D15 | Solver-assisted checks for selected transformations | Conditional experiment | Scoped arithmetic/vector proofs; no ordinary-play solver or prerequisite proof framework. |
+| D16 | CPU rendering alongside GPU rendering | Experiment | Adoption requires benefits exceeding duplicated computation. |
+| D17 | Parallel guest execution | Later experiment | Establish deterministic ordering and equivalence before overlap. |
+| D18 | Evaluate paraLLEl-RSP against execution/state contracts | Approved evaluation | Reuse when exits, DMA/status, state and debugging fit; otherwise keep as a comparator. |
+| D19 | Pinch64, public project, GPL-3.0-or-later original code | Approved | Preserve third-party terms and exact incorporated-source provenance. |
+| D20 | Structured, reproducible agent investigation tools | Proposed incremental design | Stage cases, replay, divergence tools and reducers according to demonstrated usefulness. |
+| D21 | Optional persistent compilation/AOT over the shared machine | Approved architecture and staged roadmap | Common state/time/memory/device contracts; safe in-session fallback; native exports separately evaluated. |
+| D22 | Automatic performance and quality outside the guest machine | Approved architecture and staged roadmap | Adapt only qualified host quality; preserve guest timing, correctness and user intent. |
+
+## D21 delivery boundaries
+
+| Stage | Work packages | Evidence boundary |
+| --- | --- | --- |
+| Common contracts | M0-02 | Define exits, state and unfinished operations for the implemented diagnostic subset. |
+| Demand JIT and safe lifetime | M3-02/M3-03 | Actual native execution on x86-64/AArch64, correct observations, visibility and transitions. |
+| Persistent reuse | M3-08 / E12 | Optional late-M3 evaluation after safe lifetime; validate artifacts and measure cold/warm benefit. |
+| Preparation of known code | M3-09 / E14 | Optional after qualified reuse; include preparation cost and preserve ordinary execution for missing coverage. |
+| Broader static discovery | M6-01 / E15 | Later evaluation after a dependable core and relevant host qualification. |
+| Native exports/alternate runtimes | M6-02 | Separate architecture, runtime ownership, distribution and feature contract. |
+
+Portable state cannot depend on generated host code. ROM identity alone does not validate a translation: guest-visible instructions, mapping/mode, target features and compiler/contract identity matter. A service-replacing native-port runtime does not automatically inherit snapshots, deterministic replay, rewind or libretro support. Persistent caching and preparation can be deferred without blocking M3 or beta.
+
+## D22 delivery boundaries
+
+M0-02 defines the guest/host measurement seam. M3-04/M3-05 and E16 establish available controls, state/history preservation and transition costs; M3-07 measures attributable costs. M4-04 supplies pacing and audio/deadline observations before M4-08 implements the shared policy. M4-05/M4-06 integrate Android/libretro, and M5-04 qualifies sustained behavior.
+
+Live resolution changes remain conditional on renderer evidence. A fixed-scale or launch-only configuration is a valid baseline. Automatic mode cannot change guest clocks, timing/accuracy, required graphics behavior, or execution runtime. It separates temporary settings and learned hints from manual preferences, respects frontend ownership, and explains insufficient resources. It neither requires optional D21 caching nor adds another renderer/compiler prerequisite.
+
+## Reconsidering a choice
+
+Record the actual limitation, applicable contract, candidates, reproducible evidence, costs and decision in a focused change. Update this summary and the full plan when the decision changes. Retain the provenance of the old decision and remove failed experimental production paths rather than accumulating dormant backends. No benchmark count, compiler count or AI productivity claim substitutes for measured product behavior.
+
+For details, read [architecture](ARCHITECTURE.md), [dependencies](DEPENDENCIES.md), and the [experiment register](IMPLEMENTATION_PLAN.md#9-experiment-register).

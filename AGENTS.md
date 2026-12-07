@@ -1,0 +1,102 @@
+# Working on Pinch64
+
+Pinch64 is an N64 emulator. Its repository and executable are `pinch64`; project
+crates use the `pinch64-` prefix and the libretro binary stem is `pinch64_libretro`.
+The application namespace is `io.github.boburning.pinch64`. This is not RAbbitDen
+or Portcove; reuse their development policies without importing their app stack.
+
+## Start and track work
+
+Read the current issue, [documentation index](docs/README.md),
+[decisions](docs/DECISIONS.md), [architecture](docs/ARCHITECTURE.md), and relevant
+parts of the [implementation plan](docs/IMPLEMENTATION_PLAN.md). Read
+[development](docs/DEVELOPMENT.md), [testing](docs/TESTING.md), and
+[dependency policy](docs/DEPENDENCIES.md) before changing their boundaries.
+Between tasks, refresh the issue, source, instructions, and affected contracts;
+reuse orientation that remains current.
+
+[GitHub Issues](https://github.com/boburning/pinch64/issues) and
+[Project #3](https://github.com/users/boburning/projects/3) own the live backlog,
+dependencies, and delivery status. Use Backlog → Ready → In progress → Review →
+Verification → Done. Preserve stable work-package IDs when grouping delivery.
+Keep durable requirements and decisions in the repository, without a second
+Markdown status backlog. A merge alone does not complete acceptance.
+
+## Architecture boundaries
+
+- Keep one instance-owned canonical guest machine and deterministic guest time.
+  Frontends and host scheduling do not supply a second hardware model.
+- Keep reference CPU/RSP diagnostic execution independent of compiler, GPU, and
+  UI dependencies. A full-machine case that needs rendering must use a valid
+  renderer; a dummy renderer does not qualify it.
+- Preserve explicit unfinished operations, guest memory/cache visibility, event
+  ordering, and complete state at permitted execution/snapshot boundaries.
+  Inspection must not cause guest side effects.
+- Interpreter, semantic IR, JIT, and optional cached/prepared code obey the same
+  machine contract. Missing optimized coverage exits before an invalid effect;
+  ordinary execution remains available. Shared-IR agreement is not independent
+  hardware evidence. Host pointers, compiler objects, native stacks, and resource
+  handles are not authoritative serialized guest state.
+- Use paraLLEl-RDP with its existing shader pipeline initially, Cranelift as the
+  first CPU native backend, and the planned paraLLEl-RSP evaluation. Conditional
+  alternatives do not become simultaneous mandatory backends.
+- Keep desktop, Android, libretro, and headless adapters thin. Respect libretro's
+  ownership of scheduling, presentation, audio buffering, and save delivery.
+  Exercise actual ARM64/Android boundaries early without making a complete mobile
+  product a prerequisite for the first desktop/libretro beta.
+- Keep automatic performance/quality decisions in the host/session policy. Only
+  qualified controls may change. Preserve guest clocks, accuracy, required graphics
+  work, memory effects, and event order. Manual preferences, learned starting hints,
+  and effective session settings remain distinct. Unqualified live transitions
+  stay unavailable or launch-only.
+- Start with concrete modules and narrow contracts. Split crates for actual
+  dependency/deployment boundaries. Do not add generic plugin frameworks,
+  multi-console abstractions, or speculative compatibility scaffolding.
+- Bound unsafe and foreign-code interfaces, document their safety obligations,
+  and preserve dependency provenance. Follow the existing capability owner before
+  adding custom infrastructure or another dependency.
+
+## Delivery and verification
+
+Follow the [development guide](docs/DEVELOPMENT.md) for independent review,
+guarded merging, and continuous-runner cleanup. Every substantive agent-authored
+or materially modified PR needs a fresh, independent, non-writing reviewer at
+explicitly selected native **high reasoning effort**. The reviewer must not have
+helped design or implement the candidate. Record the exact reviewed commit and
+review settings/outcome in the PR. Normative policy changes require review too.
+If the required reviewer/effort is unavailable, retain the merge blocker; do not
+substitute self-review or claim that CI supplies independent review.
+
+Use [meaningful behavioral tests](docs/TESTING.md), independent expectations,
+reproducible diagnostics, and focused validation. Do not mirror implementation,
+hardcode incidental output, add arbitrary coverage quotas, or run exhaustive
+matrices without a concrete risk. Report actual native execution separately from
+compilation or fallback-only success. Measure performance claims on identified
+workloads; do not invent thresholds before baselines exist.
+
+The bootstrap's `Required` check establishes repository hygiene only. M0 adds
+real Rust build, lint, and execution checks. Keep `Required` present for every PR
+and reject failed, canceled, missing, or unexpectedly skipped selected work.
+Keep the reviewed head steady during final checks and merge against its exact SHA.
+Confirm the remote merge before disposing of any branch or worktree. Preserve
+evidence, valuable files, and reusable caches; remove only owned disposable
+resources. Report unfinished verification and cleanup separately.
+
+## Product, cost, and contribution limits
+
+Public repository setup and GPL-3.0-or-later original code are authorized.
+Preserve third-party terms. No paid runners, paid capacity, new recurring service,
+mandatory hosted backend, or automatic telemetry is authorized. Ordinary play
+must remain offline and account-free. Development agents are not an in-app AI
+requirement.
+
+Preserve original games and saves. Do not commit copyrighted ROMs/BIOS, personal
+saves, credentials, private diagnostics, or raw private conversations. Use
+redistributable fixtures with provenance. Treat game-derived captures as private
+unless separately cleared for publication. Keep development profiles isolated
+from ordinary user data.
+
+User instructions and existing authorization take precedence. Complete routine
+reversible work without repeated approval. Remove superseded internal paths and
+temporary workarounds in this pre-release foundation; preserve accepted product
+requirements and establish explicit external compatibility before durable releases.
