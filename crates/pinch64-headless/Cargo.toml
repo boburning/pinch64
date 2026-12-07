@@ -1,0 +1,13 @@
+[package]
+name = "pinch64-headless"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pinch64"
+path = "src/main.rs"
+
+[dependencies]
+pinch64-core = { path = "../pinch64-core" }

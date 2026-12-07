@@ -13,14 +13,13 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
-# Bootstrap checks only. M0 adds the real Rust build and diagnostic checks.
 # Keep Required present on every PR; do not path-filter the entire workflow.
 # Use standard public-repository runners. No caches or artifact uploads are needed.
 jobs:
   required:
     name: Required
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Check out the tested source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,12 +31,13 @@ jobs:
         run: git diff-tree --check "$(git hash-object -t tree /dev/null)" HEAD
       - name: Parse dependency configuration
         run: python3 -m json.tool renovate.json > /dev/null
-      - name: Record the verification boundary
-        shell: bash
-        run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
-          Repository whitespace and dependency-configuration JSON syntax passed.
-          This bootstrap check does not build or execute an emulator, validate
-          Renovate's full configuration schema, or establish host/gameplay acceptance.
-          M0 must add the relevant Rust build, formatting, lint, and diagnostic checks.
-          SUMMARY
+      - name: Install the pinned Rust toolchain
+        run: rustup show
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Lint the workspace
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Build the headless executable
+        run: cargo build --locked -p pinch64-headless
+      - name: Run the workspace tests
+        run: cargo test --locked --workspace
