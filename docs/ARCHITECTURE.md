@@ -226,13 +226,27 @@ and normal PIF/CIC boot to their own slices.
 The cartridge profile includes separate 4 KiB SP DMEM and IMEM banks.
 Uncached aligned CPU word fetches, loads and stores use the same local bytes
 through all mirrors in the physical range `0x04000000–0x0403ffff`.
-Bit 12 selects the bank and bits 13–17 select the mirror. SP register,
-other access widths, RSP execution and contention remain outside this profile.
+Bit 12 selects the bank and bits 13–17 select the mirror. CPU local memory
+access requires a halted RSP in this profile. Simultaneous access and
+additional CPU access widths remain outside the covered behavior.
+
+The scalar RSP starts halted. CPU word accesses to SP_PC and SP_STATUS
+cover PC replacement while halted and the set/clear HALT and clear BROKE
+controls. CPU code can upload words to IMEM, select a start PC and release
+HALT. The direct test driver advances the RSP with its own retirement
+budget. This does not advance the VR4300 retirement position or define
+interprocessor clock scheduling. BREAK latches HALT and BROKE. Instructions
+fetch from IMEM using the 12-bit PC and read or write DMEM using its byte
+lanes, including wrapping words. Unsupported or uncovered instructions stop
+before effects. DMA, IRQ and RDP command delivery remain outside the profile.
 
 The in-memory snapshot shares immutable ROM and copies mutable SP local
-memory. The state fingerprint uses the kernel test field order and tag
-`pinch64/cartridge-test-state/v2` plus a zero byte. It appends the canonical
-ROM SHA-256 after EPC, followed by DMEM and IMEM in guest byte order.
+memory and scalar state, including a pending branch. The fingerprint uses the
+kernel test field order and tag `pinch64/cartridge-test-state/v3` plus a
+zero byte. It appends the canonical ROM SHA-256 after EPC, followed by DMEM
+and IMEM in guest byte order, RSP PC (BE u16), SP_STATUS (one byte), the 32
+scalar registers (BE u32s), a one-byte pending-slot flag and, if pending, the
+BE u16 slot resume PC.
 
 ### M1 direct-load diagnostic
 

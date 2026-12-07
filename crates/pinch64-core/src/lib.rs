@@ -14,6 +14,7 @@ mod execution;
 mod m1;
 mod machine;
 mod reference;
+mod rsp;
 mod sp_memory;
 
 pub use cartridge::{
@@ -23,3 +24,5 @@ pub use diagnostic::{Snapshot, TestLoadError, TestWrite, TestWriteError};
 pub use execution::{Access, ExecutionExit, RunReport, RunRequest};
 pub use m1::{AudioBatch, ControllerState, SnapshotError, VideoError, VideoFrame};
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
+
+pub use rsp::{RspExit, RspRunReport};

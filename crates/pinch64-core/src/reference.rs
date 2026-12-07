@@ -311,9 +311,14 @@ impl Machine {
             return Ok(value);
         }
         if let Some(value) = self
-            .sp_memory
+            .rsp
             .as_ref()
-            .and_then(|memory| memory.read_word(physical))
+            .and_then(|rsp| rsp.read_local_word(physical))
+        {
+            return Ok(value);
+        }
+        if access == Access::Load
+            && let Some(value) = self.rsp.as_ref().and_then(|rsp| rsp.read_reg(physical))
         {
             return Ok(value);
         }
@@ -335,8 +340,8 @@ impl Machine {
             self.ram[range].copy_from_slice(&value.to_be_bytes());
             return Ok(());
         }
-        if let Some(memory) = self.sp_memory.as_mut()
-            && memory.write_word(physical, value)
+        if let Some(rsp) = self.rsp.as_mut()
+            && (rsp.write_local_word(physical, value) || rsp.write_reg(physical, value))
         {
             return Ok(());
         }

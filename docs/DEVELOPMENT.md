@@ -222,6 +222,14 @@ live delay slot. The aperture and access scope follow N64brew
 and [Memory Map](https://n64brew.dev/wiki/Memory_map?oldid=5763). The test
 does not run an RSP or PIF program.
 
+The focused `rsp_scalar` test runs uploaded ADDIU, BEQ/BNE, LW/SW, NOP and
+BREAK microcode under the bounded reference RSP entry. CPU readback checks
+the halted PC, status and DMEM results. The observations follow N64brew
+[RSP CPU core](https://n64brew.dev/wiki/Reality_Signal_Processor/CPU_Core?oldid=5539)
+and the interface above. The branch/BREAK fixture was also exercised through
+both pinned paraLLEl-RSP paths. See the [upstream evaluation](DEPENDENCIES.md#rsp-upstream-reuse-evaluation).
+The tests cover reference execution on the host with documented expectations.
+
 ### Diagnostic cases and results
 
 ```sh

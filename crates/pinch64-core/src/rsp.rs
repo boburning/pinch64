@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use crate::{PhysicalAddress, sp_memory::SpLocalMemory};
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RspExit {
+    Halted,
+    Break,
+    BudgetExhausted,
+    UnsupportedInstruction { pc: u16, word: u32 },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RspRunReport {
+    pub exit: RspExit,
+    pub retired: u64,
+}
+
+#[derive(Clone)]
+pub(crate) struct Rsp {
+    memory: SpLocalMemory,
+    pc: u16,
+    resume_pc: Option<u16>,
+    registers: [u32; 32],
+    halted: bool,
+    broke: bool,
+}
+
+impl Default for Rsp {
+    fn default() -> Self {
+        Self {
+            memory: SpLocalMemory::default(),
+            pc: 0,
+            resume_pc: None,
+            registers: [0; 32],
+            halted: true,
+            broke: false,
+        }
+    }
+}
+
+impl Rsp {
+    const PC_MASK: u16 = 0x0ffc;
+    const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
+    const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
+
+    pub(crate) fn read_local_word(&self, address: PhysicalAddress) -> Option<u32> {
+        self.halted
+            .then(|| self.memory.read_word(address))
+            .flatten()
+    }
+
+    pub(crate) fn write_local_word(&mut self, address: PhysicalAddress, value: u32) -> bool {
+        self.halted && self.memory.write_word(address, value)
+    }
+
+    fn status(&self) -> u8 {
+        u8::from(self.halted) | u8::from(self.broke) << 1
+    }
+
+    pub(crate) fn read_reg(&self, address: PhysicalAddress) -> Option<u32> {
+        match address {
+            Self::SP_STATUS => Some(u32::from(self.status())),
+            Self::SP_PC if self.halted => Some(u32::from(self.pc)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn write_reg(&mut self, address: PhysicalAddress, value: u32) -> bool {
+        match address {
+            Self::SP_STATUS if value & !7 == 0 => {
+                match value & 3 {
+                    1 => self.halted = false,
+                    2 => self.halted = true,
+                    _ => {}
+                }
+                if value & 4 != 0 {
+                    self.broke = false;
+                }
+            }
+            Self::SP_PC if self.halted => {
+                self.pc = value as u16 & Self::PC_MASK;
+                self.resume_pc = None;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub(crate) fn run(&mut self, budget: u64) -> RspRunReport {
+        if self.halted {
+            return RspRunReport {
+                exit: RspExit::Halted,
+                retired: 0,
+            };
+        }
+        for retired in 0..budget {
+            match self.step() {
+                Ok(false) => {}
+                Ok(true) => {
+                    return RspRunReport {
+                        exit: RspExit::Break,
+                        retired: retired + 1,
+                    };
+                }
+                Err(exit) => return RspRunReport { exit, retired },
+            }
+        }
+        RspRunReport {
+            exit: RspExit::BudgetExhausted,
+            retired: budget,
+        }
+    }
+
+    fn step(&mut self) -> Result<bool, RspExit> {
+        let pc = self.pc;
+        let word = self.memory.instruction(pc);
+        let unsupported = RspExit::UnsupportedInstruction { pc, word };
+        let opcode = word >> 26;
+        let rs = ((word >> 21) & 31) as usize;
+        let rt = ((word >> 16) & 31) as usize;
+        let offset = i32::from(word as i16);
+        let slot_pc = pc.wrapping_add(4) & Self::PC_MASK;
+        let mut next_slot = None;
+        let mut broke = false;
+
+        match opcode {
+            0 if word == 0 => {}
+            0 if word & 63 == 0x0d => broke = true,
+            4 | 5 if self.resume_pc.is_none() => {
+                let taken = (self.registers[rs] == self.registers[rt]) == (opcode == 4);
+                let resume = if taken {
+                    slot_pc.wrapping_add((offset * 4) as u16)
+                } else {
+                    slot_pc.wrapping_add(4)
+                };
+                next_slot = Some(resume & Self::PC_MASK);
+            }
+            9 => self.write_register(rt, self.registers[rs].wrapping_add_signed(offset)),
+            0x23 => self.write_register(
+                rt,
+                self.memory
+                    .read_dmem_word(self.registers[rs].wrapping_add_signed(offset)),
+            ),
+            0x2b => self.memory.write_dmem_word(
+                self.registers[rs].wrapping_add_signed(offset),
+                self.registers[rt],
+            ),
+            _ => return Err(unsupported),
+        }
+
+        self.pc = self.resume_pc.unwrap_or(slot_pc);
+        self.resume_pc = next_slot;
+        if broke {
+            self.halted = true;
+            self.broke = true;
+        }
+        Ok(broke)
+    }
+
+    fn write_register(&mut self, index: usize, value: u32) {
+        if index != 0 {
+            self.registers[index] = value;
+        }
+    }
+
+    pub(crate) fn hash_state(&self, hash: &mut Sha256) {
+        hash.update(self.memory.bytes());
+        hash.update(self.pc.to_be_bytes());
+        hash.update([self.status()]);
+        for value in self.registers {
+            hash.update(value.to_be_bytes());
+        }
+        hash.update([u8::from(self.resume_pc.is_some())]);
+        if let Some(pc) = self.resume_pc {
+            hash.update(pc.to_be_bytes());
+        }
+    }
+}

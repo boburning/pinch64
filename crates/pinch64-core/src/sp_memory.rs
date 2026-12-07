@@ -43,6 +43,28 @@ impl SpLocalMemory {
         true
     }
 
+    pub(crate) fn instruction(&self, pc: u16) -> u32 {
+        let offset = BANK_BYTES + usize::from(pc);
+        let bytes = self.0[offset..offset + 4]
+            .try_into()
+            .expect("aligned RSP PC");
+        u32::from_be_bytes(bytes)
+    }
+
+    // The RSP scalar data port supports misalignment and wraps each byte
+    // within DMEM. CPU accesses use the separately decoded aperture above.
+    pub(crate) fn read_dmem_word(&self, address: u32) -> u32 {
+        u32::from_be_bytes(
+            [0, 1, 2, 3].map(|index| self.0[(address.wrapping_add(index) & 0xfff) as usize]),
+        )
+    }
+
+    pub(crate) fn write_dmem_word(&mut self, address: u32, value: u32) {
+        for (index, byte) in value.to_be_bytes().into_iter().enumerate() {
+            self.0[(address.wrapping_add(index as u32) & 0xfff) as usize] = byte;
+        }
+    }
+
     pub(crate) fn bytes(&self) -> &[u8] {
         self.0.as_slice()
     }
