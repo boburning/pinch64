@@ -217,6 +217,8 @@ impl Machine {
         let rd = ((instruction >> 11) & 31) as usize;
         let shift = (instruction >> 6) & 31;
         let funct = instruction & 63;
+        let word_count = (left & 31) as u32;
+        let doubleword_count = (left & 63) as u32;
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
         let value = match funct {
             0 if rs == 0 => sign_extend_word((right as u32) << shift),
@@ -228,6 +230,15 @@ impl Machine {
                 let word = word_operand(right).ok_or(unsupported)?;
                 sign_extend_word(((word as i32) >> shift) as u32)
             }
+            0x04 if shift == 0 => sign_extend_word((right as u32) << word_count),
+            0x06 if shift == 0 => {
+                let word = word_operand(right).ok_or(unsupported)?;
+                sign_extend_word(word >> word_count)
+            }
+            0x07 if shift == 0 => {
+                let word = word_operand(right).ok_or(unsupported)?;
+                sign_extend_word(((word as i32) >> word_count) as u32)
+            }
             0x08 if instruction & 0x001f_ffc0 == 0 => {
                 return self
                     .delay_slot(left, unsupported)
@@ -238,6 +249,9 @@ impl Machine {
                 self.write_register(rd, self.cpu.pc.0.wrapping_add(8));
                 return Ok(InstructionFlow::Delayed(delay));
             }
+            0x14 if shift == 0 => right << doubleword_count,
+            0x16 if shift == 0 => right >> doubleword_count,
+            0x17 if shift == 0 => ((right as i64) >> doubleword_count) as u64,
             0x21 if shift == 0 => {
                 let left = word_operand(left).ok_or(unsupported)?;
                 let right = word_operand(right).ok_or(unsupported)?;
@@ -249,6 +263,12 @@ impl Machine {
             0x27 if shift == 0 => !(left | right),
             0x2a if shift == 0 => u64::from((left as i64) < (right as i64)),
             0x2b if shift == 0 => u64::from(left < right),
+            0x38 if rs == 0 => right << shift,
+            0x3a if rs == 0 => right >> shift,
+            0x3b if rs == 0 => ((right as i64) >> shift) as u64,
+            0x3c if rs == 0 => right << (shift + 32),
+            0x3e if rs == 0 => right >> (shift + 32),
+            0x3f if rs == 0 => ((right as i64) >> (shift + 32)) as u64,
             _ => return Err(unsupported),
         };
         self.write_register(rd, value);
