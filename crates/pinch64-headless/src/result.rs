@@ -641,13 +641,17 @@ fn compare(case: &Case, machine: &Machine, out: &mut Comparisons) {
     }
     if let Some(expected) = case.expected.audio.as_ref() {
         let actual = machine.audio_samples();
-        if actual.is_some_and(|batch| batch.incomplete) {
-            check(
-                "audio.capture".into(),
-                "complete".into(),
-                Some("incomplete".into()),
-            );
-        }
+        check(
+            "audio.capture".into(),
+            "complete".into(),
+            actual.map(|batch| {
+                if batch.incomplete {
+                    "incomplete".into()
+                } else {
+                    "complete".into()
+                }
+            }),
+        );
         check(
             "audio.clock_hz".into(),
             expected.clock_hz.to_string(),

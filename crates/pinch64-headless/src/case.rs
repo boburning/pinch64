@@ -79,7 +79,7 @@ impl Expected {
             + self.registers.len()
             + self.memory.len()
             + usize::from(self.video.is_some()) * 3
-            + usize::from(self.audio.is_some()) * 4
+            + usize::from(self.audio.is_some()) * 5
             + usize::from(self.last_controller_sample.is_some())
     }
 }
