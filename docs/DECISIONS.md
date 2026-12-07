@@ -1,6 +1,6 @@
 # Decisions
 
-This is a navigation summary of the accepted [Implementation Plan v1.4 decision register](IMPLEMENTATION_PLAN.md#3-decision-register), including the December 7, 2026 compilation and automatic-quality updates. It records design decisions, not delivered features. GitHub issues and the [Project](https://github.com/users/boburning/projects/3) track implementation and evidence.
+This is a navigation summary of the accepted [Implementation Plan v1.5 decision register](IMPLEMENTATION_PLAN.md#3-decision-register), including the December 7, 2026 compilation, automatic-quality, and tradeoff-policy updates. It records design decisions, not delivered features. GitHub issues and the [Project](https://github.com/users/boburning/projects/3) track implementation and evidence.
 
 **Approved** means an accepted contract or starting choice. A starting implementation may be replaced when evidence justifies it. **Proposed** recommendations have not become individually finalized APIs. **Experiments** require a concrete question and an adopt, narrow, defer or reject result; they are not an obligation to ship every candidate.
 
@@ -30,6 +30,7 @@ This is a navigation summary of the accepted [Implementation Plan v1.4 decision 
 | D20 | Structured, reproducible agent investigation tools | Proposed incremental design | Stage cases, replay, divergence tools and reducers according to demonstrated usefulness. |
 | D21 | Optional persistent compilation/AOT over the shared machine | Approved architecture and staged roadmap | Common state/time/memory/device contracts; safe in-session fallback; native exports separately evaluated. |
 | D22 | Automatic performance and quality outside the guest machine | Approved architecture and staged roadmap | Adapt only qualified host quality; preserve guest timing, correctness and user intent. |
+| D23 | Engineering tradeoffs, default experience, and development targets | Approved policy | One fidelity contract; sustained native-resolution 1× target before optional quality. Steam Deck is a development target awaiting qualification, not a published minimum. |
 
 ## D21 delivery boundaries
 
@@ -49,6 +50,22 @@ Portable state cannot depend on generated host code. ROM identity alone does not
 M0-02 defines the guest/host measurement seam. M3-04/M3-05 and E16 establish available controls, state/history preservation and transition costs; M3-07 measures attributable costs. M4-04 supplies pacing and audio/deadline observations before M4-08 implements the shared policy. M4-05/M4-06 integrate Android/libretro, and M5-04 qualifies sustained behavior.
 
 Live resolution changes remain conditional on renderer evidence. A fixed-scale or launch-only configuration is a valid baseline. Automatic mode cannot change guest clocks, timing/accuracy, required graphics behavior, or execution runtime. It separates temporary settings and learned hints from manual preferences, respects frontend ownership, and explains insufficient resources. It neither requires optional D21 caching nor adds another renderer/compiler prerequisite.
+
+## D23 delivery boundaries
+
+The accepted [engineering tradeoffs](ARCHITECTURE.md#engineering-tradeoffs) define
+priorities, baseline experience, resources and implementation defaults. The
+[development-target policy](TESTING.md#development-targets-and-release-qualification)
+assigns concrete host roles and separates targets from measured support claims;
+the [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) defines delegated choices
+and changes that require an owner decision.
+
+M3-07 applies the policy to integrated costs; M4-04 chooses sustainable buffering
+and latency margins; M4-08 applies conservative qualified Auto defaults; M5-04
+qualifies sustained results, including the Steam Deck native-resolution 1× target.
+The 40 work packages, D21/D22 sequencing, early ARM64/Android boundary checks, and
+later Android product qualification remain intact. No new M0 or optional-feature
+prerequisite is introduced, and acceptance does not imply implemented capability.
 
 ## Reconsidering a choice
 

@@ -147,7 +147,37 @@ See [dependency updates](DEPENDENCIES.md#updates-and-verification).
 
 ## Performance and automatic quality
 
-Set budgets from measured baselines and the declared support floor. Record the
+### Development targets and release qualification
+
+D23 sets the available Steam Deck as the initial constrained x86-64 development
+target: aim for sustained intended **1× guest speed at qualified native resolution**
+on representative beta workloads. This target awaits implementation and measured
+qualification. It establishes neither a public minimum specification, an all-game
+guarantee, nor a Windows hardware floor.
+
+| Available host | Development role | Qualification boundary |
+| --- | --- | --- |
+| User's Windows desktop | Primary Windows and discrete-GPU integration; performance headroom | Its success alone does not establish the constrained-host floor. |
+| Actual Steam Deck | Constrained CPU/integrated-GPU Linux target, memory pressure and sustained handheld behavior | Identify the tested model, power/runtime settings and workload; report whether the native-resolution 1× objective is met. |
+| Available real Android device | Early ARM64 execution, lifecycle, storage and surface integration | Sustained Android performance has a separate later product qualification; the current phone is not automatically its support floor. |
+
+Select further vendor/device checks for a concrete portability risk or release
+claim. M0 retains its diagnostic-subset acceptance. M3-07 measures integrated
+costs on runnable workloads; paced audio/deadline/latency and sustained gameplay
+qualification follow M4/M5. D23 adds no earlier full-speed or thermal gate.
+
+For sustained qualification, include warmed-up native-resolution behavior and the
+relevant cold/first-use costs, separating optional enhancement settings. Report
+unmet targets, their likely cause and evidence limits; do not hide them by changing
+guest timing, accuracy, the workload claim, or the declared floor. Any proposed
+change to the accepted promise follows the [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs).
+
+### Measurement and control evidence
+
+Set numerical audio/cache/latency/quality budgets and support requirements from
+measured baselines and the proposed support envelope, then qualify the declared
+floor. Do not invent universal buffer sizes, cache caps, safe batch limits, or
+resolution ceilings before the relevant implementation evidence. Record the
 candidate, content/diagnostic identity, settings, backend, hardware/driver/runtime,
 measurement method, and relevant cold/warm state. Separate execution, compilation,
 loading, host waiting, and instrumentation costs. Report frame-time tails,

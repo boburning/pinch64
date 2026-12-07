@@ -70,7 +70,7 @@ do not enforce a dependency-count ceiling or treat every duplicate as a defect.
 ## Planned adoption
 
 These approved starting choices and evaluations come from
-[Implementation Plan v1.4](IMPLEMENTATION_PLAN.md). Preserve their staged scope.
+[Implementation Plan v1.5](IMPLEMENTATION_PLAN.md). Preserve their staged scope.
 
 | Component | Role | Adoption/qualification requirement |
 | --- | --- | --- |

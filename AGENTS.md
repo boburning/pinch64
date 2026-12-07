@@ -29,6 +29,11 @@ Markdown status backlog. A merge alone does not complete acceptance.
 
 ## Architecture boundaries
 
+- Apply [D23's tradeoff priorities and defaults](docs/ARCHITECTURE.md#engineering-tradeoffs)
+  and [decision authority](docs/DEVELOPMENT.md#resolving-tradeoffs). Preserve one
+  guest-fidelity contract; do not silently trade accepted behavior for speed.
+  The Steam Deck native-resolution 1× development target awaits qualification
+  and is not a public minimum specification or an early-milestone gate.
 - Keep one instance-owned canonical guest machine and deterministic guest time.
   Frontends and host scheduling do not supply a second hardware model.
 - Keep reference CPU/RSP diagnostic execution independent of compiler, GPU, and

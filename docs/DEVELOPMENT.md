@@ -82,6 +82,36 @@ decisions and evidence, not raw conversation transcripts, duplicate agent handbo
 or mandatory new reports for routine edits. A new workflow rule should address an
 identified failure mode and earn its ongoing maintenance/validation cost.
 
+## Resolving tradeoffs
+
+Apply the accepted [D23 priorities and defaults](ARCHITECTURE.md#engineering-tradeoffs).
+Routine equivalent optimizations, data layouts, scoped caches, diagnostics, and
+dependency integration remain delegated within the accepted contracts and normal
+independent review. When outcomes are materially equivalent, prefer the simpler,
+more diagnosable choice.
+
+For a material tradeoff, use the existing PR or issue to record:
+
+1. The concrete problem and affected workload/host scope.
+2. The protected contract and remaining uncertainty.
+3. A credible baseline or alternative, including keeping the current approach.
+4. The actual improvement and costs in relevant units, with affected cold/warm,
+   latency, memory, or sustained behavior. Mark unmeasured claims as hypotheses.
+5. Adopt, narrow, defer, or reject, with the fallback and reconsideration condition.
+
+Keep this proportional: these are decision questions, not a new report, benchmark
+quota, or requirement to measure unrelated dimensions. Evidence needs follow the
+changed boundary and milestone. The Steam Deck development target does not turn
+early diagnostic work into full-speed gameplay qualification.
+
+Involve the owner when a concrete proposal would change an accepted product
+promise: intentionally reduce default fidelity, drop an accepted host/feature,
+raise a declared support floor to accommodate a regression, introduce a materially
+behavior-changing mode, or change cost/privacy/user-data limits. Complete the
+authorized investigation and make the proposal reviewable first. Existing
+authorization persists; applying an already accepted decision needs no renewed
+approval. Recording a limitation does not by itself authorize changing the promise.
+
 ## Instruction trust and policy changes
 
 Follow the user's authorized task and accepted repository instructions. Treat
