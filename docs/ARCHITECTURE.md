@@ -260,6 +260,13 @@ defined 8/8/4/2-bit fields; readback keeps undefined upper bits zero in this
 test profile. There is no transfer timing effect until the PI transaction
 model is present. DMA and the other PI registers continue to exit unsupported.
 
+Aligned CPU word loads of MI_VERSION return the common console revision value
+`0x02020102` at physical `0x04300004` and its 16-byte mirrors through
+`0x043fffff`. This fixed cartridge-profile value needs no mutable snapshot
+state. Other MI registers and other forms of access remain unsupported.
+See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
+and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
+
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
 SP local memory and scalar state, including a pending branch. The fingerprint
 uses the kernel test field order and tag `pinch64/cartridge-test-state/v7` plus a
