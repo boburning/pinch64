@@ -102,6 +102,18 @@ Keep ordinary CI focused; real-host sustained runs and release qualification hav
 their own cadence. Do not duplicate expensive unchanged suites across workers or
 repeat full local checks when applicable CI already supplies the evidence.
 
+For a dependency change, inspect the relevant upstream changes and verify the
+Pinch64 behavior affected by them. A command-parser update normally needs command
+and result checks; a codec/save change needs bounded decoding, compatibility, and
+affected recovery evidence; compiler, renderer, or host-interface changes need
+focused execution/lifetime evidence at the actual changed boundary. Reuse suitable
+upstream conformance, replay, and diagnostic facilities without reproducing their
+entire test suite. Compilation and dependency scans do not qualify hardware or
+host behavior. Check the headless dependency boundary when the graph can affect
+it, and exercise a selected compatible integration before building substantial
+code around it. Expand combinations only for a concrete risk or existing gate.
+See [dependency updates](DEPENDENCIES.md#updates-and-verification).
+
 ## Performance and automatic quality
 
 Set budgets from measured baselines and the declared support floor. Record the

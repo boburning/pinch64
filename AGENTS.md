@@ -53,8 +53,27 @@ Markdown status backlog. A merge alone does not complete acceptance.
   dependency/deployment boundaries. Do not add generic plugin frameworks,
   multi-console abstractions, or speculative compatibility scaffolding.
 - Bound unsafe and foreign-code interfaces, document their safety obligations,
-  and preserve dependency provenance. Follow the existing capability owner before
-  adding custom infrastructure or another dependency.
+  and preserve dependency provenance.
+
+## Dependency work
+
+Before writing reusable infrastructure, inspect the standard library/tooling and
+the existing capability owner's selected-version API, features, examples, and
+relevant release notes. Reuse supported configuration, generators, diagnostics,
+and integration facilities as well as library functions. Establish a concrete gap
+before adding another dependency or custom mechanism; keep research proportional
+to the task. Follow [the dependency workflow](docs/DEPENDENCIES.md#agent-workflow).
+
+Add dependencies at their first real use and in the package that owns the work.
+Qualify compatible inputs together, inspect material features/transitives/native
+inputs, and verify the affected behavior. Adapters must own meaningful policy,
+lifetimes, errors, or platform isolation; direct utility API use is acceptable.
+An upgrade should reassess local patches and remove superseded code, scripts,
+dependencies, and documentation while preserving accepted behavior and user data.
+Explain the need, choice, work removed or made safer, integration boundary, and
+evidence in the existing PR. Routine choices within approved scope proceed through
+normal review without a separate approval ceremony. Candidate lists are not an
+instruction to install everything or expand the current milestone.
 
 ## Delivery and verification
 

@@ -19,6 +19,13 @@ inputs and action commits, verify with lockfiles, and update related compatibili
 inputs together. Reuse Cargo and supported dependency tooling before introducing
 custom orchestration. See [DEPENDENCIES.md](DEPENDENCIES.md).
 
+For dependency and infrastructure work, follow the [agent workflow](DEPENDENCIES.md#agent-workflow)
+before introducing a mechanism. Keep ordinary selection rationale in its PR;
+record consequential architecture/format choices in the owning issue and decision
+record. Use the actual selected version's supported facilities and complete the
+replacement, including removal of obsolete paths, when compatibility permits.
+Dependency-only PRs retain the applicable review, verification, and merge rules.
+
 ## Work tracking and integration
 
 The [Project](https://github.com/users/boburning/projects/3) and
