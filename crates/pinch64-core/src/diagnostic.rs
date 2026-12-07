@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{CpuObservation, GuestTime, Machine, PhysicalAddress, VirtualAddress};
+use crate::{CartridgeImage, CpuObservation, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TestLoadError {
@@ -31,6 +32,7 @@ pub struct Snapshot {
     ram: Box<[u8]>,
     devices: Option<crate::m1::Devices>,
     cop0: Option<crate::cop0::Cop0>,
+    cartridge: Option<Arc<CartridgeImage>>,
 }
 
 impl Machine {
@@ -67,6 +69,24 @@ impl Machine {
             entry,
             program,
         )
+    }
+
+    /// Start an uncached kernel test directly in an attached cartridge image.
+    /// The entry must select an aligned word in the ROM via KSEG0 or KSEG1.
+    pub fn load_cartridge_test_program(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+    ) -> Result<Self, TestLoadError> {
+        let physical = entry
+            .direct_physical(true)
+            .ok_or(TestLoadError::InvalidEntry)?;
+        if !physical.0.is_multiple_of(4) || cartridge.read(physical, 4).is_none() {
+            return Err(TestLoadError::InvalidEntry);
+        }
+        let mut machine = Self::new(entry);
+        machine.cop0 = Some(crate::cop0::Cop0::default());
+        machine.cartridge = Some(Arc::new(cartridge));
+        Ok(machine)
     }
 
     fn load_words(
@@ -128,6 +148,7 @@ impl Machine {
             ram: self.ram.clone(),
             devices: self.devices.clone(),
             cop0: self.cop0,
+            cartridge: self.cartridge.clone(),
         }
     }
 
@@ -136,12 +157,15 @@ impl Machine {
         self.ram.clone_from(&snapshot.ram);
         self.devices.clone_from(&snapshot.devices);
         self.cop0 = snapshot.cop0;
+        self.cartridge.clone_from(&snapshot.cartridge);
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
-        let tag: &[u8] = if self.cop0.is_some() {
+        let tag: &[u8] = if self.cartridge.is_some() {
+            b"pinch64/cartridge-test-state/v1\0"
+        } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v1\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
             b"pinch64/m0-state/v1\0"
@@ -173,6 +197,9 @@ impl Machine {
             hash.update(cop0.status.to_be_bytes());
             hash.update(cop0.cause.to_be_bytes());
             hash.update(cop0.epc.0.to_be_bytes());
+        }
+        if let Some(cartridge) = &self.cartridge {
+            hash.update(cartridge.sha256());
         }
         hash.finalize().into()
     }

@@ -5,6 +5,7 @@ use std::fmt;
 
 /// Size of the standard physical cartridge ROM aperture, 0x10000000–0x1FBFFFFF.
 pub const CARTRIDGE_ROM_MAX_BYTES: usize = 0x0fc0_0000;
+const CARTRIDGE_ROM_BASE: u32 = 0x1000_0000;
 const HEADER_AND_IPL3_BYTES: usize = 0x1000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,6 +76,11 @@ impl CartridgeImage {
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    pub(crate) fn read(&self, address: crate::PhysicalAddress, width: usize) -> Option<&[u8]> {
+        let start = usize::try_from(address.0.checked_sub(CARTRIDGE_ROM_BASE)?).ok()?;
+        self.bytes.get(start..start.checked_add(width)?)
     }
 
     pub fn sha256(&self) -> [u8; 32] {
