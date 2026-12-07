@@ -53,13 +53,20 @@ impl Machine {
 
         let value = match opcode {
             0 => {
-                self.special(instruction, rs, base, target)?;
-                return Ok(None);
+                return self.special(instruction, rs, base, target);
+            }
+            0x02 | 0x03 => {
+                let pc = self.cpu.pc.0;
+                // The region bits come from the delay slot's PC.
+                let target = (pc.wrapping_add(4) & !0x0fff_ffff)
+                    | (u64::from(instruction & 0x03ff_ffff) << 2);
+                let delay = self.delay_slot(target, unsupported)?;
+                if opcode == 0x03 {
+                    self.write_register(31, pc.wrapping_add(8));
+                }
+                return Ok(Some(delay));
             }
             0x04 | 0x05 => {
-                if self.cpu.delay_slot.is_some() {
-                    return Err(unsupported);
-                }
                 let taken = (base == target) == (opcode == 0x04);
                 let pc = self.cpu.pc;
                 let resume_pc = if taken {
@@ -67,19 +74,17 @@ impl Machine {
                 } else {
                     pc.0.wrapping_add(8)
                 };
-                return Ok(Some(DelaySlot {
-                    branch_pc: pc,
-                    resume_pc: VirtualAddress(resume_pc),
-                }));
+                return self.delay_slot(resume_pc, unsupported).map(Some);
             }
             0x09 => {
                 let word = word_operand(base).ok_or(unsupported)?;
                 sign_extend_word(word.wrapping_add_signed(i32::from(immediate as i16)))
             }
+            0x0c => base & u64::from(immediate),
             0x0d => base | u64::from(immediate),
             0x0f if rs == 0 => sign_extend_word(u32::from(immediate) << 16),
             0x20 | 0x24 => {
-                let range = Self::access_range(address, 1, Access::Load)?;
+                let range = self.access_range(address, 1, Access::Load)?;
                 let byte = self.ram[range.start];
                 if opcode == 0x20 {
                     byte as i8 as i64 as u64
@@ -87,14 +92,29 @@ impl Machine {
                     u64::from(byte)
                 }
             }
+            0x21 | 0x25 => {
+                let range = self.access_range(address, 2, Access::Load)?;
+                let bytes = self.ram[range].try_into().expect("checked halfword range");
+                let halfword = u16::from_be_bytes(bytes);
+                if opcode == 0x21 {
+                    halfword as i16 as i64 as u64
+                } else {
+                    u64::from(halfword)
+                }
+            }
             0x23 => sign_extend_word(self.read_word(address, Access::Load)?),
             0x28 => {
-                let range = Self::access_range(address, 1, Access::Store)?;
+                let range = self.access_range(address, 1, Access::Store)?;
                 self.ram[range.start] = target as u8;
                 return Ok(None);
             }
+            0x29 => {
+                let range = self.access_range(address, 2, Access::Store)?;
+                self.ram[range].copy_from_slice(&(target as u16).to_be_bytes());
+                return Ok(None);
+            }
             0x2b => {
-                let range = Self::access_range(address, 4, Access::Store)?;
+                let range = self.access_range(address, 4, Access::Store)?;
                 self.ram[range].copy_from_slice(&(target as u32).to_be_bytes());
                 return Ok(None);
             }
@@ -110,7 +130,7 @@ impl Machine {
         rs: usize,
         left: u64,
         right: u64,
-    ) -> Result<(), ExecutionExit> {
+    ) -> Result<Option<DelaySlot>, ExecutionExit> {
         let rd = ((instruction >> 11) & 31) as usize;
         let shift = (instruction >> 6) & 31;
         let funct = instruction & 63;
@@ -125,6 +145,9 @@ impl Machine {
                 let word = word_operand(right).ok_or(unsupported)?;
                 sign_extend_word(((word as i32) >> shift) as u32)
             }
+            0x08 if instruction & 0x001f_ffc0 == 0 => {
+                return self.delay_slot(left, unsupported).map(Some);
+            }
             0x21 if shift == 0 => {
                 let left = word_operand(left).ok_or(unsupported)?;
                 let right = word_operand(right).ok_or(unsupported)?;
@@ -136,7 +159,21 @@ impl Machine {
             _ => return Err(unsupported),
         };
         self.write_register(rd, value);
-        Ok(())
+        Ok(None)
+    }
+
+    fn delay_slot(
+        &self,
+        resume_pc: u64,
+        unsupported: ExecutionExit,
+    ) -> Result<DelaySlot, ExecutionExit> {
+        if self.cpu.delay_slot.is_some() {
+            return Err(unsupported);
+        }
+        Ok(DelaySlot {
+            branch_pc: self.cpu.pc,
+            resume_pc: VirtualAddress(resume_pc),
+        })
     }
 
     fn write_register(&mut self, index: usize, value: u64) {
@@ -146,22 +183,23 @@ impl Machine {
     }
 
     fn read_word(&self, address: VirtualAddress, access: Access) -> Result<u32, ExecutionExit> {
-        let range = Self::access_range(address, 4, access)?;
+        let range = self.access_range(address, 4, access)?;
         let bytes = self.ram[range].try_into().expect("checked word range");
         Ok(u32::from_be_bytes(bytes))
     }
 
     fn access_range(
+        &self,
         address: VirtualAddress,
         width: usize,
         access: Access,
     ) -> Result<Range<usize>, ExecutionExit> {
         let unsupported = ExecutionExit::UnsupportedAddress { address, access };
         let physical = address.kseg1_physical().ok_or(unsupported)?;
-        if width == 4 && !physical.0.is_multiple_of(4) {
+        if !u64::from(physical.0).is_multiple_of(width as u64) {
             return Err(ExecutionExit::AddressError { address, access });
         }
-        Self::ram_range(physical, width).ok_or(unsupported)
+        Self::ram_range(self.ram.len(), physical, width).ok_or(unsupported)
     }
 }
 
