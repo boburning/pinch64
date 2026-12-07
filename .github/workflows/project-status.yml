@@ -1,0 +1,122 @@
+name: Project status
+
+# Cloud runners can label issues but cannot call the Projects API. A status:*
+# label is a request to move the issue on Project #3; the Project stays the
+# status owner. See docs/DEVELOPMENT.md#project-status-labels.
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  issues: write
+
+# Serialize per issue. Each run recomputes the newest requested status from the
+# issue's current labels and history, so a later run converges on the final state.
+concurrency:
+  group: project-status-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync Project status
+    if: startsWith(github.event.label.name, 'status:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PROJECT_OWNER: boburning
+      PROJECT_NUMBER: 3
+      REPO: ${{ github.repository }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+      ISSUE_NODE_ID: ${{ github.event.issue.node_id }}
+    steps:
+      - name: Apply the newest status label to the Project
+        shell: bash
+        env:
+          ISSUES_TOKEN: ${{ github.token }}
+          PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+        run: |
+          # $-names inside single quotes below are jq or GraphQL variables (SC2016).
+          set -euo pipefail
+
+          if [[ -z "${PROJECT_TOKEN}" ]]; then
+            echo "::error::The PROJECT_TOKEN secret is missing. See docs/DEVELOPMENT.md#project-status-labels."
+            exit 1
+          fi
+
+          # The newest status label still on the issue wins; older ones are removed.
+          current="$(GH_TOKEN="${ISSUES_TOKEN}" gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/labels?per_page=100" \
+            --jq '.[].name | select(startswith("status:"))')"
+          chosen=""
+          while IFS= read -r name; do
+            if [[ -n "${name}" ]] && grep -Fxq -- "${name}" <<<"${current}"; then
+              chosen="${name}"
+            fi
+          done < <(GH_TOKEN="${ISSUES_TOKEN}" gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/events?per_page=100" \
+            --jq '.[] | select(.event == "labeled") | .label.name | select(startswith("status:"))')
+          if [[ -z "${chosen}" ]]; then
+            echo "No status label remains on #${ISSUE_NUMBER}; nothing to apply."
+            exit 0
+          fi
+
+          case "${chosen}" in
+            status:ready) option="Ready" ;;
+            status:in-progress) option="In progress" ;;
+            status:review) option="Review" ;;
+            status:verification) option="Verification" ;;
+            *)
+              echo "::error::Unknown label '${chosen}'. Use status:ready, status:in-progress, status:review, or status:verification."
+              exit 1
+              ;;
+          esac
+
+          while IFS= read -r name; do
+            if [[ -n "${name}" && "${name}" != "${chosen}" ]]; then
+              # shellcheck disable=SC2016
+              encoded="$(jq -rn --arg v "${name}" '$v | @uri')"
+              GH_TOKEN="${ISSUES_TOKEN}" gh api -X DELETE "repos/${REPO}/issues/${ISSUE_NUMBER}/labels/${encoded}" > /dev/null
+              echo "Removed superseded label ${name}."
+            fi
+          done <<<"${current}"
+
+          # shellcheck disable=SC2016
+          project="$(GH_TOKEN="${PROJECT_TOKEN}" gh api graphql \
+            -f owner="${PROJECT_OWNER}" -F number="${PROJECT_NUMBER}" -f query='
+              query($owner: String!, $number: Int!) {
+                user(login: $owner) {
+                  projectV2(number: $number) {
+                    id
+                    field(name: "Status") {
+                      ... on ProjectV2SingleSelectField { id options { id name } }
+                    }
+                  }
+                }
+              }')"
+          project_id="$(jq -r '.data.user.projectV2.id // empty' <<<"${project}")"
+          field_id="$(jq -r '.data.user.projectV2.field.id // empty' <<<"${project}")"
+          # shellcheck disable=SC2016
+          option_id="$(jq -r --arg o "${option}" \
+            '.data.user.projectV2.field.options[]? | select(.name == $o) | .id' <<<"${project}")"
+          if [[ -z "${project_id}" || -z "${field_id}" || -z "${option_id}" ]]; then
+            echo "::error::Project ${PROJECT_NUMBER} has no single-select Status field with option '${option}'."
+            exit 1
+          fi
+
+          # Adding an item that is already on the Project returns the existing item.
+          # shellcheck disable=SC2016
+          item_id="$(GH_TOKEN="${PROJECT_TOKEN}" gh api graphql \
+            -f project="${project_id}" -f content="${ISSUE_NODE_ID}" -f query='
+              mutation($project: ID!, $content: ID!) {
+                addProjectV2ItemById(input: {projectId: $project, contentId: $content}) { item { id } }
+              }' --jq '.data.addProjectV2ItemById.item.id')"
+
+          # shellcheck disable=SC2016
+          GH_TOKEN="${PROJECT_TOKEN}" gh api graphql \
+            -f project="${project_id}" -f item="${item_id}" -f field="${field_id}" -f option="${option_id}" -f query='
+              mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
+                updateProjectV2ItemFieldValue(input: {
+                  projectId: $project, itemId: $item, fieldId: $field,
+                  value: {singleSelectOptionId: $option}
+                }) { projectV2Item { id } }
+              }' > /dev/null
+
+          echo "Set #${ISSUE_NUMBER} to '${option}' on Project ${PROJECT_NUMBER}." | tee -a "$GITHUB_STEP_SUMMARY"

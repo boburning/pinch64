@@ -100,9 +100,11 @@ guidance when configuring one. Use supported, authorized repository operations
 without making a particular connector, CLI, Project API, or browser session a
 build prerequisite. When an operation is unavailable, record the exact remaining
 action in the issue/PR or handoff and let an authorized capable coordinator finish
-it. Missing Project-board mutation alone does not block independent implementation;
-preserve an observable claim and check for overlapping work through available
-issue/PR state. Never evade a denied action or claim an unfinished update succeeded.
+it. Runners that can label issues but cannot call the Projects API request Project
+moves through [status labels](#project-status-labels). Missing Project-board
+mutation alone does not block independent implementation; preserve an observable
+claim and check for overlapping work through available issue/PR state. Never
+evade a denied action or claim an unfinished update succeeded.
 
 Independent high-effort review, required CI, and guarded merge still apply. A
 runner unable to obtain the required reviewer prepares the exact candidate for a
@@ -140,6 +142,25 @@ In this pre-release foundation, remove obsolete internal APIs, unused exports,
 superseded paths, and temporary workarounds. Do not retain adapters for hypothetical
 consumers. Preserve accepted functionality and user data; establish explicit
 upgrade/compatibility contracts before durable external releases.
+
+### Project status labels
+
+The `Project status` workflow lets runners without Projects API access move an
+issue on the Project. Adding `status:ready`, `status:in-progress`, `status:review`,
+or `status:verification` sets the matching Project Status, adds the issue to the
+Project if needed, and removes the issue's other `status:*` labels; the newest
+remaining status label wins. The Project still owns status: labels are requests,
+not a second record, and any board change made directly on the Project stands.
+Backlog and Done have no labels. Done follows acceptance: the Project's built-in
+"Item closed" workflow sets it when an issue is closed after verification. Check
+the workflow run when a move does not appear; a failed run means the Project was
+not updated.
+
+The workflow reads the `PROJECT_TOKEN` repository secret: a classic personal access
+token from the Project owner with only the `project` scope and an expiry date.
+GitHub Apps and the workflow's own token cannot write to a user-owned Project.
+Before the token expires, create a replacement with the same scope and update the
+secret. Do not broaden its scopes or reuse it elsewhere.
 
 ## Evidence-first work
 
