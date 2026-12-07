@@ -27,6 +27,9 @@ allow = [
     "MIT",
     "Unicode-3.0",
     "Unlicense",
+    # SDL 3 (sdl3-src) and its sys binding (sdl3-sys), linked into the desktop
+    # adapter. Permissive; requires keeping the notice in source distributions.
+    "Zlib",
 ]
 confidence-threshold = 0.93
 exceptions = []

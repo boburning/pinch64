@@ -86,9 +86,10 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 | Direct dependency | Owner | Purpose | Enabled features | License | Upstream |
 | --- | --- | --- | --- | --- | --- |
 | `sha2` | `pinch64-core`; `pinch64-headless` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
-| `clap` | `pinch64-headless` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
+| `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-headless` | Typed case manifests and results | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_json` | `pinch64-headless` | `pinch64-case` and `pinch64-result` JSON | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
+| `sdl3` 0.23.0 (exact) | `pinch64-desktop` | Window, renderer, keyboard and audio stream of the desktop adapter (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 
 - **Core boundary.** `pinch64-core` depends only on `sha2`. Its transitives are
   `digest`, `block-buffer`, `crypto-common`, `hybrid-array`, `typenum`,
@@ -100,10 +101,28 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   architecture-specific Rust intrinsics and inline assembly (for example
   `src/sha256/loongarch64_asm.rs`), compiled by `rustc` for the matching target.
   Command, encoding and UI crates stay in the adapter.
-- **Proc-macro inputs (headless only).** `clap_derive` and `serde_derive` run at
+- **SDL3 native build (desktop only).** `sdl3-sys` (`links = "SDL3"`) builds
+  the SDL 3.4.22 sources vendored in `sdl3-src` with CMake through the `cmake`
+  and `cc` crates, as a static library with SDL's tests and examples off.
+  `sdl3`'s build script generates Rust metadata from `sdl3-sys` and, on Linux
+  and the BSDs, adds `/usr/local/lib` to the link search path. The static
+  `SDL3` from the build output is what links, but a host library there remains
+  visible to the linker. `pkg-config`, `rpkg-config` and `vcpkg` are compiled
+  as build-script inputs and not used by this feature selection. SDL loads
+  X11, Wayland, ALSA, PulseAudio/PipeWire, D-Bus and udev at run time. Building
+  needs CMake, a C compiler and those development headers (SDL's
+  `docs/README-linux.md`). Ubuntu 24.04 has no SDL3 package, so building from
+  source is the supported route there. Only the desktop adapter depends on
+  this. The core, headless and libretro crates do not link SDL.
+- **SDL3 vendored licenses.** SDL is Zlib. Its vendored code adds HIDAPI
+  (linked; offered under GPL-3.0, BSD or the original HIDAPI license),
+  `src/video/yuv2rgb` (BSD-3-Clause) and the SunPro `libm` notice. A future
+  binary distribution of the desktop adapter must carry the BSD-3-Clause and
+  SunPro notices. No such distribution exists yet.
+- **Proc-macro inputs (headless and desktop).** `clap_derive` and `serde_derive` run at
   build time through `syn`, `quote`, `proc-macro2` and `unicode-ident`.
-- **Build scripts.** `libc`, `proc-macro2`, `quote`, `serde`, `serde_core`,
-  `serde_json` and `zmij` have build scripts. Each was inspected:
+- **Build scripts (core and headless graph).** `libc`, `proc-macro2`, `quote`,
+  `serde`, `serde_core`, `serde_json` and `zmij` have build scripts. Each was inspected:
   - `quote`, `zmij`, `serde` and `serde_core` query the compiler version.
     `serde`, `serde_core` and `serde_json` also generate a Rust `private.rs`,
     and `serde_json` a `private_test.rs`, in their build output directory.
@@ -112,9 +131,12 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   - `libc` reads target configuration. It runs `freebsd-version` or `emcc` only
     for FreeBSD or Emscripten targets, which no adopted target selects.
   - All of them emit `cfg` flags. None compiles C, links a native library, or
-    declares `links`, and no crate ships a precompiled native library.
+    declares `links`, and no crate ships a precompiled native library. The
+    desktop adapter's SDL build is the exception, described below.
 - **Licenses.** Every package is `MIT OR Apache-2.0`, except `memchr`
-  (`Unlicense OR MIT`), `zmij` (`MIT`) and `unicode-ident` (adds `Unicode-3.0`).
+  (`Unlicense OR MIT`), `zmij` (`MIT`), `unicode-ident` (adds `Unicode-3.0`),
+  `sdl3` (`MIT`), `sdl3-sys` and `sdl3-src` (`Zlib`) and `rpkg-config` (adds
+  `Zlib`).
   The workspace crates are GPL-3.0-or-later by contributor policy. No third-party source is vendored
   or patched, and no `[patch]` or git source exists.
 
@@ -167,6 +189,9 @@ execution.
 | `aarch64-unknown-linux-musl` target with `rust-lld` | Same Rust release | Rustup | Optional ARM64 cross-link check |
 | GitHub-hosted `ubuntu-24.04` runner, `actions/checkout` | Runner label; action pinned to commit `3d3c42e` (v7.0.1) | GitHub Actions | `Required` CI |
 | Python 3, Git | Runner/host packages | OS distribution | Renovate JSON check; checkout |
+| CMake, C compiler, X11/Wayland/ALSA/PulseAudio/D-Bus/udev headers | Host packages, per SDL's `docs/README-linux.md` | OS distribution | Building SDL for `pinch64-desktop` |
+| `libretro.h` | libretro-common `ae22deb`, SHA-256 `469b0fbe…f9da`, MIT | GitHub (`libretro/libretro-common`) | Source of the committed binding in `pinch64-libretro` (see its README); not needed to build |
+| bindgen-cli with libclang | 0.73.2; libclang 18 | crates.io; OS distribution | Optional regeneration check of the libretro binding |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
 | Renovate | Hosted GitHub app | Mend | Update PRs for the `cargo`, `rust-toolchain` and `github-actions` managers. The [dashboard](https://github.com/boburning/pinch64/issues/43) confirms it detects all three. |
 

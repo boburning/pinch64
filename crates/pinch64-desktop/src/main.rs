@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Thin SDL3 desktop adapter for the M1 direct-load diagnostic.
+//!
+//! The guest machine, guest time and snapshots belong to `pinch64-core`, and
+//! the session around them to `pinch64-host`. This binary owns only the host
+//! side: window and presentation, keyboard input, audio output, host-clock
+//! pacing and state files.
+
+mod input;
+mod script;
+
+use clap::Parser;
+use pinch64_core::AudioBatch;
+use pinch64_host::{self as host, FieldOutcome, Session};
+use sdl3::AudioSubsystem;
+use sdl3::audio::{AudioFormat, AudioSpec, AudioStreamOwner};
+use sdl3::event::Event;
+use sdl3::keyboard::Scancode;
+use sdl3::pixels::{Color, PixelFormat};
+use sdl3::render::{FRect, ScaleMode};
+use sdl3::sys::render::SDL_RendererLogicalPresentation;
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// The diagnostic's nominal picture; the window keeps this aspect.
+const VIEW: (u32, u32) = (320, 240);
+
+#[derive(Parser)]
+#[command(
+    name = "pinch64-desktop",
+    version,
+    about = "Run an M1 direct-load diagnostic program in a desktop window",
+    after_help = "Keys: arrows stick; X A, C B, Z Z, Enter Start; T/G/F/H D-pad; A L, S R; \
+                  I/K/J/L C-buttons; F1 reset, F5 save state, F7 load state, Esc quit."
+)]
+struct Options {
+    /// Raw program loaded at RDRAM 0x1000 and entered at 0xFFFFFFFFA0001000
+    /// (the M1 direct test loader, not cartridge boot).
+    program: PathBuf,
+    /// Window size as a multiple of 320x240.
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=8))]
+    scale: u32,
+    /// Exit after this many guest fields. Queued audio is played out first.
+    #[arg(long)]
+    frames: Option<u64>,
+    /// Run fields as fast as the host allows instead of at the guest field rate.
+    #[arg(long)]
+    no_pacing: bool,
+    /// On exit, save the presented window as PNG (use --scale 1 for 1:1 pixels).
+    #[arg(long)]
+    screenshot: Option<PathBuf>,
+    /// File used by F5/F7. Without it, F5/F7 use one in-memory slot.
+    #[arg(long)]
+    state: Option<PathBuf>,
+    /// Replay controller input from a per-field script instead of the keyboard.
+    #[arg(long, value_name = "SCRIPT")]
+    input: Option<PathBuf>,
+    /// Write the controller input used, per field, as a script on exit.
+    #[arg(long, value_name = "SCRIPT")]
+    record: Option<PathBuf>,
+    /// Write the guest PCM handed to SDL, as interleaved signed 16-bit
+    /// little-endian stereo, before SDL converts it for the device.
+    #[arg(long, value_name = "FILE")]
+    audio_dump: Option<PathBuf>,
+}
+
+fn main() -> ExitCode {
+    let options = Options::parse();
+    match run(&options) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("pinch64-desktop: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(options: &Options) -> Result<(), String> {
+    let program = std::fs::read(&options.program)
+        .map_err(|e| format!("cannot read {}: {e}", options.program.display()))?;
+    let mut session = Session::load(&program).map_err(|e| format!("cannot load program: {e:?}"))?;
+    let script = match &options.input {
+        Some(path) => Some(
+            std::fs::read_to_string(path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))
+                .and_then(|text| script::Script::parse(&text))?,
+        ),
+        None => None,
+    };
+    let mut recorder = script::Recorder::default();
+
+    let sdl = sdl3::init().map_err(|e| e.to_string())?;
+    let video = sdl.video().map_err(|e| e.to_string())?;
+    let audio = sdl.audio().map_err(|e| e.to_string())?;
+    let window = video
+        .window(
+            "Pinch64 (M1 direct-load diagnostic)",
+            VIEW.0 * options.scale,
+            VIEW.1 * options.scale,
+        )
+        .resizable()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut canvas = window.into_canvas();
+    canvas
+        .set_logical_size(VIEW.0, VIEW.1, SDL_RendererLogicalPresentation::LETTERBOX)
+        .map_err(|e| e.to_string())?;
+    let creator = canvas.texture_creator();
+    let mut texture = None;
+    let mut pixels = Vec::new();
+    let mut sound = Sound::default();
+    if let Some(path) = &options.audio_dump {
+        let file = std::fs::File::create(path)
+            .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        sound.dump = Some(std::io::BufWriter::new(file));
+    }
+    let mut pump = sdl.event_pump().map_err(|e| e.to_string())?;
+    let mut pacer = Pacer::new(host::FIELD_RATE);
+    let mut slot = None;
+    let mut reported = Reported::default();
+    let mut fields = 0u64;
+
+    'fields: loop {
+        for event in pump.poll_iter() {
+            match event {
+                Event::Quit { .. }
+                | Event::KeyDown {
+                    scancode: Some(Scancode::Escape),
+                    ..
+                } => break 'fields,
+                Event::KeyDown {
+                    scancode: Some(key),
+                    repeat: false,
+                    ..
+                } => command(key, &mut session, &mut slot, options, &mut sound),
+                _ => {}
+            }
+        }
+        let state = match &script {
+            Some(script) => script.state_at(fields),
+            None => {
+                let held = pump.keyboard_state();
+                input::controller(|key| held.is_scancode_pressed(key))
+            }
+        };
+        recorder.record(fields, state);
+        if let FieldOutcome::Halted(exit) = session.run_field(state)
+            && !reported.halt
+        {
+            reported.halt = true;
+            eprintln!("guest stopped: {exit:?} (F1 resets, F7 restores)");
+        }
+        if let Some(batch) = session.take_audio() {
+            if batch.incomplete && !reported.audio_gap {
+                reported.audio_gap = true;
+                eprintln!("guest audio capture was incomplete: delivering what was captured");
+            }
+            sound.play(&audio, &batch)?;
+        }
+        match session.video() {
+            Ok(Some(frame)) => {
+                host::to_xrgb8888(frame, &mut pixels);
+                let size = (u32::from(frame.width), u32::from(frame.height));
+                if texture.as_ref().is_none_or(|(_, current)| *current != size) {
+                    let mut created = creator
+                        .create_texture_streaming(PixelFormat::XRGB8888, size.0, size.1)
+                        .map_err(|e| e.to_string())?;
+                    created.set_scale_mode(ScaleMode::Nearest);
+                    texture = Some((created, size));
+                }
+                let (target, _) = texture.as_mut().expect("created above");
+                let bytes: Vec<u8> = pixels.iter().flat_map(|p| p.to_ne_bytes()).collect();
+                target
+                    .update(None, &bytes, size.0 as usize * 4)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(None) => {}
+            Err(error) if !reported.video => {
+                reported.video = true;
+                eprintln!("guest scanout is outside the diagnostic subset: {error:?}");
+            }
+            Err(_) => {}
+        }
+
+        canvas.set_draw_color(Color::BLACK);
+        canvas.clear();
+        if let Some((target, _)) = &texture {
+            let view = FRect::new(0.0, 0.0, VIEW.0 as f32, VIEW.1 as f32);
+            canvas.copy(target, None, view).map_err(|e| e.to_string())?;
+        }
+        fields += 1;
+        let last = options.frames.is_some_and(|limit| fields >= limit);
+        if last && let Some(path) = &options.screenshot {
+            let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
+            shot.save_png(path)
+                .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+        }
+        canvas.present();
+        if last {
+            break;
+        }
+        if !options.no_pacing {
+            pacer.wait();
+        }
+    }
+    sound.drain_if(options.frames.is_some())?;
+    if let Some(path) = &options.record {
+        std::fs::write(path, recorder.text())
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    if options.screenshot.is_some() && options.frames.is_none() {
+        eprintln!("--screenshot is only taken with --frames");
+    }
+    Ok(())
+}
+
+/// Reset and state keys. Failures are reported and leave the session running.
+fn command(
+    key: Scancode,
+    session: &mut Session,
+    slot: &mut Option<Vec<u8>>,
+    options: &Options,
+    sound: &mut Sound,
+) {
+    match key {
+        Scancode::F1 => {
+            session.reset();
+            sound.clear();
+        }
+        Scancode::F5 => {
+            let bytes = session.snapshot();
+            if let Some(path) = &options.state
+                && let Err(e) = std::fs::write(path, &bytes)
+            {
+                eprintln!("cannot save state to {}: {e}", path.display());
+                return;
+            }
+            *slot = Some(bytes);
+        }
+        Scancode::F7 => {
+            let bytes = match &options.state {
+                Some(path) => match std::fs::read(path) {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        eprintln!("cannot read state from {}: {e}", path.display());
+                        return;
+                    }
+                },
+                None => match slot {
+                    Some(bytes) => bytes.clone(),
+                    None => return,
+                },
+            };
+            match session.restore(&bytes) {
+                Ok(()) => sound.clear(),
+                Err(e) => eprintln!("state not restored: {e:?}"),
+            }
+        }
+        _ => {}
+    }
+}
+
+#[derive(Default)]
+struct Reported {
+    halt: bool,
+    audio_gap: bool,
+    video: bool,
+}
+
+/// Host audio output. Opened when the guest first produces PCM, at the guest's
+/// own rate rounded to whole hertz; SDL converts to the device format.
+#[derive(Default)]
+struct Sound {
+    stream: Option<(AudioStreamOwner, (u32, u16))>,
+    dump: Option<std::io::BufWriter<std::fs::File>>,
+}
+
+impl Sound {
+    fn play(&mut self, audio: &AudioSubsystem, batch: &AudioBatch) -> Result<(), String> {
+        if batch.samples.is_empty() {
+            return Ok(());
+        }
+        let rate = (batch.clock_hz, batch.clocks_per_sample);
+        if self
+            .stream
+            .as_ref()
+            .is_none_or(|(_, current)| *current != rate)
+        {
+            let hz = (f64::from(rate.0) / f64::from(rate.1)).round() as i32;
+            let spec = AudioSpec {
+                freq: Some(hz),
+                channels: Some(2),
+                format: Some(AudioFormat::s16_sys()),
+            };
+            let stream = audio
+                .default_playback_device()
+                .open_device_stream(Some(&spec))
+                .map_err(|e| format!("cannot open audio output: {e}"))?;
+            stream.resume().map_err(|e| e.to_string())?;
+            self.stream = Some((stream, rate));
+        }
+        let pcm = batch.samples.as_flattened();
+        if let Some(dump) = &mut self.dump {
+            let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+            dump.write_all(&bytes)
+                .map_err(|e| format!("cannot write the audio dump: {e}"))?;
+        }
+        let (stream, _) = self.stream.as_ref().expect("opened above");
+        stream.put_data_i16(pcm).map_err(|e| e.to_string())
+    }
+
+    /// Drop queued output, so a reset or restore does not play the old timeline.
+    fn clear(&mut self) {
+        if let Some((stream, _)) = &self.stream {
+            let _ = stream.clear();
+        }
+    }
+
+    /// Finish the dump, and with `play_out` let queued output play for at
+    /// most two seconds before exit.
+    fn drain_if(&mut self, play_out: bool) -> Result<(), String> {
+        if let Some(dump) = &mut self.dump {
+            dump.flush()
+                .map_err(|e| format!("cannot write the audio dump: {e}"))?;
+        }
+        if !play_out {
+            return Ok(());
+        }
+        let Some((stream, _)) = &self.stream else {
+            return Ok(());
+        };
+        let _ = stream.flush();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while stream.queued_bytes().is_ok_and(|n| n > 0) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+}
+
+/// Presents one guest field per host period. A host that falls more than a
+/// few fields behind restarts the schedule rather than running a burst.
+struct Pacer {
+    period: Duration,
+    next: Instant,
+}
+
+impl Pacer {
+    const MAX_LAG: u32 = 4;
+
+    fn new(fields_per_second: f64) -> Self {
+        Self {
+            period: Duration::from_secs_f64(1.0 / fields_per_second),
+            next: Instant::now(),
+        }
+    }
+
+    fn wait(&mut self) {
+        self.next += self.period;
+        let now = Instant::now();
+        if now > self.next + self.period * Self::MAX_LAG {
+            self.next = now;
+        } else if self.next > now {
+            thread::sleep(self.next - now);
+        }
+    }
+}
