@@ -160,6 +160,14 @@ for boundary observation, restore and fault reporting. An untaken branch
 annuls the slot, so the next retirement is at PC+8. Check both paths with
 `cargo test --locked -p pinch64-core --test reference branch_likely`.
 
+The COP0 address-error test profile exercises exception entry, guest handler
+fetch and ERET with `cargo test --locked -p pinch64-core --test cop0_address_error`.
+The source is NEC VR4300 User's Manual U10504EJ7V0UM00 §§5.2, 5.4.6,
+6.3.5–7, 6.4.2 and 6.4.7. Nested EXL behavior was cross-checked against QEMU
+at `698104725efad4b29079d857dfdebbd804e34c99`, in
+`target/mips/tcg/system/tlb_helper.c`. The harness uses authored instruction
+words in checked RAM and preserves the M0/M1 test loaders and M1 byte format.
+
 ### Diagnostic cases and results
 
 ```sh

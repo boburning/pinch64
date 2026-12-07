@@ -7,6 +7,7 @@
 /// Build version of the shared core.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+mod cop0;
 mod diagnostic;
 mod execution;
 mod m1;

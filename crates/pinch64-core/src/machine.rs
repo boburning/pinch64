@@ -16,6 +16,16 @@ impl VirtualAddress {
             .ok()
             .map(PhysicalAddress)
     }
+
+    pub(crate) fn direct_physical(self, kseg0_enabled: bool) -> Option<PhysicalAddress> {
+        const KSEG0_START: u64 = 0xffff_ffff_8000_0000;
+        const KSEG0_END: u64 = 0xffff_ffff_9fff_ffff;
+        if kseg0_enabled && (KSEG0_START..=KSEG0_END).contains(&self.0) {
+            Some(PhysicalAddress((self.0 - KSEG0_START) as u32))
+        } else {
+            self.kseg1_physical()
+        }
+    }
 }
 
 /// A guest bus address. Host indexing requires a checked range conversion.
@@ -73,6 +83,7 @@ pub struct Machine {
     pub(crate) cpu: CpuObservation,
     pub(crate) ram: Box<[u8]>,
     pub(crate) devices: Option<crate::m1::Devices>,
+    pub(crate) cop0: Option<crate::cop0::Cop0>,
 }
 
 impl Machine {
@@ -94,6 +105,7 @@ impl Machine {
             },
             ram: vec![0; ram_bytes].into_boxed_slice(),
             devices: (ram_bytes == Self::M1_RAM_BYTES).then(crate::m1::Devices::default),
+            cop0: None,
         }
     }
 

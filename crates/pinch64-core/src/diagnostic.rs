@@ -30,6 +30,7 @@ pub struct Snapshot {
     cpu: CpuObservation,
     ram: Box<[u8]>,
     devices: Option<crate::m1::Devices>,
+    cop0: Option<crate::cop0::Cop0>,
 }
 
 impl Machine {
@@ -40,7 +41,7 @@ impl Machine {
         entry: VirtualAddress,
         program: &[u8],
     ) -> Result<Self, TestLoadError> {
-        Self::load_words(Self::M0_RAM_BYTES, load_at, entry, program)
+        Self::load_words(Self::M0_RAM_BYTES, None, load_at, entry, program)
     }
 
     /// Direct-load the portable diagnostic with the N64 base 4 MiB RDRAM window.
@@ -49,11 +50,28 @@ impl Machine {
         entry: VirtualAddress,
         program: &[u8],
     ) -> Result<Self, TestLoadError> {
-        Self::load_words(Self::M1_RAM_BYTES, load_at, entry, program)
+        Self::load_words(Self::M1_RAM_BYTES, None, load_at, entry, program)
+    }
+
+    /// Direct-load a 32-bit kernel test with uncached KSEG0 and BEV clear.
+    /// Put the general exception handler at physical 0x180 in the test image.
+    pub fn load_kernel_test_program(
+        load_at: PhysicalAddress,
+        entry: VirtualAddress,
+        program: &[u8],
+    ) -> Result<Self, TestLoadError> {
+        Self::load_words(
+            Self::M0_RAM_BYTES,
+            Some(crate::cop0::Cop0::default()),
+            load_at,
+            entry,
+            program,
+        )
     }
 
     fn load_words(
         ram_bytes: usize,
+        cop0: Option<crate::cop0::Cop0>,
         load_at: PhysicalAddress,
         entry: VirtualAddress,
         program: &[u8],
@@ -63,13 +81,16 @@ impl Machine {
         }
         let range =
             Self::ram_range(ram_bytes, load_at, program.len()).ok_or(TestLoadError::OutsideRam)?;
-        let entry_address = entry.kseg1_physical().ok_or(TestLoadError::InvalidEntry)?;
+        let entry_address = entry
+            .direct_physical(cop0.is_some())
+            .ok_or(TestLoadError::InvalidEntry)?;
         let entry_offset =
             usize::try_from(entry_address.0).map_err(|_| TestLoadError::InvalidEntry)?;
         if !entry_offset.is_multiple_of(4) || !range.contains(&entry_offset) {
             return Err(TestLoadError::InvalidEntry);
         }
         let mut machine = Self::with_ram(entry, ram_bytes);
+        machine.cop0 = cop0;
         machine.ram[range].copy_from_slice(program);
         Ok(machine)
     }
@@ -106,6 +127,7 @@ impl Machine {
             cpu: self.cpu,
             ram: self.ram.clone(),
             devices: self.devices.clone(),
+            cop0: self.cop0,
         }
     }
 
@@ -113,12 +135,15 @@ impl Machine {
         self.cpu = snapshot.cpu;
         self.ram.clone_from(&snapshot.ram);
         self.devices.clone_from(&snapshot.devices);
+        self.cop0 = snapshot.cop0;
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
-        let tag = if self.ram.len() == Self::M0_RAM_BYTES {
+        let tag: &[u8] = if self.cop0.is_some() {
+            b"pinch64/kernel-test-state/v1\0"
+        } else if self.ram.len() == Self::M0_RAM_BYTES {
             b"pinch64/m0-state/v1\0"
         } else {
             b"pinch64/m1-state/v2\0"
@@ -142,6 +167,12 @@ impl Machine {
             let mut bytes = Vec::new();
             devices.encode(&mut bytes);
             hash.update(bytes);
+        }
+        if let Some(cop0) = self.cop0 {
+            hash.update(cop0.bad_vaddr.0.to_be_bytes());
+            hash.update(cop0.status.to_be_bytes());
+            hash.update(cop0.cause.to_be_bytes());
+            hash.update(cop0.epc.0.to_be_bytes());
         }
         hash.finalize().into()
     }
