@@ -194,11 +194,11 @@ impl Machine {
         width: usize,
         access: Access,
     ) -> Result<Range<usize>, ExecutionExit> {
-        let unsupported = ExecutionExit::UnsupportedAddress { address, access };
-        let physical = address.kseg1_physical().ok_or(unsupported)?;
-        if !u64::from(physical.0).is_multiple_of(width as u64) {
+        if !address.0.is_multiple_of(width as u64) {
             return Err(ExecutionExit::AddressError { address, access });
         }
+        let unsupported = ExecutionExit::UnsupportedAddress { address, access };
+        let physical = address.kseg1_physical().ok_or(unsupported)?;
         Self::ram_range(self.ram.len(), physical, width).ok_or(unsupported)
     }
 }

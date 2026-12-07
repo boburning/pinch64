@@ -73,6 +73,24 @@ fn misaligned_return_target_faults_after_the_slot_retires() {
 }
 
 #[test]
+fn virtual_alignment_precedes_address_translation() {
+    let mut machine = load(&[
+        0x3408_0003, // ori t0, zero, 3 (outside KSEG1)
+        0x0100_0008, // jr t0
+        0x2402_002a, // addiu v0, zero, 42 (delay slot)
+    ]);
+    assert_eq!(
+        run_to(&mut machine, 64),
+        ExecutionExit::AddressError {
+            address: VirtualAddress(3),
+            access: Access::Fetch,
+        }
+    );
+    assert_eq!(machine.observe_cpu().time.retired(), 3);
+    assert_eq!(machine.observe_cpu().register(2), Some(42));
+}
+
+#[test]
 fn misaligned_halfword_store_keeps_delay_slot_and_memory() {
     let mut machine = load(&[
         0x3c08_a000, // lui t0, $a000
