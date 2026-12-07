@@ -49,7 +49,7 @@ impl Expected {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "kebab-case")]
+#[serde(try_from = "String")]
 pub enum ExpectationBasis {
     HardwareMeasured,
     DocumentationDerived,
@@ -70,8 +70,26 @@ impl ExpectationBasis {
     }
 }
 
+impl TryFrom<String> for ExpectationBasis {
+    type Error = String;
+    fn try_from(name: String) -> Result<Self, String> {
+        named(
+            &name,
+            [
+                Self::HardwareMeasured,
+                Self::DocumentationDerived,
+                Self::IndependentlyCrossChecked,
+                Self::Inferred,
+                Self::RegressionOnly,
+            ],
+            Self::as_str,
+            "expectation basis",
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "kebab-case")]
+#[serde(try_from = "String")]
 pub enum Environment {
     /// `Machine::load_test_program`: direct load, not cartridge boot.
     M0DirectTestLoad,
@@ -83,6 +101,32 @@ impl Environment {
             Self::M0DirectTestLoad => "m0-direct-test-load",
         }
     }
+}
+
+impl TryFrom<String> for Environment {
+    type Error = String;
+    fn try_from(name: String) -> Result<Self, String> {
+        named(&name, [Self::M0DirectTestLoad], Self::as_str, "environment")
+    }
+}
+
+/// Enumerations are JSON strings only. Serde's default enum form would also
+/// accept a single-member object such as `{"exact": null}`.
+fn named<T: Copy, const N: usize>(
+    name: &str,
+    variants: [T; N],
+    as_str: fn(T) -> &'static str,
+    what: &str,
+) -> Result<T, String> {
+    variants
+        .into_iter()
+        .find(|&variant| as_str(variant) == name)
+        .ok_or_else(|| format!("unknown {what} {name:?}"))
+}
+
+/// A present optional count must be a number; `null` is not an absent field.
+fn present_u64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(deserializer).map(Some)
 }
 
 /// Why a manifest could not become a runnable case. Always an `error` outcome.
@@ -163,6 +207,7 @@ struct Completion {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExpectedV1 {
+    #[serde(default, deserialize_with = "present_u64")]
     retired: Option<u64>,
     #[serde(default)]
     registers: Vec<RegisterV1>,
@@ -184,11 +229,18 @@ struct MemoryV1 {
     bytes: String,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Deserialize)]
+#[serde(try_from = "String")]
 enum Comparison {
     /// Every declared observation must equal its expectation exactly.
     Exact,
+}
+
+impl TryFrom<String> for Comparison {
+    type Error = String;
+    fn try_from(name: String) -> Result<Self, String> {
+        named(&name, [Self::Exact], |_| "exact", "comparison policy")
+    }
 }
 
 /// A `0x`-prefixed hexadecimal string. JSON numbers cannot carry all 64-bit values.
@@ -215,8 +267,13 @@ impl<'de> Deserialize<'de> for Hex<u32> {
     }
 }
 
+/// `0x` followed by hexadecimal digits; a `_` may only separate two digits.
 fn parse_hex(text: &str, max_digits: usize) -> Option<u64> {
-    let digits = text.strip_prefix("0x")?.replace('_', "");
+    let body = text.strip_prefix("0x")?;
+    if body.split('_').any(str::is_empty) {
+        return None;
+    }
+    let digits = body.replace('_', "");
     if digits.is_empty()
         || digits.len() > max_digits
         || !digits.bytes().all(|b| b.is_ascii_hexdigit())
@@ -475,6 +532,10 @@ mod tests {
         assert_eq!(parse_hex("0x1g", 16), None);
         assert_eq!(parse_hex("0x+37", 16), None);
         assert_eq!(parse_hex("0x_", 16), None);
+        assert_eq!(parse_hex("0x_37", 16), None);
+        assert_eq!(parse_hex("0x37_", 16), None);
+        assert_eq!(parse_hex("0x3__7", 16), None);
+        assert_eq!(parse_hex("0x3_7", 16), Some(0x37));
     }
 
     #[test]

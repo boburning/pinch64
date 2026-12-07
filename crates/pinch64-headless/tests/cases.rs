@@ -148,7 +148,7 @@ fn instruction_budget_boundary_separates_pass_from_timed_out() {
     assert_eq!(case["comparisons"]["expected"], 26);
     assert_eq!(case["comparisons"]["performed"], 0);
     let reproduce = case["reproduce"].as_str().unwrap();
-    assert!(reproduce.starts_with("pinch64 case run --instruction-budget 68 "));
+    assert!(reproduce.starts_with("pinch64 case run --instruction-budget=68 -- "));
     assert!(reproduce.ends_with("case.json"));
 }
 
@@ -228,7 +228,7 @@ fn aggregate_reports_skips_and_every_non_pass_in_the_denominator() {
         skipped["reproduce"]
             .as_str()
             .unwrap()
-            .starts_with("pinch64 case run --skip m0-integer-seed ")
+            .starts_with("pinch64 case run --skip=m0-integer-seed -- ")
     );
     assert_eq!(report["cases"][1]["outcome"], "fail");
     assert_eq!(
@@ -436,7 +436,38 @@ fn duplicate_members_and_positional_structures_are_rejected() {
     }
 
     type Edit = Box<dyn FnOnce(&mut Value)>;
-    let cases: [(&str, Edit, &str); 5] = [
+    let cases: [(&str, Edit, &str); 11] = [
+        (
+            "comparison-name",
+            Box::new(|m| m["comparison"] = json!("Exact")),
+            "unknown comparison policy \"Exact\"",
+        ),
+        (
+            "comparison-object",
+            Box::new(|m| m["comparison"] = json!({"exact": null})),
+            "invalid type: map, expected a string",
+        ),
+        (
+            "basis-object",
+            Box::new(|m| m["origin"]["expectation_basis"] = json!({"documentation-derived": null})),
+            "invalid type: map, expected a string",
+        ),
+        (
+            "environment-object",
+            Box::new(|m| m["initial_state"]["environment"] = json!({"m0-direct-test-load": null})),
+            "invalid type: map, expected a string",
+        ),
+        (
+            // Absent means no retired check; null must not silently mean absent.
+            "null-retired",
+            Box::new(|m| m["expected"]["retired"] = json!(null)),
+            "invalid type: null",
+        ),
+        (
+            "edge-separator",
+            Box::new(|m| m["expected"]["registers"][9]["value"] = json!("0x_37_")),
+            "expected 0x-prefixed 64-bit hex",
+        ),
         (
             "positional-expected",
             Box::new(|m| m["expected"] = json!([69])),
@@ -552,7 +583,7 @@ fn inputs_are_read_within_bounds_and_one_byte_over_is_an_error() {
 }
 
 #[test]
-fn reproduce_commands_rerun_paths_with_spaces_and_quotes() {
+fn reproduce_commands_rerun_quoted_paths_and_option_like_values() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("case dir with 'quote'");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(
@@ -560,22 +591,41 @@ fn reproduce_commands_rerun_paths_with_spaces_and_quotes() {
         dir.join("program.bin"),
     )
     .unwrap();
-    let manifest = dir.join("control with spaces.json");
-    std::fs::copy(control_manifest(), &manifest).unwrap();
-    let skipped = dir.join("seed copy.json");
-    std::fs::copy(seed_manifest(), &skipped).unwrap();
+    let failing = dir.join("control with spaces.json");
+    std::fs::copy(control_manifest(), &failing).unwrap();
+    // A case id and a manifest name that begin with `-`.
+    let mut seed: Value =
+        serde_json::from_str(&std::fs::read_to_string(seed_manifest()).unwrap()).unwrap();
+    seed["id"] = json!("-seed");
+    std::fs::write(dir.join("-seed.json"), seed.to_string()).unwrap();
 
-    let report = json_report(&run(
-        &["--instruction-budget", "500", "--skip", SEED],
-        &[&manifest, &skipped],
-    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .current_dir(&dir)
+        .args([
+            "case",
+            "run",
+            "--format",
+            "json",
+            "--instruction-budget",
+            "500",
+            "--skip=-seed",
+            "--",
+            "control with spaces.json",
+            "-seed.json",
+        ])
+        .output()
+        .unwrap();
+    let report = json_report(&output);
     let binary = env!("CARGO_BIN_EXE_pinch64");
     assert!(!binary.contains('\''));
     for (index, outcome) in [(0, "fail"), (1, "skip")] {
         let command = report["cases"][index]["reproduce"].as_str().unwrap();
-        let rerun = command.replacen("pinch64 ", &format!("'{binary}' "), 1);
+        let rerun = command.replacen("pinch64 ", &format!("'{binary}' --format=json "), 1);
+        // `--format` belongs to `case run`; move it after the subcommand.
+        let rerun = rerun.replacen(" --format=json case run", " case run --format=json", 1);
         let output = Command::new("sh")
-            .args(["-c", &format!("{rerun} --format json")])
+            .current_dir(&dir)
+            .args(["-c", &rerun])
             .output()
             .unwrap();
         let again = json_report(&output);
@@ -586,6 +636,10 @@ fn reproduce_commands_rerun_paths_with_spaces_and_quotes() {
             "{command}"
         );
     }
+    assert_eq!(
+        report["cases"][1]["reproduce"],
+        "pinch64 case run --instruction-budget=500 --skip=-seed -- -seed.json"
+    );
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

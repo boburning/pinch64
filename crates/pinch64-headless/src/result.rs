@@ -253,18 +253,20 @@ fn shell_word(word: &str) -> String {
 }
 
 /// The command that reproduces one case with the effective selection and overrides.
+/// Option values are joined to their flag and `--` precedes the manifest, so values
+/// and paths that begin with `-` are not read as options.
 fn reproduce(manifest: &Path, budgets: Budgets, skipped_id: Option<&str>) -> String {
     let mut command = String::from("pinch64 case run");
     if let Some(limit) = budgets.instructions {
-        let _ = write!(command, " --instruction-budget {limit}");
+        let _ = write!(command, " --instruction-budget={limit}");
     }
     if budgets.trace_entries > 0 {
-        let _ = write!(command, " --trace-budget {}", budgets.trace_entries);
+        let _ = write!(command, " --trace-budget={}", budgets.trace_entries);
     }
     if let Some(id) = skipped_id {
-        let _ = write!(command, " --skip {}", shell_word(id));
+        let _ = write!(command, " {}", shell_word(&format!("--skip={id}")));
     }
-    let _ = write!(command, " {}", shell_word(&manifest.to_string_lossy()));
+    let _ = write!(command, " -- {}", shell_word(&manifest.to_string_lossy()));
     command
 }
 

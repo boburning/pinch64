@@ -59,9 +59,11 @@ absence of mismatches does not establish a pass on its own.
 JSON. Every structure below is a JSON object; an array in its place is an
 `error`. A duplicate member name at any depth is an `error`, so a later
 duplicate cannot replace a declaration. All 64-bit and address values are
-`0x`-prefixed strings of hexadecimal digits (underscores allowed between them),
-because JSON numbers cannot carry every 64-bit value. Signs and other characters
-are rejected.
+`0x`-prefixed strings of hexadecimal digits, where a single `_` may separate two
+digits, because JSON numbers cannot carry every 64-bit value. Signs, other
+characters and leading, trailing or repeated separators are rejected. Named
+values (`expectation_basis`, `environment`, `comparison`) are JSON strings only.
+An optional field is either absent or a value of its type; `null` is an `error`.
 
 | Field | Meaning |
 | --- | --- |
@@ -105,7 +107,7 @@ Each case entry contains:
 | `budgets` | `instructions` (`limit`, `used`, `exhausted`) and `trace` (`limit`, `recorded`, `dropped`, `truncated`). |
 | `comparisons` | `expected`, `performed`, `passed`, `failed`, `unavailable` fields, all `mismatches` and the `first_mismatch` (`field`, `expected`, `actual`, guest `pc` and `retired` at the observation). |
 | `trace` | `null` unless tracing was requested; otherwise `{retired, pc}` entries for executed instructions. |
-| `reproduce` | The command that reruns this case with the same overrides and, for a skip, the same `--skip`. Arguments are quoted for a POSIX shell when needed. |
+| `reproduce` | The command that reruns this case with the same overrides and, for a skip, the same `--skip`. Option values are joined to their flag (`--skip=ID`), `--` precedes the manifest, and arguments are quoted for a POSIX shell when needed, so values and paths that begin with `-` or contain spaces rerun unchanged. |
 
 Within version 1, later builds may add fields; consumers must ignore fields they
 do not know and must never infer a pass from a missing field. Removing or
