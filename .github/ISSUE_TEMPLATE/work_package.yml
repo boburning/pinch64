@@ -1,0 +1,25 @@
+name: Work package or proposal
+description: Scope a cohesive change with dependencies, acceptance, and evidence.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: purpose
+    attributes:
+      label: Purpose and scope
+      description: Link the existing work-package ID when applicable. Check the roadmap before proposing a duplicate.
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies and boundaries
+      description: Identify prerequisite behavior, host/release scope, and any optional experiment status.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance and evidence
+      description: Define observable outcomes and the meaningful checks needed to establish them. Compilation, fallback-only execution, or a merge may not establish acceptance.
+    validations:
+      required: true
