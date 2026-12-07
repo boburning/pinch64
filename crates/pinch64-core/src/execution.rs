@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use crate::{CpuObservation, GuestTime, VirtualAddress};
+
+/// Caller-provided stops for one bounded execution request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RunRequest {
+    pub stop_at: Option<VirtualAddress>,
+    pub instruction_budget: u64,
+    /// Next scheduled event boundary, if any. The caller must service a due event.
+    pub event_at: Option<GuestTime>,
+}
+
+impl RunRequest {
+    /// Evaluate a boundary before fetch. Due events precede a requested PC stop,
+    /// which can be reached by the last instruction allowed by the budget.
+    pub fn boundary(&self, cpu: &CpuObservation, retired_in_request: u64) -> Option<ExecutionExit> {
+        if let Some(at) = self.event_at
+            && at <= cpu.time
+        {
+            return Some(ExecutionExit::EventDue { at });
+        }
+        if self.stop_at == Some(cpu.pc) {
+            return Some(ExecutionExit::ReachedPc);
+        }
+        if retired_in_request >= self.instruction_budget {
+            return Some(ExecutionExit::BudgetExhausted);
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Access {
+    Fetch,
+    Load,
+    Store,
+}
+
+/// Why execution returned control at a canonical boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExecutionExit {
+    EventDue {
+        at: GuestTime,
+    },
+    ReachedPc,
+    BudgetExhausted,
+    RetirementExhausted,
+    UnsupportedInstruction {
+        word: u32,
+    },
+    UnsupportedAddress {
+        address: VirtualAddress,
+        access: Access,
+    },
+    /// Pending address-error delivery. The faulting instruction has no effects.
+    AddressError {
+        address: VirtualAddress,
+        access: Access,
+    },
+    /// Optimized coverage was unavailable at the canonical PC.
+    UnknownTarget,
+    /// A backend rejected an assumption before any effect of the next instruction.
+    RejectedAssumption,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RunReport {
+    pub exit: ExecutionExit,
+    /// Work retired during this request, excluding instructions that could not retire.
+    pub retired: u64,
+}

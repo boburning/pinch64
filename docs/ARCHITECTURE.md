@@ -135,6 +135,45 @@ Use exact integer/rational clock conversions and documented event ordering. Dist
 
 Host pacing may wait for results while guest order stays fixed. Host elapsed time, thermal pressure and GPU completion must not choose guest event order. VI fields and region behavior determine output progression; there is no universal fixed 60 Hz machine loop.
 
+### M0 diagnostic contract
+
+`pinch64-core` owns the PC, 32 64-bit GPRs, physical RAM bytes, retirement
+position, and any pending branch delay slot. The direct-test reset uses the
+specified entry PC and zeroed GPRs and RAM. The 16 KiB low physical RAM window
+covers the initial case. It leaves the N64 memory map and future RAM
+configuration open. Virtual addresses use 64 bits. The subset translates
+sign-extended KSEG1 addresses to 32-bit physical addresses, then independently
+checks their range in the implemented RAM window. The host range conversion uses
+checked indexing and size arithmetic. Word inspection reads aligned big-endian
+bytes. An unavailable range or unaligned observation returns `None`.
+
+M0 guest time counts retired instructions from reset. The count orders covered
+boundaries and gives diagnostics a progress coordinate. Cycle timing and COP0
+`Count` are outside this model. A caller may measure host elapsed time alongside
+the progress coordinate. The instruction budget and host measurements live
+outside the canonical machine. Counter exhaustion prevents another retirement.
+
+At a boundary, a due caller-scheduled event yields control first, then a
+requested next PC can stop execution, then an exhausted budget stops additional
+work. An event return leaves the next instruction and pending delay slot intact.
+The caller services that event before resuming. A branch preserves both the
+branch PC and the post-delay-slot PC until the slot retires, including the
+fall-through resume PC for a branch outside the taken path. CPU observation
+copies explicit fields and RAM observations read bytes without bus effects or
+guest progression.
+
+Before leaving an instruction boundary, a backend must materialize GPRs, the
+next PC, retirement position, RAM effects, and pending branch state for the work
+that retired. An address-error exit reports the access and faulting virtual
+address before delivery, with the faulting PC and pending branch state intact.
+The direct diagnostic stops at that exit. COP0 exception delivery belongs to
+a later slice. An unmapped address or unsupported instruction exits before
+that instruction has effects. Unavailable optimized coverage or a rejected
+assumption preserves the same boundary so the reference backend can continue
+where supported. The M0 code defines the exit contract for these future
+backends. The snapshot harness in M0-03 will retain this state as an in-memory
+value, with no external snapshot schema in M0-02.
+
 ## Memory, code and execution
 
 Distinguish virtual/physical addresses, register accesses and host pointers. Specify what cached/uncached CPU access, instruction fetch, DMA, RSP and graphics each observe. Guest cache state and instruction visibility are separate from host code caches. A physical RAM write is not a universal guest instruction-cache invalidation rule.
