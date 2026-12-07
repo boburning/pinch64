@@ -73,6 +73,15 @@ impl Devices {
 }
 
 impl Machine {
+    /// Nominal field rate for the fixed M1 direct-load NTSC profile.
+    ///
+    /// Divide video clocks per second by video clocks per field for fields per second.
+    /// Frontends can use this to describe the output cadence. Guest execution still
+    /// reaches a field at the boundary reported by `run_to_field`.
+    pub const fn m1_nominal_field_rate() -> (u32, u32) {
+        (NTSC_VIDEO_HZ as u32, vi::CLOCKS_PER_FIELD as u32)
+    }
+
     /// Run at most `instruction_budget` retirements to the next nominal NTSC field.
     /// `EventDue` is the field boundary. A budget stop or CPU fault can occur first.
     /// Returns `None` for the M0 environment.

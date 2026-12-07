@@ -32,7 +32,7 @@ enum CaseAction {
     /// Exits 0 only when at least one case passed and every other case was
     /// explicitly skipped; any fail, unsupported, timed_out or error exits 1.
     Run {
-        /// `pinch64-case` v1 manifest files.
+        /// `pinch64-case` manifest files.
         #[arg(required = true)]
         manifests: Vec<PathBuf>,
         /// Output encoding.
