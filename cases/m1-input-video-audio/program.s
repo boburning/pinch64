@@ -10,8 +10,9 @@
 # command (0x01) through SI DMA, fills a 320x240 RGBA5551 framebuffer whose
 # top-left quadrant colour comes from the buttons, queues one AI DMA of a fixed
 # square-wave buffer once the AI is idle, and waits for the VI to reach
-# half-line 2 again. After the second frame's audio is queued it waits for the
-# AI to go idle and passes `done` exactly once, then keeps running frames.
+# half-line 2 again. After the second frame's field wait it waits for the AI to
+# go idle and passes `done` exactly once. The frame counter then latches, and
+# frames keep running without reaching `done` again.
 #
 # Registers use numeric names; comments use O32 names (r8 = t0 ... r23 = s7).
 # Register roles that persist across the frame loop:
@@ -54,13 +55,17 @@ frame_word:
         bne     $11, $0, half
         xor     $9, $9, $10             # delay slot: toggle polarity
 
-# AI rate: DACRATE = 1520 (VI clock / 1521), BITRATE = 15.
+# AI rate: DACRATE = 1520 (VI clock / 1521), BITRATE = 15. DMA is enabled
+# once here, before any AI_LENGTH write; each frame then writes only the
+# address and length.
         addiu   $8, $0, 1520
         sw      $8, 0x10($18)           # AI_DACRATE
         addiu   $8, $0, 15
         sw      $8, 0x14($18)           # AI_BITRATE
+        addiu   $8, $0, 1
+        sw      $8, 0x08($18)           # AI_CONTROL   = DMA enable
 
-# VI: NTSC non-interlaced timing with a 320x240 active area (H 0x6C..0x1AC
+# VI: NTSC non-interlaced timing with a 320x240 active area (H 0x80..0x1C0
 # pixels, V 0x25..0x205 half-lines) shown 1:1 (both scales 0x400) from a
 # 320-wide 16-bit framebuffer at physical 0x00100000. VI_CTRL is written last.
 # VI_V_INTR and VI_V_CURRENT are not written.
@@ -74,9 +79,9 @@ frame_word:
         lui     $8, 0x0C15
         ori     $8, $8, 0x0C15
         sw      $8, 0x20($17)           # VI_H_SYNC_LEAP = 0x0C150C15
-        lui     $8, 0x006C
-        ori     $8, $8, 0x01AC
-        sw      $8, 0x24($17)           # VI_H_VIDEO   = 0x006C01AC
+        lui     $8, 0x0080
+        ori     $8, $8, 0x01C0
+        sw      $8, 0x24($17)           # VI_H_VIDEO   = 0x008001C0
         lui     $8, 0x0025
         ori     $8, $8, 0x0205
         sw      $8, 0x28($17)           # VI_V_VIDEO   = 0x00250205
@@ -91,8 +96,8 @@ frame_word:
         sw      $8, 0x30($17)           # VI_X_SCALE   = 0x00000400
         addiu   $8, $0, 0x0400
         sw      $8, 0x34($17)           # VI_Y_SCALE   = 0x00000400
-        addiu   $8, $0, 0x3302
-        sw      $8, 0x00($17)           # VI_CTRL      = 0x00003302
+        addiu   $8, $0, 0x0302
+        sw      $8, 0x00($17)           # VI_CTRL      = 0x00000302
 
 # PIF command block in RDRAM at physical 0x00003000 (64 bytes, 8-byte
 # aligned), copied to PIF RAM by SI DMA each frame:
@@ -212,24 +217,13 @@ ai_idle_1:
         sw      $8, 0x00($18)           # AI_DRAM_ADDR = 0x00010000
         addiu   $8, $0, 2048
         sw      $8, 0x04($18)           # AI_LENGTH    = 2048
-        addiu   $8, $0, 1
-        sw      $8, 0x08($18)           # AI_CONTROL   = DMA enable
 
-        addiu   $16, $16, 1             # one more frame completed
-        addiu   $9, $0, 2
-        bne     $16, $9, field          # every frame except the second
+# Count completed frames: 1 after the first, 2 after the second. After `done`
+# the counter is latched at 3 and no longer counts.
+        addiu   $9, $0, 3
+        beq     $16, $9, field          # latched: leave the counter alone
         nop
-
-# Second frame: wait until the AI is neither full nor busy, then pass `done`.
-ai_idle_2:
-        lw      $8, 0x0C($18)
-        and     $8, $8, $10
-        bne     $8, $0, ai_idle_2
-        nop
-        addiu   $8, $0, 0x600D
-        sw      $8, 0x20($21)           # [0x2020] = completion sentinel
-done:
-        nop                             # completion: about to execute this
+        addiu   $16, $16, 1
 
 # Wait for a new field: leave half-line 2, then reach it again.
 field:
@@ -242,5 +236,20 @@ reach_line:
         lw      $8, 0x10($17)
         bne     $8, $9, reach_line
         nop
+        bne     $16, $9, frame          # every frame except the second
+        nop
+
+# Second frame, after its field wait: wait until the AI is neither full nor
+# busy, then pass `done`.
+ai_idle_2:
+        lw      $8, 0x0C($18)
+        and     $8, $8, $10
+        bne     $8, $0, ai_idle_2
+        nop
+        addiu   $8, $0, 0x600D
+        sw      $8, 0x20($21)           # [0x2020] = completion sentinel
+done:
+        nop                             # completion: about to execute this
+        addiu   $16, $0, 3              # latch: `done` is never reached again
         beq     $0, $0, frame
         nop

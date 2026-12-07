@@ -15,7 +15,8 @@ The program does four things each frame:
 The expected observations below were derived by hand from the program and the
 documentation listed under [Basis](#basis-and-evidence-class), before any Pinch64
 execution of this program existed. This README does not show that Pinch64 runs
-the program. That evidence belongs to M1-01/M1-02 once the devices exist.
+the program. [`case.json`](case.json) carries exactly these expectations, and
+the headless runner's result is the execution evidence.
 
 ## Provenance and redistribution
 
@@ -23,8 +24,8 @@ the program. That evidence belongs to M1-01/M1-02 once the devices exist.
 | --- | --- |
 | Origin | Written for Pinch64 in December 2026. It contains no game, IPL/boot code, SDK, libdragon code or other third-party content. Register values come from public documentation (see [Basis](#basis-and-evidence-class)). |
 | License | GPL-3.0-or-later, the project license ([COPYING](../../COPYING.md)). |
-| Authoritative inputs | `program.s` (source) and `program.bin` (652 bytes, raw big-endian instruction words). |
-| `program.bin` SHA-256 | `e1bd9caec8b135885b543149ef51b9072510f231fede79d9afb9e08c653b1c62` |
+| Authoritative inputs | `program.s` (source) and `program.bin` (664 bytes, raw big-endian instruction words). |
+| `program.bin` SHA-256 | `7666cb24626b25b80eff4ce7c6c172fe33a4c1d123d295f0fa9076ddb6f53040` |
 | Runtime needs | The committed files only. Running it needs no network, private file or toolchain. |
 | Optional rebuild tool | LLVM 18.1.3 (`llvm-mc`, `llvm-objcopy`, Ubuntu 24.04 `llvm-18` packages), as for [`m0-integer-seed`](../m0-integer-seed/README.md). Use it only to check that `program.bin` matches `program.s`. Do not regenerate it to suit an implementation. |
 
@@ -49,7 +50,7 @@ the response out of it. Boot ROM and CIC behaviour are not needed.
 
 | Condition | Declared value |
 | --- | --- |
-| Memory | RDRAM physical `0x00000000`–`0x001257FF` must exist. The program is copied to `0x00001000`–`0x0000128B`. It writes the result area `0x00002000`–`0x00002023`, the PIF command block `0x00003000`–`0x0000303F`, the audio buffer `0x00010000`–`0x000107FF` and the framebuffer `0x00100000`–`0x001257FF`. SI read DMA writes the response block `0x00003040`–`0x0000307F`. |
+| Memory | RDRAM physical `0x00000000`–`0x001257FF` must exist. The program is copied to `0x00001000`–`0x00001297`. It writes the result area `0x00002000`–`0x00002023`, the PIF command block `0x00003000`–`0x0000303F`, the audio buffer `0x00010000`–`0x000107FF` and the framebuffer `0x00100000`–`0x001257FF`. SI read DMA writes the response block `0x00003040`–`0x0000307F`. |
 | Entry | PC = `0xFFFFFFFF_A0001000` (KSEG1 `0xA0001000`, sign-extended). |
 | CPU mode | As in `m0-integer-seed`: big-endian, kernel mode, 32-bit addressing, no TLB entry, and Watch disabled. Interrupts must not be taken (`Status.IE = 0` or `EXL`/`ERL = 1`). VI, AI and SI may still raise MI interrupt *pending* state, and the program never reads it. |
 | Caches | Every access uses KSEG1, so no cache state affects the declared observations. |
@@ -59,8 +60,8 @@ the response out of it. Boot ROM and CIC behaviour are not needed.
 
 ## Execution outline
 
-`start` sets up the audio buffer, the AI rate, the VI and the PIF command block
-in RDRAM. `frame` then repeats the steps below forever:
+`start` sets up the audio buffer, the AI rate and DMA enable, the VI and the
+PIF command block in RDRAM. `frame` then repeats the steps below forever:
 
 1. **Read controller 1.** Wait until `SI_STATUS` bits 0–1 (DMA busy, I/O busy)
    are clear. Write `SI_DRAM_ADDR = 0x00003000` and `SI_PIF_AD_WR64B =
@@ -73,19 +74,25 @@ in RDRAM. `frame` then repeats the steps below forever:
    `0x2008`/`0x200C`/`0x2018`.
 3. **Fill the framebuffer** with four quadrants (below).
 4. **Queue the audio.** Wait until `AI_STATUS` bits 31 and 30 (full, busy) are
-   both clear, then write `AI_DRAM_ADDR = 0x00010000`, `AI_LENGTH = 2048` and
-   `AI_CONTROL = 1`. At most one AI transfer is ever pending.
-5. **After the second frame only:** wait again until the AI is neither full nor
-   busy. Store the sentinel `0x0000600D` at `0x2020`, then pass `done`.
+   both clear, then write `AI_DRAM_ADDR = 0x00010000` and `AI_LENGTH = 2048`.
+   `start` has already written `AI_CONTROL = 1` (DMA enable), once, before the
+   first `AI_LENGTH` write. At most one AI transfer is ever pending.
+5. **Count the frame.** The counter `s0` becomes 1 after frame 0 and 2 after
+   frame 1. After `done` it is latched at 3 and no longer counts.
 6. **Wait for a new field.** Poll `VI_V_CURRENT` until it is not `2`, then until
    it is `2`. This is the same half-line 2 that libdragon's
    `vi_wait_for_vblank` uses.
+7. **After the second frame only** (counter 2, after its field wait): wait again
+   until the AI is neither full nor busy. Store the sentinel `0x0000600D` at
+   `0x2020`, then pass `done`. Latch the counter at 3 and continue with
+   `frame` without a further field wait.
 
 **Completion:** the CPU is about to execute `done` (a `NOP`), at PC
-`0xFFFFFFFF_A0001264`. This happens exactly once, after the second frame. The
-program then continues with frame 2, 3, … for interactive use. Frames after
-`done` overwrite `0x2008`/`0x200C`/`0x2018` and the framebuffer, but never
-`0x2020`.
+`0xFFFFFFFF_A0001288`. This happens exactly once, after the second frame's field
+wait. The latched counter keeps it from being reached again, however long the
+program runs. The program then continues with frame 2, 3, … for interactive
+use. Frames after `done` overwrite `0x2008`/`0x200C`/`0x2018` and the
+framebuffer, but never `0x2000`–`0x2004`, `0x2010` or `0x2020`.
 
 Frame 0 starts without a field wait, so the first controller sample happens
 after a fixed instruction path (see [Input sequence](#input-sequence)). The
@@ -104,7 +111,7 @@ All delay slots execute.
 
 | Address (KSEG1) | Register | Access | Values |
 | --- | --- | --- | --- |
-| `0xA4400000` | `VI_CTRL` | W | `0x00003302`: 16-bit type (`0b10`), AA/resample off (`0b11 << 8`), pixel advance `0b0011 << 12`. Gamma, dither, divot and serrate are off. Written last. |
+| `0xA4400000` | `VI_CTRL` | W | `0x00000302`: 16-bit type (`0b10`), AA/resample off (`0b11 << 8`). Pixel advance (bits 12–15) is 0. Gamma, dither, divot and serrate are off. Written last. |
 | `0xA4400004` | `VI_ORIGIN` | W | `0x00100000` |
 | `0xA4400008` | `VI_WIDTH` | W | `320` |
 | `0xA4400010` | `VI_V_CURRENT` | R | Polled for `2`. |
@@ -112,14 +119,14 @@ All delay slots execute.
 | `0xA4400018` | `VI_V_SYNC` | W | `0x0000020D` (525 half-lines, non-interlaced NTSC) |
 | `0xA440001C` | `VI_H_SYNC` | W | `0x00000C15` |
 | `0xA4400020` | `VI_H_SYNC_LEAP` | W | `0x0C150C15` |
-| `0xA4400024` | `VI_H_VIDEO` | W | `0x006C01AC`: pixels 108–428, 320 wide |
+| `0xA4400024` | `VI_H_VIDEO` | W | `0x008001C0`: pixels 128–448, 320 wide |
 | `0xA4400028` | `VI_V_VIDEO` | W | `0x00250205`: half-lines 37–517, 240 lines |
 | `0xA440002C` | `VI_V_BURST` | W | `0x000E0204` |
 | `0xA4400030` | `VI_X_SCALE` | W | `0x00000400`: one framebuffer pixel per output pixel |
 | `0xA4400034` | `VI_Y_SCALE` | W | `0x00000400`: one framebuffer line per output line |
 | `0xA4500000` | `AI_DRAM_ADDR` | W | `0x00010000` |
 | `0xA4500004` | `AI_LENGTH` | W | `2048` (512 stereo frames) |
-| `0xA4500008` | `AI_CONTROL` | W | `1` (DMA enable) |
+| `0xA4500008` | `AI_CONTROL` | W | `1` (DMA enable), once in `start`, before the first `AI_LENGTH` write |
 | `0xA450000C` | `AI_STATUS` | R | Bit 31 full, bit 30 busy. Both must be clear before each queue and before `done`. |
 | `0xA4500010` | `AI_DACRATE` | W | `1520` |
 | `0xA4500014` | `AI_BITRATE` | W | `15` |
@@ -174,22 +181,22 @@ The headless case applies inputs at retirement boundaries. So the change from
 sample-1 to sample-2 state must happen after sample 1's read request and before
 sample 2's. Those boundaries are derived here from the program text.
 
-**Sample 1.** Its read request (the `SW` at `0xA0001150`) executes after
-**2,236** retired instructions if each SI wait passes on its first check:
+**Sample 1.** Its read request (the `SW` at `0xA0001158`) executes after
+**2,238** retired instructions if each SI wait passes on its first check:
 
 | Code | Retired |
 | --- | --- |
 | `start` to the audio loop (`0x000`–`0x034`) | 14 |
 | Audio buffer: 16 × (1 + 32 × 4 + 3) | 2,112 |
-| AI, VI and command-block straight line (`0x058`–`0x0FC`) | 42 |
+| AI, VI and command-block straight line (`0x058`–`0x104`) | 44 |
 | Zero words: 13 × 4 | 52 |
-| Word 15 (`0x110`, `0x114`) | 2 |
-| `frame`: mask (`0x118`) | 1 |
+| Word 15 (`0x118`, `0x11C`) | 2 |
+| `frame`: mask (`0x120`) | 1 |
 | SI idle wait, one pass | 4 |
-| `SI_DRAM_ADDR`, `SI_PIF_AD_WR64B` (`0x12C`–`0x134`) | 3 |
+| `SI_DRAM_ADDR`, `SI_PIF_AD_WR64B` (`0x134`–`0x13C`) | 3 |
 | SI idle wait after the write DMA, one pass | 4 |
-| `SI_DRAM_ADDR` (`0x148`, `0x14C`) | 2 |
-| **Total** | **2,236** |
+| `SI_DRAM_ADDR` (`0x150`, `0x154`) | 2 |
+| **Total** | **2,238** |
 
 Each extra pass of either wait adds 4.
 
@@ -199,11 +206,11 @@ bottom-half moves once.
 
 **The change point.** The case applies sample-1 state at retirement **0** and
 sample-2 state at retirement **100,000**. That separates the samples provided
-the SI waits before sample 1 take fewer than 97,764 extra retirements. That is
+the SI waits before sample 1 take fewer than 97,762 extra retirements. That is
 about 1.04 ms at the nominal 93.75 MHz retirement clock M1-02 uses. If the
 modeled SI is slower, sample 1 observes sample-2 state, and the case fails
 visibly. Sample 2 then reads the sample-2 state regardless, because its read
-request is after retirement 157,758.
+request is after retirement 157,760.
 
 ## Expected observations at `done`
 
@@ -228,7 +235,7 @@ request is after retirement 157,758.
 | r2 (v0) | `0x0000000001040140` | Sample 2, word 0. `LW` sign-extends; bit 31 is clear. |
 | r3 (v1) | `0x0000000021007FFE` | Sample 2, word 1 |
 | r8 (t0) | `0x000000000000600D` | Sentinel value, last written before `done` |
-| r9 (t1) | `0x0000000000000002` | Frame limit compared before `done` |
+| r9 (t1) | `0x0000000000000002` | Half-line and frame limit compared before `done` |
 | r10 (t2) | `0xFFFFFFFFC0000000` | `LUI 0xC000` mask for full/busy |
 | r11 (t3) | `0x0000000007C107C1` | Green pair |
 | r12 (t4) | `0x00000000003F003F` | Blue pair |
@@ -273,7 +280,7 @@ conversion. It is declared for adapter host checks, not as a VI output model:
 the VI's gamma, dither and filter stages are off in this mode, and their
 analogue output is outside the subset.
 
-**Video scanout.** `VI_H_VIDEO` selects 320 output pixels (108–428) and
+**Video scanout.** `VI_H_VIDEO` selects 320 output pixels (128–448) and
 `VI_V_VIDEO` 480 half-lines (37–517), that is 240 lines of a non-interlaced
 field. Both scales are `0x400`, one framebuffer pixel or line per output pixel
 or line, and AA/resample is off. So the visible image is exactly the 320×240
@@ -283,11 +290,16 @@ without scaling. libdragon's standard 320×240 mode uses `VI_X_SCALE = 0x200`
 across 640 output pixels instead.
 
 A fill is about 155,500 instructions. An NTSC field is about 1.56 million cycles
-of the 93.75 MHz CPU, so each fill finishes well before the next half-line 2. If
-the modeled timing disagrees, report it rather than adjusting this case. Before
-the frame-0 fill, the framebuffer holds loader-defined contents, which are not
-compared. Exactly which VI boundary is "the frame" is defined by M1-02, and
-M1-05 compares across adapters at that boundary.
+of the 93.75 MHz CPU. Before the frame-0 fill, the framebuffer holds
+loader-defined contents, which are not compared.
+
+**Which scanout is compared.** Frame 1's fill completes before its field wait,
+and `done` follows that wait. So the VI has reached half-line 2 of a field that
+started after the sample-2 framebuffer was complete. The video observation at
+`done` is that field's image: the sample-2 framebuffer above. The ordering is
+made explicit by the wait, not left to how long the fill and the audio wait
+take. Exactly which VI boundary is "the frame" is defined by M1-02, and M1-05
+compares across adapters at that boundary.
 
 ### Audio
 
@@ -313,11 +325,10 @@ timing, not samples.
 
 The declared rate relation is `VI clock / (AI_DACRATE + 1)`: **1,521 VI clocks
 per sample**, from the program. The NTSC VI clock itself is a model constant,
-not program behaviour. libdragon's `AI_NTSC_DACRATE` is 48,681,818 Hz (≈
-32,006.45 Hz output). M1-02 models 48,681,812 Hz (≈ 32,006.45 Hz to two
-decimals as well). This fixture does not choose between them. A manifest
-should compare `clocks_per_sample = 1521` and record the clock constant with
-its source.
+not program behaviour. The manifest declares `clock_hz = 48681818`, libdragon's
+`AI_NTSC_DACRATE` (≈ 32,006.45 Hz output), which M1-02's core also uses. That
+value is documentation-derived. Its accuracy to the hertz is not established
+here (see below).
 
 Two points about channel labels:
 - **Which channel is left** (first or second halfword) is **not** declared from
@@ -342,7 +353,11 @@ the program text and these public sources:
     `PIF_addr_read` `0x04`, `PIF_addr_write` `0x10`, `status` `0x18`) and AI
     register order; AI status bits 31 full and 30 busy.
   - `src/audio.c`: `AI_NTSC_DACRATE` 48681818, `dacrate`/`bitrate`
-    computation, and the `address`/`length`/`control = 1` order.
+    computation, and the `address`/`length`/`control = 1` order. That order
+    rewrites the persistent DMA-enable bit after each length. This program
+    instead sets the bit once before the first length, the narrower order
+    M1-02's model accepts. Enabling first is not shown by these sources to
+    differ on hardware, and this case does not test the libdragon order.
   - `src/joybus/joybus.c`: SI status bits 0–1; PIF RAM at `0x1FC007C0`; the
     exchange as `DRAM_addr` then `PIF_addr_write` (64-byte write DMA),
     followed by `DRAM_addr` then `PIF_addr_read` (64-byte read DMA) whose
@@ -354,24 +369,30 @@ the program text and these public sources:
 - **Instruction semantics:** NEC VR4300 User's Manual and MIPS R4000
   Microprocessor User's Manual, as for `m0-integer-seed`.
 
-**Documentation gap.** The [n64brew wiki](https://n64brew.dev/) is the usual
-primary hardware reference for SI, PIF, VI and AI. It refused automated fetches
-from the authoring environment (HTTP 403). So the facts above were taken from
-libdragon's documented sources and were **not** cross-checked against n64brew
-pages at authoring time. A later check against n64brew or hardware should be
-recorded here.
+**Documentation gap and cross-check.** The [n64brew wiki](https://n64brew.dev/)
+is the usual primary hardware reference for SI, PIF, VI and AI. It refused
+automated fetches from the authoring environment (HTTP 403), so the facts above
+were taken from libdragon's documented sources. #60's independent reviewer later
+checked [n64brew's PIF reference](https://n64brew.dev/wiki/PIF-NUS): the SI
+write DMA makes the PIF parse the command block and clear the command bit, and
+the read DMA executes the joybus exchange. That agrees with this program and
+with M1-02 sampling at the read request. The other facts were not cross-checked
+against n64brew; a later check against n64brew or hardware should be recorded
+here.
 
 **Not stated by these sources, and therefore not part of the expectations:**
-- **When the PIF runs the joybus exchange** relative to the write and read
-  DMAs. The program waits for SI idle between them, so both orders give the
-  same response words. The modeled point (the read request) is M1-02's
-  decision, and it is the sample time reported for replay.
-- The command byte's value after the exchange.
+- **When the PIF runs the joybus exchange**, from libdragon alone. The program
+  waits for SI idle between the DMAs, so either order gives the same response
+  words. The n64brew cross-check above places it at the read DMA, which is the
+  sample time M1-02 reports for replay.
+- The command byte's value after the exchange. It is not compared.
 - Exact SI, VI and AI busy/latency durations, and therefore the retired count
   at `done`. The input change point above states the one bound it relies on.
 - The NTSC VI clock to the hertz (two values above).
 - Whether bits outside the type and AA fields of `VI_CTRL` affect the digital
-  image. The program writes libdragon's default pixel advance (`0b0011 << 12`).
+  image. The program writes pixel advance 0, not libdragon's default
+  `0b0011 << 12`, because M1's VI subset does not model that field. Its effect
+  is left to a later qualified VI mode.
 - Left/right channel naming, as above.
 
 This is not hardware-captured evidence. A run that matches these expectations
