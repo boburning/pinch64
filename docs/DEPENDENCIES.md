@@ -177,7 +177,13 @@ execution.
   README records the derivation of every expected value. The two reference
   manuals it cites are third-party documents. They are identified by URL and
   SHA-256 and not committed.
-- Regenerating the binary uses LLVM's `llvm-mc` and `llvm-objcopy` (18.1.3 was
+- [`cases/m1-input-video-audio`](../cases/m1-input-video-audio/README.md) is
+  original GPL-3.0-or-later work, committed the same way. Its device register
+  values and protocol layout were taken from the documentation in
+  [libdragon](https://github.com/n64brew/libdragon) at commit `98154da`
+  (Unlicense). No libdragon code is copied or built, and libdragon is not a
+  dependency. Its README records the n64brew pages that could not be checked.
+- Regenerating either binary uses LLVM's `llvm-mc` and `llvm-objcopy` (18.1.3 was
   used). That is optional, because the binary is committed and checked against
   its manifest's SHA-256. Unicorn was used once as a comparison and is not a
   dependency.

@@ -16,6 +16,12 @@ cargo test --locked -p pinch64-headless --test cases
 | [`m0-integer-seed/case.json`](m0-integer-seed/README.md) | Original MIPS III integer program with documentation-derived expectations | `pass` |
 | `m0-integer-seed/mismatch-control.json` | Deliberate negative control: the same case with r10 expected as `0x38` instead of the derived `0x37` | `fail`, first mismatch `gpr.r10` |
 
+[`m1-input-video-audio`](m1-input-video-audio/README.md) holds the M1 diagnostic
+program and its documentation-derived expectations for controller input, video
+and audio. It has no manifest yet: running it needs the M1-02 devices and
+manifest fields for inputs and video/audio observations, which are added with
+that work.
+
 A case README owns the provenance and derivation of its expected values. Its
 manifest must carry exactly those values; `tests/cases.rs` checks this for the
 seed case. Never regenerate expectations from Pinch64 output.
