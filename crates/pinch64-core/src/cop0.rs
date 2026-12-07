@@ -29,6 +29,7 @@ impl Default for Cop0 {
 impl Cop0 {
     pub(crate) const GENERAL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0180);
     const EXL: u32 = 1 << 1;
+    const SOFTWARE_PENDING: u32 = 3 << 8;
     const TIMER_PENDING: u32 = 1 << 15;
     const BD: u32 = 1 << 31;
     const EXC_CODE: u32 = 0x1f << 2;
@@ -60,6 +61,10 @@ impl Cop0 {
             11 => {
                 self.compare = value;
                 self.cause &= !Self::TIMER_PENDING;
+            }
+            13 => {
+                self.cause =
+                    (self.cause & !Self::SOFTWARE_PENDING) | (value & Self::SOFTWARE_PENDING)
             }
             14 => self.epc = VirtualAddress(i64::from(value as i32) as u64),
             _ => return false,

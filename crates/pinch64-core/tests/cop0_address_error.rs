@@ -199,3 +199,47 @@ fn a_faulting_first_handler_instruction_returns_without_retirement() {
         assert_eq!(machine.observe_cpu().time, start);
     }
 }
+
+#[test]
+fn cause_writes_only_change_the_software_interrupt_bits() {
+    // NEC §6.3.6: only IP0 and IP1 are writable through Cause. This
+    // handler starts with a timer interrupt and a delay-slot store fault.
+    let mut machine = load(
+        ENTRY,
+        &[
+            0x2408_0003, // addiu t0, zero, 3
+            0x4088_5800, // mtc0 t0, Compare
+            0x3c09_8000, // lui t1, $8000 (BD, a read-only field)
+            0x3529_037c, // ori t1, t1, $037c (IP0/IP1 and read-only ExcCode)
+            0,
+            0,           // timer match at retirement 6
+            0x1000_0001, // beq zero, zero, +1
+            0xac00_0001, // sw zero, 1(zero), faulting slot
+        ],
+        &[
+            0x4002_6800, // mfc0 v0, Cause
+            0x4089_6800, // mtc0 t1, Cause
+            0,
+            0,
+            0x4003_6800, // mfc0 v1, Cause
+            0x4080_6800, // mtc0 zero, Cause
+            0,
+            0,
+            0x4004_6800, // mfc0 a0, Cause
+        ],
+    );
+    delivered(&mut machine, 1, Access::Store, 7);
+    reached(&mut machine, VECTOR + 16, 4, 4);
+    let before = machine.observe_cpu();
+    assert_eq!(before.register(2), Some(0xffff_ffff_8000_8014));
+    let snapshot = machine.snapshot();
+
+    for _ in 0..2 {
+        reached(&mut machine, VECTOR + 36, 5, 5);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(3), Some(0xffff_ffff_8000_8314));
+        assert_eq!(cpu.register(4), Some(0xffff_ffff_8000_8014));
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+    }
+}

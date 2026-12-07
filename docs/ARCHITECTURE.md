@@ -204,7 +204,8 @@ fetch, at the faulting instruction's retirement position. A new run can
 execute the handler. Returning at delivery also bounds a run when the
 first handler instruction faults again without advancing guest time. The handler can read
 BadVAddr, Count, Compare, Status, Cause and EPC via MFC0, write Count,
-Compare and EPC via MTC0, and return via ERET.
+Compare, Cause and EPC via MTC0, and return via ERET. Cause writes update
+IP0 and IP1 while preserving the remaining Cause fields.
 
 The test coordinate gives each retired CPU instruction one nominal PClock.
 Count ticks on every second retirement boundary, wraps at 32 bits, and
