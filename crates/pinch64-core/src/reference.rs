@@ -377,6 +377,13 @@ impl Machine {
         {
             return Ok(value);
         }
+        // MI_VERSION repeats every 16 bytes within the 1 MiB MI window.
+        if access == Access::Load
+            && self.cartridge.is_some()
+            && physical.0 & 0xfff0_000f == 0x0430_0004
+        {
+            return Ok(0x0202_0102);
+        }
         if let Some(value) = self
             .rsp
             .as_ref()
