@@ -63,6 +63,7 @@ fn program() -> (Machine, VirtualAddress) {
 }
 
 fn run_to_field(machine: &mut Machine) {
+    assert_eq!(Machine::m1_nominal_field_rate(), (48_681_818, 3094 * 263));
     let report = machine.run_to_field(2_000_000).unwrap();
     assert_eq!(
         report.exit,
