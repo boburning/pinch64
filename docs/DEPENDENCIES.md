@@ -343,7 +343,7 @@ Hardware measurements remain outstanding.
   both Underflow and Inexact even though the helpers deliver an exact
   subnormal with no status.
 - Integer overflow conversion takes E and preserves the destination.
-  The helper saturation values in the table are discarded. Check the
+  The helper return values for invalid conversions are discarded. Check the
   conversion's guest-specific range and instruction rounding mode before
   adopting helper status or writing the destination.
 - Store rounding, FS, enables, current causes and sticky flags with the
