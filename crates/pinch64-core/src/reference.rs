@@ -56,6 +56,9 @@ impl Machine {
         self.cpu.pc = pc;
         self.cpu.delay_slot = delay_slot;
         self.cpu.time = time;
+        if let Some(cop0) = self.cop0.as_mut() {
+            cop0.advance(time);
+        }
         if let Some(devices) = self.devices.as_mut() {
             devices.advance(time, &mut self.ram);
         }
@@ -193,11 +196,13 @@ impl Machine {
         let register = (instruction >> 11) & 31;
         match instruction & 0xffe0_07ff {
             0x4000_0000 => {
-                let value = cop0.read_word(register).ok_or(unsupported)?;
+                let value = cop0.read_word(register, self.cpu.time).ok_or(unsupported)?;
                 self.write_register(rt, sign_extend_word(value));
             }
-            0x4080_0000 if register == 14 => {
-                cop0.epc = VirtualAddress(sign_extend_word(self.cpu.gpr[rt] as u32));
+            0x4080_0000 => {
+                if !cop0.write_word(register, self.cpu.gpr[rt] as u32, self.cpu.time) {
+                    return Err(unsupported);
+                }
             }
             _ if instruction == 0x4200_0018 && self.cpu.delay_slot.is_none() => {
                 return Ok(InstructionFlow::Redirect(cop0.exception_return()));

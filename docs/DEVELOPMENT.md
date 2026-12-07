@@ -193,6 +193,14 @@ at `698104725efad4b29079d857dfdebbd804e34c99`, in
 `target/mips/tcg/system/tlb_helper.c`. The harness uses authored instruction
 words in checked RAM and preserves the M0/M1 test loaders and M1 byte format.
 
+`cargo test --locked -p pinch64-core --test cop0_timer` controls COP0 Count
+and Compare through guest instructions. It checks wraparound, pending-bit
+order at a deterministic event boundary, persistence across further
+retirements, and acknowledgement after restore. Expectations follow NEC
+VR4300 §§6.3.3–6.3.4 and the profile's retirement-based test clock.
+The [nemu64-test Compare source](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/compare.rs)
+provides a cross-check for future and past Compare values.
+
 ### Cartridge image inspection
 
 ```sh
