@@ -209,6 +209,26 @@ reproduce a chosen graphics case. Commands from one frame may be insufficient fo
 feedback-dependent behavior. A dummy renderer cannot qualify a case needing real
 graphics effects.
 
+## Capacity and format boundaries
+
+Apply the [limit policy](ARCHITECTURE.md#limits-and-change-boundaries) to the
+affected implementation. Use small controlled cases around a meaningful capacity
+boundary, including exhaustion and recovery where supported. Check that changed
+host budgets preserve covered guest observations, required work and lifetime
+safety. Exercise relevant size/conversion overflow or identity reuse risks without
+allocating huge buffers or waiting for a real counter lifetime. Optional trace
+truncation stays visible; missing required observations/comparisons cannot pass.
+
+For a persisted or consumed format change, test its actual encoding/decoding path
+and declared compatibility policy: a supported old fixture or explicit rejection,
+relevant malformed/oversized/unknown inputs, and preservation of active state and
+original data on failure. Use upgrade/import/recovery cases when those paths exist.
+Verify that invalidating disposable caches/hints preserves ordinary saves and
+manual preferences. Respect the real frontend ABI, including libretro's state-size
+and buffer rules, rather than assuming standalone resizing behavior applies there.
+These checks grow with the owning feature; they do not require a universal codec,
+permanent pre-release snapshot compatibility or an exhaustive version/host matrix.
+
 ## Reliability and proportionality
 
 Use deterministic synthetic inputs and control application-owned clocks/order

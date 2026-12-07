@@ -59,6 +59,12 @@ that merely rename upstream APIs and speculative universal plugin frameworks.
 Guest timing, memory visibility, snapshot compatibility, execution exits, and
 safe code retirement remain Pinch64 responsibilities.
 
+Apply [limits and change boundaries](ARCHITECTURE.md#limits-and-change-boundaries)
+when upstream types, enums, identifiers or capacities meet a shared domain,
+persisted format or consumer API. Keep their incidental representations private
+to the integration; preserve supported external ABI contracts in the adapter.
+Do not add wrappers around ordinary utility calls solely for hypothetical replacement.
+
 Use documented defaults where they fit and inspect consequential departures.
 Enable functionality deliberately rather than installing every optional backend.
 Cargo can combine features requested through different dependency paths;

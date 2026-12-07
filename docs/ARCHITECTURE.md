@@ -55,6 +55,67 @@ supported target or runtime check and a qualified baseline. Use the
 [portable development workflow](DEVELOPMENT.md#portable-local-and-cloud-development)
 without speculative abstractions for every future host.
 
+## Limits and change boundaries
+
+Keep implementation choices local enough to change without rewriting the machine
+or migrating unrelated user data. This does not mean unlimited resource use or
+support for every future host. Distinguish the source and scope of each limit:
+
+| Kind | Rule |
+| --- | --- |
+| Modeled hardware or external protocol | Derive widths, counts and behavior from the relevant contract. Guest controller ports and libretro ABI obligations are real constraints; do not turn them into unrelated host-device, worker or storage limits. |
+| Protective bound or coordination invariant | Preserve bounded decoding, allocation, execution and work queues, and rules such as one Auto trial in flight. Change a bound only with evidence that safety, ownership and the intended behavior remain valid. |
+| Host resource policy | Choose cache sizes, worker counts, trace budgets, buffering and optional-quality ranges from capabilities and measurements; identify an early conservative default as provisional until relevant evidence exists. Keep units, rationale and exhaustion behavior with the owning subsystem. An internal default may be a local constant; adjustment need not mean a user-facing setting or live resizing. |
+| Persisted or externally consumed contract | Deliberately define representation, identity and compatibility when a format/API first gains a real consumer. Temporary capacities, backend list positions, dependency layouts and development-machine paths must not accidentally become its permanent limits. |
+
+Use storage and indexing appropriate to the represented domain. Fixed arrays and
+preallocated bounded buffers are valid when justified; an arbitrary host capacity
+must not determine guest numeric widths or serialized collection/identifier ranges.
+Preserve specified guest wrapping semantics. Check host size arithmetic and
+narrowing conversions, and handle identity/generation exhaustion without aliasing
+live resources or silently shortening work. Changing an ordinary host budget
+should not require a guest-schema or ordinary-save migration.
+
+Define what happens at capacity: optional compilation or cache work may be deferred
+or safely evicted; required guest work must preserve state and ordering through
+valid backpressure, a safe execution exit/fallback, or an explicit resource failure.
+Do not silently drop required events, wrap live identifiers, grow without a bound,
+or count incomplete execution/comparisons as success. Optional trace truncation
+is visible and need not fail a case whose required work and comparisons completed.
+
+Keep compiler/renderer/OS representations within their owning integration when
+they cross canonical-state, durable-data or shared-domain boundaries. A dependency
+replacement should not require changing unrelated frontends or ordinary save data.
+Use concrete private APIs and meaningful narrow adapters; this is not a wrapper
+for every dependency, a universal plugin ABI, a generic scheduler or a migration
+framework. Keep content identity distinct from display names, installation paths
+and platform storage locators, while respecting frontend-owned save conventions.
+
+When snapshots, settings, replays, case/results or other data become persistent or
+externally consumed, define the relevant format identity/version, field meaning,
+and supported handling of missing, unknown and incompatible data. Use explicit
+encodings and stable semantic identities rather than native object layout or
+incidental enum order. [Rust's layout guarantees](https://doc.rust-lang.org/reference/type-layout.html)
+and [Cargo's compatibility guidance](https://doc.rust-lang.org/cargo/reference/semver.html)
+do not make an application's file or CLI contract automatic. Keep unpublished
+internal APIs easy to refactor; qualify only compatibility that is actually promised.
+
+Choose the change path by data purpose. Preserve cartridge/Controller Pak saves
+and manual preferences through supported conversion/import or safe rejection
+without overwriting the original. Versioned pre-release snapshots may be rejected
+clearly when incompatible; perpetual pre-release compatibility is not required.
+Disposable compiled caches and learned startup hints may be invalidated/rebuilt
+without resetting saves or manual preferences. Failed decoding or conversion must
+not partially replace active state or destroy recoverable data.
+
+Honor external limits at the adapter boundary. For example, the
+[libretro serialization contract](https://docs.libretro.com/development/cores/developing-cores/#retro_serialize_size-retro_serialize-and-retro_unserialize)
+does not allow the reported state size to increase between content load and unload.
+Satisfy that promise without freezing the core's Rust layout or imposing the same
+buffer representation on standalone files. Review consequential choices through
+the [existing tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) and use
+[focused capacity/format checks](TESTING.md#capacity-and-format-boundaries).
+
 ## Canonical state and guest time
 
 Canonical state contains everything modeled that can affect a later guest observation: CPU registers/control/translation/cache state; RSP registers, vectors, accumulators and flags; physical/local memory; device registers; interrupt and transfer progress; RDP/TMEM/auxiliary state; VI/AI progression; cartridge/accessory state; and serializable guest events.

@@ -6,7 +6,7 @@ development contracts; they do not establish implemented or qualified behavior.
 | Document | Purpose |
 | --- | --- |
 | [Implementation plan](IMPLEMENTATION_PLAN.md) | Approved v1.5 plan, 40 work packages, staged experiments, acceptance, and research basis |
-| [Architecture](ARCHITECTURE.md) | Accepted tradeoff defaults, canonical machine, timing, memory, execution, state, and host boundaries |
+| [Architecture](ARCHITECTURE.md) | Accepted tradeoffs, limits and change boundaries, canonical machine, timing, memory, execution, state, and hosts |
 | [Decisions](DECISIONS.md) | D01–D23 and the distinction between approved choices, proposals, and experiments |
 | [Development](DEVELOPMENT.md) | Portable local/cloud setup and M0 demonstration, evidence-first work, tradeoffs, instruction trust, independent review, coordination, CI, and cleanup |
 | [Testing](TESTING.md) | Capability-scoped local/cloud evidence, PC product qualification, optional Android development and owned devices, and independent expectations |

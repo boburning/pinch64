@@ -87,6 +87,14 @@ implement those behaviors. Provider-specific capabilities and delivery tools do
 not waive review, required checks, or the scope of hardware evidence. No new work
 package, provider matrix, paid capacity, or implemented runtime is implied.
 
+The December 7, 2026 [limits and change-boundary policy](ARCHITECTURE.md#limits-and-change-boundaries)
+keeps host resource choices and upstream representations from becoming accidental
+guest, persisted-format or public-interface constraints. It preserves actual
+hardware/protocol and protective bounds, requires explicit exhaustion and
+compatibility behavior when introduced, and stages checks in the existing work
+packages. It does not authorize unbounded resources, speculative abstraction,
+new support promises or perpetual pre-release snapshot compatibility.
+
 M3-07 applies tradeoffs to integrated PC costs; M4-04 chooses sustainable buffering
 and latency margins; M4-08 applies conservative qualified Auto defaults; M5-04
 qualifies sustained results for the actual release scope. All 40 work-package IDs
