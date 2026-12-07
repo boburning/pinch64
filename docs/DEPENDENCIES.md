@@ -1,10 +1,10 @@
 # Dependencies and provenance
 
-The M0 Cargo workspace and lockfile record the core and headless packages.
-The [development guide](DEVELOPMENT.md#bootstrap-and-build-inputs) documents
-the pinned toolchain and linker inputs. The remaining choices below describe
-planned integrations and candidates. M0-05 records adopted inputs and fixture
-provenance.
+[Adopted inputs](#adopted-inputs) records what the M0 workspace actually uses:
+its Cargo graph and policy check, toolchain and native inputs, fixtures, and
+network requirements. The [development guide](DEVELOPMENT.md#bootstrap-and-build-inputs)
+owns the setup commands. The remaining sections describe the selection workflow,
+planned integrations, and candidates.
 
 Choose dependencies to reduce the engineering Pinch64 must own while preserving
 its machine, host, privacy, and distribution contracts. Evaluate maintenance,
@@ -75,6 +75,128 @@ throughout the graph. Inspect the resolved features and duplicate versions with
 normal Cargo tooling when relevant. Investigate conflicts or meaningful costs;
 do not enforce a dependency-count ceiling or treat every duplicate as a defect.
 
+## Adopted inputs
+
+The manifests and `Cargo.lock` own resolved versions and crates.io checksums.
+This section adds what they do not record. It was assessed on the M0-04 graph
+(PR #56); update it with each adopted input.
+
+### Cargo graph
+
+| Direct dependency | Owner | Purpose | Enabled features | License | Upstream |
+| --- | --- | --- | --- | --- | --- |
+| `sha2` | `pinch64-core`; `pinch64-headless` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
+| `clap` | `pinch64-headless` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
+| `serde` | `pinch64-headless` | Typed case manifests and results | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
+| `serde_json` | `pinch64-headless` | `pinch64-case` and `pinch64-result` JSON | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
+
+- **Core boundary.** `pinch64-core` depends only on `sha2`. Its transitives are
+  `digest`, `block-buffer`, `crypto-common`, `hybrid-array`, `typenum`,
+  `cfg-if` and, on AArch64, x86 and x86-64 only, `cpufeatures`. On AArch64
+  Linux (GNU and musl), Android and Apple targets, `cpufeatures` adds `libc` for
+  CPU feature detection. x86, x86-64 and other AArch64 targets select
+  `cpufeatures` without `libc`. Architectures outside AArch64, x86 and x86-64,
+  including LoongArch64 and RISC-V, select neither. `sha2` also contains
+  architecture-specific Rust intrinsics and inline assembly (for example
+  `src/sha256/loongarch64_asm.rs`), compiled by `rustc` for the matching target.
+  Command, encoding and UI crates stay in the adapter.
+- **Proc-macro inputs (headless only).** `clap_derive` and `serde_derive` run at
+  build time through `syn`, `quote`, `proc-macro2` and `unicode-ident`.
+- **Build scripts.** `libc`, `proc-macro2`, `quote`, `serde`, `serde_core`,
+  `serde_json` and `zmij` have build scripts. Each was inspected:
+  - `quote`, `zmij`, `serde` and `serde_core` query the compiler version.
+    `serde`, `serde_core` and `serde_json` also generate a Rust `private.rs`,
+    and `serde_json` a `private_test.rs`, in their build output directory.
+  - `proc-macro2` compiles its shipped Rust probe files with the compiler to
+    detect proc-macro features.
+  - `libc` reads target configuration. It runs `freebsd-version` or `emcc` only
+    for FreeBSD or Emscripten targets, which no adopted target selects.
+  - All of them emit `cfg` flags. None compiles C, links a native library, or
+    declares `links`, and no crate ships a precompiled native library.
+- **Licenses.** Every package is `MIT OR Apache-2.0`, except `memchr`
+  (`Unlicense OR MIT`), `zmij` (`MIT`) and `unicode-ident` (adds `Unicode-3.0`).
+  The workspace crates are GPL-3.0-or-later by contributor policy. No third-party source is vendored
+  or patched, and no `[patch]` or git source exists.
+
+### Policy check
+
+[`deny.toml`](../deny.toml) configures [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)
+as the single advisory, license, source and ban check. It covers:
+
+- every target, not just the build host;
+- RustSec vulnerability, unsound and unmaintained notices across the whole
+  graph (`unsound` and `unmaintained` set to `all`; cargo-deny's default checks
+  only direct dependencies), plus yanked crates;
+- a license allow-list limited to the licenses actually present, applied to
+  workspace crates too. It admits `GPL-3.0-or-later` for any crate; keeping the
+  workspace crates under it is contributor policy, not a scanner rule;
+- crates.io as the only source;
+- no unconstrained `*` version requirement on registry crates (bounded forms
+  such as `1.*` are permitted). cargo-deny allows
+  unversioned path dependencies of unpublished crates wherever they point;
+  keeping path dependencies inside the workspace is contributor policy.
+
+Duplicate versions warn for investigation rather than being banned by count.
+The configuration has no exceptions. Install the tool with
+`cargo install --locked cargo-deny@0.22.3` (MIT OR Apache-2.0) and run:
+
+```sh
+cargo deny --locked check
+cargo tree --locked -d --target all
+RUSTFLAGS="-W unused-crate-dependencies" cargo check --locked --workspace --all-targets
+```
+
+On the M0-04 graph, with RustSec advisory database revision `3fb8d8a`
+(2026-12-07), cargo-deny reported `advisories ok, bans ok, licenses ok,
+sources ok`. Cargo found no duplicate versions and the lint found no unused
+crate dependencies. As a negative check, removing `MIT` from the allow-list made the
+license check fail, and so did emptying `allow-registry` for the sources check.
+
+The advisory check downloads the database, so its result depends on the date.
+It must also run when `Cargo.lock` is unchanged. A required-CI step and a
+weekly scheduled run are proposed separately by the CI owner in #58. Until a
+hosted check is in place, run the commands above when dependencies change.
+
+### Toolchain and inputs outside Cargo
+
+| Input | Pin | Obtained from | Used for |
+| --- | --- | --- | --- |
+| Rust, Cargo, rustfmt, Clippy | `rust-toolchain.toml` (1.100.1, minimal profile) | Rustup, `static.rust-lang.org` | All builds and checks |
+| C linker driver, binutils, C library headers | Host packages (`build-essential` on Debian 13) | OS distribution | Native Linux GNU linking |
+| `aarch64-unknown-linux-musl` target with `rust-lld` | Same Rust release | Rustup | Optional ARM64 cross-link check |
+| GitHub-hosted `ubuntu-24.04` runner, `actions/checkout` | Runner label; action pinned to commit `3d3c42e` (v7.0.1) | GitHub Actions | `Required` CI |
+| Python 3, Git | Runner/host packages | OS distribution | Renovate JSON check; checkout |
+| cargo-deny | 0.22.3 | crates.io (`cargo install --locked`) | Dependency policy check |
+| Renovate | Hosted GitHub app | Mend | Update PRs for the `cargo`, `rust-toolchain` and `github-actions` managers. The [dashboard](https://github.com/boburning/pinch64/issues/43) confirms it detects all three. |
+
+### Fixtures and diagnostic inputs
+
+- [`cases/m0-integer-seed`](../cases/m0-integer-seed/README.md) is original
+  GPL-3.0-or-later work. Its program binary and its source are committed. Its
+  README records the derivation of every expected value. The two reference
+  manuals it cites are third-party documents. They are identified by URL and
+  SHA-256 and not committed.
+- Regenerating the binary uses LLVM's `llvm-mc` and `llvm-objcopy` (18.1.3 was
+  used). That is optional, because the binary is committed and checked against
+  its manifest's SHA-256. Unicorn was used once as a comparison and is not a
+  dependency.
+- The repository contains no ROMs, IPL/BIOS, SDK, game-derived content or
+  vendored third-party diagnostics.
+
+### Network: setup versus diagnostics
+
+- **Setup** needs the Rustup installer, `static.rust-lang.org`,
+  `index.crates.io` and `static.crates.io`. `cargo deny check advisories` also
+  fetches `github.com/rustsec/advisory-db`.
+- **Diagnostics** need no network. After `cargo fetch --locked`,
+  `cargo build --offline` and `cargo test --offline` work, and `pinch64 case run`
+  reads only committed files.
+- **Evidence.** A fresh clone of `c89b427` with an empty `CARGO_HOME` fetched
+  the 26 locked crates from crates.io. It then built, passed the workspace
+  tests offline, and passed the seed case. That run reused an installed
+  toolchain. Cold toolchain setup is covered by the M0-01 clean-checkout
+  evidence in #51.
+
 ## Planned adoption
 
 These approved starting choices and evaluations come from
@@ -106,7 +228,7 @@ current releases, maintenance, features, and compatibility at adoption.
 
 | Need | Candidate or existing facility | Boundary and limit |
 | --- | --- | --- |
-| Commands and structured evidence | Clap; Serde/serde_json | Command package and typed result/manifests. Define stable consumed schemas; do not grow a custom parser or report encoder unnecessarily. |
+| Commands and structured evidence | Clap; Serde/serde_json (adopted in M0-04; see [adopted inputs](#adopted-inputs)) | Command package and typed result/manifests. Define stable consumed schemas; do not grow a custom parser or report encoder unnecessarily. |
 | Errors, identity, observation | thiserror; BLAKE3; tracing | Add where useful. Preserve explicit guest outcomes, canonical bytes for digests, and bounded host logging separate from deterministic guest records. |
 | Compact snapshots | Postcard evaluation if a binary codec is needed | Check maintenance/advisories and optional features. The audit found Bincode unmaintained and Postcard defaults selecting an older heapless; reassess the actual graph. A codec does not define schema compatibility, bounded decoding, complete state, or canonical floating-point bits. |
 | Standalone save replacement | atomic-write-file evaluation; tempfile for fixtures | Qualify durability/recovery and platform semantics. Atomic rename alone does not establish durable storage; retain exactly one save owner per adapter. |

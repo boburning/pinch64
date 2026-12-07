@@ -1,0 +1,57 @@
+# Advisory, license, source and ban policy for the Cargo graph (cargo-deny 0.22).
+# Rationale and the recorded results live in docs/DEPENDENCIES.md.
+# Run: cargo deny --locked check
+
+[graph]
+# No target filter: assess every platform's resolved dependencies, including
+# the AArch64/Android paths that a host-only build would not resolve.
+all-features = false
+no-default-features = false
+
+[advisories]
+# RustSec vulnerabilities always fail. Unsound and unmaintained notices default
+# to direct dependencies only; check them across the whole graph. An exception
+# needs an entry here with the advisory id and a reason.
+unsound = "all"
+unmaintained = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Licenses actually present in the adopted graph, each compatible with
+# distributing Pinch64 under GPL-3.0-or-later. Add a license only with the
+# dependency that needs it, after reading its terms.
+allow = [
+    "Apache-2.0",
+    "GPL-3.0-or-later",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+]
+confidence-threshold = 0.93
+exceptions = []
+
+[licenses.private]
+# Check unpublished crates against the same allow-list. GPL-3.0-or-later for the
+# workspace crates is contributor policy; this list does not enforce it.
+ignore = false
+
+[bans]
+# Duplicate versions are reported for investigation, not banned by count.
+multiple-versions = "warn"
+wildcards = "deny"
+# Unversioned path dependencies of unpublished crates are allowed. cargo-deny
+# does not restrict them to the workspace; keeping path dependencies inside the
+# workspace is contributor policy.
+allow-wildcard-paths = true
+highlight = "all"
+deny = []
+skip = []
+skip-tree = []
+
+[sources]
+# crates.io only. A git or alternative-registry source needs a reviewed entry.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
