@@ -4,8 +4,9 @@ mod case;
 mod result;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use pinch64_core::{CARTRIDGE_ROM_MAX_BYTES, CartridgeImage};
 use result::Budgets;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// Pinch64 headless foundation.
@@ -22,6 +23,20 @@ enum Command {
     Case {
         #[command(subcommand)]
         action: CaseAction,
+    },
+    /// Raw cartridge images.
+    Cartridge {
+        #[command(subcommand)]
+        action: CartridgeAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum CartridgeAction {
+    /// Validate the dump format and report normalized identity and raw header fields.
+    Inspect {
+        /// A raw z64, v64 or n64 image.
+        image: PathBuf,
     },
 }
 
@@ -57,21 +72,54 @@ enum Format {
 }
 
 fn main() -> ExitCode {
-    let Some(Command::Case {
-        action:
-            CaseAction::Run {
-                manifests,
-                format,
-                instruction_budget,
-                trace_budget,
-                skip,
-            },
-    }) = Cli::parse().command
-    else {
-        let _ = Cli::command().print_help();
-        return ExitCode::SUCCESS;
-    };
+    match Cli::parse().command {
+        Some(Command::Case {
+            action:
+                CaseAction::Run {
+                    manifests,
+                    format,
+                    instruction_budget,
+                    trace_budget,
+                    skip,
+                },
+        }) => run_cases(manifests, format, instruction_budget, trace_budget, skip),
+        Some(Command::Cartridge {
+            action: CartridgeAction::Inspect { image },
+        }) => match inspect_cartridge(&image) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        },
+        None => {
+            let _ = Cli::command().print_help();
+            ExitCode::SUCCESS
+        }
+    }
+}
 
+fn inspect_cartridge(path: &Path) -> Result<(), String> {
+    let bytes = case::read_bounded(path, CARTRIDGE_ROM_MAX_BYTES as u64, "cartridge image")
+        .map_err(|error| error.to_string())?;
+    let image = CartridgeImage::from_bytes(bytes)
+        .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    let header = image.header();
+    println!("Bytes {}", image.bytes().len());
+    println!("SHA-256 {}", result::lower_hex(&image.sha256()));
+    println!("Header entry {}", result::hex32(header.entry_word));
+    println!("Game code {}", result::lower_hex(&header.game_code));
+    println!("Version {}", header.version);
+    Ok(())
+}
+
+fn run_cases(
+    manifests: Vec<PathBuf>,
+    format: Format,
+    instruction_budget: Option<u64>,
+    trace_budget: usize,
+    skip: Vec<String>,
+) -> ExitCode {
     let budgets = Budgets {
         instructions: instruction_budget,
         trace_entries: trace_budget,
