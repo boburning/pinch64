@@ -216,3 +216,100 @@ fn rsp_bne_executes_its_nop_slot_on_both_paths() {
     assert_eq!(cpu.register(3), Some(0x18));
     assert_eq!(cpu.register(4), Some(0));
 }
+
+#[test]
+fn scalar_alu_uses_32_bit_registers_and_reads_back_through_the_cpu() {
+    // N64brew RSP CPU Core rev. 5539 and MIPS IV rev. 3.2. Check the same
+    // words and DMEM data against the pinned paraLLEl-RSP comparator.
+    for (word, expected) in [
+        (0x0022_2021, 0x7fff_9243u32), // addu r4, r1, r2
+        (0x0022_2023, 0x8000_9225),    // subu r4, r1, r2
+        (0x0022_2024, 0x8000_0004),    // and r4, r1, r2
+        (0x0022_2025, 0xffff_923f),    // or r4, r1, r2
+        (0x0022_2026, 0x7fff_923b),    // xor r4, r1, r2
+        (0x0022_2027, 0x0000_6dc0),    // nor r4, r1, r2
+        (0x0043_202a, 1),              // slt r4, r2, r3
+        (0x0043_202b, 0),              // sltu r4, r2, r3
+        (0x2824_8000, 1),              // slti r4, r1, -32768
+        (0x2c24_8000, 1),              // sltiu r4, r1, sign-extended $8000
+        (0x3024_f0f0, 0x0000_1030),    // andi r4, r1, $f0f0
+        (0x3424_ff00, 0x8000_ff34),    // ori r4, r1, $ff00
+        (0x3824_ff00, 0x8000_ed34),    // xori r4, r1, $ff00
+        (0x0001_2100, 0x0001_2340),    // sll r4, r1, 4
+        (0x0001_2102, 0x0800_0123),    // srl r4, r1, 4
+        (0x0001_2103, 0xf800_0123),    // sra r4, r1, 4
+        (0x0061_2004, 0x0000_2468),    // sllv r4, r1, r3
+        (0x0061_2006, 0x4000_091a),    // srlv r4, r1, r3
+        (0x0061_2007, 0xc000_091a),    // srav r4, r1, r3
+        (0x3c04_800f, 0x800f_0000),    // lui r4, $800f
+    ] {
+        let mut machine = load(&[
+            0x3c01_8000, // lui r1, $8000
+            0x3421_1234, // ori r1, r1, $1234
+            0x2402_800f, // addiu r2, zero, -32753
+            0x2403_0021, // addiu r3, zero, 33
+            word,
+            0x3460_ffff, // ori zero, r3, $ffff (discard)
+            0xac04_0000, // sw r4, 0(zero)
+            0xac00_0004, // sw zero, 4(zero)
+            0x0000_000d, // break
+        ]);
+        run_cpu(&mut machine, BEFORE_READBACK);
+        let cpu_time = machine.observe_cpu().time;
+        assert_eq!(
+            machine.run_rsp(4),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: 4
+            }),
+            "setup for {word:08x}"
+        );
+        let snapshot = machine.snapshot();
+        let before = machine.state_digest();
+        for _ in 0..2 {
+            assert_eq!(
+                machine.run_rsp(5),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: 5
+                }),
+                "word {word:08x}"
+            );
+            assert_eq!(machine.observe_cpu().time, cpu_time);
+            run_cpu(&mut machine, DONE);
+            let cpu = machine.observe_cpu();
+            assert_eq!(
+                cpu.register(4),
+                Some(expected as i32 as i64 as u64),
+                "word {word:08x}"
+            );
+            assert_eq!(cpu.register(5), Some(0));
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.state_digest(), before);
+        }
+    }
+}
+
+#[test]
+fn scalar_alu_rejects_unqualified_encodings_before_effects() {
+    for word in [
+        0x0022_2061, // ADDU with nonzero shift field
+        0x0021_2100, // immediate SLL with nonzero rs field
+        0x0061_2044, // variable SLLV with nonzero shift field
+        0x3c24_800f, // LUI with nonzero rs field
+        0x0022_202d, // DADDU is a VR4300 operation
+    ] {
+        let mut machine = load(&[word]);
+        run_cpu(&mut machine, BEFORE_READBACK);
+        let before = machine.state_digest();
+        assert_eq!(
+            machine.run_rsp(1),
+            Some(RspRunReport {
+                exit: RspExit::UnsupportedInstruction { pc: 0, word },
+                retired: 0
+            })
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+}

@@ -264,6 +264,13 @@ fetch from IMEM using the 12-bit PC and read or write DMEM using its byte
 lanes, including wrapping words. Unsupported or uncovered instructions stop
 before effects. DMA, IRQ and RDP command delivery remain outside the profile.
 
+The RSP's covered scalar ALU performs wrapping ADDIU, ADDU and SUBU,
+register and immediate logical and comparison operations, LUI, and the six
+word shifts. Variable shifts use the low five count bits. SLTIU compares
+unsigned after sign-extending the immediate. Results remain 32-bit and
+writes to r0 are discarded. The table of DMEM readbacks also runs against
+the pinned paraLLEl-RSP comparator.
+
 The cartridge profile also exposes the PI timing fields for domains 1 and 2.
 Aligned word MMIO recognizes their 64-byte register mirrors. Writes retain the
 defined 8/8/4/2-bit fields; readback keeps undefined upper bits zero in this

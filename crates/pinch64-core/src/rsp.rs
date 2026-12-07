@@ -120,16 +120,23 @@ impl Rsp {
         let opcode = word >> 26;
         let rs = ((word >> 21) & 31) as usize;
         let rt = ((word >> 16) & 31) as usize;
+        let left = self.registers[rs];
+        let right = self.registers[rt];
+        let immediate = u32::from(word as u16);
         let offset = i32::from(word as i16);
         let slot_pc = pc.wrapping_add(4) & Self::PC_MASK;
         let mut next_slot = None;
         let mut broke = false;
 
         match opcode {
-            0 if word == 0 => {}
             0 if word & 63 == 0x0d => broke = true,
+            0 => {
+                let rd = ((word >> 11) & 31) as usize;
+                let value = Self::scalar_alu(word, left, right).ok_or(unsupported)?;
+                self.write_register(rd, value);
+            }
             4 | 5 if self.resume_pc.is_none() => {
-                let taken = (self.registers[rs] == self.registers[rt]) == (opcode == 4);
+                let taken = (left == right) == (opcode == 4);
                 let resume = if taken {
                     slot_pc.wrapping_add((offset * 4) as u16)
                 } else {
@@ -137,16 +144,20 @@ impl Rsp {
                 };
                 next_slot = Some(resume & Self::PC_MASK);
             }
-            9 => self.write_register(rt, self.registers[rs].wrapping_add_signed(offset)),
+            9 => self.write_register(rt, left.wrapping_add_signed(offset)),
+            0x0a => self.write_register(rt, u32::from((left as i32) < offset)),
+            0x0b => self.write_register(rt, u32::from(left < offset as u32)),
+            0x0c => self.write_register(rt, left & immediate),
+            0x0d => self.write_register(rt, left | immediate),
+            0x0e => self.write_register(rt, left ^ immediate),
+            0x0f if rs == 0 => self.write_register(rt, immediate << 16),
             0x23 => self.write_register(
                 rt,
-                self.memory
-                    .read_dmem_word(self.registers[rs].wrapping_add_signed(offset)),
+                self.memory.read_dmem_word(left.wrapping_add_signed(offset)),
             ),
-            0x2b => self.memory.write_dmem_word(
-                self.registers[rs].wrapping_add_signed(offset),
-                self.registers[rt],
-            ),
+            0x2b => self
+                .memory
+                .write_dmem_word(left.wrapping_add_signed(offset), right),
             _ => return Err(unsupported),
         }
 
@@ -157,6 +168,30 @@ impl Rsp {
             self.broke = true;
         }
         Ok(broke)
+    }
+
+    fn scalar_alu(word: u32, left: u32, right: u32) -> Option<u32> {
+        let shift = (word >> 6) & 31;
+        let shift_register = left & 31;
+        let rs_is_zero = word & 0x03e0_0000 == 0;
+        let value = match word & 63 {
+            0x00 if rs_is_zero => right << shift,
+            0x02 if rs_is_zero => right >> shift,
+            0x03 if rs_is_zero => ((right as i32) >> shift) as u32,
+            0x04 if shift == 0 => right << shift_register,
+            0x06 if shift == 0 => right >> shift_register,
+            0x07 if shift == 0 => ((right as i32) >> shift_register) as u32,
+            0x21 if shift == 0 => left.wrapping_add(right),
+            0x23 if shift == 0 => left.wrapping_sub(right),
+            0x24 if shift == 0 => left & right,
+            0x25 if shift == 0 => left | right,
+            0x26 if shift == 0 => left ^ right,
+            0x27 if shift == 0 => !(left | right),
+            0x2a if shift == 0 => u32::from((left as i32) < (right as i32)),
+            0x2b if shift == 0 => u32::from(left < right),
+            _ => return None,
+        };
+        Some(value)
     }
 
     fn write_register(&mut self, index: usize, value: u32) {
