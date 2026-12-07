@@ -32,7 +32,7 @@ jobs:
       - name: Parse dependency configuration
         run: python3 -m json.tool renovate.json > /dev/null
       - name: Install the pinned Rust toolchain
-        run: rustup show
+        run: rustup toolchain install --no-self-update
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
       - name: Lint the workspace

@@ -22,14 +22,15 @@ the Renovate configuration syntax check in CI.
 For a new Linux environment, install Rustup noninteractively with
 `sh rustup-init.sh -y --profile minimal --default-toolchain none` after
 [downloading the installer](https://sh.rustup.rs). Add its `bin` directory to
-`PATH` (normally `. "$HOME/.cargo/env"`). From the checkout root, `rustup show`
-installs the Rust version, Cargo, rustfmt, and Clippy selected by
+`PATH` (normally `. "$HOME/.cargo/env"`). From the checkout root,
+`rustup toolchain install --no-self-update` installs the Rust version, Cargo,
+rustfmt, and Clippy selected by
 `rust-toolchain.toml`. First-time setup needs access to the Rustup installer and
 `static.rust-lang.org`. After installation, the current locked build also works
 with Cargo's `--offline` flag.
 
 ```sh
-rustup show
+rustup toolchain install --no-self-update
 cargo build --locked -p pinch64-headless
 cargo run --locked -p pinch64-headless -- --version
 cargo fmt --all -- --check
