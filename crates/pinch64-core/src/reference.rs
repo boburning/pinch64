@@ -303,6 +303,13 @@ impl Machine {
             let bytes = self.ram[range].try_into().expect("checked word range");
             return Ok(u32::from_be_bytes(bytes));
         }
+        if let Some(value) = self
+            .cartridge
+            .as_ref()
+            .and_then(|rom| rom.read_word(physical))
+        {
+            return Ok(value);
+        }
         if access == Access::Load
             && let Some(value) = self
                 .devices

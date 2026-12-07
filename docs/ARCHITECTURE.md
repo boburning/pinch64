@@ -211,6 +211,22 @@ The in-memory snapshot includes the COP0 state. Its fingerprint uses the
 M0 field order with tag `pinch64/kernel-test-state/v1` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32) and EPC (u64), all big-endian.
 
+### Direct cartridge execution test
+
+The cartridge test loader starts the uncached kernel profile at an aligned
+ROM word selected by the test. The physical bus serves aligned instruction
+fetch and LW/LWU from the normalized image at `0x10000000`, through both
+unmapped kernel aliases. ROM writes, other read widths, and reads outside
+the image within the aperture return explicit unsupported exits. Narrow
+external PI accesses can select different lanes than raw byte indexing,
+and doubleword transactions require separate qualification. This profile
+keeps the retirement coordinate for ordering and leaves PI timing, DMA
+and normal PIF/CIC boot to their own slices.
+
+The in-memory snapshot shares the immutable ROM object. The state fingerprint
+uses the kernel test field order, the tag `pinch64/cartridge-test-state/v1`
+plus a zero byte, and the canonical ROM SHA-256 appended after EPC.
+
 ### M1 direct-load diagnostic
 
 The M1 loader enables the base 4 MiB RDRAM window at physical address zero.

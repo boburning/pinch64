@@ -84,6 +84,7 @@ pub struct Machine {
     pub(crate) ram: Box<[u8]>,
     pub(crate) devices: Option<crate::m1::Devices>,
     pub(crate) cop0: Option<crate::cop0::Cop0>,
+    pub(crate) cartridge: Option<std::sync::Arc<crate::CartridgeImage>>,
 }
 
 impl Machine {
@@ -106,6 +107,7 @@ impl Machine {
             ram: vec![0; ram_bytes].into_boxed_slice(),
             devices: (ram_bytes == Self::M1_RAM_BYTES).then(crate::m1::Devices::default),
             cop0: None,
+            cartridge: None,
         }
     }
 

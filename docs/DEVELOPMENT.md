@@ -208,6 +208,12 @@ Header layout and ROM aperture follow the
 qualifies the raw container shape. CIC, header checksums, boot behavior,
 and cartridge hardware selection require separate guest evidence.
 
+`cargo test --locked -p pinch64-core --test cartridge_bus` exercises direct
+instruction fetch and aligned word loads from the normalized image.
+The authored test uses unfetched header/IPL3 bytes and verifies both uncached
+kernel aliases, complete-range reads, before-effect exits for unsupported
+widths and writes, and snapshot continuation with the same content identity.
+
 ### Diagnostic cases and results
 
 ```sh
