@@ -10,7 +10,7 @@ development contracts; they do not establish implemented or qualified behavior.
 | [Decisions](DECISIONS.md) | D01–D22 and the distinction between approved choices, proposals, and experiments |
 | [Development](DEVELOPMENT.md) | Work ownership, independent review, CI, guarded integration, and cleanup |
 | [Testing](TESTING.md) | Independent evidence, diagnostic outcomes, relevant test layers, and host qualification |
-| [Dependencies](DEPENDENCIES.md) | Reuse decisions, provenance, pinning, and deliberate dependency updates |
+| [Dependencies](DEPENDENCIES.md) | Agent selection workflow, supported reuse, qualification, provenance, updates, and removal |
 
 [AGENTS.md](../AGENTS.md) is the authoritative shared agent entry point;
 [CONTRIBUTING.md](../CONTRIBUTING.md) applies to human and AI-assisted contributions.

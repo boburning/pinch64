@@ -4,6 +4,12 @@ Explain why this change is needed, what changes, and any material limitation.
 Link the issue/work-package ID. Use `Refs #…` while acceptance evidence remains;
 use closing keywords only when the issue's acceptance is satisfied by this change.
 
+For dependency or infrastructure changes, explain the concrete need, existing
+capability inspected, selected approach, work removed or made safer, and affected
+ownership/compatibility boundary. Identify consequential features/native inputs,
+retained patches with their removal conditions, and superseded paths removed.
+Keep this proportional to the change; see [the dependency workflow](https://github.com/boburning/pinch64/blob/main/docs/DEPENDENCIES.md#agent-workflow).
+
 ## Verification
 
 Record the commands/cases actually run, results, relevant host/backend scope, and
