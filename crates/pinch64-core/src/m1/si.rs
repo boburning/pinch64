@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use crate::GuestTime;
+
+const PIF_RAM_ADDRESS: u32 = 0x1fc0_07c0;
+const PIF_BYTES: usize = 64;
+
+/// Joybus button bits and the two signed analog axes of controller port 1.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ControllerState {
+    pub buttons: u16,
+    pub x: i8,
+    pub y: i8,
+}
+
+#[derive(Clone)]
+struct Transfer {
+    due: GuestTime,
+    bytes: [u8; PIF_BYTES],
+    // A read commits to RDRAM; a write prepares the command packet in PIF RAM.
+    rdram_destination: Option<usize>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Si {
+    dram: u32,
+    pif: Option<[u8; PIF_BYTES]>,
+    pending: Option<Transfer>,
+    interrupt: bool,
+    controller: ControllerState,
+    sampled_at: Option<GuestTime>,
+}
+
+impl Si {
+    pub(super) fn read(&self, register: u32) -> Option<u32> {
+        match register {
+            0 => Some(self.dram),
+            0x18 => Some((u32::from(self.interrupt) << 12) | u32::from(self.pending.is_some())),
+            _ => None,
+        }
+    }
+
+    pub(super) fn write(&mut self, register: u32, value: u32, time: GuestTime, ram: &[u8]) -> bool {
+        match register {
+            0 => self.dram = value & 0x00ff_ffff,
+            0x04 | 0x10 if value & 0x7fc == PIF_RAM_ADDRESS & 0x7fc => {
+                let Some(due) = time.checked_next().and_then(GuestTime::checked_next) else {
+                    return false;
+                };
+                let start = self.dram as usize;
+                if self.pending.is_some() || !start.is_multiple_of(8) {
+                    return false;
+                }
+                let Some(window) = ram.get(start..start + PIF_BYTES) else {
+                    return false;
+                };
+                self.pending = if register == 0x10 {
+                    let bytes: [u8; PIF_BYTES] = window.try_into().expect("PIF window length");
+                    // One port-1 TX=1/RX=4 read, a terminator, and the configure bit.
+                    if bytes[..3] != [1, 4, 1] || bytes[7] != 0xfe || bytes[63] != 1 {
+                        return false;
+                    }
+                    Some(Transfer {
+                        due,
+                        bytes,
+                        rdram_destination: None,
+                    })
+                } else {
+                    let Some(mut bytes) = self.pif else {
+                        return false;
+                    };
+                    let [hi, lo] = self.controller.buttons.to_be_bytes();
+                    bytes[3..7].copy_from_slice(&[
+                        hi,
+                        lo,
+                        self.controller.x as u8,
+                        self.controller.y as u8,
+                    ]);
+                    self.sampled_at = Some(time);
+                    Some(Transfer {
+                        due,
+                        bytes,
+                        rdram_destination: Some(start),
+                    })
+                };
+            }
+            0x18 => self.interrupt = false,
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn advance(&mut self, time: GuestTime, ram: &mut [u8]) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|transfer| transfer.due <= time)
+        {
+            let mut transfer = self.pending.take().expect("due SI DMA");
+            if let Some(start) = transfer.rdram_destination {
+                ram[start..start + PIF_BYTES].copy_from_slice(&transfer.bytes);
+            } else {
+                transfer.bytes[63] = 0;
+            }
+            self.pif = Some(transfer.bytes);
+            self.interrupt = true;
+        }
+    }
+
+    pub(super) fn set_controller(&mut self, state: ControllerState) {
+        self.controller = state;
+    }
+
+    pub(super) fn last_sample(&self) -> Option<GuestTime> {
+        self.sampled_at
+    }
+}
+
+impl Si {
+    pub(super) const MAX_ENCODED: usize = 4 + 1 + 4 + 1 + 8 + 1 + PIF_BYTES + 1 + 8 + PIF_BYTES + 4;
+
+    pub(super) fn encode(&self, output: &mut Vec<u8>) {
+        output.extend(self.dram.to_be_bytes());
+        output.push(u8::from(self.interrupt));
+        output.extend(self.controller.buttons.to_be_bytes());
+        output.extend([self.controller.x as u8, self.controller.y as u8]);
+        output.push(u8::from(self.sampled_at.is_some()));
+        if let Some(time) = self.sampled_at {
+            output.extend(time.retired().to_be_bytes());
+        }
+        output.push(u8::from(self.pif.is_some()));
+        if let Some(pif) = self.pif {
+            output.extend(pif);
+        }
+        match &self.pending {
+            None => output.push(0),
+            Some(transfer) => {
+                output.push(if transfer.rdram_destination.is_some() {
+                    2
+                } else {
+                    1
+                });
+                output.extend(transfer.due.retired().to_be_bytes());
+                output.extend(transfer.bytes);
+                if let Some(address) = transfer.rdram_destination {
+                    output.extend((address as u32).to_be_bytes());
+                }
+            }
+        }
+    }
+
+    pub(super) fn decode(reader: &mut super::codec::Reader<'_>, time: GuestTime) -> Option<Self> {
+        let dram = reader.u32()?;
+        if dram > 0xff_ffff {
+            return None;
+        }
+        let interrupt = reader.flag()?;
+        let controller = ControllerState {
+            buttons: reader.u16()?,
+            x: reader.byte()? as i8,
+            y: reader.byte()? as i8,
+        };
+        let sampled_at = if reader.flag()? {
+            let sample = GuestTime::from_retired(reader.u64()?);
+            if sample >= time {
+                return None;
+            }
+            Some(sample)
+        } else {
+            None
+        };
+        let pif = if reader.flag()? {
+            let bytes: [u8; PIF_BYTES] = reader.bytes()?;
+            if bytes[..3] != [1, 4, 1] || bytes[7] != 0xfe || bytes[63] != 0 {
+                return None;
+            }
+            Some(bytes)
+        } else {
+            None
+        };
+        let tag = reader.byte()?;
+        let pending = match tag {
+            0 => None,
+            1 | 2 => {
+                let due = GuestTime::from_retired(reader.u64()?);
+                let bytes: [u8; PIF_BYTES] = reader.bytes()?;
+                if Some(due) != time.checked_next()
+                    || bytes[..3] != [1, 4, 1]
+                    || bytes[7] != 0xfe
+                    || bytes[63] != u8::from(tag == 1)
+                {
+                    return None;
+                }
+                let rdram_destination = if tag == 2 {
+                    let address = reader.u32()? as usize;
+                    if !address.is_multiple_of(8)
+                        || address > crate::Machine::M1_RAM_BYTES - PIF_BYTES
+                    {
+                        return None;
+                    }
+                    Some(address)
+                } else {
+                    None
+                };
+                Some(Transfer {
+                    due,
+                    bytes,
+                    rdram_destination,
+                })
+            }
+            _ => return None,
+        };
+        Some(Self {
+            dram,
+            pif,
+            pending,
+            interrupt,
+            controller,
+            sampled_at,
+        })
+    }
+}

@@ -29,6 +29,7 @@ pub enum TestWriteError {
 pub struct Snapshot {
     cpu: CpuObservation,
     ram: Box<[u8]>,
+    devices: Option<crate::m1::Devices>,
 }
 
 impl Machine {
@@ -104,12 +105,14 @@ impl Machine {
         Snapshot {
             cpu: self.cpu,
             ram: self.ram.clone(),
+            devices: self.devices.clone(),
         }
     }
 
     pub fn restore(&mut self, snapshot: &Snapshot) {
         self.cpu = snapshot.cpu;
         self.ram.clone_from(&snapshot.ram);
+        self.devices.clone_from(&snapshot.devices);
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
@@ -118,7 +121,7 @@ impl Machine {
         let tag = if self.ram.len() == Self::M0_RAM_BYTES {
             b"pinch64/m0-state/v1\0"
         } else {
-            b"pinch64/m1-state/v1\0"
+            b"pinch64/m1-state/v2\0"
         };
         hash.update(tag);
         hash.update(self.cpu.pc.0.to_be_bytes());
@@ -135,6 +138,11 @@ impl Machine {
             None => hash.update([0]),
         }
         hash.update(self.ram.as_ref());
+        if let Some(devices) = self.devices.as_ref() {
+            let mut bytes = Vec::new();
+            devices.encode(&mut bytes);
+            hash.update(bytes);
+        }
         hash.finalize().into()
     }
 }

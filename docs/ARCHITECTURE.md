@@ -197,9 +197,45 @@ Aligned halfword access uses big-endian bytes. A misaligned load or store exits
 before the faulting instruction changes state. `JR` transfers after its delay
 slot, with misaligned-target failure occurring on the subsequent fetch.
 
-The M1 RAM-only state fingerprint uses the `pinch64/m1-state/v1` tag and the
-same CPU-field encoding as M0, followed by the full 4 MiB window. The diagnostic
-address map is staged. Unimplemented device mappings exit explicitly.
+The portable profile uses one retired instruction per nominal 93,750,000 Hz CPU
+clock and an NTSC video clock of 48,681,818 Hz as documented by libdragon.
+Retirement remains deterministic across hosts. This timing covers the diagnostic
+boundary and DMA ordering, with CPU pipeline and detailed bus contention outside
+its scope. KSEG1 word accesses reach the modeled SI, AI and VI registers. Other
+addresses, access widths and modes retain explicit unsupported or address-error
+outcomes.
+
+- SI accepts a 64-byte port-1 Joybus read request (`01 04 01`, four bytes of
+  response space, `fe`, and control byte 1). A guest write DMA prepares PIF RAM.
+  A guest read DMA samples input at the issuing instruction's pre-retirement
+  time and transfers its result to RDRAM after one intervening retirement.
+  The modeled SI busy and completion bits follow that order. Direct PIF RAM
+  access, other channels and commands, serial waveform timing and CPU interrupt
+  delivery remain outside this profile.
+- VI uses a fixed NTSC field of 263 lines with 3094 video clocks per line. The
+  progressive line register is readable while enabled. At each field boundary
+  the core latches the configured RDRAM image for 16-bit replicate mode with
+  unity scales and an aligned origin. Scanout uses the programmed active
+  aperture and row stride. Its output is packed big-endian RGBA5551. Filtering,
+  analog output and non-profile timings remain outside this scope.
+- AI reads one enabled, eight-byte-aligned PCM DMA at a time. It produces
+  big-endian signed stereo samples in address order with `DACRATE + 1` video
+  clocks per pair. The diagnostic output holds up to one maximum-length DMA
+  worth of unconsumed PCM. A required transfer that would exceed this profile
+  exits explicitly. Taking audio for host delivery leaves in-progress DMA and
+  sample timing intact. The host owns resampling, buffering and presentation.
+
+The M1 snapshot and digest use the `pinch64/m1-state/v2` tag and the CPU field
+encoding used by M0, followed by 4 MiB of RDRAM and the modeled VI, SI and AI
+state. This includes the last scanout, held controller and last sample time,
+PIF RAM, pending SI/AI DMA and unconsumed PCM. Scalar fields are big-endian,
+with explicit tags for optional values. Restore validates before replacing
+live state. The exposed capacity is an upper bound for this profile and format:
+base RDRAM, maximum described VI aperture, AI transfer length and fixed metadata.
+Host padding and content identity checks belong to the adapter. Snapshots from
+other profiles or encodings are rejected. The unchanged M0 digest still uses
+its 16 KiB RAM window and M0 tag.
+
 
 ## Memory, code and execution
 

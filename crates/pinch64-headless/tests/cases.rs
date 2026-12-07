@@ -299,6 +299,47 @@ fn portable_case_uses_its_selected_rdram_window_and_capability() {
 }
 
 #[test]
+fn device_cases_reject_unreached_input_and_unavailable_media() {
+    let later_input = variant("portable-unreached-input", |m| {
+        m["version"] = json!(2);
+        m["initial_state"]["environment"] = json!("m1-direct-test-load");
+        m["requires"]["capabilities"] = json!(["m1.si-controller"]);
+        m["m1"] = json!({"controller_inputs":[{"retired": 70, "buttons": 0, "x": 0, "y": 0}]});
+    });
+    let output = run(&[], &[&later_input]);
+    assert_eq!(output.status.code(), Some(1));
+    let result = json_report(&output);
+    let case = only_case(&result);
+    assert_eq!(case["outcome"], "error");
+    assert_eq!(case["comparisons"]["performed"], 0);
+    assert!(
+        case["reason"]
+            .as_str()
+            .unwrap()
+            .contains("required controller input")
+    );
+
+    let no_video = variant("portable-no-scanout", |m| {
+        m["version"] = json!(2);
+        m["initial_state"]["environment"] = json!("m1-direct-test-load");
+        m["requires"]["capabilities"] = json!(["m1.vi-rgba5551"]);
+        m["m1"] = json!({
+            "controller_inputs":[{"retired": 0, "buttons": 0, "x": 0, "y": 0}],
+            "video":{"width":1,"height":1,"rgba5551_be":"0001"}
+        });
+    });
+    let output = run(&[], &[&no_video]);
+    assert_eq!(output.status.code(), Some(1));
+    let result = json_report(&output);
+    let case = only_case(&result);
+    assert_eq!(case["outcome"], "unsupported");
+    assert_eq!(
+        case["comparisons"]["unavailable"],
+        json!(["video.width", "video.height", "video.rgba5551_be"])
+    );
+}
+
+#[test]
 fn unavailable_observation_is_unsupported_not_pass() {
     // Physical 0x4000 lies outside the implemented 16 KiB RAM window.
     let outside = variant("outside-ram", |m| {
@@ -323,8 +364,8 @@ fn malformed_incompatible_or_empty_cases_are_errors() {
     let cases: [(&str, Edit, &str); 6] = [
         (
             "future-version",
-            Box::new(|m| m["version"] = json!(2)),
-            "unsupported pinch64-case version 2",
+            Box::new(|m| m["version"] = json!(3)),
+            "unsupported pinch64-case version 3",
         ),
         (
             "other-format",
