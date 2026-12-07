@@ -153,9 +153,10 @@ crate dependencies. As a negative check, removing `MIT` from the allow-list made
 license check fail, and so did emptying `allow-registry` for the sources check.
 
 The advisory check downloads the database, so its result depends on the date.
-It must also run when `Cargo.lock` is unchanged. A required-CI step and a
-weekly scheduled run are proposed separately by the CI owner in #58. Until a
-hosted check is in place, run the commands above when dependencies change.
+`Required` runs it on each PR and main integration. The same workflow runs
+weekly to reassess advisories when `Cargo.lock` is unchanged. CI downloads the
+upstream Linux x86-64 cargo-deny release and checks its pinned SHA-256 before
+execution.
 
 ### Toolchain and inputs outside Cargo
 
@@ -166,7 +167,7 @@ hosted check is in place, run the commands above when dependencies change.
 | `aarch64-unknown-linux-musl` target with `rust-lld` | Same Rust release | Rustup | Optional ARM64 cross-link check |
 | GitHub-hosted `ubuntu-24.04` runner, `actions/checkout` | Runner label; action pinned to commit `3d3c42e` (v7.0.1) | GitHub Actions | `Required` CI |
 | Python 3, Git | Runner/host packages | OS distribution | Renovate JSON check; checkout |
-| cargo-deny | 0.22.3 | crates.io (`cargo install --locked`) | Dependency policy check |
+| cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
 | Renovate | Hosted GitHub app | Mend | Update PRs for the `cargo`, `rust-toolchain` and `github-actions` managers. The [dashboard](https://github.com/boburning/pinch64/issues/43) confirms it detects all three. |
 
 ### Fixtures and diagnostic inputs
