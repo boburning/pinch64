@@ -9,11 +9,17 @@
 //! - `retro_load_game` content data is readable for `size` bytes during the call;
 //! - `retro_serialize`/`retro_unserialize` buffers are valid for `size` bytes.
 //!
-//! The adapter state sits behind one mutex. Frontend callbacks are called with it
-//! held; libretro does not allow a callback to re-enter the core's entry points.
+//! Frontends re-enter the core from inside callbacks: RetroArch 1.18 calls
+//! `retro_set_environment` and `retro_get_system_av_info` from inside
+//! `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO` while it reinitialises its drivers.
+//! So no lock is held while a frontend callback runs. The callbacks live in
+//! [`CALLBACKS`], copied out under a brief lock; the session and its buffers
+//! live in [`FRONTEND`], released before any callback; and the announced audio
+//! rate is an atomic, [`ANNOUNCED_RATE`].
 
 use core::ffi::{c_char, c_uint, c_void};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pinch64_core::{AudioBatch, VideoError};
 
@@ -21,35 +27,62 @@ use crate::retro::{self, RetroPad};
 use crate::sys;
 use pinch64_host::{self as host, FieldOutcome, Session};
 
-struct Frontend {
+#[derive(Clone, Copy)]
+struct Callbacks {
     environment: sys::retro_environment_t,
     video: sys::retro_video_refresh_t,
     audio_batch: sys::retro_audio_sample_batch_t,
     input_poll: sys::retro_input_poll_t,
     input_state: sys::retro_input_state_t,
-    session: Option<Session>,
-    pixels: Vec<u32>,
-    last_size: Option<(u16, u16)>,
-    /// Guest audio rate last reported to the frontend, as (clock_hz, clocks_per_sample).
-    audio_rate: Option<(u32, u16)>,
-    pcm: Vec<i16>,
 }
 
-static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
+const NO_CALLBACKS: Callbacks = Callbacks {
     environment: None,
     video: None,
     audio_batch: None,
     input_poll: None,
     input_state: None,
+};
+
+static CALLBACKS: Mutex<Callbacks> = Mutex::new(NO_CALLBACKS);
+
+struct Frontend {
+    session: Option<Session>,
+    /// The presented frame. `retro_run` moves it out while the frontend reads it.
+    pixels: Vec<u32>,
+    last_size: Option<(u16, u16)>,
+}
+
+static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     session: None,
     pixels: Vec::new(),
     last_size: None,
-    audio_rate: None,
-    pcm: Vec::new(),
 });
+
+/// Guest audio rate announced to the frontend, packed as
+/// `clock_hz << 16 | clocks_per_sample`; 0 until audio is first announced.
+static ANNOUNCED_RATE: AtomicU64 = AtomicU64::new(0);
+
+fn announced_rate() -> Option<(u32, u16)> {
+    let packed = ANNOUNCED_RATE.load(Ordering::Relaxed);
+    (packed != 0).then_some(((packed >> 16) as u32, packed as u16))
+}
+
+fn announce_rate(rate: Option<(u32, u16)>) {
+    let packed = rate.map_or(0, |(clock, per_sample)| {
+        (u64::from(clock) << 16) | u64::from(per_sample)
+    });
+    ANNOUNCED_RATE.store(packed, Ordering::Relaxed);
+}
 
 fn frontend() -> std::sync::MutexGuard<'static, Frontend> {
     FRONTEND
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn callbacks() -> std::sync::MutexGuard<'static, Callbacks> {
+    CALLBACKS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -161,12 +194,12 @@ const _: () = {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_set_environment(callback: sys::retro_environment_t) {
-    frontend().environment = callback;
+    callbacks().environment = callback;
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_set_video_refresh(callback: sys::retro_video_refresh_t) {
-    frontend().video = callback;
+    callbacks().video = callback;
 }
 
 /// Unused: audio is always delivered in batches.
@@ -175,17 +208,17 @@ pub unsafe extern "C" fn retro_set_audio_sample(_callback: sys::retro_audio_samp
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_set_audio_sample_batch(callback: sys::retro_audio_sample_batch_t) {
-    frontend().audio_batch = callback;
+    callbacks().audio_batch = callback;
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_set_input_poll(callback: sys::retro_input_poll_t) {
-    frontend().input_poll = callback;
+    callbacks().input_poll = callback;
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_set_input_state(callback: sys::retro_input_state_t) {
-    frontend().input_state = callback;
+    callbacks().input_state = callback;
 }
 
 #[unsafe(no_mangle)]
@@ -193,13 +226,10 @@ pub unsafe extern "C" fn retro_init() {}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_deinit() {
+    *callbacks() = NO_CALLBACKS;
     let mut state = frontend();
     state.session = None;
-    state.environment = None;
-    state.video = None;
-    state.audio_batch = None;
-    state.input_poll = None;
-    state.input_state = None;
+    state.last_size = None;
 }
 
 #[unsafe(no_mangle)]
@@ -228,8 +258,7 @@ pub unsafe extern "C" fn retro_get_system_av_info(info: *mut sys::retro_system_a
     let Some(info) = (unsafe { info.as_mut() }) else {
         return;
     };
-    let state = frontend();
-    *info = av_info(state.audio_rate);
+    *info = av_info(announced_rate());
 }
 
 fn av_info(audio_rate: Option<(u32, u16)>) -> sys::retro_system_av_info {
@@ -263,56 +292,54 @@ pub unsafe extern "C" fn retro_reset() {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_run() {
-    let mut guard = frontend();
-    let state = &mut *guard;
-    let Some(session) = state.session.as_mut() else {
-        return;
-    };
-    let pad = read_pad(state.input_poll, state.input_state);
-    // A halted guest (a fault or a budget stop outside a field boundary) keeps
-    // presenting its last frame; reset or a state load resumes it.
-    let _outcome: FieldOutcome = session.run_field(retro::controller(pad));
-
-    if let Some(batch) = session.take_audio() {
-        submit_audio(
-            state.environment,
-            state.audio_batch,
-            &mut state.audio_rate,
-            &mut state.pcm,
-            &batch,
-        );
-    }
-
-    let Some(video) = state.video else {
-        return;
-    };
-    match session.video() {
-        Ok(Some(frame)) => {
-            host::to_xrgb8888(frame, &mut state.pixels);
-            state.last_size = Some((frame.width, frame.height));
-        }
-        // No new scanout: present the previous frame again. Before the first
-        // scanout that is a black frame of the nominal size, because libretro
-        // expects a frame from every `retro_run`.
-        Ok(None) | Err(VideoError::UnsupportedMode | VideoError::OutsideRam) => {
-            if state.last_size.is_none() {
-                state.pixels.clear();
-                state.pixels.resize((BASE_WIDTH * BASE_HEIGHT) as usize, 0);
-                state.last_size = Some((BASE_WIDTH as u16, BASE_HEIGHT as u16));
+    let callbacks = *callbacks();
+    let pad = read_pad(callbacks.input_poll, callbacks.input_state);
+    let (audio, pixels, (width, height)) = {
+        let mut guard = frontend();
+        let state = &mut *guard;
+        let Some(session) = state.session.as_mut() else {
+            return;
+        };
+        // A halted guest (a fault or a budget stop outside a field boundary)
+        // keeps presenting its last frame; reset or a state load resumes it.
+        let _outcome: FieldOutcome = session.run_field(retro::controller(pad));
+        let audio = session.take_audio();
+        match session.video() {
+            Ok(Some(frame)) => {
+                host::to_xrgb8888(frame, &mut state.pixels);
+                state.last_size = Some((frame.width, frame.height));
+            }
+            // No new scanout: present the previous frame again. Before the
+            // first scanout that is a black frame of the nominal size, because
+            // libretro expects a frame from every `retro_run`.
+            Ok(None) | Err(VideoError::UnsupportedMode | VideoError::OutsideRam) => {
+                if state.last_size.is_none() {
+                    state.pixels.clear();
+                    state.pixels.resize((BASE_WIDTH * BASE_HEIGHT) as usize, 0);
+                    state.last_size = Some((BASE_WIDTH as u16, BASE_HEIGHT as u16));
+                }
             }
         }
-    }
-    let (width, height) = state.last_size.expect("set above");
-    // SAFETY: `pixels` holds width × height XRGB8888 pixels with row pitch
-    // width × 4, and stays alive for the call; the frontend copies it.
-    unsafe {
-        video(
-            state.pixels.as_ptr().cast(),
-            c_uint::from(width),
-            c_uint::from(height),
-            usize::from(width) * 4,
-        )
+        let size = state.last_size.expect("set above");
+        (audio, std::mem::take(&mut state.pixels), size)
     };
+
+    if let Some(batch) = audio {
+        submit_audio(callbacks.environment, callbacks.audio_batch, &batch);
+    }
+    if let Some(video) = callbacks.video {
+        // SAFETY: `pixels` holds width × height XRGB8888 pixels with row pitch
+        // width × 4, and stays alive for the call; the frontend copies it.
+        unsafe {
+            video(
+                pixels.as_ptr().cast(),
+                c_uint::from(width),
+                c_uint::from(height),
+                usize::from(width) * 4,
+            )
+        };
+    }
+    frontend().pixels = pixels;
 }
 
 fn read_pad(poll: sys::retro_input_poll_t, input: sys::retro_input_state_t) -> RetroPad {
@@ -354,35 +381,36 @@ fn read_pad(poll: sys::retro_input_poll_t, input: sys::retro_input_state_t) -> R
 fn submit_audio(
     environment: sys::retro_environment_t,
     audio_batch: sys::retro_audio_sample_batch_t,
-    reported: &mut Option<(u32, u16)>,
-    pcm: &mut Vec<i16>,
     batch: &AudioBatch,
 ) {
     if batch.samples.is_empty() {
         return;
     }
     let rate = (batch.clock_hz, batch.clocks_per_sample);
-    if *reported != Some(rate) && batch.clocks_per_sample != 0 {
+    let previous = announced_rate();
+    if previous != Some(rate)
+        && batch.clocks_per_sample != 0
+        && let Some(environment) = environment
+    {
+        // Announce first, so a re-entrant `retro_get_system_av_info` during the
+        // frontend's driver reinitialisation already reports the new rate.
+        announce_rate(Some(rate));
         let mut info = av_info(Some(rate));
-        if let Some(environment) = environment {
-            // SAFETY: frontend callback with a valid `retro_system_av_info`.
-            let accepted = unsafe {
-                environment(
-                    sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO,
-                    (&raw mut info).cast(),
-                )
-            };
-            if accepted {
-                *reported = Some(rate);
-            }
+        // SAFETY: frontend callback with a valid `retro_system_av_info`.
+        let accepted = unsafe {
+            environment(
+                sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO,
+                (&raw mut info).cast(),
+            )
+        };
+        if !accepted {
+            announce_rate(previous);
         }
     }
     let Some(audio_batch) = audio_batch else {
         return;
     };
-    pcm.clear();
-    pcm.extend(batch.samples.iter().flatten());
-    let mut frames = pcm.as_slice();
+    let mut frames = batch.samples.as_flattened();
     while !frames.is_empty() {
         // SAFETY: frontend callback; `frames` holds interleaved stereo i16 pairs.
         let taken = unsafe { audio_batch(frames.as_ptr(), frames.len() / 2) };
@@ -442,8 +470,7 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     }
     // SAFETY: as above.
     let program = unsafe { core::slice::from_raw_parts(game.data.cast::<u8>(), game.size) };
-    let mut state = frontend();
-    let Some(environment) = state.environment else {
+    let Some(environment) = callbacks().environment else {
         return false;
     };
     let mut format = sys::retro_pixel_format::RETRO_PIXEL_FORMAT_XRGB8888;
@@ -459,9 +486,10 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     describe_inputs(environment);
     match Session::load(program) {
         Ok(session) => {
+            let mut state = frontend();
             state.session = Some(session);
             state.last_size = None;
-            state.audio_rate = None;
+            announce_rate(None);
             true
         }
         Err(_) => false,
@@ -552,7 +580,7 @@ pub unsafe extern "C" fn retro_load_game_special(
 pub unsafe extern "C" fn retro_unload_game() {
     let mut state = frontend();
     state.session = None;
-    state.audio_rate = None;
+    announce_rate(None);
     state.last_size = None;
 }
 
@@ -570,4 +598,106 @@ pub unsafe extern "C" fn retro_get_memory_data(_id: c_uint) -> *mut c_void {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_get_memory_size(_id: c_uint) -> usize {
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// The M1 diagnostic: it programs the AI, so a run announces the guest
+    /// audio rate through `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`.
+    const FIXTURE: &[u8] = include_bytes!("../../../cases/m1-input-video-audio/program.bin");
+
+    static ANNOUNCED_SAMPLE_RATE: AtomicU64 = AtomicU64::new(0);
+    static SERIALIZE_SIZE: AtomicUsize = AtomicUsize::new(0);
+    static VIDEO_FRAMES: AtomicUsize = AtomicUsize::new(0);
+    static AUDIO_FRAMES: AtomicUsize = AtomicUsize::new(0);
+
+    /// Re-enters the core from inside `SET_SYSTEM_AV_INFO`, as RetroArch 1.18
+    /// does while reinitialising its drivers.
+    unsafe extern "C" fn environment(command: c_uint, _data: *mut c_void) -> bool {
+        match command {
+            sys::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO => {
+                // SAFETY: test frontend; a writable struct is passed.
+                unsafe {
+                    retro_set_environment(Some(environment));
+                    let mut info = av_info(None);
+                    retro_get_system_av_info(&raw mut info);
+                    ANNOUNCED_SAMPLE_RATE
+                        .store(info.timing.sample_rate.to_bits(), Ordering::SeqCst);
+                }
+                true
+            }
+            sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT
+            | sys::RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS => true,
+            _ => false,
+        }
+    }
+
+    /// Re-enters an entry point that needs the session.
+    unsafe extern "C" fn video(
+        _data: *const c_void,
+        _width: c_uint,
+        _height: c_uint,
+        _pitch: usize,
+    ) {
+        // SAFETY: test frontend.
+        SERIALIZE_SIZE.store(unsafe { retro_serialize_size() }, Ordering::SeqCst);
+        VIDEO_FRAMES.fetch_add(1, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn audio(_data: *const i16, frames: usize) -> usize {
+        AUDIO_FRAMES.fetch_add(frames, Ordering::SeqCst);
+        frames
+    }
+
+    unsafe extern "C" fn poll() {}
+
+    unsafe extern "C" fn input(_port: c_uint, _device: c_uint, _index: c_uint, _id: c_uint) -> i16 {
+        0
+    }
+
+    #[test]
+    fn frontend_callbacks_may_reenter_the_core() {
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            // SAFETY: a single-threaded test frontend calling the entry points
+            // in the documented order with valid arguments.
+            unsafe {
+                retro_set_environment(Some(environment));
+                retro_set_video_refresh(Some(video));
+                retro_set_audio_sample_batch(Some(audio));
+                retro_set_input_poll(Some(poll));
+                retro_set_input_state(Some(input));
+                retro_init();
+                let game = sys::retro_game_info {
+                    path: core::ptr::null(),
+                    data: FIXTURE.as_ptr().cast(),
+                    size: FIXTURE.len(),
+                    meta: core::ptr::null(),
+                };
+                assert!(retro_load_game(&raw const game));
+                for _ in 0..4 {
+                    retro_run();
+                }
+                retro_unload_game();
+                retro_deinit();
+            }
+            done.send(()).unwrap();
+        });
+        finished
+            .recv_timeout(Duration::from_secs(60))
+            .expect("four runs complete: no lock is held across a frontend callback");
+        assert_eq!(VIDEO_FRAMES.load(Ordering::SeqCst), 4);
+        assert!(AUDIO_FRAMES.load(Ordering::SeqCst) > 0);
+        assert!(SERIALIZE_SIZE.load(Ordering::SeqCst) > 0);
+        // cases/m1-input-video-audio: clock_hz 48,681,818 and 1,521 clocks per sample.
+        assert_eq!(
+            f64::from_bits(ANNOUNCED_SAMPLE_RATE.load(Ordering::SeqCst)),
+            48_681_818.0 / 1_521.0
+        );
+    }
 }

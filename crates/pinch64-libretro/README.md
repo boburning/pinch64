@@ -17,6 +17,12 @@ This crate only translates between the core and libretro callbacks:
 | `retro_serialize*` | Fixed size per loaded content. The layout is an 8-byte magic, a little-endian `u32` payload length, the core's `m1_snapshot_bytes`, then zero padding to the core's `m1_snapshot_capacity`. Restore rejects bad magic, oversize lengths and non-zero padding without changing the session. |
 | `retro_reset` | Reloads the program into a fresh machine. |
 
+Frontends call back into the core from inside callbacks. RetroArch 1.18 calls
+`retro_set_environment` and `retro_get_system_av_info` while handling
+`SET_SYSTEM_AV_INFO`. So the adapter never holds a lock while a frontend
+callback runs. A test drives the fixture through a fake frontend that re-enters
+the core this way, and it times out if a lock is held.
+
 Not provided: save RAM or memory maps, cheats, special content, core options,
 hardware rendering or Vulkan negotiation, and frontend-independent pacing. The
 frontend owns pacing, presentation, audio buffering and state files.
@@ -67,5 +73,8 @@ under Xvfb with Mesa llvmpipe. Run it inside `dbus-run-session`: without a
 session bus, RetroArch's GameMode/D-Bus initialisation aborts. Use
 `video_gpu_screenshot = "false"` to get the core's own frame from
 `--max-frames-ss`. Record audio losslessly with a recording config that sets
-`acodec = flac`; the default AAC is lossy. Exact commands and results are
-recorded with the M1-03/M1-05 evidence.
+`acodec = flac`; the default AAC is lossy. After the core announces the guest
+audio rate, RetroArch restarts the recording under its `records` directory at
+32,006 Hz. RetroArch's `x` input driver accepts keys sent with `xdotool` to
+its window under Xvfb. Exact commands and results are recorded with the
+M1-03/M1-05 evidence.
