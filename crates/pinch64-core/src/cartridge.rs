@@ -41,8 +41,9 @@ pub struct CartridgeImage {
 }
 
 impl CartridgeImage {
-    /// Recognize a raw z64, v64 or n64 dump by bytes and normalize it in place.
-    /// This checks the container layout. IPL3 and the game have not been run.
+    /// Recognize the standard PI timing word in a raw z64, v64 or n64 dump
+    /// and normalize the bytes in place. Images with other PI timing words
+    /// fall outside automatic detection. IPL3 and the game have not been run.
     pub fn from_bytes(mut bytes: Vec<u8>) -> Result<Self, CartridgeImageError> {
         if bytes.len() < HEADER_AND_IPL3_BYTES {
             return Err(CartridgeImageError::TruncatedBootArea);

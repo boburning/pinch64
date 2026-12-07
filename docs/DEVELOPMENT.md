@@ -181,6 +181,8 @@ and ROM version. The byte signatures `80371240`, `37804012`, and `40123780`
 select native big-endian, swapped halfwords, and reversed words, respectively.
 Identity covers every normalized byte, so the same dump in each supported byte
 order has the same identity. Swapped dumps need complete swap units.
+Automatic detection requires the standard PI timing word. Images with
+other legal PI timing values are outside this command's detection scope.
 
 The cartridge loader requires the 64-byte header and complete IPL3 area through
 offset `0x0fff`. It limits a raw image to the size of the standard physical

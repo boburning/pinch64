@@ -34,6 +34,8 @@ enum Command {
 #[derive(Subcommand)]
 enum CartridgeAction {
     /// Validate the dump format and report normalized identity and raw header fields.
+    ///
+    /// Automatic byte-order detection supports the standard PI timing signature.
     Inspect {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
