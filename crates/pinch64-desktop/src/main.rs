@@ -45,7 +45,7 @@ struct Options {
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=8))]
     scale: u32,
     /// Exit after this many guest fields. Queued audio is played out first.
-    #[arg(long)]
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
     frames: Option<u64>,
     /// Run fields as fast as the host allows instead of at the guest field rate.
     #[arg(long)]
@@ -97,18 +97,18 @@ fn main() -> ExitCode {
 fn run(options: &Options) -> Result<(), String> {
     let program = std::fs::read(&options.program)
         .map_err(|e| format!("cannot read {}: {e}", options.program.display()))?;
-    let mut session = Session::load(&program).map_err(|e| format!("cannot load program: {e:?}"))?;
+    let mut session = Session::load(&program)
+        .map_err(|e| format!("cannot load {}: {e}", options.program.display()))?;
     let program_id = host::sha256_hex(&program);
     let start = match &options.restore {
         Some(path) => {
             let bytes =
                 std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            session
-                .restore_state(&bytes)
-                .map_err(|e| format!("state not restored: {e:?}"))?;
+            let not_restored =
+                |e: host::StateError| format!("{} not restored: {e}", path.display());
+            session.restore_state(&bytes).map_err(not_restored)?;
             script::Start::State {
-                sha256: host::state_sha256(&bytes)
-                    .map_err(|e| format!("state not restored: {e:?}"))?,
+                sha256: host::state_sha256(&bytes).map_err(not_restored)?,
                 field: options.from_field,
             }
         }
@@ -126,8 +126,12 @@ fn run(options: &Options) -> Result<(), String> {
         Some(path) => {
             let script = std::fs::read_to_string(path)
                 .map_err(|e| format!("cannot read {}: {e}", path.display()))
-                .and_then(|text| script::Script::parse(&text))?;
-            script.check(&program_id, &start)?;
+                .and_then(|text| {
+                    script::Script::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+                })?;
+            script
+                .check(&program_id, &start)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             if let Some(end) = script.end()
                 && end < start.field()
             {
@@ -432,7 +436,7 @@ fn command(
                     true
                 }
                 Err(e) => {
-                    eprintln!("state not restored: {e:?}");
+                    eprintln!("state not restored: {e}");
                     false
                 }
             }
@@ -553,10 +557,15 @@ impl Sound {
             dump.write_all(&bytes)
                 .map_err(|e| format!("cannot write the audio dump: {e}"))?;
         }
-        match &self.stream {
-            Some((Some(stream), _)) => stream.put_data_i16(pcm).map_err(|e| e.to_string()),
-            _ => Ok(()),
+        // Like a device that does not open, a failed write costs only sound; the
+        // requested audio dump above stays a hard error.
+        if let Some((Some(stream), _)) = &self.stream
+            && let Err(e) = stream.put_data_i16(pcm)
+            && !std::mem::replace(&mut self.reported, true)
+        {
+            eprintln!("audio output failed ({e}); continuing without sound");
         }
+        Ok(())
     }
 
     /// Drop queued output, so a reset or restore does not play the old timeline.

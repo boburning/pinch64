@@ -74,6 +74,26 @@ fn run_to_field(machine: &mut Machine) {
 }
 
 #[test]
+fn oversize_snapshots_are_classified_by_their_tag_and_change_nothing() {
+    let (mut machine, _) = program();
+    let before = machine.m1_snapshot_bytes().unwrap();
+    let capacity = machine.m1_snapshot_capacity().unwrap();
+    // Not this format at all, whatever its length.
+    assert_eq!(
+        machine.restore_m1_bytes(&vec![0; capacity + 1]),
+        Err(SnapshotError::Incompatible)
+    );
+    // This format's tag, but longer than any state of this profile.
+    let mut tagged = before.clone();
+    tagged.resize(capacity + 1, 0);
+    assert_eq!(
+        machine.restore_m1_bytes(&tagged),
+        Err(SnapshotError::InvalidState)
+    );
+    assert_eq!(machine.m1_snapshot_bytes().unwrap(), before);
+}
+
+#[test]
 fn guest_devices_sample_input_and_restore_pending_si() {
     let (mut machine, pending) = program();
     let reset = machine.m1_snapshot_bytes().unwrap();

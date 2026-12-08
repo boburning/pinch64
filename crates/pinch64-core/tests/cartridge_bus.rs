@@ -730,7 +730,12 @@ fn cartridge_guest_uses_base_rdram_through_the_last_word_and_restores_it() {
     .unwrap();
 
     assert!(machine.m1_snapshot_capacity().is_none());
-    assert!(machine.run_to_field(7).is_none());
+    // The cartridge profile has a VI but no M1 scanout.
+    assert_eq!(
+        machine.video_registers().map(|registers| registers[0]),
+        Some(0)
+    );
+    assert_eq!(machine.video_frame(), Ok(None));
     assert_eq!(
         run(&mut machine, 7),
         RunReport {

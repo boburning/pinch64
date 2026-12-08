@@ -10,16 +10,35 @@ use crate::ri::RdramInterface;
 use crate::rsp::{Rsp, RspRunReport};
 use crate::{CartridgeImage, CpuObservation, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 use sha2::{Digest, Sha256};
+use std::fmt;
 use std::sync::Arc;
 
 const BOOTSTRAP_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_bfc0_0000);
 
+/// Why a direct-load test program was not loaded.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TestLoadError {
+    /// The program is empty, not whole aligned words, or the wrong size.
     InvalidProgram,
+    /// The program does not fit in the modeled RAM at its load address.
     OutsideRam,
+    /// The entry is not an aligned word inside the loaded program.
     InvalidEntry,
 }
+
+impl fmt::Display for TestLoadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidProgram => {
+                "the program is empty, not whole aligned words, or the wrong size"
+            }
+            Self::OutsideRam => "the program does not fit in the modeled RAM",
+            Self::InvalidEntry => "the entry is not an aligned word inside the program",
+        })
+    }
+}
+
+impl std::error::Error for TestLoadError {}
 
 /// An externally supplied test RAM byte, applied before the instruction at `at`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,14 +48,29 @@ pub struct TestWrite {
     pub value: u8,
 }
 
+/// Why an externally supplied test RAM byte was not applied.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TestWriteError {
+    /// The machine is not at the write's instruction boundary.
     WrongTime,
+    /// The address is outside the modeled RAM.
     OutsideRam,
     /// The boundary is inside a tick whose host-rendered RDP submission has not
     /// finished; the tick's device and DMA progress is still to run.
     UnfinishedTick,
 }
+
+impl fmt::Display for TestWriteError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::WrongTime => "the machine is not at the write's instruction boundary",
+            Self::OutsideRam => "the address is outside the modeled RAM",
+            Self::UnfinishedTick => "an RDP submission in this tick has not finished",
+        })
+    }
+}
+
+impl std::error::Error for TestWriteError {}
 
 /// In-memory subset snapshot, valid for this core build's test environment.
 #[derive(Clone)]
@@ -57,6 +91,7 @@ pub struct Snapshot {
     pi: Option<Pi>,
     cartridge_si: Option<Si>,
     cartridge_ai: Option<Ai>,
+    vi: Option<crate::vi::Vi>,
     mi: Option<MipsInterface>,
     dp: Option<crate::dp::Dpc>,
     ri: Option<RdramInterface>,
@@ -283,6 +318,7 @@ impl Machine {
         }
         machine.cartridge_si = Some(Si::cartridge(eeprom));
         machine.cartridge_ai = Some(Ai::cartridge(pal));
+        machine.vi = Some(crate::vi::Vi::cartridge(pal));
         machine.cartridge = Some(Arc::new(cartridge));
         machine.rsp = Some(Rsp::default());
         machine.pi = Some(Pi::default());
@@ -388,6 +424,7 @@ impl Machine {
             pi: self.pi,
             cartridge_si: self.cartridge_si.clone(),
             cartridge_ai: self.cartridge_ai.clone(),
+            vi: self.vi.clone(),
             mi: self.mi,
             dp: self.dp.clone(),
             ri: self.ri,
@@ -411,6 +448,7 @@ impl Machine {
         self.pi = snapshot.pi;
         self.cartridge_si.clone_from(&snapshot.cartridge_si);
         self.cartridge_ai.clone_from(&snapshot.cartridge_ai);
+        self.vi.clone_from(&snapshot.vi);
         self.mi = snapshot.mi;
         self.dp.clone_from(&snapshot.dp);
         self.ri = snapshot.ri;
@@ -422,7 +460,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v5\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v48\0"
+            b"pinch64/cartridge-test-state/v49\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v19\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
@@ -512,6 +550,10 @@ impl Machine {
                 let mut bytes = Vec::new();
                 ai.encode_cartridge(&mut bytes);
                 hash.update(bytes);
+            }
+            hash.update([u8::from(self.vi.is_some())]);
+            if let Some(vi) = &self.vi {
+                vi.hash_state(&mut hash);
             }
             match &self.cartridge_save {
                 None => hash.update([0]),

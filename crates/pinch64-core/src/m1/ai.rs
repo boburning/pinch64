@@ -4,11 +4,10 @@ use std::ops::Range;
 
 use crate::{PhysicalAddress, ri::RdramMap};
 
-use super::{CPU_HZ, NTSC_VIDEO_HZ, cpu_ticks, cpu_ticks_at};
+use super::{CPU_HZ, NTSC_VIDEO_HZ, PAL_VIDEO_HZ, cpu_ticks, cpu_ticks_at};
 
 const MAX_DMA_BYTES: usize = 0x3fff8;
 const CARRY_PAGE_BYTES: usize = 0x2000;
-const PAL_VIDEO_HZ: u32 = 49_656_530;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AudioBatch {

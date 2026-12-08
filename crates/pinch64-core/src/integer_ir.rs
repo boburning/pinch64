@@ -16,6 +16,14 @@ enum Action {
         left: Operand,
         right: Operand,
     },
+    DirectJump {
+        index: u32,
+        link: bool,
+    },
+    RegisterJump {
+        source: Operand,
+        link: Option<usize>,
+    },
     Branch {
         condition: Expression,
         take_when_true: bool,
@@ -43,6 +51,10 @@ pub(crate) enum IntegerEffect {
     CheckedWord {
         output: usize,
         value: Option<u64>,
+    },
+    Jump {
+        target: VirtualAddress,
+        link: Option<usize>,
     },
     Branch {
         taken: bool,
@@ -206,6 +218,11 @@ impl Expression {
     }
 }
 
+pub(crate) fn direct_jump_target(pc: VirtualAddress, index: u32) -> VirtualAddress {
+    // J and JAL select the high bits from the address of the delay slot.
+    VirtualAddress((pc.0.wrapping_add(4) & !0x0fff_ffff) | (u64::from(index) << 2))
+}
+
 impl IntegerOp {
     pub(crate) fn lower(word: u32, cop0: Option<&Cop0>) -> Option<Self> {
         let has_cop0 = cop0.is_some();
@@ -233,6 +250,22 @@ impl IntegerOp {
                 return Some(Self(Action::Write {
                     output: ((word >> 11) & 31) as usize,
                     expression: Expression::simplify(operation, Operand::register(rt), count),
+                }));
+            }
+            0 if function == 0x08 && word & 0x001f_ffc0 == 0 => {
+                return Some(Self(Action::RegisterJump {
+                    source: Operand::register(rs),
+                    link: None,
+                }));
+            }
+            0 if function == 0x09 && word & 0x001f_07c0 == 0 => {
+                let destination = ((word >> 11) & 31) as usize;
+                if rs == destination && !has_cop0 {
+                    return None;
+                }
+                return Some(Self(Action::RegisterJump {
+                    source: Operand::register(rs),
+                    link: Some(destination),
                 }));
             }
             0 if shift == 0 => {
@@ -280,6 +313,12 @@ impl IntegerOp {
                     likely: rt & 2 != 0,
                     link,
                     displacement: immediate as i16,
+                }));
+            }
+            0x02 | 0x03 => {
+                return Some(Self(Action::DirectJump {
+                    index: word & 0x03ff_ffff,
+                    link: opcode == 0x03,
                 }));
             }
             0x04 | 0x05 | 0x14 | 0x15 => {
@@ -368,7 +407,7 @@ impl IntegerOp {
         }))
     }
 
-    pub(crate) fn execute(self, registers: &mut [u64; 32]) -> IntegerEffect {
+    pub(crate) fn execute(self, registers: &mut [u64; 32], pc: VirtualAddress) -> IntegerEffect {
         match self.0 {
             Action::Write { output, expression } => {
                 if output != 0 {
@@ -384,6 +423,14 @@ impl IntegerOp {
             } => IntegerEffect::CheckedWord {
                 output,
                 value: operation.evaluate(left.evaluate(registers), right.evaluate(registers)),
+            },
+            Action::DirectJump { index, link } => IntegerEffect::Jump {
+                target: direct_jump_target(pc, index),
+                link: link.then_some(31),
+            },
+            Action::RegisterJump { source, link } => IntegerEffect::Jump {
+                target: VirtualAddress(source.evaluate(registers)),
+                link,
             },
             Action::Branch {
                 condition,

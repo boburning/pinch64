@@ -401,6 +401,8 @@ fn jalr_writes_its_selected_link_register_and_returns() {
     ]);
     let mut machine = Machine::load_test_program(LOAD, ENTRY, &program).unwrap();
     let return_pc = VirtualAddress(ENTRY.0 + 16);
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&machine.snapshot());
     assert_eq!(
         machine.run(request(Some(return_pc), 6)),
         RunReport {
@@ -408,6 +410,16 @@ fn jalr_writes_its_selected_link_register_and_returns() {
             retired: 6
         }
     );
+    let report = mixed.run_integer_ir(request(Some(return_pc), 6));
+    assert_eq!(
+        report.run,
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 6
+        }
+    );
+    assert_eq!(mixed.state_digest(), machine.state_digest());
+    assert_eq!(report.ir_retired, 5);
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.register(2), Some(return_pc.0));
     assert_eq!(cpu.register(3), Some(42));
@@ -437,10 +449,22 @@ fn vr4300_jalr_samples_the_aliased_target_before_publishing_the_link() {
         }
         let destination = VirtualAddress(0xffff_ffff_a000_0000 | u64::from(target));
         let link = ENTRY.0 + 16;
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let mixed_jump = mixed.run_integer_ir(request(None, 3));
         assert_eq!(
             machine.run(request(None, 3)).exit,
             ExecutionExit::BudgetExhausted
         );
+        assert_eq!(
+            mixed_jump.run,
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 3
+            }
+        );
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        assert_eq!(mixed_jump.ir_retired, 3);
         let slot = machine.observe_cpu();
         assert_eq!(slot.pc, VirtualAddress(ENTRY.0 + 12));
         assert_eq!(slot.register(2), Some(link));
@@ -454,9 +478,13 @@ fn vr4300_jalr_samples_the_aliased_target_before_publishing_the_link() {
         let snapshot = machine.snapshot();
         for _ in 0..2 {
             assert_eq!(machine.run(request(None, 1)).retired, 1);
+            assert_eq!(mixed.run_integer_ir(request(None, 1)).run.retired, 1);
+            assert_eq!(mixed.state_digest(), machine.state_digest());
             assert_eq!(machine.observe_cpu().pc, destination);
             assert_eq!(machine.observe_cpu().register(4), Some(link));
             let next = machine.run(request(None, 1));
+            assert_eq!(mixed.run_integer_ir(request(None, 1)).run, next);
+            assert_eq!(mixed.state_digest(), machine.state_digest());
             if target == 0x1018 {
                 assert_eq!(
                     next,
@@ -488,6 +516,7 @@ fn vr4300_jalr_samples_the_aliased_target_before_publishing_the_link() {
             }
             machine = Machine::new(VirtualAddress(0));
             machine.restore(&snapshot);
+            mixed.restore(&snapshot);
         }
     }
 }

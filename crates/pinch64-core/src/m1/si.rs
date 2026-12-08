@@ -359,12 +359,7 @@ impl Si {
             if let Some(eeprom) = &mut cartridge.eeprom {
                 eeprom.advance(time);
             }
-            if cartridge
-                .word_write
-                .as_ref()
-                .is_some_and(|write| write.due <= time)
-            {
-                let write = cartridge.word_write.take().expect("due PIF word write");
+            if let Some(write) = cartridge.word_write.take_if(|write| write.due <= time) {
                 let frame = self.pif.get_or_insert([0; PIF_BYTES]);
                 frame[write.offset..write.offset + 4].copy_from_slice(&write.bytes);
                 cartridge.written_words |= 1 << (write.offset / 4);
@@ -374,12 +369,7 @@ impl Si {
                 self.interrupt = true;
             }
         }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|transfer| transfer.due <= time)
-        {
-            let mut transfer = self.pending.take().expect("due SI DMA");
+        if let Some(mut transfer) = self.pending.take_if(|transfer| transfer.due <= time) {
             if let Some(start) = transfer.rdram_destination {
                 let (beats, _) = transfer.bytes.as_chunks::<RDRAM_BEAT_BYTES>();
                 for (index, beat) in beats.iter().enumerate() {
@@ -445,6 +435,8 @@ impl Si {
                 *sample = displacement as u8;
             }
         }
+        // Refusals come before any device effect: the axis check above, then
+        // EEPROM (channel 4), the only channel that can refuse, which runs first.
         for (channel, window) in layout.iter().cloned().enumerate().rev() {
             let Some(window) = window else { continue };
             let packet = &mut frame[window];

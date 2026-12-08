@@ -116,6 +116,19 @@ pub enum RdpCompletionError {
     Unmapped { address: u32 },
 }
 
+impl std::fmt::Display for RdpCompletionError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotPending => formatter.write_str("no RDP submission is waiting for its effects"),
+            Self::Unmapped { address } => {
+                write!(formatter, "no RDRAM backs the RDP write at {address:#010x}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RdpCompletionError {}
+
 /// One framed RDP command: two words per 64-bit command doubleword, high word first.
 pub type RdpCommand = Box<[u32]>;
 

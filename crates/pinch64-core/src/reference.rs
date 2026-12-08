@@ -5,7 +5,9 @@ use crate::cop0::{Cop0, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
-use crate::integer_ir::{CheckedWord, IntegerEffect, IntegerOp, LoadWidth, MergeTransfer};
+use crate::integer_ir::{
+    CheckedWord, IntegerEffect, IntegerOp, LoadWidth, MergeTransfer, direct_jump_target,
+};
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
@@ -128,11 +130,16 @@ impl Machine {
         let flow = if INTEGER_IR && let Some(op) = IntegerOp::lower(instruction, self.cop0.as_ref())
         {
             used_ir = true;
-            match op.execute(&mut self.cpu.gpr) {
+            match op.execute(&mut self.cpu.gpr, pc) {
                 IntegerEffect::Sequential => Ok(InstructionFlow::Sequential),
                 IntegerEffect::CheckedWord { output, value } => {
                     Ok(self.write_arithmetic_result(output, value))
                 }
+                IntegerEffect::Jump { target, link } => self.jump(
+                    target,
+                    link,
+                    ExecutionExit::UnsupportedInstruction { word: instruction },
+                ),
                 IntegerEffect::Branch {
                     taken,
                     likely,
@@ -233,6 +240,9 @@ impl Machine {
         if let Some(ai) = self.cartridge_ai.as_mut() {
             ai.advance(time.retired(), &self.ram, layout);
         }
+        if let Some(vi) = self.vi.as_mut() {
+            vi.advance(time.retired());
+        }
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref()) {
             pi.advance(
                 time,
@@ -307,15 +317,8 @@ impl Machine {
                 );
             }
             0x02 | 0x03 => {
-                let pc = self.cpu.pc.0;
-                // The region bits come from the delay slot's PC.
-                let target = (pc.wrapping_add(4) & !0x0fff_ffff)
-                    | (u64::from(instruction & 0x03ff_ffff) << 2);
-                let delay = self.delay_slot(target, unsupported)?;
-                if opcode == 0x03 {
-                    self.write_register(31, pc.wrapping_add(8));
-                }
-                return Ok(InstructionFlow::Delayed(delay));
+                let target = direct_jump_target(self.cpu.pc, instruction & 0x03ff_ffff);
+                return self.jump(target, (opcode == 0x03).then_some(31), unsupported);
             }
             0x04 => return self.conditional_branch(base == target, false, signed, unsupported),
             0x05 => return self.conditional_branch(base != target, false, signed, unsupported),
@@ -592,6 +595,13 @@ impl Machine {
             .is_some_and(Ai::interrupt_pending)
         {
             sources |= MipsInterface::AI_INTERRUPT;
+        }
+        if self
+            .vi
+            .as_ref()
+            .is_some_and(crate::vi::Vi::interrupt_pending)
+        {
+            sources |= MipsInterface::VI_INTERRUPT;
         }
         if self
             .dp
@@ -917,14 +927,10 @@ impl Machine {
             0x06 if shift == 0 => sign_extend_word((right as u32) >> word_count),
             0x07 if shift == 0 => sign_extend_word(((right as i64) >> word_count) as u32),
             0x08 if instruction & 0x001f_ffc0 == 0 => {
-                return self
-                    .delay_slot(left, unsupported)
-                    .map(InstructionFlow::Delayed);
+                return self.jump(VirtualAddress(left), None, unsupported);
             }
             0x09 if instruction & 0x001f_07c0 == 0 && (rs != rd || self.cop0.is_some()) => {
-                let delay = self.delay_slot(left, unsupported)?;
-                self.write_register(rd, self.cpu.pc.0.wrapping_add(8));
-                return Ok(InstructionFlow::Delayed(delay));
+                return self.jump(VirtualAddress(left), Some(rd), unsupported);
             }
             0x0c if self.cop0.is_some() => {
                 return Ok(Self::software_exception(SoftwareException::Syscall));
@@ -1092,6 +1098,19 @@ impl Machine {
         } else {
             Ok(InstructionFlow::Delayed(slot))
         }
+    }
+
+    fn jump(
+        &mut self,
+        target: VirtualAddress,
+        link: Option<usize>,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let slot = self.delay_slot(target.0, unsupported)?;
+        if let Some(register) = link {
+            self.write_register(register, self.cpu.pc.0.wrapping_add(8));
+        }
+        Ok(InstructionFlow::Delayed(slot))
     }
 
     fn delay_slot(
@@ -1361,6 +1380,12 @@ impl Machine {
             return Ok(value);
         }
         if access == Access::Load
+            && let Some(vi) = self.vi.as_ref()
+            && let Some(register) = crate::vi::Vi::register(physical)
+        {
+            return Ok(vi.read(register));
+        }
+        if access == Access::Load
             && let Some(si) = self.cartridge_si.as_ref()
             && let Some(value) = Si::register(physical)
                 .and_then(|register| si.read(register))
@@ -1476,6 +1501,12 @@ impl Machine {
             && let Some(register) = Ai::register(physical)
             && ai.write(register, value, self.cpu.time.retired(), layout)
         {
+            return Ok(());
+        }
+        if let Some(vi) = self.vi.as_mut()
+            && let Some(register) = crate::vi::Vi::register(physical)
+        {
+            vi.write(register, value);
             return Ok(());
         }
         if let Some(si) = self.cartridge_si.as_mut() {

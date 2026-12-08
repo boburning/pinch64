@@ -44,10 +44,12 @@ pub struct PhysicalAddress(pub u32);
 pub struct GuestTime(u64);
 
 impl GuestTime {
+    /// The time after `retired` instructions have retired since reset.
     pub const fn from_retired(retired: u64) -> Self {
         Self(retired)
     }
 
+    /// Instructions retired since reset.
     pub const fn retired(self) -> u64 {
         self.0
     }
@@ -75,6 +77,7 @@ pub struct CpuObservation {
 }
 
 impl CpuObservation {
+    /// General-purpose register `index`, or `None` for an index above 31.
     pub fn register(&self, index: u8) -> Option<u64> {
         self.gpr.get(usize::from(index)).copied()
     }
@@ -109,9 +112,25 @@ pub struct Machine {
     pub(crate) pi: Option<crate::pi::Pi>,
     pub(crate) cartridge_si: Option<crate::m1::Si>,
     pub(crate) cartridge_ai: Option<crate::m1::Ai>,
+    pub(crate) vi: Option<crate::vi::Vi>,
     pub(crate) mi: Option<crate::mi::MipsInterface>,
     pub(crate) dp: Option<crate::dp::Dpc>,
     pub(crate) ri: Option<crate::ri::RdramInterface>,
+}
+
+/// A summary: the CPU boundary and which profile parts are present, without
+/// dumping RAM, caches, or device state.
+impl std::fmt::Debug for Machine {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Machine")
+            .field("cpu", &self.cpu)
+            .field("ram_bytes", &self.ram.len())
+            .field("cop0", &self.cop0.is_some())
+            .field("cartridge", &self.cartridge.is_some())
+            .field("m1_devices", &self.devices.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Machine {
@@ -146,12 +165,14 @@ impl Machine {
             pi: None,
             cartridge_si: None,
             cartridge_ai: None,
+            vi: None,
             mi: None,
             dp: None,
             ri: None,
         }
     }
 
+    /// The CPU's explicit fields at the current instruction boundary.
     pub fn observe_cpu(&self) -> CpuObservation {
         self.cpu
     }

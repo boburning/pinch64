@@ -169,6 +169,7 @@ impl Cop1 {
     }
 
     /// Commit a control-register write and report the resulting synchronous FPE.
+    #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
     pub(crate) fn write_fcsr(&mut self, value: u32) -> bool {
         self.fcsr = value & Self::FCSR_WRITABLE;
         let enables = (self.fcsr >> 7) & Self::ENABLE_MASK;
@@ -218,6 +219,7 @@ impl Cop1 {
     }
 
     /// Compare the named operands and report an enabled Invalid exception.
+    #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
     pub(crate) fn compare(
         &mut self,
         fs: usize,
@@ -260,6 +262,7 @@ impl Cop1 {
     }
 
     /// Apply ABS or NEG and report whether FPE prevents the destination write.
+    #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
     pub(crate) fn sign_operation(
         &mut self,
         destination: usize,
@@ -291,6 +294,7 @@ impl Cop1 {
     }
 
     /// Compute the guest square root and report an enabled FPE.
+    #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
     pub(crate) fn square_root(
         &mut self,
         destination: usize,
@@ -341,6 +345,7 @@ impl Cop1 {
     }
 
     /// Convert a floating-point operand to a signed word or long.
+    #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
     pub(crate) fn convert_to_fixed(
         &mut self,
         destination: usize,
@@ -399,6 +404,7 @@ impl Cop1 {
     }
 
     /// Convert a signed word or long to single or double precision.
+    #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
     pub(crate) fn convert_from_fixed(
         &mut self,
         destination: usize,
@@ -434,6 +440,7 @@ impl Cop1 {
     }
 
     /// Convert between the guest single and double formats.
+    #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
     pub(crate) fn convert_precision(
         &mut self,
         destination: usize,
@@ -474,6 +481,7 @@ impl Cop1 {
     }
 
     /// Execute an arithmetic operation with guest rounding and exceptions.
+    #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
     pub(crate) fn binary_operation(
         &mut self,
         destination: usize,

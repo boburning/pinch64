@@ -31,6 +31,7 @@ mod rsp_vector;
 mod sp_dma;
 mod sp_memory;
 mod tlb;
+mod vi;
 
 pub use boot::Ipl3BootError;
 pub use cartridge::{

@@ -73,8 +73,7 @@ impl Eeprom {
     }
 
     pub(super) fn advance(&mut self, time: GuestTime) {
-        if self.pending.as_ref().is_some_and(|write| write.due <= time) {
-            let write = self.pending.take().expect("due EEPROM write");
+        if let Some(write) = self.pending.take_if(|write| write.due <= time) {
             self.bytes[Self::range(write.block)].copy_from_slice(&write.bytes);
         }
     }
