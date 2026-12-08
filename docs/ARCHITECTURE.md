@@ -979,9 +979,9 @@ additional CPU access widths remain outside the covered behavior.
 The RSP starts halted. CPU word accesses to SP_PC and SP_STATUS
 cover PC replacement while halted, set/clear HALT, clear BROKE, and the
 eight signal flags. The RSP reads the same status through MFC0 and can
-write signal commands through MTC0. A paired set and clear leaves its
-signal unchanged. RSP writes that request other status commands
-remain unsupported. CPU code can upload words to IMEM, select a start PC and release
+write signal and interrupt commands through MTC0. A paired set and clear
+leaves the corresponding flag or interrupt unchanged. RSP writes that
+request other status commands remain unsupported. CPU code can upload words to IMEM, select a start PC and release
 HALT. The direct test driver advances the RSP with its own retirement
 budget. This does not advance the VR4300 retirement position or define
 interprocessor clock scheduling. BREAK latches HALT and BROKE. Instructions
@@ -989,8 +989,21 @@ fetch from IMEM using the 12-bit PC and read or write DMEM using its byte
 lanes, including misaligned and wrapping scalar halfwords and words. The
 byte and halfword loads select signed or unsigned register extension, and
 the corresponding stores update only their selected lanes. Unsupported or
-uncovered instructions stop before effects. SP command IRQs and RDP
-command delivery remain outside the profile.
+uncovered instructions stop before effects. RDP command delivery remains
+outside the profile.
+
+Both CPUs can set and acknowledge the latched SP interrupt with
+SP_STATUS and control InterruptOnBreak. BREAK sets the interrupt only
+when enabled. Clearing BROKE or disabling InterruptOnBreak leaves a
+pending interrupt asserted. The latch contributes to MI_INTR bit 0.
+MI_INTR_MASK controls the corresponding Cause.IP2 level and the existing
+CPU interrupt boundary. An explicitly run RSP instruction can assert the
+source before the next CPU run while leaving the VR4300 clock unchanged.
+See [SP_STATUS rev. 5376](https://n64brew.dev/wiki/Reality_Signal_Processor/Interface?oldid=5376#SP_STATUS),
+[MI registers rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753),
+[pinned ares status commands](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/io.cpp#L120-L135)
+and [BREAK behavior](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/interpreter-ipu.cpp#L54-L58).
+Single-step and interprocessor scheduling remain outside this slice.
 
 Aligned uncached CPU words and RSP COP0 registers 0–6 access the same SP
 DMA registers. RDLEN starts RDRAM-to-SP and WRLEN starts SP-to-RDRAM. The
@@ -1320,7 +1333,9 @@ u16, and RDRAM addresses and the visible length are BE u32. A flag records
 whether a transfer is active and precedes direction, ticks to the next beat
 (one byte each), and the row length field (BE u32). Another flag indicates
 a queued request and precedes its direction and address/length registers.
-The fingerprint omits the entire extension at reset.
+The fingerprint omits the entire DMA extension at reset. It appends an
+`SPIR` marker plus a zero byte while an SP interrupt is pending.
+InterruptOnBreak is in the existing SP_STATUS field.
 It appends the eight PI domain values as individual bytes in ascending
 register address order, followed by the DRAM and cartridge address
 cursors (BE u32 each), idle length readback, the completion and error
@@ -1335,7 +1350,7 @@ retirement coordinate and the cumulative deadline in half CPU ticks
 The MI mask
 and packed Repeat flag and count follow, one byte each. When Upper is
 set, the bytes `MIUP` and a zero follow. Cause.IP2 is derived from the
-stored PI, SI and AI flags and the MI mask.
+stored SP, PI, SI and AI flags and the MI mask.
 The RI registers follow as individual bytes in MODE, CONFIG, SELECT
 order. The next RI byte is the applied current source. Values 0–63
 represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.

@@ -12,6 +12,7 @@ pub(crate) struct MipsInterface {
 }
 
 impl MipsInterface {
+    pub(crate) const SP_INTERRUPT: u8 = 1;
     pub(crate) const SI_INTERRUPT: u8 = 1 << 1;
     pub(crate) const AI_INTERRUPT: u8 = 1 << 2;
     pub(crate) const PI_INTERRUPT: u8 = 1 << 4;

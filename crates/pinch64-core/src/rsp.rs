@@ -27,6 +27,8 @@ pub(crate) struct Rsp {
     vector: VectorUnit,
     halted: bool,
     broke: bool,
+    interrupt_on_break: bool,
+    interrupt_pending: bool,
     signals: u8,
     semaphore: bool,
 }
@@ -42,6 +44,8 @@ impl Default for Rsp {
             vector: VectorUnit::default(),
             halted: true,
             broke: false,
+            interrupt_on_break: false,
+            interrupt_pending: false,
             signals: 0,
             semaphore: false,
         }
@@ -52,6 +56,8 @@ impl Rsp {
     const PC_MASK: u16 = 0x0ffc;
     // Eight clear/set pairs in SP_STATUS writes, starting with signal 0.
     const SIGNAL_COMMANDS: u32 = 0xffff << 9;
+    const IRQ_COMMANDS: u32 = 0x198;
+    const SHARED_STATUS_COMMANDS: u32 = Self::SIGNAL_COMMANDS | Self::IRQ_COMMANDS;
     const SP_REGISTER_BASE: u32 = 0x0404_0000;
     const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
     const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
@@ -71,10 +77,25 @@ impl Rsp {
         u16::from(self.halted)
             | (u16::from(self.broke) << 1)
             | self.dma.status()
+            | (u16::from(self.interrupt_on_break) << 6)
             | (u16::from(self.signals) << 7)
     }
 
-    fn write_signals(&mut self, commands: u32) {
+    pub(crate) fn interrupt_pending(&self) -> bool {
+        self.interrupt_pending
+    }
+
+    fn write_status_flags(&mut self, commands: u32) {
+        match commands & 0x18 {
+            0x08 => self.interrupt_pending = false,
+            0x10 => self.interrupt_pending = true,
+            _ => {}
+        }
+        match commands & 0x180 {
+            0x080 => self.interrupt_on_break = false,
+            0x100 => self.interrupt_on_break = true,
+            _ => {}
+        }
         for signal in 0..8 {
             let pair = (commands >> (9 + 2 * signal)) & 3;
             match pair {
@@ -102,7 +123,7 @@ impl Rsp {
 
     pub(crate) fn write_reg(&mut self, address: PhysicalAddress, value: u32) -> bool {
         match address {
-            Self::SP_STATUS if value & !(Self::SIGNAL_COMMANDS | 7) == 0 => {
+            Self::SP_STATUS if value & !(Self::SHARED_STATUS_COMMANDS | 7) == 0 => {
                 match value & 3 {
                     1 => self.halted = false,
                     2 => self.halted = true,
@@ -111,7 +132,7 @@ impl Rsp {
                 if value & 4 != 0 {
                     self.broke = false;
                 }
-                self.write_signals(value);
+                self.write_status_flags(value);
             }
             Self::SP_SEMAPHORE => self.semaphore = false,
             Self::SP_PC if self.halted => {
@@ -233,7 +254,9 @@ impl Rsp {
             0x0e => self.write_register(rt, left ^ immediate),
             0x0f if rs == 0 => self.write_register(rt, immediate << 16),
             0x10 if word & 0x7ff == 0 => match ((word >> 11) & 31, rs) {
-                (4, 4) if right & !Self::SIGNAL_COMMANDS == 0 => self.write_signals(right),
+                (4, 4) if right & !Self::SHARED_STATUS_COMMANDS == 0 => {
+                    self.write_status_flags(right)
+                }
                 (register @ 0..=7, 0) => {
                     let address = PhysicalAddress(Self::SP_REGISTER_BASE + 4 * register);
                     let value = self.read_reg(address).expect("covered RSP COP0 read");
@@ -355,6 +378,7 @@ impl Rsp {
         if broke {
             self.halted = true;
             self.broke = true;
+            self.interrupt_pending |= self.interrupt_on_break;
         }
         Ok(broke)
     }
@@ -403,5 +427,8 @@ impl Rsp {
         }
         self.vector.hash_state(hash);
         self.dma.hash_state(hash);
+        if self.interrupt_pending {
+            hash.update(b"SPIR\0");
+        }
     }
 }
