@@ -75,8 +75,12 @@ struct Frontend {
     /// A kept frame that is `pending` can still be converted into again in
     /// place, when the next scanout fits its allocation. A redraw then shows
     /// newer pixels with the kept geometry, which reads only within the
-    /// allocation. RetroArch 1.18 does not redraw it then: each run-ahead
-    /// iteration ends with a call made with video active.
+    /// allocation. RetroArch 1.18 does not redraw it then: each run-ahead or
+    /// preemptive-frames iteration that runs the core more than once ends with
+    /// a call made with video active. (Its error paths return without one
+    /// when a state cannot be saved, which this core's fixed-size state does
+    /// not cause, or when run-ahead's second instance cannot be loaded; a
+    /// redraw then still reads only within the allocation.)
     retired: Vec<Vec<u32>>,
     /// An incomplete guest audio capture was already reported for this content.
     reported_audio_gap: bool,
@@ -488,8 +492,8 @@ pub unsafe extern "C" fn retro_run() {
 /// Convert a scanout into `pending`. An allocation too small for it is moved
 /// to `retired` rather than freed (see `Frontend::retired`), and the new one
 /// at least doubles. Followed through swaps, each of the two frame buffers
-/// retires allocations totalling less than its current one, so `retired`
-/// totals less than `pending` and `shown` together.
+/// retires allocations totalling at most its current one, so `retired`
+/// totals at most `pending` and `shown` together.
 fn convert(frame: &VideoFrame, pending: &mut Vec<u32>, retired: &mut Vec<Vec<u32>>) {
     let pixels = frame.rgba5551_be.len() / 2;
     if pixels > pending.capacity() {

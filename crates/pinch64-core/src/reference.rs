@@ -2,6 +2,7 @@
 
 use crate::cop0::Cop0;
 use crate::cop1::{BinaryOperation, Cop1};
+use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
 use crate::tlb::Translation;
 use crate::{
@@ -227,8 +228,7 @@ impl Machine {
                 }
             }
             0x20 | 0x24 => {
-                let range = self.access_range(address, 1, Access::Load)?;
-                let byte = self.ram[range.start];
+                let [byte] = self.read_data(address)?;
                 if opcode == 0x20 {
                     byte as i8 as i64 as u64
                 } else {
@@ -236,9 +236,7 @@ impl Machine {
                 }
             }
             0x21 | 0x25 => {
-                let range = self.access_range(address, 2, Access::Load)?;
-                let bytes = self.ram[range].try_into().expect("checked halfword range");
-                let halfword = u16::from_be_bytes(bytes);
+                let halfword = u16::from_be_bytes(self.read_data(address)?);
                 if opcode == 0x21 {
                     halfword as i16 as i64 as u64
                 } else {
@@ -248,13 +246,11 @@ impl Machine {
             0x23 => sign_extend_word(self.read_word(address, Access::Load)?),
             0x27 => u64::from(self.read_word(address, Access::Load)?),
             0x28 => {
-                let range = self.access_range(address, 1, Access::Store)?;
-                self.ram[range.start] = target as u8;
+                self.write_data(address, [target as u8])?;
                 return Ok(InstructionFlow::Sequential);
             }
             0x29 => {
-                let range = self.access_range(address, 2, Access::Store)?;
-                self.ram[range].copy_from_slice(&(target as u16).to_be_bytes());
+                self.write_data(address, (target as u16).to_be_bytes())?;
                 return Ok(InstructionFlow::Sequential);
             }
             0x2a | 0x2c..=0x2e if self.cop0.is_some() => {
@@ -275,6 +271,13 @@ impl Machine {
                     physical,
                     rt == 0,
                 );
+                return Ok(InstructionFlow::Sequential);
+            }
+            0x2f if self.cached_kseg0(address) && matches!(rt, 0x11 | 0x15 | 0x19) => {
+                if let Some(cache) = &mut self.dcache {
+                    let physical = address.direct_physical(true).expect("cached direct alias");
+                    cache.hit_operation(address, physical, rt != 0x11, rt != 0x19, &mut self.ram);
+                }
                 return Ok(InstructionFlow::Sequential);
             }
             0x37 => self.read_doubleword(address)?,
@@ -733,6 +736,10 @@ impl Machine {
 
     fn read_word(&mut self, address: VirtualAddress, access: Access) -> Result<u32, ExecutionExit> {
         let physical = self.access_address(address, 4, access)?;
+        if access == Access::Load && self.cached_kseg0(address) {
+            let line = self.cached_data_line(address, physical, access)?;
+            return Ok(u32::from_be_bytes(line.read(physical)));
+        }
         if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
             let bytes = self.ram[range].try_into().expect("checked word range");
             return Ok(u32::from_be_bytes(bytes));
@@ -785,6 +792,11 @@ impl Machine {
     fn write_word(&mut self, address: VirtualAddress, value: u32) -> Result<(), ExecutionExit> {
         let access = Access::Store;
         let physical = self.access_address(address, 4, access)?;
+        if self.cached_kseg0(address) {
+            self.cached_data_line(address, physical, access)?
+                .write(physical, &value.to_be_bytes());
+            return Ok(());
+        }
         if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
             self.ram[range].copy_from_slice(&value.to_be_bytes());
             return Ok(());
@@ -817,6 +829,9 @@ impl Machine {
         // Translate the original byte address before choosing its aligned
         // memory lanes. COP0 needs that address if translation faults.
         let physical = self.access_address(address, 1, access)?;
+        if self.cached_kseg0(address) {
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
+        }
         let offset = physical.0 as usize & (width - 1);
         let (start, length, register_start) = if left {
             (physical, width - offset, 8 - width)
@@ -833,11 +848,7 @@ impl Machine {
     }
 
     fn read_doubleword(&mut self, address: VirtualAddress) -> Result<u64, ExecutionExit> {
-        let range = self.access_range(address, 8, Access::Load)?;
-        let bytes = self.ram[range]
-            .try_into()
-            .expect("checked doubleword range");
-        Ok(u64::from_be_bytes(bytes))
+        Ok(u64::from_be_bytes(self.read_data(address)?))
     }
 
     fn write_doubleword(
@@ -845,20 +856,55 @@ impl Machine {
         address: VirtualAddress,
         value: u64,
     ) -> Result<(), ExecutionExit> {
-        let range = self.access_range(address, 8, Access::Store)?;
-        self.ram[range].copy_from_slice(&value.to_be_bytes());
+        self.write_data(address, value.to_be_bytes())
+    }
+
+    fn read_data<const WIDTH: usize>(
+        &mut self,
+        address: VirtualAddress,
+    ) -> Result<[u8; WIDTH], ExecutionExit> {
+        let access = Access::Load;
+        let physical = self.access_address(address, WIDTH, access)?;
+        if self.cached_kseg0(address) {
+            return Ok(self
+                .cached_data_line(address, physical, access)?
+                .read(physical));
+        }
+        let range = Self::ram_range(self.ram.len(), physical, WIDTH)
+            .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
+        Ok(self.ram[range].try_into().expect("checked data range"))
+    }
+
+    fn write_data<const WIDTH: usize>(
+        &mut self,
+        address: VirtualAddress,
+        bytes: [u8; WIDTH],
+    ) -> Result<(), ExecutionExit> {
+        let access = Access::Store;
+        let physical = self.access_address(address, WIDTH, access)?;
+        if self.cached_kseg0(address) {
+            self.cached_data_line(address, physical, access)?
+                .write(physical, &bytes);
+        } else {
+            let range = Self::ram_range(self.ram.len(), physical, WIDTH)
+                .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
+            self.ram[range].copy_from_slice(&bytes);
+        }
         Ok(())
     }
 
-    fn access_range(
+    fn cached_data_line(
         &mut self,
         address: VirtualAddress,
-        width: usize,
+        physical: PhysicalAddress,
         access: Access,
-    ) -> Result<Range<usize>, ExecutionExit> {
-        let physical = self.access_address(address, width, access)?;
-        Self::ram_range(self.ram.len(), physical, width)
-            .ok_or(ExecutionExit::UnsupportedAddress { address, access })
+    ) -> Result<&mut DataLine, ExecutionExit> {
+        let start = PhysicalAddress(physical.0 & !(dcache::LINE_BYTES as u32 - 1));
+        // Check the new RDRAM line before spilling a potentially dirty victim.
+        let range = Self::ram_range(self.ram.len(), start, dcache::LINE_BYTES)
+            .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
+        let cache = self.dcache.get_or_insert_with(Box::default);
+        Ok(cache.line(address, physical, range, &mut self.ram))
     }
 
     fn access_address(
@@ -871,9 +917,6 @@ impl Machine {
             return Err(ExecutionExit::AddressError { address, access });
         }
         let unsupported = ExecutionExit::UnsupportedAddress { address, access };
-        if access != Access::Fetch && self.cached_kseg0(address) {
-            return Err(unsupported);
-        }
         if let Some(physical) = address.direct_physical(self.cop0.is_some()) {
             return Ok(physical);
         }

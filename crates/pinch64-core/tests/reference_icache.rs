@@ -122,8 +122,8 @@ fn cached_fetch_keeps_the_old_instruction_until_the_correct_line_is_invalidated(
 }
 
 #[test]
-fn cached_data_access_stops_before_effect_until_the_data_cache_is_implemented() {
-    let program = [SETUP.as_slice(), &[0x8d05_0000]].concat(); // lw a1, 0(t0)
+fn uncovered_cached_merge_load_stops_before_effect() {
+    let program = [SETUP.as_slice(), &[0x8905_0000]].concat(); // lwl a1, 0(t0)
     let mut machine = load(&program, 0x3402_1111);
     assert_eq!(
         run(&mut machine, None, SETUP.len() as u64).retired,

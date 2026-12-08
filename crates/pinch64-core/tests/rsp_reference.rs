@@ -1438,6 +1438,127 @@ fn half_vector_transfers_stride_through_wrapping_byte_windows() {
 }
 
 #[test]
+fn transposed_vector_transfers_stay_within_the_eight_register_group() {
+    // The pinned nemu64-test LTV/STV fixtures give the independent
+    // destination register and lane rotations and the wrapped DMEM window.
+    let seed = [0xa0a1_a2a3u32, 0xa4a5_a6a7, 0xa8a9_aaab, 0xacad_aeaf];
+    let mut words = Vec::new();
+    for (address, value) in [
+        (0x020, seed[0]),
+        (0x024, seed[1]),
+        (0x028, seed[2]),
+        (0x02c, seed[3]),
+        (0xff8, 0x1011_1213),
+        (0xffc, 0x1415_1617),
+        (0x000, 0x1819_1a1b),
+        (0x004, 0x1c1d_1e1f),
+    ] {
+        words.extend([
+            0x3c01_0000 | (value >> 16),
+            0x3421_0000 | (value & 0xffff),
+            0xac01_0000 | address,
+        ]);
+    }
+    words.extend((7..=16).map(|reg| 0xc800_2002 | (reg << 16)));
+    words.extend([
+        0x3408_100b,
+        0xc90d_5fff, // ltv v13[15], -16(r8), from the window starting at $ff8
+    ]);
+    let checkpoint = words.len() as u64;
+    words.extend([
+        0x3408_0175,
+        0xe90f_5f81, // stv v15[15], +16(r8), into the window starting at $180
+        0x3408_100d,
+        0xe90f_5fff, // stv v15[15], -16(r8), crosses the DMEM boundary
+        mfc2(4, 7, 0),
+        mfc2(5, 16, 0),
+        0xac04_00c0,
+        0xac05_00c4,
+    ]);
+    for reg in 8..16 {
+        words.push(0xe800_2000 | (reg << 16) | (reg - 4));
+    }
+    words.push(0x0000_000d);
+
+    let mut expected = Vec::new();
+    for (vector, (word, value)) in [
+        (0, 0xa0a1_191au32), // v8 lane 1
+        (1, 0x1b1c_a6a7),
+        (1, 0xa4a5_1d1e),
+        (2, 0x1f10_aaab),
+        (2, 0xa8a9_1112),
+        (3, 0x1314_aeaf),
+        (3, 0xacad_1516),
+        (0, 0x1718_a2a3), // v15 lane 0
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut lanes = seed;
+        lanes[word] = value;
+        expected.extend(
+            lanes
+                .into_iter()
+                .enumerate()
+                .map(|(i, value)| (0x40 + 0x10 * vector as u32 + 4 * i as u32, value)),
+        );
+    }
+    expected.extend([(0xc0, 0xffff_a0a1), (0xc4, 0xffff_a0a1)]);
+    for start in [0x180u32, 0xff8] {
+        for (i, word) in [0x1213_1415, 0x1617_1819, 0x1a1b_1c1d, 0x1e1f_1011]
+            .into_iter()
+            .enumerate()
+        {
+            expected.push(((start + 4 * i as u32) & 0xfff, word));
+        }
+    }
+    let registers: [u8; 21] = std::array::from_fn(|i| 4 + i as u8 + u8::from(i >= 11));
+    let readback: Vec<u32> = expected
+        .iter()
+        .zip(registers.into_iter().cycle())
+        .map(|(&(address, _), register)| 0x8de0_0000 | (u32::from(register) << 16) | address)
+        .collect();
+    let mut machine = load_with_readback(&words, &readback);
+    run_upload(&mut machine, words.len());
+    assert_eq!(
+        machine.run_rsp(checkpoint),
+        Some(RspRunReport {
+            exit: RspExit::BudgetExhausted,
+            retired: checkpoint
+        })
+    );
+    let snapshot = machine.snapshot();
+    let remaining = words.len() as u64 - checkpoint;
+    for restored in [false, true] {
+        if restored {
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+        }
+        assert_eq!(
+            machine.run_rsp(remaining),
+            Some(RspRunReport {
+                exit: RspExit::Break,
+                retired: remaining
+            })
+        );
+        for (batch, expected) in expected.chunks_exact(registers.len()).enumerate() {
+            run_cpu(
+                &mut machine,
+                ENTRY + 0x50 + 4 * ((batch + 1) * registers.len()) as u64,
+            );
+            let cpu = machine.observe_cpu();
+            for (&(address, word), register) in expected.iter().zip(registers) {
+                assert_eq!(
+                    cpu.register(register),
+                    Some(word as i32 as i64 as u64),
+                    "DMEM offset {address:#05x}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn packed_vector_transfers_wrap_the_load_window_and_store_elements() {
     // Pinned nemu64-test LPV/LUV and SPV/SUV cases establish 16-byte
     // load windows, full vector replacement, and the two store shifts.
