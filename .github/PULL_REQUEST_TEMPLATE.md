@@ -1,7 +1,7 @@
 ## Problem and resulting behavior
 
-Describe the outcome, scope, and material limitations. Link the issue and
-work-package ID. Use `Refs #…` while acceptance remains open. For material
+Describe the outcome, scope, and material limitations. Link any owning issue and
+work-package ID. Use `Refs #…` while its acceptance remains open. For material
 [tradeoffs](https://github.com/boburning/pinch64/blob/main/docs/DEVELOPMENT.md#resolving-tradeoffs)
 or [dependency changes](https://github.com/boburning/pinch64/blob/main/docs/DEPENDENCIES.md#updates-and-verification),
 record the applicable decision and evidence here.
@@ -24,4 +24,5 @@ verbatim or as unreported, marking an unmapped value “scale not mapped”.
 ## Integration and handoff
 
 Record the guarded head, verified merge commit, integration result, and cleanup.
-Link the PR evidence from the issue and update outstanding acceptance there.
+Update outstanding acceptance in any owning issue and use its PR cross-reference
+to point to delivery evidence.

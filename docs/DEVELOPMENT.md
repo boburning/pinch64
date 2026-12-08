@@ -387,10 +387,10 @@ does not wait for access to the owner's PC or add a device lab.
 
 Use Backlog → Ready → In progress → Review → Verification → Done. A PR describes
 the concrete problem, change, resulting behavior, actual verification, and limits.
-Link the owning issue. Use `Refs #…` until closure is warranted; do not let merge
-keywords close an issue with outstanding device/gameplay/restore acceptance.
-Keep candidate, review, verification, and merge details in the PR record. In the
-issue, link that record and update the acceptance that moved or remains open.
+Link any owning issue. Use `Refs #…` while acceptance remains open, including
+required device, gameplay, or restore evidence. Keep candidate, review,
+verification, and merge details in the PR record. Update acceptance in the owning
+issue and link the record if a PR cross-reference does not already point to it.
 Normative contracts and their implementation change together. Historical evidence
 remains dated and scoped to the inputs it actually covered.
 
@@ -615,9 +615,11 @@ Keep a stable `Required` result for every PR. Never path-filter the entire requi
 workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
 commands, inputs and check selection. `Required` runs on a standard hosted runner
 for PRs, `main` pushes, weekly advisory rechecks, and manual dispatch. It checks
-repository and workflow hygiene, Rust formatting, lint and headless build,
-workspace tests, Vulkan RDP fixtures in both RDRAM modes, renderer-enabled host
-and desktop cartridge execution, SDL configuration, and Cargo dependency policy.
+repository and workflow hygiene, Rust formatting, workspace and renderer-enabled
+lint, headless build, workspace tests, Vulkan RDP fixtures with default selection
+and forced mirroring, renderer-enabled host and desktop cartridge execution, SDL
+configuration, and Cargo dependency policy. Use the reported RDRAM mode to
+substantiate imported-memory coverage, since default selection can use mirroring.
 The optimized CI test profile retains Rust debug assertions and overflow checks.
 It optimizes the native SDL and paraLLEl-RDP test builds as well, with SDL's C
 assertions off.
@@ -627,8 +629,8 @@ determined), the pinned Renovate validator runs with npm install scripts disable
 Its regular-expression checks use JavaScript RegExp in that mode. The validator's
 npm transitives are unlocked, so it stays out of the `main` runs that save the
 Cargo dependency cache. PRs restore the cache and workspace crates always rebuild.
-After one of two overlapping Renovate PRs merges, refresh the second so its
-integrated configuration is validated.
+When two PRs both change the validator's inputs, refresh the second after the
+first merges so its integrated configuration is validated.
 
 Failed, canceled, missing, selection-failed, or unexpectedly skipped selected work
 must prevent success; a selection that cannot decide runs the check. Split work
