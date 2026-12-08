@@ -1763,9 +1763,11 @@ If a DMA ends at an 8 KiB boundary, the delayed carry adds 8 KiB to the
 next physical buffer address. Nonempty transfers must fit installed RDRAM
 after the carry. The profile covers transfers with stable configuration and
 the 16-bit PCM path. Rewriting the same 14-bit `AI_DACRATE` while the
-cartridge DMA is queued or running preserves sample phase. Rate changes
-while active and physical bit-clock controls beyond the modeled
-`AI_BITRATE=15` write remain uncovered.
+cartridge DMA is queued or running preserves sample phase. Cartridge
+`AI_BITRATE` writes ignore bits above the four-bit field. The covered
+setting is 15 and writing it preserves the active FIFO and phase. Rate
+changes while active, other bit-clock settings and physical bit-clock
+output remain uncovered.
 
 The in-memory cartridge snapshot retains active and queued DMA state, the
 clock phase, delayed carry, IRQ and any undrained capture. The fingerprint
