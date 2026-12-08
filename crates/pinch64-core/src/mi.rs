@@ -8,6 +8,7 @@ pub(crate) struct MipsInterface {
     mask: u8,
     repeat_count: u8,
     repeat: bool,
+    upper: bool,
 }
 
 impl MipsInterface {
@@ -27,12 +28,17 @@ impl MipsInterface {
 
     pub(crate) fn write_word(&mut self, physical: PhysicalAddress, word: u32) -> bool {
         match physical.0 & 0xfff0_000f {
-            0x0430_0000 if word & 0x3e00 == 0 => {
+            0x0430_0000 if word & 0x0e00 == 0 => {
                 self.repeat_count = word as u8 & 0x7f;
                 if word & 0x100 != 0 {
                     self.repeat = true;
                 } else if word & 0x80 != 0 {
                     self.repeat = false;
+                }
+                if word & 0x2000 != 0 {
+                    self.upper = true;
+                } else if word & 0x1000 != 0 {
+                    self.upper = false;
                 }
             }
             0x0430_000c => {
@@ -51,8 +57,12 @@ impl MipsInterface {
         true
     }
 
-    fn mode(&self) -> u8 {
-        self.repeat_count | (u8::from(self.repeat) << 7)
+    fn mode(&self) -> u16 {
+        u16::from(self.repeat_count) | (u16::from(self.repeat) << 7) | (u16::from(self.upper) << 9)
+    }
+
+    pub(crate) fn upper(&self) -> bool {
+        self.upper
     }
 
     pub(crate) fn repeating(&self) -> bool {
@@ -100,6 +110,6 @@ impl MipsInterface {
     }
 
     pub(crate) fn state_bytes(&self) -> [u8; 2] {
-        [self.mask, self.mode()]
+        [self.mask, self.mode() as u8]
     }
 }

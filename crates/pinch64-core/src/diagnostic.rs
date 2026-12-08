@@ -464,9 +464,12 @@ impl Machine {
         }
         if let Some(mi) = &self.mi {
             hash.update(mi.state_bytes());
+            if mi.upper() {
+                hash.update(b"MIUP\0");
+            }
         }
         if let Some(ri) = &self.ri {
-            hash.update(ri.state_bytes());
+            ri.hash_state(&mut hash);
         }
         if self.cartridge.is_some() {
             hash.update([u8::from(self.cartridge_si.is_some())]);

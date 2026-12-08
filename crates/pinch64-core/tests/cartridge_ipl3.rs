@@ -8,6 +8,7 @@ use pinch64_core::{
 const LIBDRAGON: &[u8; 4096] = include_bytes!("fixtures/libdragon-ipl3-compat.z64");
 const IPL3_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_0040);
 const SP_CLEAR_REQUESTED: VirtualAddress = VirtualAddress(0xffff_ffff_a400_03d4);
+const FIRST_CHIP_CURRENT_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_04dc);
 
 #[test]
 fn authenticated_ipl3_profiles_select_the_sram_board() {
@@ -123,6 +124,25 @@ fn verified_cartridge_enters_and_executes_the_guest_ipl3_from_dmem() {
                 }
             );
             assert_eq!(machine.observe_cpu().pc, SP_CLEAR_REQUESTED);
+            // The unmodified program broadcasts the initial chip registers,
+            // remaps device 0, enables it and reads its Mode via MI Upper.
+            // The current programming callback runs only after that succeeds.
+            assert_eq!(
+                machine.run(RunRequest {
+                    stop_at: Some(FIRST_CHIP_CURRENT_ENTRY),
+                    instruction_budget: 400,
+                    event_at: None,
+                }),
+                RunReport {
+                    exit: ExecutionExit::ReachedPc,
+                    retired: 134,
+                }
+            );
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.pc, FIRST_CHIP_CURRENT_ENTRY);
+            assert_eq!(cpu.register(4), Some(0)); // first chip
+            assert_eq!(cpu.register(5), Some(0)); // manual current control
+            assert_eq!(cpu.register(6), Some(0)); // first requested value
             let digest = machine.state_digest();
             assert_eq!(*completed.get_or_insert(digest), digest);
             machine = Machine::new(VirtualAddress(0));

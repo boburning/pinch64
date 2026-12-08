@@ -225,3 +225,129 @@ fn uncovered_delay_writes_preserve_repeat_and_the_bus_state() {
         assert_eq!(machine.state_digest(), before);
     }
 }
+
+#[test]
+fn cold_chip_discovery_replays_the_sin_sout_chain_and_upper_mode() {
+    // The pinned libdragon sequence assigns all chips ID 511, then remaps
+    // and enables the first disabled chip and repeats with the next one.
+    let discover_first = [
+        0xad4c_0008, // finish the earlier broadcast Delay setup
+        0x3c0d_fc80,
+        0x35ad_0300, // DeviceId = 511 in bus byte order
+        0xad4d_0004, // broadcast DeviceId
+        0x3c0d_4400, // CCI multiplier and AutoSkip; DeviceEnable clear
+        0xad4d_000c, // broadcast Mode
+        0x3c0d_0608,
+        0x35ad_0300,
+        0xad4d_0014, // broadcast a RefRow pattern, instead of IPL3's zero
+        0x3c0e_a3f7,
+        0x35ce_fc00, // direct select 511 (odd ID bit ignored for 2 MiB)
+        0x3c0f_a3f0, // direct select 0
+        0x8df0_000c, // odd device register without Upper reads zero
+        0x240d_2000,
+        0xad2d_0000, // enable MI Upper
+        0x8d31_0000,
+        0x8dd2_000c, // disabled chip does not supply a Mode value
+        0xad20_0000, // writing a zero command does not clear Upper
+        0xadc0_0004, // move first disabled chip to device 0
+        0x3c10_5600, // also write read-only SkipValue, which stays zero
+        0xadf0_000c, // enable device 0, making the next disabled chip selectable
+    ];
+    let discover_second = [
+        0x8df2_000c, // device 0 Mode, digital fields plus documented inversion
+        0x8df3_0014, // broadcast RefRow retained on first chip
+        0x3c14_0800, // DeviceId = 2
+        0xadd4_0004, // move the remaining disabled chip from 511 to 2
+        0x3c14_4600,
+        0xadf4_080c, // enable device 2
+        0x8df5_0404, // select 1 aliases 0 on a 2-MiB device
+        0x8df6_0c04, // select 3 aliases 2
+        0x8df7_0c14, // broadcast RefRow retained on second chip
+        0x8df8_100c, // absent device 4 reads zero
+        0xadc0_0004, // no third chip remains at ID 511
+        0x8df9_0c04, // second chip ID unchanged
+        0x240d_1000,
+        0xad2d_0000, // clear MI Upper
+        0x8dfa_000c, // odd Mode read again sees no data
+        0x8d3b_0000, // MI Upper readback cleared
+    ];
+    let words = [DELAY_SETUP.as_slice(), &discover_first, &discover_second].concat();
+    let mut machine = load(&words);
+    let initial = (DELAY_SETUP.len() + discover_first.len()) as u64;
+    assert_eq!(
+        run(&mut machine, initial).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let cpu = machine.observe_cpu();
+    for (reg, value) in [(17, 0x200), (18, 0)] {
+        assert_eq!(cpu.register(reg), Some(value), "r{reg}");
+    }
+    let programmed = machine.snapshot();
+    let digest = machine.state_digest();
+    let mut finished = None;
+    for _ in 0..2 {
+        assert_eq!(
+            run(&mut machine, discover_second.len() as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let cpu = machine.observe_cpu();
+        for (reg, value) in [
+            (18, 0xffff_ffff_86c0_c0c0),
+            (19, 0x0608_0300),
+            (21, 0),
+            (22, 0x0800_0000),
+            (23, 0x0608_0300),
+            (24, 0),
+            (25, 0x0800_0000),
+            (26, 0),
+            (27, 0),
+        ] {
+            assert_eq!(cpu.register(reg), Some(value), "r{reg}");
+        }
+        let end = machine.state_digest();
+        assert_eq!(*finished.get_or_insert(end), end);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&programmed);
+        assert_eq!(machine.state_digest(), digest);
+    }
+}
+
+#[test]
+fn unqualified_chip_traffic_stops_before_changing_state() {
+    let configured = [
+        0xad4c_0008, // apply Delay and consume Repeat
+        0x3c0d_4600,
+        0xad4d_000c, // enable both devices for the negative decoder probes
+        0x3c0e_a3f0,
+        0x3c0f_a000,
+        0x240d_2000,
+        0xad2d_0000, // MI Upper enabled
+        0x3c0d_46c0, // contains unsupported per-device current data
+    ];
+    for (word, access, address) in [
+        (0xadcd_000c, Access::Store, 0xffff_ffff_a3f0_000c), // current control
+        (0x8d42_000c, Access::Load, 0xffff_ffff_a3f8_000c),  // broadcast read
+        (0x91c2_000c, Access::Load, 0xffff_ffff_a3f0_000c),  // narrow read
+        (0x8dc2_0204, Access::Load, 0xffff_ffff_a3f0_0204),  // Row space
+        (0x8de2_0004, Access::Load, 0xffff_ffff_a000_0004),  // ordinary RAM in Upper
+        (0xade0_0004, Access::Store, 0xffff_ffff_a000_0004),
+    ] {
+        let mut machine = load(&[DELAY_SETUP.as_slice(), &configured, &[word]].concat());
+        assert_eq!(
+            run(&mut machine, (DELAY_SETUP.len() + configured.len()) as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let digest = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(address),
+                    access
+                },
+                retired: 0
+            }
+        );
+        assert_eq!(machine.state_digest(), digest);
+    }
+}

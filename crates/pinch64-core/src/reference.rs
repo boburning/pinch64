@@ -523,6 +523,10 @@ impl Machine {
         self.mi.as_ref().is_some_and(MipsInterface::repeating)
     }
 
+    fn mi_upper_active(&self) -> bool {
+        self.mi.as_ref().is_some_and(MipsInterface::upper)
+    }
+
     fn cop0_instruction(
         &mut self,
         instruction: u32,
@@ -1144,7 +1148,7 @@ impl Machine {
         access: Access,
     ) -> Result<u32, ExecutionExit> {
         if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
-            if self.mi_repeat_active() {
+            if self.mi_repeat_active() || self.mi_upper_active() {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
             let bytes = self.ram[range].try_into().expect("checked word range");
@@ -1203,7 +1207,13 @@ impl Machine {
             return Ok(value);
         }
         if access == Access::Load
-            && let Some(value) = self.ri.as_ref().and_then(|ri| ri.read_word(physical))
+            && let Some(ri) = &self.ri
+            && let Some(value) = ri.read_word(physical).or_else(|| {
+                if self.mi_repeat_active() {
+                    return None;
+                }
+                ri.read_chip_word(physical, self.mi_upper_active())
+            })
         {
             return Ok(value);
         }
@@ -1253,11 +1263,14 @@ impl Machine {
         value: u32,
     ) -> Result<(), ExecutionExit> {
         let access = Access::Store;
-        if let (Some(mi), Some(ri)) = (self.mi.as_mut(), self.ri.as_mut())
-            && ri.write_broadcast_delay(physical, value, mi.repeat_length())
-        {
-            mi.consume_repeat();
-            return Ok(());
+        if let (Some(mi), Some(ri)) = (self.mi.as_mut(), self.ri.as_mut()) {
+            if ri.write_broadcast_delay(physical, value, mi.repeat_length()) {
+                mi.consume_repeat();
+                return Ok(());
+            }
+            if !mi.repeating() && ri.write_chip_word(physical, value) {
+                return Ok(());
+            }
         }
         if let Some(rsp) = self.rsp.as_mut()
             && (rsp.write_local_word(physical, value) || rsp.write_reg(physical, value))
@@ -1428,7 +1441,7 @@ impl Machine {
                 .cached_data_line(address, physical, access)?
                 .read_bytes(physical, length));
         }
-        if self.mi_repeat_active() {
+        if self.mi_repeat_active() || self.mi_upper_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
         let range = Self::ram_range(self.ram.len(), physical, length)
@@ -1467,6 +1480,8 @@ impl Machine {
         if cached {
             self.cached_data_line(address, physical, access)?
                 .write(physical, bytes);
+        } else if self.mi_upper_active() {
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
         } else if let Some(mi) = self.mi.as_mut().filter(|mi| mi.repeating()) {
             if !mi.write_repeat(physical, bytes, &mut self.ram) {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
