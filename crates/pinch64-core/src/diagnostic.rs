@@ -37,6 +37,7 @@ pub struct Snapshot {
     ram: Box<[u8]>,
     devices: Option<crate::m1::Devices>,
     cop0: Option<crate::cop0::Cop0>,
+    icache: Option<Box<crate::icache::InstructionCache>>,
     cartridge: Option<Arc<CartridgeImage>>,
     rsp: Option<Rsp>,
     pi_domains: Option<PiDomains>,
@@ -167,6 +168,7 @@ impl Machine {
             ram: self.ram.clone(),
             devices: self.devices.clone(),
             cop0: self.cop0,
+            icache: self.icache.clone(),
             cartridge: self.cartridge.clone(),
             rsp: self.rsp.clone(),
             pi_domains: self.pi_domains,
@@ -180,6 +182,7 @@ impl Machine {
         self.ram.clone_from(&snapshot.ram);
         self.devices.clone_from(&snapshot.devices);
         self.cop0 = snapshot.cop0;
+        self.icache.clone_from(&snapshot.icache);
         self.cartridge.clone_from(&snapshot.cartridge);
         self.rsp.clone_from(&snapshot.rsp);
         self.pi_domains = snapshot.pi_domains;
@@ -189,9 +192,9 @@ impl Machine {
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         let tag: &[u8] = if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v19\0"
+            b"pinch64/cartridge-test-state/v20\0"
         } else if self.cop0.is_some() {
-            b"pinch64/kernel-test-state/v9\0"
+            b"pinch64/kernel-test-state/v10\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
             b"pinch64/m0-state/v1\0"
         } else {
@@ -235,6 +238,8 @@ impl Machine {
                 hash.update(register.to_be_bytes());
             }
             hash.update(self.cop1.fcsr().to_be_bytes());
+            hash.update(cop0.config.to_be_bytes());
+            crate::icache::InstructionCache::hash_state(self.icache.as_deref(), &mut hash);
         }
         if let Some(cartridge) = &self.cartridge {
             hash.update(cartridge.sha256());

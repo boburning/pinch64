@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use pinch64_core::{
+    Access, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+};
+
+const ENTRY: u64 = 0xffff_ffff_a000_1000;
+const CACHED_STUB: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2000);
+const SETUP: [u32; 9] = [
+    0x4008_8000, // mfc0 t0, Config
+    0x3908_0001, // xori t0, t0, 1 (K0=2 to K0=3)
+    0x4088_8000, // mtc0 t0, Config
+    0,
+    0,
+    0x3c08_8000, // lui t0, $8000
+    0x3508_2000, // ori t0, t0, $2000 (cached stub)
+    0x3c09_a000, // lui t1, $a000
+    0x3529_2000, // ori t1, t1, $2000 (uncached stub)
+];
+const CALL: [u32; 2] = [0x0100_f809, 0]; // jalr t0 / nop
+
+fn load(program: &[u32], stub: u32) -> Machine {
+    let mut image = vec![0; 0x2010];
+    let stub_code = [stub, 0x03e0_0008, 0]; // instruction, jr ra, nop
+    for (address, words) in [(0x1000, program), (0x2000, stub_code.as_slice())] {
+        for (dst, word) in image[address..]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(words)
+        {
+            *dst = word.to_be_bytes();
+        }
+    }
+    Machine::load_kernel_test_program(PhysicalAddress(0), VirtualAddress(ENTRY), &image).unwrap()
+}
+
+fn run(
+    machine: &mut Machine,
+    stop_at: Option<VirtualAddress>,
+    instruction_budget: u64,
+) -> RunReport {
+    machine.run(RunRequest {
+        stop_at,
+        instruction_budget,
+        event_at: None,
+    })
+}
+
+#[test]
+fn cached_fetch_keeps_the_old_instruction_until_the_correct_line_is_invalidated() {
+    // NEC §11.2 and the pinned nemu64-test IcacheUncachedPatchStallsUntilInvalidate.
+    let before = [
+        SETUP.as_slice(),
+        &CALL,
+        &[
+            0x0040_1825, // or v1, v0, zero (first result)
+            0x3c0a_3402, // lui t2, $3402
+            0x354a_2222, // ori t2, t2, $2222
+            0xad2a_0000, // sw t2, 0(t1) (uncached patch)
+            0x3c0b_8000, // lui t3, $8000
+            0x356b_6000, // ori t3, t3, $6000 (same index, different tag)
+            0xbd70_0000, // cache Hit_Invalidate_I, 0(t3) (miss)
+        ],
+        &CALL,
+        &[0x0040_2025], // or a0, v0, zero (stale result)
+    ]
+    .concat();
+    let after = [
+        CALL.as_slice(),
+        &[0x0040_3825],     // or a3, v0, zero (check restored live cache contents)
+        &[0xbd10_0000][..], // cache Hit_Invalidate_I, 0(t0)
+        &CALL,
+        &[
+            0x0040_2825, // or a1, v0, zero (after hit invalidation)
+            0x3c0a_3402, // lui t2, $3402
+            0x354a_3333, // ori t2, t2, $3333
+            0xad2a_0000, // sw t2, 0(t1)
+            0xbd60_0000, // cache Index_Invalidate_I, 0(t3) (tag ignored)
+        ],
+        &CALL,
+        &[0x0040_3025], // or a2, v0, zero (after index invalidation)
+    ]
+    .concat();
+    let middle = VirtualAddress(ENTRY + 4 * before.len() as u64);
+    let finish = VirtualAddress(middle.0 + 4 * after.len() as u64);
+    let mut machine = load(&[before.as_slice(), &after].concat(), 0x3402_1111);
+    assert_eq!(
+        run(&mut machine, Some(middle), 64),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: before.len() as u64 + 6
+        }
+    );
+    assert_eq!(machine.observe_cpu().register(3), Some(0x1111));
+    assert_eq!(machine.observe_cpu().register(4), Some(0x1111));
+    assert_eq!(
+        machine.observe_word(PhysicalAddress(0x2000)),
+        Some(0x3402_2222)
+    );
+    let snapshot = machine.snapshot();
+    let saved = machine.state_digest();
+    for _ in 0..2 {
+        assert_eq!(
+            run(&mut machine, Some(finish), 64),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: after.len() as u64 + 9
+            }
+        );
+        assert_eq!(machine.observe_cpu().register(7), Some(0x1111));
+        assert_eq!(machine.observe_cpu().register(5), Some(0x2222));
+        assert_eq!(machine.observe_cpu().register(6), Some(0x3333));
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        assert_eq!(machine.state_digest(), saved);
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x2000)),
+            Some(0x3402_2222)
+        );
+    }
+}
+
+#[test]
+fn cached_data_access_stops_before_effect_until_the_data_cache_is_implemented() {
+    let program = [SETUP.as_slice(), &[0x8d05_0000]].concat(); // lw a1, 0(t0)
+    let mut machine = load(&program, 0x3402_1111);
+    assert_eq!(
+        run(&mut machine, None, SETUP.len() as u64).retired,
+        SETUP.len() as u64
+    );
+    let digest = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, None, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: CACHED_STUB,
+                access: Access::Load
+            },
+            retired: 0
+        }
+    );
+    assert_eq!(machine.state_digest(), digest);
+}
+
+#[test]
+fn uncovered_cached_instruction_does_not_publish_an_instruction_cache_fill() {
+    let program = [SETUP.as_slice(), &CALL].concat();
+    let mut machine = load(&program, 0x7000_0000);
+    assert_eq!(
+        run(&mut machine, Some(CACHED_STUB), 16),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: program.len() as u64
+        }
+    );
+    let digest = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, None, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedInstruction { word: 0x7000_0000 },
+            retired: 0
+        }
+    );
+    assert_eq!(machine.state_digest(), digest);
+}
+
+#[test]
+fn cache_allocation_does_not_change_the_fingerprint_of_an_empty_cache() {
+    let digests = [0, 1].map(|toggle| {
+        let program = [
+            0x4008_8000,          // mfc0 t0, Config
+            0x3908_0000 | toggle, // xori t0, t0, toggle
+            0x4088_8000,          // mtc0 t0, Config
+            0,
+            0,
+            0x3c08_7006, // lui t0, $7006
+            0x3508_e462, // ori t0, t0, $e462 (reset Config)
+            0x4088_8000, // mtc0 t0, Config
+            0,
+            0,
+            0x3c09_a000, // lui t1, $a000
+            0xad20_1004, // sw zero, $1004(t1) (erase the only code difference)
+        ];
+        let mut machine = load(&program, 0);
+        assert_eq!(
+            run(&mut machine, None, program.len() as u64),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: program.len() as u64
+            }
+        );
+        machine.state_digest()
+    });
+    assert_eq!(digests[0], digests[1]);
+}

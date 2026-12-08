@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use crate::{PhysicalAddress, VirtualAddress};
+use sha2::{Digest, Sha256};
+
+pub(crate) const LINE_BYTES: usize = 32;
+const LINE_COUNT: usize = 16 * 1024 / LINE_BYTES;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct InstructionLine {
+    valid: bool,
+    tag: u32,
+    data: [u8; LINE_BYTES],
+}
+
+/// VR4300 instruction cache with virtual indices and physical tags.
+#[derive(Clone)]
+pub(crate) struct InstructionCache {
+    lines: [InstructionLine; LINE_COUNT],
+}
+
+impl Default for InstructionCache {
+    fn default() -> Self {
+        Self {
+            lines: [InstructionLine::default(); LINE_COUNT],
+        }
+    }
+}
+
+impl InstructionCache {
+    fn index(virtual_address: VirtualAddress) -> usize {
+        (virtual_address.0 as usize / LINE_BYTES) & (LINE_COUNT - 1)
+    }
+
+    fn tag(physical: PhysicalAddress) -> u32 {
+        physical.0 >> 12
+    }
+
+    pub(crate) fn read(&self, address: VirtualAddress, physical: PhysicalAddress) -> Option<u32> {
+        let line = &self.lines[Self::index(address)];
+        (line.valid && line.tag == Self::tag(physical))
+            .then(|| Self::instruction(&line.data, physical))
+    }
+
+    pub(crate) fn instruction(data: &[u8; LINE_BYTES], physical: PhysicalAddress) -> u32 {
+        let offset = physical.0 as usize & (LINE_BYTES - 1);
+        let word = data[offset..offset + 4]
+            .try_into()
+            .expect("aligned cache word");
+        u32::from_be_bytes(word)
+    }
+
+    pub(crate) fn fill(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        data: [u8; LINE_BYTES],
+    ) -> InstructionLine {
+        std::mem::replace(
+            &mut self.lines[Self::index(address)],
+            InstructionLine {
+                valid: true,
+                tag: Self::tag(physical),
+                data,
+            },
+        )
+    }
+
+    pub(crate) fn restore_line(&mut self, address: VirtualAddress, line: InstructionLine) {
+        self.lines[Self::index(address)] = line;
+    }
+
+    pub(crate) fn invalidate(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        index_only: bool,
+    ) {
+        let line = &mut self.lines[Self::index(address)];
+        if index_only || line.tag == Self::tag(physical) {
+            line.valid = false;
+        }
+    }
+
+    pub(crate) fn hash_state(cache: Option<&Self>, hash: &mut Sha256) {
+        if let Some(cache) = cache {
+            for line in &cache.lines {
+                hash.update([u8::from(line.valid)]);
+                if line.valid {
+                    hash.update(line.tag.to_be_bytes());
+                    hash.update(line.data);
+                }
+            }
+        } else {
+            hash.update([0; LINE_COUNT]);
+        }
+    }
+}
