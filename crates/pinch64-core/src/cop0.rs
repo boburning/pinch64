@@ -11,6 +11,7 @@ pub(crate) struct Cop0 {
     pub(crate) epc: VirtualAddress,
     pub(crate) count_offset: u32,
     pub(crate) compare: u32,
+    pub(crate) config: u32,
     pub(crate) watch_lo: u32,
     pub(crate) watch_hi: u8,
     pub(crate) tlb: Tlb,
@@ -27,6 +28,7 @@ impl Default for Cop0 {
             epc: VirtualAddress(0),
             count_offset: 0,
             compare: 0,
+            config: Self::CONFIG_FIXED | 2,
             watch_lo: 0,
             watch_hi: 0,
             tlb: Tlb::default(),
@@ -47,6 +49,8 @@ impl Cop0 {
     const SOFTWARE_PENDING: u32 = 3 << 8;
     const TIMER_PENDING: u32 = 1 << 15;
     const BD: u32 = 1 << 31;
+    const CONFIG_FIXED: u32 = 0x7006_e460;
+    const CONFIG_BE_EP: u32 = 0x0f00_8000;
     const CE: u32 = 3 << 28;
     const EXC_CODE: u32 = 0x1f << 2;
     const CONTEXT_PTE_BASE: u64 = !0x007f_ffff;
@@ -70,6 +74,7 @@ impl Cop0 {
             12 => Some(self.status),
             13 => Some(self.cause),
             14 => Some(self.epc.0 as u32),
+            16 => Some(self.config),
             18 => Some(self.watch_lo),
             19 => Some(u32::from(self.watch_hi)),
             20 => Some(self.xcontext as u32),
@@ -96,12 +101,21 @@ impl Cop0 {
                     (self.cause & !Self::SOFTWARE_PENDING) | (value & Self::SOFTWARE_PENDING)
             }
             14 => self.epc = VirtualAddress(i64::from(value as i32) as u64),
+            16 if value & Self::CONFIG_BE_EP == Self::CONFIG_FIXED & Self::CONFIG_BE_EP
+                && matches!(value & 7, 2 | 3) =>
+            {
+                self.config = Self::CONFIG_FIXED | (value & 15);
+            }
             // Watch match and deferred delivery are not modeled yet.
             18 if value & 3 == 0 => self.watch_lo = value & !7,
             19 => self.watch_hi = value as u8 & 0xf,
             _ => return self.tlb.write_word(register, source),
         }
         true
+    }
+
+    pub(crate) fn cached_kseg0(&self) -> bool {
+        self.config & 7 == 3
     }
 
     pub(crate) fn cop1_usable(&self) -> bool {

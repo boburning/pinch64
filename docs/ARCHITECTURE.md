@@ -362,7 +362,7 @@ vector without attempting the next instruction. A pending delay slot
 records its branch in EPC and sets BD. Entry keeps the pending bits for
 the handler to acknowledge through Cause or Compare. External IRQ
 lines, pipeline timing and simultaneous hardware exceptions, bootstrap
-vectors, caches and privilege changes are outside this profile.
+vectors and privilege changes are outside this profile.
 
 The 32-entry indexed TLB uses the architectural Index, PageMask,
 EntryHi, and EntryLo0/1 fields. TLBWI, TLBR and TLBP operate on guest-installed
@@ -393,6 +393,19 @@ The manual and existing interpreter differ on bit 5 of the selection
 when Wired exceeds 31. There is no qualification for this case or for
 cycle-level TLB hazards.
 
+The kernel and cartridge profiles start with KSEG0 uncached. MFC0
+reads Config, and MTC0 can select K0=2 or K0=3 while retaining big endian
+memory and the standard transfer pattern. A configured KSEG0 instruction
+fetch in RDRAM uses the direct-mapped 16 KiB instruction cache. Its 32-byte
+lines are virtually indexed by bits 13:5 and physically tagged by bits
+31:12. KSEG1 writes update RAM without changing an already cached line.
+CACHE Index Invalidate and Hit Invalidate for cached KSEG0 use the virtual
+index, with Hit Invalidate also comparing the physical tag. Cache fills
+for uncovered instructions or uncovered data accesses are reverted at
+the unsupported boundary. Cycle timing, cached data accesses and TLB
+cacheable mappings remain uncovered. See NEC §5.4.6, §11.2–3 and the
+[pinned uncached-patch probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/icache_functional.rs).
+
 In the BEV-clear profile, a first TLB miss selects the 32-bit refill vector
 at `0xFFFFFFFF80000000`. Invalid and modification faults and a miss under
 EXL select the general vector. All three update BadVAddr, Context,
@@ -407,7 +420,7 @@ their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and
 §6.4.8 and the [pinned exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v9` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v10` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC (u64), Count offset
 (u32), Compare (u32), WatchLo (u32), WatchHi (one byte), HI (u64) and LO
 (u64), all big-endian. The offset is relative to the low
@@ -417,7 +430,11 @@ then the staged entry in EntryHi, EntryLo0, EntryLo1 and PageMask order (BE u64
 and three BE u32s). Each slot in index order has a one-byte presence flag
 and, if present, the entry in the same order. Context and XContext follow
 as two BE u64s, then the 32 raw COP1 registers as BE u64s in index order
-and FCSR (BE u32).
+and FCSR (BE u32). Config (BE u32) follows. Each indexed instruction
+cache line contributes a Valid byte. Valid lines also contribute their
+physical tag (BE u32) and 32 guest-order bytes. Invalid tags and data
+are omitted because the covered instructions cannot observe them.
+An unallocated cache encodes the same way as 512 invalid lines.
 Snapshots preserve every register, including the unused odd registers
 under the FR-clear view.
 
@@ -541,6 +558,19 @@ VMACQ preserves the low accumulator slice. Both instructions shift
 the accumulator right by 17, saturate to a signed halfword, and clear
 the low four destination bits. They preserve the vector flags.
 
+VRCP and VRSQ take a signed halfword directly from the selected VT lane.
+VRCPH and VRSQH return the previous result's high half and latch the
+selected source as the next input's high half. VRCPL and VRSQL combine a
+pending high half with the selected source or use a signed halfword when
+the latch is empty. Any computation clears the pending high half and
+retains its new high output. Reciprocal and reciprocal square root use
+the same latches. All six write one destination lane and copy routed VT
+to the low accumulator. The upper accumulator slices and flags are
+preserved. See the
+[SGI programmer's guide](https://ultra64.ca/files/documentation/silicon-graphics/SGI_Nintendo_64_RSP_Programmers_Guide.pdf#page=76)
+and the
+[pinned divider tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_vmov_vrcp.rs).
+
 VCH writes the high-precision clip conditions to VCC, records sign and
 comparison flags in VCO, and records the opposite-sign sum of minus one
 in VCE. VCL uses those flags to update the relevant VCC half from the
@@ -582,14 +612,16 @@ and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
 SP local memory, scalar and vector state, SP status and semaphore, and any
 pending branch. The fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v19` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v20` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
 one-byte pending-slot flag and, if pending, the BE u16 slot resume PC.
 The 32 vector registers and the high, middle and low accumulator slices
 follow, each as sixteen bytes in guest lane order, then VCO and VCC (BE u16
-each) and VCE (one byte).
+each) and VCE (one byte). The divider fields follow with the high result
+(BE u16), a one-byte pending-input flag, and the pending high input
+(BE u16) when the flag is set.
 It appends the eight PI values as individual bytes in
 ascending register address order.
 
