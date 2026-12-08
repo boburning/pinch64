@@ -735,10 +735,11 @@ and [Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b9
 Covered CACHE operations use the canonical translation and cache effects,
 including the current aliases and before-effect device and address checks.
 
-LL and LLD on cacheable RDRAM load through the data cache, latch LLBit,
-and write physical bits 31:4 to LLAddr. LL sign-extends the loaded word.
-SC and SCD return 1 and store through the data cache when LLBit is set.
-They return 0 without accessing cache data or RAM when LLBit is clear.
+LL and LLD on RDRAM use the translated cache or uncached memory view,
+latch LLBit, and write physical bits 31:4 to LLAddr. LL sign-extends the
+loaded word. SC and SCD return 1 and store through that view when LLBit
+is set. They return 0 without accessing cache data or RAM when LLBit is
+clear.
 The reference translates and checks alignment before testing LLBit,
 as in the NEC SC/SCD operation descriptions. The pinned ares and Gopher64
 interpreters test the bit first. LLAddr is writable diagnostic state
@@ -754,8 +755,12 @@ the pinned ares and Gopher64 interpreters. NEC mentions a reset on
 cache invalidation without specifying the mechanism and leaves
 success after intervening misses unguaranteed. Reservation behavior
 across those boundaries and external device interactions remains
-unqualified. Uncached linked accesses are unavailable. Reference and
-integer IR retire canonical SYNC without a memory or cache effect, as
+unqualified. The [pinned Nemu reverse-endian linked probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/endian_re/mod.rs)
+checks uncached RDRAM loads and conditional stores with the same linked
+and byte-lane behavior as cached RDRAM. NEC leaves uncached linked
+accesses undefined. The uncached path covers installed RDRAM with MI
+Repeat and Upper modes inactive. Reference and integer IR retire
+canonical SYNC without a memory or cache effect, as
 specified for the in-order VR4300. Pending device events retain their
 scheduled retirement boundaries. See NEC §5.4.7 and the SYNC, LL/LLD,
 SC/SCD and ERET operation
