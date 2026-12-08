@@ -410,12 +410,15 @@ move does not appear.
 The workflow reads `PROJECT_TOKEN` from the `project-board` environment, whose
 deployment branches are limited to `main`, so workflows on other branches cannot
 read it. The secret is a classic personal access token from the Project owner with
-only the `project` scope and an expiry date; GitHub Apps and the workflow's own
-token cannot write to a user-owned Project. Do not store it as a repository secret,
-broaden its scopes, or reuse it elsewhere. Each run reports the token's scopes and
-expiry from response headers and warns about extra scopes or an expiry within 14
-days. Before it expires, the owner creates a replacement with the same scope and
-updates the environment secret.
+only the `project` scope; GitHub Apps and the workflow's own token cannot write to
+a user-owned Project. The owner accepted a token without an expiry date (#52)
+to avoid scheduled manual rotation. Its only scope is `project` and only `main`
+workflows can read it, but a leaked copy stays valid until revoked. Do not store
+it as a repository secret, broaden its scopes, or reuse it elsewhere. Each run
+reports the token's scopes and expiry from response headers and warns about extra
+scopes. If a replacement token has an expiry, the run also warns within 14 days of
+it, and the owner replaces the token before then. Revoke and replace the token if
+it may have leaked.
 
 ## Evidence-first work
 
