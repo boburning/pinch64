@@ -91,12 +91,7 @@ impl Default for Rsp {
 
 impl Rsp {
     const PC_MASK: u16 = 0x0ffc;
-    // Eight clear/set pairs in SP_STATUS writes, starting with signal 0.
-    const SIGNAL_COMMANDS: u32 = 0xffff << 9;
-    const IRQ_COMMANDS: u32 = 0x198;
     const STEP_COMMANDS: u32 = 0x60;
-    const STATUS_COMMANDS: u32 =
-        Self::SIGNAL_COMMANDS | Self::IRQ_COMMANDS | Self::STEP_COMMANDS | 7;
     const SP_REGISTER_BASE: u32 = 0x0404_0000;
     const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
     const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
@@ -130,10 +125,8 @@ impl Rsp {
         self.interrupt_pending
     }
 
-    fn write_status(&mut self, commands: u32) -> bool {
-        if commands & !Self::STATUS_COMMANDS != 0 {
-            return false;
-        }
+    fn write_status(&mut self, commands: u32) {
+        // Only bits 24:0 drive commands. RSPQ packs a command tag above them.
         match commands & 3 {
             1 => self.halted = false,
             2 => self.halted = true,
@@ -165,7 +158,6 @@ impl Rsp {
                 _ => {}
             }
         }
-        true
     }
 
     fn read_semaphore(&mut self) -> u32 {
@@ -198,7 +190,7 @@ impl Rsp {
             return false;
         };
         match address {
-            Self::SP_STATUS => return self.write_status(value),
+            Self::SP_STATUS => self.write_status(value),
             Self::SP_SEMAPHORE => self.semaphore = false,
             Self::SP_PC if self.halted => {
                 self.pc = value as u16 & Self::PC_MASK;
