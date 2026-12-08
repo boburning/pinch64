@@ -223,6 +223,17 @@ impl Pi {
         }
     }
 
+    pub(crate) fn read_sram_word(&mut self, address: PhysicalAddress, sram: &[u8]) -> Option<u32> {
+        if !self.dma_idle() || self.pio_write.is_some() {
+            return None;
+        }
+        let range = sram_range(address.0, 4, sram.len())?;
+        self.advance_pio_cursor(address);
+        Some(u32::from_be_bytes(
+            sram[range].try_into().expect("checked PI SRAM word"),
+        ))
+    }
+
     fn offset(physical: PhysicalAddress) -> Option<u32> {
         let address = physical.0;
         if !(0x0460_0000..=0x046f_ffff).contains(&address) || !address.is_multiple_of(4) {

@@ -89,6 +89,98 @@ fn declared_sram_rom(words: &[u32], configuration: u8) -> Vec<u8> {
 }
 
 #[test]
+fn programmed_sram_reads_follow_pi_halfword_lanes_in_each_board() {
+    let pattern = [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0];
+    for (configuration, address) in [
+        (0x30, 0x0800_7ff8u32), // last eight bytes of the single bank
+        (0x40, 0x0808_7ff8),    // last eight bytes of the third bank
+        (0x60, 0x0801_fff8),    // last eight bytes of linear SRAM
+    ] {
+        let mut program = WRITE.to_vec();
+        program[1] = 0x3c11_0000 | (address >> 16);
+        program[2] = 0x3631_0000 | (address & 0xffff);
+        program[14] = 0x3408_0007;
+        program.resize(75, 0); // one address phase plus four Domain 2 halfwords
+        let pio_start = program.len() as u64;
+        program.extend([
+            0x3c09_0000 | ((address | 0xa000_0000) >> 16),
+            0x3529_0000 | (address & 0xffff),
+            0x3c0a_a460, // t2 = PI registers
+            0x8d30_0000, // lw s0, first four bytes
+            0x8d51_0004, // s1 = cursor after the word
+            0x9532_0002, // lhu s2, the CPU extracts lanes 2 and 3 of the PI word
+            0x8d53_0004, // s3 = cursor after the halfword
+            0x9134_0003, // lbu s4, same bus halfwords with the last lane selected
+            0x8d55_0004, // s5 = cursor after the byte
+        ]);
+        let end = program.len() as u64;
+        program.push(0x9520_0006); // its second bus halfword would leave the SRAM window
+        let cartridge =
+            CartridgeImage::from_bytes(declared_sram_rom(&program, configuration)).unwrap();
+        let mut machine = Machine::load_cartridge_test_program(cartridge, ENTRY).unwrap();
+        fill_input(&mut machine, &pattern);
+        run(&mut machine, pio_start);
+        let boundary = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            machine.restore(&boundary);
+            run(&mut machine, end - pio_start);
+            let cpu = machine.observe_cpu();
+            for (register, expected) in [
+                (16, 0x1234_5678),
+                (17, u64::from(address + 4)),
+                (18, 0x9abc),
+                (19, u64::from(address + 6)),
+                (20, 0xbc),
+                (21, u64::from(address + 6)),
+            ] {
+                assert_eq!(cpu.register(register), Some(expected), "r{register}");
+            }
+            let current = machine.state_digest();
+            assert_eq!(
+                request(&mut machine, 1),
+                RunReport {
+                    exit: ExecutionExit::UnsupportedAddress {
+                        address: VirtualAddress(((address + 6) | 0xa000_0000) as i32 as i64 as u64),
+                        access: Access::Load,
+                    },
+                    retired: 0,
+                }
+            );
+            assert_eq!(machine.state_digest(), current);
+            assert_eq!(*digest.get_or_insert(current), current);
+        }
+    }
+}
+
+#[test]
+fn programmed_sram_load_during_dma_preserves_the_pending_transfer() {
+    let program = [
+        WRITE.as_slice(),
+        &[
+            0x3c09_a800, // t1 = configured SRAM
+            0x8d22_0100, // lw v0, during the pending SRAM DMA
+        ],
+    ]
+    .concat();
+    let mut machine = load_sram(&program, 0x76);
+    fill_input(&mut machine, &[0x34; LENGTH]);
+    run(&mut machine, REQUEST + 1);
+    let state = machine.state_digest();
+    assert_eq!(
+        request(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a800_0100),
+                access: Access::Load,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), state);
+}
+
+#[test]
 fn linear_sram_transfers_cross_internal_boundaries_and_resume_the_pending_tail() {
     // The SummerCart64 unbanked decode uses a contiguous 128 KiB aperture.
     // A transfer at $7ff8 crosses both a PI timing page and the 32 KiB

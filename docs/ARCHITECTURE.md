@@ -1355,8 +1355,12 @@ committed buffers and prevents later buffers from committing.
 Idle PI_RD_LEN reads `0x7f`, and reverse DMA advances both address
 cursors as in the pinned Mupen64Plus comparator. The pinned ares model
 retains its reverse starting cursors and handles odd lengths differently.
-`cartridge_sram` exposes committed bytes for the 32 KiB board. Direct CPU
-bus accesses and additional aliases remain outside this profile. See
+`cartridge_sram` exposes committed bytes for the 32 KiB board. Uncached
+CPU word, halfword and byte loads through the idle PI read SRAM using the
+same board ranges as DMA. The complete PI word must fit the selected
+range. The CPU extracts its original lanes and PI_CART_ADDR advances
+past the two bus halfwords. Programmed writes and additional aliases
+remain outside this profile. See
 the [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763),
 [libdragon DMA directions](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/dma.c),
 [ares SRAM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp),
