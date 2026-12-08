@@ -298,6 +298,28 @@ reference core, and reports one explicit outcome per case in text or the stable
 exit status, and compatibility rules. A case README owns the derivation of its
 expected values; never regenerate them from Pinch64 output.
 
+### paraLLEl-RDP fixtures
+
+```sh
+git submodule update --init third_party/parallel-rdp-standalone
+cargo test --locked -p pinch64-rdp -- --nocapture
+```
+
+`crates/pinch64-rdp` builds the pinned paraLLEl-RDP export with the host C++17
+compiler and loads Vulkan at run time. It is outside the workspace's default
+members and nothing depends on it, so plain `cargo build`/`cargo test` need no
+submodule or Vulkan; `--workspace` and `-p pinch64-rdp` include it. The fixtures
+need a real Vulkan device and fail when none is available. On Debian/Ubuntu,
+`libvulkan1` and `mesa-vulkan-drivers` supply the loader and Mesa lavapipe, a
+CPU implementation; a GPU driver serves the same purpose. Each fixture prints
+the executing device and driver. Lavapipe results are real Vulkan execution of
+the upstream shaders, not GPU qualification.
+
+`tests/fill.rs` and `tests/vi_scanout.rs` derive their expectations from the
+N64brew revisions cited in each file, not from renderer output. The
+[integration record](DEPENDENCIES.md#parallel-rdp-integration) lists the
+reused upstream facilities, evidence and open gaps.
+
 ### Instructions, capabilities, and handoff
 
 AGENTS.md remains the shared policy. CLAUDE.md imports it using the supported

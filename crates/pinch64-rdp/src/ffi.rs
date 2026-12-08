@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Declarations matching `native/shim.h`. Safety obligations are stated there
+//! and at each call site in `lib.rs`.
+
+use std::ffi::c_char;
+
+pub(crate) const OK: i32 = 0;
+pub(crate) const LOADER_UNAVAILABLE: i32 = 1;
+pub(crate) const NO_DEVICE: i32 = 2;
+pub(crate) const DEVICE_UNSUPPORTED: i32 = 3;
+pub(crate) const ALLOCATION_FAILED: i32 = 4;
+pub(crate) const INVALID_ARGUMENT: i32 = 6;
+
+#[repr(C)]
+pub(crate) struct Rdp {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+pub(crate) struct DeviceInfo {
+    pub api_version: u32,
+    pub driver_version: u32,
+    pub vendor_id: u32,
+    pub device_id: u32,
+    pub device_type: u32,
+    pub driver_id: u32,
+    pub rdram_imported: u32,
+    pub reserved: u32,
+    pub import_alignment: u64,
+    pub device_name: [c_char; 256],
+    pub driver_name: [c_char; 256],
+    pub driver_info: [c_char; 256],
+}
+
+impl DeviceInfo {
+    pub(crate) fn zeroed() -> Self {
+        Self {
+            api_version: 0,
+            driver_version: 0,
+            vendor_id: 0,
+            device_id: 0,
+            device_type: 0,
+            driver_id: 0,
+            rdram_imported: 0,
+            reserved: 0,
+            import_alignment: 0,
+            device_name: [0; 256],
+            driver_name: [0; 256],
+            driver_info: [0; 256],
+        }
+    }
+}
+
+unsafe extern "C" {
+    pub(crate) fn p64_rdp_create(
+        rdram: *mut std::ffi::c_void,
+        rdram_size: usize,
+        rdram_alignment: usize,
+        hidden_rdram_size: usize,
+        out: *mut *mut Rdp,
+        info: *mut DeviceInfo,
+    ) -> i32;
+    pub(crate) fn p64_rdp_destroy(rdp: *mut Rdp);
+    pub(crate) fn p64_rdp_enqueue(rdp: *mut Rdp, words: *const u32, num_words: u32) -> i32;
+    pub(crate) fn p64_rdp_begin_host_access(rdp: *mut Rdp) -> i32;
+    pub(crate) fn p64_rdp_end_host_access(rdp: *mut Rdp) -> i32;
+    pub(crate) fn p64_rdp_read_hidden_rdram(rdp: *mut Rdp, out: *mut u8, size: usize) -> i32;
+    pub(crate) fn p64_rdp_set_vi_register(rdp: *mut Rdp, reg: u32, value: u32) -> i32;
+    pub(crate) fn p64_rdp_scanout(
+        rdp: *mut Rdp,
+        out_rgba: *mut u8,
+        capacity: usize,
+        width: *mut u32,
+        height: *mut u32,
+    ) -> i32;
+}

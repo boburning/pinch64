@@ -1,0 +1,12 @@
+[package]
+name = "pinch64-rdp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "paraLLEl-RDP integration boundary for Pinch64"
+build = "build.rs"
+links = "pinch64_parallel_rdp"
+
+[build-dependencies]
+cc = { version = "1.2", features = ["parallel"] }

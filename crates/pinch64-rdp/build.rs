@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Builds the pinned paraLLEl-RDP standalone export and the Pinch64 C ABI shim.
+//!
+//! The source and include lists come from upstream's own `config.mk`, so a pin
+//! update follows the exported manifest instead of a second hand-kept list.
+
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+const UPSTREAM: &str = "../../third_party/parallel-rdp-standalone";
+const PREFIX: &str = "$(PARALLEL_RDP_IMPLEMENTATION)/";
+
+fn main() {
+    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets this"));
+    let upstream = manifest.join(UPSTREAM);
+    let config = upstream.join("config.mk");
+    let config_text = fs::read_to_string(&config).unwrap_or_else(|error| {
+        panic!(
+            "cannot read {}: {error}. Fetch the pinned source with \
+             `git submodule update --init third_party/parallel-rdp-standalone`.",
+            config.display()
+        )
+    });
+    // Cargo scans a directory recursively, covering headers, the shader bank, COMMIT
+    // and sources added to the wildcard directory by a pin update.
+    println!("cargo:rerun-if-changed={}", upstream.display());
+    println!("cargo:rerun-if-changed=native/shim.cpp");
+    println!("cargo:rerun-if-changed=native/shim.h");
+
+    let cxx_sources = make_list(&config_text, "PARALLEL_RDP_SOURCES_CXX", &upstream);
+    let c_sources = make_list(&config_text, "PARALLEL_RDP_SOURCES_C", &upstream);
+    let includes = make_list(&config_text, "PARALLEL_RDP_INCLUDE_DIRS", &upstream);
+    assert!(
+        cxx_sources.len() > 10 && c_sources.len() == 1 && includes.len() == 5,
+        "unexpected paraLLEl-RDP config.mk layout: {} C++ sources, {} C sources, {} include dirs",
+        cxx_sources.len(),
+        c_sources.len(),
+        includes.len()
+    );
+
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let mut c = cc::Build::new();
+    c.files(&c_sources).includes(&includes).warnings(false);
+    let mut cxx = cc::Build::new();
+    cxx.cpp(true)
+        .std("c++17")
+        .files(&cxx_sources)
+        .file("native/shim.cpp")
+        .includes(&includes)
+        .include("native")
+        // Upstream code is compiled as exported; its warnings are not Pinch64 diagnostics.
+        .warnings(false);
+    if target_os == "windows" {
+        c.define("VK_USE_PLATFORM_WIN32_KHR", None);
+        cxx.define("VK_USE_PLATFORM_WIN32_KHR", None);
+    }
+    c.compile("pinch64_volk");
+    cxx.compile("pinch64_parallel_rdp");
+
+    // config.mk: -pthread, plus -ldl off Windows (volk loads the Vulkan loader at run time).
+    if target_os == "windows" {
+        println!("cargo:rustc-link-lib=winmm");
+    } else {
+        println!("cargo:rustc-link-lib=pthread");
+        if target_os != "android" {
+            println!("cargo:rustc-link-lib=dl");
+        }
+    }
+}
+
+/// Collects one Make variable's continued value, expanding the source wildcard.
+fn make_list(config: &str, variable: &str, upstream: &Path) -> Vec<PathBuf> {
+    let mut lines = config.lines();
+    let mut value = String::new();
+    for line in lines.by_ref() {
+        if let Some(rest) = line.trim_start().strip_prefix(variable)
+            && let Some(rest) = rest.trim_start().strip_prefix(":=")
+        {
+            value.push_str(rest);
+            break;
+        }
+    }
+    let mut continued = value.trim_end().ends_with('\\');
+    while continued {
+        let Some(line) = lines.next() else { break };
+        value.push(' ');
+        value.push_str(line);
+        continued = line.trim_end().ends_with('\\');
+    }
+    let mut paths = Vec::new();
+    for token in value.split_whitespace() {
+        let token = token.trim_start_matches("-I");
+        // `$(wildcard` opens a function whose pattern is the next token.
+        if token == "$(wildcard" {
+            continue;
+        }
+        let token = token.trim_end_matches(')');
+        let Some(relative) = token.strip_prefix(PREFIX) else {
+            continue;
+        };
+        if let Some(directory) = relative.strip_suffix("/*.cpp") {
+            let mut found: Vec<_> = fs::read_dir(upstream.join(directory))
+                .expect("wildcard directory exists")
+                .map(|entry| entry.expect("readable directory").path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "cpp"))
+                .collect();
+            found.sort();
+            paths.extend(found);
+        } else {
+            paths.push(upstream.join(relative));
+        }
+    }
+    paths
+}

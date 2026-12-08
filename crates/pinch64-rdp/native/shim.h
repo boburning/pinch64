@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Narrow C ABI between Pinch64 and the pinned paraLLEl-RDP CommandProcessor.
+// All functions are called from one owning thread; none of them throws.
+
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct p64_rdp p64_rdp;
+
+enum p64_rdp_status
+{
+	P64_RDP_OK = 0,
+	P64_RDP_LOADER_UNAVAILABLE = 1,
+	P64_RDP_NO_DEVICE = 2,
+	P64_RDP_DEVICE_UNSUPPORTED = 3,
+	P64_RDP_ALLOCATION_FAILED = 4,
+	P64_RDP_INTERNAL_ERROR = 5,
+	P64_RDP_INVALID_ARGUMENT = 6
+};
+
+struct p64_rdp_device_info
+{
+	uint32_t api_version;
+	uint32_t driver_version;
+	uint32_t vendor_id;
+	uint32_t device_id;
+	uint32_t device_type;
+	uint32_t driver_id;
+	// 1 when upstream's RDRAM mapping is the caller's allocation (imported with
+	// VK_EXT_external_memory_host), 0 when upstream mirrors RDRAM in its own buffer.
+	uint32_t rdram_imported;
+	uint32_t reserved;
+	uint64_t import_alignment;
+	char device_name[256];
+	char driver_name[256];
+	char driver_info[256];
+};
+
+// `rdram` must stay valid, unmoved and otherwise unaccessed except between
+// p64_rdp_begin_host_access and p64_rdp_end_host_access until p64_rdp_destroy.
+// `rdram_size` must be a power of two; the allocation must cover it rounded up
+// to `rdram_alignment`, and `rdram` must be aligned to it.
+int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
+                   p64_rdp **out, struct p64_rdp_device_info *info);
+void p64_rdp_destroy(p64_rdp *rdp);
+
+// Enqueues one complete RDP command: an even count of 2 to 44 words (two per 64-bit
+// command doubleword). Opcodes 0x00-0x07 are rejected: upstream reserves 0x01-0x04 for
+// host meta-operations, and the guest-visible NOPs must not reach them.
+int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num_words);
+
+// Waits until every enqueued command has completed and its RDRAM writes are
+// visible in the host buffer, then permits host reads and writes of RDRAM.
+int p64_rdp_begin_host_access(p64_rdp *rdp);
+// Publishes host RDRAM writes before further commands.
+int p64_rdp_end_host_access(p64_rdp *rdp);
+
+// Copies hidden RDRAM (one byte of coverage/"9th bit" data per RDRAM halfword
+// in upstream's representation) after a full wait.
+int p64_rdp_read_hidden_rdram(p64_rdp *rdp, uint8_t *out, size_t size);
+
+// VI register indices follow RDP::VIRegister.
+int p64_rdp_set_vi_register(p64_rdp *rdp, unsigned reg, uint32_t value);
+
+// Synchronously scans out with upstream default options; `out_rgba` receives
+// width * height RGBA8 pixels when `capacity` bytes suffice.
+int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity, unsigned *width, unsigned *height);
+
+#ifdef __cplusplus
+}
+#endif

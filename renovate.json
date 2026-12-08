@@ -1,7 +1,10 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
-  "enabledManagers": ["cargo", "rust-toolchain", "github-actions"],
+  "enabledManagers": ["cargo", "rust-toolchain", "github-actions", "git-submodules"],
+  "git-submodules": {
+    "enabled": true
+  },
   "automerge": false,
   "rebaseWhen": "conflicted",
   "timezone": "America/New_York",
