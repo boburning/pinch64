@@ -6,9 +6,9 @@ execution, and one shared core for desktop, Android, libretro, and headless tool
 **Status: in development.** M1 diagnostics are in place, with Android
 qualification in verification; M2 machine coherence and M3 execution work are
 under way. The [Project board](https://github.com/users/boburning/projects/3)
-shows current work. `Required` CI builds, lints and tests the workspace, runs the paraLLEl-RDP
-fixtures on a Vulkan device, and checks dependency policy; it does not establish
-game compatibility.
+shows current work. `Required` CI builds, lints and tests the workspace, runs
+the paraLLEl-RDP fixtures on a Vulkan device, and checks dependency policy; it
+does not establish game compatibility.
 
 [Project board](https://github.com/users/boburning/projects/3) ·
 [Implementation issues](https://github.com/boburning/pinch64/issues) ·

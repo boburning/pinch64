@@ -46,7 +46,8 @@ live status. Do not maintain a competing Markdown backlog.
 
 [Setup and checks](docs/DEVELOPMENT.md#bootstrap-and-build-inputs) lists the
 pinned toolchain, native prerequisites, and commands. The `Required` check runs
-them on every PR; a green check is merge evidence, not emulator validation.
+the formatting, lint, build, test, and dependency-policy checks on every PR; a
+green check is merge evidence, not emulator validation.
 
 Follow the [testing strategy](docs/TESTING.md). Add the smallest meaningful check
 for a real behavior or failure risk. Preserve independent expected results and
