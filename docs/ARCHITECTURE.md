@@ -601,8 +601,18 @@ aliases because a branch retried after an exception may observe the new
 register value. The [pinned JALR probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/jr_and_jalr.rs#L148-L216)
 and [BGEZAL probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/conditionals.rs#L98-L146)
 anchor the VR4300-specific behavior. The [pinned ares interpreter](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
-agrees on source ordering for these two forms. The other REGIMM
-link-source aliases and branch-in-slot cases remain uncovered.
+agrees on source ordering for these two forms. In the full CPU profile,
+J, JAL, JR and JALR in a live delay slot leave the scheduled outer
+destination in place when it differs from the slot's sequential successor.
+Inner JAL and JALR write that destination plus four to the link register.
+The [pinned J and JAL probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/j_and_jal.rs)
+and [pinned JR and JALR probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/jr_and_jalr.rs)
+exercise this sequence. [Pinned Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs)
+distinguishes taken and untaken outer branches. A slot whose recorded
+successor equals sequential flow remains uncovered, since this record
+cannot distinguish a true fall-through from a taken branch to the same
+address. Other REGIMM link-source aliases and relative branches in delay
+slots remain uncovered.
 
 #### Translation, caches and reservations
 
