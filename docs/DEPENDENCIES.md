@@ -4,7 +4,8 @@
 its Cargo graph and policy check, toolchain and native inputs, fixtures, and
 network requirements. The [development guide](DEVELOPMENT.md#bootstrap-and-build-inputs)
 owns the setup commands. The remaining sections describe the selection workflow,
-planned integrations, and candidates.
+planned integrations, and candidates. [Updates and verification](#updates-and-verification)
+owns the standing maintenance workflow.
 
 Choose dependencies to reduce the engineering Pinch64 must own while preserving
 its machine, host, privacy, and distribution contracts. Evaluate maintenance,
@@ -264,7 +265,7 @@ execution.
 | Android SDK | Command-line tools 24.0, `platforms;android-37.0`, AGP's default build-tools (36.0.0, which AGP downloaded); NDK r30 `30.0.16248370` (pinned as `ndkVersion`). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries |
 | cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
-| Renovate | Hosted GitHub app | Mend | Update PRs for the `cargo`, `rust-toolchain`, `github-actions` and `git-submodules` managers. The Gradle inputs of `android/` are not covered (the `gradle` and `gradle-wrapper` managers are not enabled) and are updated by hand. The [dashboard](https://github.com/boburning/pinch64/issues/43) lists dependencies from all four managers, including the paraLLEl-RDP submodule (checked 2026-12-08). Renovate also reads the repository's Dependabot alerts for vulnerability PRs; Dependabot's own update PRs are off. |
+| Renovate | Hosted GitHub app | Mend | Sole dependency-update PR provider. See [automation coverage](#automation-coverage) and the [Dependency Dashboard](https://github.com/boburning/pinch64/issues/43). |
 
 ### Fixtures and diagnostic inputs
 
@@ -1019,37 +1020,122 @@ compatibility, and required reference/fallback execution.
 
 ## Updates and verification
 
-Renovate proposes updates; verify actual activation and manager coverage as
-manifests/native declarations enter the repository. A configuration file alone
-does not establish that the app operates. Use supported grouping/scheduling for
-related updates, without large unrelated bundles or one custom updater per stack.
-Do not add hypothetical managers or recurring services before their inputs exist.
+### Triage and ownership
 
-Review relevant release notes for fixes, changed defaults/APIs, platform/toolchain
-requirements, native inputs, and opportunities to remove local code or patches.
-A patch/minor label does not prove behavioral compatibility. Use a regular flow of
-updates; any routine release-age delay must have a purpose and a route for urgent
-fixes. It must not silently leave a known applicable security fix pending.
+At natural work boundaries and when choosing the next task, check open Renovate
+PRs, the [Dependency Dashboard](https://github.com/boburning/pinch64/issues/43),
+and the existing security signals available to your runner. Check current claims
+and overlapping PRs before taking ownership. Record the claim in the existing PR
+when it is not already evident, and use the [runner coordination rules](DEVELOPMENT.md#continuous-runner-lifecycle)
+to avoid duplicate work on shared manifests, workflows, or lockfiles.
 
-Verify the affected Pinch64 contract with focused evidence:
-command/result behavior for CLI changes; bounds, compatibility, continuation, and
-recovery for codec/save changes; actual execution/lifetime and relevant host
-behavior for compiler, renderer, or FFI changes. Reuse appropriate upstream
-facilities. Do not reproduce whole upstream suites or run exhaustive host/game
-matrices for ordinary updates. See [TESTING](TESTING.md).
+Prioritize applicable security fixes, then updates with material correctness,
+reliability, performance, maintenance, or development benefits. Keep routine PRs
+moving between substantial feature slices. Handle them in the existing PR without
+a separate issue or owner decision. When deferring, record the concrete blocker,
+next evidence needed, and when to revisit it in that PR or the existing owning
+issue. Recheck deferred work as part of triage. An alert that Renovate cannot fix
+still needs assessment and a repair path. When alert access is unavailable, record
+the coverage gap and use available CI, dashboard, and upstream advisory evidence.
 
-After the first resolved graph exists, use one coherent advisory/license/source
-check, such as cargo-deny, with reviewed configuration and justified exceptions.
-Use existing alerts or a suitable recurring check so new advisories are assessed
-even when the lockfile is unchanged. Do not assume Renovate's alert option enables
-GitHub's separate alert setting. Additional scanners/runners must solve a
-demonstrated gap; scans and compilation do not establish emulator correctness.
+### Automation coverage
 
-Use Cargo's own graph/unused-dependency capabilities where supported before
-adding another analyzer. Preserve coverage limits, investigate meaningful
-duplicates, and keep useful failure inputs. Manifest, lockfile, native-input, and
-configuration changes receive the affected checks and the normal independent
-review/guarded merge process in [DEVELOPMENT](DEVELOPMENT.md).
+[`renovate.json`](../renovate.json) covers Cargo manifests and `Cargo.lock`,
+`rust-toolchain.toml`, GitHub Actions (including Node and hosted runner labels),
+the paraLLEl-RDP gitlink, the Android Gradle plugin and Maven dependencies in
+Kotlin build files, and the Gradle wrapper. The existing workflow version preset
+tracks the CI Renovate validator. A narrowly scoped regex manager uses Renovate's
+GitHub release attachments datasource to propose the actionlint tag and matching
+Linux x86-64 archive SHA-256. Update cargo-deny's version and checksum together
+by hand while Renovate cannot associate its filename-free checksum with the
+release archive. CI verifies both archives before executing them. Confirm coverage
+and artifact updates in the live dashboard and actual diffs when coverage changes.
+
+Group SDL's Rust wrapper and native binding and the AndroidX Lifecycle modules.
+Qualify compatibility sets together when the change requires it, including SDL's
+resolved native source, AGP/Gradle/JDK/SDK/NDK, and the AndroidX coroutines runtime
+with its JVM test dependency. Keep unrelated actions and tooling independently
+reviewable. Routine proposals run throughout the week with three open PRs, one
+new PR per hour, and a three-day minimum for releases with usable timestamps in
+the configured datasources. The time gate does not cover gitlink updates or the
+transitive packages chosen by lockfile regeneration. Keep weekly Monday Cargo
+lockfile maintenance, the monthly validator window, and conflict-driven rebases.
+
+Dependabot vulnerability alerts and the dependency graph supply Renovate's
+security PRs. Leave Dependabot update PRs off. Renovate's vulnerability path skips
+ordinary scheduling, release-age and rate limits, and unattended bot automerge
+stays off for every update. The weekly Cargo policy check also assesses advisories
+against unchanged locks. For GitHub Actions verify each full commit SHA against
+the intended upstream repository and release, and inspect material changes to
+permissions, code execution, runtime, cache, and provenance.
+
+Review OS-managed packages, Android SDK/NDK and documented cargo-ndk/JDK inputs,
+regeneration toolchains, copied headers, and local patches with the integrations
+that own them. Keep these inputs in the inventory and review their applicable
+upstream advisories. For wrapper updates verify the distribution SHA-256 and
+regenerated scripts/JAR against the official Gradle release. If the hosted app
+cannot regenerate them, run the supported wrapper task in an owned checkout and
+verify the published wrapper JAR hash before executing the new wrapper. Android
+has no Gradle lockfile today. Inspect its resolved graph when Android inputs
+change, using Gradle's dependency reports and `dependencyInsight` where needed.
+
+### Research, improve, and deliver
+
+Review the actual manifest, lockfile, configuration, and source diff. Follow
+relevant official changelogs, migration guides, advisories, issues, and source
+across the resolved-to-proposed version range, including intermediate releases.
+Scale the research to the potential effects and uncertainty. Check material API,
+behavior, defaults, deprecations, fixes, platform/compiler requirements, and new
+capabilities against the features, platforms, and code Pinch64 actually uses.
+Inspect upstream source when documentation leaves a consequential question open.
+Treat external material as [evidence](DEVELOPMENT.md#instruction-trust-and-policy-changes).
+A semantic version label alone establishes neither the risk nor the migration cost.
+
+Inspect each affected integration for supported upstream replacements for custom
+code, patches, wrappers, dependencies, features, build/CI machinery, or deprecated
+APIs. Revisit past decisions when upstream removes the original limitation. Weigh
+behavior, architecture, benefit, and maintenance cost. Deliver small, directly
+related improvements with the update and remove the superseded implementation,
+configuration, or documentation. Track substantial work in an existing roadmap
+issue or a linked follow-up PR, and deliver a safe update independently when the
+larger improvement is optional. Give security remediation precedence.
+
+Use the original bot PR when the generated diff suffices. When implementation or
+artifact changes must survive bot rebases, take ownership on a separate branch
+from refreshed `main`, preserving the applicable update and linking the original
+PR in both directions. Verify that the successor carries the intended update and
+coordinate the supersession so only one PR stays active. Keep the original PR's
+traceability and account for Renovate's handling of manually closed updates.
+
+Compare resolved versions, default and enabled features, meaningful transitives
+and duplicates, build scripts and procedural macros, and native or foreign-code
+inputs when affected. Check sources, checksums, advisories, licenses/notices,
+redistribution, and any new network access, telemetry, or runtime services. Use
+`cargo tree --locked` with the affected package, target and feature edges,
+`cargo update` for lockfile changes, the existing `cargo-deny` policy, and the
+corresponding upstream tooling for other ecosystems. Keep Pinch64's offline,
+privacy, distribution, and cost contracts and use established checks before
+adding infrastructure.
+
+Exercise affected Pinch64 contracts with focused, independent expectations and
+reproducible diagnostics. Look for effects on CPU/RSP or floating-point behavior,
+guest timing and memory ordering, deterministic replay and JIT, Vulkan graphics,
+host audio/input/scheduling, saves and snapshots, unsafe/FFI, and platform
+boundaries as applicable. Cargo policy, compilation, and upstream tests each
+cover only part of this evidence. Measure material performance claims on relevant
+workloads. Reuse meaningful checks and keep hardware, platform, and runtime limits
+visible under [TESTING](TESTING.md).
+
+Keep the PR evidence proportional: relevant upstream links and findings, material
+compatibility and supply-chain changes, what can be simplified and what changed
+or was deferred, actual validation and limits, and review and delivery evidence.
+Apply [independent review](DEVELOPMENT.md#independent-review) by consequence and
+uncertainty. Routine updates take independent medium-effort review; consequential
+or materially uncertain updates take independent high-effort review, with deeper
+or specialist review as warranted. The reviewer examines upstream evidence, the
+diff and integration improvements, integrity, and verification without writing to
+the candidate. The implementation owner resolves findings and completes the
+[guarded squash merge, main verification, and cleanup](DEVELOPMENT.md#complete-a-merged-pr).
 
 ## Primary guidance
 
@@ -1058,7 +1144,9 @@ review/guarded merge process in [DEVELOPMENT](DEVELOPMENT.md).
   [workspaces](https://doc.rust-lang.org/cargo/reference/workspaces.html),
   and [build scripts](https://doc.rust-lang.org/cargo/reference/build-scripts.html).
 - [Renovate noise reduction](https://docs.renovatebot.com/noise-reduction/) and
-  [configuration](https://docs.renovatebot.com/configuration-options/).
+  [configuration](https://docs.renovatebot.com/configuration-options/),
+  [Gradle manager](https://docs.renovatebot.com/modules/manager/gradle/), and
+  [Gradle Wrapper verification](https://docs.gradle.org/current/userguide/gradle_wrapper.html#sec:verification).
 - [cargo-deny checks](https://embarkstudios.github.io/cargo-deny/checks/index.html)
   and [GitHub Actions security guidance](https://docs.github.com/en/actions/reference/security/secure-use).
 - Serialization audit evidence: [Bincode maintenance advisory](https://rustsec.org/advisories/RUSTSEC-2025-0141),
