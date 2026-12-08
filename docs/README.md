@@ -8,7 +8,7 @@ records accepted choices and open experiments.
 
 | Task | Start here |
 | --- | --- |
-| Select, claim or resume work | [Work tracking](DEVELOPMENT.md#work-tracking-and-integration), [runner lifecycle](DEVELOPMENT.md#continuous-runner-lifecycle) |
+| Select, claim or resume work | [Work tracking](DEVELOPMENT.md#work-tracking-and-integration), [labels and status requests](DEVELOPMENT.md#labels-and-issue-metadata), [runner lifecycle](DEVELOPMENT.md#continuous-runner-lifecycle) |
 | Build from a fresh checkout | [Build inputs](DEVELOPMENT.md#bootstrap-and-build-inputs), [portable proof](DEVELOPMENT.md#m0-proof-from-a-fresh-cloud-checkout) |
 | Change CPU, translation or cache behavior | [Kernel CPU](ARCHITECTURE.md#kernel-address-error-test-profile), [TLB and caches](ARCHITECTURE.md#translation-caches-and-reservations), [execution engines](ARCHITECTURE.md#memory-code-and-execution) |
 | Change boot or device behavior | [Boot](ARCHITECTURE.md#cartridge-ipl3-handoff), [cartridge bus and devices](ARCHITECTURE.md#direct-cartridge-execution-test), [device section links](ARCHITECTURE.md#modeled-machine-profiles) |

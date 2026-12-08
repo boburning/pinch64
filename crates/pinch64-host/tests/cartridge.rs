@@ -625,15 +625,19 @@ fn launch_hardware_adds_rdram_and_the_viewer_and_survives_reset() {
         assert_eq!(session.hardware(), hardware);
     }
 
-    // The default console has neither: the 7 MiB store stops the guest.
+    // The default console has neither. No device answers at 7 MiB, so the
+    // store is dropped, and no board receives the text.
     let mut base = CartridgeSession::boot(image, None).unwrap();
-    assert!(matches!(
-        base.run_field(ControllerState::default()),
-        CartridgeField::Halted(Halt::Machine(ExecutionExit::UnsupportedAddress {
-            address: VirtualAddress(0xffff_ffff_a070_0000),
-            access: Access::Store,
-        }))
-    ));
+    for _ in 0..3 {
+        assert_eq!(
+            base.run_field(ControllerState::default()),
+            CartridgeField::NoField
+        );
+    }
+    assert_eq!(
+        base.machine().observe_word(PhysicalAddress(0x0070_0000)),
+        None
+    );
     assert!(base.take_is_viewer_output().bytes.is_empty());
 }
 

@@ -641,18 +641,12 @@ fn unqualified_controls_and_out_of_range_transfers_stop_before_effects() {
     outside.store(T1, 0x04, 0x0040_0008);
     assert_unsupported_store(&outside, 0xffff_ffff_a410_0004);
 
-    // DPC_CLOCK needs cycle timing.
-    let mut clock = Program::new();
-    clock.lw(T1, 0x10);
-    let mut machine = clock.machine();
-    retire_all_but_last(&mut machine, clock.words.len() - 1);
-    assert_eq!(
-        run(&mut machine, 1).exit,
-        ExecutionExit::UnsupportedAddress {
-            address: VirtualAddress(0xffff_ffff_a410_0010),
-            access: Access::Load,
-        }
-    );
+    // The four counters remain read-only.
+    for address in [0x10, 0x14, 0x18, 0x1c] {
+        let mut counter = Program::new();
+        counter.store(T1, address, 1);
+        assert_unsupported_store(&counter, 0xffff_ffff_a410_0000 + u64::from(address));
+    }
 }
 
 #[test]

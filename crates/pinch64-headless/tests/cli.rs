@@ -368,14 +368,17 @@ fn cartridge_run_services_a_session_with_launch_hardware() {
     let payload = [
         0x0000_000du32, // BREAK if execution starts at the segment base
         0x3c08_a070,    // lui t0, $a070 (uncached 7 MiB)
-        0xad00_0000,    // sw zero, 0(t0)
-        0x3c08_b3ff,    // lui t0, $b3ff
         0x3c09_6869,    // lui t1, "hi"
-        0xad09_0020,    // sw t1, $20(t0)
-        0x3c0b_a460,    // lui t3, $a460 (PI)
-        0x8d6a_0010,    // lw t2, $10(t3): PI_STATUS
-        0x314a_0003,    // andi t2, t2, 3
-        0x1540_fffd,    // bnez t2, the PI_STATUS load
+        0xad09_0000,    // sw t1, 0(t0)
+        0x8d09_0000,    // lw t1, 0(t0): zero where no device answers
+        0x1120_000a,    // beqz t1, the final loop
+        0,
+        0x3c08_b3ff, // lui t0, $b3ff
+        0xad09_0020, // sw t1, $20(t0)
+        0x3c0b_a460, // lui t3, $a460 (PI)
+        0x8d6a_0010, // lw t2, $10(t3): PI_STATUS
+        0x314a_0003, // andi t2, t2, 3
+        0x1540_fffd, // bnez t2, the PI_STATUS load
         0,
         0x240c_0002, // addiu t4, zero, 2
         0xad0c_0014, // sw t4, $14(t0): send two bytes
@@ -404,12 +407,13 @@ fn cartridge_run_services_a_session_with_launch_hardware() {
     assert_eq!(report["expansion_pak"], true);
     assert!(report["fields"].as_array().unwrap().len() < 8);
 
-    // The base console stops at the 7 MiB store, before any text.
+    // On the base console the 7 MiB store is dropped and its readback is
+    // zero, so the guest skips the text and every request runs without it.
     let base = run(&["--is-viewer", "--until-output", "hi"]);
     assert_eq!(base.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&base.stdout).unwrap();
-    assert_eq!(report["halt"]["kind"], "unsupported_address");
-    assert_eq!(report["halt"]["detail"], "Store at 0xFFFFFFFFA0700000");
+    assert_eq!(report["halt"], serde_json::Value::Null);
+    assert_eq!(report["fields"].as_array().unwrap().len(), 8);
     assert_eq!(report["is_viewer"]["output"], "");
     assert_eq!(report["is_viewer"]["output_found"], false);
     assert!(String::from_utf8_lossy(&base.stderr).contains("did not appear"));

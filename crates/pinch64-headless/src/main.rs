@@ -88,8 +88,9 @@ enum CartridgeAction {
     ///
     /// Reports each request's outcome, the retirement total and, with a
     /// renderer, the SHA-256 of the field's scanout as RGB8. Exits 0 when every
-    /// request ran without halting, every --memory range was observable and
-    /// any --scanout file was written; otherwise 1.
+    /// request ran without halting (with --until-output: when the text
+    /// appeared), every --memory range was observable and any --scanout file
+    /// was written; otherwise 1.
     Run {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,

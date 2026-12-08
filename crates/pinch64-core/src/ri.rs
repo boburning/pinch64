@@ -31,6 +31,9 @@ pub(crate) enum RdramMap {
     Linear(usize),
     Chips {
         selected: [Option<u32>; MAX_CHIPS],
+        /// The RI is in its standard chip-bus mode, so memory-space requests
+        /// reach the devices and `selected` names every one that can answer.
+        bus_active: bool,
         current: [u8; MAX_CHIPS],
         time: GuestTime,
     },
@@ -113,6 +116,28 @@ impl RdramMap {
                 .checked_add(length)
                 .is_some_and(|end| end <= REGISTER_APERTURE as usize),
         }
+    }
+
+    /// Whether a memory-space access reaches the RDRAM bus where no device
+    /// answers any of its bytes. Such a read returns zero and a write is
+    /// ignored, as when the boot code probes past the installed modules.
+    /// The RI error flag for the missing acknowledgment is not modeled.
+    pub(crate) fn unanswered(self, physical: PhysicalAddress, length: usize) -> bool {
+        let Self::Chips {
+            selected,
+            bus_active: true,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        let start = physical.0 as usize;
+        length > 0
+            && start
+                .checked_add(length)
+                .is_some_and(|end| end <= REGISTER_APERTURE as usize)
+            && (physical.0 >> CHIP_SHIFT..=(start + length - 1) as u32 >> CHIP_SHIFT)
+                .all(|id| !selected.contains(&Some(id)))
     }
 
     pub(crate) fn covers(self, start: u32, end: u32) -> bool {
@@ -206,6 +231,10 @@ pub(crate) struct RdramInterface {
     current: CurrentControl,
     broadcast_delay: Option<u32>,
     route_chip_data: bool,
+    /// A memory access reached the chip bus without a device acknowledging it.
+    /// The RI's missing-ACK report for it is not modeled, so reading that
+    /// report stops instead of returning the no-error value.
+    unacknowledged: bool,
     // Two 2 MiB devices, or four with the Expansion Pak, in chain order.
     // Entries past `installed` stay at reset and never respond.
     chips: [Chip; MAX_CHIPS],
@@ -222,6 +251,7 @@ impl Default for RdramInterface {
             current: CurrentControl::Unloaded,
             broadcast_delay: None,
             route_chip_data: false,
+            unacknowledged: false,
             chips: [Chip::default(); MAX_CHIPS],
             installed: BASE_CHIPS,
         }
@@ -250,7 +280,8 @@ impl RdramInterface {
         if !self.route_chip_data {
             return RdramMap::Linear(ram_bytes);
         }
-        let selected = if self.chip_bus_active() {
+        let bus_active = self.chip_bus_active();
+        let selected = if bus_active {
             let mut selected = [None; MAX_CHIPS];
             for (slot, chip) in selected.iter_mut().zip(self.installed_chips()) {
                 *slot = chip.enabled().then_some(chip.device_number() >> 1);
@@ -261,6 +292,7 @@ impl RdramInterface {
         };
         RdramMap::Chips {
             selected,
+            bus_active,
             current: self.chips.map(Chip::current),
             time,
         }
@@ -270,11 +302,17 @@ impl RdramInterface {
         self.broadcast_delay.is_some() && self.mode & 3 == 2 && self.select == 0x14
     }
 
+    /// Record a memory access that no chip acknowledged.
+    pub(crate) fn record_unacknowledged(&mut self) {
+        self.unacknowledged = true;
+    }
+
     pub(crate) fn read_word(&self, physical: PhysicalAddress) -> Option<u32> {
         let value = match physical.0 & 0xfff0_001f {
+            0x0470_0008 if self.unacknowledged => return None,
             0x0470_0000 => u32::from(self.mode),
             0x0470_0004 => u32::from(self.config),
-            // Mixed CURRENT_LOAD readback, with no missing ACK in this profile.
+            // Mixed CURRENT_LOAD readback, with no missing ACK recorded.
             0x0470_0008 => u32::from(0x06 | (self.mode & 0x08) | (self.select & 0x10)),
             0x0470_000c => u32::from(self.select),
             0x0470_0010 => self.refresh,
@@ -412,6 +450,9 @@ impl RdramInterface {
         let mut state = [self.mode, self.config, self.select, current, 0, 0, 0, 0];
         state[4..].copy_from_slice(&self.broadcast_delay.unwrap_or_default().to_be_bytes());
         hash.update(state);
+        if self.unacknowledged {
+            hash.update(b"RIACK\0");
+        }
         let chips = self.installed_chips();
         if chips.iter().any(|&chip| chip != Chip::default()) {
             hash.update(b"RICH\0");

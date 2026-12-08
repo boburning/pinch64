@@ -433,6 +433,35 @@ mod rendered {
             assert_eq!(pixel(x, y), [0, 31, 0], "outside at ({x}, {y})");
         }
 
+        // Placement follows the VI timing registers through paraLLEl-RDP's VI at
+        // the pinned 388d70f (`parallel-rdp/video_interface.cpp`, matched there
+        // to its reference renderer): scanout line (V_START - 34) / 2 = 1 shows
+        // framebuffer line 0, (V_END - V_START) / 2 = 237 lines are shown, and an
+        // H_START at the NTSC offset 108 starts the window at column 0. The
+        // blanked columns at the window's edges are not counted, as in
+        // `pinch64-rdp/tests/vi_scanout.rs`. This is renderer reference behavior,
+        // not hardware evidence; it pins that the guest's VI registers reach the
+        // scanout.
+        let black = [0, 0, 0];
+        for x in [0, 320, 639] {
+            assert_eq!(pixel(x, 0), black, "line 0 above V_START at x {x}");
+            assert_eq!(pixel(x, 238), black, "below V_END at x {x}");
+            assert_eq!(pixel(x, 239), black, "below V_END at x {x}");
+        }
+        for y in [1, 120, 237] {
+            for x in [16, 624] {
+                assert_eq!(pixel(x, y), [0, 31, 0], "shown at ({x}, {y})");
+            }
+        }
+        // The rectangle's framebuffer rows 32..=127 appear one line lower.
+        for (y, inside) in [(32, false), (33, true), (128, true), (129, false)] {
+            let expected = if inside { [31, 0, 0] } else { [0, 31, 0] };
+            assert_eq!(pixel(64, y), expected, "rectangle edge at line {y}");
+            assert_eq!(pixel(255, y), expected, "rectangle edge at line {y}");
+        }
+        assert_eq!(pixel(63, 80), [0, 31, 0], "no horizontal shift");
+        assert_eq!(pixel(256, 80), [0, 31, 0], "no horizontal shift");
+
         // A second process reports the same digests.
         let (_, again) = run_json(
             &rom,

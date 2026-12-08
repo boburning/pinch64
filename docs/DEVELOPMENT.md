@@ -408,8 +408,9 @@ Check the issue's current scope, relevant claims and open PRs before starting.
 Put your claim in the existing issue or PR with the slice, public branch or
 distinct session name, and remaining blockers. One GitHub assignee may represent
 several sessions. Recheck for overlap after posting, coordinate with the existing
-owner of shared files or interfaces, and mark the owning card In progress when
-it is Ready. Keep an in-progress parent available for independent slices.
+owner of shared files or interfaces, and request In progress for the owning card
+with a [status label](#project-status-labels) when it is Ready. Keep an
+in-progress parent available for independent slices.
 Use the existing PR for PR-only work such as routine Renovate updates.
 
 Use a [sub-issue](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues)
@@ -436,13 +437,32 @@ the newest remaining status label wins. Labels on pull requests have no effect.
 The Project owns status. To repeat a request whose label is already present,
 remove and re-add it. Backlog and Done have no labels.
 
+The remaining label is the last applied request, and it is the only status
+that runners without Project access can read. Keep it accurate: request moves
+through labels even when you can edit the Project, and after a direct Project
+change, replace or remove the label in the same step. To check a request, read
+the issue's latest `Project status` run. Success logs the Status that the
+Project holds; a failed run leaves the label in place and needs a re-run or a
+repair. Ignore the issue's native status (the REST `status` field): Pinch64 does
+not use it, and it does not follow the Project.
+
 Project #3's own workflows add new issues with the default Backlog Status and set
 Done when an issue closes; "Auto-close issue" closes an issue whose card is set to
-Done. No other native workflow should change Status. Before applying a request
-to a card created in the last five minutes, the repository workflow waits up to
-60 seconds for its default Status; it then reads the requested Status back. On
-closure, or when a label request finds a closed issue, it sets Done, adding the
-card if needed, and removes active status labels. A failed or unconfirmed operation fails the run, except a read-back that
+Done. No other native workflow should change Status. Done means closed. The
+close reason records the outcome: completed, not planned, or duplicate. Close the
+issue with the right reason; do not set Done, which closes it as completed.
+
+Before applying a request to a card created in the last five minutes, the
+repository workflow waits up to 60 seconds for its default Status; it then reads
+the requested Status back. On closure, or when a label request finds a closed
+issue, it sets Done, adding the card if needed, and removes active status
+labels. Reopening an issue applies its newest status label, or Backlog when it
+has none. An archived card stays archived through closure and reopening; a
+status label on an open issue restores it. The Dependency Dashboard's card is
+archived and takes no status labels, because Renovate resets the dashboard's
+labels. A run fails without changes when a present status label is missing from
+the issue's label history; re-run it, or remove and re-add the label if it fails
+again. A failed or unconfirmed operation fails the run, except a read-back that
 loses to the issue's own closure. Check the run and the Project when a requested
 move does not appear.
 
@@ -458,6 +478,68 @@ reports the token's scopes and expiry from response headers and warns about extr
 scopes. If a replacement token has an expiry, the run also warns within 14 days of
 it, and the owner replaces the token before then. Revoke and replace the token if
 it may have leaked.
+
+### Labels and issue metadata
+
+Each kind of metadata has one owner. Project #3 Status owns delivery state, and
+`status:*` labels only request and mirror it. Milestones own release phases.
+Native blocked-by links and sub-issues own dependencies. Claims in the issue or
+PR own runner ownership. Checks own CI results, PR review records own review
+depth and findings, and the `main` ruleset with the
+[CI and merge contract](#ci-and-merge-contract) owns merge eligibility. The
+owning issue's acceptance evidence and close reason own acceptance. Labels
+classify subsystem, kind and scope. Do not add labels for runners, providers,
+review effort, CI results, milestones or merge readiness. GitHub's native issue
+statuses and issue types are not used: issue statuses cannot express Review and
+Verification separately and do not follow the Project, and issue types are
+defined for every repository of the owner. Reconsider when this repository can
+define its own statuses and keep them in sync with the Project through the API
+(#348).
+
+The repository's label list holds each label's one-line meaning. Classify an
+issue when you create it, through a form or through the CLI or API. The bug
+form adds `bug`; other issues get no automatic label. Change labels with
+targeted additions and removals, such as `gh issue edit --add-label`, so that
+concurrent edits are kept.
+
+- **`area:*`.** Add each subsystem whose owner must change or decide something,
+  not every subsystem a change might affect. Add several when responsibility is
+  shared. Use `area:quality` only when the deliverable is itself compatibility,
+  qualification, comparison, provenance or measurement evidence. Tests and
+  acceptance evidence of ordinary implementation do not qualify.
+- **`bug`.** Accepted behavior or documentation reproducibly fails its stated
+  contract. A stop at an explicit unsupported boundary or unimplemented hardware
+  behavior is planned work: classify it by area and link its work package.
+- **`enhancement`.** A proposed capability or change outside existing work
+  packages. Work packages and their slices do not need it.
+- **`documentation`.** Documentation is the main deliverable.
+- **`dependencies`.** Updates and maintenance of existing dependencies. Renovate
+  adds it to its PRs and to the Dependency Dashboard. Add it to manual
+  dependency-update issues and PRs. A dependency's first adoption belongs to
+  the work package that needs it.
+- **`type:experiment` and `optional`.** These are independent. An experiment is
+  a bounded evaluation that ends in an adopt, defer or reject decision.
+  Optional work does not block a milestone or release.
+- **`good first issue`.** Apply this only to small, fully specified, unclaimed
+  work that existing checks can verify. It must not need a hardware or
+  architecture decision, private game images or the owner's hardware.
+  **`help wanted`** marks ready, unclaimed work that the owner invites outside
+  contributors to take. Remove either label when the work no longer qualifies.
+
+Pull requests need no labels, except `dependencies` on manual dependency
+updates. Close duplicate, invalid or rejected issues with the native duplicate or
+not-planned reason; there are no labels for them. Add a label only for a
+repeated search or automation need that existing metadata does not serve, and
+update this section in the same change. To retire a label, check its users,
+workflows and saved views first, then archive it; archiving keeps its history and
+can be undone.
+
+Useful searches: open defects with `is:issue is:open label:bug`; dependency work
+with `is:open label:dependencies`; unclassified issues with `is:issue is:open`
+followed by `-label:` for each area. To find work to claim, start with the
+Project's "Ready work" view. Then check the issue's blocked-by links,
+acceptance, existing claims and open PRs. An open issue is not ready because it
+has labels.
 
 ## Evidence-first work
 

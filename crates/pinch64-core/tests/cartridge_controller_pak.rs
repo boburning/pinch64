@@ -64,6 +64,10 @@ fn prepare(machine: &mut Machine, packet: &[u8], reply_bytes: usize) {
     frame[..packet.len()].copy_from_slice(packet);
     frame[packet.len() + reply_bytes] = 0xfe;
     frame[63] = 1;
+    install_frame(machine, frame);
+}
+
+fn install_frame(machine: &mut Machine, frame: [u8; 64]) {
     for (offset, byte) in frame.into_iter().enumerate() {
         machine
             .record_test_write(PhysicalAddress(FRAME + offset as u32), byte)
@@ -82,6 +86,121 @@ fn exchange(machine: &mut Machine, packet: &[u8], reply_bytes: usize) -> Vec<u8>
         .observe_bytes(PhysicalAddress(REPLY + packet.len() as u32), reply_bytes)
         .unwrap()
         .to_vec()
+}
+
+#[test]
+fn absent_pak_write_probes_follow_the_port_observations() {
+    // N64brew Joybus rev. 5942 specifies a complemented data CRC for a
+    // connected controller with no pak and a no-response flag for no controller.
+    for (skip, fill, observed_header, observed_crc) in [
+        (0, 0x80, 0x01, 0x47),
+        (0, 0xfe, 0x01, 0x1e),
+        (1, 0x80, 0x81, 0xff),
+        (1, 0xfe, 0x81, 0xff),
+    ] {
+        let mut frame = [0; 64];
+        frame[skip..skip + 6].copy_from_slice(&[0xff, 0x23, 1, 3, 0x80, 1]);
+        frame[skip + 6..skip + 38].fill(fill);
+        frame[skip + 38..skip + 40].copy_from_slice(&[0xff, 0xfe]);
+        frame[63] = 1;
+        let mut machine = Machine::load_cartridge_test_program(image(1), ENTRY).unwrap();
+        install_frame(&mut machine, frame);
+        run(&mut machine, TRANSFER.len() as u64);
+        frame[skip + 2] = observed_header;
+        frame[skip + 38] = observed_crc;
+        frame[63] = 0;
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY), 64),
+            Some(frame.as_slice())
+        );
+    }
+}
+
+#[test]
+fn channel_reset_frames_continue_and_preserve_their_no_reply_slots() {
+    // Pinned SM5 joybusCommandParse and joybusResetChannel. A reset occupies
+    // one channel and one byte, with no RX header or reply bytes.
+    for (prefix, no_response_header) in [
+        ([0xfd, 0xfd, 0xfd, 0xfd, 0xfe, 0, 0, 0, 0], None),
+        ([0xfd, 0xfd, 0xfd, 0xfd, 0, 0, 0, 0, 0], None),
+        ([0xff, 0xfd, 1, 3, 0, 0x12, 0x34, 0x56, 0xfe], Some(3)),
+    ] {
+        let mut frame = [0; 64];
+        frame[..prefix.len()].copy_from_slice(&prefix);
+        frame[63] = 1;
+        let mut machine = Machine::load_cartridge_test_program(image(1), ENTRY).unwrap();
+        install_frame(&mut machine, frame);
+        run(&mut machine, 6); // WR64B is still pending.
+        let pending = machine.snapshot();
+        let remaining = TRANSFER.len() as u64 - 6;
+        run(&mut machine, 2);
+        let configured = machine.snapshot();
+        run(&mut machine, remaining - 2);
+        if let Some(header) = no_response_header {
+            // A reset consumes port one, so the next info packet is on absent port two.
+            frame[header] |= 0x80;
+        }
+        frame[63] = 0;
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY), 64),
+            Some(frame.as_slice())
+        );
+
+        for (checkpoint, budget) in [(&pending, remaining), (&configured, remaining - 2)] {
+            let mut mixed = Machine::new(VirtualAddress(0));
+            mixed.restore(checkpoint);
+            let report = mixed.run_integer_ir(RunRequest {
+                instruction_budget: budget,
+                stop_at: None,
+                event_at: None,
+            });
+            assert_eq!(
+                report.run,
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: budget
+                }
+            );
+            assert_eq!(mixed.state_digest(), machine.state_digest());
+        }
+    }
+}
+
+#[test]
+fn a_raw_edit_cannot_replace_a_prepared_line_reset_with_a_skip() {
+    let mut control = Machine::load_cartridge_test_program(image(2), ENTRY).unwrap();
+    let mut reset = Machine::load_cartridge_test_program(image(2), ENTRY).unwrap();
+    for (machine, first) in [(&mut control, 0), (&mut reset, 0xfd)] {
+        let mut frame = [0; 64];
+        frame[0] = first;
+        frame[63] = 1;
+        install_frame(machine, frame);
+        run(machine, TRANSFER.len() as u64);
+
+        install_frame(machine, [0; 64]); // Control zero leaves the prepared layout intact.
+        run(machine, 10); // Stop before the second RD64B.
+    }
+    assert_ne!(control.state_digest(), reset.state_digest());
+    run(&mut control, 3);
+    let before = reset.state_digest();
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&reset.snapshot());
+    let report = restored.run_integer_ir(RunRequest {
+        instruction_budget: 1,
+        stop_at: None,
+        event_at: None,
+    });
+    assert_eq!(
+        report.run,
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a480_0004),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(restored.state_digest(), before);
 }
 
 #[test]
