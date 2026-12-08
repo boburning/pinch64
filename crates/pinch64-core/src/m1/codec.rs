@@ -6,11 +6,25 @@ use crate::{CpuObservation, DelaySlot, GuestTime, Machine, VirtualAddress};
 const TAG: &[u8] = b"pinch64/m1-state/v2\0";
 const CPU_MAX_SIZE: usize = 8 + 8 + 32 * 8 + 1 + 16;
 
+/// Why snapshot bytes were not restored. The machine is unchanged.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SnapshotError {
+    /// The machine's profile or the snapshot's format tag does not match.
     Incompatible,
+    /// The bytes carry this format's tag but do not decode to a valid state.
     InvalidState,
 }
+
+impl std::fmt::Display for SnapshotError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Incompatible => "the snapshot is not for this machine profile or format",
+            Self::InvalidState => "the snapshot does not decode to a valid machine state",
+        })
+    }
+}
+
+impl std::error::Error for SnapshotError {}
 
 impl Machine {
     /// Upper bound for this fixed direct-load profile's versioned snapshot bytes.
@@ -21,8 +35,9 @@ impl Machine {
 
     /// Capture only emulated state and diagnostic device observations.
     pub fn m1_snapshot_bytes(&self) -> Option<Vec<u8>> {
+        let capacity = self.m1_snapshot_capacity()?;
         let devices = self.devices.as_ref()?;
-        let mut bytes = Vec::with_capacity(self.ram.len() + CPU_MAX_SIZE + TAG.len());
+        let mut bytes = Vec::with_capacity(capacity);
         bytes.extend_from_slice(TAG);
         encode_cpu(&self.cpu, &mut bytes);
         bytes.extend_from_slice(&self.ram);
@@ -36,12 +51,12 @@ impl Machine {
         let capacity = self
             .m1_snapshot_capacity()
             .ok_or(SnapshotError::Incompatible)?;
-        if snapshot.len() > capacity {
-            return Err(SnapshotError::InvalidState);
-        }
         let payload = snapshot
             .strip_prefix(TAG)
             .ok_or(SnapshotError::Incompatible)?;
+        if snapshot.len() > capacity {
+            return Err(SnapshotError::InvalidState);
+        }
         let mut reader = Reader::new(payload);
         let cpu = decode_cpu(&mut reader).ok_or(SnapshotError::InvalidState)?;
         let ram = reader

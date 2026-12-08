@@ -66,7 +66,7 @@ class DiagnosticViewModelTest {
         override fun reset() { log += "$name reset" }
         override fun saveState() = state
         override fun restoreState(state: ByteArray) {
-            if (state.isEmpty()) throw IllegalArgumentException("the state was not restored: Format")
+            if (state.isEmpty()) throw IllegalArgumentException("the state was not restored: not a Pinch64 state file, or too long for this program")
             log += "$name restore ${state.toList()}"
         }
         override fun release() { log += "$name released" }
@@ -81,7 +81,7 @@ class DiagnosticViewModelTest {
     private val sessions = mutableListOf<FakeSession>()
     private val loaded = mutableListOf<List<Byte>>()
     private val loader = SessionLoader { program ->
-        if (program.isEmpty()) throw IllegalArgumentException("the program does not load: InvalidProgram")
+        if (program.isEmpty()) throw IllegalArgumentException("the program does not load: the program is empty, not whole aligned words, or the wrong size")
         loaded += program.toList()
         FakeSession("s${sessions.size}", log).also { sessions += it }
     }
@@ -113,7 +113,7 @@ class DiagnosticViewModelTest {
         val model = model()
         model.open(byteArrayOf(1))
         model.open(byteArrayOf())
-        assertEquals("the program does not load: InvalidProgram", model.screen.value.status)
+        assertEquals("the program does not load: the program is empty, not whole aligned words, or the wrong size", model.screen.value.status)
         model.reset()
         assertEquals(listOf("s0 reset"), log)
     }
@@ -223,7 +223,7 @@ class DiagnosticViewModelTest {
         model.open(byteArrayOf(1))
         store.saved = byteArrayOf()
         model.loadState()
-        assertEquals("the state was not restored: Format", model.screen.value.status)
+        assertEquals("the state was not restored: not a Pinch64 state file, or too long for this program", model.screen.value.status)
         store.fail = true
         model.saveState()
         assertEquals("The state was not saved: full", model.screen.value.status)

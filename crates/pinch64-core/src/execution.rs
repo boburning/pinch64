@@ -5,7 +5,9 @@ use crate::{CpuObservation, GuestTime, VirtualAddress};
 /// Caller-provided stops for one bounded execution request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RunRequest {
+    /// Stop before fetching the instruction at this PC.
     pub stop_at: Option<VirtualAddress>,
+    /// Maximum instructions to retire in this request, checked before each fetch.
     pub instruction_budget: u64,
     /// Next scheduled event boundary, if any. The caller must service a due event.
     pub event_at: Option<GuestTime>,
@@ -136,8 +138,14 @@ pub enum ExecutionExit {
     /// `Machine::complete_rdp` before the next instruction. The store has retired.
     RdpOutputPending,
     /// Optimized coverage was unavailable at the canonical PC.
+    ///
+    /// Reserved for the M3 native-code fallback contract; the reference and
+    /// integer-IR engines do not produce it.
     UnknownTarget,
     /// A backend rejected an assumption before any effect of the next instruction.
+    ///
+    /// Reserved for the M3 native-code fallback contract; the reference and
+    /// integer-IR engines do not produce it.
     RejectedAssumption,
 }
 
@@ -152,5 +160,7 @@ pub struct RunReport {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IntegerIrReport {
     pub run: RunReport,
+    /// The part of `run.retired` that the integer IR executed; the rest fell
+    /// back to the reference interpreter.
     pub ir_retired: u64,
 }

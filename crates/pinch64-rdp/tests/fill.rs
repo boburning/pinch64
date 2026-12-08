@@ -165,16 +165,16 @@ fn malformed_command_length_is_rejected_before_submission() {
     use pinch64_rdp::{CommandError, CommandLengthError};
     let mut rdp = renderer();
     // Texture Rectangle (0x24) needs two doublewords; Shade Triangle (0x0C) needs 12.
-    for (words, opcode, expected) in [
-        (&[0x2400_0000u32, 0][..], 0x24, 2),
-        (&[0x0c00_0000, 0, 0, 0], 0x0c, 12),
+    for (words, opcode, expected, actual) in [
+        (&[0x2400_0000u32, 0][..], 0x24, 2, 2),
+        (&[0x0c00_0000, 0, 0, 0], 0x0c, 12, 4),
     ] {
         assert_eq!(
             rdp.command(words),
             Err(CommandError::Length(CommandLengthError {
                 opcode,
                 expected_doublewords: expected,
-                actual_doublewords: words.len() / 2,
+                actual_words: actual,
             }))
         );
     }

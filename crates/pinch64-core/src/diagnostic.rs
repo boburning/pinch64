@@ -10,16 +10,35 @@ use crate::ri::RdramInterface;
 use crate::rsp::{Rsp, RspRunReport};
 use crate::{CartridgeImage, CpuObservation, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 use sha2::{Digest, Sha256};
+use std::fmt;
 use std::sync::Arc;
 
 const BOOTSTRAP_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_bfc0_0000);
 
+/// Why a direct-load test program was not loaded.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TestLoadError {
+    /// The program is empty, not whole aligned words, or the wrong size.
     InvalidProgram,
+    /// The program does not fit in the modeled RAM at its load address.
     OutsideRam,
+    /// The entry is not an aligned word inside the loaded program.
     InvalidEntry,
 }
+
+impl fmt::Display for TestLoadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidProgram => {
+                "the program is empty, not whole aligned words, or the wrong size"
+            }
+            Self::OutsideRam => "the program does not fit in the modeled RAM",
+            Self::InvalidEntry => "the entry is not an aligned word inside the program",
+        })
+    }
+}
+
+impl std::error::Error for TestLoadError {}
 
 /// An externally supplied test RAM byte, applied before the instruction at `at`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,14 +48,29 @@ pub struct TestWrite {
     pub value: u8,
 }
 
+/// Why an externally supplied test RAM byte was not applied.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TestWriteError {
+    /// The machine is not at the write's instruction boundary.
     WrongTime,
+    /// The address is outside the modeled RAM.
     OutsideRam,
     /// The boundary is inside a tick whose host-rendered RDP submission has not
     /// finished; the tick's device and DMA progress is still to run.
     UnfinishedTick,
 }
+
+impl fmt::Display for TestWriteError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::WrongTime => "the machine is not at the write's instruction boundary",
+            Self::OutsideRam => "the address is outside the modeled RAM",
+            Self::UnfinishedTick => "an RDP submission in this tick has not finished",
+        })
+    }
+}
+
+impl std::error::Error for TestWriteError {}
 
 /// In-memory subset snapshot, valid for this core build's test environment.
 #[derive(Clone)]

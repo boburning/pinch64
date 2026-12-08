@@ -53,6 +53,8 @@ impl fmt::Display for CartridgeImageError {
     }
 }
 
+impl std::error::Error for CartridgeImageError {}
+
 /// Raw image metadata. Boot code may adjust the entry word before jumping.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CartridgeHeader {

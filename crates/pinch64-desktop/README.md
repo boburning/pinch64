@@ -16,7 +16,7 @@ crate owns only the desktop host side:
 | Stepping | Each loop iteration samples input, holds it on controller port 1 and runs the guest to its next field boundary. A guest that stops for any other reason is reported once until a reset or state load resumes it, and the window keeps showing its last image. |
 | Pacing | The host clock: one field per nominal field period (the core's `Machine::m1_nominal_field_rate`). If the host falls more than four fields behind, the schedule restarts instead of running a burst. `--no-pacing` runs as fast as the host allows. Guest time never depends on host time. |
 | Video | The latest scanout, expanded from RGBA5551 to XRGB8888 by bit replication, in a streaming texture with nearest sampling. Logical presentation is 320×240 letterboxed; `--scale` sets the initial window size. |
-| Audio | An SDL audio stream opened when the guest first produces PCM, at the guest rate rounded to whole hertz, signed 16-bit stereo, first halfword first. SDL resamples to the device. A reset or restore clears queued output. An incomplete guest capture is reported once and the captured samples are still played. Without an audio output (no device, or SDL's audio cannot start), this is reported once and the diagnostic runs silently; `--audio-dump` still works. |
+| Audio | An SDL audio stream opened when the guest first produces PCM, at the guest rate rounded to whole hertz, signed 16-bit stereo, first halfword first. SDL resamples to the device. A reset or restore clears queued output. An incomplete guest capture is reported once and the captured samples are still played. Without an audio output (no device, SDL's audio cannot start, or a write to the stream fails), this is reported once and the diagnostic continues without sound; `--audio-dump` still works, and its write errors stay fatal. |
 | Input | Keyboard (below), or a per-field script with `--input`. |
 | State | F5 saves `pinch64-host`'s state envelope (the loaded program's SHA-256 and the core snapshot), F7 restores it. It goes to the `--state` file, written through a temporary `.partial` file and a rename so that a failed write keeps the previous state, or to one in-memory slot without it. The temporary file is flushed to disk before the rename (and, on Unix, the rename after it; if only that last step fails, the save is reported as done but not synced), and a symlinked `--state` keeps its link: the file it names is replaced, and the temporary `.partial` file is written next to that file, in its directory. A dangling link is replaced by the new file. State saved from another program, or damaged, is rejected and leaves the running session unchanged. The libretro adapter's serialized state is the same envelope, zero-padded. |
 
@@ -38,7 +38,7 @@ and Esc quits.
 
 ## Automation
 
-`--frames N` exits after N fields, after letting queued audio play out (at most
+`--frames N` (N ≥ 1) exits after N fields, after letting queued audio play out (at most
 two seconds). `--screenshot FILE.bmp` saves the presented window as BMP just
 before the last present, after `--frames` fields or at the end of a replayed
 recording; a run that ends otherwise, or runs no field, says it took none. Use

@@ -131,6 +131,7 @@ impl Cop0 {
         }
     }
 
+    #[must_use = "false means the operation is unsupported and must stop before any effect"]
     pub(crate) fn write_word(&mut self, register: u32, source: u64, time: GuestTime) -> bool {
         let value = source as u32;
         match register {
@@ -272,6 +273,7 @@ impl Cop0 {
         }
     }
 
+    #[must_use = "false means the operation is unsupported and must stop before any effect"]
     pub(crate) fn write_doubleword(&mut self, register: u32, source: u64, time: GuestTime) -> bool {
         let word = source as u32;
         match register {

@@ -79,8 +79,21 @@ fn check(status: i32) -> Result<(), RdpError> {
 pub struct CommandLengthError {
     pub opcode: u8,
     pub expected_doublewords: usize,
-    pub actual_doublewords: usize,
+    /// The 32-bit words supplied, which need not be a whole doubleword count.
+    pub actual_words: usize,
 }
+
+impl fmt::Display for CommandLengthError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "RDP opcode {:#04x} needs {} doublewords, got {} words",
+            self.opcode, self.expected_doublewords, self.actual_words
+        )
+    }
+}
+
+impl std::error::Error for CommandLengthError {}
 
 /// Whether N64brew lists `opcode` as No Operation: 0x00–0x07, 0x10–0x23 and 0x31
 /// ("Reality Display Processor/Commands", revision 5947).
@@ -167,8 +180,19 @@ pub struct Scanout {
 }
 
 impl Scanout {
+    /// The pixel at column `x` of row `y`.
+    ///
+    /// # Panics
+    ///
+    /// If `(x, y)` is outside the scanout.
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
-        self.rgba[(y * self.width + x) as usize]
+        assert!(
+            x < self.width && y < self.height,
+            "pixel ({x}, {y}) is outside the {}x{} scanout",
+            self.width,
+            self.height
+        );
+        self.rgba[y as usize * self.width as usize + x as usize]
     }
 }
 
@@ -273,7 +297,7 @@ impl Rdp {
             return Err(CommandError::Length(CommandLengthError {
                 opcode,
                 expected_doublewords: expected,
-                actual_doublewords: words.len() / 2,
+                actual_words: words.len(),
             }));
         }
         if is_documented_nop(opcode) {
@@ -287,6 +311,8 @@ impl Rdp {
 
     /// Retires all submitted work, then grants host access to RDRAM in guest byte
     /// order. Host writes are published to the renderer when the guard drops.
+    /// If publishing fails, the renderer stays in host-access state and rejects
+    /// every later call.
     pub fn rdram(&mut self) -> Result<RdramAccess<'_>, RdpError> {
         // SAFETY: `raw` is live.
         check(unsafe { ffi::p64_rdp_begin_host_access(self.raw.as_ptr()) })?;
@@ -445,13 +471,26 @@ pub enum CommandError {
     Renderer(RdpError),
 }
 
+impl fmt::Display for CommandError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Length(e) => e.fmt(formatter),
+            Self::Renderer(e) => write!(formatter, "the renderer rejected the command: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for CommandError {}
+
 impl From<ffi::DeviceInfo> for DeviceInfo {
     fn from(info: ffi::DeviceInfo) -> Self {
-        let text = |bytes: &[std::ffi::c_char; 256]| {
-            // SAFETY: the shim always NUL-terminates these fixed buffers.
-            unsafe { CStr::from_ptr(bytes.as_ptr()) }
-                .to_string_lossy()
-                .into_owned()
+        // The shim NUL-terminates these fixed buffers; a missing terminator
+        // yields an empty name rather than a read past the buffer.
+        let text = |chars: &[std::ffi::c_char; 256]| {
+            let bytes = chars.map(|c| c.to_ne_bytes()[0]);
+            CStr::from_bytes_until_nul(&bytes)
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
         };
         Self {
             api_version: info.api_version,

@@ -17,8 +17,13 @@
 //! live in [`FRONTEND`], released before any callback; and the announced audio
 //! rate and maximum frame size are atomics, [`ANNOUNCED_RATE`] and
 //! [`ANNOUNCED_MAX`].
+//!
+//! A panic that reaches any entry point aborts the host process, because
+//! unwinding out of an `extern "C"` function aborts. Core invariant failures
+//! are therefore process-fatal here; this adapter does not catch them. The
+//! poison recovery in [`frontend`] and [`callbacks`] only matters to tests.
 
-use core::ffi::{c_char, c_uint, c_void};
+use core::ffi::{CStr, c_char, c_uint, c_void};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -193,9 +198,13 @@ const BASE_HEIGHT: c_uint = 240;
 const MAX_WIDTH: c_uint = 640;
 const MAX_HEIGHT: c_uint = 480;
 const PROVISIONAL_SAMPLE_RATE: f64 = 32_000.0;
-const LIBRARY_NAME: &[u8] = b"Pinch64 (M1 direct-load diagnostic)\0";
-const LIBRARY_VERSION: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
-const EXTENSIONS: &[u8] = b"bin\0";
+const LIBRARY_NAME: &CStr = c"Pinch64 (M1 direct-load diagnostic)";
+const LIBRARY_VERSION: &CStr =
+    match CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()) {
+        Ok(version) => version,
+        Err(_) => panic!("the package version contains a NUL"),
+    };
+const EXTENSIONS: &CStr = c"bin";
 
 // The exported signatures must match the declarations generated from the pinned
 // header. Building this array fails to compile if any of them differ.
@@ -343,9 +352,9 @@ pub unsafe extern "C" fn retro_get_system_info(info: *mut sys::retro_system_info
         return;
     };
     *info = sys::retro_system_info {
-        library_name: LIBRARY_NAME.as_ptr().cast(),
-        library_version: LIBRARY_VERSION.as_ptr().cast(),
-        valid_extensions: EXTENSIONS.as_ptr().cast(),
+        library_name: LIBRARY_NAME.as_ptr(),
+        library_version: LIBRARY_VERSION.as_ptr(),
+        valid_extensions: EXTENSIONS.as_ptr(),
         need_fullpath: false,
         block_extract: false,
     };
@@ -517,11 +526,20 @@ impl Frontend {
     }
 }
 
-const SIZE_REFUSED: &core::ffi::CStr =
+const SIZE_REFUSED: &CStr =
     c"Pinch64: the frontend refused a larger maximum frame size; larger frames are not presented\n";
 
+/// Log `message` as a warning, copying the log callback out first so no lock
+/// is held while the frontend runs it.
+fn warn_text(message: &str) {
+    let log = callbacks().log;
+    if let Ok(message) = std::ffi::CString::new(message) {
+        warn(log, &message);
+    }
+}
+
 /// One line through the frontend's log interface, if it offered one.
-fn warn(log: sys::retro_log_printf_t, message: &core::ffi::CStr) {
+fn warn(log: sys::retro_log_printf_t, message: &CStr) {
     if let Some(log) = log {
         // SAFETY: frontend log callback (module contract), given a "%s" format
         // and one NUL-terminated string argument.
@@ -593,7 +611,8 @@ fn submit_audio(
         if taken == 0 {
             break;
         }
-        frames = &frames[(taken * 2).min(frames.len())..];
+        // A misbehaving frontend may report more frames than it was given.
+        frames = &frames[taken.saturating_mul(2).min(frames.len())..];
     }
 }
 
@@ -622,15 +641,24 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     }
     // SAFETY: the frontend passes a readable buffer of `size` bytes (module contract).
     let input = unsafe { core::slice::from_raw_parts(data.cast::<u8>(), size) };
-    let mut state = frontend();
-    let restored = state
-        .session
-        .as_mut()
-        .is_some_and(|session| retro::restore_state(session, input));
-    if restored {
-        state.reported_halt = false;
+    let result = {
+        let mut state = frontend();
+        let Some(session) = state.session.as_mut() else {
+            return false;
+        };
+        let result = session.restore_state(input);
+        if result.is_ok() {
+            state.reported_halt = false;
+        }
+        result
+    };
+    match result {
+        Ok(()) => true,
+        Err(error) => {
+            warn_text(&format!("Pinch64: the state was not loaded: {error}\n"));
+            false
+        }
     }
-    restored
 }
 
 #[unsafe(no_mangle)]
@@ -687,26 +715,29 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
             REPORTED_SIZE_REFUSAL.store(false, Ordering::Relaxed);
             true
         }
-        Err(_) => false,
+        Err(error) => {
+            warn_text(&format!("Pinch64: the program was not loaded: {error}\n"));
+            false
+        }
     }
 }
 
 fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool) {
-    const NAMES: [&[u8]; 14] = [
-        b"A\0",
-        b"B\0",
-        b"Z\0",
-        b"Start\0",
-        b"D-Pad Up\0",
-        b"D-Pad Down\0",
-        b"D-Pad Left\0",
-        b"D-Pad Right\0",
-        b"L\0",
-        b"R\0",
-        b"Stick X\0",
-        b"Stick Y\0",
-        b"C Buttons X\0",
-        b"C Buttons Y\0",
+    const NAMES: [&CStr; 14] = [
+        c"A",
+        c"B",
+        c"Z",
+        c"Start",
+        c"D-Pad Up",
+        c"D-Pad Down",
+        c"D-Pad Left",
+        c"D-Pad Right",
+        c"L",
+        c"R",
+        c"Stick X",
+        c"Stick Y",
+        c"C Buttons X",
+        c"C Buttons Y",
     ];
     let joypad = retro::BUTTON_MAP
         .iter()
@@ -742,7 +773,7 @@ fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> boo
             device,
             index,
             id,
-            description: name.as_ptr().cast(),
+            description: name.as_ptr(),
         })
         .collect();
     descriptors.push(sys::retro_input_descriptor {

@@ -17,6 +17,7 @@ use pinch64_core::{
     TestLoadError, VideoError, VideoFrame, VirtualAddress,
 };
 use sha2::{Digest, Sha256};
+use std::fmt;
 
 /// The M1 direct-test-load convention used by `cases/m1-input-video-audio`: the
 /// program is copied to this RDRAM address and entered through KSEG1. This is a
@@ -56,6 +57,22 @@ pub enum StateError {
     Snapshot(SnapshotError),
 }
 
+impl fmt::Display for StateError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Format => {
+                formatter.write_str("not a Pinch64 state file, or too long for this program")
+            }
+            Self::OtherProgram => {
+                formatter.write_str("the state was saved from a different program")
+            }
+            Self::Snapshot(e) => write!(formatter, "the core rejected the snapshot: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for StateError {}
+
 /// How the most recent field request ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FieldOutcome {
@@ -74,12 +91,27 @@ pub struct Session {
     snapshot_capacity: usize,
 }
 
+/// Why a program was not loaded into a session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LoadError {
+    /// The core's direct test loader rejected the program.
     Load(TestLoadError),
     /// The loaded profile does not offer M1 snapshots.
     NoSnapshotProfile,
 }
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Load(e) => e.fmt(formatter),
+            Self::NoSnapshotProfile => {
+                formatter.write_str("the loaded profile has no M1 snapshots")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
 
 impl Session {
     pub fn load(program: &[u8]) -> Result<Self, LoadError> {
