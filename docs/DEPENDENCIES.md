@@ -174,10 +174,11 @@ This section adds what they do not record. It was assessed on the M0-04 graph
     [paraLLEl-RDP integration](#parallel-rdp-integration).
 - **Graphics boundary.** `pinch64-rdp` is a workspace member outside
   `default-members`. Only `pinch64-host`'s optional `rdp` feature depends on
-  it, and no workspace crate enables that feature by default. Plain
-  `cargo build` and `cargo test` therefore need no paraLLEl-RDP submodule, C++
-  compiler or Vulkan; `--workspace`, `-p pinch64-rdp` and
-  `-p pinch64-host --features rdp` include it.
+  it, which `pinch64-desktop`'s optional `rdp` feature forwards; no workspace
+  crate enables either by default. Plain `cargo build` and `cargo test`
+  therefore need no paraLLEl-RDP submodule, C++ compiler or Vulkan;
+  `--workspace`, `-p pinch64-rdp` and `--features rdp` on either crate include
+  it.
 - **Licenses.** Every package is `MIT OR Apache-2.0`, except `memchr`
   (`Unlicense OR MIT`), `zmij` (`MIT`), `unicode-ident` (adds `Unicode-3.0`),
   `sdl3` (`MIT`), `sdl3-sys` and `sdl3-src` (`Zlib`), `rpkg-config` (adds

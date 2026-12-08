@@ -32,6 +32,11 @@ sdl3-sys = { version = "=0.7.4", features = [
     "no-sdl-tray",
 ] }
 
+[features]
+# Draw cartridge RDP work and scanout with paraLLEl-RDP. Needs the
+# parallel-rdp-standalone submodule, a C++17 compiler and, at run time, Vulkan.
+rdp = ["pinch64-host/rdp"]
+
 [dev-dependencies]
 # The replay test drives the libretro core through its C entry points and the
 # Android adapter's JNI-free instance.
