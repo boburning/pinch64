@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    Access, CartridgeImage, ExecutionExit, Machine, RunReport, RunRequest, TestLoadError,
-    VirtualAddress,
+    Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
+    TestLoadError, VirtualAddress,
 };
 
 const ENTRY: u64 = 0xffff_ffff_b000_1000;
@@ -139,4 +139,73 @@ fn unsupported_rom_load_widths_exit_without_reading_raw_lanes() {
         );
         assert_eq!(machine.state_digest(), before);
     }
+}
+
+#[test]
+fn cartridge_guest_uses_base_rdram_through_the_last_word_and_restores_it() {
+    // N64brew RDRAM revision 5944: the base motherboard has 4 MiB of RDRAM.
+    let words: [u32; 11] = [
+        0x3c08_a03f, // lui t0, $a03f
+        0x3508_fffc, // ori t0, t0, $fffc (last installed word)
+        0x3c09_803f, // lui t1, $803f (uncached KSEG0 test alias)
+        0x3529_fffc, // ori t1, t1, $fffc
+        0x3c0a_dead, // lui t2, $dead
+        0x354a_beef, // ori t2, t2, $beef
+        0xad0a_0000, // sw t2, 0(t0)
+        0x8d22_0000, // lw v0, 0(t1)
+        0x3c0b_a040, // lui t3, $a040 (first byte above the installed RAM)
+        0x8d63_0000, // lw v1, 0(t3)
+        0,
+    ];
+    let mut bytes = vec![0; 0x1000];
+    bytes[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    bytes.extend(words.into_iter().flat_map(u32::to_be_bytes));
+    let mut machine = Machine::load_cartridge_test_program(
+        CartridgeImage::from_bytes(bytes).unwrap(),
+        VirtualAddress(ENTRY),
+    )
+    .unwrap();
+
+    assert!(machine.m1_snapshot_capacity().is_none());
+    assert!(machine.run_to_field(7).is_none());
+    assert_eq!(
+        run(&mut machine, 7),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 7
+        }
+    );
+    assert_eq!(machine.observe_word(PhysicalAddress(0)), Some(0));
+    assert_eq!(
+        machine.observe_word(PhysicalAddress(0x003f_fffc)),
+        Some(0xdead_beef)
+    );
+    let snapshot = machine.snapshot();
+    let digest = machine.state_digest();
+    machine = Machine::new(VirtualAddress(0));
+    machine.restore(&snapshot);
+    assert_eq!(machine.state_digest(), digest);
+    assert_eq!(
+        run(&mut machine, 2),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 2
+        }
+    );
+    assert_eq!(
+        machine.observe_cpu().register(2),
+        Some(0xffff_ffff_dead_beef)
+    );
+    let before = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a040_0000),
+                access: Access::Load,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
 }

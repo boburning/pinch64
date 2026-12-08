@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{PhysicalAddress, sp_memory::SpLocalMemory};
+use crate::{PhysicalAddress, rsp_vector::VectorUnit, sp_memory::SpLocalMemory};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,6 +23,7 @@ pub(crate) struct Rsp {
     pc: u16,
     resume_pc: Option<u16>,
     registers: [u32; 32],
+    vector: VectorUnit,
     halted: bool,
     broke: bool,
 }
@@ -34,6 +35,7 @@ impl Default for Rsp {
             pc: 0,
             resume_pc: None,
             registers: [0; 32],
+            vector: VectorUnit::default(),
             halted: true,
             broke: false,
         }
@@ -124,6 +126,7 @@ impl Rsp {
         let right = self.registers[rt];
         let immediate = u32::from(word as u16);
         let offset = i32::from(word as i16);
+        let address = left.wrapping_add_signed(offset);
         let slot_pc = pc.wrapping_add(4) & Self::PC_MASK;
         let mut next_slot = None;
         let mut broke = false;
@@ -151,13 +154,58 @@ impl Rsp {
             0x0d => self.write_register(rt, left | immediate),
             0x0e => self.write_register(rt, left ^ immediate),
             0x0f if rs == 0 => self.write_register(rt, immediate << 16),
-            0x23 => self.write_register(
+            0x12 if rs & 16 != 0 => {
+                if !self.vector.execute(word) {
+                    return Err(unsupported);
+                }
+            }
+            0x12 if word & 0x7f == 0 => {
+                let vector = ((word >> 11) & 31) as usize;
+                let byte = ((word >> 7) & 15) as usize;
+                match rs {
+                    0 => self.write_register(rt, self.vector.read_scalar(vector, byte)),
+                    4 => self.vector.write_scalar(vector, byte, right),
+                    2 if vector & 3 == 0 => {
+                        self.write_register(rt, self.vector.read_vco());
+                    }
+                    6 if vector & 3 == 0 => self.vector.write_vco(right),
+                    _ => return Err(unsupported),
+                }
+            }
+            0x20 => self.write_register(
                 rt,
-                self.memory.read_dmem_word(left.wrapping_add_signed(offset)),
+                i8::from_be_bytes(self.memory.read_dmem(address)) as i32 as u32,
             ),
-            0x2b => self
+            0x21 => self.write_register(
+                rt,
+                i16::from_be_bytes(self.memory.read_dmem(address)) as i32 as u32,
+            ),
+            0x23 => self.write_register(rt, u32::from_be_bytes(self.memory.read_dmem(address))),
+            0x24 => {
+                self.write_register(rt, u8::from_be_bytes(self.memory.read_dmem(address)).into())
+            }
+            0x25 => self.write_register(
+                rt,
+                u16::from_be_bytes(self.memory.read_dmem(address)).into(),
+            ),
+            0x28 => self.memory.write_dmem(address, &[right as u8]),
+            0x29 => self
                 .memory
-                .write_dmem_word(left.wrapping_add_signed(offset), right),
+                .write_dmem(address, &(right as u16).to_be_bytes()),
+            0x2b => self.memory.write_dmem(address, &right.to_be_bytes()),
+            0x32 | 0x3a if matches!((word >> 11) & 31, 4 | 5) => {
+                let offset = ((word << 25) as i32) >> 25; // signed seven-bit displacement
+                let address = left.wrapping_add_signed(offset * 16);
+                let element = ((word >> 7) & 15) as usize;
+                let right = word & (1 << 11) != 0;
+                if opcode == 0x32 {
+                    self.vector
+                        .load_quad(&self.memory, rt, element, address, right);
+                } else {
+                    self.vector
+                        .store_quad(&mut self.memory, rt, element, address, right);
+                }
+            }
             _ => return Err(unsupported),
         }
 
@@ -211,5 +259,6 @@ impl Rsp {
         if let Some(pc) = self.resume_pc {
             hash.update(pc.to_be_bytes());
         }
+        self.vector.hash_state(hash);
     }
 }

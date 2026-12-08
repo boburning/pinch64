@@ -1277,13 +1277,17 @@ mod tests {
         unsafe { retro_reset() };
         assert_eq!(observe(4), fresh, "after retro_reset");
 
-        // SAFETY: as above; the state buffer has the size the core asks for.
+        // SAFETY: as above.
         let mut state = vec![0; unsafe { retro_serialize_size() }];
+        // SAFETY: as above.
         unsafe { retro_reset() };
         observe(1);
+        // SAFETY: as above; `state` is a writable buffer of the size the core
+        // asks for.
         assert!(unsafe { retro_serialize(state.as_mut_ptr().cast(), state.len()) });
         let continuation = observe(3);
         assert_eq!(continuation, fresh[1..], "the continuation of a reset run");
+        // SAFETY: as above; `state` holds what the core serialized.
         assert!(unsafe { retro_unserialize(state.as_ptr().cast(), state.len()) });
         assert_eq!(observe(3), continuation, "after retro_unserialize");
         // SAFETY: as above.

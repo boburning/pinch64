@@ -53,15 +53,15 @@ impl SpLocalMemory {
 
     // The RSP scalar data port supports misalignment and wraps each byte
     // within DMEM. CPU accesses use the separately decoded aperture above.
-    pub(crate) fn read_dmem_word(&self, address: u32) -> u32 {
-        u32::from_be_bytes(
-            [0, 1, 2, 3].map(|index| self.0[(address.wrapping_add(index) & 0xfff) as usize]),
-        )
+    pub(crate) fn read_dmem<const WIDTH: usize>(&self, address: u32) -> [u8; WIDTH] {
+        let start = address as usize & (BANK_BYTES - 1);
+        std::array::from_fn(|offset| self.0[(start + offset) & (BANK_BYTES - 1)])
     }
 
-    pub(crate) fn write_dmem_word(&mut self, address: u32, value: u32) {
-        for (index, byte) in value.to_be_bytes().into_iter().enumerate() {
-            self.0[(address.wrapping_add(index as u32) & 0xfff) as usize] = byte;
+    pub(crate) fn write_dmem(&mut self, address: u32, bytes: &[u8]) {
+        let start = address as usize & (BANK_BYTES - 1);
+        for (offset, byte) in bytes.iter().enumerate() {
+            self.0[(start + offset) & (BANK_BYTES - 1)] = *byte;
         }
     }
 
