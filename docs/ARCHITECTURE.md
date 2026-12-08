@@ -1863,10 +1863,12 @@ Distinguish virtual/physical addresses, register accesses and host pointers. Spe
 
 Reference execution, executable IR, demand JIT and any future cached/precompiled execution share this contract. Every permitted exit reconstructs the state needed by events, exceptions, snapshots and another backend. Preserve ordered device accesses and precise exceptions; native execution must stop at required observation/event boundaries rather than merely checking time after an arbitrarily long block.
 
-The first executable CPU IR lowers SLTI, SLTIU, ANDI, ORI, XORI and
-LUI from the word fetched by the canonical CPU path. It folds known
-zero inputs, drops writes to register zero, and reduces logical
-identities to a constant or register copy. Each instruction still
+The executable CPU IR lowers SLTI, SLTIU, ANDI, ORI, XORI, LUI and the
+AND, OR, XOR, NOR, SLT and SLTU register forms from the word fetched by
+the canonical CPU path. It folds known zero inputs, drops writes to
+register zero, and simplifies logical identities and repeated inputs.
+Register operations consume full-width values. An unsupported shift
+field on a register form goes through reference decoding. Each instruction
 retires through the common device and event boundary. Other words
 execute through the reference decoder. The caller can switch engines
 at a stop or after restoring a snapshot. The existing reference
