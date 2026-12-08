@@ -36,7 +36,8 @@ mismatch. The fixture scans out every field at 320×240, so the replay meets
 none of these cases. Conversely, a repeated frame identical to the new
 scanout cannot be told apart from it: the fixture's picture is the same from
 field 1 on, so the replay does not check that libretro replaces its frame after
-field 1. The core's own tests cover frame replacement.
+field 1. The core's own tests cover frame replacement: by a larger frame, and
+by a new frame of the same size with different pixels.
 
 In RetroArch 1.18.0, state saves and loads need `core_info_savestate_bypass` (or a
 core info file declaring save states, which this crate does not ship). Its
