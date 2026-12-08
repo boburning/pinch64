@@ -55,6 +55,7 @@ impl Cop0 {
     const KX: u32 = 1 << 7;
     const CU0: u32 = 1 << 28;
     const CU1: u32 = 1 << 29;
+    const CU2: u32 = 1 << 30;
     const FR: u32 = 1 << 26;
     const INTERRUPT_MASK: u32 = 0xff << 8;
     const SOFTWARE_PENDING: u32 = 3 << 8;
@@ -115,6 +116,7 @@ impl Cop0 {
             12 if value
                 & !(Self::CU0
                     | Self::CU1
+                    | Self::CU2
                     | Self::FR
                     | Self::IE
                     | Self::EXL
@@ -152,12 +154,16 @@ impl Cop0 {
         self.status & Self::CU1 != 0
     }
 
+    pub(crate) fn cop2_usable(&self) -> bool {
+        self.status & Self::CU2 != 0
+    }
+
     pub(crate) fn full_fpr_width(&self) -> bool {
         self.status & Self::FR != 0
     }
 
-    pub(crate) fn set_cop1_error(&mut self) {
-        self.cause = (self.cause & !Self::CE) | (1 << 28);
+    pub(crate) fn set_coprocessor_error(&mut self, coprocessor: u32) {
+        self.cause = (self.cause & !Self::CE) | (coprocessor << 28);
     }
 
     pub(crate) fn extended_kernel_addressing(&self) -> bool {

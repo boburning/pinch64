@@ -91,8 +91,10 @@ impl Machine {
                     .cop0
                     .as_mut()
                     .expect("exception instructions require COP0");
-                if exit == ExecutionExit::Cop1UnusableDelivered {
-                    cop0.set_cop1_error();
+                match exit {
+                    ExecutionExit::Cop1UnusableDelivered => cop0.set_coprocessor_error(1),
+                    ExecutionExit::Cop2UnusableDelivered => cop0.set_coprocessor_error(2),
+                    _ => {}
                 }
                 cop0.enter_general_exception(&self.cpu, code);
                 self.cpu.pc = cop0.general_vector();
@@ -205,6 +207,9 @@ impl Machine {
                 }
                 self.cop1_memory(opcode, rt, address, full)?;
                 return Ok(InstructionFlow::Sequential);
+            }
+            0x12 | 0x32 | 0x36 | 0x3a | 0x3e => {
+                return self.cop2_instruction(instruction, rt, unsupported);
             }
             0x14 => return self.conditional_branch(base == target, true, signed, unsupported),
             0x15 => return self.conditional_branch(base != target, true, signed, unsupported),
@@ -489,6 +494,33 @@ impl Machine {
                 if !cop0.write_doubleword(register, self.cpu.gpr[rt]) {
                     return Err(unsupported);
                 }
+            }
+            _ => return Err(unsupported),
+        }
+        Ok(InstructionFlow::Sequential)
+    }
+
+    fn cop2_instruction(
+        &mut self,
+        instruction: u32,
+        rt: usize,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
+        if !cop0.cop2_usable() {
+            return Ok(InstructionFlow::GeneralException {
+                code: 11,
+                exit: ExecutionExit::Cop2UnusableDelivered,
+            });
+        }
+
+        match instruction & 0xffe0_07ff {
+            0x4800_0000 => self.write_register(rt, sign_extend_word(self.cop2_latch as u32)),
+            0x4820_0000 => self.write_register(rt, self.cop2_latch),
+            0x4880_0000 | 0x48a0_0000 => self.cop2_latch = self.cpu.gpr[rt],
+            0x4860_0000 | 0x48e0_0000 => {
+                cop0.set_coprocessor_error(2);
+                return Ok(Self::reserved_instruction(instruction));
             }
             _ => return Err(unsupported),
         }
