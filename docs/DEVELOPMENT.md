@@ -400,9 +400,9 @@ remove and re-add it. Backlog and Done have no labels.
 
 Project #3's own workflows add new issues with the default Backlog Status and set
 Done when an issue closes; "Auto-close issue" closes an issue whose card is set to
-Done. No other native workflow should change Status. The repository workflow waits
-up to 60 seconds for a new card's default Status before applying a request, then
-reads the requested Status back. On closure, or when a label request finds a
+Done. No other native workflow should change Status. Before applying a request
+to a card created in the last five minutes, the repository workflow waits up to
+60 seconds for its default Status; it then reads the requested Status back. On closure, or when a label request finds a
 closed issue, it sets Done, adding the card if needed, and removes active status
 labels. A failed or unconfirmed operation fails the run, except a read-back that
 loses to the issue's own closure. Check the run and the Project when a requested

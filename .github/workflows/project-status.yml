@@ -183,17 +183,27 @@ jobs:
           # The Project's "Item added to project" automation gives a new card its
           # default Status shortly after an add (by this run or by auto-add). Wait
           # until that value is visible so it cannot replace the requested Status.
+          # An older card without a Status has no such update pending.
+          # shellcheck disable=SC2016
+          created="$(GH_TOKEN="${PROJECT_TOKEN}" gh api graphql -f item="${item_id}" -f query='
+              query($item: ID!) { node(id: $item) { ... on ProjectV2Item { createdAt } } }' \
+            --jq '.data.node.createdAt // ""')"
+          # An assignment, so an unreadable time stops the step.
+          created_at="$(date -d "${created:?The card has no creation time.}" +%s)"
+          age=$(( $(date +%s) - created_at ))
           status="$(item_status "${item_id}")"
-          for _ in {1..30}; do
-            if [[ -n "${status}" ]]; then
-              break
+          if [[ -z "${status}" ]] && (( age < 300 )); then
+            for _ in {1..30}; do
+              sleep 2
+              status="$(item_status "${item_id}")"
+              if [[ -n "${status}" ]]; then
+                break
+              fi
+            done
+            if [[ -z "${status}" ]]; then
+              echo "::error::The new card has no default Status after 60 seconds, so the Project's item-added automation could still replace this request. Check that automation, then re-run this job."
+              exit 1
             fi
-            sleep 2
-            status="$(item_status "${item_id}")"
-          done
-          if [[ -z "${status}" ]]; then
-            echo "::error::The card has no default Status after 60 seconds, so the Project's item-added automation could still replace this request. Check that automation, then re-run this job."
-            exit 1
           fi
 
           # shellcheck disable=SC2016
