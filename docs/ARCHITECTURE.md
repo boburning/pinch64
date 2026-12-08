@@ -917,6 +917,15 @@ during DMA stop before effects. The aperture and deadline model do not
 qualify physical CPU stalls or combined bus arbitration. See
 [pinned Nemu ROM write probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cart_memory/write.rs).
 
+Idle ROM data reads and the first accepted ROM store advance
+`PI_CART_ADDR` to the next halfword-aligned address after the PI bus
+word. A narrow store uses the same PI halfword alignment as a narrow
+load, while the CPU shifts the data into its original SysAD lane.
+A latch-only read or ignored store leaves the cursor at the first store's
+next address. The ROM test profile's instruction fetches and data reads
+during DMA leave the DMA cursor alone. See
+[N64brew PI_CART_ADDR rev. 5761](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761#0x0460_0004_-_PI_CART_ADDR).
+
 The cartridge profile has no 64DD. Its register window
 `0x05000000–0x05ffffff` and IPL window `0x06000000–0x07ffffff` expose
 the PI open bus. The save window `0x08000000–0x0fffffff` also exposes

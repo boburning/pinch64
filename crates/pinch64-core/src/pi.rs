@@ -217,6 +217,12 @@ impl Pi {
         None
     }
 
+    pub(crate) fn advance_rom_pio_cursor(&mut self, address: PhysicalAddress) {
+        if self.dma_idle() {
+            self.cart = (address.0 + 4) & !1;
+        }
+    }
+
     fn offset(physical: PhysicalAddress) -> Option<u32> {
         let address = physical.0;
         if !(0x0460_0000..=0x046f_ffff).contains(&address) || !address.is_multiple_of(4) {
@@ -257,6 +263,7 @@ impl Pi {
                 return false;
             }
             if self.pio_write.is_none() {
+                self.advance_rom_pio_cursor(physical);
                 self.pio_write = Some(PioWrite {
                     word,
                     start: time,
