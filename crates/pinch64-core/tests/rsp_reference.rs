@@ -549,7 +549,7 @@ fn sp_status_signals_are_shared_and_paired_commands_preserve_bits() {
 fn sp_status_rejects_mixed_unsupported_commands_before_signaling() {
     let write_status = 0x4081_2000;
     let words = [
-        0x3401_0410, // signal 0 set and an unmodeled interrupt request
+        0x3401_0440, // signal 0 set and an unmodeled single-step command
         0x1000_0001, // branch with the status write in its delay slot
         write_status,
         0x0000_000d,

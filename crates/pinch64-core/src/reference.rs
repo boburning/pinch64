@@ -490,6 +490,13 @@ impl Machine {
     fn mi_interrupt_sources(&self) -> u8 {
         let mut sources = 0;
         if self
+            .rsp
+            .as_ref()
+            .is_some_and(crate::rsp::Rsp::interrupt_pending)
+        {
+            sources |= MipsInterface::SP_INTERRUPT;
+        }
+        if self
             .pi
             .as_ref()
             .is_some_and(crate::pi::Pi::interrupt_pending)
