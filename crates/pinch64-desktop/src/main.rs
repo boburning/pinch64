@@ -54,6 +54,12 @@ struct Options {
     /// is not kept.
     #[arg(long, value_name = "FILE", requires = "cartridge")]
     save: Option<PathBuf>,
+    /// Insert a Controller Pak in controller 1, with this file as its memory:
+    /// read at boot if it exists (exactly 32 KiB), and replaced whenever the
+    /// guest's committed Pak contents change. A missing file starts as an
+    /// unformatted, all-zero Pak.
+    #[arg(long, value_name = "FILE", requires = "cartridge")]
+    controller_pak: Option<PathBuf>,
     /// Window size as a multiple of 320x240.
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=8))]
     scale: u32,

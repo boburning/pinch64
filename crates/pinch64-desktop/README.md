@@ -91,18 +91,21 @@ field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 | Save | `--save FILE` is the cartridge's save file, and this adapter is its only writer. An existing file is the committed save at boot; its size must match the board the image declares, or boot is refused and the file kept. The file is replaced, through the same `.partial` write and rename as state files, at the end of every field whose committed EEPROM, SRAM or FlashRAM bytes differ from the file, and at exit. A save the guest never changes is not written. Without `--save`, a changed save is reported once and lost at exit. For an image that declares no save board, an existing file refuses boot and a missing one is reported as unused. |
 | Video | Built with `--features rdp`, a paraLLEl-RDP renderer draws guest RDP work and scans out each field start, presented like the diagnostic's image. Without the feature, or when no Vulkan device is usable (reported at start), a guest that draws stops with the core's unsupported-access report. |
 | Pacing | Guest time: each request is paced to the nominal 93.75 MHz ticks it retired, so the field rate follows the guest's own VI timing (PAL or NTSC). A blank VI ends each request after `pinch64-host`'s field budget. A halted session retires nothing and waits one nominal 60 Hz period per request. `--frames` counts requests, including blank and halted ones. |
+| Controller Pak | `--controller-pak FILE` inserts a Controller Pak in controller 1, with the file as its 32 KiB memory, owned and written like the save file. An existing file must hold exactly 32,768 bytes, or boot is refused and the file kept. A missing file is a new Pak whose memory is all zeros: unformatted, so a game that uses it offers to initialize it. Without the option, controller 1 has no Pak. Resets keep the Pak and its contents. |
 | Keys | As above. F1 cold-boots the same image with the current committed save. F5/F7 save and load one in-memory state, which includes the save board; they are unavailable while the renderer is attached. |
 
 `--input`, `--record` and `--trace` work as in [Automation](#automation) and
 [Replay and restore](#replay-and-restore-m1-05), with one field per request
 (blank and halted requests included). A recording's `program` line is the
 cartridge's canonical SHA-256, so it replays from any dump byte order. Its
-start is the save file read at boot: `start boot save SHA256` (that file's
-bytes), or `start boot` when there was none. A save file that holds a blank
-board still counts as a save file. Cartridge and direct-load starts never
-match, so neither mode replays the other's recordings, even for the same file. A run with `--save` replaces the file as
-the guest saves, so to replay a recording again, put the starting save file
-back first; a replay with another save is refused. The trace's scanout is the
+start is `start boot`, followed by `save SHA256` for a save file read at boot
+and `pak SHA256` for an inserted Controller Pak's starting memory (a new,
+all-zero Pak included). A save file that holds a blank board still counts as a
+save file. Cartridge and direct-load starts never match, so neither mode
+replays the other's recordings, even for the same file. A run replaces the save
+and Pak files as the guest writes them, so to replay a recording again, put the
+starting files back first; a replay with other files, or another choice of
+Pak, is refused. The trace's scanout is the
 renderer's image at each field start, so it is `-` without `--features rdp` or
 a usable Vulkan device. Traces compare only between runs with the same
 renderer and device: the renderer writes RDRAM, which the state digest covers,
@@ -117,7 +120,8 @@ three boots, a refused save size, an unchanged save that is never written, a
 drawing guest that is rendered (`--features rdp`, checked on lavapipe) or stops
 with a report, and recordings that replay to the same trace from either dump
 byte order, from a blank board and from a save file, and are refused with
-another save.
+another save. A guest that counts in its Controller Pak checks the Pak file
+across three boots, a refused Pak size, and the `pak` identity.
 
 ## Replay and restore (M1-05)
 

@@ -44,7 +44,9 @@ pub use execution::{
     Access, ExecutionExit, IntegerIrReport, RunReport, RunRequest, SoftwareException, TlbFault,
 };
 pub use is_viewer::{IsViewerAttachError, IsViewerOutput};
-pub use m1::{AudioBatch, ControllerState, SnapshotError, VideoError, VideoFrame};
+pub use m1::{
+    AudioBatch, CONTROLLER_PAK_BYTES, ControllerState, SnapshotError, VideoError, VideoFrame,
+};
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 
 pub use rsp::{RspExit, RspRunReport};

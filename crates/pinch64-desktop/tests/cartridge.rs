@@ -42,15 +42,25 @@ struct Parts {
     count: bool,
     /// Fill a 640-pixel 16-bit framebuffer at `FB` with red through the RDP.
     fill: bool,
+    /// Add one to the first byte of the Controller Pak's last block.
+    pak: bool,
 }
 
 const FB: u32 = 0x0010_0000;
 const RDP_LIST: u32 = 0xd00;
+/// Controller Pak status, read and write frames, then the PIF reply.
+const PAK_FRAMES: u32 = 0xe00;
+const PIF_REPLY: u32 = 0xf00;
+/// The Pak byte the guest counts in: the first of its last 32-byte block,
+/// address 0x7fe0 with CRC5 0x0c (N64brew Joybus rev. 5942).
+const PAK_COUNTER: usize = 0x7fe0;
+const PAK_BYTES: usize = 32 * 1024;
 
 fn image() -> Vec<u8> {
     build(Parts {
         count: true,
         fill: false,
+        pak: false,
     })
 }
 
@@ -58,6 +68,9 @@ fn build(parts: Parts) -> Vec<u8> {
     let mut code = Vec::new();
     if parts.count {
         code.extend(count_sram());
+    }
+    if parts.pak {
+        code.extend(count_pak());
     }
     // libdragon `vi_ntsc_p` (src/vi.h at e356bf3f), 16-bit output.
     code.push(0x3c08_a440); // lui t0, VI
@@ -101,6 +114,15 @@ fn build(parts: Parts) -> Vec<u8> {
     assert!(0x400 + 4 * code.len() as u32 <= BUFFER);
     code.resize(((RDP_LIST - 0x400) / 4) as usize, 0);
     code.extend(list);
+    if parts.pak {
+        code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
+        code.extend(pif_frame(&[1, 3, 0], 3)); // controller status
+        code.extend(pif_frame(&[3, 33, 2, 0x7f, 0xec], 33)); // read the block
+        let mut write = [0; 37];
+        write[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
+        code.extend(pif_frame(&write, 1)); // write it back
+        code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
+    }
     let mut rom = COMPAT_IPL3.to_vec();
     rom[0x10..0x14].copy_from_slice(&(4 * code.len() as u32).to_be_bytes());
     // Libdragon's header extension: 32 KiB SRAM.
@@ -130,6 +152,65 @@ fn count_sram() -> Vec<u32> {
         0xad0b_0008,          // PI_RD_LEN copies RDRAM to SRAM
     ]);
     code.extend(pi_wait());
+    code
+}
+
+/// A PIF frame for channel 0: `packet`, `reply` bytes, the end marker and the
+/// PIF configure bit, as big-endian words.
+fn pif_frame(packet: &[u8], reply: usize) -> Vec<u32> {
+    let mut frame = [0; 64];
+    frame[..packet.len()].copy_from_slice(packet);
+    frame[packet.len() + reply] = 0xfe;
+    frame[63] = 1;
+    frame
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect()
+}
+
+/// Exchange the PIF frame at `frame`, storing the reply at `PIF_REPLY`.
+fn pif_exchange(frame: u32) -> Vec<u32> {
+    let wait = [
+        0x8d0b_0018, // poll SI_STATUS busy bits
+        0x316b_0003,
+        0x1560_fffd,
+        0,
+        0xad00_0018, // acknowledge SI
+    ];
+    let mut code = vec![
+        0x3c08_a480, // lui t0, SI
+        0x3c0a_1fc0, // t2 = PIF RAM
+        0x354a_07c0,
+        0x3409_0000 | frame, // t1 = frame
+        0xad09_0000,         // SI_DRAM_ADDR
+        0xad0a_0010,         // SI_PIF_ADDR_WR64B
+    ];
+    code.extend(wait);
+    code.extend([
+        0x3409_0000 | PIF_REPLY,
+        0xad09_0000, // SI_DRAM_ADDR
+        0xad0a_0004, // SI_PIF_ADDR_RD64B
+    ]);
+    code.extend(wait);
+    code
+}
+
+/// Ask controller 1 for its status, read the Pak block at `PAK_COUNTER`, and
+/// write it back with its first byte plus one and the rest zero.
+fn count_pak() -> Vec<u32> {
+    let (status, read, write) = (PAK_FRAMES, PAK_FRAMES + 0x40, PAK_FRAMES + 0x80);
+    let mut code = pif_exchange(status);
+    code.extend(pif_exchange(read));
+    code.extend([
+        0x3c0d_a000,                   // t5 = uncached RDRAM
+        0x91ae_0000 | (PIF_REPLY + 5), // lbu t6, the block's first byte
+        0x25ce_0001,                   // addiu t6, t6, 1
+        0xa1ae_0000 | (write + 5),     // sb t6, into the write frame
+    ]);
+    code.extend(pif_exchange(write));
     code
 }
 
@@ -201,6 +282,7 @@ fn a_save_the_guest_never_changes_is_not_written() {
         build(Parts {
             count: false,
             fill: false,
+            pak: false,
         }),
     )
     .unwrap();
@@ -240,6 +322,7 @@ fn a_drawing_guest_is_rendered_or_stops_with_a_report() {
         build(Parts {
             count: false,
             fill: true,
+            pak: false,
         }),
     )
     .unwrap();
@@ -549,6 +632,7 @@ fn a_halted_session_is_traced_and_recorded_per_request() {
         build(Parts {
             count: false,
             fill: true,
+            pak: false,
         }),
     )
     .unwrap();
@@ -578,4 +662,74 @@ fn a_halted_session_is_traced_and_recorded_per_request() {
         recording.ends_with("\n0 0x0000 0 0\nend 3\n"),
         "{recording}"
     );
+}
+
+#[test]
+fn the_controller_pak_file_carries_the_pak_across_boots() {
+    let dir = out_dir("desktop-cartridge-pak");
+    let rom = dir.join("pak.z64");
+    std::fs::write(
+        &rom,
+        build(Parts {
+            count: false,
+            fill: false,
+            pak: true,
+        }),
+    )
+    .unwrap();
+    let pak = dir.join("controller.pak");
+    let record = dir.join("pak.script");
+    let base = [
+        "--cartridge".as_ref(),
+        "--controller-pak".as_ref(),
+        pak.as_os_str(),
+        rom.as_os_str(),
+    ];
+    let recorded = [
+        &base[..3],
+        &["--record".as_ref(), record.as_os_str()],
+        &base[3..],
+    ]
+    .concat();
+    let counter = || {
+        let bytes = std::fs::read(&pak).unwrap();
+        assert_eq!(bytes.len(), PAK_BYTES);
+        let rest_zero = bytes[..PAK_COUNTER]
+            .iter()
+            .chain(&bytes[PAK_COUNTER + 1..])
+            .all(|&byte| byte == 0);
+        assert!(rest_zero);
+        bytes[PAK_COUNTER]
+    };
+    // A missing file is a new all-zero Pak, and the guest's write creates it.
+    expect(&dir, &recorded, true);
+    assert_eq!(counter(), 1);
+    let blank = pinch64_host::sha256_hex(&[0; PAK_BYTES]);
+    let recording = std::fs::read_to_string(&record).unwrap();
+    assert_eq!(
+        recording.lines().nth(1),
+        Some(format!("start boot pak {blank}").as_str())
+    );
+    // The next boots read the file and count on.
+    expect(&dir, &base, true);
+    assert_eq!(counter(), 2);
+    let started = std::fs::read(&pak).unwrap();
+    expect(&dir, &recorded, true);
+    assert_eq!(counter(), 3);
+    let recording = std::fs::read_to_string(&record).unwrap();
+    assert_eq!(
+        recording.lines().nth(1),
+        Some(format!("start boot pak {}", pinch64_host::sha256_hex(&started)).as_str())
+    );
+    assert!(!dir.join("controller.pak.partial").exists());
+
+    // Without --controller-pak the guest finds no Pak, and nothing is written.
+    expect(&dir, &["--cartridge".as_ref(), rom.as_os_str()], true);
+    assert_eq!(counter(), 3);
+
+    // A file of another size is refused and kept.
+    std::fs::write(&pak, [0x5a; 512]).unwrap();
+    let stderr = expect(&dir, &base, false);
+    assert!(stderr.contains("a Controller Pak holds 32768"), "{stderr}");
+    assert_eq!(std::fs::read(&pak).unwrap(), [0x5a; 512]);
 }

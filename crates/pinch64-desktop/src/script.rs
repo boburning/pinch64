@@ -9,10 +9,11 @@
 //!
 //! Two optional lines, before the first change, say what the sequence applies
 //! to, and a replay checks them: `program SHA256` names the loaded program, and
-//! `start fresh`, `start state SHA256 FIELD`, `start boot` or
-//! `start boot save SHA256` the starting point (a fresh direct load at field 0,
-//! a state file restored before field `FIELD`, or a cartridge cold-booted at
-//! field 0 without a save file or with this one). Direct-load and cartridge
+//! `start fresh`, `start state SHA256 FIELD` or
+//! `start boot [save SHA256] [pak SHA256]` the starting point (a fresh direct
+//! load at field 0, a state file restored before field `FIELD`, or a cartridge
+//! cold-booted at field 0 with these save and Controller Pak contents, each
+//! absent when not named). Direct-load and cartridge
 //! starts never match, so neither mode replays the other's recordings.
 //! An optional last line `end FIELD` says that the sequence covers only the
 //! fields before `FIELD`; a replay stops there instead of holding the last
@@ -30,8 +31,12 @@ pub enum Start {
     /// The state file with this SHA-256, restored before this field.
     State { sha256: String, field: u64 },
     /// A cartridge cold-booted at field 0, with the save file of this SHA-256
-    /// or without one.
-    Boot { save: Option<String> },
+    /// or without one, and a Controller Pak with contents of this SHA-256 or
+    /// none.
+    Boot {
+        save: Option<String>,
+        pak: Option<String>,
+    },
 }
 
 impl Start {
@@ -48,8 +53,16 @@ impl std::fmt::Display for Start {
         match self {
             Self::Fresh => write!(f, "start fresh"),
             Self::State { sha256, field } => write!(f, "start state {sha256} {field}"),
-            Self::Boot { save: None } => write!(f, "start boot"),
-            Self::Boot { save: Some(sha256) } => write!(f, "start boot save {sha256}"),
+            Self::Boot { save, pak } => {
+                write!(f, "start boot")?;
+                if let Some(sha256) = save {
+                    write!(f, " save {sha256}")?;
+                }
+                if let Some(sha256) = pak {
+                    write!(f, " pak {sha256}")?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -110,13 +123,17 @@ impl Script {
                             field: field.parse().map_err(|_| bad())?,
                         });
                     }
-                    ["start", "boot"] if start.is_none() => {
-                        start = Some(Start::Boot { save: None });
-                    }
-                    ["start", "boot", "save", id] if start.is_none() => {
-                        start = Some(Start::Boot {
-                            save: Some(sha256(id).ok_or_else(bad)?),
-                        });
+                    ["start", "boot", ref rest @ ..] if start.is_none() => {
+                        let (save, rest) = match rest {
+                            ["save", id, rest @ ..] => (Some(sha256(id).ok_or_else(bad)?), rest),
+                            _ => (None, rest),
+                        };
+                        let pak = match rest {
+                            [] => None,
+                            ["pak", id] => Some(sha256(id).ok_or_else(bad)?),
+                            _ => return Err(bad()),
+                        };
+                        start = Some(Start::Boot { save, pak });
                     }
                     _ => return Err(bad()),
                 }
@@ -296,8 +313,14 @@ mod tests {
         };
         assert!(script.check(&program, &later).is_err());
         let saved = Script::parse(&format!("start boot save {state}\n0 0x0 0 0\n")).unwrap();
-        let save = Start::Boot { save: Some(state) };
-        let blank = Start::Boot { save: None };
+        let save = Start::Boot {
+            save: Some(state.clone()),
+            pak: None,
+        };
+        let blank = Start::Boot {
+            save: None,
+            pak: None,
+        };
         assert_eq!((save.field(), blank.field()), (0, 0));
         assert_eq!(saved.check(&program, &save), Ok(()));
         for other in [
@@ -305,6 +328,11 @@ mod tests {
             blank.clone(),
             Start::Boot {
                 save: Some("00".repeat(32)),
+                pak: None,
+            },
+            Start::Boot {
+                save: Some(state.clone()),
+                pak: Some(state.clone()),
             },
         ] {
             assert!(saved.check(&program, &other).is_err(), "{other}");
@@ -315,6 +343,15 @@ mod tests {
         assert!(booted.check(&program, &Start::Fresh).is_err());
         let fresh = Script::parse("start fresh\n0 0x0 0 0\n").unwrap();
         assert!(fresh.check(&program, &blank).is_err());
+        // Each named part round-trips, in its fixed order.
+        for (save, pak) in [(None, Some(&state)), (Some(&state), Some(&program))] {
+            let start = Start::Boot {
+                save: save.cloned(),
+                pak: pak.cloned(),
+            };
+            let script = Script::parse(&format!("{start}\n")).unwrap();
+            assert_eq!(script.check(&program, &start), Ok(()));
+        }
         // A recording stopped before its first field covers nothing.
         let empty = Script::parse(&format!("start state {} 3\nend 3", "cd".repeat(32))).unwrap();
         assert_eq!(empty.end(), Some(3));
@@ -330,6 +367,11 @@ mod tests {
             "start later",
             "start boot abc",
             "start boot save abc",
+            "start boot pak abc",
+            &format!("start boot pak {program} save {program}"),
+            &format!("start boot save {program} save {program}"),
+            &format!("start boot pak {program} pak {program}"),
+            &format!("start boot pak {program} 0"),
             &format!("start save {program}"),
             &format!("start boot save {program} 0"),
             "start fresh\nstart fresh",
