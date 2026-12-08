@@ -3,7 +3,7 @@
 use crate::{
     Access, VirtualAddress,
     cop0::{Cop0, Cop0Move},
-    cop1::Cop1Binary,
+    cop1::{Cop1Binary, Cop1Transfer},
 };
 
 /// A lowered VR4300 instruction. The machine applies any bus operation.
@@ -65,6 +65,7 @@ enum Action {
         displacement: i16,
         transfer: MergeTransfer,
     },
+    Cop1Transfer(Cop1Transfer),
     Cache {
         base: Operand,
         displacement: i16,
@@ -115,6 +116,7 @@ pub(crate) enum IntegerEffect {
         address: VirtualAddress,
         transfer: MergeTransfer,
     },
+    Cop1Transfer(Cop1Transfer),
     Cache {
         address: VirtualAddress,
         operation: usize,
@@ -530,6 +532,9 @@ impl IntegerOp {
                 (rt, Binary::DoublewordAdd, signed)
             }
             0x11 if cop0.is_some_and(Cop0::cop1_usable) => {
+                if let Some(transfer) = Cop1Transfer::decode(word) {
+                    return Some(Self(Action::Cop1Transfer(transfer)));
+                }
                 return Some(Self(Action::Cop1Binary(Cop1Binary::decode(word)?)));
             }
             0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37
@@ -679,6 +684,7 @@ impl IntegerOp {
                 ),
                 transfer,
             },
+            Action::Cop1Transfer(transfer) => IntegerEffect::Cop1Transfer(transfer),
             Action::Cache {
                 base,
                 displacement,

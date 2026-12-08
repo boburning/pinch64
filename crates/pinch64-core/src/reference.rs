@@ -2,7 +2,7 @@
 
 use crate::cartridge::{CartridgeImage, ParallelSave};
 use crate::cop0::{Cop0, Cop0Move, OperatingMode};
-use crate::cop1::{Cop1, Cop1Binary};
+use crate::cop1::{Cop1, Cop1Binary, Cop1Transfer, Cop1TransferKind};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
 use crate::integer_ir::HiLoOperation;
@@ -200,6 +200,9 @@ impl Machine {
                     address,
                     transfer,
                 } => self.execute_merge(address, register, transfer),
+                IntegerEffect::Cop1Transfer(transfer) => {
+                    Ok(self.execute_cop1_transfer(instruction, transfer))
+                }
                 IntegerEffect::Cache { address, operation } => self.execute_cache(
                     address,
                     operation,
@@ -390,12 +393,10 @@ impl Machine {
                 }
                 let full = cop0.full_fpr_width();
                 if opcode == 0x11 {
-                    if matches!(instruction & 0xffe0_07ff, 0x4420_0000 | 0x44a0_0000)
-                        && cop0.restrict_doubleword_operations()
-                    {
-                        return Ok(Self::reserved_instruction(instruction));
+                    if let Some(transfer) = Cop1Transfer::decode(instruction) {
+                        return Ok(self.execute_cop1_transfer(instruction, transfer));
                     }
-                    return self.cop1_instruction(instruction, rt, target, full, unsupported);
+                    return self.cop1_instruction(instruction, rt, full, unsupported);
                 }
                 self.cop1_memory(opcode, rt, address, full)?;
                 return Ok(InstructionFlow::Sequential);
@@ -653,11 +654,58 @@ impl Machine {
         }
     }
 
+    fn execute_cop1_transfer(
+        &mut self,
+        instruction: u32,
+        transfer: Cop1Transfer,
+    ) -> InstructionFlow {
+        let cop0 = self.cop0.as_ref().expect("COP1 requires COP0");
+        if matches!(
+            transfer.kind,
+            Cop1TransferKind::ReadDoubleword | Cop1TransferKind::WriteDoubleword
+        ) && cop0.restrict_doubleword_operations()
+        {
+            return Self::reserved_instruction(instruction);
+        }
+        let full = cop0.full_fpr_width();
+        let register = transfer.register;
+        let gpr = transfer.gpr;
+        match transfer.kind {
+            Cop1TransferKind::ReadWord => {
+                self.write_register(gpr, sign_extend_word(self.cop1.read_word(register, full)));
+            }
+            Cop1TransferKind::ReadDoubleword => {
+                self.write_register(gpr, self.cop1.read_doubleword(register, full));
+            }
+            Cop1TransferKind::ReadControl => {
+                let value = if register == 0 {
+                    Cop1::IMPLEMENTATION
+                } else {
+                    self.cop1.fcsr()
+                };
+                self.write_register(gpr, sign_extend_word(value));
+            }
+            Cop1TransferKind::WriteWord => {
+                self.cop1
+                    .write_word(register, full, self.cpu.gpr[gpr] as u32);
+            }
+            Cop1TransferKind::WriteDoubleword => {
+                self.cop1
+                    .write_doubleword(register, full, self.cpu.gpr[gpr]);
+            }
+            Cop1TransferKind::WriteControl => {
+                if register == 31 && self.cop1.write_fcsr(self.cpu.gpr[gpr] as u32) {
+                    return Self::floating_point_exception();
+                }
+            }
+        }
+        InstructionFlow::Sequential
+    }
+
     fn cop1_instruction(
         &mut self,
         instruction: u32,
         rt: usize,
-        value: u64,
         full: bool,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
@@ -666,24 +714,6 @@ impl Machine {
         }
         let fs = ((instruction >> 11) & 31) as usize;
         match instruction & 0xffe0_07ff {
-            0x4400_0000 => self.write_register(rt, sign_extend_word(self.cop1.read_word(fs, full))),
-            0x4420_0000 => self.write_register(rt, self.cop1.read_doubleword(fs, full)),
-            0x4440_0000 => {
-                let value = match fs {
-                    0 => Cop1::IMPLEMENTATION,
-                    31 => self.cop1.fcsr(),
-                    _ => return Err(unsupported),
-                };
-                self.write_register(rt, sign_extend_word(value));
-            }
-            0x4480_0000 => self.cop1.write_word(fs, full, value as u32),
-            0x44a0_0000 => self.cop1.write_doubleword(fs, full, value),
-            0x44c0_0000 if fs == 0 => {} // FCR0 is read only.
-            0x44c0_0000 if fs == 31 => {
-                if self.cop1.write_fcsr(value as u32) {
-                    return Ok(Self::floating_point_exception());
-                }
-            }
             _ if instruction & 0xfffc_0000 == 0x4500_0000 => {
                 let taken = self.cop1.condition() == (rt & 1 != 0);
                 let displacement = i64::from(instruction as i16);
