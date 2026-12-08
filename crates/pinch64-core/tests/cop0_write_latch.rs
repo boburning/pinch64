@@ -96,7 +96,8 @@ fn latch_is_snapshot_state_and_unsupported_writes_are_transactional() {
         0x0000_4825, // or t1, zero, zero
         0x4022_3800, // dmfc0 v0, COP0 7
         0x3409_0001, // ori t1, zero, $1
-        0x4089_9000, // mtc0 t1, WatchLo, active and unsupported
+        0x4089_9800, // mtc0 t1, WatchHi
+        0x4089_9000, // mtc0 t1, WatchLo, active with nonzero WatchHi is unsupported
     ];
     let states = [0x8123_4567_89ab_cd91, 0x7654_3210_0123_4591].map(|source| {
         let mut machine = load(&program, source);
@@ -109,7 +110,7 @@ fn latch_is_snapshot_state_and_unsupported_writes_are_transactional() {
         let saved = machine.state_digest();
         let snapshot = machine.snapshot();
         for _ in 0..2 {
-            retire(&mut machine, 2);
+            retire(&mut machine, 3);
             assert_eq!(machine.observe_cpu().register(2), Some(source));
             let before = machine.state_digest();
             assert_eq!(

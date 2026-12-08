@@ -205,10 +205,20 @@ execute the handler. Returning at delivery also bounds a run when the
 first handler instruction faults again without advancing guest time. The handler can read
 BadVAddr, Count, Compare, Status, Cause and EPC via MFC0, write Count,
 Compare, Cause and EPC via MTC0, and return via ERET. Cause writes update
-IP0 and IP1 while preserving the remaining Cause fields. Inactive WatchLo
-and WatchHi support readback and address-field writes. Attempts to enable
-watch matching exit before effects until active and postponed Watch
-exception behavior is modeled.
+IP0 and IP1 while preserving the remaining Cause fields.
+
+WatchLo enables read and write matches independently and selects a physical
+eight-byte block. WatchHi retains its low four bits for readback. Enabling
+a match requires WatchHi to be zero because the VR4300 physical address
+ends at bit 31. Data address and TLB faults take priority. A match precedes
+data cache, RAM, and device effects, leaves BadVAddr alone, and delivers
+Cause code 23 to the active general exception vector. EPC and BD follow
+the normal exception rules. Instruction fetch and CACHE do not match.
+The COP0 register and exception state are already part of snapshots.
+NEC U10504EJ7V0UM00 §§6.3.8, 6.4.3 and 6.4.17 define these fields and
+effects. The comparator at the pinned ares revision exposes the fields
+but does not check CPU memory accesses for Watch. A matching access with
+EXL set stops before effects because postponed delivery is not modeled.
 
 DMFC0 zero-extends the 32-bit Status and Cause values. MFC0 sign-extends
 them. Both write widths accept the same implemented fields and ignore
