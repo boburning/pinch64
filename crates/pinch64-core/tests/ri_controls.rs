@@ -81,6 +81,69 @@ fn ri_cold_controls_read_back_programming_through_the_documented_mirrors() {
 }
 
 #[test]
+fn ri_refresh_reads_programmed_fields_through_mirrors_and_replays() {
+    // N64brew RI rev. 5302 defines bits 22:0. A two-chip libdragon
+    // initialization enables optimized automatic refresh with mask 3,
+    // dirty delay 54 and clean delay 52.
+    let prefix = [
+        0x3c08_a470, // lui t0, $a470
+        0x3c0a_a47f, // lui t2, $a47f
+        0x354a_ffe0, // ori t2, t2, $ffe0, final RI mirror
+        0x8d02_0010, // lw v0, RI_REFRESH(t0), cold
+        0x3c09_001e, // lui t1, $001e
+        0x3529_3634, // ori t1, t1, $3634
+        0xad09_0010, // sw t1, RI_REFRESH(t0)
+        0x8d43_0010, // lw v1, RI_REFRESH mirror(t2)
+    ];
+    let suffix = [
+        0x8d4b_0010, // lw t3, read saved RI_REFRESH before changing it
+        0x3c09_ffff, // lui t1, $ffff, including undefined bits
+        0x3529_cafe, // ori t1, t1, $cafe
+        0xad49_0010, // sw t1, RI_REFRESH mirror(t2)
+        0x8d04_0010, // lw a0, RI_REFRESH(t0)
+        0x9145_0011, // lbu a1, byte containing the bank and enable fields
+        0x9506_0012, // lhu a2, the two delay fields
+        0xa506_0012, // sh a2, the zero-extended delays are the full device word
+        0x8d07_0010, // lw a3, RI_REFRESH(t0)
+    ];
+    let mut machine = load(&[prefix.as_slice(), &suffix].concat());
+    assert_eq!(
+        run(&mut machine, prefix.len() as u64),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: prefix.len() as u64,
+        }
+    );
+    assert_eq!(machine.observe_cpu().register(2), Some(0));
+    assert_eq!(machine.observe_cpu().register(3), Some(0x001e_3634));
+    let snapshot = machine.snapshot();
+    let mut end = None;
+    for _ in 0..2 {
+        assert_eq!(
+            run(&mut machine, suffix.len() as u64),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: suffix.len() as u64,
+            }
+        );
+        let cpu = machine.observe_cpu();
+        for (register, expected) in [
+            (4, 0x007f_cafe),
+            (5, 0x7f),
+            (6, 0xcafe),
+            (7, 0xcafe),
+            (11, 0x001e_3634),
+        ] {
+            assert_eq!(cpu.register(register), Some(expected), "r{register}");
+        }
+        let digest = machine.state_digest();
+        assert_eq!(*end.get_or_insert(digest), digest);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+    }
+}
+
+#[test]
 fn current_load_latches_the_configured_source_and_ignores_store_data() {
     let words = [
         0x3c08_a470, // lui t0, $a470

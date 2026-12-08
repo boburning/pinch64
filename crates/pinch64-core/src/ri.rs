@@ -74,6 +74,7 @@ pub(crate) struct RdramInterface {
     mode: u8,
     config: u8,
     select: u8,
+    refresh: u32,
     current: CurrentControl,
     broadcast_delay: Option<u32>,
     // The current 4 MiB cartridge profile has two 2 MiB devices.
@@ -86,6 +87,7 @@ impl Default for RdramInterface {
             mode: 0x0c, // STOP_R and STOP_T are enabled at power-on.
             config: 0,
             select: 0,
+            refresh: 0,
             current: CurrentControl::Unloaded,
             broadcast_delay: None,
             chips: [Chip::default(); 2],
@@ -96,12 +98,13 @@ impl Default for RdramInterface {
 impl RdramInterface {
     pub(crate) fn read_word(&self, physical: PhysicalAddress) -> Option<u32> {
         let value = match physical.0 & 0xfff0_001f {
-            0x0470_0000 => self.mode,
-            0x0470_0004 => self.config,
-            0x0470_000c => self.select,
+            0x0470_0000 => u32::from(self.mode),
+            0x0470_0004 => u32::from(self.config),
+            0x0470_000c => u32::from(self.select),
+            0x0470_0010 => self.refresh,
             _ => return None,
         };
-        Some(u32::from(value))
+        Some(value)
     }
 
     pub(crate) fn write_word(&mut self, physical: PhysicalAddress, value: u32) -> bool {
@@ -120,6 +123,10 @@ impl RdramInterface {
                 };
             }
             0x0470_000c => self.select = value as u8,
+            0x0470_0010 => {
+                // Delay bytes followed by bank, enable, optimize and the four-bank mask.
+                self.refresh = value & 0x007f_ffff;
+            }
             _ => return false,
         }
         true
@@ -240,6 +247,10 @@ impl RdramInterface {
                     hash.update(chip.ras_interval.to_be_bytes());
                 }
             }
+        }
+        if self.refresh != 0 {
+            hash.update(b"RIRF\0");
+            hash.update(self.refresh.to_be_bytes());
         }
     }
 }
