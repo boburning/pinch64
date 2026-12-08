@@ -255,8 +255,12 @@ execution.
   used). That is optional, because the binary is committed and checked against
   its manifest's SHA-256. Unicorn was used once as a comparison and is not a
   dependency.
-- The repository contains no ROMs, IPL/BIOS, SDK, game-derived content or
-  vendored third-party diagnostics.
+- The [libdragon compatibility IPL3 fixture](../crates/pinch64-core/tests/fixtures/README.md)
+  is the unchanged Unlicense test binary from the pinned libdragon release.
+  It exercises the cartridge boot handoff without requiring libdragon or its
+  toolchain at build or test time.
+- The repository contains no proprietary ROMs, Nintendo IPL/BIOS, SDK,
+  or game-derived content.
 
 ### Network: setup versus diagnostics
 

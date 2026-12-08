@@ -52,6 +52,7 @@ impl Cop0 {
     const IE: u32 = 1;
     const EXL: u32 = 1 << 1;
     const ERL: u32 = 1 << 2;
+    const CU0: u32 = 1 << 28;
     const CU1: u32 = 1 << 29;
     const FR: u32 = 1 << 26;
     const INTERRUPT_MASK: u32 = 0xff << 8;
@@ -111,7 +112,8 @@ impl Cop0 {
                 self.cause &= !Self::TIMER_PENDING;
             }
             12 if value
-                & !(Self::CU1
+                & !(Self::CU0
+                    | Self::CU1
                     | Self::FR
                     | Self::IE
                     | Self::EXL

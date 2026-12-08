@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use pinch64_core::{
+    Access, CartridgeImage, Ipl3BootError, Machine, PhysicalAddress, RunReport, RunRequest,
+    VirtualAddress,
+};
+
+const LIBDRAGON: &[u8; 4096] = include_bytes!("fixtures/libdragon-ipl3-compat.z64");
+const IPL3_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_0040);
+
+#[test]
+fn verified_cartridge_enters_and_executes_the_guest_ipl3_from_dmem() {
+    // N64brew IPL and PIF, revs. 5596 and 5759. The authenticated payload
+    // starts at ROM + 0x40, enters DMEM at +0x40, with cold NTSC boot flags.
+    for unit in [1, 2, 4] {
+        let mut bytes = LIBDRAGON.to_vec();
+        for chunk in bytes.chunks_exact_mut(unit) {
+            chunk.reverse();
+        }
+        let mut machine =
+            Machine::start_ntsc_6102_ipl3(CartridgeImage::from_bytes(bytes).unwrap()).unwrap();
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, IPL3_ENTRY);
+        assert_eq!(cpu.time.retired(), 0);
+        assert_eq!(cpu.delay_slot, None);
+        for (register, expected) in [
+            (19, 0),                     // cartridge
+            (20, 1),                     // NTSC
+            (21, 0),                     // cold reset
+            (22, 0x3f),                  // IPL3 seed
+            (23, 1),                     // PIF version flag
+            (29, 0xffff_ffff_a400_1ff0), // IPL1 stack handoff
+        ] {
+            assert_eq!(cpu.register(register), Some(expected), "r{register}");
+        }
+
+        let snapshot = machine.snapshot();
+        let initial = machine.state_digest();
+        let mut completed = None;
+        for _ in 0..2 {
+            // The pinned libdragon trace runs 42 instructions from DMEM
+            // entry before its first uncovered read of RI_SELECT.
+            assert_eq!(
+                machine.run(RunRequest {
+                    stop_at: None,
+                    instruction_budget: 100,
+                    event_at: None,
+                }),
+                RunReport {
+                    exit: pinch64_core::ExecutionExit::UnsupportedAddress {
+                        address: VirtualAddress(0xffff_ffff_a470_000c),
+                        access: Access::Load,
+                    },
+                    retired: 42,
+                }
+            );
+            assert_eq!(
+                machine.observe_cpu().pc,
+                VirtualAddress(0xffff_ffff_a400_0094)
+            );
+            let digest = machine.state_digest();
+            assert_eq!(*completed.get_or_insert(digest), digest);
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.state_digest(), initial);
+        }
+    }
+}
+
+#[test]
+fn a_modified_ipl3_is_rejected_even_when_the_cartridge_header_is_valid() {
+    let mut bytes = LIBDRAGON.to_vec();
+    bytes[0x140] ^= 0x80;
+    let cartridge = CartridgeImage::from_bytes(bytes.clone()).unwrap();
+    assert_eq!(cartridge.header().entry_word, 0x8000_0400);
+    let checksum = cartridge.ipl2_checksum(0x3f);
+    assert_ne!(checksum, [0xa5, 0x36, 0xc0, 0xf1, 0xd8, 0x59]);
+    assert!(matches!(
+        Machine::start_ntsc_6102_ipl3(cartridge),
+        Err(Ipl3BootError::ChecksumMismatch { actual }) if actual == checksum
+    ));
+
+    let direct = Machine::load_cartridge_test_program(
+        CartridgeImage::from_bytes(bytes).unwrap(),
+        VirtualAddress(0xffff_ffff_b000_0040),
+    )
+    .unwrap();
+    assert_eq!(direct.observe_cpu().register(22), Some(0));
+    assert_eq!(direct.observe_word(PhysicalAddress(0)), Some(0));
+}

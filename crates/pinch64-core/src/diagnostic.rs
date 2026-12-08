@@ -96,13 +96,17 @@ impl Machine {
         if !physical.0.is_multiple_of(4) || cartridge.read_word(physical).is_none() {
             return Err(TestLoadError::InvalidEntry);
         }
+        Ok(Self::cartridge_profile(cartridge, entry))
+    }
+
+    pub(crate) fn cartridge_profile(cartridge: CartridgeImage, entry: VirtualAddress) -> Self {
         let mut machine = Self::with_ram(entry, Self::BASE_RDRAM_BYTES);
         machine.cop0 = Some(crate::cop0::Cop0::default());
         machine.cartridge = Some(Arc::new(cartridge));
         machine.rsp = Some(Rsp::default());
         machine.pi = Some(Pi::default());
         machine.mi = Some(MipsInterface::default());
-        Ok(machine)
+        machine
     }
 
     /// Run the cartridge test's scalar RSP for at most this many retirements.
