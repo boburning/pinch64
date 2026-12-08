@@ -540,15 +540,17 @@ impl Machine {
                     .ok_or(unsupported)?;
                 self.write_register(rt, value);
             }
-            0x4080_0000 => {
-                if !cop0.write_word(register, self.cpu.gpr[rt], self.cpu.time) {
+            0x4080_0000 | 0x40a0_0000 => {
+                let source = self.cpu.gpr[rt];
+                let accepted = if operation == 0x4080_0000 {
+                    cop0.write_word(register, source, self.cpu.time)
+                } else {
+                    cop0.write_doubleword(register, source, self.cpu.time)
+                };
+                if !accepted {
                     return Err(unsupported);
                 }
-            }
-            0x40a0_0000 => {
-                if !cop0.write_doubleword(register, self.cpu.gpr[rt], self.cpu.time) {
-                    return Err(unsupported);
-                }
+                cop0.write_latch = source;
             }
             _ => return Err(unsupported),
         }

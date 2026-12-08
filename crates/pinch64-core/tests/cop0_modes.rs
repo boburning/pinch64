@@ -209,6 +209,27 @@ fn exception_handler_can_update_epc_and_eret_restores_user_mode() {
 }
 
 #[test]
+fn cop0_unusable_does_not_capture_the_rejected_transfer_source() {
+    let mut machine = load(USER, 0x4000, true, &[0x4088_3800]); // mtc0 t0, COP0 7
+    let read_latch = 0x4022_3800_u32; // dmfc0 v0, COP0 7
+    for (offset, byte) in read_latch.to_be_bytes().into_iter().enumerate() {
+        machine
+            .record_test_write(PhysicalAddress(0x180 + offset as u32), byte)
+            .unwrap();
+    }
+    assert_eq!(
+        run(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::Cop0UnusableDelivered,
+            retired: 0,
+        }
+    );
+    assert_eq!(run(&mut machine, 1).retired, 1);
+    // The last accepted transfer wrote Status with user KSU and EXL.
+    assert_eq!(machine.observe_cpu().register(2), Some(0x12));
+}
+
+#[test]
 fn documented_doubleword_restrictions_depend_on_the_effective_address_mode() {
     for word in [
         0x6402_002a, // daddiu v0, zero, 42
