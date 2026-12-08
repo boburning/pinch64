@@ -1217,10 +1217,15 @@ impl Machine {
         {
             return Ok(());
         }
-        if let (Some(si), Some(register)) = (self.cartridge_si.as_mut(), Si::register(physical))
-            && si.write(register, value, self.cpu.time, &self.ram)
-        {
-            return Ok(());
+        if let Some(si) = self.cartridge_si.as_mut() {
+            let written = if let Some(register) = Si::register(physical) {
+                si.write(register, value, self.cpu.time, &self.ram)
+            } else {
+                si.write_pif_word(physical, value, self.cpu.time)
+            };
+            if written {
+                return Ok(());
+            }
         }
         if let Some(devices) = self.devices.as_mut()
             && devices.write(physical.0, value, self.cpu.time, &self.ram)

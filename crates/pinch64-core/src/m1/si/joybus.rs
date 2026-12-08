@@ -6,9 +6,10 @@ use super::PIF_BYTES;
 
 const CHANNELS: usize = 5;
 pub(super) const EEPROM_CHANNEL: usize = CHANNELS - 1;
+pub(super) type PacketLayout = [Option<Range<usize>>; CHANNELS];
 
 /// Parse standard PIF handshakes. The two top RX bits are reply flags.
-pub(super) fn packets(frame: &[u8; PIF_BYTES]) -> Option<[Option<Range<usize>>; CHANNELS]> {
+pub(super) fn packets(frame: &[u8; PIF_BYTES]) -> Option<PacketLayout> {
     let bytes = &frame[..PIF_BYTES - 1];
     let mut channels = [const { None }; CHANNELS];
     let mut start = 0;

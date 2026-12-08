@@ -28,7 +28,22 @@ impl ControllerState {
 enum Joybus {
     #[default]
     Diagnostic,
-    Cartridge(Option<Eeprom>),
+    Cartridge(Box<CartridgeJoybus>),
+}
+
+#[derive(Clone, Default)]
+struct CartridgeJoybus {
+    eeprom: Option<Eeprom>,
+    written_words: u16,
+    layout: Option<joybus::PacketLayout>,
+    word_write: Option<WordWrite>,
+}
+
+#[derive(Clone)]
+struct WordWrite {
+    due: GuestTime,
+    offset: usize,
+    bytes: [u8; 4],
 }
 
 #[derive(Clone)]
@@ -53,15 +68,18 @@ pub(crate) struct Si {
 impl Si {
     pub(crate) fn cartridge(contents: Option<Box<[u8]>>) -> Self {
         Self {
-            joybus: Joybus::Cartridge(contents.map(Eeprom::new)),
+            joybus: Joybus::Cartridge(Box::new(CartridgeJoybus {
+                eeprom: contents.map(Eeprom::new),
+                ..CartridgeJoybus::default()
+            })),
             ..Self::default()
         }
     }
 
     pub(crate) fn eeprom_contents(&self) -> Option<&[u8]> {
         match &self.joybus {
-            Joybus::Cartridge(Some(eeprom)) => Some(eeprom.contents()),
-            _ => None,
+            Joybus::Cartridge(cartridge) => cartridge.eeprom.as_ref().map(Eeprom::contents),
+            Joybus::Diagnostic => None,
         }
     }
 
@@ -75,33 +93,119 @@ impl Si {
 
     pub(crate) fn encode_cartridge(&self, output: &mut Vec<u8>) {
         self.encode(output);
-        let Joybus::Cartridge(eeprom) = &self.joybus else {
+        let Joybus::Cartridge(cartridge) = &self.joybus else {
             unreachable!("cartridge SI uses cartridge Joybus")
         };
-        output.push(u8::from(eeprom.is_some()));
-        if let Some(eeprom) = eeprom {
+        output.extend(cartridge.written_words.to_be_bytes());
+        output.push(u8::from(cartridge.layout.is_some()));
+        if let Some(layout) = &cartridge.layout {
+            for packet in layout {
+                output.extend(
+                    packet
+                        .as_ref()
+                        .map_or([0xff; 2], |p| [p.start as u8, p.end as u8]),
+                );
+            }
+        }
+        output.push(u8::from(cartridge.word_write.is_some()));
+        if let Some(write) = &cartridge.word_write {
+            output.extend(write.due.retired().to_be_bytes());
+            output.push(write.offset as u8);
+            output.extend(write.bytes);
+        }
+        output.push(u8::from(cartridge.eeprom.is_some()));
+        if let Some(eeprom) = &cartridge.eeprom {
             eeprom.encode(output);
         }
+    }
+
+    fn word_write_pending(&self) -> bool {
+        matches!(&self.joybus, Joybus::Cartridge(cartridge) if cartridge.word_write.is_some())
     }
 
     pub(crate) fn read(&self, register: u32) -> Option<u32> {
         match register {
             0 => Some(self.dram),
-            0x18 => Some((u32::from(self.interrupt) << 12) | u32::from(self.pending.is_some())),
+            0x18 => {
+                let direct = self.word_write_pending();
+                Some(
+                    (u32::from(self.interrupt) << 12)
+                        | (u32::from(direct) << 1)
+                        | u32::from(direct || self.pending.is_some()),
+                )
+            }
             _ => None,
         }
     }
 
-    pub(crate) fn read_pif_word(&self, physical: PhysicalAddress) -> Option<u32> {
-        if self.pending.is_some() || physical.0 & 0xfff0_0000 != 0x1fc0_0000 {
+    fn pif_word_offset(physical: PhysicalAddress) -> Option<usize> {
+        if physical.0 & 0xfff0_0003 != 0x1fc0_0000 {
             return None;
         }
-        let offset = (physical.0 & 0x7ff).checked_sub(PIF_RAM_ADDRESS & 0x7ff)? as usize;
-        let word = self.pif.as_ref()?.get(offset..offset + 4)?;
-        Some(u32::from_be_bytes(word.try_into().ok()?))
+        (physical.0 & 0x7ff)
+            .checked_sub(PIF_RAM_ADDRESS & 0x7ff)
+            .map(|offset| offset as usize)
+    }
+
+    pub(crate) fn read_pif_word(&self, physical: PhysicalAddress) -> Option<u32> {
+        let Joybus::Cartridge(cartridge) = &self.joybus else {
+            return None;
+        };
+        let offset = Self::pif_word_offset(physical)?;
+        if self.pending.is_some()
+            || cartridge.word_write.is_some()
+            || cartridge.written_words & (1 << (offset / 4)) == 0
+        {
+            return None;
+        }
+        let word = self.pif.as_ref()?[offset..offset + 4]
+            .try_into()
+            .expect("aligned PIF RAM word");
+        Some(u32::from_be_bytes(word))
+    }
+
+    pub(crate) fn write_pif_word(
+        &mut self,
+        physical: PhysicalAddress,
+        value: u32,
+        time: GuestTime,
+    ) -> bool {
+        let (Some(offset), Joybus::Cartridge(cartridge)) =
+            (Self::pif_word_offset(physical), &mut self.joybus)
+        else {
+            return false;
+        };
+        if cartridge.word_write.is_some() {
+            return true;
+        }
+        if self.pending.is_some() {
+            return false;
+        }
+        let Some(due) = time.checked_next().and_then(GuestTime::checked_next) else {
+            return false;
+        };
+        let bytes = value.to_be_bytes();
+        if offset == PIF_BYTES - 4 {
+            match bytes[3] {
+                0 => {}
+                1 if cartridge.written_words | (1 << (offset / 4)) == u16::MAX => {
+                    let mut frame = self.pif.expect("initialized PIF RAM");
+                    frame[offset..].copy_from_slice(&bytes);
+                    if joybus::packets(&frame).is_none() {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        cartridge.word_write = Some(WordWrite { due, offset, bytes });
+        true
     }
 
     pub(crate) fn write(&mut self, register: u32, value: u32, time: GuestTime, ram: &[u8]) -> bool {
+        if register != 0x18 && self.word_write_pending() {
+            return false;
+        }
         match register {
             0 if self.pending.is_none() => self.dram = value & 0x00ff_ffff,
             0x04 | 0x10 if value & 0x7fc == PIF_RAM_ADDRESS & 0x7fc => {
@@ -150,8 +254,25 @@ impl Si {
     }
 
     pub(crate) fn advance(&mut self, time: GuestTime, ram: &mut [u8]) {
-        if let Joybus::Cartridge(Some(eeprom)) = &mut self.joybus {
-            eeprom.advance(time);
+        if let Joybus::Cartridge(cartridge) = &mut self.joybus {
+            if let Some(eeprom) = &mut cartridge.eeprom {
+                eeprom.advance(time);
+            }
+            if cartridge
+                .word_write
+                .as_ref()
+                .is_some_and(|write| write.due <= time)
+            {
+                let write = cartridge.word_write.take().expect("due PIF word write");
+                let frame = self.pif.get_or_insert([0; PIF_BYTES]);
+                frame[write.offset..write.offset + 4].copy_from_slice(&write.bytes);
+                cartridge.written_words |= 1 << (write.offset / 4);
+                if write.offset == PIF_BYTES - 4 && frame[PIF_BYTES - 1] == 1 {
+                    cartridge.layout = joybus::packets(frame);
+                    frame[PIF_BYTES - 1] = 0;
+                }
+                self.interrupt = true;
+            }
         }
         if self
             .pending
@@ -164,6 +285,10 @@ impl Si {
                 self.dram = (start + PIF_BYTES - 4) as u32;
             } else {
                 transfer.bytes[63] = 0;
+                if let Joybus::Cartridge(cartridge) = &mut self.joybus {
+                    cartridge.written_words = u16::MAX;
+                    cartridge.layout = joybus::packets(&transfer.bytes);
+                }
             }
             self.pif = Some(transfer.bytes);
             self.interrupt = true;
@@ -179,13 +304,20 @@ impl Si {
     }
 
     fn exchange(&mut self, frame: &mut [u8; PIF_BYTES], time: GuestTime) -> bool {
-        let Joybus::Cartridge(eeprom) = &mut self.joybus else {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             frame[3..7].copy_from_slice(&self.controller.reply());
             self.sampled_at = Some(time);
             return true;
         };
 
-        let packets = joybus::packets(frame).expect("prepared cartridge Joybus packet");
+        // WR4B may have edited the bytes since they were parsed. Only reuse
+        // a prepared layout when the current packets still fit those offsets.
+        let Some(packets) = joybus::packets(frame) else {
+            return false;
+        };
+        if cartridge.layout.as_ref() != Some(&packets) {
+            return false;
+        }
         for (channel, window) in packets.into_iter().enumerate().rev() {
             let Some(window) = window else { continue };
             let packet = &mut frame[window];
@@ -197,7 +329,7 @@ impl Si {
                 }
                 0 => packet[3..].copy_from_slice(&[0x05, 0x00, 0x02]),
                 joybus::EEPROM_CHANNEL => {
-                    if let Some(eeprom) = eeprom {
+                    if let Some(eeprom) = &mut cartridge.eeprom {
                         if !eeprom.exchange(packet, time) {
                             return false;
                         }
