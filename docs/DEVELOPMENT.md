@@ -409,7 +409,8 @@ Put your claim in the existing issue or PR with the slice, public branch or
 distinct session name, and remaining blockers. One GitHub assignee may represent
 several sessions. Recheck for overlap after posting, coordinate with the existing
 owner of shared files or interfaces, and request In progress for the owning card
-with a [status label](#project-status-labels) when it is Ready. Keep an in-progress parent available for independent slices.
+with a [status label](#project-status-labels) when it is Ready. Keep an
+in-progress parent available for independent slices.
 Use the existing PR for PR-only work such as routine Renovate updates.
 
 Use a [sub-issue](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues)
@@ -454,15 +455,16 @@ issue with the right reason; do not set Done, which closes it as completed.
 Before applying a request to a card created in the last five minutes, the
 repository workflow waits up to 60 seconds for its default Status; it then reads
 the requested Status back. On closure, or when a label request finds a closed
-issue, it sets Done, adding the card if needed, and removes active status labels.
-Reopening an issue applies its newest status label, or Backlog when it has none.
-An archived card stays archived through closure and reopening; a status label
-on an open issue restores it. The Dependency Dashboard's card is archived and
-takes no status labels, because Renovate resets the dashboard's labels. A run
-fails without changes when a present status label is missing from the issue's
-label history; re-run it. A failed or unconfirmed operation fails the run,
-except a read-back that loses to the issue's own closure. Check the run and the
-Project when a requested move does not appear.
+issue, it sets Done, adding the card if needed, and removes active status
+labels. Reopening an issue applies its newest status label, or Backlog when it
+has none. An archived card stays archived through closure and reopening; a
+status label on an open issue restores it. The Dependency Dashboard's card is
+archived and takes no status labels, because Renovate resets the dashboard's
+labels. A run fails without changes when a present status label is missing from
+the issue's label history; re-run it, or remove and re-add the label if it fails
+again. A failed or unconfirmed operation fails the run, except a read-back that
+loses to the issue's own closure. Check the run and the Project when a requested
+move does not appear.
 
 The workflow reads `PROJECT_TOKEN` from the `project-board` environment, whose
 deployment branches are limited to `main`, so workflows on other branches cannot

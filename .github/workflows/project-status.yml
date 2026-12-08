@@ -120,7 +120,7 @@ jobs:
             # than choose an older label or prune it.
             while IFS= read -r name; do
               if [[ -n "${name}" ]] && ! grep -Fxq -- "${name}" <<<"${history}"; then
-                echo "::error::The label history does not yet include ${name}; re-run this job."
+                echo "::error::The label history does not yet include ${name}; re-run this job. If it still fails, remove and re-add the label."
                 exit 1
               fi
             done <<<"${current}"
