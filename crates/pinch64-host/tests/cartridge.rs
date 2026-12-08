@@ -472,14 +472,16 @@ fn exceptions_count_against_a_blank_request() {
         CartridgeField::NoField
     );
     assert_eq!(retired(&session), CARTRIDGE_FIELD_BUDGET);
-    // Each iteration retires eleven instructions, so at most one delivery
-    // per eleven ticks; well over ten thousand ran inside the one request.
+    // Each iteration retires ten instructions (eight in the handler, the
+    // branch and its delay slot; the syscall itself retires nothing), so at
+    // most one delivery per ten ticks; well over ten thousand ran inside the
+    // one request.
     let syscalls = session
         .machine()
         .observe_word(PhysicalAddress(SYSCALLS))
         .unwrap();
     assert!(
-        (10_000..=CARTRIDGE_FIELD_BUDGET / 11).contains(&u64::from(syscalls)),
+        (10_000..=CARTRIDGE_FIELD_BUDGET / 10).contains(&u64::from(syscalls)),
         "{syscalls}"
     );
 }

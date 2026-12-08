@@ -84,6 +84,16 @@ pub enum RestoreError {
     RendererAttached,
 }
 
+impl std::fmt::Debug for CartridgeSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Machine state is large and has no Debug form; the cartridge names it.
+        formatter
+            .debug_struct("CartridgeSnapshot")
+            .field("cartridge_sha256", &self.cartridge_sha256)
+            .finish_non_exhaustive()
+    }
+}
+
 impl std::fmt::Display for RestoreError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {

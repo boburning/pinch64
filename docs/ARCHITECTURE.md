@@ -1971,10 +1971,17 @@ next field start with `Machine::run_to_field` and at most `CARTRIDGE_FIELD_BUDGE
 (2,000,000) retirements, longer than any standard field, so a blank VI ends the
 request with `NoField`. Exceptions the guest's own handlers take (interrupts,
 TLB, address, software and coprocessor exceptions) continue inside the request.
-Any other stop halts the session with the machine's exit until reset or restore.
-`take_audio` drains guest PCM, and `save` exposes the committed EEPROM, SRAM or
-FlashRAM bytes for the adapter's single persistence owner. `reset` cold-boots
-the same image with those bytes. Snapshots are the machine's in-memory snapshot.
+The core charges no time for exception entry, so each machine stop costs the
+request at least one retirement, and consecutive deliveries that retire nothing
+and leave the full state digest unchanged halt with `Halt::Stalled` instead of
+looping. Any other stop halts the session with the machine's exit
+until reset or restore. `take_audio` drains guest PCM, and `save` exposes the
+committed EEPROM, SRAM or FlashRAM bytes for the adapter's single persistence
+owner. `reset` cold-boots the same image with those bytes and gives an attached
+renderer fresh RDP state and no frame. Without a renderer, `snapshot` returns a
+`CartridgeSnapshot` of the machine tagged with the cartridge identity; `restore` refuses another
+cartridge's snapshot or a session with a renderer (`RestoreError`), leaving the
+session unchanged, and otherwise clears any halt.
 
 With the `rdp` feature an attached `Renderer` selects `RdpOutput::Host` before
 the guest first uses the RDP. At each `RdpOutputPending` it copies base RDRAM
