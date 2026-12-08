@@ -92,7 +92,7 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 | `serde_json` | `pinch64-headless` | `pinch64-case` and `pinch64-result` JSON | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
 | `sdl3` 0.23.0 (exact) | `pinch64-desktop` | Window, renderer, keyboard and audio stream of the desktop adapter (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-desktop` | Feature selection only: leaves unused SDL subsystems out of the native build | `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-hidapi`, `-joystick`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
-| `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; unified with the SDL build's `cc`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
+| `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; Cargo also enables it for SDL's `cc` when both crates are in one build, such as `--workspace`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
 - **Core boundary.** `pinch64-core` depends on `sha2` and `rustc_apfloat`.
   The latter brings `smallvec` with `const_generics` and `union`, and
@@ -309,6 +309,15 @@ commit when pinned). The submodule is unpatched.
   whose import alignment exceeds the 64 KiB RDRAM allocation alignment, and
   `DeviceInfo::rdram_imported` reports the mode upstream actually chose: imported
   only when its RDRAM mapping is the crate's own allocation.
+- **Creation flags.** The shim sets `COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT`
+  and `COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT` so hidden RDRAM and TMEM can
+  be read. Each moves its buffer from `BufferDomain::Device` to coherent host
+  memory. Rasterization and depth/blend read TMEM from that buffer, so on a
+  discrete GPU this may cost performance; it is unmeasured, and lavapipe cannot
+  show it (its device memory is host-mappable even without the flag, so the
+  fixtures pass either way). Whether the product path keeps these flags, or
+  enables them only for diagnostics and snapshot materialization, is an M3-04
+  measurement and decision.
 - **Boundary.** `native/shim.cpp` exposes a status-returning C ABI and catches
   every C++ exception. `Rdp` owns the Vulkan context, the processor and the
   RDRAM allocation. RDRAM host access requires `&mut Rdp` and first retires all
@@ -336,19 +345,37 @@ Vulkan 1.4.318 on the first run). CI installs Mesa unpinned from the Ubuntu
 archive and logs its version; a driver change can alter results without a
 repository change.
 
-- `cargo test -p pinch64-rdp` passed 12 fixtures. Command-boundary fixtures
+- `cargo test -p pinch64-rdp` passed 14 fixtures. Command-boundary fixtures
   submit every opcode 0x00–0x07 with zero and all-ones operand words, plus 0x10
   and 0x31, before 200 full-framebuffer FILLs and require every pixel to be final
   at host access, within a 120 s host bound. With the NOP filters removed, the
-  fixture failed: after NOP 0x01 host access did not complete. FILL fixtures check inclusive
-  rectangle edges, alternating 16-bit fill halves, fractional upper-left
-  rounding, scissor upper-left clipping, every pixel of the framebuffer plus
+  fixture failed: after NOP 0x01 host access did not complete. FILL fixtures
+  check inclusive rectangle edges, alternating 16-bit fill halves, fractional
+  upper-left rounding, scissor upper-left clipping, every pixel of the framebuffer plus
   guard rows, host RDRAM writes ordered between two command batches, and
   rejection of a truncated command before submission. VI
   fixtures scan a 640×200 RGBA5551 window in REPLICATE mode, a FILL drawn into
   the scanned framebuffer, and a steady TYPE 0 frame. Expectations come from
   N64brew [Commands rev. 5947](https://n64brew.dev/wiki/Reality_Display_Processor/Commands?oldid=5947)
   and [Video Interface rev. 5791](https://n64brew.dev/wiki/Video_Interface?oldid=5791).
+- Texture fixtures read TMEM back in hardware byte order (`Rdp::tmem`; upstream
+  keeps TMEM, like RDRAM, as little-endian 32-bit words, per its sampling
+  shaders). After a full-TMEM pattern load, a 6×4 RGBA16 Load Tile must place
+  rows at the tile's `line` stride from its TMEM word, with the 32-bit halves of
+  each word swapped on odd lines, and leave all other TMEM unchanged; padding
+  bytes are unasserted. The odd-line swap under Load Tile is an inference: the
+  page states it in its Load Block section for sampling reasons, and its Load
+  Tile section only says Load Tile has "no issues with word-swapping". A COPY-mode
+  Texture Rectangle with `dsdx` 4.0 must copy an 8×4 texture verbatim, including
+  alpha-0 texels, into a sentinel-filled framebuffer. N64brew rev. 5947 supplies
+  the layout, swap and COPY rules. It does not say whether Load Tile's lower-right
+  texel is inclusive, and it labels `dsdx` both 5.10 and 10.5. libdragon
+  `98154dafd5ac50e74ee09a5de1035d24a53f54f0` (Unlicense; `rdpq.h` encodes an
+  exclusive API corner as `s1 - 4`, and `rdpq_rect.h` uses 10.5 s/t and 5.10
+  dsdx) resolves both. Removing the expected odd-line swap, or using `dsdx` 1.0,
+  made the respective fixture fail. The independent review of PR #122 also made
+  the fixtures fail with a short Load Tile corner, a 10.5 `dsdx` and wrong TMEM
+  byte mappings.
 - Two first drafts failed where they encoded an undocumented or conflicting
   claim; the fixtures were narrowed and the questions are listed below. The
   failures show that the comparisons detect output differences.
@@ -406,7 +433,8 @@ standalone subset Pinch64 compiles.
   crate keeps the upstream layout private and exposes guest byte order.
 - *State.* Upstream keeps RDP state (other modes, combiner, tiles, scissor,
   colors) inside `CommandProcessor` without a serialization API. TMEM and hidden
-  RDRAM are readable buffers. Snapshot restore needs a materialization strategy;
+  RDRAM are readable buffers; `Rdp::tmem` reads TMEM, but nothing writes it back
+  yet. Snapshot restore needs a materialization strategy;
   host handles stay outside guest state.
 - *Timing.* Upstream completion is a host timeline. Guest-visible DP progress and
   interrupt timing must come from the machine's deterministic clock.
@@ -421,18 +449,21 @@ standalone subset Pinch64 compiles.
   Upstream blanks the first 8 and last 7 pixels of an active window inside its
   canvas. It also still draws the first TYPE 0 frame after a visible one, which
   N64brew does not describe. The fixtures leave the counts and that frame
-  unasserted; a steady TYPE 0 frame returned no image (0×0). N64brew also leaves the 5-to-8-bit expansion undocumented;
-  lavapipe output showed a left shift with zero low bits (5-bit `[1,2,1]` →
-  `[8,16,8]`), which is not asserted.
+  unasserted; a steady TYPE 0 frame returned no image (0×0). N64brew also
+  leaves the 5-to-8-bit expansion undocumented; lavapipe output showed a left
+  shift with zero low bits (5-bit `[1,2,1]` → `[8,16,8]`), which is not
+  asserted.
 - *Documentation conflicts.* N64brew rev. 5947 says FILL ignores fractional bits
   and also that the lower-right corner rounds up. Upstream truncates
   (lower-right 22.25 and 8.5 filled through 22 and 8). The page also gives
   conflicting lower-edge rules for Set Scissor and Fill Rectangle in FILL/COPY.
   Neither case is asserted. Hidden-RDRAM writes in FILL mode are undocumented
   there and also unasserted.
-- *Not yet covered.* Texture loads/TMEM, rasterization, depth/coverage, copy
-  mode, hidden-RDRAM contents, VI filters, interlace, upscaling and
-  per-scanline registers.
+- *Host-visible buffers.* See the creation-flag note above; readback on a
+  device-local GPU buffer is unverified.
+- *Not yet covered.* Load Block, Load TLUT, other texel formats and sizes,
+  1/2-cycle texturing and filtering, rasterization, depth/coverage, hidden-RDRAM
+  contents, VI filters, interlace, upscaling and per-scanline registers.
 
 ## Planned adoption
 

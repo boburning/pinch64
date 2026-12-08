@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Texture loading (TMEM) and COPY-mode texture rectangle fixtures executed by
+//! paraLLEl-RDP on a real Vulkan device.
+//!
+//! Sources:
+//! - N64brew "Reality Display Processor/Commands", revision 5947
+//!   (<https://n64brew.dev/wiki/Reality_Display_Processor/Commands?oldid=5947>):
+//!   Load Tile maps the upper-left texel to the tile's TMEM word address; each row
+//!   occupies the tile's `line` 64-bit TMEM words, padded to a whole word. Texture
+//!   Rectangle's lower-right corner is inclusive in COPY mode; COPY mode needs
+//!   `dsdx` = 4.0 because four 16-bit texels are written per cycle, and the
+//!   scissor's upper-left x = 0 and lower-right x a multiple of 4 minus 1. With
+//!   `alpha_compare_en` clear, no texel is withheld for its alpha.
+//! - *Inferred, not stated:* the odd-line swap under Load Tile. The page's Load
+//!   Block section says "for texture sampling reasons odd lines must have their
+//!   32-bit words swapped when loaded from RDRAM, this is done automatically by the
+//!   loading hardware"; its Load Tile section only says Load Tile has "no issues
+//!   with word-swapping". Sampling does not depend on which load filled TMEM, so the
+//!   fixture expects the same swap for Load Tile. No source found addresses Load
+//!   Tile directly.
+//! - N64brew "Reality Display Processor/Pipeline", revision 5674
+//!   (<https://n64brew.dev/wiki/Reality_Display_Processor/Pipeline?oldid=5674>):
+//!   a load followed by a primitive "must be separated by synchronization", hence
+//!   the Sync Load between Load Tile and the rectangle.
+//! - libdragon `98154dafd5ac50e74ee09a5de1035d24a53f54f0` (Unlicense), `rdpq.h`
+//!   lines 550–557 and 636–657: Load Tile and Set Tile Size encode their
+//!   lower-right API coordinate as `s1 - 4`/`t1 - 4`; Set Tile Size documents that
+//!   coordinate as exclusive, and `src/rdpq/rdpq_tex.c` `texload_tile`
+//!   (lines 289–304) passes the same `s1` to both. The command's lower-right texel
+//!   is therefore inclusive (the page does not say). `rdpq_rect.h` line 380 encodes
+//!   rectangle s/t as 10.5 (`* 32`) and dsdx/dtdy as 5.10 (`* 1024`), resolving the
+//!   page's conflicting 10.5 note in its COPY text.
+//!
+//! Load Tile padding bytes are not asserted: the page says rows are padded but not
+//! with what. TMEM outside the load is checked against a snapshot taken after an
+//! earlier full-TMEM pattern load, so stray writes of any value are detected.
+
+mod common;
+
+use common::*;
+use pinch64_rdp::{Rdp, TMEM_BYTES};
+
+const TEX: u32 = 0x0020_0000;
+const FB: u32 = 0x0010_0000;
+const FB_WIDTH: u32 = 64;
+const SENTINEL: u16 = 0x5a5a;
+
+/// Distinct texels: the high byte names the texel, the low byte alternates bit 0
+/// (the RGBA5551 alpha bit) so COPY must not drop alpha-0 texels.
+fn texel(x: u32, y: u32) -> u16 {
+    ((0x40 | y << 3 | x) as u16) << 8 | 0xa6 | (x & 1) as u16
+}
+
+fn write_texture(rdp: &mut Rdp, width: u32, height: u32) {
+    let bytes: Vec<u8> = (0..height)
+        .flat_map(|y| (0..width).flat_map(move |x| texel(x, y).to_be_bytes()))
+        .collect();
+    rdp.rdram().unwrap().write(TEX as usize, &bytes).unwrap();
+}
+
+#[test]
+fn load_tile_places_padded_rows_with_odd_lines_swapped() {
+    const WIDTH: u32 = 6; // 12 bytes per row: one and a half TMEM words
+    const HEIGHT: u32 = 4;
+    const LINE: u32 = (WIDTH * 16).div_ceil(64); // 2 TMEM words
+    const TMEM_WORD: u32 = 0x40;
+
+    let mut rdp = renderer();
+    // Fill all of TMEM with a nonzero pattern first: 64×32 RGBA16 texels at 16
+    // TMEM words per row is exactly 4 KiB.
+    const FILL_TEX: u32 = TEX + 0x1_0000;
+    let pattern: Vec<u8> = (0..64 * 32u32)
+        .flat_map(|i| (0x0101u16.wrapping_mul(i as u16 % 251 + 1) | 0x8001).to_be_bytes())
+        .collect();
+    rdp.rdram()
+        .unwrap()
+        .write(FILL_TEX as usize, &pattern)
+        .unwrap();
+    submit(
+        &mut rdp,
+        &[
+            set_texture_image(FORMAT_RGBA, SIZE_16, 64, FILL_TEX),
+            set_tile(FORMAT_RGBA, SIZE_16, 16, 0, 1),
+            load_tile(1, 0, 0, px(63), px(31)),
+            sync_load(),
+        ],
+    );
+    write_texture(&mut rdp, WIDTH, HEIGHT);
+    let before = rdp.tmem().unwrap();
+    assert!(
+        before.iter().all(|&b| b != 0),
+        "pattern load must leave no zero TMEM byte"
+    );
+    submit(
+        &mut rdp,
+        &[
+            set_texture_image(FORMAT_RGBA, SIZE_16, WIDTH, TEX),
+            set_tile(FORMAT_RGBA, SIZE_16, LINE, TMEM_WORD, 0),
+            load_tile(0, 0, 0, px(WIDTH - 1), px(HEIGHT - 1)),
+            sync_full(),
+        ],
+    );
+    let after = rdp.tmem().unwrap();
+    assert_eq!(after.len(), TMEM_BYTES);
+
+    let start = (TMEM_WORD * 8) as usize;
+    let row_bytes = (LINE * 8) as usize;
+    let end = start + row_bytes * HEIGHT as usize;
+    let mut mismatches = Vec::new();
+    for y in 0..HEIGHT {
+        let logical: Vec<u8> = (0..WIDTH).flat_map(|x| texel(x, y).to_be_bytes()).collect();
+        for position in 0..row_bytes {
+            // Odd lines exchange the two 32-bit halves of every 64-bit TMEM word.
+            let source = if y % 2 == 1 { position ^ 4 } else { position };
+            let Some(&expected) = logical.get(source) else {
+                continue; // padding
+            };
+            let address = start + y as usize * row_bytes + position;
+            if after[address] != expected {
+                mismatches.push(format!(
+                    "TMEM {address:#05x} (row {y}, byte {position}): {:#04x}, expected {expected:#04x}",
+                    after[address]
+                ));
+            }
+        }
+    }
+    for address in (0..start).chain(end..TMEM_BYTES) {
+        if after[address] != before[address] {
+            mismatches.push(format!(
+                "TMEM {address:#05x} outside the load changed: {:#04x} -> {:#04x}",
+                before[address], after[address]
+            ));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{} mismatches:\n{}",
+        mismatches.len(),
+        mismatches[..mismatches.len().min(16)].join("\n")
+    );
+}
+
+#[test]
+fn copy_mode_texture_rectangle_copies_texels_verbatim() {
+    const WIDTH: u32 = 8;
+    const HEIGHT: u32 = 4;
+    const LINE: u32 = (WIDTH * 16).div_ceil(64);
+    const X: u32 = 8;
+    const Y: u32 = 4;
+    const ROWS: u32 = 16;
+
+    let mut rdp = renderer();
+    write_texture(&mut rdp, WIDTH, HEIGHT);
+    let sentinel: Vec<u8> = std::iter::repeat_n(SENTINEL.to_be_bytes(), (FB_WIDTH * ROWS) as usize)
+        .flatten()
+        .collect();
+    rdp.rdram().unwrap().write(FB as usize, &sentinel).unwrap();
+
+    let rectangle = texture_rectangle(
+        0,
+        (px(X), px(Y), px(X + WIDTH - 1), px(Y + HEIGHT - 1)),
+        (0, 0, 4 << 10, 1 << 10),
+    );
+    submit_words(
+        &mut rdp,
+        &[
+            &set_color_image(FORMAT_RGBA, SIZE_16, FB_WIDTH, FB),
+            &set_scissor(0, 0, px(FB_WIDTH - 1), px(ROWS)),
+            &set_other_modes_cycle(CYCLE_COPY),
+            &set_texture_image(FORMAT_RGBA, SIZE_16, WIDTH, TEX),
+            &set_tile(FORMAT_RGBA, SIZE_16, LINE, 0, 0),
+            &load_tile(0, 0, 0, px(WIDTH - 1), px(HEIGHT - 1)),
+            &sync_load(),
+            &rectangle,
+            &sync_full(),
+        ],
+    );
+
+    let rdram = rdp.rdram().unwrap();
+    let mut mismatches = Vec::new();
+    for y in 0..ROWS {
+        for x in 0..FB_WIDTH {
+            let inside = (X..X + WIDTH).contains(&x) && (Y..Y + HEIGHT).contains(&y);
+            let expected = if inside {
+                texel(x - X, y - Y)
+            } else {
+                SENTINEL
+            };
+            let actual = rdram
+                .read_u16((FB + (y * FB_WIDTH + x) * 2) as usize)
+                .unwrap();
+            if actual != expected {
+                mismatches.push(format!(
+                    "({x}, {y}): {actual:#06x}, expected {expected:#06x}"
+                ));
+            }
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{} mismatches:\n{}",
+        mismatches.len(),
+        mismatches[..mismatches.len().min(16)].join("\n")
+    );
+}

@@ -26,6 +26,8 @@ pub const RDRAM_EXPANDED_BYTES: usize = 8 << 20;
 const RDRAM_ALIGNMENT: usize = 64 << 10;
 // Upstream stores one hidden ("9th bit") byte per RDRAM halfword.
 const HIDDEN_DIVISOR: usize = 2;
+/// TMEM capacity in bytes.
+pub const TMEM_BYTES: usize = 0x1000;
 // Generous bound on one VI scanout without upscaling (bytes of RGBA8).
 const SCANOUT_CAPACITY: usize = 1024 * 1024 * 4;
 
@@ -80,14 +82,14 @@ pub struct CommandLengthError {
     pub actual_doublewords: usize,
 }
 
-/// Number of 64-bit command doublewords for an RDP opcode.
-///
 /// Whether N64brew lists `opcode` as No Operation: 0x00–0x07, 0x10–0x23 and 0x31
 /// ("Reality Display Processor/Commands", revision 5947).
 pub fn is_documented_nop(opcode: u8) -> bool {
     matches!(opcode & 0x3f, 0x00..=0x07 | 0x10..=0x23 | 0x31)
 }
 
+/// Number of 64-bit command doublewords for an RDP opcode.
+///
 /// Triangles (0x08–0x0F) carry 4 edge doublewords plus 8 shade, 8 texture and
 /// 2 depth doublewords selected by opcode bits 2, 1 and 0. Texture rectangles
 /// carry two doublewords; every other command one.
@@ -310,6 +312,21 @@ impl Rdp {
         Ok(hidden)
     }
 
+    /// Retires all submitted work and copies TMEM in hardware byte order: index `b`
+    /// is TMEM byte address `b`, so 64-bit TMEM word `w` spans `8 * w..8 * w + 8`.
+    /// This is the stored layout, not a texel view: for example, 4/8/16-bit tile
+    /// loads leave odd lines with their 32-bit words swapped, and 32-bit and YUV
+    /// loads split texels across the TMEM halves.
+    pub fn tmem(&mut self) -> Result<Vec<u8>, RdpError> {
+        let mut words = vec![0; TMEM_BYTES];
+        // SAFETY: `raw` is live and `words` has exactly the TMEM size.
+        check(unsafe {
+            ffi::p64_rdp_read_tmem(self.raw.as_ptr(), words.as_mut_ptr(), words.len())
+        })?;
+        // Upstream keeps TMEM, like RDRAM, as host-native 32-bit words.
+        Ok((0..TMEM_BYTES).map(|b| words[host_index(b)]).collect())
+    }
+
     /// Sets the frame-global value of a VI register used by the next scanout.
     pub fn set_vi_register(&mut self, register: ViRegister, value: u32) -> Result<(), RdpError> {
         // SAFETY: `raw` is live; the index is below upstream's register count.
@@ -354,7 +371,7 @@ impl Drop for Rdp {
 
 /// Host RDRAM access while the renderer is idle.
 ///
-/// Addresses and byte order are the guest's. Upstream stores RDRAM as host-native
+/// Addresses and byte order are the guest's. Upstream stores RDRAM (and TMEM) as host-native
 /// 32-bit words, so on a little-endian host guest byte `a` lives at host byte
 /// `a ^ 3`; that representation stays private to this boundary.
 pub struct RdramAccess<'a> {
@@ -362,12 +379,13 @@ pub struct RdramAccess<'a> {
     raw: NonNull<ffi::Rdp>,
 }
 
+// Upstream's buffers hold 32-bit words as the little-endian GPU and host see them;
+// only little-endian hosts are built and verified.
+#[cfg(not(target_endian = "little"))]
+compile_error!("pinch64-rdp supports only little-endian hosts");
+
 const fn host_index(address: usize) -> usize {
-    if cfg!(target_endian = "little") {
-        address ^ 3
-    } else {
-        address
-    }
+    address ^ 3
 }
 
 impl RdramAccess<'_> {
