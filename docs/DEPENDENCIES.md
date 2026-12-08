@@ -245,7 +245,7 @@ execution.
 | Rust, Cargo, rustfmt, Clippy | `rust-toolchain.toml` (1.100.1, minimal profile) | Rustup, `static.rust-lang.org` | All builds and checks |
 | C linker driver, binutils, C library headers | Host packages (`build-essential` on Debian 13) | OS distribution | Native Linux GNU linking |
 | `aarch64-unknown-linux-musl` target with `rust-lld` | Same Rust release | Rustup | Optional ARM64 cross-link check |
-| GitHub-hosted `ubuntu-24.04` runner, `actions/checkout`, `actions/setup-node` | Runner label; actions pinned by full commit SHA (checkout v7.0.1, setup-node v7.2.0 with Node 24) | GitHub Actions | `Required` CI |
+| GitHub-hosted `ubuntu-24.04` runner, `actions/checkout`, `actions/setup-node`, `Swatinem/rust-cache` | Runner label; actions pinned by full commit SHA (checkout v7.0.1, setup-node v7.2.0 with Node 24, rust-cache v2.9.3) | GitHub Actions | `Required` CI; the dependency cache is saved only by `main` |
 | Git, ShellCheck | Runner packages | Runner image | Checkout; shell checks inside actionlint |
 | actionlint | 1.7.12, CI archive SHA-256 in `ci.yml` | GitHub Releases | Workflow lint in `Required` |
 | Renovate config validator | npm `renovate` version in `ci.yml`, updated by Renovate's `customManagers:githubActionsVersions` at most monthly | npm registry | `renovate-config-validator --strict` in `Required` |
