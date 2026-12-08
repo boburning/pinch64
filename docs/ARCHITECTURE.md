@@ -960,7 +960,12 @@ Guest code can set control bit 3 in that word to terminate cold boot.
 The pending SI write completes on its normal boundary, clears the command
 and records that PIF entered its running phase. A WR64B can set both the
 Joybus configure and boot termination bits. Joybus transfers also remain
-available in the waiting phase. The other PIF RAM words become visible
+available in the waiting phase.
+In the running phase bit 3 is a Joybus flag, not a command. The SI write
+stores it with the control byte, and Joybus configuration later clears only
+bit 0. The SM5 reconstruction tests the flag only with bit 2, which stays
+unsupported. The [pinned ares HLE](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp)
+also ignores it after termination. The other PIF RAM words become visible
 as the guest initializes them. The [pinned SM5 reconstruction](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c)
 zeroes external RAM, clears the checksum command before the waiting phase
 and clears the command at termination. The pinned ares comparator leaves

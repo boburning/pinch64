@@ -1103,7 +1103,7 @@ mod tests {
     }
 
     #[test]
-    fn cold_pif_control_word_accepts_libultra_style_boot_termination() {
+    fn cold_pif_control_word_accepts_boot_termination_and_keeps_the_running_flag() {
         // The pinned SM5 boot model clears the post-checksum command, and
         // libultra reads the last word, sets bit 3 and writes it back.
         let mut machine = handoff_with_probe(&[
@@ -1115,7 +1115,9 @@ mod tests {
             0x8d23_0018, // lw v1, SI_STATUS while write pending
             0x8d04_07fc, // lw a0, PIF control cleared on completion
             0x8d25_0018, // lw a1, SI_STATUS with the completed interrupt
-            0xad0a_07fc, // sw t2, second termination command in running mode
+            0xad0a_07fc, // sw t2, bit 3 again in running mode
+            0x8d25_0018, // lw a1, SI_STATUS while the flag write is pending
+            0x8d06_07fc, // lw a2, PIF control keeps the running-mode flag
         ]);
         assert_eq!(
             run_probe(&mut machine, 5),
@@ -1133,18 +1135,10 @@ mod tests {
             assert_eq!(cpu.register(3), Some(3));
             assert_eq!(cpu.register(4), Some(0));
             assert_eq!(cpu.register(5), Some(0x1000));
-            let before = candidate.state_digest();
-            assert_eq!(
-                run_probe(candidate, 1),
-                RunReport {
-                    exit: ExecutionExit::UnsupportedAddress {
-                        address: VirtualAddress(0xffff_ffff_bfc0_07fc),
-                        access: Access::Store,
-                    },
-                    retired: 0,
-                }
-            );
-            assert_eq!(candidate.state_digest(), before);
+            // In running mode bit 3 is a Joybus flag, not a command. The PIF
+            // stores it and clears nothing (pinned PIF-SM5 cmodel and ares).
+            assert_eq!(run_probe(candidate, 3).retired, 3);
+            assert_eq!(candidate.observe_cpu().register(6), Some(8));
         }
         assert_eq!(machine.state_digest(), replay.state_digest());
     }
