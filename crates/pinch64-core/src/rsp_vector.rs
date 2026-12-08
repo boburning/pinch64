@@ -211,6 +211,17 @@ impl VectorUnit {
         memory.write_dmem(address & !7, &window);
     }
 
+    pub(crate) fn store_whole(
+        &self,
+        memory: &mut SpLocalMemory,
+        register: usize,
+        element: usize,
+        address: u32,
+    ) {
+        let first = (element + 16 - (address as usize & 7)) & 15;
+        self.store_bytes(memory, register, first, address & !7, 16);
+    }
+
     pub(crate) fn execute(&mut self, word: u32) -> bool {
         let function = word & 63;
         let element = ((word >> 21) & 15) as usize;
