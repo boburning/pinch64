@@ -1258,7 +1258,9 @@ impl Machine {
             }
             1 => {
                 if let Some(cache) = &mut self.dcache
-                    && cache.index_write_back_invalidate(address, physical, &mut self.ram, layout)
+                    && cache
+                        .index_write_back_invalidate(address, physical, &mut self.ram, layout)
+                        .ok_or(unsupported)?
                 {
                     self.record_unacknowledged();
                 }
@@ -1292,10 +1294,6 @@ impl Machine {
                         .get_or_insert_with(Box::default)
                         .write_indexed_tag(address, tag, valid);
                 } else {
-                    let backing = dcache::DataCache::indexed_backing_address(address, tag);
-                    if valid && layout.range(backing, dcache::LINE_BYTES).is_none() {
-                        return Err(unsupported);
-                    }
                     self.dcache
                         .get_or_insert_with(Box::default)
                         .write_indexed_tag(address, tag, valid);
@@ -1307,6 +1305,7 @@ impl Machine {
                     .dcache
                     .get_or_insert_with(Box::default)
                     .create_dirty_exclusive(address, physical, &mut self.ram, layout)
+                    .ok_or(unsupported)?
                 {
                     self.record_unacknowledged();
                 }
@@ -1331,14 +1330,16 @@ impl Machine {
             }
             _ => {
                 if let Some(cache) = &mut self.dcache
-                    && cache.hit_operation(
-                        address,
-                        physical,
-                        operation != 0x11,
-                        operation != 0x19,
-                        &mut self.ram,
-                        layout,
-                    )
+                    && cache
+                        .hit_operation(
+                            address,
+                            physical,
+                            operation != 0x11,
+                            operation != 0x19,
+                            &mut self.ram,
+                            layout,
+                        )
+                        .ok_or(unsupported)?
                 {
                     self.record_unacknowledged();
                 }

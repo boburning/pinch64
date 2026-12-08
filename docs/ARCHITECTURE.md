@@ -725,8 +725,13 @@ the stored physical tag in bits 27:8. Valid clean and dirty lines both
 read PState 11. Invalid lines read 00. Index Store Tag installs the
 physical tag and sets validity from PState bit 1. The old payload and
 hidden dirty latch remain available even after temporary invalidation.
-Valid stores require a backing line in installed RDRAM. The tag
-operations require cacheable operands. Create Dirty Exclusive preserves
+Tag load and store operate locally on the cache and permit tags without
+installed RDRAM, as in the pinned Nemu unused-bit readback probe. An
+actual dirty writeback stops before changing the line or RAM if the
+modeled bus cannot handle it. An unanswered write on an active RDRAM bus
+still takes the defined missing-chip path. The tag operations require
+cacheable operands. Create
+Dirty Exclusive preserves
 a hit. On a miss it writes back a dirty valid victim, retags the old
 payload without a refill, and clears the hidden dirty latch. An ordinary
 store then marks the line dirty. The [pinned Nemu D-cache probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/dcache.rs)
