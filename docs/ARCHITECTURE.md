@@ -1011,9 +1011,10 @@ refresh stalls and their timing remain outside this register coverage.
 A word store to RI_CURRENT_LOAD applies the manual six-bit CONFIG
 input or selects the automatic source, regardless of the store data.
 The applied source is separate from later writes to CONFIG. The
-reference records the digital selector without simulating an analog
-current value. RI_CURRENT_LOAD readback and analog timing remain outside
-this slice. See
+reference records the digital selector. Reading RI_CURRENT_LOAD returns
+ones in bits 1 and 2, STOP_R in bit 3, and TSEL[0] in bit 4. The missing
+acknowledgement bit reads zero in the modeled no-error profile. RI clock
+errors and analog timing remain outside this slice. See
 [RDRAM Interface revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302),
 [Memory Map revision 5763](https://n64brew.dev/wiki/Memory_map?oldid=5763),
 the [libdragon cold path](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/ipl3.c),
