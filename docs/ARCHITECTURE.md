@@ -1827,16 +1827,18 @@ HailToDodongo's repeater64 "RDRAM 9th Bit" demo relies on the uncached
 halfword and odd-byte cases on hardware
 ([HiddenBits.cpp](https://github.com/HailToDodongo/repeater64/blob/main/src/demos/HiddenBits.cpp),
 MIT); the other cases are comparator evidence. Uncached CPU stores are one
-transfer each, so partial stores (SWL, SWR, SDL, SDR) apply their byte mask,
-while ares splits them into byte and halfword writes. Data and instruction
-cache writebacks write their whole line, at writeback and not at the cached
-store. SP and SI DMA write whole beats. An MI repeat write is one transfer per
-doubleword, partial at its start lane, its end and a row wrap. PI DMA writes one byte at a time, as
-ares does, so a halfword it writes keeps bit 1 clear and bit 0 at its odd
-byte's LSB. Test writes (`record_test_write`) and direct program loads are
-host input and leave hidden RDRAM unchanged. MI EBUS test mode reads and
-writes the ninth bits directly; MI_MODE writes with an EBUS bit still stop
-as unsupported.
+transfer each, so partial stores (SWL, SWR, SDL, SDR) apply their byte mask;
+ares splits them into byte and halfword writes with the same ninth bits.
+Data and instruction cache writebacks write their whole line, at writeback
+and not at the cached store. SP and SI DMA write whole beats. An MI repeat
+write covers the bytes from its store lane to its count, split in two where
+it wraps to the start of its RDRAM row, as ares `writeRdramRepeat` does. PI
+DMA writes one byte at a time, as ares does, so a halfword it writes keeps
+bit 1 clear and bit 0 at its odd byte's LSB. This is the least supported
+case: no hardware source covers it. Test writes (`record_test_write`) and
+direct program loads are host input and leave hidden RDRAM unchanged. MI
+EBUS test mode reads and writes the ninth bits directly; MI_MODE writes with
+an EBUS bit still stop as unsupported.
 
 #### Direct cartridge snapshot
 

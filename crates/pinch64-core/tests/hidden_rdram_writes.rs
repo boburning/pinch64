@@ -247,3 +247,122 @@ fn an_mi_repeat_write_sets_ninth_bits_over_its_whole_range() {
         [0b11, 0b11, 0b11, 0b11, 0b11, 0b01, P]
     );
 }
+
+#[test]
+fn si_dma_to_rdram_sets_ninth_bits_per_halfword() {
+    // WR64B a joybus frame to PIF RAM, then RD64B it back to $280.
+    let words = [
+        lui(T0, 0xa480),     // SI
+        ori(T1, 0, 0x200),   // request frame
+        0xad09_0000,         // sw t1, SI_DRAM_ADDR
+        lui(10, 0x1fc0),     // t2 = PIF RAM $1fc0_07c0
+        ori(10, 10, 0x07c0), //
+        0xad0a_0010,         // sw t2, SI_PIF_ADDR_WR64B
+        0,                   //
+        0xad00_0018,         // acknowledge the completed WR64B
+        ori(T1, 0, 0x280),   // response
+        0xad09_0000,         // sw t1, SI_DRAM_ADDR
+        0xad0a_0004,         // sw t2, SI_PIF_ADDR_RD64B
+        0,                   // let the reply commit
+        0xad00_0018,         // acknowledge the completed RD64B
+    ];
+    let mut machine = machine(&words, &[]);
+    // Controller 1 identify (send 1, receive 3), end marker, then a frame
+    // whose control byte asks the PIF to run it.
+    let mut frame = [0u8; 64];
+    frame[..6].copy_from_slice(&[0x01, 0x03, 0x00, 0xff, 0xff, 0xff]);
+    frame[6] = 0xfe;
+    frame[63] = 1;
+    for (offset, byte) in frame.into_iter().enumerate() {
+        machine
+            .record_test_write(pinch64_core::PhysicalAddress(0x200 + offset as u32), byte)
+            .unwrap();
+    }
+    run(&mut machine, words.len());
+    let data = machine
+        .observe_bytes(pinch64_core::PhysicalAddress(0x280), 64)
+        .unwrap()
+        .to_vec();
+    assert_ne!(data, frame, "the PIF answered");
+    let expected: Vec<u8> = data.chunks(2).map(|half| (half[1] & 1) * 0b11).collect();
+    assert!(expected.contains(&0) && expected.contains(&0b11));
+    assert_eq!(hidden::<32>(&machine, 0x280).to_vec(), expected);
+    assert_eq!(hidden::<1>(&machine, 0x2c0), [P]);
+    // The request frame was host input: its ninth bits stay at power-on.
+    assert_eq!(hidden::<32>(&machine, 0x200), [P; 32]);
+}
+
+#[test]
+fn partial_word_stores_apply_their_byte_mask() {
+    const SWL: u32 = 0x2a;
+    const SWR: u32 = 0x2e;
+    let mut words = vec![lui(T0, 0xa000)];
+    for part in [
+        store(SW, 0x2100, 0),           // ninth bits [0, 0]
+        store(SW, 0x2104, 0x0001_0001), // ninth bits [11, 11]
+        // SWL at offset 1 writes bytes $2101..$2103 = 11 22 32.
+        store(SWL, 0x2101, 0x1122_3244),
+        // SWR at offset 2 writes bytes $2104..$2106 = 22 32 44.
+        store(SWR, 0x2106, 0x1122_3244),
+    ] {
+        words.extend(part);
+    }
+    let mut machine = machine(&words, &[]);
+    run(&mut machine, words.len());
+    assert_eq!(
+        machine.observe_bytes(pinch64_core::PhysicalAddress(0x2100), 8),
+        Some([0, 0x11, 0x22, 0x32, 0x22, 0x32, 0x44, 0x01].as_slice())
+    );
+    // $2100: odd byte alone (LSB 1). $2102 and $2104: whole halfwords with
+    // odd LSB 0. $2106: even byte alone clears bit 1 and keeps bit 0.
+    assert_eq!(hidden::<4>(&machine, 0x2100), [0b01, 0, 0, 0b01]);
+}
+
+#[test]
+fn mi_repeat_ninth_bits_follow_the_store_lane_and_the_row_wrap() {
+    let repeat = |count: u32, store_word: u32| {
+        [
+            lui(T0, 0xa430),     // MI
+            lui(T1, 0xa000),     // RAM
+            lui(11, 0x89aa),     // t3 = 0x89aa_cdee: odd bytes have LSB 0
+            ori(11, 11, 0xcdee), //
+            ori(12, 0, 0x100 | (count - 1)),
+            0xad0c_0000, // sw t4, MI_MODE(t0)
+            store_word,
+        ]
+    };
+
+    // SB at lane 3 of $100 with 11 bytes counted from $100: bytes $103..$10a.
+    let words = repeat(11, SB << 26 | T1 << 21 | 11 << 16 | 0x103);
+    let mut m = machine(&words, &[]);
+    run(&mut m, words.len());
+    // $102: odd byte alone (bit 1 keeps power-on). $104..$108: whole
+    // halfwords. $10a: even byte alone clears bit 1.
+    let lsb = |address: u32| {
+        m.observe_bytes(pinch64_core::PhysicalAddress(address), 1)
+            .unwrap()[0]
+            & 1
+    };
+    let (first, middle) = (0b10 | lsb(0x103), lsb(0x105) * 0b11);
+    assert_eq!(
+        hidden::<7>(&m, 0x100),
+        [
+            P,
+            first,
+            middle,
+            lsb(0x107) * 0b11,
+            lsb(0x109) * 0b11,
+            0b01,
+            P
+        ]
+    );
+
+    // SW at $7f8 with 128 bytes: $7f8..$7ff, then $0..$77 at the row start.
+    let words = repeat(128, SW << 26 | T1 << 21 | 11 << 16 | 0x7f8);
+    let mut m = machine(&words, &[]);
+    run(&mut m, words.len());
+    assert_eq!(hidden::<4>(&m, 0x7f8), [0; 4]);
+    assert_eq!(hidden::<1>(&m, 0x800), [P], "next row untouched");
+    assert_eq!(hidden::<60>(&m, 0), [0; 60]);
+    assert_eq!(hidden::<1>(&m, 120), [P]);
+}

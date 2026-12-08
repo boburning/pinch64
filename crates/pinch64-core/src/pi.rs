@@ -552,10 +552,7 @@ impl Pi {
         self.cart += transfer.buffer.fetched;
         transfer.remaining = transfer.remaining.saturating_sub(transfer.buffer.fetched);
         if transfer.remaining == 0 {
-            if !matches!(
-                transfer.kind,
-                DmaKind::RdramToSram | DmaKind::RdramToFlash | DmaKind::RdramToOpenBus
-            ) {
+            if to_rdram {
                 self.write_length = if transfer.buffer.fetched <= 8 {
                     0x7f - misalignment as u8
                 } else {
