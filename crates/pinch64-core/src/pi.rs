@@ -11,41 +11,105 @@ fn bytes_to_row_end(dram: u32) -> u32 {
     RDRAM_ROW_BYTES - (dram & (RDRAM_ROW_BYTES - 1))
 }
 
+fn next_buffer_capacity(dram: u32) -> u32 {
+    if bytes_to_row_end(dram) < 8 {
+        BUFFER_BYTES - (dram & 7)
+    } else {
+        BUFFER_BYTES
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DmaBuffer {
+    fetched: u32,
+    published: u32,
+}
+
+impl DmaBuffer {
+    fn plan(remaining: u32, dram: u32, capacity: u32, first: bool) -> Self {
+        let misalignment = dram & 7;
+        let requested = remaining
+            .min(capacity - misalignment)
+            .min(bytes_to_row_end(dram));
+        let payload = requested.saturating_sub(misalignment);
+        let published = if first && requested < BUFFER_BYTES - 1 - misalignment {
+            payload
+        } else {
+            payload.next_multiple_of(2)
+        };
+        Self {
+            fetched: requested.next_multiple_of(2),
+            published,
+        }
+    }
+
+    fn next_dram(self, dram: u32) -> u32 {
+        (dram + self.published).next_multiple_of(8)
+    }
+
+    fn destination_end(self, dram: u32, length: u32) -> u32 {
+        let capacity = next_buffer_capacity(dram);
+        let mut cursor = self.next_dram(dram);
+        let mut remaining = length.saturating_sub(self.fetched);
+        // A shortened row can reduce the following buffer's capacity.
+        // After those first two buffers, aligned full buffers and row
+        // boundaries introduce no further gaps.
+        if remaining != 0 && capacity < BUFFER_BYTES {
+            let second = Self::plan(remaining, cursor, capacity, false);
+            cursor = second.next_dram(cursor);
+            remaining = remaining.saturating_sub(second.fetched);
+        }
+        cursor + remaining.next_multiple_of(2)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct WriteDma {
     remaining: u32,
-    block: u32,
+    buffer: DmaBuffer,
     start: GuestTime,
     half_ticks: u64,
-    mask_final_byte: bool,
 }
 
 impl WriteDma {
-    fn schedule_block(&mut self, dram: u32, cart: u32, domain: &[u8; 8], first: bool) {
-        self.block = self.remaining.min(BUFFER_BYTES).min(bytes_to_row_end(dram));
-
+    fn schedule_buffer(&mut self, cart: u32, domain: &[u8; 8], first: bool) {
         let [lat, pwd, pgs, rls, ..] = *domain;
         let page_shift = u32::from(pgs) + 2;
         let page_start = cart.is_multiple_of(1 << page_shift);
-        let end = cart + self.block - 2;
+        let end = cart + self.buffer.fetched - 2;
         let pages = (end >> page_shift) - (cart >> page_shift) + u32::from(first || page_start);
         // Two address strobes, domain latency, then one pulse/release pair
         // per halfword. RCP clocks are three half CPU ticks.
         let address_clocks = pages * (14 + u32::from(lat) + 1);
-        let transfer_clocks = (u32::from(pwd) + u32::from(rls) + 2) * (self.block / 2);
+        let transfer_clocks = (u32::from(pwd) + u32::from(rls) + 2) * (self.buffer.fetched / 2);
         self.half_ticks += u64::from(address_clocks + transfer_clocks) * 3;
     }
 }
 
 /// Cartridge PI registers and pending ROM-to-RDRAM transfers.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(crate) struct Pi {
     domains: [u8; 8],
     dram: u32,
     cart: u32,
+    write_length: u8,
     interrupt: bool,
     error: bool,
     pending: Option<WriteDma>,
+}
+
+impl Default for Pi {
+    fn default() -> Self {
+        Self {
+            domains: [0; 8],
+            dram: 0,
+            cart: 0,
+            write_length: 0x7f,
+            interrupt: false,
+            error: false,
+            pending: None,
+        }
+    }
 }
 
 impl Pi {
@@ -80,7 +144,7 @@ impl Pi {
         match Self::offset(physical)? {
             0x00 if self.pending.is_none() => Some(self.dram),
             0x04 if self.pending.is_none() => Some(self.cart),
-            0x0c if self.pending.is_none() => Some(0x7f),
+            0x0c if self.pending.is_none() => Some(u32::from(self.write_length)),
             0x10 => Some(
                 u32::from(self.pending.is_some())
                     | (u32::from(self.error) << 2)
@@ -112,29 +176,25 @@ impl Pi {
             0x04 => self.cart = word & !1,
             0x0c => {
                 let length = (word & 0x00ff_ffff) + 1;
-                let bus_bytes = length.next_multiple_of(2);
-                let end = self.dram as usize + bus_bytes as usize;
-                if !self.dram.is_multiple_of(8)
-                    || end > ram_bytes
+                let buffer = DmaBuffer::plan(length, self.dram, BUFFER_BYTES, true);
+                if self.dram as usize >= ram_bytes
+                    || buffer.destination_end(self.dram, length) as usize > ram_bytes
                     || cartridge
-                        .read_bytes(PhysicalAddress(self.cart), bus_bytes as usize)
+                        .read_bytes(
+                            PhysicalAddress(self.cart),
+                            length.next_multiple_of(2) as usize,
+                        )
                         .is_none()
                 {
                     return false;
                 }
                 let mut transfer = WriteDma {
-                    remaining: bus_bytes,
-                    block: 0,
+                    remaining: length,
+                    buffer,
                     start: time,
                     half_ticks: 0,
-                    // A short first buffer masks the extra byte only if it
-                    // contains the whole transfer. The PI still fetches the
-                    // complete halfword and advances the cartridge cursor.
-                    mask_final_byte: bus_bytes != length
-                        && bus_bytes < BUFFER_BYTES
-                        && bus_bytes <= bytes_to_row_end(self.dram),
                 };
-                transfer.schedule_block(self.dram, self.cart, &self.domains, true);
+                transfer.schedule_buffer(self.cart, &self.domains, true);
                 self.pending = Some(transfer);
             }
             0x10 => {
@@ -163,21 +223,27 @@ impl Pi {
         }
 
         let start = self.dram as usize;
-        let length = transfer.block as usize;
+        let length = transfer.buffer.published as usize;
         let bytes = cartridge
-            .read_bytes(PhysicalAddress(self.cart), length)
+            .read_bytes(PhysicalAddress(self.cart), transfer.buffer.fetched as usize)
             .expect("validated PI DMA source");
-        let published = length - usize::from(transfer.mask_final_byte);
-        ram[start..start + published].copy_from_slice(&bytes[..published]);
-        self.dram += transfer.block;
-        self.cart += transfer.block;
-        transfer.remaining -= transfer.block;
+        ram[start..start + length].copy_from_slice(&bytes[..length]);
+        let capacity = next_buffer_capacity(self.dram);
+        let misalignment = self.dram & 7;
+        self.dram = transfer.buffer.next_dram(self.dram);
+        self.cart += transfer.buffer.fetched;
+        transfer.remaining = transfer.remaining.saturating_sub(transfer.buffer.fetched);
         if transfer.remaining == 0 {
-            self.dram = self.dram.next_multiple_of(8);
+            self.write_length = if transfer.buffer.fetched <= 8 {
+                0x7f - misalignment as u8
+            } else {
+                0x7f
+            };
             self.interrupt = true;
             self.pending = None;
         } else {
-            transfer.schedule_block(self.dram, self.cart, &self.domains, false);
+            transfer.buffer = DmaBuffer::plan(transfer.remaining, self.dram, capacity, false);
+            transfer.schedule_buffer(self.cart, &self.domains, false);
             self.pending = Some(transfer);
         }
     }
@@ -186,15 +252,19 @@ impl Pi {
         hash.update(self.domains);
         hash.update(self.dram.to_be_bytes());
         hash.update(self.cart.to_be_bytes());
-        hash.update([u8::from(self.interrupt), u8::from(self.error)]);
+        hash.update([
+            self.write_length,
+            u8::from(self.interrupt),
+            u8::from(self.error),
+        ]);
         match self.pending {
             Some(transfer) => {
                 hash.update([1]);
                 hash.update(transfer.remaining.to_be_bytes());
-                hash.update(transfer.block.to_be_bytes());
+                hash.update(transfer.buffer.fetched.to_be_bytes());
+                hash.update(transfer.buffer.published.to_be_bytes());
                 hash.update(transfer.start.retired().to_be_bytes());
                 hash.update(transfer.half_ticks.to_be_bytes());
-                hash.update([u8::from(transfer.mask_final_byte)]);
             }
             None => hash.update([0]),
         }
