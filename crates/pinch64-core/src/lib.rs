@@ -19,6 +19,7 @@ mod flash;
 mod icache;
 mod integer_ir;
 mod ipl2_checksum;
+mod is_viewer;
 mod m1;
 mod machine;
 mod mi;
@@ -42,6 +43,7 @@ pub use dp::{RdpCapture, RdpCommand, RdpCompletionError, RdpOutput, RdpWrite};
 pub use execution::{
     Access, ExecutionExit, IntegerIrReport, RunReport, RunRequest, SoftwareException, TlbFault,
 };
+pub use is_viewer::{IsViewerAttachError, IsViewerOutput};
 pub use m1::{AudioBatch, ControllerState, SnapshotError, VideoError, VideoFrame};
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 

@@ -322,6 +322,7 @@ impl Machine {
                 &mut self.ram,
                 cartridge,
                 self.cartridge_save.as_mut(),
+                self.is_viewer.as_mut(),
                 layout,
             );
         }
@@ -1532,8 +1533,11 @@ impl Machine {
                 value,
                 self.cpu.time,
                 layout,
-                cartridge,
-                self.cartridge_save.as_ref(),
+                crate::pi::CartridgeBus {
+                    rom: cartridge,
+                    save: self.cartridge_save.as_ref(),
+                    has_is_viewer: self.is_viewer.is_some(),
+                },
             )
         {
             return Ok(());
@@ -1691,11 +1695,13 @@ impl Machine {
     }
 
     fn read_cartridge_data_word(&mut self, address: PhysicalAddress) -> Option<u32> {
-        if let Some(word) = self
-            .pi
-            .as_mut()
-            .and_then(|pi| pi.take_pio_write_latch(address, self.cartridge_save.as_mut()))
-        {
+        if let Some(word) = self.pi.as_mut().and_then(|pi| {
+            pi.take_pio_write_latch(
+                address,
+                self.cartridge_save.as_mut(),
+                self.is_viewer.as_mut(),
+            )
+        }) {
             return Some(word);
         }
         if let Some(word) = self.cartridge.as_ref()?.read_word(address) {
@@ -1705,6 +1711,15 @@ impl Machine {
             return Some(word);
         }
         let pi = self.pi.as_mut()?;
+        if pi.dma_idle()
+            && let Some(word) = self
+                .is_viewer
+                .as_ref()
+                .and_then(|viewer| viewer.read_word(address))
+        {
+            pi.advance_pio_cursor(address);
+            return Some(word);
+        }
         match self.cartridge_save.as_ref()? {
             ParallelSave::Sram(sram) => pi.read_sram_word(address, sram),
             ParallelSave::Flash(flash) if pi.dma_idle() => {
