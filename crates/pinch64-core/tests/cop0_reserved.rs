@@ -56,13 +56,21 @@ fn reserved_encodings_deliver_ri_before_retirement() {
         let mut machine = load(&[0x2402_002a, word], &READ_COP0);
         assert_eq!(run(&mut machine, 1).retired, 1);
         let before = machine.observe_cpu();
-        assert_eq!(
-            run(&mut machine, 16),
-            RunReport {
-                exit: ExecutionExit::ReservedInstructionDelivered { word },
-                retired: 0,
-            }
-        );
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+        let expected = RunReport {
+            exit: ExecutionExit::ReservedInstructionDelivered { word },
+            retired: 0,
+        };
+        assert_eq!(run(&mut machine, 16), expected);
+        let mixed = replay.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 16,
+            event_at: None,
+        });
+        assert_eq!(mixed.run, expected);
+        assert_eq!(mixed.ir_retired, 0);
+        assert_eq!(replay.state_digest(), machine.state_digest());
         let dispatched = machine.observe_cpu();
         assert_eq!(dispatched.pc, VECTOR, "word {word:08x}");
         assert_eq!(dispatched.time, before.time);
@@ -123,7 +131,16 @@ fn cop0_co_no_ops_preserve_tlb_state_and_eret_ignores_operand_bits() {
         0x2406_0063, // must not execute
     ];
     let mut machine = load(&program, &handler);
-    assert_eq!(run(&mut machine, 16).retired, 5);
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&machine.snapshot());
+    let entry = mixed.run_integer_ir(RunRequest {
+        stop_at: None,
+        instruction_budget: 16,
+        event_at: None,
+    });
+    assert_eq!(entry.run, run(&mut machine, 16));
+    assert_eq!(entry.ir_retired, 5);
+    assert_eq!(machine.state_digest(), mixed.state_digest());
     assert_eq!(machine.observe_cpu().pc, VECTOR);
     assert_eq!(machine.observe_cpu().register(2), Some(27));
     assert_eq!(run(&mut machine, 3).retired, 3);
@@ -199,6 +216,15 @@ fn word_cop0_control_transfers_retire_without_register_or_latch_effects() {
             retired: program.len() as u64
         },
     );
+    let mut mixed = load(&program, &[]);
+    let mixed_run = mixed.run_integer_ir(RunRequest {
+        stop_at: None,
+        instruction_budget: program.len() as u64,
+        event_at: None,
+    });
+    assert_eq!(mixed_run.run.retired, program.len() as u64);
+    assert_eq!(mixed_run.ir_retired, program.len() as u64);
+    assert_eq!(mixed.state_digest(), machine.state_digest());
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.register(2), Some(64));
     assert_eq!(cpu.register(6), Some(0));
@@ -222,9 +248,24 @@ fn cop0_branch_selectors_retire_without_creating_a_delay_slot() {
         assert_eq!(next.pc, VirtualAddress(ENTRY + 4));
         assert_eq!(next.delay_slot, None);
 
-        let mut replay = Machine::new(VirtualAddress(0));
-        replay.restore(&machine.snapshot());
-        for candidate in [&mut machine, &mut replay] {
+        let mut replay = load(&[word, 0x0000_000c], &READ_COP0);
+        let branch = replay.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(
+            branch.run,
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 1
+            }
+        );
+        assert_eq!(branch.ir_retired, 1);
+        assert_eq!(replay.state_digest(), machine.state_digest());
+        let mut restored = Machine::new(VirtualAddress(0));
+        restored.restore(&replay.snapshot());
+        for candidate in [&mut machine, &mut restored] {
             assert_eq!(run(candidate, 1).retired, 0);
             assert_eq!(candidate.observe_cpu().pc, VECTOR);
             assert_eq!(run(candidate, 3).retired, 3);
@@ -232,7 +273,7 @@ fn cop0_branch_selectors_retire_without_creating_a_delay_slot() {
             assert_eq!(handler.register(3), Some(8 << 2));
             assert_eq!(handler.register(4), Some(ENTRY + 4));
         }
-        assert_eq!(machine.state_digest(), replay.state_digest());
+        assert_eq!(machine.state_digest(), restored.state_digest());
     }
 }
 
@@ -260,6 +301,28 @@ fn legacy_diagnostics_and_unmodeled_valid_instructions_keep_their_existing_exits
                 retired: 0,
             }
         );
+        assert_eq!(machine.state_digest(), before);
+    }
+}
+
+#[test]
+fn malformed_cop0_control_instructions_keep_their_precise_stop() {
+    for word in [0x4042_6001, 0x40c2_6001, 0x4104_0003] {
+        let mut machine = load(&[word], &[]);
+        let before = machine.state_digest();
+        let report = machine.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(
+            report.run,
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word },
+                retired: 0,
+            }
+        );
+        assert_eq!(report.ir_retired, 0);
         assert_eq!(machine.state_digest(), before);
     }
 }

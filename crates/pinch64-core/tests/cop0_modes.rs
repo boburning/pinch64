@@ -459,16 +459,25 @@ fn cp0_gate_checks_cu0_before_operands_and_wide_moves() {
         0x4042_6000, // cfc0 v0, Status
         0x40c2_6000, // ctc0 v0, Status
         0x4102_0002, // bc0fl +2
+        0x43ff_ffff, // unallocated CO function
         0xbd00_0000, // cache Index_Invalidate_I, 0(t0), protected operand
     ] {
         let mut machine = load(USER, 0x4000, true, &[word]);
-        assert_eq!(
-            run(&mut machine, 1),
-            RunReport {
-                exit: ExecutionExit::Cop0UnusableDelivered,
-                retired: 0,
-            }
-        );
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let expected = RunReport {
+            exit: ExecutionExit::Cop0UnusableDelivered,
+            retired: 0,
+        };
+        assert_eq!(run(&mut machine, 1), expected);
+        let attempted = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(attempted.run, expected);
+        assert_eq!(attempted.ir_retired, 0);
+        assert_eq!(mixed.state_digest(), machine.state_digest());
         assert_eq!(machine.observe_cpu().pc, GENERAL);
         assert_eq!(run(&mut machine, 4).retired, 4);
         let cpu = machine.observe_cpu();

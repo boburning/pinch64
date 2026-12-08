@@ -2288,6 +2288,10 @@ FCSR before any resulting floating-point exception.
 COP1 memory transfers use the same raw register views, translated bus
 and cache rules in both paths. CU1 is checked before address checks.
 
+Integer IR uses the live COP0 usability check for CFC0, CTC0, BC0 and
+the accepted unallocated CO functions. These instructions retire
+sequentially and preserve register, latch and branch state.
+
 COP0 moves through MFC0, DMFC0, MTC0 and DMTC0 use the current register
 state and guest clock before retirement. Cause reads include live interrupt
 inputs. Accepted writes capture the full GPR source in the transfer latch.
