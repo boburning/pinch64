@@ -401,6 +401,114 @@ mod tests {
     }
 
     #[test]
+    fn cold_current_changes_bus_reads_without_changing_stored_chip_data() {
+        let program = [
+            0x3c08_a3f0, // t0 = chip 0 register bank
+            0x3c09_a000, // t1 = chip 0 data
+            0x3c0a_a020, // t2 = chip 2 data
+            0x3c0b_a430, // t3 = MI_MODE
+            0x3c02_abcd,
+            0x3442_53e7,
+            0xad22_0080, // store identical data to both chips
+            0xad42_0080,
+            0x3c0c_02c0,
+            0x358c_c0c0, // DeviceEnable and manual CCI=0
+            0xad0c_000c, // weak current at chip 0 only
+            0x9d30_0080, // s0 reads no set bits from the weak chip
+            0x9d51_0080, // s1 reads unchanged data from chip 2
+            0x3c0d_8000, // cached alias of chip 0
+            0x9db2_0080, // s2 fills the cache from the weak response
+            0x340c_2000, // MI_MODE Set Upper
+            0xad6c_0000,
+            0x9d13_000c, // s3 = manual Mode readback
+            0x3c0c_8200, // DeviceEnable and automatic CCI=63
+            0xad0c_000c,
+            0x9d14_000c, // s4 = automatic Mode readback
+            0x340c_1000, // MI_MODE Clear Upper
+            0xad6c_0000,
+            0x9d35_0080, // s5 sees the original word at stable current
+            0x9db6_0080, // s6 sees the earlier weak cached response
+            0x3c0c_02c0,
+            0x358c_8000, // DeviceEnable and manual CCI=11
+            0xad0c_000c,
+            0x9d30_0080, // independently sampled intermediate reads
+            0x9d31_0080,
+            0x9d32_0080,
+        ];
+        let mut machine = handoff_with_probe(&program);
+        let low = run_probe(&mut machine, 15);
+        assert_eq!(low.exit, ExecutionExit::BudgetExhausted);
+        assert_eq!(low.retired, 15);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(16), Some(0));
+        assert_eq!(cpu.register(17), Some(0xabcd_53e7));
+        assert_eq!(cpu.register(18), Some(0));
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x80)),
+            Some(0xabcd_53e7)
+        );
+        let snapshot = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            let result = run_probe(&mut machine, 16);
+            assert_eq!(result.exit, ExecutionExit::BudgetExhausted);
+            assert_eq!(result.retired, 16);
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(19), Some(0xc200_0000));
+            assert_eq!(cpu.register(20), Some(0x42c0_c0c0));
+            assert_eq!(cpu.register(21), Some(0xabcd_53e7));
+            assert_eq!(cpu.register(22), Some(0));
+            let samples = [16, 17, 18].map(|register| cpu.register(register).unwrap());
+            assert!(samples.iter().all(|sample| sample & !0xabcd_53e7 == 0));
+            assert!(
+                samples
+                    .iter()
+                    .any(|&sample| sample != 0 && sample != 0xabcd_53e7)
+            );
+            assert!(samples.windows(2).any(|pair| pair[0] != pair[1]));
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+            machine.restore(&snapshot);
+        }
+    }
+
+    #[test]
+    fn authenticated_ipl3_calibrates_rdram_and_loads_a_cartridge_payload() {
+        // Libdragon's compatibility IPL3 copies the flat binary at ROM
+        // $1000 to the header entry, with length from header offset $10.
+        // Neither this header field nor the payload changes authenticated IPL3.
+        let mut image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        let payload: Vec<_> = [
+            0x3c08_a000u32, // lui t0, $a000
+            0x2402_2468,    // addiu v0, zero, $2468
+            0xad02_2000,    // sw v0, $2000(t0)
+            0,
+        ]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect();
+        image[0x10..0x14].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+        image.extend_from_slice(&payload);
+        let mut machine =
+            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(image).unwrap()).unwrap();
+        // The copied stage has completed PI DMA and is about to write MI_INTR.
+        let result = machine.run(RunRequest {
+            stop_at: Some(VirtualAddress(0xffff_ffff_803f_ffc4)),
+            instruction_budget: 2_000_000,
+            event_at: None,
+        });
+        assert_eq!(result.exit, ExecutionExit::ReachedPc);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x400), payload.len()),
+            Some(payload.as_slice())
+        );
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x318)),
+            Some(4 * 1024 * 1024)
+        );
+    }
+
+    #[test]
     fn cold_cartridge_cpu_advances_the_rsp_at_the_nominal_clock_after_release() {
         // RSP clock is 62.5 MHz and CPU PClock is 93.75 MHz. With one
         // nominal PClock per reference CPU retirement, ticks land at

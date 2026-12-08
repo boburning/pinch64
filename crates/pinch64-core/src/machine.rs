@@ -173,7 +173,7 @@ impl Machine {
         self.ri
             .as_ref()
             .map_or(crate::ri::RdramMap::Linear(self.ram.len()), |ri| {
-                ri.memory_map(self.ram.len())
+                ri.memory_map(self.ram.len(), self.cpu.time)
             })
     }
 

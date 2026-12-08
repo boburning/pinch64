@@ -969,7 +969,21 @@ uses zero data for a memory read or discards the memory write. The
 reference requires a selected range for an ordinary CPU RAM access
 or a new PI, AI or SI transfer. Raw chip bytes and RI registers survive
 restore. The digital map follows [RDRAM revision 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944#0x01_-_DeviceId).
-Analog chip-current response and physical timing remain open.
+The cold chip Mode register retains the programmed current bits and
+the automatic selector. The reference uses the inverted six-bit CCI
+and complementary Mode readback. Automatic readback uses the programmed
+effective value, matching the pinned comparator's internal-current
+approximation. An RDRAM read at CCI 8 or below supplies zero, CCI 14 or
+above supplies stored data, and the range between them has linear
+per-set-bit retention. The fixed thresholds are the low endpoints of
+the pinned ares per-chip ranges. Sampling uses a deterministic SHA-256
+function of guest retirement and chip backing address. Ordinary stores,
+raw chip observation and previously filled cache lines retain their
+data. New CPU cache fills, uncached accesses and RCP DMA reads use the
+same response. See [N64brew current calibration](https://n64brew.dev/wiki/RDRAM?oldid=5944#Current_Control_calibration)
+and [libdragon's measured-read bootstrap](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/rdram.c#L186-L326).
+Automatic-current slope, stabilization timing and electrical response
+remain outside this reference model.
 The base profile stops outside the installed window. It has its own
 cartridge devices, and the M1 loader explicitly attaches its diagnostic
 devices to the same RAM capacity. This test setup assumes RDRAM is

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{Machine, PhysicalAddress};
+use crate::{GuestTime, Machine, PhysicalAddress};
 use sha2::{Digest, Sha256};
 use std::ops::Range;
 
@@ -12,7 +12,12 @@ enum CurrentControl {
 }
 
 const DEVICE_ENABLE: u32 = 1 << 25;
-const CURRENT_MODE_AND_VALUE: u32 = 0x80c0_c0c0;
+const AUTO_CURRENT_AND_VALUE: u32 = 0x80c0_c0c0;
+const CURRENT_BITS: [u32; 6] = [6, 14, 22, 7, 15, 23];
+// Ares uses powered-chip thresholds in 8..=11 and 14..=17. Use the
+// lower endpoints as fixed reference parameters for both modeled chips.
+const CURRENT_LOW: u8 = 8;
+const CURRENT_STABLE: u8 = 14;
 const CHIP_SHIFT: u32 = 21;
 const CHIP_BYTES: usize = 1 << CHIP_SHIFT;
 const REGISTER_APERTURE: u32 = 0x03f0_0000;
@@ -21,14 +26,18 @@ const REGISTER_APERTURE: u32 = 0x03f0_0000;
 #[derive(Clone, Copy)]
 pub(crate) enum RdramMap {
     Linear(usize),
-    Chips([Option<u32>; 2]),
+    Chips {
+        selected: [Option<u32>; 2],
+        current: [u8; 2],
+        time: GuestTime,
+    },
 }
 
 impl RdramMap {
     pub(crate) fn range(self, physical: PhysicalAddress, length: usize) -> Option<Range<usize>> {
         let chips = match self {
             Self::Linear(bytes) => return Machine::ram_range(bytes, physical, length),
-            Self::Chips(chips) => chips,
+            Self::Chips { selected, .. } => selected,
         };
         if physical.0 >= REGISTER_APERTURE {
             return None;
@@ -52,12 +61,52 @@ impl RdramMap {
         Some(chip * CHIP_BYTES + offset..chip * CHIP_BYTES + end)
     }
 
+    pub(crate) fn copy_read(self, ram: &[u8], range: Range<usize>, output: &mut [u8]) {
+        let start = range.start;
+        let last = range.end.saturating_sub(1);
+        output.copy_from_slice(&ram[range]);
+        let Self::Chips { current, time, .. } = self else {
+            return;
+        };
+        if output.is_empty()
+            || current[start >> CHIP_SHIFT] >= CURRENT_STABLE
+                && current[last >> CHIP_SHIFT] >= CURRENT_STABLE
+        {
+            return;
+        }
+        for (offset, byte) in output.iter_mut().enumerate() {
+            let backing = start + offset;
+            let level = current[backing >> CHIP_SHIFT];
+            if level >= CURRENT_STABLE || *byte == 0 {
+                continue;
+            }
+            if level <= CURRENT_LOW {
+                *byte = 0;
+                continue;
+            }
+            let threshold =
+                u16::from(level - CURRENT_LOW) * 256 / u16::from(CURRENT_STABLE - CURRENT_LOW);
+            // Guest time and chip backing give reproducible samples without
+            // a host random source or a separate mutable generator state.
+            let mut hash = Sha256::new();
+            hash.update(b"pinch64/rdram-current/v1\0");
+            hash.update(time.retired().to_be_bytes());
+            hash.update((backing as u32).to_be_bytes());
+            let samples = hash.finalize();
+            for (bit, &sample) in samples[..8].iter().enumerate() {
+                if u16::from(sample) >= threshold {
+                    *byte &= !(1 << bit);
+                }
+            }
+        }
+    }
+
     pub(crate) fn contains_cached_address(self, physical: PhysicalAddress, length: usize) -> bool {
         match self {
             Self::Linear(bytes) => Machine::ram_range(bytes, physical, length).is_some(),
             // Cache hits do not check which chip currently answers the address.
             // Misses still resolve the backing for the requested line.
-            Self::Chips(_) => (physical.0 as usize)
+            Self::Chips { .. } => (physical.0 as usize)
                 .checked_add(length)
                 .is_some_and(|end| end <= REGISTER_APERTURE as usize),
         }
@@ -66,11 +115,11 @@ impl RdramMap {
     pub(crate) fn covers(self, start: u32, end: u32) -> bool {
         match self {
             Self::Linear(bytes) => (end as usize) <= bytes && start <= end,
-            Self::Chips(chips) => {
+            Self::Chips { selected, .. } => {
                 start < end
                     && end <= REGISTER_APERTURE
                     && (start >> CHIP_SHIFT..=(end - 1) >> CHIP_SHIFT)
-                        .all(|id| chips.contains(&Some(id)))
+                        .all(|id| selected.contains(&Some(id)))
             }
         }
     }
@@ -111,6 +160,16 @@ impl Chip {
         self.mode & DEVICE_ENABLE != 0
     }
 
+    fn current(self) -> u8 {
+        let raw = CURRENT_BITS
+            .into_iter()
+            .enumerate()
+            .fold(0, |word, (bit, pin)| {
+                word | (((self.mode >> pin) & 1) as u8) << bit
+            });
+        raw ^ 0x3f
+    }
+
     fn read(self, register: ChipRegister) -> u32 {
         match register {
             ChipRegister::DeviceType => 0xb419_0010, // 2 MiB with the ninth bit
@@ -126,7 +185,7 @@ impl Chip {
         match register {
             ChipRegister::DeviceId => self.device_id = value & 0xfc80_ff80,
             // SkipValue (bit 28) reads zero.
-            ChipRegister::Mode => self.mode = value & 0x6f08_0000,
+            ChipRegister::Mode => self.mode = value & (0x6f08_0000 | AUTO_CURRENT_AND_VALUE),
             ChipRegister::RefreshRow => self.refresh_row = value & 0xfe08_0300,
             ChipRegister::RasInterval => self.ras_interval = value & 0x1f1f_1f1f,
             ChipRegister::DeviceType | ChipRegister::DeviceManufacturer => {}
@@ -168,17 +227,21 @@ impl RdramInterface {
         self.route_chip_data = true;
     }
 
-    pub(crate) fn memory_map(&self, ram_bytes: usize) -> RdramMap {
+    pub(crate) fn memory_map(&self, ram_bytes: usize, time: GuestTime) -> RdramMap {
         if !self.route_chip_data {
             return RdramMap::Linear(ram_bytes);
         }
-        if !self.chip_bus_active() {
-            return RdramMap::Chips([None; 2]);
-        }
-        RdramMap::Chips(
+        let selected = if self.chip_bus_active() {
             self.chips
-                .map(|chip| chip.enabled().then_some(chip.device_number() >> 1)),
-        )
+                .map(|chip| chip.enabled().then_some(chip.device_number() >> 1))
+        } else {
+            [None; 2]
+        };
+        RdramMap::Chips {
+            selected,
+            current: self.chips.map(Chip::current),
+            time,
+        }
     }
 
     fn chip_bus_active(&self) -> bool {
@@ -299,8 +362,11 @@ impl RdramInterface {
         let Some(register) = self.chip_register(physical) else {
             return false;
         };
-        if matches!(register, ChipRegister::Mode) && value & CURRENT_MODE_AND_VALUE != 0 {
-            return false; // Per-chip current calibration needs a separate model.
+        if !self.route_chip_data
+            && matches!(register, ChipRegister::Mode)
+            && value & AUTO_CURRENT_AND_VALUE != 0
+        {
+            return false;
         }
         if physical.0 & 0x0008_0000 != 0 {
             for chip in &mut self.chips {

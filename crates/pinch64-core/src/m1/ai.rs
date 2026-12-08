@@ -182,9 +182,10 @@ impl Ai {
         if u128::from(tick - dma.start_tick) < next {
             return;
         }
-        let bytes = layout
-            .range(PhysicalAddress(dma.next_address as u32), 4)
-            .map_or(&[0; 4][..], |range| &ram[range]);
+        let mut bytes = [0; 4];
+        if let Some(range) = layout.range(PhysicalAddress(dma.next_address as u32), bytes.len()) {
+            layout.copy_read(ram, range, &mut bytes);
+        }
         let left = i16::from_be_bytes([bytes[0], bytes[1]]);
         let right = i16::from_be_bytes([bytes[2], bytes[3]]);
         let batch = self.output.get_or_insert_with(|| AudioBatch {

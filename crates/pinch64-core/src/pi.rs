@@ -387,10 +387,17 @@ impl Pi {
         }
 
         let length = transfer.buffer.published as usize;
-        let mut unmapped = [0; BUFFER_BYTES as usize];
-        let ram_bytes = layout
-            .range(PhysicalAddress(self.dram), length)
-            .map_or(&mut unmapped[..length], |range| &mut ram[range]);
+        let mut buffer = [0; BUFFER_BYTES as usize];
+        let range = layout.range(PhysicalAddress(self.dram), length);
+        let ram_bytes = if matches!(transfer.kind, DmaKind::RdramToSram | DmaKind::RdramToFlash) {
+            let bytes = &mut buffer[..length];
+            if let Some(range) = range {
+                layout.copy_read(ram, range, bytes);
+            }
+            bytes
+        } else {
+            range.map_or(&mut buffer[..length], |range| &mut ram[range])
+        };
         match (transfer.kind, save) {
             (DmaKind::RomToRdram, _) => {
                 let bytes = cartridge

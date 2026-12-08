@@ -298,8 +298,7 @@ impl Machine {
                 let (mapped, register) = self.merge_location(address, width, left, Access::Load)?;
                 let loads_word_sign = width == 4 && register.start == 4;
                 let mut bytes = target.to_be_bytes();
-                let source = self.read_ram_bytes(address, mapped, register.len())?;
-                bytes[register].copy_from_slice(source);
+                self.read_ram_bytes(address, mapped, &mut bytes[register])?;
                 let value = u64::from_be_bytes(bytes);
                 if loads_word_sign {
                     sign_extend_word(value as u32)
@@ -432,9 +431,8 @@ impl Machine {
                     }
                     0x14 => {
                         let range = self.instruction_line_range(address, physical, Access::Load)?;
-                        let data = self.ram[range]
-                            .try_into()
-                            .expect("checked cache line range");
+                        let mut data = [0; LINE_BYTES];
+                        layout.copy_read(&self.ram, range, &mut data);
                         self.icache
                             .get_or_insert_with(Box::default)
                             .fill(address, physical, data);
@@ -1140,9 +1138,8 @@ impl Machine {
             return Ok((word, None));
         }
         let range = self.instruction_line_range(address, physical, access)?;
-        let data = self.ram[range]
-            .try_into()
-            .expect("checked cache line range");
+        let mut data = [0; LINE_BYTES];
+        self.rdram_map().copy_read(&self.ram, range, &mut data);
         let word = InstructionCache::instruction(&data, physical);
         let previous = self
             .icache
@@ -1181,11 +1178,13 @@ impl Machine {
         physical: PhysicalAddress,
         access: Access,
     ) -> Result<u32, ExecutionExit> {
-        if let Some(range) = self.rdram_range(physical, 4) {
+        let layout = self.rdram_map();
+        if let Some(range) = layout.range(physical, 4) {
             if self.mi_repeat_active() || self.mi_upper_active() {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
-            let bytes = self.ram[range].try_into().expect("checked word range");
+            let mut bytes = [0; 4];
+            layout.copy_read(&self.ram, range, &mut bytes);
             return Ok(u32::from_be_bytes(bytes));
         }
         let rom_word = if access == Access::Fetch {
@@ -1482,32 +1481,33 @@ impl Machine {
                 .try_into()
                 .expect("aligned RCP word lane"));
         }
-        Ok(self
-            .read_ram_bytes(address, mapped, WIDTH)?
-            .try_into()
-            .expect("checked data range"))
+        let mut bytes = [0; WIDTH];
+        self.read_ram_bytes(address, mapped, &mut bytes)?;
+        Ok(bytes)
     }
 
     fn read_ram_bytes(
         &mut self,
         address: VirtualAddress,
         mapped: TranslatedAddress,
-        length: usize,
-    ) -> Result<&[u8], ExecutionExit> {
+        bytes: &mut [u8],
+    ) -> Result<(), ExecutionExit> {
         let access = Access::Load;
         let TranslatedAddress { physical, cached } = mapped;
         if cached {
-            return Ok(self
-                .cached_data_line(address, physical, access)?
-                .read_bytes(physical, length));
+            let line = self.cached_data_line(address, physical, access)?;
+            bytes.copy_from_slice(line.read_bytes(physical, bytes.len()));
+            return Ok(());
         }
         if self.mi_repeat_active() || self.mi_upper_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
-        let range = self
-            .rdram_range(physical, length)
+        let layout = self.rdram_map();
+        let range = layout
+            .range(physical, bytes.len())
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
-        Ok(&self.ram[range])
+        layout.copy_read(&self.ram, range, bytes);
+        Ok(())
     }
 
     fn write_data<const WIDTH: usize>(
