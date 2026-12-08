@@ -49,6 +49,8 @@ jobs:
           ACTIONLINT_VERSION: "1.7.12"
           ACTIONLINT_LINUX_X64_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
+          # actionlint skips its shell checks when ShellCheck is missing.
+          command -v shellcheck
           archive="$RUNNER_TEMP/actionlint.tar.gz"
           curl --fail --silent --show-error --location --retry 2 \
             "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
@@ -59,9 +61,11 @@ jobs:
       - name: Select the Renovate validation
         id: renovate
         shell: bash
-        # Other events always validate. A diff that fails also validates.
+        # Only a PR that changes these files validates; a diff that fails also
+        # validates. The validator is npm code with unlocked transitive
+        # dependencies, so it never runs in the main runs that save the cache.
         run: |
-          if [[ "${GITHUB_EVENT_NAME}" != pull_request ]] ||
+          if [[ "${GITHUB_EVENT_NAME}" == pull_request ]] &&
             ! git diff --quiet HEAD^1 HEAD -- renovate.json .github/workflows/ci.yml; then
             echo "validate=true" >> "$GITHUB_OUTPUT"
           fi
@@ -74,8 +78,11 @@ jobs:
         if: steps.renovate.outputs.validate == 'true'
         env:
           # renovate: datasource=npm depName=renovate
-          RENOVATE_VERSION: "45.23.0"
-        run: npx --yes --package "renovate@${RENOVATE_VERSION}" -- renovate-config-validator --strict renovate.json
+          RENOVATE_VERSION: "45.15.6"
+          # Skip package install scripts, such as the native re2 build.
+          npm_config_ignore_scripts: "true"
+        # --no-global validates it as repository, not self-hosted, configuration.
+        run: npx --yes --package "renovate@${RENOVATE_VERSION}" -- renovate-config-validator --strict --no-global renovate.json
       - name: Prefer the Ubuntu package archive
         # Update the existing entry to preserve APT's fallback to other mirrors.
         shell: bash

@@ -248,7 +248,7 @@ execution.
 | GitHub-hosted `ubuntu-24.04` runner, `actions/checkout`, `actions/setup-node`, `Swatinem/rust-cache` | Runner label; actions pinned by full commit SHA (checkout v7.0.1, setup-node v7.2.0 with Node 24, rust-cache v2.9.3) | GitHub Actions | `Required` CI; the dependency cache is saved only by `main` |
 | Git, ShellCheck | Runner packages | Runner image | Checkout; shell checks inside actionlint |
 | actionlint | 1.7.12, CI archive SHA-256 in `ci.yml` | GitHub Releases | Workflow lint in `Required` |
-| Renovate config validator | npm `renovate` version in `ci.yml`, updated by Renovate's `customManagers:githubActionsVersions` at most monthly | npm registry | `renovate-config-validator --strict` in `Required` |
+| Renovate config validator | npm `renovate` version in `ci.yml`, updated by Renovate's `customManagers:githubActionsVersions` monthly to a release at least three days old. Its transitive npm dependencies are not locked (the package has no shrinkwrap), so it runs with install scripts disabled and only in PR runs, which cannot save the cache | npm registry | `renovate-config-validator --strict --no-global` in `Required` when a PR changes `renovate.json` or `ci.yml` |
 | CMake, C compiler, X11/Wayland/ALSA/PulseAudio/PipeWire/JACK/sndio/D-Bus/udev headers | Host packages, per SDL's `docs/README-linux.md`; Ubuntu 24.04 list in `ci.yml` | OS distribution | Building SDL for `pinch64-desktop` |
 | `libretro.h` | libretro-common `ae22deb`, SHA-256 `469b0fbe…f9da`, MIT | GitHub (`libretro/libretro-common`) | Source of the committed binding in `pinch64-libretro` (see its README); not needed to build |
 | bindgen-cli with libclang | 0.73.2; libclang 18 | crates.io; OS distribution | Optional regeneration check of the libretro binding |

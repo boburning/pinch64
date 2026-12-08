@@ -28,9 +28,10 @@
       "pinDigests": true
     },
     {
-      "description": "The CI Renovate validator releases daily; update it at most monthly.",
+      "description": "The CI Renovate validator releases daily; update it monthly to a release at least three days old.",
       "matchManagers": ["custom.regex"],
       "matchDepNames": ["renovate"],
+      "minimumReleaseAge": "3 days",
       "schedule": ["before 6am on the first day of the month"]
     }
   ]

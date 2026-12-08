@@ -589,10 +589,14 @@ standard `ubuntu-24.04` runner for each PR, `main` push, weekly advisory recheck
 and manual dispatch. In order, it:
 
 1. checks whitespace and lints every workflow with the pinned, checksum-verified
-   [actionlint](https://github.com/rhysd/actionlint), which runs the runner's ShellCheck;
-2. validates `renovate.json` with Renovate's own `renovate-config-validator --strict`
-   at the version pinned in `ci.yml`, on Node 24. A PR runs it only when it
-   changes `renovate.json` or `ci.yml`; every other event runs it;
+   [actionlint](https://github.com/rhysd/actionlint), which runs the runner's ShellCheck
+   (the step fails if ShellCheck is missing);
+2. on a PR that changes `renovate.json` or `ci.yml`, validates `renovate.json` as
+   repository configuration with Renovate's own
+   `renovate-config-validator --strict --no-global`, at the version pinned in
+   `ci.yml`, on Node 24, with npm install scripts disabled. The validator's
+   transitive npm dependencies are not locked, so `main` runs, which save the
+   cache, never run it;
 3. installs the SDL build inputs and the Vulkan loader with Mesa lavapipe in one
    APT pass, then the pinned Rust toolchain, and restores the Cargo dependency
    cache (`Swatinem/rust-cache`). The cache holds compiled dependencies, including
@@ -602,7 +606,9 @@ and manual dispatch. In order, it:
    build;
 5. runs the workspace tests, then the `pinch64-rdp` fixtures with imported and with
    mirrored RDRAM. The `test` profile uses `opt-level = 1` in CI
-   (`CARGO_PROFILE_TEST_OPT_LEVEL`); debug assertions and overflow checks stay on;
+   (`CARGO_PROFILE_TEST_OPT_LEVEL`). Rust debug assertions and overflow checks
+   stay on; the C and C++ code built for the tests (SDL, paraLLEl-RDP) is
+   optimized too, and SDL's own C assertions are off in that build;
 6. checks Cargo dependency policy with the pinned, checksum-verified cargo-deny.
 
 Failed, canceled, missing, selection-failed, or unexpectedly skipped selected work
