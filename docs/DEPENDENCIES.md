@@ -962,11 +962,11 @@ Its default budget never resets, so an integration must set it on every entry.
 | Bounded execution | A two-word infinite loop returned after exactly 1,000 instructions. |
 | Pending delay slot | A scalar 14-instruction program that retires 49 instructions, with taken and untaken branches, a `JR` and `BREAK`, ran with every budget from 1 to 50. Thirty stops fell inside a delay slot. Every run matched the unbudgeted final state and retired count. |
 | Restore | At every stop, the probe saved PC, delay-slot state, scalar and CP2 registers, divider latches, DMEM, IMEM and CP0 values. It then restored them into a new CPU without native code or host pointers and continued. All runs matched. |
-| DMA and status | `RSP_MFC0` and `RSP_MTC0` can return an exit mode, but today only an RD_LEN write (DMA read) and status writes that halt or raise an interrupt exit. Other CP0 writes and all reads complete in place against external register storage, and standalone DMA writes do nothing. Ordered DMA phases and register effects would need more patching or callbacks. None of this was built, and the upstream semaphore read-and-set remains disabled. |
+| DMA and status | `RSP_MFC0` and `RSP_MTC0` can return an exit mode. In the standalone build, only an RD_LEN write (DMA read) and a status write that leaves HALT set or the interrupt line asserted exit. Other CP0 writes and all reads complete in place against external register storage, and a WR_LEN write is stored without a transfer. The Mupen integration build performs these effects in place instead. Ordered DMA phases and register effects would need more patching or callbacks. None of this was built, and the upstream semaphore read-and-set remains disabled. |
 | Cost | A three-instruction scalar loop of 50,331,650 instructions ran at about 1,030 million instructions per second unpatched and about 340 with the check. Pinch64's release interpreter ran the same loop at about 96 to 136 through `run_rsp(1_000_000)` in an uncommitted test, across six runs. |
 
 The timing is one tight scalar loop on a shared cloud host, not a workload.
-The committed probe leaves CP2 state at zero and has no CP0 exits. A separate
+The spike probe leaves CP2 state at zero and has no CP0 exits. A separate
 review probe also passed every budget with back-to-back branches, a local branch
 into a jump's delay slot, nonzero vector and divider state, and an RD_LEN exit
 inside a delay slot. Vector-heavy microcode was not timed. A cheaper check, such as a reserved budget
