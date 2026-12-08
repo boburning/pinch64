@@ -55,6 +55,43 @@ impl Cop1Binary {
     }
 }
 
+pub(crate) enum Cop1Condition {
+    Branch {
+        take_when_true: bool,
+        likely: bool,
+        displacement: i16,
+    },
+    Compare {
+        fs: usize,
+        ft: usize,
+        single: bool,
+        predicate: u32,
+    },
+}
+
+impl Cop1Condition {
+    pub(crate) fn decode(word: u32) -> Option<Self> {
+        if word & 0xfffc_0000 == 0x4500_0000 {
+            return Some(Self::Branch {
+                take_when_true: word & (1 << 16) != 0,
+                likely: word & (1 << 17) != 0,
+                displacement: word as i16,
+            });
+        }
+        let single = match word & 0xffe0_07f0 {
+            0x4600_0030 => true,
+            0x4620_0030 => false,
+            _ => return None,
+        };
+        Some(Self::Compare {
+            fs: ((word >> 11) & 31) as usize,
+            ft: ((word >> 16) & 31) as usize,
+            single,
+            predicate: word & 15,
+        })
+    }
+}
+
 pub(crate) enum Cop1TransferKind {
     ReadWord,
     ReadDoubleword,

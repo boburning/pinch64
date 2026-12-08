@@ -3,7 +3,7 @@
 use crate::{
     Access, VirtualAddress,
     cop0::{Cop0, Cop0Move},
-    cop1::{Cop1Binary, Cop1Transfer},
+    cop1::{Cop1Binary, Cop1Condition, Cop1Transfer},
 };
 
 /// A lowered VR4300 instruction. The machine applies any bus operation.
@@ -53,6 +53,7 @@ enum Action {
         transfer: Cop0Move,
     },
     Cop1Binary(Cop1Binary),
+    Cop1Condition(Cop1Condition),
     HiLo {
         operation: HiLoOperation,
         destination: usize,
@@ -105,6 +106,7 @@ pub(crate) enum IntegerEffect {
         transfer: Cop0Move,
     },
     Cop1Binary(Cop1Binary),
+    Cop1Condition(Cop1Condition),
     HiLo {
         operation: HiLoOperation,
         destination: usize,
@@ -586,6 +588,9 @@ impl IntegerOp {
                 if let Some(transfer) = Cop1Transfer::decode(word) {
                     return Some(Self(Action::Cop1Transfer(transfer)));
                 }
+                if let Some(condition) = Cop1Condition::decode(word) {
+                    return Some(Self(Action::Cop1Condition(condition)));
+                }
                 return Some(Self(Action::Cop1Binary(Cop1Binary::decode(word)?)));
             }
             0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37
@@ -711,6 +716,7 @@ impl IntegerOp {
             },
             Action::MoveCop0 { gpr, transfer } => IntegerEffect::MoveCop0 { gpr, transfer },
             Action::Cop1Binary(operation) => IntegerEffect::Cop1Binary(operation),
+            Action::Cop1Condition(operation) => IntegerEffect::Cop1Condition(operation),
             Action::HiLo {
                 operation,
                 destination,
