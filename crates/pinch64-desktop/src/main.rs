@@ -21,7 +21,7 @@ use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{FRect, ScaleMode};
 use sdl3::sys::render::SDL_RendererLogicalPresentation;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -95,7 +95,12 @@ fn run(options: &Options) -> Result<(), String> {
 
     let sdl = sdl3::init().map_err(|e| e.to_string())?;
     let video = sdl.video().map_err(|e| e.to_string())?;
-    let audio = sdl.audio().map_err(|e| e.to_string())?;
+    // Without sound output the diagnostic still runs: video, input, state and
+    // --audio-dump do not need it.
+    let audio = sdl
+        .audio()
+        .inspect_err(|e| eprintln!("no audio output ({e}); continuing without sound"))
+        .ok();
     let window = video
         .window(
             "Pinch64 (M1 direct-load diagnostic)",
@@ -112,7 +117,11 @@ fn run(options: &Options) -> Result<(), String> {
     let creator = canvas.texture_creator();
     let mut texture = None;
     let mut pixels = Vec::new();
-    let mut sound = Sound::default();
+    let mut sound = Sound {
+        // A missing audio subsystem was reported above.
+        reported: audio.is_none(),
+        ..Sound::default()
+    };
     if let Some(path) = &options.audio_dump {
         let file = std::fs::File::create(path)
             .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
@@ -159,7 +168,7 @@ fn run(options: &Options) -> Result<(), String> {
                 reported.audio_gap = true;
                 eprintln!("guest audio capture was incomplete: delivering what was captured");
             }
-            sound.play(&audio, &batch)?;
+            sound.play(audio.as_ref(), &batch)?;
         }
         match session.video() {
             Ok(Some(frame)) => {
@@ -234,7 +243,7 @@ fn command(
         Scancode::F5 => {
             let bytes = session.save_state();
             if let Some(path) = &options.state
-                && let Err(e) = std::fs::write(path, &bytes)
+                && let Err(e) = write_state(path, &bytes)
             {
                 eprintln!("cannot save state to {}: {e}", path.display());
                 return;
@@ -271,16 +280,27 @@ struct Reported {
     video: bool,
 }
 
+/// Write a state file through a temporary file and a rename, so a failed
+/// write leaves the previous state in place.
+fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let partial = path.with_added_extension("partial");
+    std::fs::write(&partial, bytes)?;
+    std::fs::rename(&partial, path)
+}
+
 /// Host audio output. Opened when the guest first produces PCM, at the guest's
 /// own rate rounded to whole hertz; SDL converts to the device format.
 #[derive(Default)]
 struct Sound {
-    stream: Option<(AudioStreamOwner, (u32, u16))>,
+    /// The output stream for the guest rate, or `None` at that rate if the
+    /// host could not open one.
+    stream: Option<(Option<AudioStreamOwner>, (u32, u16))>,
     dump: Option<std::io::BufWriter<std::fs::File>>,
+    reported: bool,
 }
 
 impl Sound {
-    fn play(&mut self, audio: &AudioSubsystem, batch: &AudioBatch) -> Result<(), String> {
+    fn play(&mut self, audio: Option<&AudioSubsystem>, batch: &AudioBatch) -> Result<(), String> {
         if batch.samples.is_empty() {
             return Ok(());
         }
@@ -296,11 +316,23 @@ impl Sound {
                 channels: Some(2),
                 format: Some(AudioFormat::s16_sys()),
             };
-            let stream = audio
-                .default_playback_device()
-                .open_device_stream(Some(&spec))
-                .map_err(|e| format!("cannot open audio output: {e}"))?;
-            stream.resume().map_err(|e| e.to_string())?;
+            let opened = audio
+                .ok_or_else(|| "no audio subsystem".to_owned())
+                .and_then(|audio| {
+                    let stream = audio
+                        .default_playback_device()
+                        .open_device_stream(Some(&spec))
+                        .map_err(|e| e.to_string())?;
+                    stream.resume().map_err(|e| e.to_string())?;
+                    Ok(stream)
+                });
+            let stream = opened
+                .inspect_err(|e| {
+                    if !std::mem::replace(&mut self.reported, true) {
+                        eprintln!("cannot open audio output ({e}); continuing without sound");
+                    }
+                })
+                .ok();
             self.stream = Some((stream, rate));
         }
         let pcm = batch.samples.as_flattened();
@@ -309,13 +341,15 @@ impl Sound {
             dump.write_all(&bytes)
                 .map_err(|e| format!("cannot write the audio dump: {e}"))?;
         }
-        let (stream, _) = self.stream.as_ref().expect("opened above");
-        stream.put_data_i16(pcm).map_err(|e| e.to_string())
+        match &self.stream {
+            Some((Some(stream), _)) => stream.put_data_i16(pcm).map_err(|e| e.to_string()),
+            _ => Ok(()),
+        }
     }
 
     /// Drop queued output, so a reset or restore does not play the old timeline.
     fn clear(&mut self) {
-        if let Some((stream, _)) = &self.stream {
+        if let Some((Some(stream), _)) = &self.stream {
             let _ = stream.clear();
         }
     }
@@ -330,7 +364,7 @@ impl Sound {
         if !play_out {
             return Ok(());
         }
-        let Some((stream, _)) = &self.stream else {
+        let Some((Some(stream), _)) = &self.stream else {
             return Ok(());
         };
         let _ = stream.flush();

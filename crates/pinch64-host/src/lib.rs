@@ -47,8 +47,8 @@ const STATE_HEADER: usize = STATE_MAGIC.len() + 32 + 4;
 /// Why saved state was not restored. The session is unchanged in every case.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StateError {
-    /// Not a saved-state envelope, a length beyond the capacity, or non-zero
-    /// bytes after the snapshot.
+    /// Not a saved-state envelope, a snapshot longer than the program's
+    /// capacity, or non-zero bytes after the snapshot.
     Format,
     /// Saved from a different program than the one loaded.
     OtherProgram,
@@ -162,31 +162,38 @@ impl Session {
     }
 
     /// Restore state written by [`Self::save_state`], optionally followed by
-    /// zero padding up to [`Self::state_capacity`]. An accepted state clears a
-    /// halt; a rejected one leaves the session unchanged.
+    /// zero padding (libretro pads to at least [`Self::state_capacity`]). An
+    /// accepted state clears a halt; a rejected one leaves the session
+    /// unchanged.
     pub fn restore_state(&mut self, data: &[u8]) -> Result<(), StateError> {
-        if data.len() > self.state_capacity() {
+        let envelope = envelope(data)?;
+        if envelope.len() > self.state_capacity() {
             return Err(StateError::Format);
         }
-        let rest = data
-            .strip_prefix(STATE_MAGIC.as_slice())
-            .ok_or(StateError::Format)?;
-        let (program_id, rest) = rest.split_first_chunk::<32>().ok_or(StateError::Format)?;
-        let (length, rest) = rest.split_first_chunk::<4>().ok_or(StateError::Format)?;
-        let length =
-            usize::try_from(u32::from_le_bytes(*length)).map_err(|_| StateError::Format)?;
-        if length > rest.len() || rest[length..].iter().any(|&byte| byte != 0) {
-            return Err(StateError::Format);
-        }
-        if *program_id != self.program_id {
+        if envelope[STATE_MAGIC.len()..][..32] != self.program_id {
             return Err(StateError::OtherProgram);
         }
         self.machine
-            .restore_m1_bytes(&rest[..length])
+            .restore_m1_bytes(&envelope[STATE_HEADER..])
             .map_err(StateError::Snapshot)?;
         self.halted = None;
         Ok(())
     }
+}
+
+/// The envelope of saved state, without the zero padding a fixed-size
+/// (libretro) state adds after it.
+fn envelope(data: &[u8]) -> Result<&[u8], StateError> {
+    let rest = data
+        .strip_prefix(STATE_MAGIC.as_slice())
+        .ok_or(StateError::Format)?;
+    let (_program_id, rest) = rest.split_first_chunk::<32>().ok_or(StateError::Format)?;
+    let (length, rest) = rest.split_first_chunk::<4>().ok_or(StateError::Format)?;
+    let length = usize::try_from(u32::from_le_bytes(*length)).map_err(|_| StateError::Format)?;
+    if length > rest.len() || rest[length..].iter().any(|&byte| byte != 0) {
+        return Err(StateError::Format);
+    }
+    Ok(&data[..STATE_HEADER + length])
 }
 
 /// Expand big-endian RGBA5551 pixels to XRGB8888 by bit replication. Alpha is
@@ -279,8 +286,12 @@ mod tests {
         long_length[length_at..length_at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         let mut nonzero_padding = saved.clone();
         nonzero_padding.push(1);
-        let mut oversized = saved.clone();
-        oversized.resize(session.state_capacity() + 1, 0);
+        // A declared snapshot longer than any this program saves, present in full.
+        let mut too_long = saved[..STATE_HEADER].to_vec();
+        let longest = session.state_capacity() - STATE_HEADER;
+        too_long[length_at..length_at + 4]
+            .copy_from_slice(&u32::try_from(longest + 1).unwrap().to_le_bytes());
+        too_long.resize(STATE_HEADER + longest + 1, 1);
         let mut bad_snapshot = saved.clone();
         bad_snapshot[STATE_HEADER] ^= 1;
         for (damaged, expected) in [
@@ -288,7 +299,7 @@ mod tests {
             (&saved[..saved.len() - 1].to_vec(), StateError::Format),
             (&long_length, StateError::Format),
             (&nonzero_padding, StateError::Format),
-            (&oversized, StateError::Format),
+            (&too_long, StateError::Format),
             (
                 &bad_snapshot,
                 StateError::Snapshot(SnapshotError::Incompatible),
@@ -297,6 +308,12 @@ mod tests {
             assert_eq!(session.restore_state(damaged), Err(expected));
             assert_eq!(session.machine().state_digest(), before);
         }
+        // Zero padding beyond the capacity is still padding: a frontend may
+        // hand over a buffer larger than it was asked for.
+        let mut padded = saved.clone();
+        padded.resize(session.state_capacity() + 64, 0);
+        session.restore_state(&padded).unwrap();
+        assert_ne!(session.machine().state_digest(), before);
     }
 
     fn frame(pixels: &[u16]) -> VideoFrame {

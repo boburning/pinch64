@@ -109,3 +109,41 @@ fn fixture_inputs_reach_the_window_and_the_audio_stream() {
         "0 0x8800 32 -16\n1 0x4021 0 127\n"
     );
 }
+
+#[test]
+fn the_diagnostic_runs_without_an_audio_output() {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("desktop-silent");
+    std::fs::create_dir_all(&out).unwrap();
+    let pcm = out.join("pcm.raw");
+    // An audio driver SDL does not have: no output can be opened.
+    let output = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+        .env("SDL_VIDEO_DRIVER", "offscreen")
+        .env("SDL_AUDIO_DRIVER", "pinch64-no-such-driver")
+        .args([
+            "--scale",
+            "1",
+            "--frames",
+            "4",
+            "--no-pacing",
+            "--audio-dump",
+        ])
+        .arg(&pcm)
+        .arg(repo().join("cases/m1-input-video-audio/program.bin"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr.matches("continuing without sound").count(),
+        1,
+        "{stderr}"
+    );
+    // The guest PCM is still captured: whole stereo frames of the README's
+    // square wave, starting high.
+    let pcm = std::fs::read(&pcm).unwrap();
+    assert!(pcm.len() >= 1024 * 4);
+    assert_eq!(
+        &pcm[..4],
+        [4096_i16.to_le_bytes(), 2048_i16.to_le_bytes()].concat()
+    );
+}

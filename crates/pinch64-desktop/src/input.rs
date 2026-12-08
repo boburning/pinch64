@@ -26,7 +26,7 @@ pub const BUTTONS: [(Scancode, u16, &str); 14] = [
 ];
 
 /// Full keyboard deflection: the largest positive stick byte, which is also
-/// the libretro adapter's full right-stick scale.
+/// what the libretro adapter makes of a full left-stick deflection.
 pub const STICK: i8 = 127;
 
 fn axis(negative: bool, positive: bool) -> i8 {
