@@ -9,6 +9,39 @@ const LIBDRAGON: &[u8; 4096] = include_bytes!("fixtures/libdragon-ipl3-compat.z6
 const IPL3_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_0040);
 
 #[test]
+fn authenticated_ipl3_profiles_select_the_sram_board() {
+    for start in [
+        Machine::start_ntsc_6102_ipl3 as fn(CartridgeImage) -> Result<Machine, Ipl3BootError>,
+        Machine::start_pal_7101_ipl3,
+    ] {
+        for unit in [1, 2, 4] {
+            let mut bytes = LIBDRAGON.to_vec();
+            bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, 0x30]);
+            for chunk in bytes.chunks_exact_mut(unit) {
+                chunk.reverse();
+            }
+            let image = CartridgeImage::from_bytes(bytes).unwrap();
+            let machine = start(image).unwrap();
+            assert_eq!(machine.observe_cpu().pc, IPL3_ENTRY);
+            assert_eq!(machine.observe_cpu().time.retired(), 0);
+            assert_eq!(machine.cartridge_eeprom_bytes(), None);
+            assert!(
+                machine
+                    .cartridge_sram()
+                    .unwrap()
+                    .iter()
+                    .all(|&byte| byte == 0xff)
+            );
+
+            let mut restored = Machine::new(VirtualAddress(0));
+            restored.restore(&machine.snapshot());
+            assert_eq!(restored.state_digest(), machine.state_digest());
+            assert_eq!(restored.cartridge_sram(), machine.cartridge_sram());
+        }
+    }
+}
+
+#[test]
 fn authenticated_ipl3_profiles_pick_up_eeprom_from_each_image_byte_order() {
     for (start, tv) in [
         (

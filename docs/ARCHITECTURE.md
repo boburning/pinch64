@@ -976,8 +976,12 @@ this slice. The local completion flag drives the MI PI interrupt source. See
 [hardware transfer captures](https://github.com/rasky/n64_pi_dma_test/tree/fea460b063f6f3069c67ff8c6c200455f2224db0)
 and the [ares scheduling comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp).
 
-`load_cartridge_test_program_with_sram` supplies a 32-KiB cartridge SRAM
-board with caller-owned initial contents. PI_RD_LEN sends bytes from
+The normalized homebrew `ED` header selects a 32-KiB SRAM board when
+the high nibble of ROM offset `0x3F` is 3. Direct entry and the
+authenticated NTSC/PAL IPL3 profiles initialize this storage to `ff`.
+`load_cartridge_test_program_with_sram` selects the same board with
+caller-owned contents and takes precedence over a different header
+declaration. PI_RD_LEN sends bytes from
 physical RDRAM to SRAM and PI_WR_LEN receives bytes in the other
 direction. Both use PI Domain 2 registers and the nominal deadlines
 above. The test profile covers even lengths, eight-byte-aligned RDRAM
@@ -1068,11 +1072,12 @@ The cartridge profile selects EEPROM when the normalized homebrew header
 has `ED` at ROM offsets `0x3C–0x3D` and the high nibble at `0x3F` is 1
 for 4 Kibits or 2 for 16 Kibits. This applies to direct entry and the
 authenticated NTSC/PAL IPL3 handoffs in any supported byte order. New
-storage begins with 512 or 2,048 bytes of `ff`. Other save declarations
+storage begins with 512 or 2,048 bytes of `ff`. Unrecognized save declarations
 and ordinary headers keep the generic cartridge path. The explicit
 `load_cartridge_test_program_with_eeprom` and
 `load_cartridge_test_program_with_eeprom_16k` entries take caller-owned
-bytes for the respective devices.
+bytes for the respective devices and take precedence over a different
+header declaration.
 Uncached SI word accesses use the
 existing diagnostic SI model. The 64-byte SI write DMA prepares the Joybus
 packet. The read DMA executes it at issue and writes its reply to RDRAM
