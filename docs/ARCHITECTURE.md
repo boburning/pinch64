@@ -1037,9 +1037,16 @@ for linked and reverse-endian data accesses. SI moves a frame in
 eight-byte RDRAM beats, including across independently selected chips.
 Device cursors remain physical and each memory transfer resolves the
 current selection. A previously issued transfer to an unselected span
-uses zero data for a memory read or discards the memory write. The
-reference requires a selected range for an ordinary CPU RAM access
-or a new PI, AI or SI transfer. Raw chip bytes and RI registers survive
+uses zero data for a memory read or discards the memory write. While
+the bus is active, an uncached CPU load or store in RDRAM memory space
+below `0x03F00000` that no selected chip answers also reads zero or
+discards the store, per [RI revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302).
+The retail IPL3 relies on this when it test-writes the next 2 MiB module
+slot to find the end of installed memory. The missing-acknowledge bit in
+RI_ERROR, the reported stray nonzero reads, cached fills, and accesses
+during MI Repeat or Upper mode stay uncovered and stop with an unsupported
+exit. The reference requires a selected range for a new PI, AI or SI
+transfer. Raw chip bytes and RI registers survive
 restore. The digital map follows [RDRAM revision 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944#0x01_-_DeviceId).
 The cold chip Mode register retains the programmed current bits and
 the automatic selector. The reference uses the inverted six-bit CCI

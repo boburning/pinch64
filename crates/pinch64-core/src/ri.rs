@@ -28,6 +28,9 @@ pub(crate) enum RdramMap {
     Linear(usize),
     Chips {
         selected: [Option<u32>; 2],
+        /// The RI is in its standard chip-bus mode, so memory-space requests
+        /// reach the devices and `selected` names every one that can answer.
+        bus_active: bool,
         current: [u8; 2],
         time: GuestTime,
     },
@@ -110,6 +113,28 @@ impl RdramMap {
                 .checked_add(length)
                 .is_some_and(|end| end <= REGISTER_APERTURE as usize),
         }
+    }
+
+    /// Whether a memory-space access reaches the RDRAM bus where no device
+    /// answers any of its bytes. Such a read returns zero and a write is
+    /// ignored, as when the boot code probes past the installed modules.
+    /// The RI error flag for the missing acknowledgment is not modeled.
+    pub(crate) fn unanswered(self, physical: PhysicalAddress, length: usize) -> bool {
+        let Self::Chips {
+            selected,
+            bus_active: true,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        let start = physical.0 as usize;
+        length > 0
+            && start
+                .checked_add(length)
+                .is_some_and(|end| end <= REGISTER_APERTURE as usize)
+            && (physical.0 >> CHIP_SHIFT..=(start + length - 1) as u32 >> CHIP_SHIFT)
+                .all(|id| !selected.contains(&Some(id)))
     }
 
     pub(crate) fn covers(self, start: u32, end: u32) -> bool {
@@ -231,7 +256,8 @@ impl RdramInterface {
         if !self.route_chip_data {
             return RdramMap::Linear(ram_bytes);
         }
-        let selected = if self.chip_bus_active() {
+        let bus_active = self.chip_bus_active();
+        let selected = if bus_active {
             self.chips
                 .map(|chip| chip.enabled().then_some(chip.device_number() >> 1))
         } else {
@@ -239,6 +265,7 @@ impl RdramInterface {
         };
         RdramMap::Chips {
             selected,
+            bus_active,
             current: self.chips.map(Chip::current),
             time,
         }
