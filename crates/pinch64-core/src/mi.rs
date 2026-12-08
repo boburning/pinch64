@@ -11,6 +11,7 @@ pub(crate) struct MipsInterface {
 }
 
 impl MipsInterface {
+    pub(crate) const SI_INTERRUPT: u8 = 1 << 1;
     pub(crate) const PI_INTERRUPT: u8 = 1 << 4;
 
     pub(crate) fn read_word(&self, physical: PhysicalAddress, sources: u8) -> Option<u32> {

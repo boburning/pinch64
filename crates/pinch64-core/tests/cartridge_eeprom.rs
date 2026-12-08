@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use pinch64_core::{
+    Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
+    VirtualAddress,
+};
+
+const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
+const FRAME: u32 = 0x200;
+const REPLY: u32 = 0x280;
+
+fn cartridge(words: &[u32]) -> CartridgeImage {
+    let mut bytes = vec![0; 0x1000 + words.len() * 4];
+    bytes[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    for (chunk, word) in bytes[0x1000..].as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        *chunk = word.to_be_bytes();
+    }
+    CartridgeImage::from_bytes(bytes).unwrap()
+}
+
+fn frame(machine: &mut Machine, packet: &[u8]) {
+    let mut bytes = [0xff; 64];
+    bytes[..4].fill(0); // Skip controller channels 0–3.
+    bytes[4..4 + packet.len()].copy_from_slice(packet);
+    bytes[4 + packet.len()] = 0xfe;
+    bytes[63] = 1;
+    for (offset, byte) in bytes.into_iter().enumerate() {
+        machine
+            .record_test_write(PhysicalAddress(FRAME + offset as u32), byte)
+            .unwrap();
+    }
+}
+
+fn run(machine: &mut Machine, instruction_budget: u64) {
+    assert_eq!(
+        machine.run(RunRequest {
+            instruction_budget,
+            stop_at: None,
+            event_at: None,
+        }),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: instruction_budget,
+        }
+    );
+}
+
+// A single packet transfer using documented SI registers. The nop after
+// each DMA leaves two guest ticks, the established diagnostic SI model.
+const TRANSFER: [u32; 13] = [
+    0x3c08_a480, // lui t0, $a480
+    0x3409_0200, // ori t1, zero, $200
+    0xad09_0000, // sw t1, SI_DRAM_ADDR
+    0x3c0a_1fc0, // lui t2, $1fc0
+    0x354a_07c0, // ori t2, t2, $07c0
+    0xad0a_0010, // sw t2, SI_PIF_ADDR_WR64B
+    0,           // nop
+    0x8d02_0018, // lw v0, SI_STATUS
+    0xad00_0018, // sw zero, SI_STATUS, acknowledge
+    0x3409_0280, // ori t1, zero, $280
+    0xad09_0000, // sw t1, SI_DRAM_ADDR
+    0xad0a_0004, // sw t2, SI_PIF_ADDR_RD64B
+    0,           // nop
+];
+
+#[test]
+fn guest_identifies_4_kibit_cartridge_on_joybus_channel_four() {
+    let mut program = TRANSFER.to_vec();
+    program.extend([
+        0x3c0b_a430, // lui t3, $a430
+        0x8d63_0008, // lw v1, MI_INTR
+        0x340c_0008, // ori t4, zero, set SI in MI mask
+        0xad6c_000c, // sw t4, MI_INTR_MASK
+        0x4004_6800, // mfc0 a0, Cause
+        0xad00_0018, // sw zero, SI_STATUS
+        0x8d65_0008, // lw a1, MI_INTR
+        0x4006_6800, // mfc0 a2, Cause
+        0x8d07_0000, // lw a3, SI_DRAM_ADDR
+    ]);
+    let mut machine =
+        Machine::load_cartridge_test_program_with_eeprom(cartridge(&program), ENTRY, [0; 512])
+            .unwrap();
+    // Libultra inserts a leading NOP for the identify request.
+    frame(&mut machine, &[0xff, 1, 3, 0, 0xff, 0xff, 0xff]);
+    run(&mut machine, 12);
+    assert_eq!(machine.observe_cpu().register(2), Some(0x1000));
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY + 8), 3),
+        Some(&[0, 0, 0][..])
+    );
+    run(&mut machine, 1);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY + 8), 3),
+        Some(&[0, 0x80, 0][..])
+    );
+    run(&mut machine, 9);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(3), Some(2)); // SI source
+    assert_eq!(cpu.register(4), Some(0x400)); // IP2 while unacknowledged
+    assert_eq!(cpu.register(5), Some(0));
+    assert_eq!(cpu.register(6), Some(0));
+    assert_eq!(cpu.register(7), Some(u64::from(REPLY + 60)));
+}
+
+#[test]
+fn busy_write_survives_restore_and_committed_data_survives_restart() {
+    let mut program = TRANSFER.repeat(3);
+    program.extend([
+        0x3c0b_0002, // lui t3, 2
+        0x356b_dc6c, // ori t3, t3, $dc6c (187500)
+        0x256b_ffff, // addiu t3, t3, -1
+        0x1560_fffe, // bnez t3, -2
+        0,           // nop in delay slot
+    ]);
+    program.extend(TRANSFER);
+    let image = cartridge(&program);
+    let initial = [0x55; 512];
+    let mut machine =
+        Machine::load_cartridge_test_program_with_eeprom(image, ENTRY, initial).unwrap();
+    // Block 0x7f aliases block 63 in a 4-Kibit EEPROM.
+    let data = [0x71, 0x25, 0x39, 0xe8, 0xb0, 0xc2, 0x7a, 0xd1];
+    let mut write = [10, 1, 5, 0x7f, 0, 0, 0, 0, 0, 0, 0, 0, 0xff];
+    write[4..12].copy_from_slice(&data);
+    frame(&mut machine, &write);
+    machine
+        .record_test_write(PhysicalAddress(REPLY + 16), 0x93)
+        .unwrap();
+    run(&mut machine, 11); // Packet configured, yet no cartridge exchange.
+    assert_eq!(machine.cartridge_eeprom(), Some(&initial));
+    run(&mut machine, 1); // Both SI reply and EEPROM programming are pending.
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY + 16), 1),
+        Some(&[0x93][..])
+    );
+    let pending = machine.snapshot();
+    let pending_digest = machine.state_digest();
+    let mut committed = initial;
+    committed[504..512].copy_from_slice(&data);
+    let mut previous_run = None;
+    let mut persistent = initial;
+    for _ in 0..2 {
+        assert_eq!(machine.state_digest(), pending_digest);
+        assert_eq!(machine.cartridge_eeprom(), Some(&initial));
+        run(&mut machine, 1);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY + 16), 1),
+            Some(&[0][..])
+        );
+        frame(&mut machine, &[1, 3, 0, 0xff, 0xff, 0xff]);
+        run(&mut machine, 13);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY + 7), 3),
+            Some(&[0, 0x80, 0x80][..])
+        );
+        write[3] = 0;
+        frame(&mut machine, &write);
+        run(&mut machine, 13);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY + 16), 1),
+            Some(&[0x80][..])
+        );
+
+        // The write accepted at tick 11 uses the documented 6 ms upper
+        // bound at the reference profile's nominal 93.75 MHz coordinate.
+        const DUE: u64 = 562_511;
+        run(&mut machine, DUE - 1 - 39);
+        assert_eq!(machine.cartridge_eeprom(), Some(&initial));
+        run(&mut machine, 1);
+        assert_eq!(machine.cartridge_eeprom(), Some(&committed));
+        frame(&mut machine, &[2, 8, 4, 0xff, 0, 0, 0, 0, 0, 0, 0, 0]);
+        run(&mut machine, 39 + 2 + 3 * 187_500 + 13 - DUE);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY + 8), 8),
+            Some(&data[..])
+        );
+        let finished = machine.state_digest();
+        if let Some(previous) = previous_run.replace(finished) {
+            assert_eq!(finished, previous);
+        }
+        persistent.copy_from_slice(machine.cartridge_eeprom().unwrap());
+        machine.restore(&pending);
+    }
+
+    let mut restarted =
+        Machine::load_cartridge_test_program_with_eeprom(cartridge(&TRANSFER), ENTRY, persistent)
+            .unwrap();
+    frame(&mut restarted, &[2, 8, 4, 63, 0, 0, 0, 0, 0, 0, 0, 0]);
+    run(&mut restarted, 13);
+    assert_eq!(
+        restarted.observe_bytes(PhysicalAddress(REPLY + 8), 8),
+        Some(&data[..])
+    );
+}
+
+#[test]
+fn unsupported_packet_stops_before_dma_or_eeprom_changes() {
+    let mut machine =
+        Machine::load_cartridge_test_program_with_eeprom(cartridge(&TRANSFER), ENTRY, [0; 512])
+            .unwrap();
+    // A truncated request declares the wrong transmit length for command 5.
+    frame(&mut machine, &[2, 1, 5, 3, 0xff]);
+    run(&mut machine, 5);
+    let before = machine.state_digest();
+    let report = machine.run(RunRequest {
+        instruction_budget: 1,
+        stop_at: None,
+        event_at: None,
+    });
+    assert_eq!(
+        report,
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a480_0010),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+}

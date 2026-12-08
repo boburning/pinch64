@@ -106,6 +106,7 @@ pub struct Machine {
     pub(crate) pif_rom: Option<std::sync::Arc<[u8; PIF_ROM_BYTES]>>,
     pub(crate) rsp: Option<crate::rsp::Rsp>,
     pub(crate) pi: Option<crate::pi::Pi>,
+    pub(crate) cartridge_si: Option<crate::m1::Si>,
     pub(crate) mi: Option<crate::mi::MipsInterface>,
     pub(crate) ri: Option<crate::ri::RdramInterface>,
 }
@@ -139,6 +140,7 @@ impl Machine {
             pif_rom: None,
             rsp: None,
             pi: None,
+            cartridge_si: None,
             mi: None,
             ri: None,
         }

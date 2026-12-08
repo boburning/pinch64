@@ -994,9 +994,10 @@ and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
-vector state, SP status and semaphore, and any pending branch. The
+vector state, SP status and semaphore, any pending branch, and cartridge SI
+and EEPROM state when present. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v36` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v37` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1014,12 +1015,44 @@ appends the remaining requested bytes and the current buffer's fetched
 and published byte counts (BE u32 each), the start retirement coordinate,
 and the cumulative deadline in half CPU ticks (BE u64 each). The MI mask
 and packed Repeat flag and count follow, one byte each. Cause.IP2 is
-derived from the stored PI flag and MI mask.
+derived from the stored PI and cartridge SI flags and the MI mask.
 The RI registers follow as individual bytes in MODE, CONFIG, SELECT
 order. The next RI byte is the applied current source. Values 0–63
 represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.
 The shared broadcast Delay follows as a big-endian u32, with zero
 representing the initial unprogrammed phase.
+
+### Cartridge EEPROM test
+
+`load_cartridge_test_program_with_eeprom` starts the cartridge test with
+caller-supplied 512-byte save contents. Uncached SI word accesses use the
+existing diagnostic SI model. The 64-byte SI write DMA prepares the Joybus
+packet. The read DMA executes it at issue and writes its reply to RDRAM
+at the existing two-tick deadline. Each DMA asserts SI's MI source when
+it completes, and a write to SI_STATUS acknowledges it. Supported packets
+skip the four controller channels and carry one channel-4 EEPROM identify,
+reset identify, block read or block write. NOP bytes are accepted before
+the EEPROM command. Blocks are eight bytes and the two high block-address
+bits are ignored. The 4-Kibit identify reply is `00 80 ss`, with bit 7
+of `ss` set while a write is pending. A new write returns `00` when
+accepted or `80` while busy. Busy reads return all `ff` as in the pinned
+ares comparator.
+
+An accepted write latches its block and data. It commits 562,500 nominal
+CPU ticks after the initiating read DMA, using the documented 6 ms upper
+bound at 93.75 MHz. EEPROM programming and SI DMA completion are separate
+events. `cartridge_eeprom` exposes committed bytes for the caller to keep
+and supply at the next launch. The cartridge fingerprint appends an SI
+presence byte after RI. With SI present, the existing diagnostic SI
+encoding is followed by the complete 512-byte EEPROM, a pending-write
+flag, and, when pending, the deadline (BE u64), block index (one byte)
+and eight bytes of latched data. The M1 snapshot uses its existing format.
+Physical serial timing, live PIF/CIC, automatic save selection and host
+save-file policy are outside this test. See the
+[Joybus commands](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942),
+[PIF phase ordering](https://n64brew.dev/wiki/PIF-NUS?oldid=5759),
+[SI registers](https://n64brew.dev/wiki/Serial_Interface?oldid=5663) and
+[pinned ares EEPROM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/joybus.cpp).
 
 ### M1 direct-load diagnostic
 
