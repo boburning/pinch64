@@ -17,8 +17,7 @@ locked Rust crates from crates.io.
 Use Rustup from [the official Rust installer](https://rustup.rs/). On Linux, the
 native GNU build uses a C linker driver (`cc`), binutils, and the host C library
 development files. Debian's `build-essential` provides these inputs on the
-x86-64 Debian 13 cloud baseline. Git supplies the checkout. Python 3 is used by
-the Renovate configuration syntax check in CI.
+x86-64 Debian 13 cloud baseline. Git supplies the checkout.
 
 For a new Linux environment, install Rustup noninteractively with
 `sh rustup-init.sh -y --profile minimal --default-toolchain none` after
@@ -585,13 +584,41 @@ self-approval quota, general receipt framework, or separate paid review service.
 ## CI and merge contract
 
 Keep a stable `Required` result for every PR. Never path-filter the entire required
-workflow into absence. The required job runs hygiene, Rust formatting, lint,
-headless build, and workspace tests. As the checks grow, use a fail-closed
-aggregate if needed. Failed, canceled, missing, selection-failed, or unexpectedly
-skipped selected work must prevent success. Deliberately unnecessary jobs may be skipped according
-to the declared selection. Unknown/shared inputs select their affected consumers
-conservatively. Test selection logic when it becomes consequential; do not build
-a selector framework for a documentation-only repository.
+workflow into absence. `Required` (`.github/workflows/ci.yml`) is one job on a
+standard `ubuntu-24.04` runner for each PR, `main` push, weekly advisory recheck,
+and manual dispatch. In order, it:
+
+1. checks whitespace and lints every workflow with the pinned, checksum-verified
+   [actionlint](https://github.com/rhysd/actionlint), which runs the runner's ShellCheck
+   (the step fails if ShellCheck is missing);
+2. on a PR that changes `renovate.json` or `ci.yml`, validates `renovate.json` as
+   repository configuration with Renovate's own
+   `renovate-config-validator --strict --no-global`, at the version pinned in
+   `ci.yml`, on Node 24, with npm install scripts disabled. The validator's
+   transitive npm dependencies are not locked, so `main` runs, which save the
+   cache, never run it. Without install scripts, its regular-expression checks use
+   JavaScript `RegExp` instead of RE2. When two open PRs both change
+   `renovate.json`, refresh the second after the first merges; Renovate reports
+   an invalid configuration on `main` in its own issue;
+3. installs the SDL build inputs and the Vulkan loader with Mesa lavapipe in one
+   APT pass, then the pinned Rust toolchain, and restores the Cargo dependency
+   cache (`Swatinem/rust-cache`). The cache holds compiled dependencies, including
+   SDL, keyed by `Cargo.lock`, toolchain and Cargo environment. Workspace crates
+   always rebuild. Only `main` runs save it; PRs restore it;
+4. runs `cargo fmt --check`, workspace Clippy with `-D warnings`, and the headless
+   build;
+5. runs the workspace tests, then the `pinch64-rdp` fixtures with imported and with
+   mirrored RDRAM. The `test` profile uses `opt-level = 1` in CI
+   (`CARGO_PROFILE_TEST_OPT_LEVEL`). Rust debug assertions and overflow checks
+   stay on; the C and C++ code built for the tests (SDL, paraLLEl-RDP) is
+   optimized too, and SDL's own C assertions are off in that build;
+6. checks Cargo dependency policy with the pinned, checksum-verified cargo-deny.
+
+Failed, canceled, missing, selection-failed, or unexpectedly skipped selected work
+must prevent success; a selection that cannot decide runs the check. Split work
+into separate jobs only with a fail-closed `Required` aggregate. Unknown or shared
+inputs select their affected consumers conservatively. Test selection logic when it
+becomes consequential; do not build a selector framework.
 
 Use focused local feedback. A duplicate full local suite is not a prerequisite for
 equivalent required hosted evidence. Broaden checks for a concrete interaction or
@@ -610,22 +637,36 @@ Changed source, dependencies, workflows, or generated inputs require affected
 checks on the repaired head. Investigate repeated failures instead of retrying
 until green. Use existing step timings before adding caches, sharding, or services.
 
-Main safeguards require a PR, resolved review threads, the stable `Required` check,
-and protection from deletion/force pushes. Avoid mandatory rebases after unrelated
-merges. Refresh for conflicts and relevant interactions, then merge with an
-expected-head constraint. An auto-merge/queue request is not a completed merge.
-Verify actual repository rules and results rather than inferring enforcement from
-this document. Review, CI, feature acceptance, and release qualification remain
-distinct; native/gameplay gaps stay on the issue in Verification.
+Main safeguards require a PR, resolved review threads, the stable `Required` check
+from GitHub Actions, and protection from deletion/force pushes, with no bypass
+actors and no approval count. Avoid mandatory rebases after unrelated merges.
+Merging is squash-only; the PR title and description become the commit message,
+so keep both accurate. Refresh for conflicts and relevant interactions, then merge
+with an expected-head constraint. An auto-merge/queue request is not a completed
+merge. Merged head branches are deleted automatically. Verify actual repository
+rules and results rather than inferring enforcement from this document. Review,
+CI, feature acceptance, and release qualification remain distinct; native/gameplay
+gaps stay on the issue in Verification.
 
 Use standard public-repository hosted runners within the included allowance or
-already authorized local capacity. Keep permissions read-only unless a specific
-step requires a reviewed narrower grant, checkout credentials nonpersistent,
-actions commit-pinned, and jobs bounded. Keep the spending budget at zero and
-cache capacity within the included allowance; do not authorize paid runners,
+already authorized local capacity. Never attach a self-hosted or personal machine
+to a workflow that runs pull-request code; none is registered. Keep the default
+workflow token read-only and grant each job only the reviewed permissions it
+needs, keep checkout credentials nonpersistent, pin actions by full commit SHA
+(the repository enforces this), and bound jobs. Pass event data to scripts through
+`env`, not `${{ }}` inside `run:`. The only secret lives in an environment that
+accepts `main` alone. Add a cache only for a measured gain, keep it limited to
+rebuildable inputs, and let only `main` save it. Keep the spending budget at zero
+and cache capacity within the included allowance; do not authorize paid runners,
 larger runners, storage expansion, new recurring services, or automatic publishing
-through a workflow change. Retain useful tool/download caches. Avoid recurring
-matrices and artifact uploads without a specific evidence need and cost review.
+through a workflow change. Avoid recurring matrices and artifact uploads without a
+specific evidence need and cost review.
+
+Repository security settings: secret scanning with push protection, Dependabot
+vulnerability alerts, and private vulnerability reporting ([SECURITY.md](../SECURITY.md))
+are on. Renovate is the only dependency-update bot and reads those alerts;
+Dependabot update PRs stay off. Version-controlled documents are the
+documentation home; the GitHub Wiki is disabled.
 
 ## Continuous runner lifecycle
 

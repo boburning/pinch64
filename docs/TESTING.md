@@ -2,8 +2,9 @@
 
 Test the observable machine and host contracts, with enough independent evidence
 to support each claim. This document defines the strategy; no emulator or
-performance result exists merely because it appears in the plan. The bootstrap
-`Required` job checks repository hygiene. M0 introduces actual execution evidence.
+performance result exists merely because it appears in the plan. The `Required`
+job's checks are listed in the [CI contract](DEVELOPMENT.md#ci-and-merge-contract);
+passing them is merge evidence, not feature or hardware acceptance.
 
 ## Current host verification scope
 

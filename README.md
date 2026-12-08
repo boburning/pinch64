@@ -103,10 +103,9 @@ complete frontend applications follow in their own milestones.
 Read [AGENTS.md](AGENTS.md) for the shared agent policy and
 [DEVELOPMENT.md](docs/DEVELOPMENT.md) for review, CI, integration, and cleanup.
 The [portable development workflow](docs/DEVELOPMENT.md#portable-local-and-cloud-development)
-keeps setup and commands in the repository and stages a fresh cloud checkout,
-headless build, and public diagnostic demonstration within M0. CLAUDE.md imports
-the same shared policy; no provider-specific handbook or owner-PC connection is
-required for ordinary work.
+keeps setup and commands in the repository so local and cloud runners use the
+same checks. CLAUDE.md imports the same shared policy; no provider-specific
+handbook or owner-PC connection is required for ordinary work.
 Substantive changes require an independent non-writing reviewer at explicitly
 requested native high reasoning effort, applicable checks, and a guarded PR merge.
 Testing must establish behavior with independent expectations and reproducible
