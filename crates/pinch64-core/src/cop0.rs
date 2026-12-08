@@ -72,6 +72,7 @@ impl Cop0 {
     const CU2: u32 = 1 << 30;
     const FR: u32 = 1 << 26;
     const INTERRUPT_MASK: u32 = 0xff << 8;
+    const STATUS_RESERVED_BIT_19: u32 = 1 << 19;
     const SOFTWARE_PENDING: u32 = 3 << 8;
     const RCP_PENDING: u32 = 1 << 10;
     const TIMER_PENDING: u32 = 1 << 15;
@@ -126,31 +127,8 @@ impl Cop0 {
     pub(crate) fn write_word(&mut self, register: u32, source: u64, time: GuestTime) -> bool {
         let value = source as u32;
         match register {
-            4 | 7..=9 | 11 | 14 | 15 | 20..=31 => {
+            4 | 7..=9 | 11..=15 | 20..=31 => {
                 return self.write_doubleword(register, source, time);
-            }
-            12 if value
-                & !(Self::CU0
-                    | Self::CU1
-                    | Self::CU2
-                    | Self::FR
-                    | Self::IE
-                    | Self::EXL
-                    | Self::ERL
-                    | Self::KSU
-                    | Self::UX
-                    | Self::SX
-                    | Self::KX
-                    | Self::BEV
-                    | Self::INTERRUPT_MASK)
-                == 0
-                && value & Self::KSU != Self::KSU =>
-            {
-                self.status = value;
-            }
-            13 => {
-                self.cause =
-                    (self.cause & !Self::SOFTWARE_PENDING) | (value & Self::SOFTWARE_PENDING)
             }
             16 if value & Self::CONFIG_BE_EP == Self::CONFIG_FIXED & Self::CONFIG_BE_EP
                 && matches!(value & 7, 2 | 3) =>
@@ -230,7 +208,12 @@ impl Cop0 {
             && self.status & self.cause(rcp_interrupt) & Self::INTERRUPT_MASK != 0
     }
 
-    pub(crate) fn read_doubleword(&self, register: u32, time: GuestTime) -> Option<u64> {
+    pub(crate) fn read_doubleword(
+        &self,
+        register: u32,
+        time: GuestTime,
+        rcp_interrupt: bool,
+    ) -> Option<u64> {
         match register {
             4 => Some(self.context),
             7 | 21..=25 | 31 => Some(self.write_latch),
@@ -238,6 +221,7 @@ impl Cop0 {
             9 => Some(u64::from(self.count(time))),
             10 => Some(self.tlb.entry_hi()),
             11 => Some(u64::from(self.compare)),
+            12 | 13 => self.read_word(register, time, rcp_interrupt).map(u64::from),
             14 => Some(self.epc.0),
             15 => Some(u64::from(Self::PROCESSOR_REVISION_ID)),
             17 => Some(u64::from(self.ll_addr)),
@@ -252,6 +236,7 @@ impl Cop0 {
     }
 
     pub(crate) fn write_doubleword(&mut self, register: u32, source: u64, time: GuestTime) -> bool {
+        let word = source as u32;
         match register {
             4 => {
                 self.context =
@@ -260,8 +245,32 @@ impl Cop0 {
             9 => self.count_offset = (source as u32).wrapping_sub(Self::count_ticks(time)),
             10 => return self.tlb.write_word(register, source),
             11 => {
-                self.compare = source as u32;
+                self.compare = word;
                 self.cause &= !Self::TIMER_PENDING;
+            }
+            12 if word
+                & !(Self::CU0
+                    | Self::CU1
+                    | Self::CU2
+                    | Self::FR
+                    | Self::IE
+                    | Self::EXL
+                    | Self::ERL
+                    | Self::KSU
+                    | Self::UX
+                    | Self::SX
+                    | Self::KX
+                    | Self::STATUS_RESERVED_BIT_19
+                    | Self::BEV
+                    | Self::INTERRUPT_MASK)
+                == 0
+                && word & Self::KSU != Self::KSU =>
+            {
+                self.status = word & !Self::STATUS_RESERVED_BIT_19;
+            }
+            13 => {
+                self.cause =
+                    (self.cause & !Self::SOFTWARE_PENDING) | (word & Self::SOFTWARE_PENDING);
             }
             14 => self.epc = VirtualAddress(source),
             7 | 8 | 15 | 21..=25 | 27 | 29 | 31 => {}

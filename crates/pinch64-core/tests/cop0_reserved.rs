@@ -146,8 +146,8 @@ fn legacy_diagnostics_and_unmodeled_valid_instructions_keep_their_existing_exits
         run(&mut legacy, 1).exit,
         ExecutionExit::UnsupportedInstruction { word }
     );
-    for word in [0x4022_6000, 0x40a2_6000] {
-        // Doubleword transfers of Status are still outside this profile.
+    for word in [0x4022_8000, 0x40a2_8000] {
+        // Doubleword transfers of Config are still outside this profile.
         let mut machine = load(&[word], &[]);
         let before = machine.state_digest();
         assert_eq!(

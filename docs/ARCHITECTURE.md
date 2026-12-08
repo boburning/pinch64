@@ -210,6 +210,15 @@ and WatchHi support readback and address-field writes. Attempts to enable
 watch matching exit before effects until active and postponed Watch
 exception behavior is modeled.
 
+DMFC0 zero-extends the 32-bit Status and Cause values. MFC0 sign-extends
+them. Both write widths accept the same implemented fields and ignore
+the upper source word and Status bit 19. Cause writes can set or clear
+only IP0 and IP1. They preserve the pending timer and RCP levels and the
+saved exception fields. These wide transfers follow the [pinned VR4300
+Status probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs)
+and [ares COP0 comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-scc.cpp).
+The NEC manual leaves doubleword transfers on 32-bit registers undefined.
+
 PRId reads `0x00000B22` in the VR4300 reference profile. The published
 VR4300 probes also identify revision `0x00000B10` on some units. PErr
 retains its low eight diagnostic bits and does not drive parity
