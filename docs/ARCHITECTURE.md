@@ -1931,8 +1931,10 @@ uses the cumulative frame count across contiguous buffers. The nominal
 retirement order reads AI samples after SI and before PI completion on a
 shared tick. The cartridge AI guest test compares publication on the
 sampling tick with publication one retirement earlier, including replay
-while both transfers are pending. Real RCP arbitration and DAC clock pins
-remain outside the model.
+while both transfers are pending. A shared-buffer guest test also has AI
+sample before the PI and SP writes, then checks that the SP beat publishes
+last. The control advances the SP beat by one retirement. Real RCP
+arbitration and DAC clock pins remain outside the model.
 
 The production IPL3 audio fixture moves a sampled Joybus controller reply
 from SI through SP DMA into DMEM. The guest RSP writes the four wire bytes
