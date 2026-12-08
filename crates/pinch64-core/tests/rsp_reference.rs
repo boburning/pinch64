@@ -1219,6 +1219,129 @@ fn rsp_quad_transfers_obey_dmem_boundaries_and_vector_element_rules() {
 }
 
 #[test]
+fn fractional_vector_transfers_respect_byte_ranges_and_store_selectors() {
+    // Pinned nemu64-test LFV and SFV cases establish the odd first byte,
+    // the clipped load range and the store lane choices.
+    let mut words = Vec::new();
+    for (address, value) in [
+        (0x020, 0xa0a1_a2a3u32),
+        (0x024, 0xa4a5_a6a7),
+        (0x028, 0xa8a9_aaab),
+        (0x02c, 0xacad_aeaf),
+        (0xff8, 0xe310_2030),
+        (0xffc, 0x2250_8170),
+        (0x000, 0xb190_a0b0),
+        (0x004, 0xd2d0_e0f0),
+    ] {
+        words.extend([
+            0x3c01_0000 | (value >> 16),
+            0x3421_0000 | (value & 0xffff),
+            0xac01_0000 | address,
+        ]);
+    }
+    words.extend([
+        0xc801_2002, // lqv v1, $20(zero)
+        0xc803_2002, // lqv v3, $20(zero)
+        0xc804_2002, // lqv v4, $20(zero)
+        0x3408_100d,
+        0xc901_48ff, // lfv v1[1], -16(r8)
+        0xc904_4eff, // lfv v4[13], -16(r8)
+        0xe801_2004, // sqv v1, $40(zero)
+        0xe804_2005, // sqv v4, $50(zero)
+    ]);
+    for (lane, value) in [
+        0xc000, 0x0880, 0x1100, 0x1980, 0x2200, 0x2a80, 0x3300, 0x3b80,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        words.extend([0x3401_0000 | value, mtc2(1, 2, 2 * lane as u32)]);
+    }
+    let checkpoint = words.len() as u64;
+    let mut expected = vec![
+        (0x040, 0xa080_5880u32),
+        (0x044, 0x6900_7180),
+        (0x048, 0x69a9_aaab),
+        (0x04c, 0xacad_aeaf),
+        (0x050, 0xa0a1_a2a3),
+        (0x054, 0xa4a5_a6a7),
+        (0x058, 0xa8a9_aaab),
+        (0x05c, 0xac80_6900),
+    ];
+    for (i, (element, [first, second, third, fourth])) in [
+        (15, [0x80, 0x11, 0x22, 0x33]),
+        (1, [0x66, 0x77, 0x44, 0x55]),
+        (4, [0x11, 0x22, 0x33, 0x80]),
+        (5, [0x77, 0x44, 0x55, 0x66]),
+        (8, [0x44, 0x55, 0x66, 0x77]),
+        (11, [0x33, 0x80, 0x11, 0x22]),
+        (12, [0x55, 0x66, 0x77, 0x44]),
+        (14, [0, 0, 0, 0]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = 0x100 + 16 * i as u32;
+        words.extend([
+            0xe803_2000 | (start / 16), // Fill the window before each store.
+            0x3408_0000 | (start + 21),
+            0xe902_487f | (element << 7), // sfv v2[element], -16(r8)
+        ]);
+        expected.extend([
+            (start, 0xa000_a2a3 | (fourth << 16)),
+            (start + 4, 0xa400_a6a7 | (first << 16)),
+            (start + 8, 0xa800_aaab | (second << 16)),
+            (start + 12, 0xac00_aeaf | (third << 16)),
+        ]);
+    }
+    words.push(0x0000_000d);
+    let registers: [u8; 20] = std::array::from_fn(|i| 4 + i as u8 + u8::from(i >= 11));
+    let readback: Vec<u32> = expected
+        .iter()
+        .zip(registers.into_iter().cycle())
+        .map(|(&(address, _), register)| 0x8de0_0000 | (u32::from(register) << 16) | address)
+        .collect();
+    let mut machine = load_with_readback(&words, &readback);
+    run_upload(&mut machine, words.len());
+    assert_eq!(
+        machine.run_rsp(checkpoint),
+        Some(RspRunReport {
+            exit: RspExit::BudgetExhausted,
+            retired: checkpoint
+        })
+    );
+    let snapshot = machine.snapshot();
+    let remaining = words.len() as u64 - checkpoint;
+    for restored in [false, true] {
+        if restored {
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+        }
+        assert_eq!(
+            machine.run_rsp(remaining),
+            Some(RspRunReport {
+                exit: RspExit::Break,
+                retired: remaining
+            })
+        );
+        for (batch, expected) in expected.chunks_exact(registers.len()).enumerate() {
+            run_cpu(
+                &mut machine,
+                ENTRY + 0x50 + 4 * ((batch + 1) * registers.len()) as u64,
+            );
+            let cpu = machine.observe_cpu();
+            for (&(address, word), register) in expected.iter().zip(registers) {
+                assert_eq!(
+                    cpu.register(register),
+                    Some(word as i32 as i64 as u64),
+                    "DMEM offset {address:#05x}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn half_vector_transfers_stride_through_wrapping_byte_windows() {
     // Pinned nemu64-test LHV and SHV expectations establish stride, shifts,
     // and the odd source byte and following byte used by SHV.

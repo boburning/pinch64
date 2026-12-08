@@ -169,6 +169,62 @@ impl VectorUnit {
         }
     }
 
+    pub(crate) fn load_fractional(
+        &mut self,
+        memory: &SpLocalMemory,
+        register: usize,
+        element: usize,
+        address: u32,
+    ) {
+        let window = memory.read_dmem::<16>(address & !7);
+        let offset = address as usize & 7;
+        let mut unpacked = [0; 16];
+        for (lane, advance) in [0, 4, 8, 12, 8, 12, 0, 4].into_iter().enumerate() {
+            // The first temporary lane adds the selector, the other lanes subtract it.
+            let index = if lane == 0 {
+                offset + element
+            } else {
+                (offset + advance).wrapping_sub(element)
+            } & 15;
+            unpacked[2 * lane..2 * lane + 2]
+                .copy_from_slice(&(u16::from(window[index]) << 7).to_be_bytes());
+        }
+        let end = (element + 8).min(16);
+        self.registers[register][element..end].copy_from_slice(&unpacked[element..end]);
+    }
+
+    pub(crate) fn store_fractional(
+        &self,
+        memory: &mut SpLocalMemory,
+        register: usize,
+        element: usize,
+        address: u32,
+    ) {
+        let first_lane = match element {
+            0 | 15 => Some(0),
+            1 => Some(6),
+            4 => Some(1),
+            5 => Some(7),
+            8 => Some(4),
+            11 => Some(3),
+            12 => Some(5),
+            _ => None,
+        };
+        let vector = &self.registers[register];
+        let start = address & !7;
+        let offset = address & 7;
+        for index in 0..4 {
+            let value = first_lane.map_or(0, |first| {
+                let lane = (first & 4) | ((first + index) & 3);
+                let byte = 2 * lane;
+                let pair = u16::from_be_bytes([vector[byte], vector[byte + 1]]);
+                (pair >> 7) as u8
+            });
+            let destination = (offset + 4 * index as u32) & 15;
+            memory.write_dmem(start.wrapping_add(destination), &[value]);
+        }
+    }
+
     pub(crate) fn execute(&mut self, word: u32) -> bool {
         let function = word & 63;
         let element = ((word >> 21) & 15) as usize;
