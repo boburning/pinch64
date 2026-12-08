@@ -2034,6 +2034,10 @@ existing reference exception path before the access. Partial-word and partial-do
 loads and stores use the same translated RAM merge and cache visibility
 rules as the reference path.
 
+COP0 reads through MFC0 and DMFC0 sample the current register state before
+retirement. Cause includes the live interrupt inputs. Both execution paths
+use the same width and privilege rules and accept the same register selectors.
+
 Each lowered instruction uses the common fetch, retirement and event
 boundaries. The reference decoder runs uncovered words through the same
 machine. A caller can switch engines at a stop or after restoring a snapshot.

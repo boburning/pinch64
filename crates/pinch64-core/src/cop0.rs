@@ -11,6 +11,25 @@ pub(crate) enum OperatingMode {
     User,
 }
 
+pub(crate) struct Cop0Read {
+    pub(crate) register: u32,
+    pub(crate) doubleword: bool,
+}
+
+impl Cop0Read {
+    pub(crate) fn decode(instruction: u32) -> Option<Self> {
+        let doubleword = match instruction & 0xffe0_07ff {
+            0x4000_0000 => false,
+            0x4020_0000 => true,
+            _ => return None,
+        };
+        Some(Self {
+            register: (instruction >> 11) & 31,
+            doubleword,
+        })
+    }
+}
+
 /// COP0 register subset for the 32-bit kernel test profile.
 #[derive(Clone, Copy)]
 pub(crate) struct Cop0 {

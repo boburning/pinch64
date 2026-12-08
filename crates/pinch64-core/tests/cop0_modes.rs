@@ -595,3 +595,108 @@ fn mixed_lwu_observes_user_and_supervisor_doubleword_restrictions() {
         assert_eq!(result.ir_retired, u64::from(allowed));
     }
 }
+
+#[test]
+fn mixed_cop0_reads_preserve_privilege_order_and_wide_status() {
+    // NEC §§6.3.5, 6.4.12–13. The pinned VR4300 move tests distinguish
+    // MFC0 sign extension from DMFC0 zero extension of the 32-bit Status.
+    const MFC: u32 = 0x4002_6000;
+    const DMFC: u32 = 0x4027_6000;
+    const MALFORMED: u32 = 0x4002_6001; // MFC0 with a nonzero reserved bit.
+    const WIDE_CONFIG: u32 = 0x4027_8000; // Unqualified DMFC0 Config.
+    const CU0: u32 = 1 << 28;
+    const CU3: u32 = 1 << 31;
+    for (status, word, exit, result) in [
+        (USER, MFC, ExecutionExit::Cop0UnusableDelivered, None),
+        (USER, DMFC, ExecutionExit::Cop0UnusableDelivered, None),
+        (
+            USER | CU0,
+            DMFC,
+            ExecutionExit::ReservedInstructionDelivered { word: DMFC },
+            None,
+        ),
+        (
+            USER | CU0 | CU3,
+            MFC,
+            ExecutionExit::BudgetExhausted,
+            Some(0xffff_ffff_9000_0010),
+        ),
+        (
+            USER | CU0 | CU3 | (1 << 5), // UX enables DMFC0.
+            DMFC,
+            ExecutionExit::BudgetExhausted,
+            Some(0x9000_0030),
+        ),
+        (
+            USER | CU0,
+            0x4000_6000, // mfc0 zero, Status
+            ExecutionExit::BudgetExhausted,
+            Some(0),
+        ),
+        (
+            USER | CU0,
+            MALFORMED,
+            ExecutionExit::UnsupportedInstruction { word: MALFORMED },
+            None,
+        ),
+        (
+            USER | CU0 | (1 << 5),
+            WIDE_CONFIG,
+            ExecutionExit::UnsupportedInstruction { word: WIDE_CONFIG },
+            None,
+        ),
+    ] {
+        let program = [
+            0x1000_0002, // beq zero, zero, +2
+            word,        // COP0 transfer in the live slot
+            0x0000_000d, // skipped break
+            0,
+        ];
+        let mut reference = load(status, 0x4000, true, &program);
+        assert_eq!(run(&mut reference, 1).exit, ExecutionExit::BudgetExhausted);
+        let before = reference.state_digest();
+        let mut ir = Machine::new(VirtualAddress(0));
+        ir.restore(&reference.snapshot());
+        let outcome = ir.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(outcome.run, run(&mut reference, 1));
+        assert_eq!(outcome.run.exit, exit);
+        let register = ((word >> 16) & 31) as u8;
+        assert_eq!(
+            ir.observe_cpu().register(register),
+            Some(result.unwrap_or(0))
+        );
+        match exit {
+            ExecutionExit::BudgetExhausted => {
+                assert_eq!(ir.observe_cpu().pc, VirtualAddress(0x400c));
+                assert_eq!(ir.observe_cpu().delay_slot, None);
+            }
+            ExecutionExit::UnsupportedInstruction { .. } => assert_eq!(ir.state_digest(), before),
+            _ => {
+                assert_eq!(ir.observe_cpu().pc, GENERAL);
+                assert_eq!(ir.observe_cpu().delay_slot, None);
+                assert_eq!(run(&mut reference, 2).retired, 2);
+                let handler = ir.run_integer_ir(RunRequest {
+                    stop_at: None,
+                    instruction_budget: 2,
+                    event_at: None,
+                });
+                assert_eq!(handler.run.exit, ExecutionExit::BudgetExhausted);
+                assert_eq!(handler.ir_retired, 2);
+                let cpu = ir.observe_cpu();
+                assert_eq!(cpu.register(4), Some(0x4000));
+                let code = if exit == ExecutionExit::Cop0UnusableDelivered {
+                    11
+                } else {
+                    10
+                };
+                assert_eq!(cpu.register(3), Some(0xffff_ffff_8000_0000 | (code << 2)));
+            }
+        }
+        assert_eq!(ir.state_digest(), reference.state_digest());
+        assert_eq!(outcome.ir_retired, u64::from(result.is_some()));
+    }
+}

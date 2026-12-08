@@ -1293,7 +1293,7 @@ fn production_ipl3_dispatches_the_cpu_clocked_rsp_interrupt_and_replays_eret() {
     assert_eq!(live.state_digest(), replay.state_digest());
     replay = Machine::new(VirtualAddress(0));
     replay.restore(&live.snapshot());
-    for machine in [&mut live, &mut replay] {
+    for (machine, mixed) in [(&mut live, false), (&mut replay, true)] {
         let report = machine.run(RunRequest {
             stop_at: None,
             instruction_budget: 1,
@@ -1303,14 +1303,33 @@ fn production_ipl3_dispatches_the_cpu_clocked_rsp_interrupt_and_replays_eret() {
         assert_eq!(report.retired, 0);
         assert_eq!(machine.observe_cpu().pc, VECTOR);
         assert_eq!(machine.observe_cpu().time, completed);
-        let report = machine.run(RunRequest {
+        let observe_cop0 = RunRequest {
+            stop_at: None,
+            instruction_budget: 3,
+            event_at: None,
+        };
+        let before_ack = if mixed {
+            let result = machine.run_integer_ir(observe_cop0);
+            assert_eq!(result.ir_retired, 3); // Cause, EPC, and Status.
+            result.run
+        } else {
+            machine.run(observe_cop0)
+        };
+        assert_eq!(before_ack.exit, ExecutionExit::BudgetExhausted);
+        assert_eq!(before_ack.retired, 3);
+        let continue_after_reads = RunRequest {
             stop_at: Some(finished),
             instruction_budget: (handler.len() + WAIT_WORDS) as u64,
             event_at: None,
-        });
+        };
+        let report = if mixed {
+            machine.run_integer_ir(continue_after_reads).run
+        } else {
+            machine.run(continue_after_reads)
+        };
         assert_eq!(report.exit, ExecutionExit::ReachedPc);
         assert_eq!(
-            report.retired,
+            before_ack.retired + report.retired,
             (handler.len() + WAIT_WORDS) as u64 - intervening
         );
         let cpu = machine.observe_cpu();

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{Access, VirtualAddress, cop0::Cop0};
+use crate::{
+    Access, VirtualAddress,
+    cop0::{Cop0, Cop0Read},
+};
 
 /// A lowered VR4300 instruction. The machine applies any bus operation.
 pub(crate) struct IntegerOp(Action);
@@ -44,6 +47,10 @@ enum Action {
         displacement: i16,
         width: DataWidth,
     },
+    ReadCop0 {
+        output: usize,
+        read: Cop0Read,
+    },
     Merge {
         register: usize,
         base: Operand,
@@ -78,6 +85,10 @@ pub(crate) enum IntegerEffect {
         value: u64,
         address: VirtualAddress,
         width: DataWidth,
+    },
+    ReadCop0 {
+        output: usize,
+        read: Cop0Read,
     },
     Merge {
         register: usize,
@@ -394,6 +405,12 @@ impl IntegerOp {
                     )),
                 }));
             }
+            0x10 if cop0.is_some_and(Cop0::cop0_usable) => {
+                return Some(Self(Action::ReadCop0 {
+                    output: rt,
+                    read: Cop0Read::decode(word)?,
+                }));
+            }
             0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37
                 if !matches!(opcode, 0x27 | 0x37)
                     || !cop0.is_some_and(Cop0::restrict_doubleword_operations) =>
@@ -508,6 +525,7 @@ impl IntegerOp {
                 ),
                 width,
             },
+            Action::ReadCop0 { output, read } => IntegerEffect::ReadCop0 { output, read },
             Action::Merge {
                 register,
                 base,

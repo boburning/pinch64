@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::cartridge::{CartridgeImage, ParallelSave};
-use crate::cop0::{Cop0, OperatingMode};
+use crate::cop0::{Cop0, Cop0Read, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
@@ -170,6 +170,9 @@ impl Machine {
                 } => self
                     .store_integer_value(address, width, value)
                     .map(|()| InstructionFlow::Sequential),
+                IntegerEffect::ReadCop0 { output, read } => {
+                    self.execute_cop0_read(instruction, output, read)
+                }
                 IntegerEffect::Merge {
                     register,
                     address,
@@ -623,13 +626,39 @@ impl Machine {
         self.mi.as_ref().is_some_and(MipsInterface::upper)
     }
 
+    fn execute_cop0_read(
+        &mut self,
+        instruction: u32,
+        output: usize,
+        read: Cop0Read,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
+        let cop0 = self.cop0.as_ref().ok_or(unsupported)?;
+        let rcp_interrupt = self.rcp_interrupt_requested();
+        let time = self.cpu.time;
+        let value = if read.doubleword {
+            if cop0.restrict_doubleword_operations() {
+                return Ok(Self::reserved_instruction(instruction));
+            }
+            cop0.read_doubleword(read.register, time, rcp_interrupt)
+        } else {
+            cop0.read_word(read.register, time, rcp_interrupt)
+                .map(sign_extend_word)
+        }
+        .ok_or(unsupported)?;
+        self.write_register(output, value);
+        Ok(InstructionFlow::Sequential)
+    }
+
     fn cop0_instruction(
         &mut self,
         instruction: u32,
         rt: usize,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        let rcp_interrupt = self.rcp_interrupt_requested();
+        if let Some(read) = Cop0Read::decode(instruction) {
+            return self.execute_cop0_read(instruction, rt, read);
+        }
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
         if instruction & 0x0200_0000 != 0 {
             // COP0 CO decodes the low function field and ignores bits 24:6.
@@ -656,22 +685,10 @@ impl Machine {
         }
         let register = (instruction >> 11) & 31;
         let operation = instruction & 0xffe0_07ff;
-        if matches!(operation, 0x4020_0000 | 0x40a0_0000) && cop0.restrict_doubleword_operations() {
+        if operation == 0x40a0_0000 && cop0.restrict_doubleword_operations() {
             return Ok(Self::reserved_instruction(instruction));
         }
         match operation {
-            0x4000_0000 => {
-                let value = cop0
-                    .read_word(register, self.cpu.time, rcp_interrupt)
-                    .ok_or(unsupported)?;
-                self.write_register(rt, sign_extend_word(value));
-            }
-            0x4020_0000 => {
-                let value = cop0
-                    .read_doubleword(register, self.cpu.time, rcp_interrupt)
-                    .ok_or(unsupported)?;
-                self.write_register(rt, value);
-            }
             0x4080_0000 | 0x40a0_0000 => {
                 let source = self.cpu.gpr[rt];
                 let accepted = if operation == 0x4080_0000 {
