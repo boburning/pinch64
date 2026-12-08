@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::PhysicalAddress;
+use crate::{Machine, PhysicalAddress, machine::RDRAM_ROW_BYTES};
 
-/// Cartridge-profile RCP interrupt mask and MI register mirrors.
+/// Cartridge-profile MI mode, interrupt mask and register mirrors.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct MipsInterface {
     mask: u8,
+    repeat_count: u8,
+    repeat: bool,
 }
 
 impl MipsInterface {
@@ -13,6 +15,7 @@ impl MipsInterface {
 
     pub(crate) fn read_word(&self, physical: PhysicalAddress, sources: u8) -> Option<u32> {
         match physical.0 & 0xfff0_000f {
+            0x0430_0000 => Some(u32::from(self.mode())),
             0x0430_0004 => Some(0x0202_0102),
             0x0430_0008 => Some(u32::from(sources)),
             0x0430_000c => Some(u32::from(self.mask)),
@@ -21,19 +24,64 @@ impl MipsInterface {
     }
 
     pub(crate) fn write_word(&mut self, physical: PhysicalAddress, word: u32) -> bool {
-        if physical.0 & 0xfff0_000f != 0x0430_000c {
+        match physical.0 & 0xfff0_000f {
+            0x0430_0000 if word & 0x3e00 == 0 => {
+                self.repeat_count = word as u8 & 0x7f;
+                if word & 0x100 != 0 {
+                    self.repeat = true;
+                } else if word & 0x80 != 0 {
+                    self.repeat = false;
+                }
+            }
+            0x0430_000c => {
+                // Each source has consecutive clear and set command bits.
+                for source in 0..6 {
+                    if word & (1 << (2 * source)) != 0 {
+                        self.mask &= !(1 << source);
+                    }
+                    if word & (2 << (2 * source)) != 0 {
+                        self.mask |= 1 << source;
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn mode(&self) -> u8 {
+        self.repeat_count | (u8::from(self.repeat) << 7)
+    }
+
+    pub(crate) fn repeating(&self) -> bool {
+        self.repeat
+    }
+
+    pub(crate) fn write_repeat(
+        &mut self,
+        physical: PhysicalAddress,
+        bytes: &[u8],
+        ram: &mut [u8],
+    ) -> bool {
+        let count = u32::from(self.repeat_count) + 1;
+        // The supported DBus start has no lane offset, and all repeats
+        // stay within the selected RDRAM row.
+        if !physical.0.is_multiple_of(8) || physical.0 % RDRAM_ROW_BYTES + count > RDRAM_ROW_BYTES {
             return false;
         }
+        let Some(range) = Machine::ram_range(ram.len(), physical, count as usize) else {
+            return false;
+        };
 
-        // Each source has consecutive clear and set command bits.
-        for source in 0..6 {
-            if word & (1 << (2 * source)) != 0 {
-                self.mask &= !(1 << source);
-            }
-            if word & (2 << (2 * source)) != 0 {
-                self.mask |= 1 << source;
-            }
+        let mut pattern = [0; 8];
+        pattern[..bytes.len()].copy_from_slice(bytes);
+        if bytes.len() < 8 {
+            pattern.copy_within(..4, 4);
         }
+        for chunk in ram[range].chunks_mut(8) {
+            chunk.copy_from_slice(&pattern[..chunk.len()]);
+        }
+        self.repeat = false;
         true
     }
 
@@ -41,7 +89,7 @@ impl MipsInterface {
         self.mask & sources != 0
     }
 
-    pub(crate) fn mask(&self) -> u8 {
-        self.mask
+    pub(crate) fn state_bytes(&self) -> [u8; 2] {
+        [self.mask, self.mode()]
     }
 }
