@@ -361,28 +361,24 @@ impl Machine {
                             .as_ref()
                             .expect("cache operation requires COP0")
                             .tag_lo;
-                        let state = (tag_lo >> 6) & 3;
+                        // Index Store Tag uses PState bit 1 as validity on both caches.
+                        let valid = tag_lo & 0x80 != 0;
                         let tag = (tag_lo >> 8) & 0x000f_ffff;
-                        match (rt, state) {
-                            (8, 0 | 2) => self
-                                .icache
+                        if rt == 8 {
+                            self.icache
                                 .get_or_insert_with(Box::default)
-                                .write_indexed_tag(address, tag, state != 0),
-                            (9, _) => {
-                                let valid = state & 2 != 0;
-                                let backing =
-                                    dcache::DataCache::indexed_backing_address(address, tag);
-                                if valid
-                                    && Self::ram_range(self.ram.len(), backing, dcache::LINE_BYTES)
-                                        .is_none()
-                                {
-                                    return Err(unsupported);
-                                }
-                                self.dcache
-                                    .get_or_insert_with(Box::default)
-                                    .write_indexed_tag(address, tag, valid);
+                                .write_indexed_tag(address, tag, valid);
+                        } else {
+                            let backing = dcache::DataCache::indexed_backing_address(address, tag);
+                            if valid
+                                && Self::ram_range(self.ram.len(), backing, dcache::LINE_BYTES)
+                                    .is_none()
+                            {
+                                return Err(unsupported);
                             }
-                            _ => return Err(unsupported),
+                            self.dcache
+                                .get_or_insert_with(Box::default)
+                                .write_indexed_tag(address, tag, valid);
                         }
                     }
                     0x0d => {
