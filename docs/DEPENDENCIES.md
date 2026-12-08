@@ -92,6 +92,7 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 | `serde_json` | `pinch64-headless` | `pinch64-case` and `pinch64-result` JSON | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
 | `sdl3` 0.23.0 (exact) | `pinch64-desktop` | Window, renderer, keyboard and audio stream of the desktop adapter (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-desktop` | Feature selection only: leaves unused SDL subsystems out of the native build | `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-hidapi`, `-joystick`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
+| `jni` 0.22.4 | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; Cargo also enables it for SDL's `cc` when both crates are in one build, such as `--workspace`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
 - **Core boundary.** `pinch64-core` depends on `sha2` and `rustc_apfloat`.
@@ -135,6 +136,19 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   Check the symbols again when features change. A future binary distribution
   of the desktop adapter must carry SDL's Zlib and the yuv2rgb BSD-3-Clause
   notices. No such distribution exists yet.
+- **JNI (Android adapter only).** `jni` brings `jni-sys`, `combine` (with
+  `bytes` and `memchr`), `simd_cesu8` (with `simdutf8`), `thiserror`, `log` and
+  `cfg-if`, and the proc-macros `jni-macros`, `jni-sys-macros` and
+  `thiserror-impl` (through `syn` 2 and 3, `quote`, `proc-macro2`). Its
+  Windows-only `windows-link`, and the optional `java-locator` and
+  `libloading` of `invocation`, are not built for Linux or Android. Build
+  scripts: `jni`'s only selects its thread-attachment guard from the target OS
+  (it lists `walkdir` as a build dependency but does not use it);
+  `jni-macros` queries the compiler version through `rustc_version` (with
+  `semver`); `thiserror` probes the compiler. None compiles C or links a
+  native library. `syn` 3 is a second `syn` version, which cargo-deny reports
+  as a duplicate warning. Only `pinch64-android` depends on `jni`, and the
+  crate builds and tests on Linux without an Android SDK.
 - **Proc-macro inputs (headless and desktop).** `clap_derive` and `serde_derive` run at
   build time through `syn`, `quote`, `proc-macro2` and `unicode-ident`.
 - **Build scripts (core and headless graph).** `libc`, `proc-macro2`, `quote`,
@@ -163,7 +177,9 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 - **Licenses.** Every package is `MIT OR Apache-2.0`, except `memchr`
   (`Unlicense OR MIT`), `zmij` (`MIT`), `unicode-ident` (adds `Unicode-3.0`),
   `sdl3` (`MIT`), `sdl3-sys` and `sdl3-src` (`Zlib`), `rpkg-config` (adds
-  `Zlib`) and `rustc_apfloat` (`Apache-2.0 WITH LLVM-exception`).
+  `Zlib`), `combine` and `bytes` (`MIT`), `walkdir`, `same-file` and
+  `winapi-util` (`Unlicense OR MIT`) and `rustc_apfloat`
+  (`Apache-2.0 WITH LLVM-exception`).
   `r-efi` (UEFI targets only, via `cc` → `jobserver` → `getrandom`)
   offers `MIT OR Apache-2.0 OR LGPL-2.1-or-later`.
   The APFloat allowance is scoped to the adopted crate version.
@@ -235,8 +251,13 @@ execution.
 | C++17 compiler (`g++`/`c++`) | Host packages (`build-essential`) | OS distribution | `pinch64-rdp` native build only |
 | paraLLEl-RDP standalone export | Git submodule `third_party/parallel-rdp-standalone` at `388d70f` | github.com | `pinch64-rdp` native build only |
 | Vulkan loader and driver | Runtime packages (`libvulkan1`, `mesa-vulkan-drivers` in CI) | OS distribution or GPU vendor | Running the `pinch64-rdp` fixtures; not needed to build |
+| JDK | 17 or later (OpenJDK 21.0.13 used) | OS distribution | Gradle and AGP for `android/`; Java 17 bytecode |
+| Gradle | Wrapper 9.9.3: `android/gradle/wrapper/gradle-wrapper.properties` pins the distribution's SHA-256; the committed `gradle-wrapper.jar` matches the published `gradle-9.9.3-wrapper.jar.sha256` (`621008af…cdaf8`) | `services.gradle.org` | Building the Android app |
+| Android Gradle plugin, AndroidX, test libraries | AGP 9.5.3 (built-in Kotlin, KGP 2.2.10 by default); `activity-ktx` 1.13.0, `lifecycle-viewmodel-ktx` and `lifecycle-runtime-ktx` 2.11.1; JUnit 4.13.2 and `kotlinx-coroutines-test` 1.11.0 for JVM tests. Exact versions in `android/**/build.gradle.kts`; no Gradle lockfile yet | Google Maven (`dl.google.com`), Maven Central (`repo.maven.apache.org`), Gradle Plugin Portal | Building and testing the Android app |
+| Android SDK | Command-line tools 24.0, `platforms;android-37.0`, AGP's default build-tools (36.0.0, which AGP downloaded); NDK r30 `30.0.16248370` (pinned as `ndkVersion`). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries |
+| cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
-| Renovate | Hosted GitHub app | Mend | Update PRs for the `cargo`, `rust-toolchain`, `github-actions` and `git-submodules` managers. The [dashboard](https://github.com/boburning/pinch64/issues/43) confirmed the first three; `git-submodules` (added with `pinch64-rdp`) is unverified until the dashboard lists the paraLLEl-RDP submodule. |
+| Renovate | Hosted GitHub app | Mend | Update PRs for the `cargo`, `rust-toolchain`, `github-actions` and `git-submodules` managers. The Gradle inputs of `android/` are not covered (the `gradle` and `gradle-wrapper` managers are not enabled) and are updated by hand. The [dashboard](https://github.com/boburning/pinch64/issues/43) confirmed the first three; `git-submodules` (added with `pinch64-rdp`) is unverified until the dashboard lists the paraLLEl-RDP submodule. |
 
 ### Fixtures and diagnostic inputs
 
@@ -269,6 +290,10 @@ execution.
   fetches `github.com/rustsec/advisory-db`.
   The graphics crate also needs the submodule from `github.com`
   (`git submodule update --init third_party/parallel-rdp-standalone`).
+  The Android app's build also needs `services.gradle.org` (the Gradle
+  distribution), `dl.google.com` (the Android SDK, NDK and Google Maven),
+  `repo.maven.apache.org` and `plugins.gradle.org`. Only `android/` needs
+  them; the Cargo workspace, including `pinch64-android`, does not.
 - **Diagnostics** need no network. After `cargo fetch --locked`,
   `cargo build --offline` and `cargo test --offline` work, and `pinch64 case run`
   reads only committed files.

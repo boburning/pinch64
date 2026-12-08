@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.boburning.pinch64
+
+import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Test
+import java.io.IOException
+
+/**
+ * The lifecycle owner's own rules: which session is live, when it is released,
+ * when fields run, and what reaches the screen. The native session is a
+ * recording stand-in; NativeLibraryTest exercises the real one.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class DiagnosticViewModelTest {
+    private class FakeSession(val name: String, val log: MutableList<String>) : DiagnosticSession {
+        var fields = 0
+        var halted = false
+        var state = byteArrayOf(1)
+        override fun runField(input: Controller): FieldResult {
+            check("$name released" !in log) { "used after release" }
+            fields++
+            log += "$name run ${input.buttons}"
+            return if (halted) FieldResult.Halted else FieldResult.Frame(2, 1)
+        }
+        override fun copyFrame(pixels: IntArray): Boolean {
+            pixels.fill(fields)
+            return true
+        }
+        override fun haltReason() = "Break"
+        override fun traceLine(field: Long) = ""
+        override fun reset() { log += "$name reset" }
+        override fun saveState() = state
+        override fun restoreState(state: ByteArray) {
+            if (state.isEmpty()) throw IllegalArgumentException("the state was not restored: Format")
+            log += "$name restore ${state.toList()}"
+        }
+        override fun release() { log += "$name released" }
+    }
+
+    private class MemoryStore(var saved: ByteArray? = null, var fail: Boolean = false) : StateStore {
+        override fun read() = if (fail) throw IOException("unreadable") else saved
+        override fun write(state: ByteArray) { if (fail) throw IOException("full") else saved = state }
+    }
+
+    private val log = mutableListOf<String>()
+    private val sessions = mutableListOf<FakeSession>()
+    private val loader = SessionLoader { program ->
+        if (program.isEmpty()) throw IllegalArgumentException("the program does not load: InvalidProgram")
+        FakeSession("s${sessions.size}", log).also { sessions += it }
+    }
+    private val dispatcher = UnconfinedTestDispatcher()
+    private val store = MemoryStore()
+
+    @Before fun main() = Dispatchers.setMain(dispatcher)
+    @After fun restoreMain() = Dispatchers.resetMain()
+
+    private fun TestScope.model() = DiagnosticViewModel(
+        loader, store, fieldPeriodNanos = 16_000_000, native = dispatcher,
+        clock = { testScheduler.currentTime * 1_000_000 },
+    )
+
+    private fun clear(model: DiagnosticViewModel) = ViewModelStore().apply { put("model", model) }.clear()
+
+    @Test
+    fun clearingReleasesTheLiveSessionOnce() = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        model.open(byteArrayOf(2))
+        assertEquals(listOf("s0 released"), log)
+        clear(model)
+        assertEquals(listOf("s0 released", "s1 released"), log)
+    }
+
+    @Test
+    fun aProgramThatDoesNotLoadKeepsTheCurrentSession() = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        model.open(byteArrayOf())
+        assertEquals("the program does not load: InvalidProgram", model.screen.value.status)
+        model.reset()
+        assertEquals(listOf("s0 reset"), log)
+    }
+
+    @Test
+    fun fieldsRunOnlyWhileRequestedAtTheNominalRate() = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        val input = ControllerInput().apply { key(android.view.KeyEvent.KEYCODE_X, true) }
+        val running = launch { model.runFields(input) }
+        advanceTimeBy(16 * 10 - 1)
+        assertEquals(10, sessions[0].fields)
+        assertEquals("s0 run ${0x8000}", log.last())
+        // The last frame's pixels reach the screen.
+        val frame = model.screen.value.frame!!
+        assertEquals(listOf(2, 1), listOf(frame.width, frame.height))
+        assertEquals(listOf(10, 10), frame.pixels.toList())
+        running.cancel()
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(10, sessions[0].fields)
+    }
+
+    @Test
+    fun aHaltIsReportedAndFieldsContinueToBeRequested() = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        sessions[0].halted = true
+        val running = launch { model.runFields(ControllerInput()) }
+        advanceTimeBy(16 * 3 - 1)
+        assertEquals("The guest stopped: Break. Reset or load a state.", model.screen.value.status)
+        running.cancel()
+    }
+
+    @Test
+    fun statesAreSavedToAndLoadedFromTheStore() = runTest(dispatcher) {
+        val model = model()
+        model.loadState()
+        assertEquals("Open a program first", model.screen.value.status)
+        model.open(byteArrayOf(1))
+        model.loadState()
+        assertEquals("No saved state", model.screen.value.status)
+        sessions[0].state = byteArrayOf(7, 8)
+        model.saveState()
+        assertEquals(listOf<Byte>(7, 8), store.saved!!.toList())
+        model.loadState()
+        assertEquals("s0 restore [7, 8]", log.last())
+        assertEquals("State loaded", model.screen.value.status)
+    }
+
+    @Test
+    fun storageAndRestoreFailuresAreReportedAndChangeNothing() = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        store.saved = byteArrayOf()
+        model.loadState()
+        assertEquals("the state was not restored: Format", model.screen.value.status)
+        store.fail = true
+        model.saveState()
+        assertEquals("The state was not saved: full", model.screen.value.status)
+        model.loadState()
+        assertEquals("The state was not read: unreadable", model.screen.value.status)
+        assertNull(log.firstOrNull { "restore" in it })
+    }
+}

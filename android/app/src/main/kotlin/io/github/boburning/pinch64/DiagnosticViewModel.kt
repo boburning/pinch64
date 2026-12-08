@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.boburning.pinch64
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import java.io.IOException
+
+/** What the screen shows: the last frame and a status line. */
+data class Screen(val frame: Frame? = null, val status: String = "Open a program")
+
+/** One presented frame: ARGB_8888 pixels, row-major. */
+class Frame(val width: Int, val height: Int, val pixels: IntArray)
+
+/**
+ * The single owner of the native session. It outlives configuration changes
+ * and releases the session when it is cleared. Every native call runs on
+ * [native], one at a time; the activity owns the surface and decides when
+ * fields run by calling [runFields] only while it is started.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class DiagnosticViewModel(
+    private val loader: SessionLoader,
+    private val store: StateStore,
+    /** Nominal field period, for pacing. */
+    private val fieldPeriodNanos: Long,
+    private val native: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
+    private val clock: () -> Long = System::nanoTime,
+) : ViewModel() {
+    private var session: DiagnosticSession? = null
+    private val screenState = MutableStateFlow(Screen())
+    val screen: StateFlow<Screen> = screenState.asStateFlow()
+
+    private fun status(text: String) = screenState.update { it.copy(status = text) }
+
+    /** Replaces the loaded program; a program that does not load keeps the current one. */
+    fun open(program: ByteArray) {
+        viewModelScope.launch(native) {
+            val loaded = try {
+                loader.load(program)
+            } catch (e: IllegalArgumentException) {
+                status(e.message ?: "The program does not load")
+                return@launch
+            }
+            session?.release()
+            session = loaded
+            screenState.value = Screen(status = "Running")
+        }
+    }
+
+    fun reset() = withSession { it.reset(); status("Reset") }
+
+    fun saveState() = withSession {
+        try {
+            store.write(it.saveState())
+            status("State saved")
+        } catch (e: IOException) {
+            status("The state was not saved: ${e.message}")
+        }
+    }
+
+    fun loadState() = withSession {
+        val state = try {
+            store.read()
+        } catch (e: IOException) {
+            status("The state was not read: ${e.message}")
+            return@withSession
+        }
+        if (state == null) {
+            status("No saved state")
+            return@withSession
+        }
+        try {
+            it.restoreState(state)
+            status("State loaded")
+        } catch (e: IllegalArgumentException) {
+            status(e.message ?: "The state was not loaded")
+        }
+    }
+
+    private fun withSession(action: (DiagnosticSession) -> Unit) {
+        viewModelScope.launch(native) { session?.let(action) ?: status("Open a program first") }
+    }
+
+    /**
+     * Runs fields at the nominal rate until cancelled, holding [input]'s state
+     * for each. If the schedule falls more than four fields behind, it restarts
+     * instead of running a burst. Guest time never depends on host time.
+     */
+    suspend fun runFields(input: ControllerInput) = withContext(native) {
+        var next = clock()
+        while (isActive) {
+            session?.let { runOne(it, input.snapshot()) }
+            next += fieldPeriodNanos
+            val now = clock()
+            if (now - next > 4 * fieldPeriodNanos) next = now
+            delay(((next - now) / 1_000_000).coerceAtLeast(0))
+        }
+    }
+
+    private fun runOne(session: DiagnosticSession, input: Controller) {
+        when (val result = session.runField(input)) {
+            is FieldResult.Frame -> {
+                // A new array per frame: the surface draws the previous one on the
+                // main thread while this one is filled.
+                val pixels = IntArray(result.width * result.height)
+                if (session.copyFrame(pixels)) {
+                    screenState.update {
+                        it.copy(frame = Frame(result.width, result.height, pixels))
+                    }
+                }
+            }
+            FieldResult.NoFrame -> {}
+            FieldResult.Halted -> {
+                val text = "The guest stopped: ${session.haltReason()}. Reset or load a state."
+                if (screenState.value.status != text) status(text)
+            }
+        }
+    }
+
+    override fun onCleared() {
+        // Wait for a native call in flight, then release on the same dispatcher.
+        runBlocking(native) {
+            session?.release()
+            session = null
+        }
+    }
+}

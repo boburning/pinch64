@@ -3,11 +3,13 @@
 //! M1-05: one recorded input sequence replayed through both PC adapters, the
 //! desktop binary (through SDL's offscreen video and dummy audio drivers) and the
 //! libretro core (through its C entry points, driven here as a frontend would).
+//! The Android adapter's JNI-free [`pinch64_android::Instance`] (M1-04) replays
+//! it too, on this host: this covers its adapter logic, not Android.
 //!
 //! Each adapter writes a trace in `pinch64-host`'s format: per guest field, the
 //! canonical state digest, the new scanout's pixels and the delivered PCM. The
 //! traces must agree field by field, from a fresh load and after restoring state
-//! saved by either adapter into either adapter. The fixture README
+//! saved by any adapter into any other. The fixture README
 //! (cases/m1-input-video-audio/README.md), not a run, gives the images and the
 //! PCM the trace must contain.
 
@@ -311,6 +313,36 @@ fn libretro(script: &script::Script, steps: &[Step]) -> Libretro {
     result
 }
 
+/// Drive the Android adapter's instance with the script's input over fields
+/// `from..to`, after restoring `state` when given (saved before field `from`).
+/// Returns the trace and the state saved before `save_at`, if reached.
+fn android(
+    script: &script::Script,
+    state: Option<&[u8]>,
+    from: u64,
+    to: u64,
+    save_at: Option<u64>,
+) -> (String, Option<Vec<u8>>) {
+    let mut instance = pinch64_android::Instance::load(PROGRAM).unwrap();
+    if let Some(state) = state {
+        instance.restore_state(state).unwrap();
+    }
+    let mut trace = String::new();
+    let mut saved = None;
+    for field in from..to {
+        if save_at == Some(field) {
+            saved = Some(instance.save_state());
+        }
+        assert!(!matches!(
+            instance.run_field(script.state_at(field)),
+            pinch64_android::Field::Halted(_)
+        ));
+        trace.push_str(&instance.trace_line(field));
+        trace.push('\n');
+    }
+    (trace, saved)
+}
+
 /// The README framebuffer with the given top-left frame colour, as presented
 /// XRGB8888 (5-to-8-bit expansion by bit replication).
 fn readme_image(top_left: (u8, u8, u8)) -> String {
@@ -365,6 +397,8 @@ fn a_recorded_sequence_replays_identically_through_both_adapters() {
     let script = script::Script::parse(&recording).unwrap();
     let core = libretro(&script, &[Step::Run(FIELDS)]);
     assert_same(&replayed, &core.trace, "desktop vs libretro");
+    let (android_trace, _) = android(&script, None, 0, FIELDS, None);
+    assert_same(&replayed, &android_trace, "desktop vs Android adapter");
 
     // Independent anchors: the presented images are the README's frame-0
     // picture, then its frame-1 picture; the PCM is its square wave in order.
@@ -427,6 +461,16 @@ fn state_saved_by_either_adapter_continues_identically_in_both() {
             .all(|&b| b == 0)
     );
 
+    // The Android adapter: uninterrupted, and saving the same state.
+    let (android_whole, android_state) = android(&script, None, 0, FIELDS, Some(SPLIT));
+    assert_same(
+        &whole,
+        &android_whole,
+        "desktop vs Android adapter, uninterrupted",
+    );
+    let android_state = android_state.unwrap();
+    assert_eq!(android_state, desktop_state);
+
     let again = libretro(
         &script,
         &[
@@ -451,6 +495,12 @@ fn state_saved_by_either_adapter_continues_identically_in_both() {
             &core.trace,
             &continuation,
             &format!("{from} state in libretro"),
+        );
+        let (resumed, _) = android(&script, Some(state), SPLIT, FIELDS, None);
+        assert_same(
+            &resumed,
+            &continuation,
+            &format!("{from} state in the Android adapter"),
         );
 
         let file = scratch(&format!("{from}-copy.state"));
