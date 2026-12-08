@@ -140,10 +140,6 @@ impl Cop0 {
         self.bad_vaddr = address;
     }
 
-    pub(crate) fn enter_arithmetic_overflow(&mut self, cpu: &crate::CpuObservation) {
-        self.enter_general_exception(cpu, 12);
-    }
-
     pub(crate) fn enter_tlb_fault(
         &mut self,
         cpu: &CpuObservation,
@@ -171,7 +167,7 @@ impl Cop0 {
         vector
     }
 
-    fn enter_general_exception(&mut self, cpu: &crate::CpuObservation, code: u32) {
+    pub(crate) fn enter_general_exception(&mut self, cpu: &crate::CpuObservation, code: u32) {
         if self.status & Self::EXL == 0 {
             self.epc = cpu.delay_slot.map_or(cpu.pc, |slot| slot.branch_pc);
             self.cause = (self.cause & !Self::BD) | (u32::from(cpu.delay_slot.is_some()) << 31);

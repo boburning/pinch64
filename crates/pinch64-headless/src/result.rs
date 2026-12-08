@@ -204,6 +204,7 @@ pub fn classify_exit(exit: ExecutionExit) -> Outcome {
         ExecutionExit::AddressError { .. }
         | ExecutionExit::AddressErrorDelivered { .. }
         | ExecutionExit::TlbFaultDelivered { .. }
+        | ExecutionExit::SoftwareExceptionDelivered { .. }
         | ExecutionExit::ArithmeticOverflowDelivered => Outcome::Fail,
         ExecutionExit::UnsupportedInstruction { .. }
         | ExecutionExit::UnsupportedAddress { .. }
@@ -239,6 +240,10 @@ fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
             Some(format!("{access:?} at {}", hex64(address.0))),
         ),
         ExecutionExit::ArithmeticOverflowDelivered => ("arithmetic_overflow_delivered", None),
+        ExecutionExit::SoftwareExceptionDelivered { exception } => (
+            "software_exception_delivered",
+            Some(format!("{exception:?}")),
+        ),
         ExecutionExit::TlbFaultDelivered {
             address,
             access,
@@ -454,6 +459,7 @@ impl Execution {
                     | ExecutionExit::AddressErrorDelivered { .. }
                     | ExecutionExit::ArithmeticOverflowDelivered
                     | ExecutionExit::TlbFaultDelivered { .. }
+                    | ExecutionExit::SoftwareExceptionDelivered { .. }
                     | ExecutionExit::UnsupportedInstruction { .. }
                     | ExecutionExit::UnsupportedAddress { .. }
                     | ExecutionExit::UnknownTarget
