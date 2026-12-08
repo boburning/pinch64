@@ -227,3 +227,215 @@ fn invalid_and_modified_slot_stores_use_general_vector_and_keep_nested_restart()
         );
     }
 }
+
+#[test]
+fn extended_kernel_miss_executes_xtlb_refill_and_retries_the_delay_slot() {
+    // NEC Table 6-3 and §6.4.8. The 64-bit supervisor segment address is
+    // available from kernel mode. KX selects the XTLB vector on a first miss.
+    const XTLB: u64 = 0xffff_ffff_8000_0080;
+    const ADDRESS: u64 = 0x4000_0001_2340_1234;
+    let mut program = vec![
+        0x3408_0080, // ori t0, zero, $80, Status.KX
+        0x4088_6000, // mtc0 t0, Status
+        0,
+        0x3c0f_a000, // lui t7, $a000
+        0xdde4_1080, // ld a0, $1080(t7), extended address literal
+        0x1000_0001, // beq zero, zero, +1
+        0x8c82_0000, // lw v0, 0(a0) in the delay slot
+    ];
+    program.resize(0x80 / 4, 0);
+    program.extend([(ADDRESS >> 32) as u32, ADDRESS as u32]);
+    let mut xtlb = vec![0; 0x80 / 4];
+    xtlb.extend(READ_COP0);
+    mtc0(&mut xtlb, 2, 0x96); // PFN 2, uncached, dirty, valid
+    mtc0(&mut xtlb, 3, 0xd6); // PFN 3, uncached, dirty, valid
+    xtlb.extend([0, 0, 0x4200_0002, 0, 0x4200_0018]); // tlbwi, eret
+    let mut machine = load(&program, &xtlb, &[]);
+
+    assert_eq!(
+        run(&mut machine, None, 10),
+        delivered(ADDRESS, Access::Load, TlbFault::Miss, 6)
+    );
+    assert_eq!(machine.observe_cpu().pc, VirtualAddress(XTLB));
+    assert_eq!(machine.observe_cpu().delay_slot, None);
+    assert_eq!(machine.observe_cpu().register(2), Some(0));
+    let snapshot = machine.snapshot();
+    let saved = machine.state_digest();
+    for _ in 0..2 {
+        assert_eq!(
+            observe_handler(&mut machine),
+            [
+                ADDRESS,
+                0xffff_ffff_8000_0008, // BD | TLBL
+                ENTRY + 0x14,          // restart at the branch
+                0x82,                  // KX | EXL
+                0x4000_0001_2340_0000,
+                0x0011_a000,
+                0x8091_a000,
+            ]
+        );
+        assert_eq!(
+            run(&mut machine, Some(ENTRY + 0x1c), 20),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: 13,
+            }
+        );
+        assert_eq!(
+            machine.observe_cpu().register(2),
+            Some(0xffff_ffff_8142_5364)
+        );
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        assert_eq!(machine.state_digest(), saved);
+    }
+}
+
+#[test]
+fn xkphys_cache_attributes_use_the_existing_rdram_views() {
+    // NEC Table 5-5 identifies C=2 as uncached and C=3 as cached.
+    let mut program = vec![
+        0x3408_0080, // ori t0, zero, $80
+        0x4088_6000, // mtc0 t0, Status
+        0,
+        0x3c0f_a000, // lui t7, $a000
+        0xdde4_1080, // ld a0, $1080(t7), cached XKPHYS
+        0xdde5_1088, // ld a1, $1088(t7), uncached XKPHYS
+        0x8c82_0000, // lw v0, 0(a0), original word
+        0x3408_9876, // ori t0, zero, $9876
+        0xac88_0000, // sw t0, 0(a0), dirty cached value
+        0x8ca3_0000, // lw v1, 0(a1), still original RAM
+        0xbc99_0000, // cache Hit_Write_Back_D, 0(a0)
+        0x8ca6_0000, // lw a2, 0(a1), physical writeback
+        0x3408_4321, // ori t0, zero, $4321
+        0xac88_0000, // sw t0, 0(a0), dirty the line again
+        0xbca1_0000, // cache Index_Write_Back_Invalidate_D, 0(a1), direct uncached XKPHYS
+        0x8ca7_0000, // lw a3, 0(a1)
+    ];
+    let retired = program.len() as u64;
+    program.resize(0x80 / 4, 0);
+    program.extend([0x9800_0000, 0x3234, 0x9000_0000, 0x3234]);
+    let mut machine = load(&program, &[], &[]);
+    assert_eq!(
+        run(&mut machine, None, retired).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0xffff_ffff_8142_5364));
+    assert_eq!(cpu.register(3), Some(0xffff_ffff_8142_5364));
+    assert_eq!(cpu.register(6), Some(0x9876));
+    assert_eq!(cpu.register(7), Some(0x4321));
+    assert_eq!(machine.observe_word(PhysicalAddress(0x3234)), Some(0x4321));
+}
+
+#[test]
+fn extended_kernel_address_holes_raise_address_errors_without_tlb_refill() {
+    // NEC Tables 5-4 and 5-5. These aligned addresses lie just outside
+    // each 64-bit segment or have XKPHYS physical address bits above 31.
+    for address in [
+        0x0000_0100_0000_0000u64,
+        0x4000_0100_0000_0000,
+        0x9800_0001_0000_3234,
+        0xc000_00ff_8000_0000,
+    ] {
+        let mut program = vec![
+            0x3408_0080, // ori t0, zero, $80
+            0x4088_6000, // mtc0 t0, Status
+            0,
+            0x3c0f_a000, // lui t7, $a000
+            0xdde4_1080, // ld a0, $1080(t7)
+            0x8c82_0000, // lw v0, 0(a0), address error
+        ];
+        program.resize(0x80 / 4, 0);
+        program.extend([(address >> 32) as u32, address as u32]);
+        let mut machine = load(&program, &[], &READ_COP0);
+        assert_eq!(
+            run(&mut machine, None, 10),
+            RunReport {
+                exit: ExecutionExit::AddressErrorDelivered {
+                    address: VirtualAddress(address),
+                    access: Access::Load,
+                },
+                retired: 5,
+            }
+        );
+        assert_eq!(machine.observe_cpu().pc, VirtualAddress(GENERAL));
+        assert_eq!(machine.observe_cpu().register(2), Some(0));
+        let [bad, cause, epc, status, ..] = observe_handler(&mut machine);
+        assert_eq!([bad, cause, epc, status], [address, 16, ENTRY + 20, 0x82]);
+    }
+}
+
+#[test]
+fn exception_handler_reads_and_updates_full_width_epc_in_extended_code() {
+    const TARGET: u64 = 0x0000_0001_2340_0200;
+    let mut program = Vec::new();
+    mtc0(&mut program, 12, 0x80);
+    mtc0(&mut program, 2, 0xd6); // PFN 3, uncached, dirty, valid
+    mtc0(&mut program, 3, 0);
+    program.extend([
+        0x3c0f_a000, // lui t7, $a000
+        0xdde8_1080, // ld t0, $1080(t7), EntryHi and target
+        0x40a8_5000, // dmtc0 t0, EntryHi, mask non-tag bits
+        0,
+        0,
+        0x4200_0002, // tlbwi
+        0x0100_0008, // jr t0, mapped high address
+        0,
+    ]);
+    let prefix = program.len() as u64;
+    program.resize(0x80 / 4, 0);
+    program.extend([(TARGET >> 32) as u32, TARGET as u32]);
+    let handler = [
+        0x4028_7000, // dmfc0 t0, EPC
+        0x6509_0004, // daddiu t1, t0, 4
+        0x40a9_7000, // dmtc0 t1, EPC
+        0,
+        0x4200_0018, // eret
+    ];
+    let mut machine = load(&program, &[], &handler);
+    for (i, byte) in [0x0000_000cu32, 0x3402_2222]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .enumerate()
+    {
+        machine
+            .record_test_write(PhysicalAddress(0x3200 + i as u32), byte)
+            .unwrap();
+    }
+    assert_eq!(
+        run(&mut machine, None, prefix + 2),
+        RunReport {
+            exit: ExecutionExit::SoftwareExceptionDelivered {
+                exception: pinch64_core::SoftwareException::Syscall,
+            },
+            retired: prefix,
+        }
+    );
+    assert_eq!(
+        run(&mut machine, Some(TARGET + 8), 8).exit,
+        ExecutionExit::ReachedPc
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(8), Some(TARGET));
+    assert_eq!(cpu.register(2), Some(0x2222));
+}
+
+#[test]
+fn extended_refill_selection_uses_the_mode_and_respects_exl() {
+    for (status, vector) in [(0x80, 0xffff_ffff_8000_0080), (0x82, GENERAL)] {
+        let mut program = Vec::new();
+        mtc0(&mut program, 12, status);
+        program.extend([
+            0x3c04_0020, // lui a0, $0020
+            0x3484_1234, // ori a0, a0, $1234, fits the 32-bit map
+            0x8c82_0000, // lw v0, 0(a0)
+        ]);
+        let mut machine = load(&program, &[], &[]);
+        assert_eq!(
+            run(&mut machine, None, 12),
+            delivered(MISS_ADDRESS, Access::Load, TlbFault::Miss, 5)
+        );
+        assert_eq!(machine.observe_cpu().pc, VirtualAddress(vector));
+    }
+}

@@ -499,7 +499,8 @@ dirty line and invalidates it. All three leave a missed line alone.
 Index Write Back Invalidate instead selects the line by virtual index.
 It writes back a dirty valid line to its stored physical address and
 invalidates either a dirty or clean valid line. A direct uncached
-operand also selects the index. The pinned Nemu index probe shows
+KSEG0, KSEG1 or XKPHYS operand also selects the index, as in the
+pinned ares comparator. The pinned Nemu index probe shows
 that a clean line leaves a newer RAM value intact, even though the
 NEC CACHE table describes a writeback for every valid line.
 Data-cache Index Load Tag uses the translated virtual index and exposes
@@ -552,13 +553,27 @@ descriptions, the
 and [Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs).
 
 In the BEV-clear profile, a first TLB miss selects the 32-bit refill vector
-at `0xFFFFFFFF80000000`. Invalid and modification faults and a miss under
-EXL select the general vector. All three update BadVAddr, Context,
+at `0xFFFFFFFF80000000` with KX clear or the XTLB vector at
+`0xFFFFFFFF80000080` with KX set. The current address mode selects the
+vector even if the faulting address fits 32 bits. Invalid and modification
+faults and a miss under EXL select the general vector. All three update BadVAddr, Context,
 XContext and EntryHi, retaining the PTE bases and current ASID. The
 faulting instruction leaves the GPRs and RAM unchanged and does not
 retire. `TlbFaultDelivered` returns before the first handler
 instruction, with the same EPC/BD rules as other exceptions. A guest can
 write the missing entry in the refill handler and retry via ERET.
+Status.KX enables the 64-bit kernel map. The existing TLB covers xkuseg,
+xksseg, xkseg and the compatible mapped segments. XKPHYS bypasses the TLB
+and uses the low 32 bits as the physical address. Its cache attribute 2
+bypasses caches. Other attributes use the existing RDRAM caches. Holes
+between these segments and bits above physical bit 31 in XKPHYS deliver
+address errors. ERL still directs low 2 GiB accesses to uncached physical
+memory. EPC retains all 64 bits through MTC0/DMTC0, sign-extends its low
+word on MFC0, and reads in full on DMFC0. The handler can return to
+extended code via ERET. BEV and user/supervisor privilege changes remain
+outside this profile. See NEC §5.2.4, Table 6-3 and the
+[ares kernel map](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp).
+
 MFC0 reads 32-bit translation fields. DMFC0 reads BadVAddr, Context,
 XContext and EntryHi at full width. Context, XContext and EntryHi accept
 their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and

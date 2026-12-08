@@ -279,8 +279,10 @@ impl Machine {
             {
                 let TranslatedAddress { physical, cached } =
                     self.access_address(address, 1, Access::Load)?;
-                // A direct uncached operand still selects the D-cache index.
-                if !cached && !(rt == 1 && address.direct_physical(true).is_some()) {
+                // The covered direct uncached aliases also select a D-cache index.
+                let direct_index =
+                    rt == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
+                if !cached && !direct_index {
                     return Err(unsupported);
                 }
                 match rt {
@@ -1183,6 +1185,26 @@ impl Machine {
                 physical: PhysicalAddress(address.0 as u32),
                 cached: false,
             });
+        }
+        if cop0.extended_kernel_addressing() {
+            // NEC Table 5-4. Compatibility KSEG0/1 were translated above.
+            match address.0 {
+                0x0000_0000_0000_0000..=0x0000_00ff_ffff_ffff
+                | 0x4000_0000_0000_0000..=0x4000_00ff_ffff_ffff
+                | 0xc000_0000_0000_0000..=0xc000_00ff_7fff_ffff
+                | 0xffff_ffff_c000_0000..=u64::MAX => {}
+                unmapped @ 0x8000_0000_0000_0000..=0xbfff_ffff_ffff_ffff
+                    if unmapped & 0x07ff_ffff_0000_0000 == 0 =>
+                {
+                    return Ok(TranslatedAddress {
+                        physical: PhysicalAddress(unmapped as u32),
+                        cached: (unmapped >> 59) & 7 != 2,
+                    });
+                }
+                _ => return Err(ExecutionExit::AddressError { address, access }),
+            }
+        } else if address.0 != address.0 as i32 as i64 as u64 {
+            return Err(unsupported);
         }
         match cop0.tlb.translate(address, access) {
             Translation::Mapped(mapped) => Ok(mapped),

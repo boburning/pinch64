@@ -188,9 +188,6 @@ impl Tlb {
     }
 
     pub(crate) fn translate(&self, address: VirtualAddress, access: Access) -> Translation {
-        if address.0 != address.0 as i32 as i64 as u64 {
-            return Translation::Uncovered;
-        }
         let tag = (address.0 & ENTRY_HI_VPN) | (self.staging.hi & ASID);
         let entry = match self.lookup(tag) {
             Ok(Some((_, entry))) => entry,

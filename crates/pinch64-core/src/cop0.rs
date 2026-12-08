@@ -49,9 +49,11 @@ impl Default for Cop0 {
 impl Cop0 {
     pub(crate) const GENERAL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0180);
     const REFILL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0000);
+    const EXTENDED_REFILL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0080);
     const IE: u32 = 1;
     const EXL: u32 = 1 << 1;
     const ERL: u32 = 1 << 2;
+    const KX: u32 = 1 << 7;
     const CU0: u32 = 1 << 28;
     const CU1: u32 = 1 << 29;
     const FR: u32 = 1 << 26;
@@ -105,7 +107,7 @@ impl Cop0 {
     pub(crate) fn write_word(&mut self, register: u32, source: u64, time: GuestTime) -> bool {
         let value = source as u32;
         match register {
-            4 | 20 | 28 | 29 | 30 => return self.write_doubleword(register, source),
+            4 | 14 | 20 | 28 | 29 | 30 => return self.write_doubleword(register, source),
             9 => self.count_offset = value.wrapping_sub(Self::count_ticks(time)),
             11 => {
                 self.compare = value;
@@ -118,6 +120,7 @@ impl Cop0 {
                     | Self::IE
                     | Self::EXL
                     | Self::ERL
+                    | Self::KX
                     | Self::INTERRUPT_MASK)
                 == 0 =>
             {
@@ -127,7 +130,6 @@ impl Cop0 {
                 self.cause =
                     (self.cause & !Self::SOFTWARE_PENDING) | (value & Self::SOFTWARE_PENDING)
             }
-            14 => self.epc = VirtualAddress(i64::from(value as i32) as u64),
             16 if value & Self::CONFIG_BE_EP == Self::CONFIG_FIXED & Self::CONFIG_BE_EP
                 && matches!(value & 7, 2 | 3) =>
             {
@@ -158,6 +160,10 @@ impl Cop0 {
         self.cause = (self.cause & !Self::CE) | (1 << 28);
     }
 
+    pub(crate) fn extended_kernel_addressing(&self) -> bool {
+        self.status & Self::KX != 0
+    }
+
     pub(crate) fn error_level(&self) -> bool {
         self.status & Self::ERL != 0
     }
@@ -176,6 +182,7 @@ impl Cop0 {
             4 => Some(self.context),
             8 => Some(self.bad_vaddr.0),
             10 => Some(self.tlb.entry_hi()),
+            14 => Some(self.epc.0),
             17 => Some(u64::from(self.ll_addr)),
             20 => Some(self.xcontext),
             28 => Some(u64::from(self.tag_lo)),
@@ -192,6 +199,7 @@ impl Cop0 {
                     (self.context & !Self::CONTEXT_PTE_BASE) | (source & Self::CONTEXT_PTE_BASE);
             }
             10 => return self.tlb.write_word(register, source),
+            14 => self.epc = VirtualAddress(source),
             17 => self.ll_addr = source as u32,
             20 => {
                 self.xcontext =
@@ -234,7 +242,11 @@ impl Cop0 {
         fault: TlbFault,
     ) -> VirtualAddress {
         let vector = if fault == TlbFault::Miss && self.status & Self::EXL == 0 {
-            Self::REFILL_VECTOR
+            if self.extended_kernel_addressing() {
+                Self::EXTENDED_REFILL_VECTOR
+            } else {
+                Self::REFILL_VECTOR
+            }
         } else {
             Self::GENERAL_VECTOR
         };
