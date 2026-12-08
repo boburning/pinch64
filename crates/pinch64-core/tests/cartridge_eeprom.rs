@@ -130,7 +130,7 @@ fn cartridge_si_dma_round_trips_raw_bytes_without_configuring_joybus() {
         Machine::load_cartridge_test_program_with_eeprom(cartridge(&TRANSFER), ENTRY, [0x5a; 512])
             .unwrap();
     let mut request = std::array::from_fn(|offset| 0xef ^ offset as u8);
-    request[0] = 0xfd; // Unsupported as a packet header in this profile.
+    request[0] = 0xfd; // A line reset when a frame is configured.
     request[63] = 0;
     write_frame(&mut machine, request);
 
@@ -496,25 +496,15 @@ fn cartridge_joybus_reply_may_end_before_but_not_overlap_the_control_byte() {
 
     request.copy_within(56..62, 57);
     request[56] = 0xff;
-    let mut rejected = Machine::load_cartridge_test_program(cartridge(&TRANSFER), ENTRY).unwrap();
-    write_frame(&mut rejected, request);
-    run(&mut rejected, 5);
-    let before = rejected.state_digest();
+    let mut unchanged = Machine::load_cartridge_test_program(cartridge(&TRANSFER), ENTRY).unwrap();
+    write_frame(&mut unchanged, request);
+    run(&mut unchanged, 13);
+    request[63] = 0;
     assert_eq!(
-        rejected.run(RunRequest {
-            instruction_budget: 1,
-            stop_at: None,
-            event_at: None
-        }),
-        RunReport {
-            exit: ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a480_0010),
-                access: Access::Store,
-            },
-            retired: 0,
-        }
+        unchanged.observe_bytes(PhysicalAddress(REPLY), 64),
+        Some(request.as_slice())
     );
-    assert_eq!(rejected.state_digest(), before);
+    assert_eq!(unchanged.last_controller_sample(), None);
 }
 
 #[test]
@@ -1253,32 +1243,42 @@ fn joybus_tx_skip_preserves_reply_bytes_and_can_be_cleared_without_reparsing() {
 }
 
 #[test]
-fn joybus_rejects_overlong_packets_and_the_unsupported_counted_reset() {
-    let mut overlong = [0xff; 64];
-    overlong[61..].copy_from_slice(&[0xbf, 1, 1]); // 63-byte skipped TX at the end of the frame
+fn joybus_abandons_a_header_without_room_for_its_rx_length() {
+    let mut request = [0xff; 64];
+    request[62..].copy_from_slice(&[0x80, 1]);
+    let mut machine = Machine::load_cartridge_test_program(cartridge(&TRANSFER), ENTRY).unwrap();
+    write_frame(&mut machine, request);
+    run(&mut machine, 13);
+    request[63] = 0;
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY), 64),
+        Some(request.as_slice())
+    );
+    assert_eq!(machine.last_controller_sample(), None);
+}
+
+#[test]
+fn joybus_rejects_the_unsupported_counted_reset() {
     let mut reset = [0xff; 64];
-    reset[..6].copy_from_slice(&[0x41, 3, 0, 0, 0, 0]); // TX bit 6 reset remains uncovered.
+    reset[..6].copy_from_slice(&[0x41, 3, 0, 0, 0, 0]);
     reset[63] = 1;
-    for frame in [overlong, reset] {
-        let mut machine =
-            Machine::load_cartridge_test_program(cartridge(&TRANSFER), ENTRY).unwrap();
-        write_frame(&mut machine, frame);
-        run(&mut machine, 5);
-        let before = machine.state_digest();
-        assert_eq!(
-            machine.run(RunRequest {
-                instruction_budget: 1,
-                stop_at: None,
-                event_at: None
-            }),
-            RunReport {
-                exit: ExecutionExit::UnsupportedAddress {
-                    address: VirtualAddress(0xffff_ffff_a480_0010),
-                    access: Access::Store,
-                },
-                retired: 0,
-            }
-        );
-        assert_eq!(machine.state_digest(), before);
-    }
+    let mut machine = Machine::load_cartridge_test_program(cartridge(&TRANSFER), ENTRY).unwrap();
+    write_frame(&mut machine, reset);
+    run(&mut machine, 5);
+    let before = machine.state_digest();
+    assert_eq!(
+        machine.run(RunRequest {
+            instruction_budget: 1,
+            stop_at: None,
+            event_at: None
+        }),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a480_0010),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
 }

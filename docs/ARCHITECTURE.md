@@ -1839,8 +1839,13 @@ publishes the response in RDRAM after the existing two nominal ticks.
 Each DMA asserts MI's SI source on completion. Writing SI_STATUS
 acknowledges it. A prepared frame can be read again. The supported
 frame has up to five commands with `00` channel skips, `ff` NOPs and
-`fe` end-of-frame. Invalid or unsupported packets stop before a DMA is
-armed. The cartridge profile accepts standard identify, poll and accessory
+`fe` end-of-frame. If advancing past a packet would reach the end of PIF
+RAM, preparation discards that channel and ends parsing. Earlier channels
+stay prepared. A trailing TX header followed by `fe` reads that byte as an
+RX length of 62 and can overrun the frame. The discarded channel's bytes
+stay as written. See [SM5's advance rule](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L824-L863).
+An unsupported packet that fits still stops before a DMA is armed.
+The cartridge profile accepts standard identify, poll and accessory
 commands for the controller channels and the EEPROM commands on channel 4.
 TX bit 7 also skips execution of an individual handshake. Its packet still
 occupies one channel and the declared byte ranges using the low six bits of

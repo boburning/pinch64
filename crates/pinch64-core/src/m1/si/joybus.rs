@@ -47,9 +47,16 @@ pub(super) fn packets(frame: &[u8; PIF_BYTES], has_eeprom: bool) -> Option<Packe
         }
 
         let tx = tx_header & LENGTH;
-        let rx = *bytes.get(start + 1)? & LENGTH;
+        let Some(&rx_header) = bytes.get(start + 1) else {
+            break;
+        };
+        let rx = rx_header & LENGTH;
         let end = start + 2 + usize::from(tx) + usize::from(rx);
-        bytes.get(start..end)?;
+        if end > bytes.len() {
+            // SM5 drops this channel and ends parsing when its cursor
+            // reaches the end of PIF RAM. Earlier channels stay prepared.
+            break;
+        }
         if tx_header & TX_SKIP == 0 {
             if tx == 0 || tx_header & TX_RESET != 0 {
                 return None;
