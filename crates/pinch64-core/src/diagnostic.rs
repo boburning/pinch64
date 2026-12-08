@@ -195,9 +195,9 @@ impl Machine {
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         let tag: &[u8] = if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v23\0"
+            b"pinch64/cartridge-test-state/v24\0"
         } else if self.cop0.is_some() {
-            b"pinch64/kernel-test-state/v12\0"
+            b"pinch64/kernel-test-state/v13\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
             b"pinch64/m0-state/v1\0"
         } else {
@@ -244,6 +244,7 @@ impl Machine {
             hash.update(cop0.config.to_be_bytes());
             hash.update(cop0.ll_addr.to_be_bytes());
             hash.update([u8::from(cop0.ll_bit)]);
+            hash.update(cop0.tag_lo.to_be_bytes());
             crate::icache::InstructionCache::hash_state(self.icache.as_deref(), &mut hash);
             crate::dcache::DataCache::hash_state(self.dcache.as_deref(), &mut hash);
         }

@@ -90,17 +90,28 @@ impl InstructionCache {
         }
     }
 
+    pub(crate) fn read_indexed_tag(&self, address: VirtualAddress) -> u32 {
+        let line = &self.lines[Self::index(address)];
+        (line.tag << 8) | (u32::from(line.valid) << 7)
+    }
+
+    pub(crate) fn write_indexed_tag(&mut self, address: VirtualAddress, tag: u32, valid: bool) {
+        let line = &mut self.lines[Self::index(address)];
+        line.tag = tag;
+        line.valid = valid;
+    }
+
     pub(crate) fn hash_state(cache: Option<&Self>, hash: &mut Sha256) {
         if let Some(cache) = cache {
             for line in &cache.lines {
                 hash.update([u8::from(line.valid)]);
-                if line.valid {
-                    hash.update(line.tag.to_be_bytes());
-                    hash.update(line.data);
-                }
+                // Index Tag reads see invalid tags, and stores may expose
+                // the retained bytes by making an invalid line valid again.
+                hash.update(line.tag.to_be_bytes());
+                hash.update(line.data);
             }
         } else {
-            hash.update([0; LINE_COUNT]);
+            hash.update([0; LINE_COUNT * (1 + size_of::<u32>() + LINE_BYTES)]);
         }
     }
 }

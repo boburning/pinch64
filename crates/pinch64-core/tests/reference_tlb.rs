@@ -638,3 +638,39 @@ fn mapped_conditional_faults_take_priority_with_a_clear_link_bit() {
         );
     }
 }
+
+#[test]
+fn icache_index_tag_operations_translate_without_requiring_write_permission() {
+    let mut program = Vec::new();
+    // The mapped page is cacheable and valid, with D clear. Index_Store_Tag
+    // operates on cache metadata, not as a store to the mapped RAM page.
+    write_pair(&mut program, 0, 0, 0x0040_2000, 0x0000_00da, 0);
+    mtc0(&mut program, 28, 0x280);
+    program.extend([
+        0x3c05_0040, // lui a1, $0040
+        0x34a5_2000, // ori a1, a1, $2000
+        0xbca8_0000, // cache Index_Store_Tag_I, 0(a1)
+        0xbca4_0000, // cache Index_Load_Tag_I, 0(a1)
+        0,
+        mfc0(2, 28),
+        0x3c05_0060, // lui a1, $0060, no TLB mapping
+        0xbca4_0000, // cache Index_Load_Tag_I, 0(a1)
+    ]);
+    let mut machine = load(&program, &[]);
+    assert_eq!(
+        run(&mut machine, None, program.len() as u64),
+        RunReport {
+            exit: ExecutionExit::TlbFaultDelivered {
+                address: VirtualAddress(0x0060_0000),
+                access: Access::Load,
+                fault: TlbFault::Miss,
+            },
+            retired: program.len() as u64 - 1,
+        }
+    );
+    assert_eq!(machine.observe_cpu().register(2), Some(0x280));
+    assert_eq!(
+        machine.observe_cpu().pc,
+        VirtualAddress(0xffff_ffff_8000_0000)
+    );
+}
