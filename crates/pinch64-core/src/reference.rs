@@ -6,7 +6,7 @@ use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
 use crate::integer_ir::{
-    CheckedWord, IntegerEffect, IntegerOp, LoadWidth, MergeTransfer, direct_jump_target,
+    CheckedWord, DataWidth, IntegerEffect, IntegerOp, MergeTransfer, direct_jump_target,
 };
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
@@ -163,6 +163,13 @@ impl Machine {
                         self.write_register(output, value);
                         InstructionFlow::Sequential
                     }),
+                IntegerEffect::Store {
+                    value,
+                    address,
+                    width,
+                } => self
+                    .store_integer_value(address, width, value)
+                    .map(|()| InstructionFlow::Sequential),
                 IntegerEffect::Merge {
                     register,
                     address,
@@ -385,19 +392,13 @@ impl Machine {
                 let transfer = MergeTransfer::decode(opcode).expect("decoded merge instruction");
                 return self.execute_merge(address, rt, transfer);
             }
-            0x20 | 0x24 => self.load_integer_value(address, LoadWidth::Byte, opcode == 0x24)?,
-            0x21 | 0x25 => self.load_integer_value(address, LoadWidth::Halfword, opcode == 0x25)?,
-            0x23 | 0x27 => self.load_integer_value(address, LoadWidth::Word, opcode == 0x27)?,
-            0x28 => {
-                self.write_data::<1>(address, target)?;
-                return Ok(InstructionFlow::Sequential);
-            }
-            0x29 => {
-                self.write_data::<2>(address, target)?;
-                return Ok(InstructionFlow::Sequential);
-            }
-            0x2b => {
-                self.write_word(address, target as u32)?;
+            0x20 | 0x24 => self.load_integer_value(address, DataWidth::Byte, opcode == 0x24)?,
+            0x21 | 0x25 => self.load_integer_value(address, DataWidth::Halfword, opcode == 0x25)?,
+            0x23 | 0x27 => self.load_integer_value(address, DataWidth::Word, opcode == 0x27)?,
+            0x37 => self.load_integer_value(address, DataWidth::Doubleword, false)?,
+            0x28 | 0x29 | 0x2b | 0x3f => {
+                let width = DataWidth::store(opcode).expect("decoded store");
+                self.store_integer_value(address, width, target)?;
                 return Ok(InstructionFlow::Sequential);
             }
             0x2f if self.cop0.is_some()
@@ -537,7 +538,6 @@ impl Machine {
                 cop0.ll_bit = true;
                 value
             }
-            0x37 => self.read_doubleword(address)?,
             0x38 | 0x3c if self.cop0.is_some() => {
                 let access = Access::Store;
                 let width = if opcode == 0x38 { 4 } else { 8 };
@@ -552,10 +552,6 @@ impl Machine {
                     line.write(physical, &target.to_be_bytes()[8 - width..]);
                 }
                 u64::from(linked)
-            }
-            0x3f => {
-                self.write_doubleword(address, target)?;
-                return Ok(InstructionFlow::Sequential);
             }
             0x13 | 0x1c..=0x1f | 0x33 | 0x3b if self.cop0.is_some() => {
                 return Ok(Self::reserved_instruction(instruction));
@@ -1130,11 +1126,11 @@ impl Machine {
     fn load_integer_value(
         &mut self,
         address: VirtualAddress,
-        width: LoadWidth,
+        width: DataWidth,
         unsigned: bool,
     ) -> Result<u64, ExecutionExit> {
         Ok(match width {
-            LoadWidth::Byte => {
+            DataWidth::Byte => {
                 let [byte] = self.read_data(address)?;
                 if unsigned {
                     u64::from(byte)
@@ -1142,7 +1138,7 @@ impl Machine {
                     byte as i8 as i64 as u64
                 }
             }
-            LoadWidth::Halfword => {
+            DataWidth::Halfword => {
                 let halfword = u16::from_be_bytes(self.read_data(address)?);
                 if unsigned {
                     u64::from(halfword)
@@ -1150,7 +1146,7 @@ impl Machine {
                     halfword as i16 as i64 as u64
                 }
             }
-            LoadWidth::Word => {
+            DataWidth::Word => {
                 let word = self.read_word(address)?;
                 if unsigned {
                     u64::from(word)
@@ -1158,7 +1154,22 @@ impl Machine {
                     sign_extend_word(word)
                 }
             }
+            DataWidth::Doubleword => self.read_doubleword(address)?,
         })
+    }
+
+    fn store_integer_value(
+        &mut self,
+        address: VirtualAddress,
+        width: DataWidth,
+        value: u64,
+    ) -> Result<(), ExecutionExit> {
+        match width {
+            DataWidth::Byte => self.write_data::<1>(address, value),
+            DataWidth::Halfword => self.write_data::<2>(address, value),
+            DataWidth::Word => self.write_word(address, value as u32),
+            DataWidth::Doubleword => self.write_doubleword(address, value),
+        }
     }
 
     fn write_register(&mut self, index: usize, value: u64) {

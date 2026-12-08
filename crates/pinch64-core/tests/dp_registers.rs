@@ -527,6 +527,25 @@ fn a_host_rendered_submission_holds_the_guest_until_its_writes_apply() {
             retired: submitted as u64,
         }
     );
+    let mut mixed = p.machine();
+    assert_eq!(
+        run_once(&mut mixed, submitted - 1).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let submission = mixed.run_integer_ir(RunRequest {
+        instruction_budget: 1,
+        stop_at: None,
+        event_at: None,
+    });
+    assert_eq!(
+        submission.run,
+        RunReport {
+            exit: ExecutionExit::RdpOutputPending,
+            retired: 1
+        }
+    );
+    assert_eq!(submission.ir_retired, 1);
+    assert_eq!(mixed.state_digest(), machine.state_digest());
     assert!(machine.rdp_output_pending());
     assert_eq!(
         machine.record_test_write(PhysicalAddress(0x3000), 1),
@@ -546,6 +565,7 @@ fn a_host_rendered_submission_holds_the_guest_until_its_writes_apply() {
         }
     );
     assert_eq!(machine.take_rdp_commands().unwrap().commands.len(), 3);
+    assert_eq!(mixed.take_rdp_commands().unwrap().commands.len(), 3);
 
     // The renderer reads what it needs without guest effects.
     let digest = machine.state_digest();
@@ -601,6 +621,27 @@ fn a_host_rendered_submission_holds_the_guest_until_its_writes_apply() {
             retired: remaining as u64,
         }
     );
+    assert_eq!(
+        mixed.complete_rdp(&[RdpWrite {
+            address: 0x2000,
+            bytes: &pixels
+        }]),
+        Ok(())
+    );
+    assert_eq!(
+        mixed
+            .run_integer_ir(RunRequest {
+                instruction_budget: remaining as u64,
+                stop_at: None,
+                event_at: None,
+            })
+            .run,
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: remaining as u64
+        }
+    );
+    assert_eq!(mixed.state_digest(), machine.state_digest());
     assert_eq!(reg(&machine, pixel), 0xabcd_ef01);
     assert_eq!(reg(&machine, intr), 1 << 5);
 }

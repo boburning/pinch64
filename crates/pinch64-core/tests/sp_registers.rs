@@ -165,5 +165,5 @@ fn mixed_word_load_to_zero_acquires_the_semaphore_before_restore() {
     assert_eq!(restored.observe_cpu().register(17), Some(0));
     assert_eq!(restored.state_digest(), reference.state_digest());
     assert_eq!(acquired.ir_retired, 3);
-    assert_eq!(result.ir_retired, 2);
+    assert_eq!(result.ir_retired, 3);
 }
