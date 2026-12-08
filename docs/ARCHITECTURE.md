@@ -589,6 +589,34 @@ invalid data line. An unallocated cache encodes like 512 reset lines.
 Snapshots preserve both caches and every register, including unused odd
 registers under the FR-clear view.
 
+### NTSC cartridge IPL3 handoff
+
+The cartridge core can implement the cold NTSC CIC-6102 IPL2 handoff
+directly. It verifies the six-byte IPL2 checksum over normalized ROM
+bytes `0x40` through `0xfff` with seed `0x3f` before constructing a
+machine. A mismatch returns the computed checksum and starts no code.
+
+A matching cartridge contributes the PI Domain 1 timing fields from its
+header. The core copies the authenticated IPL3 bytes to SP DMEM at offset
+`0x40` and starts CPU execution at `0xFFFFFFFFA4000040`. Status starts
+with CU0, CU1 and FR enabled and Config selects cacheable KSEG0. The
+boot arguments specify a cartridge, NTSC, cold reset, seed 0x3f and the
+PIF version flag. The CPU stack pointer starts at `0xFFFFFFFFA4001FF0`. Guest retirement
+time starts at this handoff. Unspecified volatile GPRs have deterministic
+zero initial values in this profile. DMEM below offset 0x40 and the
+initial IMEM contents are zero in the reference handoff.
+
+The handoff shares the existing cartridge CPU, memory, PI and snapshot
+state. The fixture reaches the real libdragon IPL3 and stops at its first
+RI_SELECT access, ahead of cold RDRAM calibration. The boot protocol's
+serial PIF/CIC exchanges, analog RDRAM calibration, later boot stages
+and normal frontend launch are separate. See
+[N64brew IPL stages](https://n64brew.dev/wiki/Initial_Program_Load?oldid=5596),
+[PIF boot and CIC data](https://n64brew.dev/wiki/PIF-NUS?oldid=5759),
+[ares PIF version handling](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp),
+the [Mupen64Plus boot handoff comparator](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/bootrom_hle.c),
+and the [libdragon fixture provenance](../crates/pinch64-core/tests/fixtures/README.md).
+
 ### Direct cartridge execution test
 
 The cartridge test loader starts the uncached kernel profile at an aligned

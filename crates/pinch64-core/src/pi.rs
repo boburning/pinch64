@@ -3,6 +3,7 @@
 use crate::{CartridgeImage, GuestTime, PhysicalAddress};
 use sha2::{Digest, Sha256};
 
+const DOMAIN_FIELD_MASKS: [u8; 4] = [0xff, 0xff, 0xf, 0x3];
 const BUFFER_BYTES: u32 = 128;
 const RDRAM_ROW_BYTES: u32 = 0x800;
 
@@ -44,6 +45,20 @@ pub(crate) struct Pi {
 }
 
 impl Pi {
+    pub(crate) fn set_rom_timing(&mut self, word: u32) {
+        let [latency, pulse, page_and_release, _] = word.to_le_bytes();
+        for (index, value) in [latency, pulse, page_and_release, page_and_release >> 4]
+            .into_iter()
+            .enumerate()
+        {
+            self.write_domain_field(index, value);
+        }
+    }
+
+    fn write_domain_field(&mut self, index: usize, value: u8) {
+        self.domains[index] = value & DOMAIN_FIELD_MASKS[index % DOMAIN_FIELD_MASKS.len()];
+    }
+
     pub(crate) fn interrupt_pending(&self) -> bool {
         self.interrupt
     }
@@ -123,8 +138,7 @@ impl Pi {
             }
             _ => {
                 let index = ((offset - 0x14) / 4) as usize;
-                const FIELD_MASKS: [u8; 4] = [0xff, 0xff, 0xf, 0x3];
-                self.domains[index] = word as u8 & FIELD_MASKS[index % FIELD_MASKS.len()];
+                self.write_domain_field(index, word as u8);
             }
         }
         true

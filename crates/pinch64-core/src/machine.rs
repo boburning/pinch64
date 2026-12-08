@@ -88,7 +88,7 @@ pub(crate) struct HiLo {
     pub(crate) lo: u64,
 }
 
-/// Instance-owned guest state for the direct-load diagnostic environments.
+/// Instance-owned guest state for diagnostic and cartridge execution.
 pub struct Machine {
     pub(crate) cpu: CpuObservation,
     pub(crate) hi_lo: HiLo,

@@ -7,6 +7,7 @@
 /// Build version of the shared core.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+mod boot;
 mod cartridge;
 mod cop0;
 mod cop1;
@@ -26,6 +27,7 @@ mod rsp_vector;
 mod sp_memory;
 mod tlb;
 
+pub use boot::Ipl3BootError;
 pub use cartridge::{
     CARTRIDGE_ROM_MAX_BYTES, CartridgeHeader, CartridgeImage, CartridgeImageError,
 };
