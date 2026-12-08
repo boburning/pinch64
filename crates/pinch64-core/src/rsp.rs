@@ -270,7 +270,7 @@ impl Rsp {
                 let offset = ((word << 25) as i32) >> 25; // signed seven-bit displacement
                 let width = match subtype {
                     0..=3 => 1usize << subtype,
-                    4 | 5 | 11 => 16,
+                    4 | 5 | 8 | 11 => 16,
                     6 | 7 => 8,
                     _ => return Err(unsupported),
                 };
@@ -298,9 +298,9 @@ impl Rsp {
                             subtype == 5,
                         );
                     }
-                    (0x32, 6 | 7) => {
+                    (0x32, 6..=8) => {
                         self.vector
-                            .load_packed(&self.memory, rt, element, address, subtype == 7);
+                            .load_packed(&self.memory, rt, element, address, subtype);
                     }
                     (0x3a, 6 | 7) => {
                         self.vector.store_packed(
@@ -310,6 +310,10 @@ impl Rsp {
                             address,
                             subtype == 7,
                         );
+                    }
+                    (0x3a, 8) => {
+                        self.vector
+                            .store_half_vector(&mut self.memory, rt, element, address);
                     }
                     (0x32, 11) => {
                         self.vector
