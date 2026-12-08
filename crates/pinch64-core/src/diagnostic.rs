@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::machine::HiLo;
-use crate::pi::PiDomains;
+use crate::pi::Pi;
 use crate::rsp::{Rsp, RspRunReport};
 use crate::{CartridgeImage, CpuObservation, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 use sha2::{Digest, Sha256};
@@ -41,7 +41,7 @@ pub struct Snapshot {
     dcache: Option<Box<crate::dcache::DataCache>>,
     cartridge: Option<Arc<CartridgeImage>>,
     rsp: Option<Rsp>,
-    pi_domains: Option<PiDomains>,
+    pi: Option<Pi>,
 }
 
 impl Machine {
@@ -98,7 +98,7 @@ impl Machine {
         machine.cop0 = Some(crate::cop0::Cop0::default());
         machine.cartridge = Some(Arc::new(cartridge));
         machine.rsp = Some(Rsp::default());
-        machine.pi_domains = Some(PiDomains::default());
+        machine.pi = Some(Pi::default());
         Ok(machine)
     }
 
@@ -173,7 +173,7 @@ impl Machine {
             dcache: self.dcache.clone(),
             cartridge: self.cartridge.clone(),
             rsp: self.rsp.clone(),
-            pi_domains: self.pi_domains,
+            pi: self.pi,
         }
     }
 
@@ -188,14 +188,14 @@ impl Machine {
         self.dcache.clone_from(&snapshot.dcache);
         self.cartridge.clone_from(&snapshot.cartridge);
         self.rsp.clone_from(&snapshot.rsp);
-        self.pi_domains = snapshot.pi_domains;
+        self.pi = snapshot.pi;
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         let tag: &[u8] = if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v22\0"
+            b"pinch64/cartridge-test-state/v23\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v12\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
@@ -253,8 +253,8 @@ impl Machine {
         if let Some(rsp) = &self.rsp {
             rsp.hash_state(&mut hash);
         }
-        if let Some(domains) = &self.pi_domains {
-            hash.update(domains.fields());
+        if let Some(pi) = &self.pi {
+            pi.hash_state(&mut hash);
         }
         hash.finalize().into()
     }

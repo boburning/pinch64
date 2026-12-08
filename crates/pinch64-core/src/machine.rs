@@ -100,7 +100,7 @@ pub struct Machine {
     pub(crate) dcache: Option<Box<crate::dcache::DataCache>>,
     pub(crate) cartridge: Option<std::sync::Arc<crate::CartridgeImage>>,
     pub(crate) rsp: Option<crate::rsp::Rsp>,
-    pub(crate) pi_domains: Option<crate::pi::PiDomains>,
+    pub(crate) pi: Option<crate::pi::Pi>,
 }
 
 impl Machine {
@@ -129,7 +129,7 @@ impl Machine {
             dcache: None,
             cartridge: None,
             rsp: None,
-            pi_domains: None,
+            pi: None,
         }
     }
 

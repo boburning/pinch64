@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use pinch64_core::{
+    Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
+    VirtualAddress,
+};
+
+const ENTRY: u64 = 0xffff_ffff_b000_1000;
+const DESTINATION: PhysicalAddress = PhysicalAddress(0x780);
+const DMA_BYTES: usize = 144;
+const PAYLOAD_START: usize = 0x1800;
+
+const START: [u32; 16] = [
+    0x3c08_a460, // lui t0, $a460 (PI)
+    0x3409_0040, // ori t1, zero, $40
+    0xad09_0014, // sw t1, PI_BSD_DOM1_LAT(t0)
+    0x3409_0012, // ori t1, zero, $12
+    0xad09_0018, // sw t1, PI_BSD_DOM1_PWD(t0)
+    0x3409_0007, // ori t1, zero, 7
+    0xad09_001c, // sw t1, PI_BSD_DOM1_PGS(t0)
+    0x3409_0003, // ori t1, zero, 3
+    0xad09_0020, // sw t1, PI_BSD_DOM1_RLS(t0)
+    0x3409_0780, // ori t1, zero, $780
+    0xad09_0000, // sw t1, PI_DRAM_ADDR(t0)
+    0x3c09_1000, // lui t1, $1000
+    0x3529_1800, // ori t1, t1, $1800
+    0xad09_0004, // sw t1, PI_CART_ADDR(t0)
+    0x3409_008f, // ori t1, zero, 143
+    0xad09_000c, // sw t1, PI_WR_LEN(t0)
+];
+
+fn fixture(words: &[u32]) -> Machine {
+    let mut image = vec![0; PAYLOAD_START + DMA_BYTES];
+    image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    for (bytes, word) in image[0x1000..].as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        *bytes = word.to_be_bytes();
+    }
+    for (byte, value) in image[PAYLOAD_START..].iter_mut().zip(0..) {
+        *byte = value;
+    }
+    Machine::load_cartridge_test_program(
+        CartridgeImage::from_bytes(image).unwrap(),
+        VirtualAddress(ENTRY),
+    )
+    .unwrap()
+}
+
+fn run(machine: &mut Machine, instructions: u64) -> RunReport {
+    machine.run(RunRequest {
+        stop_at: None,
+        instruction_budget: instructions,
+        event_at: None,
+    })
+}
+
+fn complete(machine: &mut Machine, instructions: u64) {
+    assert_eq!(
+        run(machine, instructions),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: instructions
+        }
+    );
+}
+
+#[test]
+fn aligned_pi_dma_publishes_blocks_in_order_and_replays_the_pending_tail() {
+    // N64brew PI DMA: aligned transfers advance halfword-wise on PI and
+    // commit 128-byte internal buffers to RDRAM. The pinned ram780/rom0
+    // fixture shows sequential bytes, rounded DRAM address and readback.
+    // With DOM1 timing above, nominal cartridge cycles are 79 + 64*23 for
+    // the first block and 8*23 for the tail on the same cartridge page.
+    // The reference clock converts those totals to 2327 and 2603 retirements.
+    let program = [
+        START.as_slice(),
+        &[
+            0x8d02_0010, // lw v0, PI_STATUS(t0)
+            0x1040_0002, // beq v0, zero, +2
+            0,
+            0x1000_fffc, // beq zero, zero, loop
+            0,
+        ],
+    ]
+    .concat();
+    let mut machine = fixture(&program);
+    complete(&mut machine, START.len() as u64);
+    assert_eq!(
+        machine.observe_bytes(DESTINATION, DMA_BYTES).unwrap(),
+        &[0; DMA_BYTES]
+    );
+    complete(&mut machine, 2325);
+    assert_eq!(
+        machine.observe_bytes(DESTINATION, DMA_BYTES).unwrap(),
+        &[0; DMA_BYTES]
+    );
+    complete(&mut machine, 1);
+    let mut prefix = [0; DMA_BYTES];
+    for (byte, value) in prefix[..128].iter_mut().zip(0..) {
+        *byte = value;
+    }
+    assert_eq!(
+        machine.observe_bytes(DESTINATION, DMA_BYTES).unwrap(),
+        prefix
+    );
+    assert_eq!(machine.observe_cpu().register(2), Some(1));
+    let snapshot = machine.snapshot();
+    let saved = machine.state_digest();
+    let mut completed_digest = None;
+    for _ in 0..2 {
+        complete(&mut machine, 275);
+        assert_eq!(
+            machine.observe_bytes(DESTINATION, DMA_BYTES).unwrap(),
+            prefix
+        );
+        complete(&mut machine, 6);
+        assert_eq!(machine.observe_cpu().register(2), Some(8));
+        assert_eq!(
+            machine.observe_bytes(DESTINATION, DMA_BYTES).unwrap(),
+            (0..144).collect::<Vec<u8>>()
+        );
+        let digest = machine.state_digest();
+        assert_eq!(*completed_digest.get_or_insert(digest), digest);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        assert_eq!(machine.state_digest(), saved);
+    }
+}
+
+#[test]
+fn completed_dma_updates_registers_without_snooping_the_cpu_cache() {
+    let mut start = START;
+    start[14] = 0x3409_008d; // ori t1, zero, 141 (142 bytes, rounds only DRAM)
+    let program = [
+        &[
+            0x400b_8000, // mfc0 t3, Config
+            0x396b_0001, // xori t3, t3, 1 (K0=2 to K0=3)
+            0x408b_8000, // mtc0 t3, Config
+            0,
+            0,
+            0x3c0a_8000, // lui t2, $8000
+            0x354a_0780, // ori t2, t2, $780
+            0x8d43_0000, // lw v1, 0(t2), prime the D-cache with zero
+        ],
+        start.as_slice(),
+        &[
+            0x8d02_0010, // poll: lw v0, PI_STATUS(t0)
+            0x304b_0008, // andi t3, v0, 8
+            0x1160_fffd, // beq t3, zero, poll
+            0,
+            0x8d04_0000, // lw a0, PI_DRAM_ADDR(t0)
+            0x8d05_0004, // lw a1, PI_CART_ADDR(t0)
+            0x8d06_000c, // lw a2, PI_WR_LEN(t0)
+            0x8d47_0000, // lw a3, 0(t2), still cached
+            0xbd51_0000, // cache Hit_Invalidate_D, 0(t2)
+            0x8d4b_0000, // lw t3, 0(t2), now read the DMA bytes
+            0x3409_0002, // ori t1, zero, 2
+            0xad09_0010, // sw t1, PI_STATUS(t0), acknowledge interrupt
+            0x8d0c_0010, // lw t4, PI_STATUS(t0)
+            0x1000_ffff, // beq zero, zero, here
+            0,
+        ],
+    ]
+    .concat();
+    let mut machine = fixture(&program);
+    complete(&mut machine, 2700);
+    let cpu = machine.observe_cpu();
+    for (register, expected) in [
+        (2, 8),
+        (3, 0),
+        (4, 0x810),
+        (5, 0x1000_188e),
+        (6, 0x7f),
+        (7, 0),
+        (11, 0x0001_0203),
+        (12, 0),
+    ] {
+        assert_eq!(cpu.register(register), Some(expected), "r{register}");
+    }
+}
+
+#[test]
+fn rdram_row_boundary_splits_the_first_block_and_reset_discards_the_tail() {
+    let mut start = START;
+    start[9] = 0x3409_07f8; // ori t1, zero, $7f8
+    let program = [
+        start.as_slice(),
+        &[
+            0x3c0a_a000, // lui t2, $a000
+            0x8d43_07f8, // poll: lw v1, $7f8(t2)
+            0x1060_fffe, // beq v1, zero, poll
+            0,
+            0xad00_0014, // sw zero, PI_BSD_DOM1_LAT(t0), ignored while busy
+            0x8d02_0010, // lw v0, PI_STATUS(t0)
+            0x3409_0001, // ori t1, zero, 1
+            0xad09_0010, // sw t1, PI_STATUS(t0), cancel and clear the error
+            0x8d0b_0010, // lw t3, PI_STATUS(t0)
+            0x8d0c_0014, // lw t4, PI_BSD_DOM1_LAT(t0)
+            0x1000_ffff, // beq zero, zero, here
+            0,
+        ],
+    ]
+    .concat();
+    let mut machine = fixture(&program);
+    let destination = PhysicalAddress(0x7f8);
+    // 8 bytes to the row boundary: ceil((79 + 4*23) * 3/2) = 257 ticks.
+    complete(&mut machine, 15 + 256);
+    assert_eq!(
+        machine.observe_bytes(destination, DMA_BYTES).unwrap(),
+        &[0; DMA_BYTES]
+    );
+    complete(&mut machine, 1);
+    let mut expected = [0; DMA_BYTES];
+    expected[..8].copy_from_slice(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(
+        machine.observe_bytes(destination, DMA_BYTES).unwrap(),
+        expected
+    );
+    complete(&mut machine, 3000);
+    assert_eq!(
+        machine.observe_bytes(destination, DMA_BYTES).unwrap(),
+        expected
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(5));
+    assert_eq!(cpu.register(11), Some(0));
+    assert_eq!(cpu.register(12), Some(0x40));
+}
+
+#[test]
+fn unsupported_dma_requests_exit_before_arming_or_publishing() {
+    for (index, word) in [
+        (9, 0x3409_0782),  // destination not 8-byte aligned
+        (14, 0x3409_008e), // length 143 is not even
+        (14, 0x3409_0091), // length 146 exceeds the ROM image
+        (9, 0x3c09_0040),  // destination 0x00400000 is beyond installed RDRAM
+    ] {
+        let mut program = START;
+        program[index] = word;
+        let mut machine = fixture(&program);
+        complete(&mut machine, 15);
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a460_000c),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+}
