@@ -2022,21 +2022,25 @@ through `Machine::start_cartridge_ipl3[_with_save]`; image and boot errors,
 including a save whose size does not match the declared board, are returned
 unchanged. Its identity is the core's normalized-image SHA-256, so byte-swapped
 dumps match. `run_field` holds one controller state on port 1 and runs to the
-next field start with `Machine::run_to_field` and at most `CARTRIDGE_FIELD_BUDGET`
-(2,000,000) retirements, longer than any standard field, so a blank VI ends the
-request with `NoField`. Exceptions the guest's own handlers take (interrupts,
-TLB, address, software and coprocessor exceptions) continue inside the request.
-The core charges no time for exception entry, so each machine stop costs the
-request at least one retirement, and consecutive deliveries that retire nothing
-and leave the full state digest unchanged halt with `Halt::Stalled` instead of
-looping. Any other stop halts the session with the machine's exit
-until reset or restore. `take_audio` drains guest PCM, and `save` exposes the
-committed EEPROM, SRAM or FlashRAM bytes for the adapter's single persistence
-owner. `reset` cold-boots the same image with those bytes and gives an attached
-renderer fresh RDP state and no frame. Without a renderer, `snapshot` returns a
-`CartridgeSnapshot` of the machine tagged with the cartridge identity; `restore` refuses another
-cartridge's snapshot or a session with a renderer (`RestoreError`), leaving the
-session unchanged, and otherwise clears any halt.
+next field start with `Machine::run_to_field` and at most
+`CARTRIDGE_FIELD_BUDGET` (2,000,000) retirements, longer than any standard
+field, so a blank VI ends the request with `NoField`. Exceptions the guest's own
+handlers take (interrupts, TLB, address, software and coprocessor exceptions)
+continue inside the request. The core charges no time for exception entry, so
+the session charges each machine stop at least one retirement against the
+request, and consecutive deliveries that retire nothing and leave the full state
+digest unchanged halt with `Halt::Stalled` instead of looping. Any other stop
+halts the session with the machine's exit until reset or restore. `take_audio`
+drains guest PCM, and `save` exposes the committed EEPROM, SRAM or FlashRAM
+bytes for the adapter's single persistence owner. `reset_with_save` cold-boots
+with bytes the adapter supplies, refusing a size the board does not accept
+without a change; the libretro adapter uses it for the save its frontend loads
+before play. `reset` cold-boots the same image with the committed save and gives
+an attached renderer fresh RDP state and no frame. Without a renderer,
+`snapshot` returns a `CartridgeSnapshot` of the machine tagged with the
+cartridge identity; `restore` refuses another cartridge's snapshot or a session
+with a renderer (`RestoreError`), leaving the session unchanged, and otherwise
+clears any halt.
 
 With the `rdp` feature an attached `Renderer` selects `RdpOutput::Host` before
 the guest first uses the RDP. At each `RdpOutputPending` it copies base RDRAM
@@ -2170,7 +2174,7 @@ Queued GPU work must consume the source contents valid at its modeled access tim
 
 Restore and resource recreation establish a new resource generation. Stop new submissions and quiesce or safely detach previous work so old writes cannot reach restored memory. Reject obsolete callbacks too; generation checks on callbacks alone cannot stop already submitted GPU writes. Materialize state required at the chosen guest boundary without completing future guest operations merely to simplify saving.
 
-Keep cartridge saves distinct from versioned snapshots. Each adapter has exactly one persistence owner for cartridge and Controller Pak data. Standalone adapters provide safe writes and interruption recovery; libretro follows frontend conventions without a competing standalone save writer. Rebuild disposable host resources on restore and report incompatible snapshot schemas or behavioral assumptions clearly.
+Keep cartridge saves distinct from versioned snapshots. Each adapter has exactly one persistence owner for cartridge and Controller Pak data. Standalone adapters provide safe writes and interruption recovery; libretro follows frontend conventions without a competing standalone save writer. Its cartridge save memory uses Mupen64Plus-Next's combined `.srm` layout, so files that RetroArch shares between N64 cores keep each core's data ([layout](../crates/pinch64-libretro/README.md#save-file-layout)). Rebuild disposable host resources on restore and report incompatible snapshot schemas or behavioral assumptions clearly.
 
 ## Automatic quality outside the machine
 
