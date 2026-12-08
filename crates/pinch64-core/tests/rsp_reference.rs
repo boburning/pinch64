@@ -226,9 +226,9 @@ fn rsp_calls_latch_jump_targets_and_expose_links_in_delay_slots() {
         0xac1f_0000, // 04: sw ra, 0(zero), observing link $08
         0x3401_502c, // 08: ori r1, zero, $502c
         0x0020_2809, // 0c: jalr r5, r1
-        0x3401_0010, // 10: ori r1, zero, $10, changes the source after JALR
+        0x34a1_0000, // 10: ori r1, r5, 0, reads the link and overwrites the target
         0x0800_000e, // 14: j $38
-        0xac05_0004, // 18: sw r5, 4(zero), observing link $14
+        0xac01_0004, // 18: sw r1, 4(zero), observing link $14
         0x0000_000d,
         0x03e0_0008, // 20: jr ra
         0x341f_0040, // 24: ori ra, zero, $40, changes the source after JR
