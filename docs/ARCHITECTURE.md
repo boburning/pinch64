@@ -733,7 +733,12 @@ the [pinned mapped-alias probe](https://github.com/thelemmy/nemu64-test/blob/9a8
 and [Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs).
 
 Covered CACHE operations use the canonical translation and cache effects,
-including the current aliases and before-effect device and address checks.
+including the current aliases and before-effect device and address checks. The
+[pinned split-page probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/cross_page_exec.rs)
+use I-cache Index Invalidate and D-cache Index Write Back Invalidate on
+uncached TLB mappings to installed RDRAM. These operations still select a
+virtual index. A dirty D-cache writeback uses the selected line's old
+physical tag, as in the pinned ares CACHE comparator.
 
 LL and LLD on cacheable RDRAM load through the data cache, latch LLBit,
 and write physical bits 31:4 to LLAddr. LL sign-extends the loaded word.
