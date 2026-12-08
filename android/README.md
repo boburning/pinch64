@@ -23,7 +23,8 @@ burst. Guest time never depends on host time.
   (`ACTION_OPEN_DOCUMENT`) and read through `ContentResolver`, so a document
   need not be a file. The read belongs to the view model, so a rotation does
   not drop it. It stops at 4 MiB (the base RDRAM size); the core still
-  validates what fits.
+  validates what fits. On a device with no document picker (an Automated Test
+  Device emulator image, for one), Open reports that in the status line.
 - **Video.** A scanout outside the diagnostic subset is not shown; the status
   line says why, and the previous frame stays until a new one is shown.
 - **State** is the shared envelope, the same bytes as a desktop state file. It
@@ -81,7 +82,7 @@ and the APK packages them.
 - **JVM unit tests** (`./gradlew testDebugUnitTest`):
   - the controller mapping, including hat axes, the trigger and clearing;
   - bounded document reads;
-  - the lifecycle owner's rules, against a recording stand-in session: release, pacing, halts, scanouts that are not shown, document read failures (including a provider's runtime exception), a newer document choice replacing a pending read, and state storage.
+  - the lifecycle owner's rules, against a recording stand-in session: release, pacing, halts, scanouts that are not shown, document read failures (including a provider's runtime exception), a newer document choice replacing a pending read, a missing document picker, and state storage.
   - `AppStateStore` itself is not tested: `AtomicFile` is an Android framework class, and the JVM tests run against stubs.
 - **The real JNI library on the host JVM.** Set the `pinch64.hostLibrary` property to a host build of the library:
 

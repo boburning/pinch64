@@ -170,6 +170,20 @@ class DiagnosticViewModelTest {
     }
 
     @Test
+    fun aMissingDocumentPickerLeavesTheCurrentProgramRunning() = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        val running = launch { model.runFields(ControllerInput()) }
+        advanceTimeBy(16 - 1)
+        model.noDocumentPicker()
+        assertEquals("No app on this device can choose a document", model.screen.value.status)
+        advanceTimeBy(16 * 2)
+        assertEquals(3, sessions[0].fields)
+        assertEquals(emptyList<String>(), log.filter { it.endsWith("released") })
+        running.cancel()
+    }
+
+    @Test
     fun documentReadsReportTheirFailuresThroughTheScreen() = runTest(dispatcher) {
         val model = model()
         model.openDocument { throw IOException("gone") }

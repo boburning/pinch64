@@ -84,6 +84,9 @@ class DiagnosticViewModel(
         }
     }
 
+    /** Nothing on the device can choose a document; the current program keeps running. */
+    fun noDocumentPicker() = status("No app on this device can choose a document")
+
     /** Replaces the loaded program; a program that does not load keeps the current one. */
     fun open(program: ByteArray) {
         viewModelScope.launch(native) {
