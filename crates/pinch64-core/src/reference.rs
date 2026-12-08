@@ -5,7 +5,7 @@ use crate::cop0::{Cop0, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
-use crate::integer_ir::{CheckedWord, IntegerEffect, IntegerOp, LoadWidth};
+use crate::integer_ir::{CheckedWord, IntegerEffect, IntegerOp, LoadWidth, MergeTransfer};
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
@@ -155,6 +155,11 @@ impl Machine {
                         self.write_register(output, value);
                         InstructionFlow::Sequential
                     }),
+                IntegerEffect::Merge {
+                    register,
+                    address,
+                    transfer,
+                } => self.execute_merge(address, register, transfer),
             }
         } else {
             self.execute(instruction)
@@ -362,19 +367,9 @@ impl Machine {
                 return Ok(self.write_arithmetic_result(rt, value));
             }
             0x19 if self.cop0.is_some() => base.wrapping_add_signed(signed),
-            0x1a | 0x1b | 0x22 | 0x26 if self.cop0.is_some() => {
-                let width = if opcode >= 0x20 { 4 } else { 8 };
-                let left = matches!(opcode, 0x1a | 0x22);
-                let (mapped, register) = self.merge_location(address, width, left, Access::Load)?;
-                let loads_word_sign = width == 4 && register.start == 4;
-                let mut bytes = target.to_be_bytes();
-                self.read_ram_bytes(address, mapped, &mut bytes[register])?;
-                let value = u64::from_be_bytes(bytes);
-                if loads_word_sign {
-                    sign_extend_word(value as u32)
-                } else {
-                    value
-                }
+            0x1a | 0x1b | 0x22 | 0x26 | 0x2a | 0x2c..=0x2e if self.cop0.is_some() => {
+                let transfer = MergeTransfer::decode(opcode).expect("decoded merge instruction");
+                return self.execute_merge(address, rt, transfer);
             }
             0x20 | 0x24 => self.load_integer_value(address, LoadWidth::Byte, opcode == 0x24)?,
             0x21 | 0x25 => self.load_integer_value(address, LoadWidth::Halfword, opcode == 0x25)?,
@@ -385,14 +380,6 @@ impl Machine {
             }
             0x29 => {
                 self.write_data::<2>(address, target)?;
-                return Ok(InstructionFlow::Sequential);
-            }
-            0x2a | 0x2c..=0x2e if self.cop0.is_some() => {
-                let width = if matches!(opcode, 0x2a | 0x2e) { 4 } else { 8 };
-                let left = matches!(opcode, 0x2a | 0x2c);
-                let (mapped, register) =
-                    self.merge_location(address, width, left, Access::Store)?;
-                self.write_ram_bytes(address, mapped, &target.to_be_bytes()[register])?;
                 return Ok(InstructionFlow::Sequential);
             }
             0x2b => {
@@ -1502,6 +1489,33 @@ impl Machine {
             return Ok(());
         }
         Err(ExecutionExit::UnsupportedAddress { address, access })
+    }
+
+    fn execute_merge(
+        &mut self,
+        address: VirtualAddress,
+        register: usize,
+        transfer: MergeTransfer,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let (mapped, lanes) =
+            self.merge_location(address, transfer.width, transfer.left, transfer.access)?;
+        let mut bytes = self.cpu.gpr[register].to_be_bytes();
+        if transfer.access == Access::Load {
+            let loads_word_sign = transfer.width == 4 && lanes.start == 4;
+            self.read_ram_bytes(address, mapped, &mut bytes[lanes])?;
+            let value = u64::from_be_bytes(bytes);
+            self.write_register(
+                register,
+                if loads_word_sign {
+                    sign_extend_word(value as u32)
+                } else {
+                    value
+                },
+            );
+        } else {
+            self.write_ram_bytes(address, mapped, &bytes[lanes])?;
+        }
+        Ok(InstructionFlow::Sequential)
     }
 
     fn merge_location(
