@@ -337,6 +337,41 @@ impl Cop1 {
         false
     }
 
+    /// Convert a signed word or long to single or double precision.
+    pub(crate) fn convert_from_fixed(
+        &mut self,
+        destination: usize,
+        source: usize,
+        full: bool,
+        long: bool,
+        single: bool,
+    ) -> bool {
+        let raw = self.read_doubleword(source, full);
+        let value = if long {
+            raw as i64
+        } else {
+            i64::from(raw as i32)
+        };
+        self.fcsr &= !Self::CAUSES;
+        // CVT.S.L and CVT.D.L accept sign-extended 56-bit integers.
+        const LIMIT: i64 = 1 << 55;
+        if !(-LIMIT..LIMIT).contains(&value) {
+            self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
+            return true;
+        }
+        let round = self.rounding_mode();
+        let result = if single {
+            Single::from_i128_r(i128::from(value), round).map(|float| float.to_bits())
+        } else {
+            Double::from_i128_r(i128::from(value), round).map(|float| float.to_bits())
+        };
+        if result.status.contains(Status::INEXACT) && self.signal_flags(Self::INEXACT) {
+            return true;
+        }
+        self.registers[destination] = result.value as u64;
+        false
+    }
+
     /// Execute an arithmetic operation with guest rounding and exceptions.
     pub(crate) fn binary_operation(
         &mut self,

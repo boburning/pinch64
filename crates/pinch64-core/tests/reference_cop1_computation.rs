@@ -409,6 +409,145 @@ fn fr_clear_sign_instructions_read_even_source_and_write_exact_destination() {
 }
 
 #[test]
+fn fixed_to_float_conversions_extract_signed_operands_and_obey_fcsr_rounding() {
+    // NEC CVT.S/CVT.D and pinned nemu64-test CvtS/CvtD.
+    // The larger binary64 case is halfway between the last value below
+    // 2^55 and 2^55. Single precision has the same tie at 2^24 + 1.
+    for (instruction, source, outputs, inexact) in [
+        (0x4680_00a0, 0x8811_ffee_ffff_fff7, [0xc110_0000; 4], false), // cvt.s.w -9
+        (
+            0x4680_00a1,
+            0x8811_ffee_ffff_fff7,
+            [0xc022_0000_0000_0000; 4],
+            false,
+        ),
+        (
+            0x4680_00a0,
+            0xdead_beef_0100_0001,
+            [0x4b80_0000, 0x4b80_0000, 0x4b80_0001, 0x4b80_0000],
+            true,
+        ),
+        (
+            0x4680_00a0,
+            0xffff_ffff_feff_ffff,
+            [0xcb80_0000, 0xcb80_0000, 0xcb80_0000, 0xcb80_0001],
+            true,
+        ),
+        (0x46a0_00a0, 0xff80_0000_0000_0000, [0xdb00_0000; 4], false), // cvt.s.l -2^55
+        (
+            0x46a0_00a0,
+            0x007f_ffff_ffff_fffe,
+            [0x5b00_0000, 0x5aff_ffff, 0x5b00_0000, 0x5aff_ffff],
+            true,
+        ),
+        (
+            0x46a0_00a1,
+            0x007f_ffff_ffff_fffe,
+            [
+                0x4360_0000_0000_0000,
+                0x435f_ffff_ffff_ffff,
+                0x4360_0000_0000_0000,
+                0x435f_ffff_ffff_ffff,
+            ],
+            true,
+        ),
+        (
+            0x46a0_00a1,
+            0xff80_0000_0000_0000,
+            [0xc360_0000_0000_0000; 4],
+            false,
+        ),
+    ] {
+        for (mode, bits) in outputs.into_iter().enumerate() {
+            let fcsr = 0x0080_4040 | mode as u32;
+            let words = result_program(instruction, fcsr);
+            let mut machine = load(&words, [source, 0x1122_3344_5566_7788]);
+            let end = VirtualAddress(ENTRY + 4 * words.len() as u64);
+            assert_eq!(
+                run(&mut machine, Some(end), words.len() as u64),
+                RunReport {
+                    exit: ExecutionExit::ReachedPc,
+                    retired: words.len() as u64
+                },
+                "word {instruction:08x}, source {source:016x}, mode {mode}"
+            );
+            assert_eq!(machine.observe_cpu().register(9), Some(bits));
+            assert_eq!(
+                machine.observe_cpu().register(5),
+                Some(0x0080_0040 | mode as u64 | if inexact { 0x1004 } else { 0 })
+            );
+        }
+    }
+}
+
+#[test]
+fn fixed_to_float_conversion_faults_before_destination_write() {
+    for (instruction, source, enable, cause) in [
+        (0x46a0_00a0, 0x0080_0000_0000_0000, 0x80, 0x2_0000), // +2^55
+        (0x46a0_00a1, 0xff7f_ffff_ffff_ffff, 0, 0x2_0000),    // -2^55 - 1
+        (0x4680_00a0, 0x0100_0001, 0x80, 0x1000),             // +2^24 + 1
+        (0x46a0_00a1, 0x007f_ffff_ffff_fffe, 0x80, 0x1000),
+    ] {
+        let initial = 0x1122_3344_5566_7788;
+        let words = result_program(instruction, 0x0080_4040 | enable);
+        let mut machine = load(&words, [source, initial]);
+        let before = words.len() as u64 - 3;
+        assert_eq!(run(&mut machine, None, before).retired, before);
+        let old = machine.observe_cpu();
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::FloatingPointExceptionDelivered,
+                retired: 0
+            },
+        );
+        assert_eq!(machine.observe_cpu().pc, VECTOR);
+        assert_eq!(machine.observe_cpu().time, old.time);
+        assert_eq!(run(&mut machine, None, 4).retired, 4);
+        let cpu = machine.observe_cpu();
+        assert_eq!(
+            cpu.register(5),
+            Some(u64::from(0x0080_0040 | enable | cause))
+        );
+        assert_eq!(cpu.register(6), Some(0x3c));
+        assert_eq!(cpu.register(7), Some(old.pc.0));
+        assert_eq!(cpu.register(9), Some(initial));
+    }
+}
+
+#[test]
+fn fr_clear_fixed_to_float_conversion_reads_even_source_and_writes_raw_odd_destination() {
+    // Pinned Nemu FR-clear conversions ignore the low bit of fs and
+    // load fd's raw bits after switching back to FR set.
+    let words = [
+        PREPARE.as_slice(),
+        &[
+            0x44a2_0800, // dmtc1 v0, f1
+            0x44a2_1000, // dmtc1 v0, f2
+            0x44a2_1800, // dmtc1 v0, f3
+            0x3c04_2000, // lui a0, $2000 (CU1, FR clear)
+            0x4084_6000, // mtc0 a0, Status
+            0,
+            0,
+            0x46a0_08e0, // cvt.s.l f3, f1 (aliases f0)
+            0x3c04_2400, // lui a0, $2400 (CU1 and FR)
+            0x4084_6000, // mtc0 a0, Status
+            0,
+            0,
+            0x4429_1000, // dmfc1 t1, f2
+            0x442a_1800, // dmfc1 t2, f3
+        ],
+    ]
+    .concat();
+    let untouched = 0x0000_0011_4170_0000;
+    let mut machine = load(&words, [(-9i64) as u64, untouched]);
+    let result = run(&mut machine, None, words.len() as u64);
+    assert_eq!(result.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(machine.observe_cpu().register(9), Some(untouched));
+    assert_eq!(machine.observe_cpu().register(10), Some(0xc110_0000));
+}
+
+#[test]
 fn add_and_sub_round_under_each_guest_mode() {
     // Exactly halfway cases from 1 + 2^-p and -1 - 2^-p for p=24 or 53.
     // Each result row lists nearest-even, toward zero, +infinity, -infinity.
