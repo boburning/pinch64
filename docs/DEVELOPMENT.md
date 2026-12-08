@@ -642,16 +642,16 @@ gaps stay on the issue in Verification.
 Use standard public-repository hosted runners within the included allowance or
 already authorized local capacity. Never attach a self-hosted or personal machine
 to a workflow that runs pull-request code; none is registered. Keep the default
-workflow token read-only and grant each job only the reviewed permissions it needs,
-keep checkout credentials nonpersistent, pin actions by full commit SHA (the
-repository enforces this), and bound jobs. Pass event data to scripts through
+workflow token read-only and grant each job only the reviewed permissions it
+needs, keep checkout credentials nonpersistent, pin actions by full commit SHA
+(the repository enforces this), and bound jobs. Pass event data to scripts through
 `env`, not `${{ }}` inside `run:`. The only secret lives in an environment that
 accepts `main` alone. Add a cache only for a measured gain, keep it limited to
 rebuildable inputs, and let only `main` save it. Keep the spending budget at zero
-and cache capacity within the included allowance; do not authorize paid runners, larger runners, storage expansion, new
-recurring services, or automatic publishing through a workflow change. Avoid
-recurring matrices and artifact uploads without a specific evidence need and cost
-review.
+and cache capacity within the included allowance; do not authorize paid runners,
+larger runners, storage expansion, new recurring services, or automatic publishing
+through a workflow change. Avoid recurring matrices and artifact uploads without a
+specific evidence need and cost review.
 
 Repository security settings: secret scanning with push protection, Dependabot
 vulnerability alerts, and private vulnerability reporting ([SECURITY.md](../SECURITY.md))
