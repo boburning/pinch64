@@ -497,6 +497,14 @@ product to the prior accumulator without a new rounding increment,
 wrap at 48 bits, and then apply the same signed or unsigned saturation.
 All four operations preserve VCO.
 
+VMUDL, VMUDM, VMUDN and VMUDH replace the accumulator with
+double-precision partial products. VMUDL keeps the upper half of the
+unsigned product in the low slice. VMUDM and VMUDN multiply a signed and
+an unsigned operand in opposite orders and return the middle or low
+slice respectively. VMUDH places the signed product in the high and
+middle slices and saturates the destination. These operations preserve
+the vector flags.
+
 VCH writes the high-precision clip conditions to VCC, records sign and
 comparison flags in VCO, and records the opposite-sign sum of minus one
 in VCE. VCL uses those flags to update the relevant VCC half from the

@@ -118,6 +118,7 @@ impl VectorUnit {
         let vt = ((word >> 16) & 31) as usize;
         let value = match function {
             0x00 | 0x01 | 0x08 | 0x09 => self.multiply_fraction(function, element, vs, vt),
+            0x04..=0x07 => self.multiply_partial(function, element, vs, vt),
             0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
             0x1d => match element {
                 8..=10 => self.accumulator[element - 8],
@@ -205,14 +206,11 @@ impl VectorUnit {
             } else {
                 0x8000 // VMULF/VMULU round once when seeding the accumulator.
             };
-            // Discard overflow into bit 48 and align bit 47 with the host sign bit.
-            let accumulator = (initial + 2 * a * b) << 16;
-            let [hi0, hi1, mid0, mid1, lo0, lo1, _, _] = accumulator.to_be_bytes();
-            self.accumulator[0][byte..byte + 2].copy_from_slice(&[hi0, hi1]);
-            self.accumulator[1][byte..byte + 2].copy_from_slice(&[mid0, mid1]);
-            self.accumulator[2][byte..byte + 2].copy_from_slice(&[lo0, lo1]);
+            // Wrap to 48 bits, then sign-extend the stored result for saturation.
+            let accumulator = ((initial + 2 * a * b) << 16) >> 16;
+            Self::write_accumulator_lane(&mut self.accumulator, byte, accumulator);
 
-            let middle = accumulator >> 32;
+            let middle = accumulator >> 16;
             let output = if unsigned_result {
                 // The unsigned destination maps positive signed-range overflow to 0xffff.
                 match middle {
@@ -226,6 +224,54 @@ impl VectorUnit {
             result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
         }
         result
+    }
+
+    fn multiply_partial(
+        &mut self,
+        function: u32,
+        element: usize,
+        vs: usize,
+        vt: usize,
+    ) -> [u8; 16] {
+        let left = &self.registers[vs];
+        let right = &self.registers[vt];
+        let mut result = [0; 16];
+        for lane in 0..8 {
+            let byte = 2 * lane;
+            let selected = 2 * Self::source_lane(element, lane);
+            let a = u16::from_be_bytes([left[byte], left[byte + 1]]);
+            let b = u16::from_be_bytes([right[selected], right[selected + 1]]);
+            let (accumulator, output) = match function {
+                0x04 => {
+                    let high = (i64::from(a) * i64::from(b)) >> 16;
+                    (high, high as u16)
+                }
+                0x05 => {
+                    let product = i64::from(a as i16) * i64::from(b);
+                    (product, (product >> 16) as u16)
+                }
+                0x06 => {
+                    let product = i64::from(a) * i64::from(b as i16);
+                    (product, product as u16)
+                }
+                0x07 => {
+                    let product = i64::from(a as i16) * i64::from(b as i16);
+                    let clamped = product.clamp(i64::from(i16::MIN), i64::from(i16::MAX));
+                    (product << 16, clamped as u16)
+                }
+                _ => unreachable!("qualified vector partial product"),
+            };
+            Self::write_accumulator_lane(&mut self.accumulator, byte, accumulator);
+            result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
+        }
+        result
+    }
+
+    fn write_accumulator_lane(accumulator: &mut [[u8; 16]; 3], byte: usize, lane: i64) {
+        let [_, _, hi0, hi1, mid0, mid1, lo0, lo1] = lane.to_be_bytes();
+        accumulator[0][byte..byte + 2].copy_from_slice(&[hi0, hi1]);
+        accumulator[1][byte..byte + 2].copy_from_slice(&[mid0, mid1]);
+        accumulator[2][byte..byte + 2].copy_from_slice(&[lo0, lo1]);
     }
 
     fn add_sub(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> [u8; 16] {

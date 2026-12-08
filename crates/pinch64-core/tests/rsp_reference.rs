@@ -1655,9 +1655,9 @@ fn clipping_consumes_live_vcc_vco_and_vce_after_restore() {
 }
 
 #[test]
-fn fractional_vector_multiply_and_accumulate_restore_all_accumulator_slices() {
-    // Expected values follow SGI's RSP Programmer's Guide, pages 62–63,
-    // and the VMULF/VMULU and VMACF/VMACU edge behavior in n64-systemtest (196f542).
+fn vector_products_restore_all_accumulator_slices() {
+    // Expected values follow SGI's RSP Programmer's Guide, pp. 61–64,
+    // and the fractional and partial-product cases in nemu64-test (9a8b9f7).
     let left = [0x8000, 0x8000, 1, 1, 1, 0x7fff, 0xe000, 0x4000];
     let right = [
         0x8000, 0x7fff, 0x4000, 0xc000, 0xbfff, 0x7fff, 0xffff, 0x4000,
@@ -1714,6 +1714,63 @@ fn fractional_vector_multiply_and_accumulate_restore_all_accumulator_slices() {
         (1, 0, 2, [0xffff, 0, 1, 0, 0, 0x7ffe, 0, 0x2000], straight),
         (1, 10, 2, [0, 0, 1, 1, 1, 0x4000, 0, 0x2000], broadcast),
         (
+            4,
+            0,
+            1,
+            [0x4000, 0x3fff, 0, 0, 0, 0x3fff, 0xdfff, 0x1000],
+            [0x4000, 0x3fff, 0, 0, 0, 0x3fff, 0xdfff, 0x1000],
+        ),
+        (
+            5,
+            0,
+            2,
+            [0xc000, 0xc000, 0, 0, 0, 0x3fff, 0xe000, 0x1000],
+            [
+                0xffff_c000_0000,
+                0xffff_c000_8000,
+                0x4000,
+                0xc000,
+                0xbfff,
+                0x0000_3fff_0001,
+                0xffff_e000_2000,
+                0x0000_1000_0000,
+            ],
+        ),
+        (
+            6,
+            8,
+            2,
+            [0, 0, 0x8000, 0x8000, 0x8000, 0x8000, 0, 0],
+            [
+                0xffff_c000_0000,
+                0xffff_c000_0000,
+                0xffff_ffff_8000,
+                0xffff_ffff_8000,
+                0xffff_ffff_8000,
+                0xffff_c000_8000,
+                0xffff_9000_0000,
+                0xffff_e000_0000,
+            ],
+        ),
+        (
+            7,
+            0,
+            1,
+            [
+                0x7fff, 0x8000, 0x4000, 0xc000, 0xbfff, 0x7fff, 0x2000, 0x7fff,
+            ],
+            [
+                0x4000_0000_0000,
+                0xc000_8000_0000,
+                0x0000_4000_0000,
+                0xffff_c000_0000,
+                0xffff_bfff_0000,
+                0x3fff_0001_0000,
+                0x0000_2000_0000,
+                0x1000_0000_0000,
+            ],
+        ),
+        (
             8,
             0,
             1,
@@ -1739,8 +1796,9 @@ fn fractional_vector_multiply_and_accumulate_restore_all_accumulator_slices() {
             0x48c1_0000, // ctc2 r1, VCO
         ]);
         let accumulate = matches!(function, 8 | 9);
-        if accumulate {
-            words.push(vector_op(0, 0, 7, 1, 2)); // vmulf seeds the accumulator
+        if matches!(function, 4..=9) {
+            // VMUD overwrites this prior accumulator, whereas VMAC adds to it.
+            words.push(vector_op(0, 0, 7, 1, 2));
         }
         words.push(vector_op(function, element, destination, 1, 2));
         // Resume MAC with a nonzero accumulator in the snapshot.
