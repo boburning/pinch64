@@ -302,7 +302,7 @@ impl Si {
                         let range = layout
                             .range(address, RDRAM_BEAT_BYTES)
                             .expect("covered SI source beat");
-                        beat.copy_from_slice(&ram[range]);
+                        layout.copy_read(ram, range, beat);
                     }
                     let command = bytes[PIF_BYTES - 1];
                     let supported = match &self.joybus {

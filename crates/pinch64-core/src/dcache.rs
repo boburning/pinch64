@@ -87,13 +87,13 @@ impl DataCache {
             let physical_line = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
             let fill_range = layout.range(physical_line, LINE_BYTES)?;
             line.write_back(index, ram, layout);
+            let mut data = [0; LINE_BYTES];
+            layout.copy_read(ram, fill_range, &mut data);
             *line = DataLine {
                 valid: true,
                 dirty: false,
                 tag: physical.0 >> 12,
-                data: ram[fill_range]
-                    .try_into()
-                    .expect("checked data cache range"),
+                data,
             };
         }
         Some(line)

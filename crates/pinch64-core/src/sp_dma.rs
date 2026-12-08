@@ -121,16 +121,14 @@ impl SpDma {
         }
         active.ticks_to_beat = BEAT_TICKS;
         let sp = memory.dma_beat(self.current.sp);
-        let physical = layout
-            .range(
-                crate::PhysicalAddress(self.current.dram),
-                BEAT_BYTES as usize,
-            )
-            .map(|range| &mut dram[range]);
-        match (active.direction, physical) {
-            (Direction::ToSp, Some(physical)) => sp.copy_from_slice(physical),
+        let range = layout.range(
+            crate::PhysicalAddress(self.current.dram),
+            BEAT_BYTES as usize,
+        );
+        match (active.direction, range) {
+            (Direction::ToSp, Some(range)) => layout.copy_read(dram, range, sp),
             (Direction::ToSp, None) => sp.fill(0),
-            (Direction::ToRdram, Some(physical)) => physical.copy_from_slice(sp),
+            (Direction::ToRdram, Some(range)) => dram[range].copy_from_slice(sp),
             (Direction::ToRdram, None) => {}
         }
         self.current.sp = (self.current.sp & 0x1000) | ((self.current.sp + 8) & 0x0ff8);
