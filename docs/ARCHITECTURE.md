@@ -484,7 +484,15 @@ of each accumulator lane. VMULF saturates the destination to the signed
 past the signed range to 0xffff. VMACF and VMACU add the doubled signed
 product to the prior accumulator without a new rounding increment,
 wrap at 48 bits, and then apply the same signed or unsigned saturation.
-All four operations preserve VCO. VCE and the clip comparisons
+All four operations preserve VCO.
+
+VMUDL, VMUDM, VMUDN and VMUDH replace the accumulator with
+double-precision partial products. VMUDL keeps the upper half of the
+unsigned product in the low slice. VMUDM and VMUDN multiply a signed and
+an unsigned operand in opposite orders and return the middle or low
+slice respectively. VMUDH places the signed product in the high and
+middle slices and saturates the destination. These operations preserve
+the vector flags. VCE and the clip comparisons
 remain uncovered.
 
 LBV/LSV/LLV/LDV and SBV/SSV/SLV/SDV move one, two, four or eight
