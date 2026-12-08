@@ -1578,25 +1578,27 @@ hardware timing claim. PIPE_BUSY and START_GCLK span from the start of a
 transfer, including an empty one, to SYNC_FULL. CBUF_READY reads 1; before
 any transfer that value is extrapolated, as in ares, because the pinned
 cases show it only from a transfer's start on. TMEM_BUSY, CMD_BUSY and
-DMA_BUSY read 0 because the modeled work is finished. FREEZE defers the
-fetch of a started transfer until it clears. While FREEZE holds unfetched
-commands, a DPC_CURRENT or DPC_STATUS read stops: hardware may fetch ahead
-there, and how far is unqualified. For the same reason a START while an END
-waits behind the held transfer, an incremental END below the held end, a
-lower END for the waiting transfer, and an XBUS change stop. Guest stores
-and DMA writes into held command memory (RDRAM, or DMEM under XBUS) are not
-checked: the later fetch sees them, although hardware may have fetched
-earlier. FLUSH reads back as status bit 2. What it does is unqualified, so
-it may be set or kept only while the DPC is idle (no START latched, no
-transfer or command unfinished, PIPE_BUSY clear), and a START or END write
-while it is set stops. The guest stops before any effect on a DPC_CLOCK or
-busy-counter read, a write to DPC_CURRENT, DPC_CLOCK or a busy counter, a
-simultaneous set and clear, an END below CURRENT for an incremental transfer
-or below START for a new one, a transfer reaching outside the available
-memory, and byte, halfword, doubleword or unaligned accesses to the DPC
-window. Counter clears have no visible effect. A command whose remaining
-doublewords lie beyond DPC_END waits for a later transfer. Framed commands,
-with opcode lengths from [RDP commands rev.
+DMA_BUSY read 0 because the modeled work is finished. FREEZE defers command
+fetches, for a started transfer or a frozen extension, until it clears. The
+pinned cases observe PIPE_BUSY and START_GCLK only without FREEZE; their
+values for a frozen transfer extrapolate from that. While FREEZE holds
+unfetched commands, a DPC_CURRENT or DPC_STATUS read stops: hardware may
+fetch ahead there, and how far is unqualified. For the same reason a START
+while an END waits behind the held transfer, an incremental END below the
+held end, a lower END for the waiting transfer, and an XBUS change stop.
+Guest stores and DMA writes into held command memory (RDRAM, or DMEM under
+XBUS) are not checked: the later fetch sees them, although hardware may have
+fetched earlier. FLUSH reads back as status bit 2. What it does is
+unqualified, so it may be set or kept only while the DPC is idle (no START
+latched, no transfer or command unfinished, PIPE_BUSY clear), and a START or
+END write while it is set stops. The guest stops before any effect on a
+DPC_CLOCK or busy-counter read, a write to DPC_CURRENT, DPC_CLOCK or a busy
+counter, a simultaneous set and clear, an END below CURRENT for an
+incremental transfer or below START for a new one, a transfer reaching
+outside the available memory, and byte, halfword, doubleword or unaligned
+accesses to the DPC window. Counter clears have no visible effect. A command
+whose remaining doublewords lie beyond DPC_END waits for a later transfer.
+Framed commands, with opcode lengths from [RDP commands rev.
 5947](https://n64brew.dev/wiki/Reality_Display_Processor/Commands?oldid=5947),
 go to a host capture drained by `Machine::take_rdp_commands`. The capture
 never stalls the guest. Past 2^20 doublewords between drains it records

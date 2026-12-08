@@ -337,14 +337,14 @@ impl Dpc {
         // What FLUSH does is not qualified, so it is held only by an idle DPC: no
         // START latched, no transfer or command unfinished, PIPE_BUSY clear. Any
         // state it might discard or clear stops the write, and so does a START or
-        // END while it is set. END_PENDING implies an unfetched transfer.
+        // END while it is set. END_PENDING implies an unfetched transfer, and a
+        // partially fetched command keeps PIPE_BUSY set.
         let before = &self.cursor;
         if flush
             && (register != 0x0c
                 || before.start_pending
                 || before.current < before.run_end
-                || self.pipe_busy
-                || !self.partial.is_empty())
+                || self.pipe_busy)
         {
             return false;
         }

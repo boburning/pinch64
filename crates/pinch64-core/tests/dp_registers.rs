@@ -617,8 +617,8 @@ fn unqualified_controls_and_out_of_range_transfers_stop_before_effects() {
     flush_held.store(T1, 0x0c, 1 << 5);
     assert_unsupported_store(&flush_held, 0xffff_ffff_a410_000c);
 
-    // A flush might discard the fetched half of an unfinished command, here
-    // after a SYNC_FULL cleared PIPE_BUSY.
+    // A flush might discard the fetched half of an unfinished command. Its
+    // words set PIPE_BUSY again after the SYNC_FULL.
     let mut flush_partial = Program::new();
     flush_partial.commands(T0, 0x2000, &[SYNC_FULL, TEXTURE_RECTANGLE[0]]);
     flush_partial.store(T1, 0x00, 0x2000);
