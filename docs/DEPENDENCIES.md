@@ -875,6 +875,15 @@ sequence. This was a harness smoke run. The full sweep and upstream
 assembly tests were left unexecuted. The assembly test build names the
 `mipsel-linux-gnu` GCC, assembler, linker and objcopy.
 
+| Boundary | Evaluated behavior and remaining integration |
+| --- | --- |
+| Scheduling and exits | `JIT::CPU::run()` exposes `MODE_BREAK`, `MODE_DMA_READ` and `MODE_CHECK_FLAGS`, with no event/retirement budget argument. A two-word `08000000 00000000` loop did not yield within a one-second external timeout (124). Host timeouts are useful for probes. Guest scheduling needs a bounded retirement or cycle contract. |
+| DMA and status | From reset PC with external register storage, `24010007 40811000 0000000d` returned DMA-read at PC 8 with RD_LEN = 7 before BREAK. Replacing the MTC0 with `40811800` set WR_LEN to 7 and continued to BREAK in the standalone build. `24010002 40812000 24020063 0000000d` returned check-flags at PC 8 with HALT set and r2 unmodified. The standalone modes are useful probe boundaries. Pinch64 still needs shared CPU/RSP register behavior, ordered DMA read and write phases, interrupts, and RDP handoff. The Mupen-specific integration path has separate synchronous transfer and callback behavior. |
+| State and invalidation | `CPUState` exposes scalar/vector state, flags, accumulators, reciprocal input/output, PC and branch control. It also contains pointers to memory and external registers, scratch fields and dirty-code state. Canonical state needs its own explicit fields and memory visibility. The upstream IMEM scan and native block cache can be inspected through the external comparator. A guest restore must supply the guest bytes/state and rebuild all compiled artifacts. |
+| Debugging and tests | Reuse the raw runner and local trace for focused input comparisons. The fuzzer hashes the host CP2 representation after invoking shared vector functions directly. Those hashes and shared agreement do not provide independent guest flag/accumulator evidence. Derive focused expected fields before comparing them and use hardware observations where the contract is disputed. |
+
+#### Later guest comparisons
+
 Later guest comparisons used the same archive and the first CMake
 configuration above on Linux x86-64. They used CMake 4.2.3, G++ 15.2.0,
 GNU binutils 2.46 and glibc 2.43. The probes linked `libparallel-rsp.a`
@@ -886,29 +895,23 @@ guide, the pinned [n64-systemtest cases](https://github.com/lemmy-64/n64-systemt
 
 The [divider comparison](https://github.com/boburning/pinch64/pull/127)
 matched 23 readback words, PC and status. The generated Rust tables matched
-all 1,024 entries in the pinned ROM. A native Rust sweep also matched the
+all 1,024 entries in the pinned paraLLEl-RSP reciprocal table
+(`rsp_reciprocal_rom`). A native Rust sweep also matched the
 pinned nemu64-test arithmetic for every signed 16-bit input and 32 selected
 32-bit inputs for each of reciprocal and reciprocal square root. The guest
 fixture checks restoration with the high input or output still live.
 
 | Case | Comparator limit or result |
 | --- | --- |
-| [SP semaphore](https://github.com/boburning/pinch64/pull/107) | After clearing the semaphore and reading it twice, pinned Lightning returns 0 twice. Its RSP read path leaves the semaphore clear. The hardware test expects the first read to set the semaphore and the second read to return 1. |
-| [LFV element 1](https://github.com/boburning/pinch64/pull/131) | Pinned Lightning subtracts the selector for the first temporary lane. The pinned hardware test adds it. The discriminator reads `0xa0005880` from Lightning and `0xa0805880` from Pinch64. |
-| Byte stores at the end of DMEM | The pinned SLV, SHV, SFV, STV and SWV helpers omit byte masking for some addresses. The native probes keep those stores inside DMEM. Separate Pinch64 fixtures exercise bank crossing through canonical byte access for [SLV](https://github.com/boburning/pinch64/pull/102), [SHV](https://github.com/boburning/pinch64/pull/128) and [STV](https://github.com/boburning/pinch64/pull/129). The [SWV candidate](https://github.com/boburning/pinch64/pull/133) also tests the crossing. |
-| LWV instruction encoding | The Lightning decoder skips the operation and the pinned hardware test expects an unchanged vector. The unused upstream `RSP_LWV` helper performs a strided load. |
+| [SP semaphore](https://github.com/boburning/pinch64/pull/107) | After clearing the semaphore and reading it twice, pinned Lightning returns 0 twice. Its RSP read path leaves the semaphore clear. The hardware test expects the first read to return 0 and the second read to return 1. |
+| [LFV element 1](https://github.com/boburning/pinch64/pull/131) | Pinned Lightning subtracts the selector for the first temporary lane. The pinned hardware-test model adds it, but its fixture bytes equal their DMEM index, so both rules store the same bit and the hardware run does not decide between them. The discriminator reads `0xa0005880` from Lightning and `0xa0805880` from the #131 candidate. |
+| Byte stores at the end of DMEM | The pinned SLV, SHV, SFV, STV and SWV helpers omit the 12-bit DMEM address mask (`& 0xfff`) on some byte addresses. The native probes keep those stores inside DMEM. Separate Pinch64 fixtures exercise bank crossing through canonical byte access for [SLV](https://github.com/boburning/pinch64/pull/102), [SHV](https://github.com/boburning/pinch64/pull/128) and [STV](https://github.com/boburning/pinch64/pull/129). The [SWV candidate](https://github.com/boburning/pinch64/pull/133) also tests the crossing. |
+| [LWV instruction encoding](https://github.com/boburning/pinch64/pull/133) | The Lightning decoder skips the operation and the pinned hardware test expects an unchanged vector. The unused upstream `RSP_LWV` helper performs a strided load. |
 
 The probes cover instruction results and selected exits. Separate native
 Pinch64 cases cover snapshot replay. Physical N64 execution, RSP scheduling,
 SP DMA timing, and command delivery still need evidence. The existing decision to use
 paraLLEl-RSP as an external comparator applies to this revision.
-
-| Boundary | Evaluated behavior and remaining integration |
-| --- | --- |
-| Scheduling and exits | `JIT::CPU::run()` exposes `MODE_BREAK`, `MODE_DMA_READ` and `MODE_CHECK_FLAGS`, with no event/retirement budget argument. A two-word `08000000 00000000` loop did not yield within a one-second external timeout (124). Host timeouts are useful for probes. Guest scheduling needs a bounded retirement or cycle contract. |
-| DMA and status | From reset PC with external register storage, `24010007 40811000 0000000d` returned DMA-read at PC 8 with RD_LEN = 7 before BREAK. Replacing the MTC0 with `40811800` set WR_LEN to 7 and continued to BREAK in the standalone build. `24010002 40812000 24020063 0000000d` returned check-flags at PC 8 with HALT set and r2 unmodified. The standalone modes are useful probe boundaries. Pinch64 still needs shared CPU/RSP register behavior, ordered DMA read and write phases, interrupts, and RDP handoff. The Mupen-specific integration path has separate synchronous transfer and callback behavior. |
-| State and invalidation | `CPUState` exposes scalar/vector state, flags, accumulators, reciprocal input/output, PC and branch control. It also contains pointers to memory and external registers, scratch fields and dirty-code state. Canonical state needs its own explicit fields and memory visibility. The upstream IMEM scan and native block cache can be inspected through the external comparator. A guest restore must supply the guest bytes/state and rebuild all compiled artifacts. |
-| Debugging and tests | Reuse the raw runner and local trace for focused input comparisons. The fuzzer hashes the host CP2 representation after invoking shared vector functions directly. Those hashes and shared agreement do not provide independent guest flag/accumulator evidence. Derive focused expected fields before comparing them and use hardware observations where the contract is disputed. |
 
 The evaluated static libraries include C++ RSP decoder/JIT, disassembler,
 scalar and vector helpers and C GNU Lightning objects from
