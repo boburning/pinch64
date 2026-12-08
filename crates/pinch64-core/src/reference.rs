@@ -69,10 +69,14 @@ impl Machine {
             InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
             InstructionFlow::Redirect(target) => (target, None),
             InstructionFlow::GeneralException { code, exit } => {
-                self.cop0
+                let cop0 = self
+                    .cop0
                     .as_mut()
-                    .expect("exception instructions require COP0")
-                    .enter_general_exception(&self.cpu, code);
+                    .expect("exception instructions require COP0");
+                if exit == ExecutionExit::Cop1UnusableDelivered {
+                    cop0.set_cop1_error();
+                }
+                cop0.enter_general_exception(&self.cpu, code);
                 self.cpu.pc = Cop0::GENERAL_VECTOR;
                 self.cpu.delay_slot = None;
                 return Err(exit);
@@ -163,6 +167,7 @@ impl Machine {
             0x0e => base ^ u64::from(immediate),
             0x0f if rs == 0 => sign_extend_word(u32::from(immediate) << 16),
             0x10 => return self.cop0_instruction(instruction, rt, unsupported),
+            0x11 => return self.cop1_instruction(instruction, rt, target, unsupported),
             0x14 => return self.conditional_branch(base == target, true, signed, unsupported),
             0x15 => return self.conditional_branch(base != target, true, signed, unsupported),
             0x16 if rt == 0 => {
@@ -283,6 +288,32 @@ impl Machine {
                 return Ok(InstructionFlow::Redirect(cop0.exception_return()));
             }
             _ if cop0.tlb.execute(instruction) => {}
+            _ => return Err(unsupported),
+        }
+        Ok(InstructionFlow::Sequential)
+    }
+
+    fn cop1_instruction(
+        &mut self,
+        instruction: u32,
+        rt: usize,
+        value: u64,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let cop0 = self.cop0.as_ref().ok_or(unsupported)?;
+        if !cop0.cop1_usable() {
+            return Ok(InstructionFlow::GeneralException {
+                code: 11,
+                exit: ExecutionExit::Cop1UnusableDelivered,
+            });
+        }
+        let full = cop0.full_fpr_width();
+        let fs = ((instruction >> 11) & 31) as usize;
+        match instruction & 0xffe0_07ff {
+            0x4400_0000 => self.write_register(rt, sign_extend_word(self.cop1.read_word(fs, full))),
+            0x4420_0000 => self.write_register(rt, self.cop1.read_doubleword(fs, full)),
+            0x4480_0000 => self.cop1.write_word(fs, full, value as u32),
+            0x44a0_0000 => self.cop1.write_doubleword(fs, full, value),
             _ => return Err(unsupported),
         }
         Ok(InstructionFlow::Sequential)

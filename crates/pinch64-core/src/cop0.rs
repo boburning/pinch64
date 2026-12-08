@@ -41,10 +41,13 @@ impl Cop0 {
     const REFILL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0000);
     const IE: u32 = 1;
     const EXL: u32 = 1 << 1;
+    const CU1: u32 = 1 << 29;
+    const FR: u32 = 1 << 26;
     const INTERRUPT_MASK: u32 = 0xff << 8;
     const SOFTWARE_PENDING: u32 = 3 << 8;
     const TIMER_PENDING: u32 = 1 << 15;
     const BD: u32 = 1 << 31;
+    const CE: u32 = 3 << 28;
     const EXC_CODE: u32 = 0x1f << 2;
     const CONTEXT_PTE_BASE: u64 = !0x007f_ffff;
     const XCONTEXT_PTE_BASE: u64 = !0x0000_0001_ffff_ffff;
@@ -83,7 +86,9 @@ impl Cop0 {
                 self.compare = value;
                 self.cause &= !Self::TIMER_PENDING;
             }
-            12 if value & !(Self::IE | Self::EXL | Self::INTERRUPT_MASK) == 0 => {
+            12 if value & !(Self::CU1 | Self::FR | Self::IE | Self::EXL | Self::INTERRUPT_MASK)
+                == 0 =>
+            {
                 self.status = value;
             }
             13 => {
@@ -97,6 +102,18 @@ impl Cop0 {
             _ => return self.tlb.write_word(register, source),
         }
         true
+    }
+
+    pub(crate) fn cop1_usable(&self) -> bool {
+        self.status & Self::CU1 != 0
+    }
+
+    pub(crate) fn full_fpr_width(&self) -> bool {
+        self.status & Self::FR != 0
+    }
+
+    pub(crate) fn set_cop1_error(&mut self) {
+        self.cause = (self.cause & !Self::CE) | (1 << 28);
     }
 
     pub(crate) fn interrupt_ready(&self) -> bool {
