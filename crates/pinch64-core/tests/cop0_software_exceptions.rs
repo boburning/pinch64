@@ -184,7 +184,7 @@ fn syscall_and_breakpoint_have_distinct_codes_and_keep_nested_delay_slot_restart
 }
 
 #[test]
-fn uncovered_encodings_and_legacy_software_exceptions_remain_before_effect() {
+fn legacy_software_exceptions_and_reserved_encodings_remain_before_effect() {
     let assert_unsupported = |mut machine: Machine, word| {
         assert_eq!(run(&mut machine, 3).retired, 3);
         let digest = machine.state_digest();
@@ -197,10 +197,14 @@ fn uncovered_encodings_and_legacy_software_exceptions_remain_before_effect() {
         );
         assert_eq!(machine.state_digest(), digest);
     };
-    for word in [0x0022_0035, 0x042d_0000] {
-        assert_unsupported(load(&[word], &READ_COP0, [0, 0]), word);
-    }
-    for word in [SYSCALL, BREAK, 0x0022_0034, 0x042c_0000] {
+    for word in [
+        SYSCALL,
+        BREAK,
+        0x0022_0034,
+        0x042c_0000,
+        0x0022_0035,
+        0x042d_0000,
+    ] {
         let bytes = image(&[word], &[], [0, 0]);
         let entry = VirtualAddress(ENTRY);
         for machine in [

@@ -100,6 +100,10 @@ pub enum ExecutionExit {
     SoftwareExceptionDelivered {
         exception: SoftwareException,
     },
+    /// A reserved encoding selected the general vector without retiring.
+    ReservedInstructionDelivered {
+        word: u32,
+    },
     /// COP0 recorded the translation fault and selected its exception vector.
     /// The faulting instruction did not retire. Resume with a new run request.
     TlbFaultDelivered {
