@@ -590,8 +590,11 @@ to zero. Instruction-cache Index Load Tag packs the indexed physical
 tag into bits 27:8 and puts validity in bit 7. Index Store Tag sets the
 indexed tag and uses the high PState bit as validity. PState 00 and 01
 read back as 00, and 10 and 11 read back as 10. It retains the indexed
-instruction bytes and ignores reserved fields. Index Invalidate
-and Hit Invalidate retain the tag and bytes while clearing validity.
+instruction bytes and ignores reserved fields. Index Invalidate stores the
+translated operand's physical tag and clears validity, including when
+the selected line is already invalid. Hit Invalidate clears validity
+only on a matching tag and preserves the tag. Both keep the line bytes.
+See the [pinned I-cache invalidation cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L1255-L1340).
 Index tag operations translate as loads, select the virtual index
 without comparing physical tags, and accept cacheable operands. The
 behavior of 01 and 11 follows the pinned directed expectations for the

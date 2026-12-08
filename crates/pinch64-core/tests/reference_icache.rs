@@ -360,10 +360,57 @@ fn cop0_cache_tag_registers_preserve_the_vr4300_transfer_widths() {
 }
 
 #[test]
+fn instruction_index_invalidate_retags_cold_and_previously_invalid_lines() {
+    // Pinned Nemu InstructionCacheIndexInvalidate distinguishes a
+    // mismatched physical tag from the Hit Invalidate operation.
+    let before = [
+        SETUP.as_slice(),
+        &[
+            0x250b_4000, // addiu t3, t0, $4000, same index and different PFN
+            0xbd60_0000, // cache Index_Invalidate_I, 0(t3), cold
+            0xbd04_0000, // cache Index_Load_Tag_I, 0(t0)
+            0x4004_e000, // mfc0 a0, TagLo, PFN 6 invalid
+            0xbd14_0000, // cache Fill_I, 0(t0), PFN 2 valid
+            0xbd70_0000, // cache Hit_Invalidate_I, 0(t3), mismatch
+            0xbd64_0000, // cache Index_Load_Tag_I, 0(t3)
+            0x4005_e000, // mfc0 a1, TagLo, PFN 2 still valid
+            0xbd60_0000, // cache Index_Invalidate_I, 0(t3), mismatch
+            0xbd04_0000, // cache Index_Load_Tag_I, 0(t0)
+            0x4006_e000, // mfc0 a2, TagLo, PFN 6 invalid
+        ],
+    ]
+    .concat();
+    let after = [
+        0xbd00_0000, // cache Index_Invalidate_I, 0(t0), line already invalid
+        0xbd64_0000, // cache Index_Load_Tag_I, 0(t3)
+        0x4007_e000, // mfc0 a3, TagLo, PFN 2 invalid
+    ];
+    let mut machine = load(&[before.as_slice(), &after].concat(), 0x3402_1111);
+    assert_eq!(
+        run(&mut machine, None, before.len() as u64).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let cpu = machine.observe_cpu();
+    for (register, expected) in [(4, 0x600), (5, 0x280), (6, 0x600)] {
+        assert_eq!(cpu.register(register), Some(expected), "r{register}");
+    }
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        assert_eq!(
+            run(candidate, None, after.len() as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        assert_eq!(candidate.observe_cpu().register(7), Some(0x200));
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
 fn icache_tag_operations_keep_the_index_payload_and_restore_invalid_lines() {
     // NEC CACHE Index operations use the virtual index, and move the
-    // tag with neither fill nor writeback. Nemu's pinned I-cache probe
-    // expects Index Invalidate to preserve the PFN while clearing PState.
+    // tag with neither fill nor writeback. Nemu's pinned probe expects
+    // Index Invalidate to latch the operand's PFN and clear PState.
     let before = [
         SETUP.as_slice(),
         &[
@@ -406,7 +453,7 @@ fn icache_tag_operations_keep_the_index_payload_and_restore_invalid_lines() {
         ExecutionExit::BudgetExhausted
     );
     assert_eq!(machine.observe_cpu().register(4), Some(0x280));
-    assert_eq!(machine.observe_cpu().register(5), Some(0x200));
+    assert_eq!(machine.observe_cpu().register(5), Some(0x600));
     assert_eq!(
         machine.observe_word(PhysicalAddress(0x2000)),
         Some(0x3402_2222)

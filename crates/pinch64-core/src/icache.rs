@@ -78,14 +78,9 @@ impl InstructionCache {
         self.lines[Self::index(address)] = line;
     }
 
-    pub(crate) fn invalidate(
-        &mut self,
-        address: VirtualAddress,
-        physical: PhysicalAddress,
-        index_only: bool,
-    ) {
+    pub(crate) fn hit_invalidate(&mut self, address: VirtualAddress, physical: PhysicalAddress) {
         let line = &mut self.lines[Self::index(address)];
-        if index_only || line.tag == Self::tag(physical) {
+        if line.tag == Self::tag(physical) {
             line.valid = false;
         }
     }
