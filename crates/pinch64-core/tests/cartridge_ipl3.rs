@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    CartridgeImage, ExecutionExit, GuestTime, Ipl3BootError, Machine, PhysicalAddress, RunReport,
-    RunRequest, VirtualAddress,
+    CartridgeImage, ExecutionExit, GuestTime, Ipl3BootError, Machine, PhysicalAddress, RdpOutput,
+    RunReport, RunRequest, VirtualAddress,
 };
 
 const LIBDRAGON: &[u8; 4096] = include_bytes!("fixtures/libdragon-ipl3-compat.z64");
@@ -1324,4 +1324,136 @@ fn production_ipl3_dispatches_the_cpu_clocked_rsp_interrupt_and_replays_eret() {
         assert_eq!(cpu.register(23), Some(0x401)); // ERET cleared EXL
     }
     assert_eq!(live.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn production_ipl3_finishes_a_held_store_tick_exactly_as_an_unheld_one() {
+    // A CPU-clocked RSP logs SP_DRAM_ADDR (COP0 $1) into a DMEM ring while an SP
+    // DMA advances it every second tick and the guest submits two RDP commands
+    // that the host seeded at the payload's entry. The rendered list ends with
+    // FILL_RECTANGLE, which waits for the host; the reference list ends with
+    // SET_FILL_COLOR, which does not. The program then clears the list, so after
+    // completion the machines differ only if the rest of the store's tick
+    // (timers, devices, DMA and then the RSP clock) ran differently. The RSP
+    // loop spans nine CPU ticks and DMA beats two, so a host-seeded skip into a
+    // NOP sled puts the END store at each of the eighteen relative phases. That
+    // the tail waits for the renderer is pinned by `dp_registers`.
+    const SEGMENT: u64 = 0xffff_ffff_8000_2400;
+    const LIST: u32 = 0x0010_0000;
+    const PHASES: u32 = 18;
+    let mut words = vec![
+        0x0000_000d, // trap before the ELF entry
+        0x3c08_a404, // t0 = SP registers
+        0x3c09_a408, // t1 = SP_PC
+        0x3c0d_a400, // t5 = DMEM and IMEM
+        0x240b_0040, // t3 = 64 IMEM words
+        0xada0_1000, // sw zero, IMEM(t5)
+        0x25ad_0004,
+        0x256b_ffff,
+        0x1560_fffc, // loop while t3 != 0
+        0x0000_0000,
+        0x3c0d_a400, // t5 = DMEM and IMEM again
+    ];
+    // RSP: r2 = 0; loop: mfc0 r1, SP_DRAM_ADDR; sw r1, 0(r2); r2 = r2 + 4 & 0x3fc.
+    let rsp = [
+        0x2402_0000,
+        0x4001_0800,
+        0xac41_0000,
+        0x2442_0004,
+        0x3042_03fc,
+        0x0800_0001, // j 4
+        0x0000_0000,
+    ];
+    for (index, word) in rsp.into_iter().enumerate() {
+        words.extend([
+            0x3c0b_0000 | word >> 16,         // lui t3
+            0x356b_0000 | (word & 0xffff),    // ori t3
+            0xadab_1000 | (4 * index as u32), // sw t3, IMEM(t5)
+        ]);
+    }
+    words.extend([
+        0xad20_0000, // SP_PC = 0
+        0x340b_0800,
+        0xad0b_0000, // SP_MEM_ADDR = DMEM $800, clear of the log
+        0x3c0b_0020,
+        0xad0b_0004, // SP_DRAM_ADDR = 0x200000
+        0x340b_03ff,
+        0xad0b_0008, // SP_RD_LEN: 1 KiB into DMEM
+        0x3c0e_a010, // t6 = the list, uncached
+        0x8dd8_0020, // t8 = the seeded skip, in bytes
+        0x3c0f_a410, // t7 = DPC registers
+        0x3c0b_0010,
+        0xadeb_0000, // DPC_START = LIST
+        0x356b_0010, // t3 = LIST + 16
+        0x340a_0005, // CLR_HALT | CLR_BROKE
+        0xad0a_0010, // release the RSP
+    ]);
+    let sled = SEGMENT as u32 + 4 * (words.len() as u32 + 5);
+    words.extend([
+        0x3c19_0000 | sled >> 16,      // lui t9
+        0x3739_0000 | (sled & 0xffff), // ori t9
+        0x0338_c821,                   // addu t9, t9, t8
+        0x0320_0008,                   // jr t9
+        0x0000_0000,
+    ]);
+    words.extend([0; PHASES as usize]);
+    words.extend([
+        0xadeb_0004, // DPC_END
+        0xadc0_0000, // clear the list
+        0xadc0_0004,
+        0xadc0_0008,
+        0xadc0_000c,
+    ]);
+    let finished = VirtualAddress(SEGMENT + 4 * words.len() as u64);
+    words.push(0x0000_000d);
+    let mut rom = production_ipl3_rom(&words);
+    rom[0x3e] = b'E';
+    let mut booted =
+        Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+    assert!(booted.set_rdp_output(RdpOutput::Host));
+    let entry = booted.run(RunRequest {
+        stop_at: Some(VirtualAddress(SEGMENT + 4)),
+        instruction_budget: 2_000_000,
+        event_at: None,
+    });
+    assert_eq!(entry.exit, ExecutionExit::ReachedPc);
+    let at_entry = booted.snapshot();
+    let start = |last: u32, skip: u32| {
+        let mut machine = Machine::new(VirtualAddress(0));
+        machine.restore(&at_entry);
+        let mut seed = [0u32; 9];
+        seed[..4].copy_from_slice(&[0x3700_0000, 0x1234_5678, last, 0]);
+        seed[8] = 4 * skip;
+        for (index, byte) in seed.iter().flat_map(|word| word.to_be_bytes()).enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(LIST + index as u32), byte)
+                .unwrap();
+        }
+        machine
+    };
+    let run = |machine: &mut Machine| {
+        machine.run(RunRequest {
+            stop_at: Some(finished),
+            instruction_budget: 2_000_000,
+            event_at: None,
+        })
+    };
+    for skip in 0..PHASES {
+        let mut rendered = start(0x3605_0028, skip);
+        let held = run(&mut rendered);
+        assert_eq!(held.exit, ExecutionExit::RdpOutputPending, "skip {skip}");
+        rendered.complete_rdp(&[]).unwrap();
+        let rest = run(&mut rendered);
+        assert_eq!(rest.exit, ExecutionExit::ReachedPc, "skip {skip}");
+
+        let mut reference = start(0x3700_0000, skip);
+        let straight = run(&mut reference);
+        assert_eq!(straight.exit, ExecutionExit::ReachedPc, "skip {skip}");
+        assert_eq!(held.retired + rest.retired, straight.retired, "skip {skip}");
+        assert_eq!(
+            rendered.state_digest(),
+            reference.state_digest(),
+            "skip {skip}"
+        );
+    }
 }
