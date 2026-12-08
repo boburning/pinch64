@@ -11,6 +11,7 @@ mod cartridge;
 mod cop0;
 mod diagnostic;
 mod execution;
+mod ipl2_checksum;
 mod m1;
 mod machine;
 mod pi;

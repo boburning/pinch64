@@ -59,6 +59,7 @@ fn cartridge_inspection_normalizes_dump_order_and_identifies_revision() {
         assert!(text.contains("Header entry 0x80000400\n"));
         assert!(text.contains("Game code 4e5a5445\n"));
         assert!(text.contains("Version 7\n"));
+        assert!(text.contains("IPL2 checksum (CIC 6102/7101) 1636fed6ff8c (mismatch)\n"));
         assert!(text.contains("332a055b0ae49ffe12afc09f5f70e4410ca679ca173a7906ed900c9669585cb1"));
     }
 
@@ -68,6 +69,23 @@ fn cartridge_inspection_normalizes_dump_order_and_identifies_revision() {
     let text = String::from_utf8(revised.stdout).unwrap();
     assert!(text.contains("Version 8\n"));
     assert!(text.contains("494f35f1311a2b19467fd2f94012a27d567dda1d61f8e27e24ccc937688e3ae2"));
+
+    // A changed header or payload outside the IPL3 window preserves the
+    // bootcode checksum. The first and last bytes inside the window affect it.
+    for (name, position, expected) in [
+        ("header.rom", 0x20, "1636fed6ff8c"),
+        ("payload.rom", 0x1000, "1636fed6ff8c"),
+        ("first-ipl3-byte.rom", 0x40, "c868c42d4a70"),
+        ("last-ipl3-byte.rom", 0xfff, "790a24642c16"),
+    ] {
+        let mut changed = image.clone();
+        changed[position] ^= 1;
+        let result = inspect(name, &changed);
+        assert!(result.status.success());
+        assert!(String::from_utf8(result.stdout).unwrap().contains(&format!(
+            "IPL2 checksum (CIC 6102/7101) {expected} (mismatch)\n"
+        )));
+    }
 
     let mut halfword_dump = image[..0x1002].to_vec();
     for pair in halfword_dump.as_chunks_mut::<2>().0 {
