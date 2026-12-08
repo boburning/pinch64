@@ -891,6 +891,9 @@ These reads use the same nominal write buffers, deadlines and interrupt
 as ROM-to-RDRAM DMA. See the
 [PI open-bus rule](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761#Open_bus_behavior)
 and [pinned ares DMA comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp).
+PI_RD_LEN can likewise transfer from aligned RDRAM to one of these
+unpopulated windows. The transfer advances its nominal PI cursors and
+raises the completion IRQ. The external writes have no recipient.
 Physical PI timing remains outside this profile.
 
 The cartridge direct profile supplies the base console's zeroed 4 MiB of
@@ -1253,7 +1256,8 @@ cursors (BE u32 each), idle length readback, the completion and error
 flags, and a pending-transfer flag (one byte each). A pending transfer
 appends its direction (one byte, ROM to RDRAM = 0, SRAM to RDRAM = 1,
 RDRAM to SRAM = 2, FlashRAM to RDRAM = 3, RDRAM to flash page buffer = 4,
-unpopulated PI window to RDRAM = 5), remaining requested bytes and
+unpopulated PI window to RDRAM = 5, RDRAM to unpopulated PI window = 6),
+remaining requested bytes and
 current buffer's fetched and published byte counts (BE u32 each), the start
 retirement coordinate and the cumulative deadline in half CPU ticks
 (BE u64 each). Direction 5 appends its current open-bus latch (BE u16).
