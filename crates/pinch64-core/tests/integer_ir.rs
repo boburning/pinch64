@@ -224,3 +224,121 @@ fn uncovered_encodings_and_precise_exception_fallback_keep_reference_effects() {
     assert_eq!(ir.observe_cpu().pc, VirtualAddress(0xffff_ffff_8000_0180));
     assert_eq!(ir.state_digest(), reference.state_digest());
 }
+
+#[test]
+fn runs_wrapping_word_arithmetic_with_full_width_sources() {
+    // NEC U10504EJ7V0UM00 pp. 373–374 and 514 describe wrap and
+    // sign-extension. Pinned Nemu arithmetic cases establish the result on
+    // VR4300 inputs whose high words are not sign-extensions.
+    let words = [
+        0x3c08_a000, // lui t0, $a000
+        0x3508_1200, // ori t0, t0, $1200
+        0xdd09_0000, // ld t1, 0(t0)
+        0xdd0a_0008, // ld t2, 8(t0)
+        0xdd0b_0010, // ld t3, 16(t0)
+        0xdd0c_0018, // ld t4, 24(t0)
+        0x2530_0001, // addiu s0, t1, 1
+        0x2551_ffff, // addiu s1, t2, -1
+        0x012b_9021, // addu s2, t1, t3
+        0x018b_9821, // addu s3, t4, t3
+        0x014b_a023, // subu s4, t2, t3
+        0x000b_a823, // subu s5, zero, t3
+        0x0140_b021, // addu s6, t2, zero (still sign-extends)
+        0x2577_8000, // addiu s7, t3, -32768
+        0x254a_ffff, // addiu t2, t2, -1
+        0x012b_5823, // subu t3, t1, t3
+        0x012b_0021, // addu zero, t1, t3
+        0x012a_0023, // subu zero, t1, t2
+    ];
+    let mut bytes = encode(&words);
+    bytes.resize(0x200, 0);
+    for operand in [
+        0x1122_3344_7fff_ffffu64,
+        0xfedc_ba98_8000_0000,
+        0xaabb_ccdd_0000_0001,
+        0x0102_0304_ffff_ffff,
+    ] {
+        bytes.extend(operand.to_be_bytes());
+    }
+    let mut reference = Machine::load_kernel_test_program(LOAD, ENTRY, &bytes).unwrap();
+    let mut ir = Machine::new(VirtualAddress(0));
+    ir.restore(&reference.snapshot());
+    let bounds = request(words.len() as u64);
+    let result = ir.run_integer_ir(bounds);
+    assert_eq!(result.run, reference.run(bounds));
+    assert_eq!(result.run.exit, ExecutionExit::BudgetExhausted);
+    let cpu = ir.observe_cpu();
+    assert_eq!(cpu.register(0), Some(0));
+    assert_eq!(cpu.register(10), Some(0x7fff_ffff));
+    assert_eq!(cpu.register(11), Some(0x7fff_fffe));
+    assert_eq!(
+        &cpu.registers()[16..24],
+        &[
+            0xffff_ffff_8000_0000,
+            0x7fff_ffff,
+            0xffff_ffff_8000_0000,
+            0,
+            0x7fff_ffff,
+            u64::MAX,
+            0xffff_ffff_8000_0000,
+            0xffff_ffff_ffff_8001,
+        ]
+    );
+    assert_eq!(ir.state_digest(), reference.state_digest());
+    assert_eq!(result.ir_retired, words.len() as u64 - 4);
+}
+
+#[test]
+fn wrapping_word_arithmetic_preserves_portable_and_exception_fallback() {
+    for (word, expected) in [
+        (
+            0x2530_0001,
+            ExecutionExit::UnsupportedInstruction { word: 0x2530_0001 },
+        ), // ADDIU
+        (
+            0x012a_8021,
+            ExecutionExit::UnsupportedInstruction { word: 0x012a_8021 },
+        ), // ADDU
+        (
+            0x012a_8023,
+            ExecutionExit::UnsupportedInstruction { word: 0x012a_8023 },
+        ), // SUBU
+        (
+            0x012a_8061,
+            ExecutionExit::UnsupportedInstruction { word: 0x012a_8061 },
+        ), // ADDU with nonzero shift field
+        (0x2130_0001, ExecutionExit::ArithmeticOverflowDelivered), // ADDI
+        (0x012a_8020, ExecutionExit::ArithmeticOverflowDelivered), // ADD
+    ] {
+        let words = [
+            0x3c08_a000, // lui t0, $a000
+            0x3508_1200, // ori t0, t0, $1200
+            0xdd09_0000, // ld t1, 0(t0)
+            0x340a_0001, // ori t2, zero, 1
+            word,
+        ];
+        let mut bytes = encode(&words);
+        bytes.resize(0x200, 0);
+        bytes.extend(0x1122_3344_7fff_ffffu64.to_be_bytes());
+        let mut reference = match expected {
+            ExecutionExit::ArithmeticOverflowDelivered => {
+                Machine::load_kernel_test_program(LOAD, ENTRY, &bytes).unwrap()
+            }
+            _ => Machine::load_test_program(LOAD, ENTRY, &bytes).unwrap(),
+        };
+        let mut ir = Machine::new(VirtualAddress(0));
+        ir.restore(&reference.snapshot());
+        let result = ir.run_integer_ir(request(6));
+        assert_eq!(result.run, reference.run(request(6)));
+        assert_eq!(
+            result.run,
+            RunReport {
+                exit: expected,
+                retired: 4
+            }
+        );
+        assert_eq!(result.ir_retired, 3);
+        assert_eq!(ir.observe_cpu().register(16), Some(0));
+        assert_eq!(ir.state_digest(), reference.state_digest());
+    }
+}
