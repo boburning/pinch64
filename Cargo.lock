@@ -309,6 +309,7 @@ name = "pinch64-rdp"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "pinch64-core",
 ]
 
 [[package]]

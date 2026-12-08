@@ -447,6 +447,19 @@ repository change.
 - Two first drafts failed where they encoded an undocumented or conflicting
   claim; the fixtures were narrowed and the questions are listed below. The
   failures show that the comparisons detect output differences.
+- Guest-submission fixtures (`tests/guest_submission.rs`, a dev-dependency on
+  `pinch64-core`) run a cartridge test program that points DPC_START and
+  DPC_END at a recorded command list. They feed the machine's command capture
+  to the renderer unchanged. The capture must equal the submitted words.
+  DPC_CURRENT must equal DPC_END, MI_INTR must show DP, and DPC_STATUS must
+  clear every bit that Interface rev. 5765 documents; CBUF_READY and DMA_BUSY
+  are undocumented and unasserted. The renderer's RDRAM must hold the FILL
+  rectangle's inclusive edges and alternating halves, with sentinel guard rows.
+  A second fixture frames one command per opcode, with and without bits 63:62
+  set, padded to `command_doublewords`; the machine's capture must equal those
+  128 commands word for word. Both tables derive from the same N64brew page,
+  so that check shows agreement between the two framers, not hardware
+  behavior.
 
 **Reused upstream facilities.** Evaluated by building upstream `1cecd04` with its
 own CMake and submodules (Granite `cf71dee71fb00110749a9a3fcbd87b0297e49b6a`,
@@ -492,13 +505,15 @@ standalone subset Pinch64 compiles.
 
 **Open gaps for M2-05.**
 
-- *Machine integration.* `pinch64-core` has no DP command registers, XBUS/DMEM
-  command source, MI DP interrupt or RDP completion event. Its RAM is in guest
-  byte order, while upstream addresses RDRAM as little-endian 32-bit words
-  (guest byte `a` at host byte `a ^ 3`; the crate builds only for little-endian
-  hosts). Zero-copy import needs
-  a canonical word layout or an explicit copy at synchronization points; the
-  crate keeps the upstream layout private and exposes guest byte order.
+- *Machine integration.* `pinch64-core` frames guest commands through its DPC
+  registers and raises the MI DP interrupt at SYNC_FULL (#269), but no session
+  renders that capture yet, and RDP output does not reach the machine's RDRAM
+  ([proposal](https://github.com/boburning/pinch64/issues/30#issuecomment-7522159511)).
+  The machine's RAM is in guest byte order, while upstream addresses RDRAM as
+  little-endian 32-bit words (guest byte `a` at host byte `a ^ 3`; the crate
+  builds only for little-endian hosts). Zero-copy import needs a canonical word
+  layout or an explicit copy at synchronization points; the crate keeps the
+  upstream layout private and exposes guest byte order.
 - *State.* Upstream keeps RDP state (other modes, combiner, tiles, scissor,
   colors) inside `CommandProcessor` without a serialization API. TMEM and hidden
   RDRAM are readable buffers; `Rdp::tmem` reads TMEM, but nothing writes it back
