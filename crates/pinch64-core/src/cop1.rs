@@ -53,6 +53,16 @@ impl Cop1 {
         self.registers[Self::location(register, full).0] = value;
     }
 
+    pub(crate) fn move_register(&mut self, destination: usize, source: usize, full: bool) {
+        // With FR clear, the source uses the even alias and the destination
+        // still addresses its own entire raw register.
+        self.registers[destination] = self.read_doubleword(source, full);
+    }
+
+    pub(crate) fn condition(&self) -> bool {
+        self.fcsr & (1 << 23) != 0
+    }
+
     pub(crate) fn registers(&self) -> &[u64; 32] {
         &self.registers
     }
