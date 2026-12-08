@@ -312,6 +312,18 @@ cargo test --locked -p pinch64-core --test cartridge_ipl3 \
   authentic_cartridge_guest_reads_committed_sram_after_cold_restart
 ```
 
+The native test `production_ipl3_guest_reads_programmed_flashram_after_cold_restart`
+boots the production IPL3 with an authored ELF that programs the declared
+byte-addressed FlashRAM. The guest observes busy and completion status and
+programs only the selected record bytes. A fresh authenticated launch
+imports the caller's committed contents, recovers the record through PI and
+skips programming.
+
+```sh
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  production_ipl3_guest_reads_programmed_flashram_after_cold_restart
+```
+
 ## Performance and automatic quality
 
 ### Development targets and release qualification

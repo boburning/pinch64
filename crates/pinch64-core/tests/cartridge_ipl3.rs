@@ -236,8 +236,7 @@ fn verified_cartridge_enters_and_executes_the_guest_ipl3_from_dmem() {
     }
 }
 
-#[test]
-fn production_ipl3_loads_and_executes_a_big_endian_mips_elf() {
+fn production_ipl3_rom(payload: &[u32]) -> Vec<u8> {
     // Libdragon scans 256-byte-aligned ROM locations for the ELF. Leave
     // earlier aligned locations empty to exercise that search.
     let mut rom = include_bytes!("fixtures/libdragon-ipl3-prod.z64").to_vec();
@@ -258,13 +257,14 @@ fn production_ipl3_loads_and_executes_a_big_endian_mips_elf() {
         0x0001_0000, // one program header, no section header entry size
         0,           // no section headers
     ];
+    let payload_size = size_of_val(payload) as u32;
     let program_header = [
         1u32,        // PT_LOAD
         0x100,       // segment offset from ELF start
         0x8000_2400, // virtual and physical load addresses
         0x8000_2400,
-        20, // file and memory sizes
-        20,
+        payload_size, // file and memory sizes
+        payload_size,
         5,     // executable and readable
         0x100, // segment alignment
     ];
@@ -275,19 +275,21 @@ fn production_ipl3_loads_and_executes_a_big_endian_mips_elf() {
             .flat_map(u32::to_be_bytes),
     );
     rom.resize(elf_start + 0x100, 0);
-    let payload: Vec<_> = [
+    rom.extend(payload.iter().copied().flat_map(u32::to_be_bytes));
+    rom
+}
+
+#[test]
+fn production_ipl3_loads_and_executes_a_big_endian_mips_elf() {
+    let words = [
         0x0000_000du32, // BREAK if execution incorrectly starts at the segment base
         0x3c08_a000,    // lui t0, $a000
         0x2402_2468,    // addiu v0, zero, $2468
         0xad02_2000,    // sw v0, $2000(t0)
         0,
-    ]
-    .into_iter()
-    .flat_map(u32::to_be_bytes)
-    .collect();
-    rom.extend_from_slice(&payload);
-
-    let cartridge = CartridgeImage::from_bytes(rom).unwrap();
+    ];
+    let payload: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
+    let cartridge = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
     assert_eq!(cartridge.header().entry_word, 0x8000_0400);
     let mut machine = Machine::start_cartridge_ipl3(cartridge).unwrap();
     assert_eq!(machine.observe_cpu().pc, IPL3_ENTRY);
@@ -303,6 +305,134 @@ fn production_ipl3_loads_and_executes_a_big_endian_mips_elf() {
         Some(payload.as_slice())
     );
     assert_eq!(machine.observe_word(PhysicalAddress(0x2000)), Some(0x2468));
+}
+
+#[test]
+fn production_ipl3_guest_reads_programmed_flashram_after_cold_restart() {
+    // The selected byte-addressed board's page $123 starts at $9180.
+    // The guest reads through PI and programs a page only on the blank path.
+    let read_page = [
+        0x0000_000d, // trap if execution starts at the segment base
+        0x3c08_a460, // t0 = PI
+        0x3c09_a801, // t1 = FlashRAM command port
+        0x3c0a_a800, // t2 = FlashRAM status port
+        0x340b_0005, // PI Domain 2 timing from N64brew Flash rev. 5773
+        0xad0b_0024,
+        0x340b_000c,
+        0xad0b_0028,
+        0x340b_000f,
+        0xad0b_002c,
+        0x340b_0002,
+        0xad0b_0030,
+        0x340c_3000, // t4 = physical RDRAM buffer
+        0x3c0d_a000, // t5 = uncached RDRAM base
+        0x0000_9025, // s2 = final FlashRAM status if programmed
+        0x0000_9825, // s3 = 1 if the guest enters the program path
+        0x0000_a025, // s4 = first sampled FlashRAM status if programmed
+        0x3c0b_f000, // read array command
+        0xad2b_0000,
+        0xad0c_0000, // PI_DRAM_ADDR
+        0x3c0b_0800,
+        0x356b_9180,
+        0xad0b_0004, // PI_CART_ADDR
+        0x340b_0007,
+        0xad0b_000c, // PI_WR_LEN copies the eight-byte record from FlashRAM
+        0x8d0b_0010, // poll PI_STATUS.DMA_BUSY
+        0x316b_0001,
+        0x1560_fffd,
+        0,
+        0x340b_0002,
+        0xad0b_0010, // acknowledge PI completion
+        0x8db0_3000, // lw s0, first word of record
+        0x9db1_3004, // lwu s1, second word
+        0x0000_7027, // t6 = all ones
+    ];
+    let program_page = [
+        0x3413_0001, // mark that the guest took the blank path
+        0x25a2_3000, // v0 = uncached buffer address
+        0x244b_0080, // t3 = end of the 128-byte page
+        0xac4e_0000, // fill the page with erased bytes
+        0x2442_0004,
+        0x144b_fffd,
+        0,
+        0x3c0b_6345,
+        0x356b_0123,
+        0xadab_3000, // first record word
+        0x3c0b_89ab,
+        0x356b_cdef,
+        0xadab_3004, // second record word
+        0x3c0b_b400, // load page-buffer command
+        0xad2b_0000,
+        0xad0c_0000, // PI_DRAM_ADDR
+        0x3c0b_0800,
+        0xad0b_0004, // PI_CART_ADDR at the start of the page buffer
+        0x340b_007f,
+        0xad0b_0008, // PI_RD_LEN transfers a full page into the flash buffer
+        0x8d0b_0010, // poll PI_STATUS.DMA_BUSY
+        0x316b_0001,
+        0x1560_fffd,
+        0,
+        0x340b_0002,
+        0xad0b_0010, // acknowledge PI completion
+        0x3c0b_a500,
+        0x356b_0123,
+        0xad2b_0000, // program page $123
+        0x8d54_0000, // s4 = busy status before polling
+        0x8d52_0000, // s2 = status while waiting for the program to complete
+        0x324b_0001,
+        0x1560_fffd,
+        0,
+    ];
+    let mut payload = read_page.to_vec();
+    payload.extend([0x160e_0000 | (program_page.len() as u32 + 1), 0]); // bne s0, t6, end
+    payload.extend(program_page);
+    let end = VirtualAddress(0xffff_ffff_8000_2400 + 4 * payload.len() as u64);
+    payload.push(0);
+    let mut rom = production_ipl3_rom(&payload);
+    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x50]);
+    let request = RunRequest {
+        stop_at: Some(end),
+        instruction_budget: 2_000_000,
+        event_at: None,
+    };
+
+    let cartridge = CartridgeImage::from_bytes(rom.clone()).unwrap();
+    let mut first = Machine::start_cartridge_ipl3(cartridge).unwrap();
+    let first_run = first.run(request);
+    assert_eq!(first_run.exit, ExecutionExit::ReachedPc);
+    let cpu = first.observe_cpu();
+    assert_eq!(cpu.register(16), Some(u64::MAX));
+    assert_eq!(cpu.register(17), Some(0xffff_ffff));
+    assert_eq!(cpu.register(18), Some(0x0084_0084));
+    assert_eq!(cpu.register(19), Some(1));
+    assert_eq!(cpu.register(20), Some(0x0001_0001));
+    let record = [0x63, 0x45, 0x01, 0x23, 0x89, 0xab, 0xcd, 0xef];
+    let committed = first.cartridge_flashram().unwrap();
+    assert_eq!(committed[0x9180..0x9188], record);
+    assert!(
+        committed[..0x9180]
+            .iter()
+            .chain(&committed[0x9188..])
+            .all(|&b| b == 0xff)
+    );
+
+    let cartridge = CartridgeImage::from_bytes(rom).unwrap();
+    let mut restarted =
+        Machine::start_cartridge_ipl3_with_save(cartridge, committed.as_slice().into()).unwrap();
+    assert_eq!(restarted.observe_cpu().pc, IPL3_ENTRY);
+    assert_eq!(restarted.observe_cpu().time.retired(), 0);
+    let restart = restarted.run(request);
+    assert_eq!(restart.exit, ExecutionExit::ReachedPc);
+    let cpu = restarted.observe_cpu();
+    assert_eq!(cpu.register(16), Some(0x6345_0123));
+    assert_eq!(cpu.register(17), Some(0x89ab_cdef));
+    assert_eq!(cpu.register(19), Some(0));
+    assert_eq!(
+        restarted.observe_bytes(PhysicalAddress(0x3000), 8),
+        Some(record.as_slice())
+    );
+    assert_eq!(restarted.cartridge_flashram(), Some(committed));
+    assert!(restart.retired < first_run.retired);
 }
 
 #[test]
