@@ -48,7 +48,7 @@
     },
     {
       "description": "Allow timestamped releases to age before proposing ordinary updates.",
-      "matchDatasources": ["crate", "npm", "github-tags", "github-release-attachments", "github-runners", "rust-version", "gradle-version", "maven"],
+      "matchDatasources": ["crate", "npm", "github-tags", "github-releases", "github-release-attachments", "github-runners", "rust-version", "gradle-version", "maven"],
       "minimumReleaseAge": "3 days",
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
