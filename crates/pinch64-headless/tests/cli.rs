@@ -182,8 +182,7 @@ fn cartridge_boot_runs_the_normalized_libdragon_ipl3_to_the_requested_pc() {
             assert_eq!(execution["engine"], "integer-ir");
             let ir = execution["ir_retired"].as_u64().unwrap();
             let reference = execution["reference_retired"].as_u64().unwrap();
-            assert!(ir > 0 && reference > 0);
-            assert_eq!(ir + reference, 2404);
+            assert_eq!((ir, reference), (2404, 0));
             assert_eq!(mixed, report);
         }
         if let Some(expected) = previous.replace(report.clone()) {

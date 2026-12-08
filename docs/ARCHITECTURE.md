@@ -2055,6 +2055,8 @@ rules as the reference path.
 CPU IR COP1 transfers share the canonical FPR and FCR accesses and their
 effective width and usability checks. An accepted CTC1 write commits
 FCSR before any resulting floating-point exception.
+COP1 memory transfers use the same raw register views, translated bus
+and cache rules in both paths. CU1 is checked before address checks.
 
 COP0 moves through MFC0, DMFC0, MTC0 and DMTC0 use the current register
 state and guest clock before retirement. Cause reads include live interrupt

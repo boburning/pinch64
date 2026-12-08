@@ -92,6 +92,25 @@ impl Cop1Condition {
     }
 }
 
+pub(crate) enum Cop1MemoryOp {
+    LoadWord,
+    LoadDoubleword,
+    StoreWord,
+    StoreDoubleword,
+}
+
+impl Cop1MemoryOp {
+    pub(crate) fn decode(opcode: u32) -> Option<Self> {
+        match opcode {
+            0x31 => Some(Self::LoadWord),
+            0x35 => Some(Self::LoadDoubleword),
+            0x39 => Some(Self::StoreWord),
+            0x3d => Some(Self::StoreDoubleword),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) enum Cop1TransferKind {
     ReadWord,
     ReadDoubleword,
