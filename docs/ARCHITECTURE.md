@@ -1565,76 +1565,81 @@ START_PENDING; a DPC_START written while START_PENDING is ignored. DPC_END
 starts the pending transfer when none runs, even under FREEZE, marks
 END_PENDING while one runs, and otherwise extends the last transfer.
 DPC_CURRENT equals DPC_END after a transfer. DPC_STATUS writes set or clear
-XBUS, FREEZE and FLUSH. The [pinned nemu64-test RDP cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rdp/mod.rs)
+XBUS, FREEZE and FLUSH. The [pinned nemu64-test RDP
+cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rdp/mod.rs)
 settle what the interface page leaves open: the ignored second START, END
 under FREEZE clearing START_PENDING without setting END_PENDING, and the
 status words of a started transfer and of one finished by SYNC_FULL. XBUS
 selects SP DMEM, with wrapping offsets, instead of RDRAM; RDRAM reads use
-the RI chip map. Command DMA and RDP
-execution take no guest time: a transfer completes within the store that
-allows it, and a SYNC_FULL raises MI source 5 at that boundary. This is a
-modeling simplification, not a hardware timing claim. PIPE_BUSY and
-START_GCLK span from the start of a transfer, including an empty one, to
-SYNC_FULL. CBUF_READY reads 1; before any transfer that value is
-extrapolated, as in ares, because the pinned cases show it only from a
-transfer's start on. TMEM_BUSY, CMD_BUSY and DMA_BUSY read 0
-because the modeled work is finished. FREEZE defers the fetch of a started
-transfer until it clears. While FREEZE holds unfetched commands, a
-DPC_CURRENT or DPC_STATUS read stops: hardware may fetch ahead there, and
-how far is unqualified. For the same reason a START while an END waits
-behind the held transfer, an incremental END below the held end, and an
-XBUS change stop. FLUSH reads back as status bit 2. What it does to a
-transfer is unqualified, so a write that would start, extend or leave
-unfetched a transfer while FLUSH is set stops. The guest stops before any
-effect on a DPC_CLOCK or busy-counter read, a write to DPC_CURRENT,
-DPC_CLOCK or a busy counter, a simultaneous set and clear, an END below
-CURRENT for an incremental transfer or below START for a new one, a
-transfer reaching outside the available memory, and byte, halfword,
-doubleword or unaligned accesses to the DPC window. Counter clears have no visible effect. A command whose remaining
-doublewords lie beyond DPC_END waits for a later transfer. Framed commands,
-with opcode lengths from [RDP commands rev. 5947](https://n64brew.dev/wiki/Reality_Display_Processor/Commands?oldid=5947),
+the RI chip map. Command DMA and RDP execution take no guest time: a
+transfer completes within the store that allows it, and a SYNC_FULL raises
+MI source 5 at that boundary. This is a modeling simplification, not a
+hardware timing claim. PIPE_BUSY and START_GCLK span from the start of a
+transfer, including an empty one, to SYNC_FULL. CBUF_READY reads 1; before
+any transfer that value is extrapolated, as in ares, because the pinned
+cases show it only from a transfer's start on. TMEM_BUSY, CMD_BUSY and
+DMA_BUSY read 0 because the modeled work is finished. FREEZE defers the
+fetch of a started transfer until it clears. While FREEZE holds unfetched
+commands, a DPC_CURRENT or DPC_STATUS read stops: hardware may fetch ahead
+there, and how far is unqualified. For the same reason a START while an END
+waits behind the held transfer, an incremental END below the held end, a
+lower END for the waiting transfer, and an XBUS change stop. Guest stores
+into held command memory are not checked: the later fetch sees them,
+although hardware may have fetched earlier. FLUSH reads back as status bit
+2. What it does to a transfer is unqualified, so a write that would start,
+extend or leave unfetched a transfer, or that leaves a partial command
+buffered, while FLUSH is set stops. The guest stops before any effect on a
+DPC_CLOCK or busy-counter read, a write to DPC_CURRENT, DPC_CLOCK or a busy
+counter, a simultaneous set and clear, an END below CURRENT for an
+incremental transfer or below START for a new one, a transfer reaching
+outside the available memory, and byte, halfword, doubleword or unaligned
+accesses to the DPC window. Counter clears have no visible effect. A command
+whose remaining doublewords lie beyond DPC_END waits for a later transfer.
+Framed commands, with opcode lengths from [RDP commands rev.
+5947](https://n64brew.dev/wiki/Reality_Display_Processor/Commands?oldid=5947),
 go to a host capture drained by `Machine::take_rdp_commands`. The capture
 never stalls the guest. Past 2^20 doublewords between drains it records
-`incomplete` and drops later commands. Draining changes neither guest
-state nor the fingerprint. In the zero-time model a command that reads or
-writes RDRAM (triangles, texture and fill rectangles, TLUT, block and tile
-loads) has its effect within the submitting store, so its output must exist
-before the next instruction. Without a renderer, the default, a store whose
+`incomplete` and drops later commands. Draining changes neither guest state
+nor the fingerprint. In the zero-time model a command that reads or writes
+RDRAM (triangles, texture and fill rectangles, TLUT, block and tile loads)
+has its effect within the submitting store, so its output must exist before
+the next instruction. Without a renderer, the default, a store whose
 transfer would complete such a command stops as unsupported before any
 effect. A host that renders selects `RdpOutput::Host` with
 `Machine::set_rdp_output` while the DPC is at reset. The store then retires
 and `run` returns `RdpOutputPending`, and does so at every later call, until
 `Machine::complete_rdp` applies the renderer's RDRAM writes. Because the
 hold comes before interrupt delivery, a DP interrupt raised by the
-submission is observable only after completion. The rest of
-the store's tick (COP0 timers, device, SI, AI, PI and SP DMA progress, and
-the RSP clock) is deferred until the next `run` after completion. The
-renderer therefore reads and writes RDRAM exactly as the store left it,
-before any same-tick DMA. It reads its inputs with
-`Machine::read_rdram_for_rdp`, which has no guest effect and uses the RI
-chip map at the store's access time. Completion validates every write
-against that map before applying any. Host input is accepted only at
-finished tick boundaries. Until the tick finishes, test writes are refused
-with `UnfinishedTick`, `run_rsp` offers no RSP entry, and `set_controller`
-changes nothing. A manual RSP step or a test write could otherwise observe
-or change memory ahead of the tick's own SP DMA progress. Save contents read
-in this state predate any PI or SI completion due in the tick. An RSP MTC0
-that completes an RDRAM command under `RdpOutput::Host` retires the same
-way. A manual `run_rsp` then stops with `RspExit::RdpOutputPending`,
-counting the move. On the CPU clock the RSP step is the last work of its
-tick, so `run` stops with `RdpOutputPending` after a finished tick and owes
-no tail. Completion lets the next `run_rsp` or `run` continue, and the
-renderer's reads use the RI map at that finished tick. Until completion, the
-same host inputs are refused as during a CPU hold, because the renderer's
-RDRAM writes are still owed even though the tick has finished. A host whose drained capture is
-`incomplete` cannot produce the writes and must not complete. The output
-mode is session configuration, but it decides whether a later store
-completes or stops. It is therefore carried in the snapshot and fingerprint
-with the submission's progress. Restoring a snapshot restores no renderer
-state. Until renderer state is materialized, a session that adopts
-`RdpOutput::Host` must report any restore as unsupported. Hidden RDRAM (the ninth bit), texture reads at
+submission is observable only after completion. The rest of the store's tick
+(COP0 timers, device, SI, AI, PI and SP DMA progress, and the RSP clock) is
+deferred until the next `run` after completion. The renderer therefore reads
+and writes RDRAM exactly as the store left it, before any same-tick DMA. It
+reads its inputs with `Machine::read_rdram_for_rdp`, which has no guest
+effect and uses the RI chip map at the store's access time. Completion
+validates every write against that map before applying any. Host input is
+accepted only at finished tick boundaries. Until the tick finishes, test
+writes are refused with `UnfinishedTick`, `run_rsp` offers no RSP entry, and
+`set_controller` changes nothing. A manual RSP step or a test write could
+otherwise observe or change memory ahead of the tick's own SP DMA progress.
+Save contents read in this state predate any PI or SI completion due in the
+tick. An RSP MTC0 that completes an RDRAM command under `RdpOutput::Host`
+retires the same way. A manual `run_rsp` then stops with
+`RspExit::RdpOutputPending`, counting the move. On the CPU clock the RSP
+step is the last work of its tick, so `run` stops with `RdpOutputPending`
+after a finished tick and owes no tail. Completion lets the next `run_rsp`
+or `run` continue, and the renderer's reads use the RI map at that finished
+tick. Until completion, the same host inputs are refused as during a CPU
+hold, because the renderer's RDRAM writes are still owed even though the
+tick has finished. A host whose drained capture is `incomplete` cannot
+produce the writes and must not complete. The output mode is session
+configuration, but it decides whether a later store completes or stops. It
+is therefore carried in the snapshot and fingerprint with the submission's
+progress. Restoring a snapshot restores no renderer state. Until renderer
+state is materialized, a session that adopts `RdpOutput::Host` must report
+any restore as unsupported. Hidden RDRAM (the ninth bit), texture reads at
 their modeled time beyond what the mirror provides, renderer state in
-snapshots are not connected yet. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+snapshots are not connected yet. See [RDP interface rev.
+5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and

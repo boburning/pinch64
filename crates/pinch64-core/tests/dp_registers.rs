@@ -360,6 +360,39 @@ fn writes_that_depend_on_frozen_fetch_progress_stop_before_effects() {
     held(&mut source);
     source.store(T1, 0x0c, 1 << 1); // SET_XBUS
     assert_unsupported_store(&source, 0xffff_ffff_a410_000c);
+
+    // Lowering the END of the waiting transfer: hardware may already run it.
+    let mut pending_shrink = Program::new();
+    held(&mut pending_shrink);
+    pending_shrink.store(T1, 0x00, 0x2000);
+    pending_shrink.store(T1, 0x04, 0x2010);
+    pending_shrink.store(T1, 0x04, 0x2008);
+    assert_unsupported_store(&pending_shrink, 0xffff_ffff_a410_0004);
+
+    // Writes with one outcome under either reading are accepted: an XBUS
+    // change with nothing held, the held END rewritten unchanged, and the
+    // waiting END extended and rewritten unchanged.
+    let mut accepted = Program::new();
+    accepted.commands(T0, 0x1000, &[SET_FILL_COLOR, SET_FILL_COLOR]);
+    accepted.commands(T0, 0x2000, &[SET_FILL_COLOR, SYNC_FULL]);
+    accepted.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    accepted.store(T1, 0x0c, 1 << 1); // SET_XBUS, nothing held
+    accepted.store(T1, 0x0c, 1); // CLR_XBUS
+    accepted.store(T1, 0x00, 0x1000);
+    accepted.store(T1, 0x04, 0x1010);
+    accepted.store(T1, 0x04, 0x1010); // the held END, unchanged
+    accepted.store(T1, 0x00, 0x2000);
+    accepted.store(T1, 0x04, 0x2008);
+    accepted.store(T1, 0x04, 0x2010); // the waiting END, extended
+    accepted.store(T1, 0x04, 0x2010); // and rewritten unchanged
+    accepted.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+    let status = accepted.lw(T1, 0x0c);
+    let current = accepted.lw(T1, 0x08);
+    let mut machine = accepted.machine();
+    retire_all(&mut machine, &accepted);
+    assert_eq!(reg(&machine, status), STATUS_CBUF_READY);
+    assert_eq!(reg(&machine, current), 0x2010);
+    assert_eq!(machine.take_rdp_commands().unwrap().commands.len(), 4);
 }
 
 #[test]
@@ -579,6 +612,14 @@ fn unqualified_controls_and_out_of_range_transfers_stop_before_effects() {
     flush_held.store(T1, 0x04, 0x1008);
     flush_held.store(T1, 0x0c, 1 << 5);
     assert_unsupported_store(&flush_held, 0xffff_ffff_a410_000c);
+
+    // A flush might discard the fetched half of an unfinished command.
+    let mut flush_partial = Program::new();
+    flush_partial.commands(T0, 0x2000, &TEXTURE_RECTANGLE);
+    flush_partial.store(T1, 0x00, 0x2000);
+    flush_partial.store(T1, 0x04, 0x2008);
+    flush_partial.store(T1, 0x0c, 1 << 5);
+    assert_unsupported_store(&flush_partial, 0xffff_ffff_a410_000c);
 
     let mut flush_both = Program::new();
     flush_both.store(T1, 0x0c, 0b11_0000);

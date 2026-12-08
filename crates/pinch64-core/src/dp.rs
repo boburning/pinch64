@@ -32,7 +32,10 @@
 //! of execution, and how far is not qualified. Reading DPC_CURRENT or DPC_STATUS
 //! there stops, and so do writes whose outcome depends on that progress: a START
 //! while an END waits behind the held transfer, an incremental END below the held
-//! end, and an XBUS change. CBUF_READY also reads 1 before any transfer; the pinned
+//! end, a lower END for the waiting transfer, and an XBUS change. Guest stores
+//! into held command memory are not checked: they reach the later fetch, which
+//! hardware may have made earlier. While FLUSH is set, a buffered partial command
+//! also stops the write. CBUF_READY also reads 1 before any transfer; the pinned
 //! cases show it only from a transfer's start on, so that value is extrapolated
 //! (as in ares). Counter reads, writes to DPC_CURRENT or the counters,
 //! simultaneous set/clear requests, and an END below CURRENT (incremental) or below
@@ -283,7 +286,13 @@ impl Dpc {
                 cursor.start_pending = true;
             }
             0x04 => {
+                let pending_end = cursor.end_pending.then_some(cursor.end);
                 cursor.end = value & ADDRESS_MASK;
+                // Hardware may already run the waiting transfer, so lowering its
+                // END could fall below a fetched-ahead CURRENT.
+                if pending_end.is_some_and(|end| cursor.end < end) {
+                    return false;
+                }
                 if !cursor.start_pending {
                     // Shrinking an incremental transfer below CURRENT is undocumented.
                     if cursor.end < cursor.current || held && cursor.end < cursor.run_end {
@@ -339,8 +348,12 @@ impl Dpc {
         // What FLUSH does to a transfer is not qualified.
         let starts = self.cursor.start_pending && !cursor.start_pending;
         if flush
-            // END_PENDING implies an unfetched transfer, so it needs no clause.
-            && (starts || !data.is_empty() || cursor.current < cursor.run_end)
+            // END_PENDING implies an unfetched transfer, so it needs no clause. A
+            // flush might also discard the fetched words of an unfinished command.
+            && (starts
+                || !data.is_empty()
+                || cursor.current < cursor.run_end
+                || !self.partial.is_empty())
         {
             return false;
         }
