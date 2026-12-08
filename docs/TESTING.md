@@ -571,16 +571,18 @@ adapter-specific checks for presentation, device events and persistence.
 
 ### Track compatibility changes
 
-Compare only cases with matching content/scenario and sufficiently equivalent
-host/configuration, including required backend execution. Report the number of
-regressions over the comparable rerun set, newly covered cases, remaining
-failures and unavailable comparisons separately. State what changed if the
-cohort changes. A lost evidence level, new required override, degraded mode or
-new risk to progress needs a linked reproduction, ownership and a release
-disposition. Preserve a reduced case with independent expectations where
-practical. Ordinary CI runs focused tests and bounded reproductions. Review a
-risk-based release sample across the qualified hosts, with long or private game
-runs outside required per-PR CI.
+Match content, scenario, intended backend and equivalent host/configuration.
+Report regressions over the matched attempted reruns. If the candidate fails to
+boot, times out or loses previously demonstrated required backend execution,
+count that loss even when downstream pixel or timing comparisons are
+unavailable. Report unexecuted or externally unavailable reruns, unavailable
+downstream comparisons, newly covered cases and remaining failures separately.
+State what changed if the cohort changes. A lost evidence level, new required
+override, degraded mode or new risk to progress needs a linked reproduction,
+ownership and a release disposition. Preserve a reduced case with independent
+expectations where practical. Ordinary CI runs focused tests and bounded
+reproductions. Review a risk-based release sample across the qualified hosts,
+with long or private game runs outside required per-PR CI.
 
 ## Performance and automatic quality
 
