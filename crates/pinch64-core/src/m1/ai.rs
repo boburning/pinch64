@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{NTSC_VIDEO_HZ, cpu_ticks};
+use std::ops::Range;
+
+use crate::PhysicalAddress;
+
+use super::{NTSC_VIDEO_HZ, cpu_ticks, cpu_ticks_at};
 
 const MAX_DMA_BYTES: usize = 0x3fff8;
+const CARRY_PAGE_BYTES: usize = 0x2000;
+const PAL_VIDEO_HZ: u32 = 49_656_530;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AudioBatch {
@@ -22,52 +28,78 @@ struct Transfer {
     samples_read: u32,
 }
 
+#[derive(Clone)]
+struct CartridgeFifo {
+    clock_hz: u32,
+    queued: Option<Range<usize>>,
+    samples_before_active: u64,
+    interrupt: bool,
+    delayed_carry: bool,
+}
+
 #[derive(Clone, Default)]
-pub(super) struct Ai {
+pub(crate) struct Ai {
     dram: u32,
     enabled: bool,
     dac_rate: u16,
     transfer: Option<Transfer>,
     output: Option<AudioBatch>,
+    cartridge: Option<CartridgeFifo>,
 }
 
 impl Ai {
-    pub(super) fn read(&self, register: u32) -> Option<u32> {
+    pub(crate) fn cartridge(pal: bool) -> Self {
+        Self {
+            cartridge: Some(CartridgeFifo {
+                clock_hz: if pal {
+                    PAL_VIDEO_HZ
+                } else {
+                    NTSC_VIDEO_HZ as u32
+                },
+                queued: None,
+                samples_before_active: 0,
+                interrupt: false,
+                delayed_carry: false,
+            }),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn register(address: PhysicalAddress) -> Option<u32> {
+        (address.0 & 0xfff0_0000 == 0x0450_0000).then_some(address.0 & 0x1f)
+    }
+
+    pub(crate) fn interrupt_pending(&self) -> bool {
+        self.cartridge.as_ref().is_some_and(|fifo| fifo.interrupt)
+    }
+
+    pub(crate) fn read(&self, register: u32) -> Option<u32> {
         match register {
             0 | 4 | 8 | 0x10 | 0x14 => Some(
                 self.transfer
                     .as_ref()
                     .map_or(0, |dma| (dma.end - dma.next_address).div_ceil(8) as u32 * 8),
             ),
-            0x0c => {
-                Some((u32::from(self.transfer.is_some()) << 30) | (u32::from(self.enabled) << 25))
-            }
+            0x0c => Some(
+                (u32::from(self.transfer.is_some()) << 30)
+                    | (u32::from(self.enabled) << 25)
+                    | if self.full() { 0x8000_0001 } else { 0 },
+            ),
             _ => None,
         }
     }
 
-    pub(super) fn write(&mut self, register: u32, value: u32, tick: u64, ram_bytes: usize) -> bool {
+    pub(crate) fn write(&mut self, register: u32, value: u32, tick: u64, ram_bytes: usize) -> bool {
         match register {
+            0 | 4 if self.full() => (),
             0 => self.dram = value & 0x00ff_fff8,
-            4 => {
-                let bytes = (value as usize) & MAX_DMA_BYTES;
-                if bytes == 0 {
-                    return true;
+            4 => return self.queue_transfer((value as usize) & MAX_DMA_BYTES, tick, ram_bytes),
+            8 => return self.set_enabled(value & 1 != 0, tick),
+            0x0c => {
+                if let Some(fifo) = &mut self.cartridge {
+                    fifo.interrupt = false;
                 }
-                let start = self.dram as usize;
-                let end = start + bytes;
-                if !self.enabled || self.transfer.is_some() || end > ram_bytes {
-                    return false;
-                }
-                self.transfer = Some(Transfer {
-                    next_address: start,
-                    end,
-                    start_tick: tick + 1,
-                    samples_read: 0,
-                });
             }
-            8 if self.transfer.is_none() => self.enabled = value & 1 != 0,
-            0x0c => (),
             0x10 if self.transfer.is_none() => {
                 self.dac_rate = (value & 0x3fff) as u16;
             }
@@ -77,12 +109,76 @@ impl Ai {
         true
     }
 
-    pub(super) fn advance(&mut self, tick: u64, ram: &[u8]) {
+    fn full(&self) -> bool {
+        self.cartridge
+            .as_ref()
+            .is_some_and(|fifo| fifo.queued.is_some())
+    }
+
+    fn set_enabled(&mut self, enabled: bool, tick: u64) -> bool {
+        if let Some(dma) = &mut self.transfer {
+            if self.cartridge.is_none() || self.enabled && !enabled {
+                return false;
+            }
+            if enabled && !self.enabled {
+                // A request submitted with DMA gated has not sampled RAM yet.
+                dma.start_tick = tick + 1;
+            }
+        }
+        self.enabled = enabled;
+        true
+    }
+
+    fn queue_transfer(&mut self, bytes: usize, tick: u64, ram_bytes: usize) -> bool {
+        if bytes == 0 {
+            return self.cartridge.is_none();
+        }
+        if self.cartridge.is_none() && (!self.enabled || self.transfer.is_some()) {
+            return false;
+        }
+        let carry = self.cartridge.as_ref().is_some_and(|fifo| {
+            self.transfer.as_ref().map_or(fifo.delayed_carry, |active| {
+                active.end.is_multiple_of(CARRY_PAGE_BYTES)
+            })
+        });
+        let start = (self.dram as usize + usize::from(carry) * CARRY_PAGE_BYTES) & 0x00ff_ffff;
+        let end = start + bytes;
+        if end > ram_bytes {
+            return false;
+        }
+        if let Some(fifo) = &mut self.cartridge {
+            if self.transfer.is_some() {
+                fifo.queued = Some(start..end);
+                return true;
+            }
+            fifo.delayed_carry = false;
+            fifo.interrupt = true;
+        }
+        self.transfer = Some(Transfer {
+            next_address: start,
+            end,
+            start_tick: tick + 1,
+            samples_read: 0,
+        });
+        true
+    }
+
+    pub(crate) fn advance(&mut self, tick: u64, ram: &[u8]) {
+        if !self.enabled {
+            return;
+        }
         let Some(dma) = self.transfer.as_mut() else {
             return;
         };
         let clocks_per_sample = self.dac_rate + 1;
-        let next = cpu_ticks(u128::from(dma.samples_read + 1) * u128::from(clocks_per_sample));
+        let (clock_hz, prior_frames) = self
+            .cartridge
+            .as_ref()
+            .map_or((NTSC_VIDEO_HZ as u32, 0), |fifo| {
+                (fifo.clock_hz, fifo.samples_before_active)
+            });
+        let frame = u128::from(prior_frames) + u128::from(dma.samples_read) + 1;
+        let next = cpu_ticks_at(frame * u128::from(clocks_per_sample), u128::from(clock_hz));
         if u128::from(tick - dma.start_tick) < next {
             return;
         }
@@ -90,7 +186,7 @@ impl Ai {
         let left = i16::from_be_bytes([bytes[0], bytes[1]]);
         let right = i16::from_be_bytes([bytes[2], bytes[3]]);
         let batch = self.output.get_or_insert_with(|| AudioBatch {
-            clock_hz: NTSC_VIDEO_HZ as u32,
+            clock_hz,
             clocks_per_sample,
             samples: Vec::new(),
             incomplete: false,
@@ -106,7 +202,22 @@ impl Ai {
         dma.next_address += 4;
         dma.samples_read += 1;
         if dma.next_address == dma.end {
-            self.transfer = None;
+            self.transfer = self.cartridge.as_mut().and_then(|fifo| {
+                if let Some(buffer) = fifo.queued.take() {
+                    fifo.samples_before_active += u64::from(dma.samples_read);
+                    fifo.interrupt = true;
+                    Some(Transfer {
+                        next_address: buffer.start,
+                        end: buffer.end,
+                        start_tick: dma.start_tick,
+                        samples_read: 0,
+                    })
+                } else {
+                    fifo.samples_before_active = 0;
+                    fifo.delayed_carry = dma.end.is_multiple_of(CARRY_PAGE_BYTES);
+                    None
+                }
+            });
         }
     }
 
@@ -132,6 +243,22 @@ impl Ai {
             output.extend((dma.end as u32).to_be_bytes());
             output.extend(dma.start_tick.to_be_bytes());
             output.extend(dma.samples_read.to_be_bytes());
+        }
+    }
+
+    pub(crate) fn encode_cartridge(&self, output: &mut Vec<u8>) {
+        self.encode(output);
+        let fifo = self.cartridge.as_ref().expect("cartridge AI");
+        output.extend(fifo.clock_hz.to_be_bytes());
+        output.extend(fifo.samples_before_active.to_be_bytes());
+        output.extend([
+            u8::from(fifo.interrupt),
+            u8::from(fifo.delayed_carry),
+            u8::from(fifo.queued.is_some()),
+        ]);
+        if let Some(buffer) = &fifo.queued {
+            output.extend((buffer.start as u32).to_be_bytes());
+            output.extend((buffer.end as u32).to_be_bytes());
         }
     }
 
@@ -226,6 +353,7 @@ impl Ai {
             dac_rate,
             transfer,
             output,
+            cartridge: None,
         })
     }
 }
