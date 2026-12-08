@@ -18,7 +18,9 @@ use jni::{Env, EnvUnowned, jni_str};
 use pinch64_core::ControllerState;
 
 /// Throw `IllegalArgumentException` with `message`; the native method then
-/// returns its default value.
+/// returns its default value. A successful throw returns
+/// `Err(Error::JavaException)`, so `reject(...)?` leaves the method there and
+/// the value after it is only a fallback.
 fn reject(env: &mut Env, message: impl AsRef<str>) -> Result<(), Error> {
     env.throw_new(
         jni_str!("java/lang/IllegalArgumentException"),

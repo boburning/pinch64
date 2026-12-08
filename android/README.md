@@ -75,12 +75,13 @@ and the APK packages them.
     - the README pictures as opaque ARGB;
     - buffer-size refusal;
     - restore continuation;
-    - rejected states.
+    - rejected states;
+    - reset and restore forgetting the last field's frame and PCM, and resuming a stopped guest.
   - `pinch64-desktop`'s `tests/replay.rs` replays the recorded M1 sequence through the adapter's `Instance` and compares it field by field with the desktop and libretro adapters, fresh and after restoring each adapter's state.
 - **JVM unit tests** (`./gradlew testDebugUnitTest`):
   - the controller mapping, including hat axes, the trigger and clearing;
   - bounded document reads;
-  - the lifecycle owner's rules, against a recording stand-in session: release, pacing, halts, scanouts that are not shown, document read failures and state storage.
+  - the lifecycle owner's rules, against a recording stand-in session: release, pacing, halts, scanouts that are not shown, document read failures (including a provider's runtime exception), a newer document choice replacing a pending read, and state storage.
   - `AppStateStore` itself is not tested: `AtomicFile` is an Android framework class, and the JVM tests run against stubs.
 - **The real JNI library on the host JVM.** Set the `pinch64.hostLibrary` property to a host build of the library:
 

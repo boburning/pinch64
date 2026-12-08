@@ -3,9 +3,11 @@ package io.github.boburning.pinch64
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,20 +48,25 @@ class DiagnosticViewModel(
 
     private fun status(text: String) = screenState.update { it.copy(status = text) }
 
+    /** The document read in progress; a newer choice replaces it. */
+    private var reading: Job? = null
+
     /**
      * Reads a program document with [read] (at most [MAX_PROGRAM_BYTES], else
      * null) and opens it. The read belongs to this owner, so it survives a
-     * configuration change.
+     * configuration change. Choosing another document abandons this one, so the
+     * last choice is the program that opens. Any failure of the read, including
+     * a runtime exception from the document's provider, is reported.
      */
     fun openDocument(read: () -> ByteArray?) {
-        viewModelScope.launch {
+        reading?.cancel()
+        reading = viewModelScope.launch {
             val program = try {
                 withContext(io) { read() }
-            } catch (e: IOException) {
-                status("The program was not read: ${e.message}")
-                return@launch
-            } catch (e: SecurityException) {
-                status("The program was not read: ${e.message}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status("The program was not read: ${e.message ?: e.javaClass.simpleName}")
                 return@launch
             }
             if (program == null) {

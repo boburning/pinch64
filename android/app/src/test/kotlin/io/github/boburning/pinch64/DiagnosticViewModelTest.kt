@@ -2,12 +2,15 @@
 package io.github.boburning.pinch64
 
 import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -65,8 +68,10 @@ class DiagnosticViewModelTest {
 
     private val log = mutableListOf<String>()
     private val sessions = mutableListOf<FakeSession>()
+    private val loaded = mutableListOf<List<Byte>>()
     private val loader = SessionLoader { program ->
         if (program.isEmpty()) throw IllegalArgumentException("the program does not load: InvalidProgram")
+        loaded += program.toList()
         FakeSession("s${sessions.size}", log).also { sessions += it }
     }
     private val dispatcher = UnconfinedTestDispatcher()
@@ -75,8 +80,8 @@ class DiagnosticViewModelTest {
     @Before fun main() = Dispatchers.setMain(dispatcher)
     @After fun restoreMain() = Dispatchers.resetMain()
 
-    private fun TestScope.model() = DiagnosticViewModel(
-        loader, store, fieldPeriodNanos = 16_000_000, native = dispatcher, io = dispatcher,
+    private fun TestScope.model(io: CoroutineDispatcher = dispatcher) = DiagnosticViewModel(
+        loader, store, fieldPeriodNanos = 16_000_000, native = dispatcher, io = io,
         clock = { testScheduler.currentTime * 1_000_000 },
     )
 
@@ -158,6 +163,9 @@ class DiagnosticViewModelTest {
         val model = model()
         model.openDocument { throw IOException("gone") }
         assertEquals("The program was not read: gone", model.screen.value.status)
+        // A provider's runtime exception crosses into the app; it is reported too.
+        model.openDocument { throw IllegalArgumentException("Unknown URI") }
+        assertEquals("The program was not read: Unknown URI", model.screen.value.status)
         model.openDocument { null }
         assertEquals("The program is larger than 4096 KiB", model.screen.value.status)
         assertEquals(0, sessions.size)
@@ -195,5 +203,16 @@ class DiagnosticViewModelTest {
         model.loadState()
         assertEquals("The state was not read: unreadable", model.screen.value.status)
         assertNull(log.firstOrNull { "restore" in it })
+    }
+
+    @Test
+    fun theLastChosenDocumentIsTheOneThatOpens() = runTest(dispatcher) {
+        // Reads wait on their own dispatcher, so the first is still pending
+        // when the second is chosen.
+        val model = model(io = StandardTestDispatcher(testScheduler))
+        model.openDocument { byteArrayOf(1) }
+        model.openDocument { byteArrayOf(2) }
+        advanceUntilIdle()
+        assertEquals(listOf(listOf<Byte>(2)), loaded)
     }
 }

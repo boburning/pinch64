@@ -152,14 +152,13 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         surfaceReady = false
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val down = when (event.action) {
-            KeyEvent.ACTION_DOWN -> true
-            KeyEvent.ACTION_UP -> false
-            else -> return super.dispatchKeyEvent(event)
-        }
-        return input.key(event.keyCode, down) || super.dispatchKeyEvent(event)
-    }
+    // Keys reach these through Activity.dispatchKeyEvent before focus
+    // navigation; the buttons are not focusable, so no view takes them first.
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        input.key(keyCode, true) || super.onKeyDown(keyCode, event)
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        input.key(keyCode, false) || super.onKeyUp(keyCode, event)
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.isFromSource(InputDevice.SOURCE_JOYSTICK) && event.action == MotionEvent.ACTION_MOVE) {

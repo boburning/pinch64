@@ -276,6 +276,30 @@ mod tests {
     }
 
     #[test]
+    fn reset_and_restore_resume_a_stopped_guest() {
+        // break; nop: the M1 subset does not execute BREAK, so the guest stops.
+        let program = [0x0000_000D_u32, 0]
+            .iter()
+            .flat_map(|word| word.to_be_bytes())
+            .collect::<Vec<u8>>();
+        let mut instance = Instance::load(&program).unwrap();
+        let saved = instance.save_state();
+        for restore in [false, true] {
+            assert!(matches!(
+                instance.run_field(ControllerState::default()),
+                Field::Halted(_)
+            ));
+            assert!(instance.halted().is_some());
+            if restore {
+                instance.restore_state(&saved).unwrap();
+            } else {
+                instance.reset();
+            }
+            assert_eq!(instance.halted(), None);
+        }
+    }
+
+    #[test]
     fn a_rejected_state_leaves_the_instance_running_where_it_was() {
         let mut instance = Instance::load(FIXTURE).unwrap();
         instance.run_field(SAMPLE_1);
