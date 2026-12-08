@@ -95,6 +95,7 @@ enum DmaKind {
     FlashToRdram = 3,
     RdramToFlash = 4,
     OpenBusToRdram = 5,
+    RdramToOpenBus = 6,
 }
 
 #[derive(Clone, Copy)]
@@ -230,7 +231,8 @@ impl Pi {
         else {
             return false;
         };
-        if offset == 0x08 && save.is_none() {
+        let open_bus_end = Self::open_bus_window_end(self.cart, save.is_some());
+        if offset == 0x08 && save.is_none() && open_bus_end.is_none() {
             return false;
         }
         if self.pending.is_some() && offset != 0x10 {
@@ -243,8 +245,8 @@ impl Pi {
             0x08 | 0x0c => {
                 let length = (word & 0x00ff_ffff) + 1;
                 let buffer = DmaBuffer::plan(length, self.dram, BUFFER_BYTES, true);
-                let open_bus_end = Self::open_bus_window_end(self.cart, save.is_some());
                 let kind = match (offset, save) {
+                    (0x08, _) if open_bus_end.is_some() => DmaKind::RdramToOpenBus,
                     (0x08, Some(ParallelSave::Sram(_))) => DmaKind::RdramToSram,
                     (0x08, Some(ParallelSave::Flash(_))) => DmaKind::RdramToFlash,
                     (_, Some(ParallelSave::Sram(sram)))
@@ -276,7 +278,7 @@ impl Pi {
                     (DmaKind::RdramToFlash, Some(ParallelSave::Flash(flash))) => {
                         flash.can_write_dma(self.cart, length as usize)
                     }
-                    (DmaKind::OpenBusToRdram, _) => open_bus_end
+                    (DmaKind::OpenBusToRdram | DmaKind::RdramToOpenBus, _) => open_bus_end
                         .is_some_and(|end| self.cart + length.next_multiple_of(2) <= end),
                     _ => unreachable!("PI transfer retains its selected save device"),
                 };
@@ -378,6 +380,7 @@ impl Pi {
                 let last_fetched = self.cart + transfer.buffer.fetched - 2;
                 transfer.open_bus_latch = latched_address(last_fetched);
             }
+            (DmaKind::RdramToOpenBus, _) => {} // No selected device receives the bytes.
             _ => unreachable!("pending PI transfer retains its selected cartridge device"),
         }
         let capacity = next_buffer_capacity(self.dram);
@@ -386,7 +389,10 @@ impl Pi {
         self.cart += transfer.buffer.fetched;
         transfer.remaining = transfer.remaining.saturating_sub(transfer.buffer.fetched);
         if transfer.remaining == 0 {
-            if !matches!(transfer.kind, DmaKind::RdramToSram | DmaKind::RdramToFlash) {
+            if !matches!(
+                transfer.kind,
+                DmaKind::RdramToSram | DmaKind::RdramToFlash | DmaKind::RdramToOpenBus
+            ) {
                 self.write_length = if transfer.buffer.fetched <= 8 {
                     0x7f - misalignment as u8
                 } else {

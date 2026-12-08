@@ -98,6 +98,119 @@ fn start_open_bus(source: u32, destination: u32, length: u32, page_size: u32) ->
 }
 
 #[test]
+fn outbound_pi_transfer_to_an_unselected_device_completes_and_replays() {
+    for (source, save) in [(0x0800_127e, 1), (0x0500_127e, 3)] {
+        // RDRAM row remaining: 8, then 128 bytes. Domain 2 has 256-byte
+        // pages. The two buffers cost 23 and 143 RCP clocks respectively.
+        // The second buffer crosses the external page at $1300.
+        let mut start = start_open_bus(source, 0x7f8, 136, 6);
+        start[9] = 0xad09_0008; // PI_RD_LEN: RDRAM to PI.
+        let program = [
+            start.as_slice(),
+            &WAIT_AND_READ,
+            &[
+                0x3c09_a430, // lui t1, $a430 (MI)
+                0x8d30_0008, // lw s0, MI_INTR(t1)
+                0x3409_0002, // ori t1, zero, 2
+                0xad09_0010, // sw t1, PI_STATUS (acknowledge PI)
+                0x3c09_a430, // lui t1, $a430
+                0x8d31_0008, // lw s1, MI_INTR(t1)
+            ],
+        ]
+        .concat();
+        let mut machine = fixture_with_header(&program, &[], Some(save));
+        let contents: [u8; 136] = std::array::from_fn(|index| index as u8 ^ 0xa5);
+        for (index, value) in contents.into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(0x7f8 + index as u32), value)
+                .unwrap();
+        }
+        let sram = machine.cartridge_sram_bytes().map(<[u8]>::to_vec);
+        let eeprom = machine.cartridge_eeprom_bytes().map(<[u8]>::to_vec);
+        complete(&mut machine, start.len() as u64);
+        complete(&mut machine, 34);
+        assert_eq!(machine.observe_cpu().register(2), Some(1));
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+
+        for candidate in [&mut machine, &mut replay] {
+            complete(candidate, 213); // one tick before the 249-tick deadline
+            assert_eq!(candidate.observe_cpu().register(2), Some(1));
+            assert_eq!(
+                candidate
+                    .run(RunRequest {
+                        stop_at: Some(VirtualAddress(ENTRY + 4 * program.len() as u64)),
+                        instruction_budget: 30,
+                        event_at: None,
+                    })
+                    .exit,
+                ExecutionExit::ReachedPc
+            );
+            let cpu = candidate.observe_cpu();
+            for (register, expected) in [
+                (2, 8),
+                (4, 0x880),
+                (5, u64::from(source + 136)),
+                (6, 0x7f),
+                (16, 0x10),
+                (17, 0),
+            ] {
+                assert_eq!(cpu.register(register), Some(expected), "r{register}");
+            }
+            assert_eq!(
+                candidate.observe_bytes(PhysicalAddress(0x7f8), 136),
+                Some(contents.as_slice())
+            );
+            assert_eq!(candidate.cartridge_sram_bytes(), sram.as_deref());
+            assert_eq!(candidate.cartridge_eeprom_bytes(), eeprom.as_deref());
+        }
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+}
+
+#[test]
+fn outbound_pi_to_an_unselected_device_cancels_and_rejects_whole_span_overruns() {
+    let mut start = start_open_bus(0x0800_127e, DESTINATION.0, 136, 6);
+    start[9] = 0xad09_0008; // PI_RD_LEN.
+    let mut program = start.to_vec();
+    program.extend([
+        0x3409_0001, // ori t1, zero, 1
+        0xad09_0010, // sw t1, PI_STATUS (cancel)
+    ]);
+    program.resize(300, 0);
+    program.extend([
+        0x8d02_0010, // lw v0, PI_STATUS after all nominal deadlines
+        0x3c09_a430, // lui t1, $a430 (MI)
+        0x8d23_0008, // lw v1, MI_INTR
+    ]);
+    let mut machine = fixture(&program);
+    complete(&mut machine, program.len() as u64);
+    assert_eq!(machine.observe_cpu().register(2), Some(0));
+    assert_eq!(machine.observe_cpu().register(3), Some(0));
+
+    for (source, dram) in [(0x0fff_ff80, 0x0000_0780), (0x0800_0100, 0x003f_ff80)] {
+        let mut invalid = start_open_bus(source, dram & 0xffff, 136, 6).to_vec();
+        invalid[3] = 0x3c09_0000 | (dram >> 16); // lui t1, destination upper
+        invalid.insert(4, 0x3529_0000 | (dram & 0xffff)); // ori t1, low half
+        *invalid.last_mut().unwrap() = 0xad09_0008;
+        let mut machine = fixture(&invalid);
+        complete(&mut machine, invalid.len() as u64 - 1);
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a460_0008),
+                    access: Access::Store
+                },
+                retired: 0
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+}
+
+#[test]
 fn absent_disk_pi_dma_uses_the_domain_and_page_layout_of_each_window() {
     for (source, deadline, expected) in [
         // Domain 2: 256-byte pages, one address strobe plus four halfwords,
