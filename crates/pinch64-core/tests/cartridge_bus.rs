@@ -47,6 +47,59 @@ fn save_bus_program(program: &[u32]) -> CartridgeImage {
 }
 
 #[test]
+fn absent_disk_drive_probe_reads_open_bus_even_with_a_parallel_save() {
+    // Without a DD attached, the register probe and IPL aperture both
+    // repeat the physical halfword address. The CPU selects narrow lanes.
+    let program = [
+        0x3c08_a500, // lui t0, $a500 (64DD register aperture)
+        0x8d02_0508, // lw v0, $508(t0)
+        0x8503_050a, // lh v1, $50a(t0)
+        0x3c09_a5ff, // lui t1, $a5ff (last register page)
+        0x3529_fffc, // ori t1, t1, $fffc
+        0x8d24_0000, // lw a0, 0(t1)
+        0x9125_0003, // lbu a1, 3(t1)
+        0x8526_0002, // lh a2, 2(t1)
+        0x3c0a_a600, // lui t2, $a600 (64DD IPL aperture)
+        0x8d47_1234, // lw a3, $1234(t2)
+        0x3c0b_a7ff, // lui t3, $a7ff (last IPL word)
+        0x356b_fffc, // ori t3, t3, $fffc
+        0x9d70_0000, // lwu s0, 0(t3)
+    ];
+    let mut machine = Machine::load_cartridge_test_program_with_sram(
+        save_bus_program(&program),
+        VirtualAddress(ENTRY),
+        Box::new([0x6a; 32 * 1024]),
+    )
+    .unwrap();
+    assert_eq!(
+        run(&mut machine, program.len() as u64),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: program.len() as u64
+        }
+    );
+    let cpu = machine.observe_cpu();
+    for (register, expected) in [
+        (2, 0x0508_0508),
+        (3, 0x050a),
+        (4, 0xffff_ffff_fffc_fffc),
+        (5, 0xfe),
+        (6, 0xffff_ffff_ffff_fffe),
+        (7, 0x1234_1234),
+        (16, 0x0000_0000_fffc_fffc),
+    ] {
+        assert_eq!(cpu.register(register), Some(expected), "r{register}");
+    }
+    assert!(
+        machine
+            .cartridge_sram()
+            .unwrap()
+            .iter()
+            .all(|&byte| byte == 0x6a)
+    );
+}
+
+#[test]
 fn idle_unpopulated_pi_save_reads_repeat_the_latched_halfword_address() {
     // N64brew PI rev. 5761 and Memory Map rev. 5763. An unpopulated
     // PI read uses the aligned starting halfword address twice, while

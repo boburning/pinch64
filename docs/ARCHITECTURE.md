@@ -869,15 +869,18 @@ writes, and direct PI latch and physical timing effects remain outside
 this slice. See the [PI external bus mapping](https://n64brew.dev/wiki/Memory_map?oldid=5763)
 and [pinned ares bus comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/bus.hpp).
 
-When the cartridge profile has no parallel save device, CPU loads from
-`0x08000000–0x0fffffff` can observe the PI open bus while DMA is idle.
-The 32-bit response repeats the low halfword of the cartridge bus address.
+The cartridge profile has no 64DD. Its register window
+`0x05000000–0x05ffffff` and IPL window `0x06000000–0x07ffffff` expose
+the PI open bus. The save window `0x08000000–0x0fffffff` also exposes
+open bus when no parallel save device is attached. An idle CPU word
+load receives the low halfword of the cartridge bus address twice.
 Byte and halfword loads use the same PI halfword alignment and CPU lane
 selection as ROM loads. EEPROM uses Joybus independently.
 
-PI_WR_LEN can also read this unpopulated window into RDRAM. The initial
+PI_WR_LEN can read one unpopulated window into RDRAM. The initial
 physical address supplies the low halfword for the open bus. The PI
-latches a new address at each Domain 2 page boundary, including when
+latches a new address at each page boundary in the selected domain,
+including when
 the address advances through part of a buffer discarded by the RDRAM
 alignment rules. The latch survives buffer commits and snapshot restore.
 These reads use the same nominal write buffers, deadlines and interrupt
@@ -1237,7 +1240,7 @@ cursors (BE u32 each), idle length readback, the completion and error
 flags, and a pending-transfer flag (one byte each). A pending transfer
 appends its direction (one byte, ROM to RDRAM = 0, SRAM to RDRAM = 1,
 RDRAM to SRAM = 2, FlashRAM to RDRAM = 3, RDRAM to flash page buffer = 4,
-unpopulated save window to RDRAM = 5), remaining requested bytes and
+unpopulated PI window to RDRAM = 5), remaining requested bytes and
 current buffer's fetched and published byte counts (BE u32 each), the start
 retirement coordinate and the cumulative deadline in half CPU ticks
 (BE u64 each). Direction 5 appends its current open-bus latch (BE u16).

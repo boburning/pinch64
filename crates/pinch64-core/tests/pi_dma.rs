@@ -98,6 +98,77 @@ fn start_open_bus(source: u32, destination: u32, length: u32, page_size: u32) ->
 }
 
 #[test]
+fn absent_disk_pi_dma_uses_the_domain_and_page_layout_of_each_window() {
+    for (source, deadline, expected) in [
+        // Domain 2: 256-byte pages, one address strobe plus four halfwords,
+        // 15 + 4*2 = 23 RCP clocks, rounded to 35 CPU ticks.
+        (
+            0x0500_127e,
+            35,
+            [0x12, 0x7e, 0x12, 0x7e, 0x12, 0x7e, 0x12, 0x7e],
+        ),
+        // Domain 1: four-byte pages, three address strobes plus four
+        // halfwords, 3*79 + 4*23 = 329 RCP clocks, rounded to 494 ticks.
+        (
+            0x0600_127e,
+            494,
+            [0x12, 0x7e, 0x12, 0x80, 0x12, 0x80, 0x12, 0x84],
+        ),
+    ] {
+        let timing = [
+            0x3c08_a460, // lui t0, $a460 (PI)
+            0x3409_0040, // ori t1, zero, $40
+            0xad09_0014, // sw t1, PI_BSD_DOM1_LAT
+            0x3409_0012, // ori t1, zero, $12
+            0xad09_0018, // sw t1, PI_BSD_DOM1_PWD
+            0xad00_001c, // sw zero, PI_BSD_DOM1_PGS (four-byte pages)
+            0x3409_0003, // ori t1, zero, 3
+            0xad09_0020, // sw t1, PI_BSD_DOM1_RLS
+        ];
+        let start = start_open_bus(source, DESTINATION.0, 8, 6);
+        let program = [
+            timing.as_slice(),
+            &start,
+            &WAIT_AND_READ,
+            &[
+                0x3c09_a430, // lui t1, $a430 (MI)
+                0x8d30_0008, // lw s0, MI_INTR(t1)
+            ],
+        ]
+        .concat();
+        let mut machine = fixture_with_header(&program, &[], Some(3));
+        complete(&mut machine, (timing.len() + start.len()) as u64);
+        complete(&mut machine, deadline - 2);
+        assert_eq!(machine.observe_bytes(DESTINATION, 8), Some(&[0; 8][..]));
+        complete(&mut machine, 1);
+        assert_eq!(
+            machine.observe_bytes(DESTINATION, 8),
+            Some(expected.as_slice())
+        );
+        assert_eq!(
+            machine
+                .run(RunRequest {
+                    stop_at: Some(VirtualAddress(ENTRY + 4 * program.len() as u64)),
+                    instruction_budget: 20,
+                    event_at: None,
+                })
+                .exit,
+            ExecutionExit::ReachedPc
+        );
+        let cpu = machine.observe_cpu();
+        for (register, expected) in [
+            (2, 8),
+            (4, 0x788),
+            (5, u64::from(source + 8)),
+            (6, 0x7f),
+            (16, 0x10),
+        ] {
+            assert_eq!(cpu.register(register), Some(expected), "r{register}");
+        }
+    }
+}
+
+#[test]
 fn pi_open_bus_dma_keeps_the_page_latch_across_buffer_commit_and_restore() {
     let start = start_open_bus(0x0800_127e, DESTINATION.0, 137, 6);
     let program = [
@@ -204,6 +275,8 @@ fn pi_open_bus_dma_relatches_after_a_discarded_prefix_and_coexists_with_eeprom()
 #[test]
 fn pi_open_bus_dma_rejects_cross_aperture_and_configured_parallel_save_sources() {
     for (source, length, save) in [
+        (0x05ff_fffe, 3, None),    // Mixes two external bus domains.
+        (0x07ff_fffe, 3, None),    // Crosses the IPL-to-save aperture.
         (0x0fff_fffe, 3, None),    // Fetched length extends past the save aperture.
         (0x0834_abce, 2, Some(3)), // Outside configured 32 KiB SRAM.
         (0x0834_abce, 2, Some(5)), // Outside configured FlashRAM.

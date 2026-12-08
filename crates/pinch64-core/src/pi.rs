@@ -109,11 +109,7 @@ struct Dma {
 
 impl Dma {
     fn schedule_buffer(&mut self, cart: u32, domain: &[u8; 8], first: bool) {
-        let domain_start = if self.kind == DmaKind::RomToRdram {
-            0
-        } else {
-            4
-        };
+        let domain_start = Pi::domain_start(cart);
         let [lat, pwd, pgs, rls]: [u8; 4] = domain[domain_start..domain_start + 4]
             .try_into()
             .expect("four PI timing registers per domain");
@@ -174,8 +170,21 @@ impl Pi {
         self.interrupt
     }
 
-    pub(crate) fn is_save_address(address: u32) -> bool {
-        (SRAM_BASE..SAVE_WINDOW_END).contains(&address)
+    fn domain_start(address: u32) -> usize {
+        if matches!(address >> 24, 0x05 | 0x08..=0x0f) {
+            4
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn open_bus_window_end(address: u32, has_parallel_save: bool) -> Option<u32> {
+        match address {
+            0x0500_0000..=0x05ff_ffff => Some(0x0600_0000), // No 64DD registers.
+            0x0600_0000..=0x07ff_ffff => Some(SRAM_BASE),   // No 64DD IPL ROM.
+            SRAM_BASE..SAVE_WINDOW_END if !has_parallel_save => Some(SAVE_WINDOW_END),
+            _ => None,
+        }
     }
 
     pub(crate) fn dma_idle(&self) -> bool {
@@ -234,6 +243,7 @@ impl Pi {
             0x08 | 0x0c => {
                 let length = (word & 0x00ff_ffff) + 1;
                 let buffer = DmaBuffer::plan(length, self.dram, BUFFER_BYTES, true);
+                let open_bus_end = Self::open_bus_window_end(self.cart, save.is_some());
                 let kind = match (offset, save) {
                     (0x08, Some(ParallelSave::Sram(_))) => DmaKind::RdramToSram,
                     (0x08, Some(ParallelSave::Flash(_))) => DmaKind::RdramToFlash,
@@ -245,7 +255,7 @@ impl Pi {
                     (_, Some(ParallelSave::Flash(_))) if Flash::offset(self.cart).is_some() => {
                         DmaKind::FlashToRdram
                     }
-                    (0x0c, None) if Self::is_save_address(self.cart) => DmaKind::OpenBusToRdram,
+                    (0x0c, _) if open_bus_end.is_some() => DmaKind::OpenBusToRdram,
                     _ => DmaKind::RomToRdram,
                 };
                 let valid_cartridge_range = match (kind, save) {
@@ -266,9 +276,8 @@ impl Pi {
                     (DmaKind::RdramToFlash, Some(ParallelSave::Flash(flash))) => {
                         flash.can_write_dma(self.cart, length as usize)
                     }
-                    (DmaKind::OpenBusToRdram, None) => {
-                        self.cart + length.next_multiple_of(2) <= SAVE_WINDOW_END
-                    }
+                    (DmaKind::OpenBusToRdram, _) => open_bus_end
+                        .is_some_and(|end| self.cart + length.next_multiple_of(2) <= end),
                     _ => unreachable!("PI transfer retains its selected save device"),
                 };
                 let aligned_save = self.dram.is_multiple_of(8) && length.is_multiple_of(2);
@@ -349,8 +358,9 @@ impl Pi {
             (DmaKind::RdramToFlash, Some(ParallelSave::Flash(flash))) => {
                 flash.write_dma(self.cart, ram_bytes);
             }
-            (DmaKind::OpenBusToRdram, None) => {
-                let page_mask = (1 << (self.domains[6] + 2)) - 1;
+            (DmaKind::OpenBusToRdram, _) => {
+                let pgs = self.domains[Self::domain_start(self.cart) + 2];
+                let page_mask = (1 << (pgs + 2)) - 1;
                 let latched_address = |address: u32| {
                     let page_start = address & !page_mask;
                     if page_start >= self.cart {
