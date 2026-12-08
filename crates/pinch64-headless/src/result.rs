@@ -223,7 +223,7 @@ pub fn classify_exit(exit: ExecutionExit) -> Outcome {
     }
 }
 
-fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
+pub(crate) fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
     match exit {
         ExecutionExit::EventDue { at } => {
             ("event_due", Some(format!("at retired {}", at.retired())))
