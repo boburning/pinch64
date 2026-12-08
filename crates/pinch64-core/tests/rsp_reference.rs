@@ -1382,7 +1382,7 @@ fn rsp_quad_transfers_obey_dmem_boundaries_and_vector_element_rules() {
 
 #[test]
 fn fractional_vector_transfers_respect_byte_ranges_and_store_selectors() {
-    // Pinned nemu64-test LFV and SFV cases establish the separate first lane,
+    // Pinned nemu64-test LFV and SFV cases establish the odd first byte,
     // the clipped load range and the store lane choices. For LFV element 1
     // the first temporary lane may add or subtract the selector: the
     // hardware fixture cannot tell them apart, and paraLLEl-RSP subtracts.
@@ -1508,7 +1508,7 @@ fn fractional_vector_transfers_respect_byte_ranges_and_store_selectors() {
 }
 
 #[test]
-fn spaced_and_whole_vector_transfers_cover_upper_offsets_and_dmem_end() {
+fn fractional_and_whole_vector_transfers_use_upper_offsets_and_wrap_at_dmem_end() {
     // Expected words follow the pinned nemu64-test (9a8b9f7) LFV, SFV and SWV
     // simulations. Those cases include misalignments of 8 or more, so the
     // 8-byte window start is hardware-backed; the SFV window across the end
