@@ -204,12 +204,18 @@ samples only when Count is below the past target. Pinch64's directed case
 reads Cause directly after writing a past Compare value.
 
 The kernel and cartridge profiles also cover word and doubleword
-multiply, plus full-width HI/LO transfers. `reference_multiply` checks
+multiply, plus full-width HI/LO transfers. `reference_hi_lo` checks
 signed and unsigned product halves, sign extension of each word half,
-zero-register destinations, and restore before product readback.
-Expected values follow MIPS IV rev. 3.2 Appendix A. The reference
-boundary makes the complete product available after retirement and
-does not model multiply pipeline latency or undefined hazard sequences.
+zero-register destinations, and restore before product readback. For
+non-sign-extended inputs, the pinned VR4300 tests show MULT takes the
+64-bit RS and the signed low 35 bits of RT. MULTU takes the low unsigned
+word of each input. The reference keeps the low 64 product bits and
+sign-extends each HI/LO word. The pinned ares implementation uses the
+same operand widths. The reference makes the complete product available
+after retirement. Multiply latency and pipeline hazards remain
+unqualified.
+[Pinned VR4300 multiply probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/mul.rs) ·
+[Pinned ares multiply](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L634-L647)
 
 ### Cartridge image inspection
 
