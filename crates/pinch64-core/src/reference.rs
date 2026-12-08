@@ -1465,13 +1465,8 @@ impl Machine {
         value: u64,
     ) -> Result<(), ExecutionExit> {
         let mapped = self.data_address(address, WIDTH, Access::Store)?;
-        if WIDTH == 8
-            && !mapped.cached
-            && self.rsp.is_some()
-            && (crate::sp_memory::SpLocalMemory::in_cpu_aperture(mapped.physical)
-                || crate::rsp::Rsp::register_address(mapped.physical).is_some())
-        {
-            // The SP accepts the upper word placed on SysAD first.
+        if WIDTH == 8 && !mapped.cached && self.uses_rcp_word_lanes(mapped.physical) {
+            // The RCP accepts the upper word placed on SysAD first.
             return self.write_uncached_word(address, mapped.physical, (value >> 32) as u32);
         }
         if matches!(WIDTH, 1 | 2)

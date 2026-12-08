@@ -1304,8 +1304,10 @@ In the cartridge profile, uncached byte and halfword accesses to supported
 MI, AI, PI, RI and SI register words use the on-chip RCP lane rules. A
 load extracts its big-endian lane from an aligned word. A store shifts
 the low 32 bits of the source into its lane and presents the resulting
-full word to the device. Register validation, side effects and nominal
-deadlines use the established word path. See the
+full word to the device. An aligned uncached doubleword store delivers
+its high word to the selected register. The adjacent register keeps its
+state and a DMA port in the second word is left idle. Register validation,
+side effects and nominal deadlines use the established word path. See the
 [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763#Physical_Memory_Map_accesses)
 and [pinned ares RCP mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp).
 
