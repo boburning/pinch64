@@ -2,12 +2,13 @@
 
 //! Normal cartridge boot through the shared machine.
 //!
-//! The core authenticates the image, selects its destination and save board, and
-//! runs the guest's own IPL3. This session asks it for one VI field at a time,
-//! delivers controller input, drains guest PCM and exposes the committed save
-//! bytes, and those of a Controller Pak in port 1, for the adapter to persist. With the `rdp` feature a [`Renderer`]
-//! renders guest RDP submissions and scans out each field; without one, a guest
-//! that draws through the RDP stops with the core's explicit unsupported exit.
+//! The core authenticates the image, selects its destination and save board,
+//! and runs the guest's own IPL3. This session asks it for one VI field at a
+//! time, delivers controller input, drains guest PCM and exposes the committed
+//! save bytes, and those of a Controller Pak in port 1, for the adapter to
+//! persist. With the `rdp` feature a [`Renderer`] renders guest RDP submissions
+//! and scans out each field; without one, a guest that draws through the RDP
+//! stops with the core's explicit unsupported exit.
 
 use pinch64_core::{
     AudioBatch, CONTROLLER_PAK_BYTES, CartridgeImage, CartridgeImageError, ControllerState,
@@ -175,9 +176,9 @@ impl CartridgeSession {
         .map_err(CartridgeLoadError::Boot)
     }
 
-    /// Cold-boot the same image again, keeping the committed save bytes, as a
-    /// console reset keeps the cartridge's save, and the Controller Pak's. An attached renderer stays
-    /// attached with fresh RDP state and no frame; if that state cannot be
+    /// Cold-boot the same image again, keeping the committed save bytes, as a console
+    /// reset keeps the cartridge's save, and the Controller Pak's. An attached renderer
+    /// stays attached with fresh RDP state and no frame; if that state cannot be
     /// created, the session halts with the error until the next reset.
     pub fn reset(&mut self) {
         let save = self.save().map(Box::from);
@@ -185,11 +186,10 @@ impl CartridgeSession {
         self.cold_boot(save).expect("a booted image boots again");
     }
 
-    /// Cold-boot the same image with `save` as the committed save bytes, as
-    /// inserting the cartridge with another save would; reset otherwise, so a
-    /// Controller Pak keeps its contents. A
-    /// `save` the declared board does not accept (another size, or none
-    /// declared) is refused and leaves the session unchanged.
+    /// Cold-boot the same image with `save` as the committed save bytes, as inserting
+    /// the cartridge with another save would; reset otherwise, so a Controller Pak
+    /// keeps its contents. A `save` the declared board does not accept (another size,
+    /// or none declared) is refused and leaves the session unchanged.
     pub fn reset_with_save(&mut self, save: Box<[u8]>) -> Result<(), CartridgeLoadError> {
         self.cold_boot(Some(save))
     }

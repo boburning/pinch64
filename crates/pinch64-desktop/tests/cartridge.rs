@@ -408,6 +408,11 @@ fn cartridge_options_are_refused_where_they_do_not_apply() {
             rom.as_os_str(),
         ][..],
         &[
+            "--controller-pak".as_ref(),
+            dir.join("x.pak").as_os_str(),
+            rom.as_os_str(),
+        ],
+        &[
             "--cartridge".as_ref(),
             "--state".as_ref(),
             dir.join("s").as_os_str(),
@@ -723,9 +728,72 @@ fn the_controller_pak_file_carries_the_pak_across_boots() {
     );
     assert!(!dir.join("controller.pak.partial").exists());
 
+    // With a save file too, the start names both, save first.
+    let save = dir.join("pak.sav");
+    let both = [
+        &recorded[..3],
+        &["--save".as_ref(), save.as_os_str()],
+        &recorded[3..],
+    ]
+    .concat();
+    let before = std::fs::read(&pak).unwrap();
+    expect(&dir, &both, true);
+    assert_eq!(counter(), 4);
+    let recording = std::fs::read_to_string(&record).unwrap();
+    assert_eq!(
+        recording.lines().nth(1),
+        Some(format!("start boot pak {}", pinch64_host::sha256_hex(&before)).as_str()),
+        "no save file existed yet"
+    );
+    std::fs::write(&save, [0xff; 32 * 1024]).unwrap();
+    let before = std::fs::read(&pak).unwrap();
+    expect(&dir, &both, true);
+    assert_eq!(counter(), 5);
+    let recording = std::fs::read_to_string(&record).unwrap();
+    assert_eq!(
+        recording.lines().nth(1),
+        Some(
+            format!(
+                "start boot save {} pak {}",
+                pinch64_host::sha256_hex(&[0xff; 32 * 1024]),
+                pinch64_host::sha256_hex(&before)
+            )
+            .as_str()
+        )
+    );
+    // A Pak recording does not replay without that Pak.
+    let stderr = expect(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--save".as_ref(),
+            save.as_os_str(),
+            "--input".as_ref(),
+            record.as_os_str(),
+            rom.as_os_str(),
+        ],
+        false,
+    );
+    assert!(stderr.contains("declares `start boot save"), "{stderr}");
+    // The save and the Pak never share a file.
+    let stderr = expect(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--save".as_ref(),
+            pak.as_os_str(),
+            "--controller-pak".as_ref(),
+            dir.join(".").join("controller.pak").as_os_str(),
+            rom.as_os_str(),
+        ],
+        false,
+    );
+    assert!(stderr.contains("each needs its own file"), "{stderr}");
+    assert_eq!(counter(), 5);
+
     // Without --controller-pak the guest finds no Pak, and nothing is written.
     expect(&dir, &["--cartridge".as_ref(), rom.as_os_str()], true);
-    assert_eq!(counter(), 3);
+    assert_eq!(counter(), 5);
 
     // A file of another size is refused and kept.
     std::fs::write(&pak, [0x5a; 512]).unwrap();

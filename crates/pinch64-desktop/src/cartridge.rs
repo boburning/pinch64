@@ -29,7 +29,7 @@ use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{FRect, ScaleMode};
 use sdl3::sys::render::SDL_RendererLogicalPresentation;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Committed bytes as last written to (or read from) their file: the
@@ -43,7 +43,8 @@ struct SaveFile<'a> {
 
 impl SaveFile<'_> {
     /// Write `current`, the session's committed bytes, if they changed.
-    /// Without a file a change is reported once and kept only in memory.
+    /// Without a file (only the save can have none) a change is reported once
+    /// and kept only in memory.
     fn sync(&mut self, current: Option<&[u8]>) -> Result<(), String> {
         let Some(current) = current else {
             return Ok(());
@@ -71,6 +72,14 @@ impl SaveFile<'_> {
 pub fn run(options: &Options) -> Result<(), String> {
     let image = std::fs::read(&options.program)
         .map_err(|e| format!("cannot read {}: {e}", options.program.display()))?;
+    if let (Some(save), Some(pak)) = (&options.save, &options.controller_pak)
+        && resolved(save) == resolved(pak)
+    {
+        return Err(format!(
+            "--save and --controller-pak both name {}: each needs its own file",
+            save.display()
+        ));
+    }
     let existing = options
         .save
         .as_deref()
@@ -367,6 +376,19 @@ pub fn run(options: &Options) -> Result<(), String> {
         eprintln!("{note}");
     }
     Ok(())
+}
+
+/// Where `path` points: the canonical path, or for a file that does not exist
+/// yet its canonical directory and name, so two spellings of one file match.
+fn resolved(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| {
+        let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        let dir = std::fs::canonicalize(parent.unwrap_or(Path::new(".")));
+        match (dir, path.file_name()) {
+            (Ok(dir), Some(name)) => dir.join(name),
+            _ => path.to_path_buf(),
+        }
+    })
 }
 
 /// The bytes of `path`, or `None` if it does not exist.

@@ -24,9 +24,9 @@ const POLL_FRAME: u32 = 0xa00;
 const REPLY: u32 = 0xa40;
 const BUTTONS: u32 = 0xa80;
 const RDP_LIST: u32 = 0xb00;
-/// Controller Pak frames: status, read and write, 64 bytes each.
-const PAK_FRAMES: u32 = 0xb00;
 const SRAM_RECORD: u32 = 0xc00;
+/// Controller Pak frames: status, read and write, 64 bytes each.
+const PAK_FRAMES: u32 = 0xc40;
 /// The Controller Pak byte the pak counter adds one to: the first byte of
 /// its last 32-byte block, whose address CRC5 is 0x0c (N64brew Joybus rev.
 /// 5942, as `cartridge_controller_pak.rs` in pinch64-core checks).
