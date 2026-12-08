@@ -458,9 +458,8 @@ and an unmasked pending Cause bit delivers `InterruptDelivered` at the general
 vector without attempting the next instruction. A pending delay slot
 records its branch in EPC and sets BD. Entry keeps the pending bits for
 the handler to acknowledge through Cause or Compare. Executable bootstrap
-vectors require the supplied diagnostic ROM described below. External IRQ
-lines, pipeline timing, simultaneous hardware exceptions and privilege
-changes remain outside this profile.
+vectors require the supplied diagnostic ROM described below. Pipeline
+timing and simultaneous hardware exceptions remain outside this profile.
 
 The 32-entry indexed TLB uses the architectural Index, PageMask,
 EntryHi, and EntryLo0/1 fields. TLBWI, TLBR and TLBP operate on guest-installed
@@ -590,9 +589,9 @@ descriptions, the
 and [Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs).
 
 In the BEV-clear profile, a first TLB miss selects the 32-bit refill vector
-at `0xFFFFFFFF80000000` with KX clear or the XTLB vector at
-`0xFFFFFFFF80000080` with KX set. The current address mode selects the
-vector even if the faulting address fits 32 bits. Invalid and modification
+at `0xFFFFFFFF80000000` or the 64-bit XTLB vector at `0xFFFFFFFF80000080`.
+The faulting mode's KX, SX or UX bit selects the vector before the
+exception sets EXL, even if the faulting address fits 32 bits. Invalid and modification
 faults and a miss under EXL select the general vector. All three update BadVAddr, Context,
 XContext and EntryHi, retaining the PTE bases and current ASID. The
 faulting instruction leaves the GPRs and RAM unchanged and does not
@@ -607,9 +606,25 @@ between these segments and bits above physical bit 31 in XKPHYS deliver
 address errors. ERL still directs low 2 GiB accesses to uncached physical
 memory. EPC retains all 64 bits through MTC0/DMTC0, sign-extends its low
 word on MFC0, and reads in full on DMFC0. The handler can return to
-extended code via ERET. User and supervisor privilege changes remain
-outside this profile. See NEC §5.2.4, Table 6-3 and the
-[ares kernel map](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp).
+extended code via ERET.
+
+Status.KSU selects kernel, supervisor or user mode. EXL or ERL gives
+kernel access during a handler. ERET resumes with the resulting effective
+mode after clearing the relevant level. User accesses use the mapped
+low segment. Supervisor also has the mapped `0xFFFFFFFFC0000000` through
+`0xFFFFFFFFDFFFFFFF` segment and, with SX set, `0x4000000000000000`
+through `0x400000FFFFFFFFFF`. UX and SX extend the low virtual segment
+to 40 bits. In 32-bit addressing, virtual addresses must sign-extend
+bit 31. Protected accesses raise AdEL or AdES before TLB lookup.
+In user and supervisor modes, a clear CU0 raises CpU with CE=0 on COP0
+and CACHE before instruction operand effects. Integer doubleword opcodes
+and doubleword moves between CPU and coprocessor registers require an
+extended mode outside the kernel. LDC1 and SDC1 are available in both
+address widths. The instruction gates follow the NEC descriptions where
+the [pinned ares interpreter](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu)
+does not apply those restrictions. See NEC §§5.2.1–4, §6.3.5, §§6.4.7,
+6.4.12–13, the instruction descriptions, and the
+[ares address map](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp).
 
 MFC0 reads 32-bit translation fields. DMFC0 reads BadVAddr, Context,
 XContext and EntryHi at full width. Context, XContext and EntryHi accept
@@ -652,8 +667,8 @@ defaults, and an immutable PIF ROM at physical `0x1FC00000` through
 PIF RAM begins beyond the image and remains outside the supplied ROM
 profile. The loader requires no bundled console firmware.
 
-With BEV set, first TLB misses use `0xFFFFFFFFBFC00200` with KX clear
-or `0xFFFFFFFFBFC00280` with KX set. General exceptions use
+With BEV set, first TLB misses use `0xFFFFFFFFBFC00200` in 32-bit
+address mode or `0xFFFFFFFFBFC00280` in 64-bit address mode. General exceptions use
 `0xFFFFFFFFBFC00380`, including nested TLB faults and delivered interrupts. Clearing BEV restores the normal vector base. These
 addresses follow NEC VR4300 Tables 6-3 and 6-4 and the
 [PIF ROM mapping](https://n64brew.dev/wiki/Memory_map?oldid=5763).

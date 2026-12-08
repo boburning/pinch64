@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::cop0::Cop0;
+use crate::cop0::{Cop0, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
@@ -92,6 +92,7 @@ impl Machine {
                     .as_mut()
                     .expect("exception instructions require COP0");
                 match exit {
+                    ExecutionExit::Cop0UnusableDelivered => cop0.set_coprocessor_error(0),
                     ExecutionExit::Cop1UnusableDelivered => cop0.set_coprocessor_error(1),
                     ExecutionExit::Cop2UnusableDelivered => cop0.set_coprocessor_error(2),
                     _ => {}
@@ -129,6 +130,22 @@ impl Machine {
         let target = self.cpu.gpr[rt];
         let address = VirtualAddress(base.wrapping_add_signed(signed));
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
+
+        if let Some(cop0) = &self.cop0 {
+            if matches!(opcode, 0x10 | 0x2f) && !cop0.cop0_usable() {
+                return Ok(InstructionFlow::GeneralException {
+                    code: 11,
+                    exit: ExecutionExit::Cop0UnusableDelivered,
+                });
+            }
+            if matches!(
+                opcode,
+                0x18..=0x1b | 0x27 | 0x2c | 0x2d | 0x34 | 0x37 | 0x3c | 0x3f
+            ) && cop0.restrict_doubleword_operations()
+            {
+                return Ok(Self::reserved_instruction(instruction));
+            }
+        }
 
         let value = match opcode {
             0 => {
@@ -203,6 +220,11 @@ impl Machine {
                 }
                 let full = cop0.full_fpr_width();
                 if opcode == 0x11 {
+                    if matches!(instruction & 0xffe0_07ff, 0x4420_0000 | 0x44a0_0000)
+                        && cop0.restrict_doubleword_operations()
+                    {
+                        return Ok(Self::reserved_instruction(instruction));
+                    }
                     return self.cop1_instruction(instruction, rt, target, full, unsupported);
                 }
                 self.cop1_memory(opcode, rt, address, full)?;
@@ -490,7 +512,11 @@ impl Machine {
             return Ok(Self::reserved_instruction(instruction));
         }
         let register = (instruction >> 11) & 31;
-        match instruction & 0xffe0_07ff {
+        let operation = instruction & 0xffe0_07ff;
+        if matches!(operation, 0x4020_0000 | 0x40a0_0000) && cop0.restrict_doubleword_operations() {
+            return Ok(Self::reserved_instruction(instruction));
+        }
+        match operation {
             0x4000_0000 => {
                 let value = cop0
                     .read_word(register, self.cpu.time, rcp_interrupt)
@@ -532,7 +558,11 @@ impl Machine {
             });
         }
 
-        match instruction & 0xffe0_07ff {
+        let operation = instruction & 0xffe0_07ff;
+        if matches!(operation, 0x4820_0000 | 0x48a0_0000) && cop0.restrict_doubleword_operations() {
+            return Ok(Self::reserved_instruction(instruction));
+        }
+        match operation {
             0x4800_0000 => self.write_register(rt, sign_extend_word(self.cop2_latch as u32)),
             0x4820_0000 => self.write_register(rt, self.cop2_latch),
             0x4880_0000 | 0x48a0_0000 => self.cop2_latch = self.cpu.gpr[rt],
@@ -727,6 +757,16 @@ impl Machine {
         let word_count = (left & 31) as u32;
         let doubleword_count = (left & 63) as u32;
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
+        if matches!(
+            funct,
+            0x14 | 0x16 | 0x17 | 0x1c..=0x1f | 0x2c..=0x2f | 0x38 | 0x3a | 0x3b | 0x3c | 0x3e | 0x3f
+        ) && self
+            .cop0
+            .as_ref()
+            .is_some_and(Cop0::restrict_doubleword_operations)
+        {
+            return Ok(Self::reserved_instruction(instruction));
+        }
         let value = match funct {
             0 if rs == 0 => sign_extend_word((right as u32) << shift),
             2 if rs == 0 => {
@@ -1323,7 +1363,13 @@ impl Machine {
             return Err(ExecutionExit::AddressError { address, access });
         }
         let unsupported = ExecutionExit::UnsupportedAddress { address, access };
-        if let Some(physical) = address.direct_physical(self.cop0.is_some()) {
+        let (mode, extended) = self
+            .cop0
+            .as_ref()
+            .map_or((OperatingMode::Kernel, false), Cop0::address_mode);
+        if mode == OperatingMode::Kernel
+            && let Some(physical) = address.direct_physical(self.cop0.is_some())
+        {
             return Ok(TranslatedAddress {
                 physical,
                 cached: self.cached_kseg0(address),
@@ -1336,7 +1382,24 @@ impl Machine {
                 cached: false,
             });
         }
-        if cop0.extended_kernel_addressing() {
+        if !extended && address.0 != address.0 as i32 as i64 as u64 {
+            return Err(ExecutionExit::AddressError { address, access });
+        }
+        if mode != OperatingMode::Kernel {
+            // NEC Tables 5-1 and 5-2. User and supervisor mappings always use the TLB.
+            let lower_end = if extended {
+                0x0000_00ff_ffff_ffff
+            } else {
+                0x7fff_ffff
+            };
+            let supervisor_segment = mode == OperatingMode::Supervisor
+                && (matches!(address.0, 0xffff_ffff_c000_0000..=0xffff_ffff_dfff_ffff)
+                    || extended
+                        && matches!(address.0, 0x4000_0000_0000_0000..=0x4000_00ff_ffff_ffff));
+            if address.0 > lower_end && !supervisor_segment {
+                return Err(ExecutionExit::AddressError { address, access });
+            }
+        } else if extended {
             // NEC Table 5-4. Compatibility KSEG0/1 were translated above.
             match address.0 {
                 0x0000_0000_0000_0000..=0x0000_00ff_ffff_ffff
@@ -1353,8 +1416,6 @@ impl Machine {
                 }
                 _ => return Err(ExecutionExit::AddressError { address, access }),
             }
-        } else if address.0 != address.0 as i32 as i64 as u64 {
-            return Err(ExecutionExit::AddressError { address, access });
         }
         match cop0.tlb.translate(address, access) {
             Translation::Mapped(mapped) => Ok(mapped),

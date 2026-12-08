@@ -207,6 +207,7 @@ pub fn classify_exit(exit: ExecutionExit) -> Outcome {
         | ExecutionExit::SoftwareExceptionDelivered { .. }
         | ExecutionExit::ReservedInstructionDelivered { .. }
         | ExecutionExit::InterruptDelivered
+        | ExecutionExit::Cop0UnusableDelivered
         | ExecutionExit::Cop1UnusableDelivered
         | ExecutionExit::Cop2UnusableDelivered
         | ExecutionExit::FloatingPointExceptionDelivered
@@ -246,6 +247,7 @@ fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
         ),
         ExecutionExit::ArithmeticOverflowDelivered => ("arithmetic_overflow_delivered", None),
         ExecutionExit::InterruptDelivered => ("interrupt_delivered", None),
+        ExecutionExit::Cop0UnusableDelivered => ("cop0_unusable_delivered", None),
         ExecutionExit::Cop1UnusableDelivered => ("cop1_unusable_delivered", None),
         ExecutionExit::Cop2UnusableDelivered => ("cop2_unusable_delivered", None),
         ExecutionExit::FloatingPointExceptionDelivered => {
@@ -473,6 +475,7 @@ impl Execution {
                 ExecutionExit::AddressError { .. }
                     | ExecutionExit::AddressErrorDelivered { .. }
                     | ExecutionExit::ArithmeticOverflowDelivered
+                    | ExecutionExit::Cop0UnusableDelivered
                     | ExecutionExit::Cop1UnusableDelivered
                     | ExecutionExit::Cop2UnusableDelivered
                     | ExecutionExit::FloatingPointExceptionDelivered
