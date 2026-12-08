@@ -667,8 +667,8 @@ fn a_drawing_guest_is_rendered_into_the_software_frame() {
         let state = [0u8; 64];
         assert!(!retro_unserialize(state.as_ptr().cast(), state.len()));
     }
-    // A reset keeps the renderer attached without halting the guest, which
-    // counts again; the presented frame stays red.
+    // After a reset the guest counts again, and the frame passed is still red
+    // (fresh or retained).
     FRAMES.lock().unwrap().clear();
     core.reset();
     core.run(RUNS);

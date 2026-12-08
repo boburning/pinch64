@@ -86,8 +86,9 @@ struct Cartridge {
 // paraLLEl-RDP `Renderer`, whose Vulkan state is not `Send`; that is its only
 // part that is not. Vulkan objects need only external synchronization, which
 // the frontend lock provides: the renderer is reached only through
-// `FRONTEND`, never concurrently. paraLLEl's only per-thread state is its
-// thread index: the device uses one index, every thread that registers takes
+// `FRONTEND`, never concurrently. paraLLEl's only per-thread state in use
+// here is its thread index (its logging and trace thread-locals are never
+// set): the device uses one index, every thread that registers takes
 // index 0, and an unregistered thread falls back to 0 with a log line, so use
 // from another thread stays memory-safe. Libretro calls entry points from one
 // thread (module contract), so no such log is expected. `Renderer::reset`
