@@ -224,6 +224,14 @@ fn division_preserves_quotient_and_remainder_across_restore() {
         (DIV, -17i64 as u64, 5, -2i64 as u64, -3i64 as u64),
         (DIV, 17, -5i64 as u64, 2, -3i64 as u64),
         (DIV, -17i64 as u64, -5i64 as u64, -2i64 as u64, 3),
+        // NEC p. 416 and pinned ares agree on signed low-word RS with a
+        // sign-extended divisor. These literals distinguish upper-word and
+        // zero-extension mistakes, including both zero-divide signs.
+        (DIV, 0x0000_0000_ffff_ffef, 5, -2i64 as u64, -3i64 as u64),
+        (DIV, 0x8000_0000_0000_0011, -5i64 as u64, 2, -3i64 as u64),
+        (DIV, 0x1234_5678_8000_0000, u64::MAX, 0, WORD_MIN),
+        (DIV, 0x0000_0000_8000_0000, 0, WORD_MIN, 1),
+        (DIV, 0x8000_0000_0000_0003, 0, 3, u64::MAX),
         (DIVU, u64::MAX, 2, 1, 0x7fff_ffff),
         (DIVU, u64::MAX, 1, 0, u64::MAX),
         (DIVU, u64::MAX - 1, u64::MAX, u64::MAX - 1, 0),
@@ -307,7 +315,7 @@ fn division_preserves_quotient_and_remainder_across_restore() {
 #[test]
 fn uncovered_division_inputs_exit_without_touching_hi_lo() {
     for (word, inputs) in [
-        (DIV, [0x8000_0000, 0]),
+        (DIV, [0x8000_0000, 0x1_ffff_ffff]),
         (DIV, [3, 0x1_0000_0000]),
         (DIV | 0x40, [2, 2]),
         (DIVU | 0x0800, [2, 2]),

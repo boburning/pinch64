@@ -20,14 +20,12 @@ ID, scope, dependencies, acceptance criteria, and evidence needed for closure.
    changed behavior.
 3. Open a linked PR explaining the problem, resulting behavior, checks actually
    run, and remaining limits. Use `Refs #…` while required acceptance remains open.
-4. Obtain consequential independent review. For substantive agent-authored or
-   materially modified changes, use a fresh, non-writing subagent with explicitly
-   requested native **high reasoning effort**, under the
-   [review contract](docs/DEVELOPMENT.md#independent-review). Repair confirmed
-   defects and reassess affected changes.
-5. Merge through the protected PR route after applicable `Required` checks and
-   review pass. Keep the reviewed head steady; use the exact head constraint.
-   Refresh for conflicts or relevant interactions, not unrelated base advances.
+4. Apply the [review contract](docs/DEVELOPMENT.md#independent-review). Obtain
+   independent review for substantive changes at the depth their consequences and
+   uncertainty warrant. Resolve material findings and reassess affected changes.
+5. The implementation owner follows the
+   [CI and merge contract](docs/DEVELOPMENT.md#ci-and-merge-contract) for required
+   checks, relevant integration verification, and the guarded squash merge.
 6. Keep applicable acceptance gaps visible and close an issue only when its
    stated scope is satisfied. Under the [current host scope](docs/TESTING.md#current-host-verification-scope),
    additional product-device qualification is deferred without gating PC delivery.

@@ -3,7 +3,7 @@
 use crate::{
     Access, VirtualAddress,
     cop0::{Cop0, Cop0Move},
-    cop1::{Cop1Binary, Cop1Transfer},
+    cop1::{Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1Unary},
 };
 
 /// A lowered VR4300 instruction. The machine applies any bus operation.
@@ -52,7 +52,10 @@ enum Action {
         gpr: usize,
         transfer: Cop0Move,
     },
+    ExceptionReturn,
     Cop1Binary(Cop1Binary),
+    Cop1Unary(Cop1Unary),
+    Cop1Condition(Cop1Condition),
     HiLo {
         operation: HiLoOperation,
         destination: usize,
@@ -66,6 +69,12 @@ enum Action {
         transfer: MergeTransfer,
     },
     Cop1Transfer(Cop1Transfer),
+    Cop1Memory {
+        operation: Cop1MemoryOp,
+        register: usize,
+        base: Operand,
+        displacement: i16,
+    },
     Cache {
         base: Operand,
         displacement: i16,
@@ -104,7 +113,10 @@ pub(crate) enum IntegerEffect {
         gpr: usize,
         transfer: Cop0Move,
     },
+    ExceptionReturn,
     Cop1Binary(Cop1Binary),
+    Cop1Unary(Cop1Unary),
+    Cop1Condition(Cop1Condition),
     HiLo {
         operation: HiLoOperation,
         destination: usize,
@@ -117,6 +129,11 @@ pub(crate) enum IntegerEffect {
         transfer: MergeTransfer,
     },
     Cop1Transfer(Cop1Transfer),
+    Cop1Memory {
+        operation: Cop1MemoryOp,
+        register: usize,
+        address: VirtualAddress,
+    },
     Cache {
         address: VirtualAddress,
         operation: usize,
@@ -277,6 +294,9 @@ enum Binary {
     WordShiftLeft,
     WordShiftRightLogical,
     WordShiftRightArithmetic,
+    DoublewordShiftLeft,
+    DoublewordShiftRightLogical,
+    DoublewordShiftRightArithmetic,
 }
 
 impl Binary {
@@ -297,7 +317,40 @@ impl Binary {
             Self::WordShiftRightLogical => ((left as u32) >> (right & 31)) as i32 as i64 as u64,
             // VR4300 SRA takes bits above bit 31 before sign-extending the result.
             Self::WordShiftRightArithmetic => ((left as i64) >> (right & 31)) as i32 as i64 as u64,
+            Self::DoublewordShiftLeft => left << (right & 63),
+            Self::DoublewordShiftRightLogical => left >> (right & 63),
+            Self::DoublewordShiftRightArithmetic => ((left as i64) >> (right & 63)) as u64,
         }
+    }
+}
+
+pub(crate) struct DoublewordShift {
+    operation: Binary,
+    count: Operand,
+}
+
+impl DoublewordShift {
+    pub(crate) fn decode(word: u32) -> Option<Self> {
+        let rs = ((word >> 21) & 31) as usize;
+        let shift = u64::from((word >> 6) & 31);
+        let function = word & 63;
+        let count = match function {
+            0x14 | 0x16 | 0x17 if shift == 0 => Operand::register(rs),
+            0x38 | 0x3a | 0x3b if rs == 0 => Operand::Constant(shift),
+            0x3c | 0x3e | 0x3f if rs == 0 => Operand::Constant(shift + 32),
+            _ => return None,
+        };
+        let operation = match function & 3 {
+            0 => Binary::DoublewordShiftLeft,
+            2 => Binary::DoublewordShiftRightLogical,
+            _ => Binary::DoublewordShiftRightArithmetic,
+        };
+        Some(Self { operation, count })
+    }
+
+    pub(crate) fn evaluate(self, value: u64, registers: &[u64; 32]) -> u64 {
+        self.operation
+            .evaluate(value, self.count.evaluate(registers))
     }
 }
 
@@ -401,6 +454,21 @@ impl IntegerOp {
                     destination: ((word >> 11) & 31) as usize,
                     left: Operand::register(rs),
                     right: Operand::register(rt),
+                }));
+            }
+            0 if matches!(
+                function,
+                0x14 | 0x16 | 0x17 | 0x38 | 0x3a | 0x3b | 0x3c | 0x3e | 0x3f
+            ) && cop0.is_some_and(|cop0| !cop0.restrict_doubleword_operations()) =>
+            {
+                let shift = DoublewordShift::decode(word)?;
+                return Some(Self(Action::Write {
+                    output: ((word >> 11) & 31) as usize,
+                    expression: Expression::simplify(
+                        shift.operation,
+                        Operand::register(rt),
+                        shift.count,
+                    ),
                 }));
             }
             0 if shift == 0 => {
@@ -515,6 +583,9 @@ impl IntegerOp {
                 }));
             }
             0x10 if cop0.is_some_and(Cop0::cop0_usable) => {
+                if word & Cop0::CO_FUNCTION_MASK == Cop0::ERET {
+                    return Some(Self(Action::ExceptionReturn));
+                }
                 return Some(Self(Action::MoveCop0 {
                     gpr: rt,
                     transfer: Cop0Move::decode(word)?,
@@ -535,7 +606,13 @@ impl IntegerOp {
                 if let Some(transfer) = Cop1Transfer::decode(word) {
                     return Some(Self(Action::Cop1Transfer(transfer)));
                 }
-                return Some(Self(Action::Cop1Binary(Cop1Binary::decode(word)?)));
+                if let Some(condition) = Cop1Condition::decode(word) {
+                    return Some(Self(Action::Cop1Condition(condition)));
+                }
+                if let Some(operation) = Cop1Binary::decode(word) {
+                    return Some(Self(Action::Cop1Binary(operation)));
+                }
+                return Some(Self(Action::Cop1Unary(Cop1Unary::decode(word)?)));
             }
             0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37
                 if !matches!(opcode, 0x27 | 0x37)
@@ -552,6 +629,14 @@ impl IntegerOp {
                         _ => DataWidth::Word,
                     },
                     unsigned: matches!(opcode, 0x24 | 0x25 | 0x27),
+                }));
+            }
+            0x31 | 0x35 | 0x39 | 0x3d if cop0.is_some_and(Cop0::cop1_usable) => {
+                return Some(Self(Action::Cop1Memory {
+                    operation: Cop1MemoryOp::decode(opcode)?,
+                    register: rt,
+                    base: Operand::register(rs),
+                    displacement: immediate as i16,
                 }));
             }
             0x2f if cop0.is_some_and(Cop0::cop0_usable) && supported_cache_op(rt) => {
@@ -659,7 +744,10 @@ impl IntegerOp {
                 width,
             },
             Action::MoveCop0 { gpr, transfer } => IntegerEffect::MoveCop0 { gpr, transfer },
+            Action::ExceptionReturn => IntegerEffect::ExceptionReturn,
             Action::Cop1Binary(operation) => IntegerEffect::Cop1Binary(operation),
+            Action::Cop1Unary(operation) => IntegerEffect::Cop1Unary(operation),
+            Action::Cop1Condition(operation) => IntegerEffect::Cop1Condition(operation),
             Action::HiLo {
                 operation,
                 destination,
@@ -685,6 +773,19 @@ impl IntegerOp {
                 transfer,
             },
             Action::Cop1Transfer(transfer) => IntegerEffect::Cop1Transfer(transfer),
+            Action::Cop1Memory {
+                operation,
+                register,
+                base,
+                displacement,
+            } => IntegerEffect::Cop1Memory {
+                operation,
+                register,
+                address: VirtualAddress(
+                    base.evaluate(registers)
+                        .wrapping_add_signed(i64::from(displacement)),
+                ),
+            },
             Action::Cache {
                 base,
                 displacement,

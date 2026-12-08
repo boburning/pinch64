@@ -28,12 +28,13 @@ that still needs verification.
 
 ## Independent review
 
-For substantive changes, record the independent non-writing reviewer identity,
-model, requested native high effort, reported effective settings (or unreported),
-exact reviewed commit/base, findings and repairs, and final outcome. Reassess
-material amendments. See [the development policy](https://github.com/boburning/pinch64/blob/main/docs/DEVELOPMENT.md).
-Identify the accepted policy base used; proposed rule changes cannot exempt this
-PR from its own review or validation. Review the diff and underlying evidence.
+State the review depth and briefly explain the consequences or uncertainty that
+justify it. For independent review, record the non-writing reviewer identity and
+model, requested native effort, reported effective settings verbatim or unreported
+(mark an unmapped scale "scale not mapped"), exact reviewed commit and target base,
+material findings and repairs, and outcome. Link existing evidence where practical.
+Identify the accepted policy base governing this PR, including when changing the
+policy itself. See [independent review](https://github.com/boburning/pinch64/blob/main/docs/DEVELOPMENT.md#independent-review).
 
 ## Integration and handoff
 

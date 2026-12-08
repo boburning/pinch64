@@ -132,31 +132,49 @@ fn cop1_condition_branches_only_annul_the_slot_on_false_likely_conditions() {
         let mut machine = load(&program, &[]);
         let before = PRELOAD.len() as u64 + 6;
         assert_eq!(run(&mut machine, None, before).retired, before);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let branch = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(branch.run, run(&mut machine, None, 1));
         assert_eq!(
-            run(&mut machine, None, 1),
+            branch.run,
             RunReport {
                 exit: ExecutionExit::BudgetExhausted,
                 retired: 1
             },
             "kind {kind}, condition {condition}"
         );
-        assert_eq!(machine.observe_cpu().delay_slot.is_some(), slot);
-        let snapshot = machine.snapshot();
+        assert_eq!(mixed.observe_cpu().delay_slot.is_some(), slot);
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        let snapshot = mixed.snapshot();
         let stop = VirtualAddress(ENTRY + 4 * (PRELOAD.len() + program.len()) as u64);
+        let expected = run(&mut machine, Some(stop), 3);
+        assert_eq!(
+            expected,
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: 1 + u64::from(slot) + u64::from(!taken)
+            }
+        );
         for _ in 0..2 {
-            assert_eq!(
-                run(&mut machine, Some(stop), 3),
-                RunReport {
-                    exit: ExecutionExit::ReachedPc,
-                    retired: 1 + u64::from(slot) + u64::from(!taken)
-                }
-            );
-            let cpu = machine.observe_cpu();
+            let mut restored = Machine::new(VirtualAddress(0));
+            restored.restore(&snapshot);
+            let result = restored.run_integer_ir(RunRequest {
+                stop_at: Some(stop),
+                instruction_budget: 3,
+                event_at: None,
+            });
+            assert_eq!(result.run, expected);
+            assert_eq!(restored.state_digest(), machine.state_digest());
+            let cpu = restored.observe_cpu();
             assert_eq!(cpu.register(6), Some(u64::from(slot)));
             assert_eq!(cpu.register(7), Some(u64::from(!taken)));
-            machine = Machine::new(VirtualAddress(0));
-            machine.restore(&snapshot);
         }
+        assert_eq!(branch.ir_retired, 1, "kind {kind}, condition {condition}");
     }
     let mut machine = load(
         &[
@@ -325,7 +343,7 @@ fn disabled_cop1_move_is_precise_in_a_delay_slot_and_retries_after_eret() {
     });
     assert_eq!(resumed.run.exit, ExecutionExit::ReachedPc);
     assert_eq!(resumed.run.retired, 11);
-    assert_eq!(resumed.ir_retired, 10); // ERET remains reference.
+    assert_eq!(resumed.ir_retired, 11);
     assert_eq!(mixed.state_digest(), machine.state_digest());
     let cpu = mixed.observe_cpu();
     assert_eq!(cpu.register(9), Some(0xffff_ffff_9000_002c)); // BD, CE=1, CpU=11
@@ -549,26 +567,32 @@ fn cop1_memory_transfers_preserve_raw_halves_and_use_big_endian_addresses() {
     let before = (PRELOAD.len() + setup.len()) as u64;
     assert_eq!(run(&mut machine, None, before).retired, before);
     let snapshot = machine.snapshot();
-    let digest = machine.state_digest();
+    let count = transfers.len() as u64;
+    let end = VirtualAddress(ENTRY + 4 * (before + count));
+    let expected = run(&mut machine, Some(end), count);
     for _ in 0..2 {
-        let count = transfers.len() as u64;
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&snapshot);
+        let report = mixed.run_integer_ir(RunRequest {
+            stop_at: Some(end),
+            instruction_budget: count,
+            event_at: None,
+        });
+        assert_eq!(report.run, expected);
         assert_eq!(
-            run(
-                &mut machine,
-                Some(VirtualAddress(ENTRY + 4 * (before + count))),
-                count
-            ),
+            report.run,
             RunReport {
                 exit: ExecutionExit::ReachedPc,
                 retired: count
             }
         );
-        let cpu = machine.observe_cpu();
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        let cpu = mixed.observe_cpu();
         assert_eq!(cpu.register(5), Some(0x1357_9bdf_0123_4567));
         assert_eq!(cpu.register(6), Some(SECOND));
         assert_eq!(cpu.register(7), Some(SECOND));
         assert_eq!(
-            machine.observe_bytes(PhysicalAddress(0x2010), 24),
+            mixed.observe_bytes(PhysicalAddress(0x2010), 24),
             Some(
                 &[
                     0x13, 0x57, 0x9b, 0xdf, 0x87, 0x65, 0x43, 0x21, 0x13, 0x57, 0x9b, 0xdf, 0x87,
@@ -576,9 +600,7 @@ fn cop1_memory_transfers_preserve_raw_halves_and_use_big_endian_addresses() {
                 ][..]
             )
         );
-        machine = Machine::new(VirtualAddress(0));
-        machine.restore(&snapshot);
-        assert_eq!(machine.state_digest(), digest);
+        assert_eq!(report.ir_retired, count);
     }
 }
 
@@ -629,23 +651,33 @@ fn cop1_memory_faults_leave_fprs_and_ram_untouched() {
             .observe_bytes(PhysicalAddress(0x2000), 24)
             .unwrap()
             .to_vec();
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let report = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(report.run, run(&mut machine, None, 1));
         assert_eq!(
-            run(&mut machine, None, 1),
+            report.run,
             RunReport {
                 exit: fault,
                 retired: 0
             }
         );
-        let after = machine.observe_cpu();
+        assert_eq!(report.ir_retired, 0);
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        let after = mixed.observe_cpu();
         assert_eq!(after.pc, vector);
         assert_eq!(after.time, before.time);
         assert_eq!(after.registers(), before.registers());
         assert_eq!(
-            machine.observe_bytes(PhysicalAddress(0x2000), 24),
+            mixed.observe_bytes(PhysicalAddress(0x2000), 24),
             Some(bytes.as_slice())
         );
-        assert_eq!(run(&mut machine, None, 1).retired, 1);
-        assert_eq!(machine.observe_cpu().register(5), Some(FIRST));
+        assert_eq!(run(&mut mixed, None, 1).retired, 1);
+        assert_eq!(mixed.observe_cpu().register(5), Some(FIRST));
     }
 }
 
@@ -654,14 +686,24 @@ fn disabled_cop1_memory_access_reports_cpu_before_address_faults() {
     let mut machine = load(&[0xf401_0003], &[0x4005_4000]); // sdc1 f1, 3(zero), then mfc0 a1, BadVAddr
     let before = run(&mut machine, Some(VirtualAddress(ENTRY + 12)), 3);
     assert_eq!(before.exit, ExecutionExit::ReachedPc);
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&machine.snapshot());
+    let result = mixed.run_integer_ir(RunRequest {
+        stop_at: None,
+        instruction_budget: 1,
+        event_at: None,
+    });
+    assert_eq!(result.run, run(&mut machine, None, 1));
     assert_eq!(
-        run(&mut machine, None, 1),
+        result.run,
         RunReport {
             exit: ExecutionExit::Cop1UnusableDelivered,
             retired: 0
         }
     );
-    assert_eq!(machine.observe_cpu().pc, VECTOR);
+    assert_eq!(result.ir_retired, 0);
+    assert_eq!(mixed.state_digest(), machine.state_digest());
+    assert_eq!(mixed.observe_cpu().pc, VECTOR);
     assert_eq!(run(&mut machine, None, 1).retired, 1);
     assert_eq!(machine.observe_cpu().register(5), Some(0));
 }

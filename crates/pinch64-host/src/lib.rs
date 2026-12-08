@@ -5,12 +5,25 @@
 //! The guest machine, its time and its state belong to `pinch64-core`. This crate
 //! holds the small amount of adapter logic that the desktop and libretro adapters
 //! would otherwise duplicate: the M1 direct-load session (load, reset, one guest
-//! field per request, halting), its saved-state envelope, and the RGBA5551 →
-//! XRGB8888 host conversion. It has no host-platform dependencies. Pacing,
-//! presentation, audio buffering, input devices and where state is stored stay
-//! with each adapter.
+//! field per request, halting), its saved-state envelope, the RGBA5551 →
+//! XRGB8888 host conversion, and the cartridge session ([`CartridgeSession`]).
+//! It has no host-platform dependencies except, with the optional `rdp` feature,
+//! paraLLEl-RDP and Vulkan through `pinch64-rdp`. Pacing, presentation, audio
+//! buffering, input devices and where state or saves are stored stay with each
+//! adapter.
 
 #![forbid(unsafe_code)]
+
+mod cartridge;
+#[cfg(feature = "rdp")]
+mod render;
+
+pub use cartridge::{
+    CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession,
+    CartridgeSnapshot, Halt, RestoreError,
+};
+#[cfg(feature = "rdp")]
+pub use render::{RenderError, Renderer};
 
 use pinch64_core::{
     AudioBatch, ControllerState, ExecutionExit, Machine, PhysicalAddress, RunReport, SnapshotError,

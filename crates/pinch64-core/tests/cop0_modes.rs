@@ -155,6 +155,69 @@ fn user_reverse_endian_fetch_and_aligned_data_share_the_existing_memory_views() 
 }
 
 #[test]
+fn reverse_endian_cop1_keeps_raw_bits_and_mapped_cache_visibility() {
+    const CU1: u32 = 1 << 29;
+    // Effective user RE swaps physical word lanes, including instruction fetch.
+    // Doubleword transfers keep the complete eight-byte block.
+    let physical_words = [
+        0xc421_0000,
+        0x3401_5000, // lwc1 f1, 0(at); ori at, zero, $5000
+        0xe421_0004,
+        0xd423_0000, // swc1 f1, 4(at); ldc1 f3, 0(at)
+        0xc421_0004,
+        0xf423_0008, // lwc1 f1, 4(at); sdc1 f3, 8(at)
+        0x4403_1000,
+        0x4402_0800, // mfc1 v1, f2; mfc1 v0, f1
+        0x0000_0000,
+        0x4404_1800, // nop; mfc1 a0, f3
+    ];
+    let initial = [0x80, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x87];
+    let written = [0x44, 0x55, 0x66, 0x87, 0x44, 0x55, 0x66, 0x87];
+    for coherency in [2, 3] {
+        let mut reference =
+            load_with_coherency(USER | RE | CU1, 0x4000, true, coherency, &physical_words);
+        for (offset, byte) in initial.into_iter().enumerate() {
+            reference
+                .record_test_write(PhysicalAddress(0x3000 + offset as u32), byte)
+                .unwrap();
+        }
+        assert_eq!(run(&mut reference, 1).retired, 1);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+        let request = RunRequest {
+            stop_at: Some(VirtualAddress(0x4028)),
+            instruction_budget: 9,
+            event_at: None,
+        };
+        let result = mixed.run_integer_ir(request);
+        assert_eq!(result.run, reference.run(request));
+        assert_eq!(
+            result.run,
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: 9
+            }
+        );
+        assert_eq!(mixed.state_digest(), reference.state_digest());
+        let cpu = mixed.observe_cpu();
+        assert_eq!(cpu.register(2), Some(0x4455_6687));
+        assert_eq!(cpu.register(3), Some(0x4455_6687));
+        assert_eq!(cpu.register(4), Some(0xffff_ffff_8011_2233));
+        let expected = if coherency == 2 { &written } else { &initial };
+        assert_eq!(
+            mixed.observe_bytes(PhysicalAddress(0x3000), 8),
+            Some(expected.as_slice())
+        );
+        let expected = if coherency == 2 { &initial } else { &[0; 8] };
+        assert_eq!(
+            mixed.observe_bytes(PhysicalAddress(0x3008), 8),
+            Some(expected.as_slice())
+        );
+        assert_eq!(result.ir_retired, 9);
+    }
+}
+
+#[test]
 fn user_reverse_endian_retains_the_unsteered_fault_address() {
     use pinch64_core::TlbFault;
 
@@ -433,6 +496,56 @@ fn cp0_gate_checks_cu0_before_operands_and_wide_moves() {
 }
 
 #[test]
+fn eret_preserves_the_live_cop0_usability_check() {
+    const CU0: u32 = 1 << 28;
+    for word in [0x4200_0018, 0x43ff_ffd8] {
+        let pc = 0x4000;
+        let mut reference = load(USER, pc, true, &[word]);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+        let result = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(result.run, run(&mut reference, 1));
+        assert_eq!(
+            result.run,
+            RunReport {
+                exit: ExecutionExit::Cop0UnusableDelivered,
+                retired: 0,
+            }
+        );
+        assert_eq!(result.ir_retired, 0);
+        assert_eq!(mixed.state_digest(), reference.state_digest());
+        assert_eq!(mixed.observe_cpu().pc, GENERAL);
+        assert_eq!(run(&mut mixed, 3).retired, 3);
+        assert_eq!(mixed.observe_cpu().register(3), Some(0x2c));
+        assert_eq!(mixed.observe_cpu().register(4), Some(pc));
+        assert_eq!(mixed.observe_cpu().register(5), Some(u64::from(USER | 2)));
+
+        // EPC was set to the user entry by setup. Explicitly usable COP0
+        // redirects there in one retirement and never fetches its successor.
+        let mut enabled = load(USER | CU0, pc, true, &[word, 0xffff_ffff]);
+        let result = enabled.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(
+            result.run,
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 1
+            }
+        );
+        assert_eq!(result.ir_retired, 1);
+        assert_eq!(enabled.observe_cpu().pc, VirtualAddress(pc));
+        assert_eq!(enabled.observe_cpu().delay_slot, None);
+    }
+}
+
+#[test]
 fn exception_handler_can_update_epc_and_eret_restores_user_mode() {
     let mut machine = load(USER, 0x4000, true, &[0x0000_000c, 0x4002_6000]);
     for (offset, word) in [
@@ -553,6 +666,63 @@ fn documented_doubleword_restrictions_depend_on_the_effective_address_mode() {
         user.observe_word(PhysicalAddress(0x210c)),
         Some(0x9abc_def0)
     );
+}
+
+#[test]
+fn doubleword_shift_in_a_restored_slot_uses_the_live_address_width() {
+    const DSLL32: u32 = 0x000a_103c; // dsll32 v0, t2, 0
+    const BRANCH: u32 = 0x1000_0002; // beq zero, zero, +2
+    let pc = 0x4000;
+    for (status, allowed) in [
+        (USER, false),
+        (USER | (1 << 5), true),
+        (SUPERVISOR, false),
+        (SUPERVISOR | (1 << 6), true),
+    ] {
+        let mut reference = load(status, pc, true, &[BRANCH, DSLL32, 0xffff_ffff, 0]);
+        assert_eq!(run(&mut reference, 1).retired, 1);
+        let pending = reference.observe_cpu();
+        assert_eq!(pending.pc, VirtualAddress(pc + 4));
+        assert!(pending.delay_slot.is_some());
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+        let result = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(result.run, run(&mut reference, 1));
+        assert_eq!(mixed.state_digest(), reference.state_digest());
+        assert_eq!(mixed.observe_cpu().delay_slot, None);
+        if allowed {
+            assert_eq!(
+                result.run,
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: 1
+                }
+            );
+            assert_eq!(result.ir_retired, 1);
+            assert_eq!(mixed.observe_cpu().pc, VirtualAddress(pc + 12));
+            assert_eq!(mixed.observe_cpu().register(2), Some(0x0000_4000_0000_0000));
+        } else {
+            assert_eq!(
+                result.run,
+                RunReport {
+                    exit: ExecutionExit::ReservedInstructionDelivered { word: DSLL32 },
+                    retired: 0,
+                }
+            );
+            assert_eq!(result.ir_retired, 0);
+            assert_eq!(mixed.observe_cpu().pc, GENERAL);
+            assert_eq!(mixed.observe_cpu().time, pending.time);
+            assert_eq!(mixed.observe_cpu().register(2), Some(0));
+            assert_eq!(run(&mut mixed, 3).retired, 3);
+            assert_eq!(mixed.observe_cpu().register(3), Some(0xffff_ffff_8000_0028));
+            assert_eq!(mixed.observe_cpu().register(4), Some(pc));
+            assert_eq!(mixed.observe_cpu().register(5), Some(u64::from(status | 2)));
+        }
+    }
 }
 
 #[test]
