@@ -526,7 +526,7 @@ fn vector_logic_routes_elements_and_restores_the_accumulator() {
 #[test]
 fn unqualified_cop2_encodings_preserve_vector_state_and_the_pending_slot() {
     for word in [
-        vector_op(0x08, 0, 1, 1, 1), // VMACF
+        vector_op(0x0f, 0, 1, 1, 1), // VMADH
         mtc2(1, 1, 0) | 1,           // noncanonical MTC2
         mfc2(2, 1, 0) | 1,           // noncanonical MFC2
     ] {
@@ -833,9 +833,9 @@ fn vector_add_sub_preserves_carry_borrow_and_unclamped_accumulator() {
 }
 
 #[test]
-fn fractional_vector_multiply_rounds_and_restores_all_accumulator_slices() {
+fn fractional_vector_multiply_and_accumulate_restore_all_accumulator_slices() {
     // Expected values follow SGI's RSP Programmer's Guide, pages 62–63,
-    // and the VMULF/VMULU edge behavior in n64-systemtest (196f542).
+    // and the VMULF/VMULU and VMACF/VMACU edge behavior in n64-systemtest (196f542).
     let left = [0x8000, 0x8000, 1, 1, 1, 0x7fff, 0xe000, 0x4000];
     let right = [
         0x8000, 0x7fff, 0x4000, 0xc000, 0xbfff, 0x7fff, 0xffff, 0x4000,
@@ -861,6 +861,26 @@ fn fractional_vector_multiply_rounds_and_restores_all_accumulator_slices() {
         0xffff_f000_8000,
         0x0000_2000_8000,
     ];
+    let accumulated = [
+        0x0001_0000_8000,
+        0xffff_0002_8000,
+        0x0000_0001_8000,
+        0xffff_ffff_8000,
+        0xffff_ffff_7ffc,
+        0x0000_fffc_8004,
+        0x0000_0001_0000,
+        0x0000_4000_8000,
+    ];
+    let accumulated_broadcast = [
+        0x0000_4000_8000,
+        0xffff_4001_8000,
+        0x0000_0001_8000,
+        0x0000_0000_8000,
+        0x0000_0000_7ffe,
+        0x0000_bffe_0002,
+        0xffff_f000_c000,
+        0x0000_4000_8000,
+    ];
     for (function, element, destination, result, accumulator) in [
         (
             0,
@@ -871,6 +891,20 @@ fn fractional_vector_multiply_rounds_and_restores_all_accumulator_slices() {
         ),
         (1, 0, 2, [0xffff, 0, 1, 0, 0, 0x7ffe, 0, 0x2000], straight),
         (1, 10, 2, [0, 0, 1, 1, 1, 0x4000, 0, 0x2000], broadcast),
+        (
+            8,
+            0,
+            1,
+            [0x7fff, 0x8000, 1, 0xffff, 0xffff, 0x7fff, 1, 0x4000],
+            accumulated,
+        ),
+        (
+            9,
+            10,
+            2,
+            [0x4000, 0, 1, 0, 0, 0xffff, 0, 0x4000],
+            accumulated_broadcast,
+        ),
     ] {
         let mut words = Vec::new();
         for (register, values) in [(1, left), (2, right)] {
@@ -881,9 +915,14 @@ fn fractional_vector_multiply_rounds_and_restores_all_accumulator_slices() {
         words.extend([
             0x3401_81a5,
             0x48c1_0000, // ctc2 r1, VCO
-            vector_op(function, element, destination, 1, 2),
         ]);
-        let before_readback = words.len() as u64;
+        let accumulate = matches!(function, 8 | 9);
+        if accumulate {
+            words.push(vector_op(0, 0, 7, 1, 2)); // vmulf seeds the accumulator
+        }
+        words.push(vector_op(function, element, destination, 1, 2));
+        // Resume MAC with a nonzero accumulator in the snapshot.
+        let checkpoint = words.len() as u64 - u64::from(accumulate);
         words.extend([
             vector_op(0x1d, 8, 3, 0, 0),
             vector_op(0x1d, 9, 4, 0, 0),
@@ -905,21 +944,22 @@ fn fractional_vector_multiply_rounds_and_restores_all_accumulator_slices() {
         let mut machine = load_with_readback(&words, &readback);
         run_upload(&mut machine, words.len());
         assert_eq!(
-            machine.run_rsp(before_readback),
+            machine.run_rsp(checkpoint),
             Some(RspRunReport {
                 exit: RspExit::BudgetExhausted,
-                retired: before_readback
+                retired: checkpoint
             }),
             "function {function}, element {element}"
         );
+        let remaining = words.len() as u64 - checkpoint;
         let snapshot = machine.snapshot();
         let digest = machine.state_digest();
         for _ in 0..2 {
             assert_eq!(
-                machine.run_rsp(10),
+                machine.run_rsp(remaining),
                 Some(RspRunReport {
                     exit: RspExit::Break,
-                    retired: 10
+                    retired: remaining
                 })
             );
             run_cpu(&mut machine, ENTRY + 0x50 + 4 * readback.len() as u64);
@@ -948,5 +988,41 @@ fn fractional_vector_multiply_rounds_and_restores_all_accumulator_slices() {
             machine.restore(&snapshot);
             assert_eq!(machine.state_digest(), digest);
         }
+    }
+}
+
+#[test]
+fn fractional_accumulate_wraps_at_48_bits_before_saturating() {
+    for (function, saturated) in [(8, 0xffff_ffff_ffff_8000), (9, 0)] {
+        let words = [
+            0x3401_8000, // ori r1, zero, $8000
+            mtc2(1, 1, 0),
+            vector_op(0, 0, 2, 1, 1),        // acc starts at 2^31 + $8000
+            0x3403_ffff,                     // ori r3, zero, 65535
+            vector_op(function, 0, 2, 1, 1), // loop: add 2^31
+            0x2463_ffff,                     // addiu r3, r3, -1
+            0x1460_fffd,                     // bne r3, zero, loop
+            0,
+            vector_op(0x1d, 8, 3, 0, 0),
+            mfc2(4, 2, 0),
+            mfc2(5, 3, 0),
+            0xac04_0000,
+            0xac05_0004,
+            0x0000_000d,
+        ];
+        let mut machine = load(&words);
+        run_upload(&mut machine, words.len());
+        let retired = 4 + 4 * 65_535 + 6;
+        assert_eq!(
+            machine.run_rsp(retired),
+            Some(RspRunReport {
+                exit: RspExit::Break,
+                retired
+            })
+        );
+        run_cpu(&mut machine, DONE);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(4), Some(saturated));
+        assert_eq!(cpu.register(5), Some(0xffff_ffff_ffff_8000));
     }
 }

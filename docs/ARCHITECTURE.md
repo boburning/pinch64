@@ -387,8 +387,11 @@ element field.
 VMULF and VMULU round the signed fractional product into all 48 bits
 of each accumulator lane. VMULF saturates the destination to the signed
 16-bit range. VMULU maps negative results to zero and positive overflow
-past the signed range to 0xffff. Both preserve VCO. Other vector flags
-and arithmetic remain uncovered.
+past the signed range to 0xffff. VMACF and VMACU add the doubled signed
+product to the prior accumulator without a new rounding increment,
+wrap at 48 bits, and then apply the same signed or unsigned saturation.
+All four operations preserve VCO. Other vector flags and arithmetic
+remain uncovered.
 
 LQV/LRV and SQV/SRV share the DMEM byte port and use a signed
 displacement scaled by 16. The transfers select bytes within one

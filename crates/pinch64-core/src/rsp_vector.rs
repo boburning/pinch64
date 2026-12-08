@@ -83,7 +83,7 @@ impl VectorUnit {
         let vs = ((word >> 11) & 31) as usize;
         let vt = ((word >> 16) & 31) as usize;
         let value = match function {
-            0x00 | 0x01 => self.multiply_fraction(element, vs, vt, function == 0x01),
+            0x00 | 0x01 | 0x08 | 0x09 => self.multiply_fraction(function, element, vs, vt),
             0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
             0x1d => match element {
                 8..=10 => self.accumulator[element - 8],
@@ -126,11 +126,13 @@ impl VectorUnit {
 
     fn multiply_fraction(
         &mut self,
+        function: u32,
         element: usize,
         vs: usize,
         vt: usize,
-        unsigned_result: bool,
     ) -> [u8; 16] {
+        let accumulate = function & 8 != 0;
+        let unsigned_result = function & 1 != 0;
         let left = &self.registers[vs];
         let right = &self.registers[vt];
         let mut result = [0; 16];
@@ -139,16 +141,31 @@ impl VectorUnit {
             let selected = 2 * Self::source_lane(element, lane);
             let a = i64::from(i16::from_be_bytes([left[byte], left[byte + 1]]));
             let b = i64::from(i16::from_be_bytes([right[selected], right[selected + 1]]));
-            // Keep the rounded product before destination saturation in ACC[47:0].
-            let rounded = 2 * a * b + 0x8000;
-            let [_, _, hi0, hi1, mid0, mid1, lo0, lo1] = rounded.to_be_bytes();
+            let initial = if accumulate {
+                let [high, middle, low] = &self.accumulator;
+                i64::from_be_bytes([
+                    high[byte],
+                    high[byte + 1],
+                    middle[byte],
+                    middle[byte + 1],
+                    low[byte],
+                    low[byte + 1],
+                    0,
+                    0,
+                ]) >> 16
+            } else {
+                0x8000 // VMULF/VMULU round once when seeding the accumulator.
+            };
+            // Discard overflow into bit 48 and align bit 47 with the host sign bit.
+            let accumulator = (initial + 2 * a * b) << 16;
+            let [hi0, hi1, mid0, mid1, lo0, lo1, _, _] = accumulator.to_be_bytes();
             self.accumulator[0][byte..byte + 2].copy_from_slice(&[hi0, hi1]);
             self.accumulator[1][byte..byte + 2].copy_from_slice(&[mid0, mid1]);
             self.accumulator[2][byte..byte + 2].copy_from_slice(&[lo0, lo1]);
 
-            let middle = rounded >> 16;
+            let middle = accumulator >> 32;
             let output = if unsigned_result {
-                // VMULU maps positive signed-range overflow to the full unsigned value.
+                // The unsigned destination maps positive signed-range overflow to 0xffff.
                 match middle {
                     ..0 => 0,
                     0..=0x7fff => middle as u16,
