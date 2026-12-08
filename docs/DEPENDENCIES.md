@@ -198,7 +198,8 @@ as the single advisory, license, source and ban check. It covers:
   keeping path dependencies inside the workspace is contributor policy.
 
 Duplicate versions warn for investigation rather than being banned by count.
-The configuration has no exceptions. Install the tool with
+The only license exception is the scoped APFloat expression above.
+Install the tool with
 `cargo install --locked cargo-deny@0.22.3` (MIT OR Apache-2.0) and run:
 
 ```sh
