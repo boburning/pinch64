@@ -264,44 +264,79 @@ fn user_reverse_endian_retains_the_unsteered_fault_address() {
 #[test]
 fn user_reverse_endian_linked_accesses_use_the_same_lanes_as_plain_accesses() {
     let program = [
-        0xc024_0000,
-        0x3401_5000, // ll a0, 0(at); ori at, zero, $5000
-        0xe024_0000,
-        0x2484_0001, // sc a0, 0(at); addiu a0, a0, 1
-        0xd028_0008,
-        0x8c27_0000, // lld t0, 8(at); lw a3, 0(at)
-        0xf028_0008,
-        0x6508_0001, // scd t0, 8(at); daddiu t0, t0, 1
+        0xe02c_0000,
+        0x3401_5000, // sc t4, 0(at) with LLBit clear; ori at, zero, $5000
         0,
-        0xdc29_0008, // nop; ld t1, 8(at)
+        0xc024_0000, // nop; ll a0, 0(at)
+        0xe024_0010,
+        0x2484_0001, // sc a0, 16(at); addiu a0, a0, 1
+        0xd028_0008,
+        0x8c27_0010, // lld t0, 8(at); lw a3, 16(at)
+        0xf028_0020,
+        0x6508_0001, // scd t0, 32(at); daddiu t0, t0, 1
+        0,
+        0xdc29_0020, // nop; ld t1, 32(at)
     ];
-    let mut machine = load_with_coherency(USER | RE | 0x20, 0x4000, true, 3, &program);
-    for (i, byte) in [
-        0xaa, 0xbb, 0xcc, 0xdd, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        machine
-            .record_test_write(PhysicalAddress(0x3000 + i as u32), byte)
-            .unwrap();
-    }
-    assert_eq!(
-        run(&mut machine, 10),
-        RunReport {
-            exit: ExecutionExit::BudgetExhausted,
-            retired: 10,
+    // Pinned Nemu ReLinkedLoadStore uses separate load and store lines in
+    // both cache modes. The endian lane changes a word's address, not its bits.
+    for coherency in [2, 3] {
+        let mut machine = load_with_coherency(USER | RE | 0x20, 0x4000, true, coherency, &program);
+        for (i, byte) in [
+            0xaa, 0xbb, 0xcc, 0xdd, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            machine
+                .record_test_write(PhysicalAddress(0x3000 + i as u32), byte)
+                .unwrap();
         }
-    );
-    let cpu = machine.observe_cpu();
-    assert_eq!(cpu.register(4), Some(1));
-    assert_eq!(cpu.register(7), Some(0x0102_0305));
-    assert_eq!(cpu.register(8), Some(1));
-    assert_eq!(cpu.register(9), Some(0x0506_0708_090a_0b0d));
-    assert_eq!(
-        machine.observe_word(PhysicalAddress(0x3004)),
-        Some(0x0102_0304)
-    );
+        let linked = run(&mut machine, 4);
+        assert_eq!(
+            linked,
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 4
+            }
+        );
+        assert_eq!(machine.observe_cpu().register(12), Some(0));
+        assert_eq!(machine.observe_cpu().register(4), Some(0x0102_0304));
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let expected = RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 8,
+        };
+        assert_eq!(run(&mut machine, 8), expected);
+        let result = mixed.run_integer_ir(RunRequest {
+            instruction_budget: 8,
+            stop_at: None,
+            event_at: None,
+        });
+        assert_eq!(result.run, expected);
+        assert_eq!(result.ir_retired, 8);
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(4), Some(1));
+        assert_eq!(cpu.register(7), Some(0x0102_0305));
+        assert_eq!(cpu.register(8), Some(1));
+        assert_eq!(cpu.register(9), Some(0x0506_0708_090a_0b0d));
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x3004)),
+            Some(0x0102_0304)
+        );
+        assert_eq!(machine.observe_word(PhysicalAddress(0x3010)), Some(0));
+        let written = if coherency == 2 {
+            [0x0102_0305, 0x0506_0708, 0x090a_0b0d]
+        } else {
+            [0; 3]
+        };
+        assert_eq!(
+            [0x3014, 0x3020, 0x3024]
+                .map(|address| machine.observe_word(PhysicalAddress(address)).unwrap()),
+            written,
+        );
+    }
 }
 
 #[test]
