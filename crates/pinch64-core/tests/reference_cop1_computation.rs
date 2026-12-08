@@ -261,7 +261,7 @@ fn fr_clear_double_compare_covers_even_names_and_stops_before_odd_names() {
     }
 }
 
-fn sign_program(instruction: u32, fcsr: u32) -> Vec<u32> {
+fn result_program(instruction: u32, fcsr: u32) -> Vec<u32> {
     let mut program = compare_program(instruction, fcsr);
     program.push(0x4429_1000); // dmfc1 t1, f2
     program
@@ -306,7 +306,7 @@ fn abs_and_neg_apply_guest_sign_semantics_and_masked_invalid_payload() {
         ),
     ];
     for (word, operand, expected, invalid) in cases {
-        let words = sign_program(word, 0x0180_4005);
+        let words = result_program(word, 0x0180_4005);
         let mut machine = load(&words, [operand, 0x1234_5678_9abc_def0]);
         let stop = VirtualAddress(ENTRY + 4 * words.len() as u64);
         assert_eq!(
@@ -342,7 +342,7 @@ fn abs_and_neg_fpe_keep_the_destination_and_record_the_current_cause() {
         (0x4620_0087, 0x7ff0_0000_0000_0123, 0, 0x0002_0000),
         (0x4620_0087, 0x7ff8_0000_0000_0123, 0x800, 0x0001_0000),
     ] {
-        let words = sign_program(word, 0x0180_4005 | enable);
+        let words = result_program(word, 0x0180_4005 | enable);
         let mut machine = load(&words, [operand, SENTINEL]);
         let before = words.len() as u64 - 3;
         assert_eq!(run(&mut machine, None, before).retired, before);
@@ -447,7 +447,7 @@ fn add_and_sub_round_under_each_guest_mode() {
     for (instruction, operands, answers) in cases {
         for (rm, answer) in answers.into_iter().enumerate() {
             let initial_fcsr = 0x0080_4040 | rm as u32; // C, sticky Invalid, stale Overflow cause
-            let machine = run_sum(instruction, operands, initial_fcsr);
+            let machine = run_binary(instruction, operands, initial_fcsr);
             let cpu = machine.observe_cpu();
             assert_eq!(
                 cpu.register(9),
@@ -463,8 +463,8 @@ fn add_and_sub_round_under_each_guest_mode() {
     }
 }
 
-fn run_sum(instruction: u32, operands: [u64; 2], fcsr: u32) -> Machine {
-    let words = sign_program(instruction, fcsr);
+fn run_binary(instruction: u32, operands: [u64; 2], fcsr: u32) -> Machine {
+    let words = result_program(instruction, fcsr);
     let mut machine = load(&words, operands);
     let stop = VirtualAddress(ENTRY + 4 * words.len() as u64);
     assert_eq!(
@@ -506,7 +506,7 @@ fn directed_finite_saturation_distinguishes_inexact_and_overflow() {
         ),
     ];
     for (instruction, operands, expected, status) in cases {
-        let machine = run_sum(instruction, operands, 1);
+        let machine = run_binary(instruction, operands, 1);
         let cpu = machine.observe_cpu();
         assert_eq!(cpu.register(9), Some(expected), "operands {operands:016x?}");
         assert_eq!(
@@ -540,7 +540,7 @@ fn tiny_sums_follow_guest_flush_rules_and_invalid_uses_guest_nan() {
         ),
     ] {
         for (rm, expected) in outcomes.into_iter().enumerate() {
-            let machine = run_sum(instruction, operands, 0x0100_0000 | rm as u32);
+            let machine = run_binary(instruction, operands, 0x0100_0000 | rm as u32);
             let cpu = machine.observe_cpu();
             assert_eq!(cpu.register(9), Some(expected));
             assert_eq!(cpu.register(5), Some(0x0100_300c | rm as u64));
@@ -555,7 +555,7 @@ fn tiny_sums_follow_guest_flush_rules_and_invalid_uses_guest_nan() {
             0x7ff7_ffff_ffff_ffff,
         ),
     ] {
-        let machine = run_sum(instruction, operands, 0);
+        let machine = run_binary(instruction, operands, 0);
         assert_eq!(machine.observe_cpu().register(9), Some(nan));
         assert_eq!(machine.observe_cpu().register(5), Some(0x0001_0040));
     }
@@ -592,7 +592,7 @@ fn arithmetic_fpe_replaces_cause_and_keeps_the_aliased_destination() {
         ),
         (0x4602_0080, [0x7fc0_0001, 1], 0x0100_0800, 0x2_0000, 0), // subnormal also takes E
     ] {
-        let words = sign_program(instruction, 0x0080_0040 | control);
+        let words = result_program(instruction, 0x0080_0040 | control);
         let mut machine = load(&words, operands);
         let before = words.len() as u64 - 3;
         assert_eq!(run(&mut machine, None, before).retired, before);
@@ -658,5 +658,158 @@ fn fr_clear_add_reads_even_fs_and_exact_ft_and_fd_at_both_widths() {
             words.len() as u64
         );
         assert_eq!(machine.observe_cpu().register(9), Some(expected));
+    }
+}
+
+#[test]
+fn mul_div_set_the_guest_flags_for_signed_zero_and_all_range_boundaries() {
+    // Adjacent-normal and power-of-two inputs make these products and
+    // divisions independently reproducible against pinned SoftFloat.
+    let cases = [
+        (
+            0x4602_0082,
+            [0x0080_0000, 0x3f00_0000],
+            0x0100_0000,
+            0,
+            0x0100_300c,
+        ), // exact tiny
+        (
+            0x4602_0082,
+            [0x0080_0000, 0x3f7f_ffff],
+            0x0100_0000,
+            0,
+            0x0100_300c,
+        ), // packs normal
+        (
+            0x4602_0082,
+            [0x0080_0000, 0x0080_0000],
+            0x0100_0002,
+            0x0080_0000,
+            0x0100_300e,
+        ), // rounds tiny
+        (
+            0x4602_0082,
+            [0x7f7f_ffff, 0x3f80_0001],
+            1,
+            0x7f7f_ffff,
+            0x5015,
+        ),
+        (
+            0x4602_0083,
+            [0x3f80_0000, 0x4040_0000],
+            0,
+            0x3eaa_aaab,
+            0x1004,
+        ), // 1/3
+        (
+            0x4602_0083,
+            [0x3f80_0000, 0x8000_0000],
+            0,
+            0xff80_0000,
+            0x8020,
+        ), // 1/-0
+        (0x4602_0082, [0x7f80_0000, 0], 0, 0x7fbf_ffff, 0x0001_0040), // infinity * 0
+        (
+            0x4622_0082,
+            [0x0010_0000_0000_0000, 0x3fef_ffff_ffff_ffff],
+            0x0100_0000,
+            0,
+            0x0100_300c,
+        ),
+        (
+            0x4622_0083,
+            [0x0010_0000_0000_0000, 0x3ff0_0000_0000_0001],
+            0x0100_0002,
+            0x0010_0000_0000_0000,
+            0x0100_300e,
+        ),
+        (
+            0x4622_0082,
+            [0x7fef_ffff_ffff_ffff, 0x3ff0_0000_0000_0001],
+            1,
+            0x7fef_ffff_ffff_ffff,
+            0x5015,
+        ),
+        (
+            0x4622_0083,
+            [0x3ff0_0000_0000_0000, 0x4008_0000_0000_0000],
+            2,
+            0x3fd5_5555_5555_5556,
+            0x1006,
+        ),
+        (
+            0x4622_0083,
+            [0, 0x8000_0000_0000_0000],
+            0,
+            0x7ff7_ffff_ffff_ffff,
+            0x0001_0040,
+        ),
+        (
+            0x4622_0083,
+            [0xbff0_0000_0000_0000, 0x8000_0000_0000_0000],
+            0,
+            0x7ff0_0000_0000_0000,
+            0x8020,
+        ),
+    ];
+    for (instruction, operands, control, result, fcsr) in cases {
+        let machine = run_binary(instruction, operands, control);
+        let cpu = machine.observe_cpu();
+        assert_eq!(
+            cpu.register(9),
+            Some(result),
+            "{instruction:08x} {operands:016x?}"
+        );
+        assert_eq!(
+            cpu.register(5),
+            Some(fcsr),
+            "{instruction:08x} {operands:016x?}"
+        );
+    }
+}
+
+#[test]
+fn mul_div_exceptions_preserve_the_operand_aliased_as_destination() {
+    for (instruction, operands, control, cause) in [
+        (0x4602_0083, [0x3f80_0000, 0x8000_0000], 0x400, 0x8000), // divide-by-zero enabled
+        (0x4602_0082, [0x7f80_0000, 0], 0x800, 0x1_0000),         // Invalid enabled
+        (0x4602_0082, [0x0080_0000, 0x3f7f_ffff], 0, 0x2_0000),   // tiny, FS clear
+        (
+            0x4622_0082,
+            [0x0010_0000_0000_0000, 0x0010_0000_0000_0000],
+            0x0100_0080,
+            0x2_0000, // tiny rounds to zero, Inexact enabled
+        ),
+        (
+            0x4622_0083,
+            [0x3ff0_0000_0000_0000, 1],
+            0x0100_0000,
+            0x2_0000, // subnormal divisor even with FS
+        ),
+    ] {
+        let words = result_program(instruction, 0x0080_0040 | control);
+        let mut machine = load(&words, operands);
+        let before = words.len() as u64 - 3;
+        assert_eq!(run(&mut machine, None, before).retired, before);
+        let cpu = machine.observe_cpu();
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::FloatingPointExceptionDelivered,
+                retired: 0
+            },
+            "word {instruction:08x}, operands {operands:016x?}"
+        );
+        assert_eq!(machine.observe_cpu().pc, VECTOR);
+        assert_eq!(machine.observe_cpu().time, cpu.time);
+        assert_eq!(run(&mut machine, None, 4).retired, 4);
+        let handled = machine.observe_cpu();
+        assert_eq!(
+            handled.register(5),
+            Some(u64::from(0x0080_0040 | control | cause))
+        );
+        assert_eq!(handled.register(6), Some(0x3c));
+        assert_eq!(handled.register(7), Some(cpu.pc.0));
+        assert_eq!(handled.register(9), Some(operands[1]));
     }
 }

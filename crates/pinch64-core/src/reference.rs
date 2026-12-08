@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::cop0::Cop0;
-use crate::cop1::Cop1;
+use crate::cop1::{BinaryOperation, Cop1};
 use crate::tlb::Translation;
 use crate::{
     Access, DelaySlot, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
@@ -370,15 +370,19 @@ impl Machine {
                     });
                 }
             }
-            _ if matches!(
-                instruction & 0xffe0_003f,
-                0x4600_0000 | 0x4600_0001 | 0x4620_0000 | 0x4620_0001
-            ) =>
-            {
+            _ if matches!(instruction & 0xffe0_003c, 0x4600_0000 | 0x4620_0000) => {
                 let fd = ((instruction >> 6) & 31) as usize;
                 let single = instruction & 0x0020_0000 == 0;
-                let subtract = instruction & 1 != 0;
-                if self.cop1.add_sub(fd, fs, rt, full, single, subtract) {
+                let operation = match instruction & 3 {
+                    0 => BinaryOperation::Add,
+                    1 => BinaryOperation::Subtract,
+                    2 => BinaryOperation::Multiply,
+                    _ => BinaryOperation::Divide,
+                };
+                if self
+                    .cop1
+                    .binary_operation(fd, fs, rt, full, single, operation)
+                {
                     return Ok(InstructionFlow::GeneralException {
                         code: 15,
                         exit: ExecutionExit::FloatingPointExceptionDelivered,

@@ -310,9 +310,9 @@ produces the positive default NaN (`7fbfffff` or
 instructions replace Cause and retain FCSR.C. See NEC ABS.fmt/NEG.fmt
 and the [pinned sign-operation cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
 
-ADD.S/ADD.D and SUB.S/SUB.D use the guest rounding bits and the same
-FPR operand classification, FCSR causes and precise FPE path as the
-other computations. For FR clear, fs uses its even alias and ft and fd
+ADD, SUB, MUL and DIV in both precisions use the guest rounding bits
+and the same FPR operand classification, FCSR causes and precise FPE
+path as the other computations. For FR clear, fs uses its even alias and ft and fd
 name their exact raw registers. Single results clear the high word.
 Either unimplemented operand takes E before a masked or enabled
 Invalid is evaluated. An Invalid result uses the guest default NaN
@@ -321,11 +321,15 @@ write. Each masked cause adds its sticky flag, including when another
 cause delivers FPE. The condition bit is preserved.
 
 A tiny result with FS clear or Underflow or Inexact enabled takes E.
-With FS set and both enables clear, the reference flushes the result
-to signed zero or the smallest normal of that sign, according to the
-rounding direction. The operation records both Underflow and Inexact.
-The numerical helper owns no guest state. See NEC VR4300 §7.2.4 and
-the [pinned AddS/AddD and SubS/SubD cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
+Tininess is measured after rounding at the operation's precision with
+an unbounded exponent. That covers results packed to zero or minimum
+normal. With FS set and both enables clear, the reference flushes the
+result to signed zero or the smallest normal of that sign, according
+to the rounding direction, and records Underflow and Inexact. Finite
+nonzero division by zero records Division by Zero. Its masked default
+is signed infinity. The numerical helper owns no guest state. See the
+NEC VR4300 instruction definitions and §7.2.4, §8.2.4–6, and the
+[pinned arithmetic cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
 
 Big-endian LWL/LWR, LDL/LDR, SWL/SWR and SDL/SDR merge the selected byte
 lanes of canonical RAM and the register. LWL and complete LWR sign-extend
