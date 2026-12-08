@@ -306,7 +306,7 @@ Bit 12 selects the bank and bits 13–17 select the mirror. CPU local memory
 access requires a halted RSP in this profile. Simultaneous access and
 additional CPU access widths remain outside the covered behavior.
 
-The scalar RSP starts halted. CPU word accesses to SP_PC and SP_STATUS
+The RSP starts halted. CPU word accesses to SP_PC and SP_STATUS
 cover PC replacement while halted and the set/clear HALT and clear BROKE
 controls. CPU code can upload words to IMEM, select a start PC and release
 HALT. The direct test driver advances the RSP with its own retirement
@@ -326,6 +326,17 @@ unsigned after sign-extending the immediate. Results remain 32-bit and
 writes to r0 are discarded. The table of DMEM readbacks also runs against
 the pinned paraLLEl-RSP comparator.
 
+Each RSP instance owns its 32 vector registers and the three accumulator
+slices. MTC2 copies the low scalar halfword to vector bytes and writes
+only one byte at element 15. MFC2 wraps its second byte to byte 0 and
+sign-extends the result. VAND/VNAND, VOR/VNOR and VXOR/VNXOR route the
+second operand by the element selector and write the destination and
+low accumulator with the same result. VSAR selects high, middle or low
+for elements 8, 9 or 10 and returns zero for the other selectors. These
+instructions do not change vector flags. Other vector instructions remain
+uncovered. See [RSP CPU Core revision 5539](https://n64brew.dev/wiki/Reality_Signal_Processor/CPU_Core?oldid=5539)
+and the pinned paraLLEl-RSP comparison.
+
 The cartridge profile also exposes the PI timing fields for domains 1 and 2.
 Aligned word MMIO recognizes their 64-byte register mirrors. Writes retain the
 defined 8/8/4/2-bit fields; readback keeps undefined upper bits zero in this
@@ -341,11 +352,13 @@ and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
 SP local memory and scalar state, including a pending branch. The fingerprint
-uses the kernel test field order and tag `pinch64/cartridge-test-state/v9` plus a
+uses the kernel test field order and tag `pinch64/cartridge-test-state/v10` plus a
 zero byte. It appends the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM
 and IMEM in guest byte order, RSP PC (BE u16), SP_STATUS (one byte), the 32
 scalar registers (BE u32s), a one-byte pending-slot flag and, if pending, the
-BE u16 slot resume PC. It appends the eight PI values as individual bytes in
+BE u16 slot resume PC. The 32 vector registers and the high, middle and low
+accumulator slices follow, each as sixteen bytes in guest lane order.
+It appends the eight PI values as individual bytes in
 ascending register address order.
 
 ### M1 direct-load diagnostic

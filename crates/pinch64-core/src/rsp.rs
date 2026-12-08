@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{PhysicalAddress, sp_memory::SpLocalMemory};
+use crate::{PhysicalAddress, rsp_vector::VectorUnit, sp_memory::SpLocalMemory};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,6 +23,7 @@ pub(crate) struct Rsp {
     pc: u16,
     resume_pc: Option<u16>,
     registers: [u32; 32],
+    vector: VectorUnit,
     halted: bool,
     broke: bool,
 }
@@ -34,6 +35,7 @@ impl Default for Rsp {
             pc: 0,
             resume_pc: None,
             registers: [0; 32],
+            vector: VectorUnit::default(),
             halted: true,
             broke: false,
         }
@@ -152,6 +154,20 @@ impl Rsp {
             0x0d => self.write_register(rt, left | immediate),
             0x0e => self.write_register(rt, left ^ immediate),
             0x0f if rs == 0 => self.write_register(rt, immediate << 16),
+            0x12 if rs & 16 != 0 => {
+                if !self.vector.execute(word) {
+                    return Err(unsupported);
+                }
+            }
+            0x12 if word & 0x7f == 0 => {
+                let vector = ((word >> 11) & 31) as usize;
+                let byte = ((word >> 7) & 15) as usize;
+                match rs {
+                    0 => self.write_register(rt, self.vector.read_scalar(vector, byte)),
+                    4 => self.vector.write_scalar(vector, byte, right),
+                    _ => return Err(unsupported),
+                }
+            }
             0x20 => self.write_register(
                 rt,
                 i8::from_be_bytes(self.memory.read_dmem(address)) as i32 as u32,
@@ -226,5 +242,6 @@ impl Rsp {
         if let Some(pc) = self.resume_pc {
             hash.update(pc.to_be_bytes());
         }
+        self.vector.hash_state(hash);
     }
 }

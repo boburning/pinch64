@@ -16,6 +16,7 @@ mod machine;
 mod pi;
 mod reference;
 mod rsp;
+mod rsp_vector;
 mod sp_memory;
 mod tlb;
 
