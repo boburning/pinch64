@@ -18,6 +18,7 @@ pub(crate) struct Cop0 {
     pub(crate) tag_lo: u32,
     pub(crate) watch_lo: u32,
     pub(crate) watch_hi: u8,
+    pub(crate) parity_error: u8,
     pub(crate) tlb: Tlb,
     pub(crate) context: u64,
     pub(crate) xcontext: u64,
@@ -39,6 +40,7 @@ impl Default for Cop0 {
             tag_lo: 0,
             watch_lo: 0,
             watch_hi: 0,
+            parity_error: 0,
             tlb: Tlb::default(),
             context: 0,
             xcontext: 0,
@@ -66,6 +68,7 @@ impl Cop0 {
     const CONFIG_BE_EP: u32 = 0x0f00_8000;
     const CE: u32 = 3 << 28;
     const EXC_CODE: u32 = 0x1f << 2;
+    const PROCESSOR_REVISION_ID: u32 = 0x0b22;
     const CONTEXT_PTE_BASE: u64 = !0x007f_ffff;
     const XCONTEXT_PTE_BASE: u64 = !0x0000_0001_ffff_ffff;
 
@@ -92,11 +95,14 @@ impl Cop0 {
             12 => Some(self.status),
             13 => Some(self.cause(rcp_interrupt)),
             14 => Some(self.epc.0 as u32),
+            15 => Some(Self::PROCESSOR_REVISION_ID),
             16 => Some(self.config),
             17 => Some(self.ll_addr),
             18 => Some(self.watch_lo),
             19 => Some(u32::from(self.watch_hi)),
             20 => Some(self.xcontext as u32),
+            26 => Some(u32::from(self.parity_error)),
+            27 => Some(0),
             28 => Some(self.tag_lo),
             29 => Some(0),
             30 => Some(self.error_epc.0 as u32),
@@ -107,7 +113,7 @@ impl Cop0 {
     pub(crate) fn write_word(&mut self, register: u32, source: u64, time: GuestTime) -> bool {
         let value = source as u32;
         match register {
-            4 | 9 | 11 | 14 | 20 | 28 | 29 | 30 => {
+            4 | 9 | 11 | 14 | 15 | 20 | 26..=30 => {
                 return self.write_doubleword(register, source, time);
             }
             12 if value
@@ -188,8 +194,11 @@ impl Cop0 {
             10 => Some(self.tlb.entry_hi()),
             11 => Some(u64::from(self.compare)),
             14 => Some(self.epc.0),
+            15 => Some(u64::from(Self::PROCESSOR_REVISION_ID)),
             17 => Some(u64::from(self.ll_addr)),
             20 => Some(self.xcontext),
+            26 => Some(u64::from(self.parity_error)),
+            27 => Some(0),
             28 => Some(u64::from(self.tag_lo)),
             29 => Some(0),
             30 => Some(self.error_epc.0),
@@ -210,13 +219,14 @@ impl Cop0 {
                 self.cause &= !Self::TIMER_PENDING;
             }
             14 => self.epc = VirtualAddress(source),
+            15 | 27 | 29 => {}
             17 => self.ll_addr = source as u32,
             20 => {
                 self.xcontext =
                     (self.xcontext & !Self::XCONTEXT_PTE_BASE) | (source & Self::XCONTEXT_PTE_BASE);
             }
+            26 => self.parity_error = source as u8,
             28 => self.tag_lo = source as u32,
-            29 => {}
             30 => self.error_epc = VirtualAddress(source),
             _ => return false,
         }
