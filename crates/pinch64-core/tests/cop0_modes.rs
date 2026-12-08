@@ -556,6 +556,63 @@ fn documented_doubleword_restrictions_depend_on_the_effective_address_mode() {
 }
 
 #[test]
+fn doubleword_shift_in_a_restored_slot_uses_the_live_address_width() {
+    const DSLL32: u32 = 0x000a_103c; // dsll32 v0, t2, 0
+    const BRANCH: u32 = 0x1000_0002; // beq zero, zero, +2
+    let pc = 0x4000;
+    for (status, allowed) in [
+        (USER, false),
+        (USER | (1 << 5), true),
+        (SUPERVISOR, false),
+        (SUPERVISOR | (1 << 6), true),
+    ] {
+        let mut reference = load(status, pc, true, &[BRANCH, DSLL32, 0xffff_ffff, 0]);
+        assert_eq!(run(&mut reference, 1).retired, 1);
+        let pending = reference.observe_cpu();
+        assert_eq!(pending.pc, VirtualAddress(pc + 4));
+        assert!(pending.delay_slot.is_some());
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+        let result = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(result.run, run(&mut reference, 1));
+        assert_eq!(mixed.state_digest(), reference.state_digest());
+        assert_eq!(mixed.observe_cpu().delay_slot, None);
+        if allowed {
+            assert_eq!(
+                result.run,
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: 1
+                }
+            );
+            assert_eq!(result.ir_retired, 1);
+            assert_eq!(mixed.observe_cpu().pc, VirtualAddress(pc + 12));
+            assert_eq!(mixed.observe_cpu().register(2), Some(0x0000_4000_0000_0000));
+        } else {
+            assert_eq!(
+                result.run,
+                RunReport {
+                    exit: ExecutionExit::ReservedInstructionDelivered { word: DSLL32 },
+                    retired: 0,
+                }
+            );
+            assert_eq!(result.ir_retired, 0);
+            assert_eq!(mixed.observe_cpu().pc, GENERAL);
+            assert_eq!(mixed.observe_cpu().time, pending.time);
+            assert_eq!(mixed.observe_cpu().register(2), Some(0));
+            assert_eq!(run(&mut mixed, 3).retired, 3);
+            assert_eq!(mixed.observe_cpu().register(3), Some(0xffff_ffff_8000_0028));
+            assert_eq!(mixed.observe_cpu().register(4), Some(pc));
+            assert_eq!(mixed.observe_cpu().register(5), Some(u64::from(status | 2)));
+        }
+    }
+}
+
+#[test]
 fn mixed_lwu_observes_user_and_supervisor_doubleword_restrictions() {
     const LWU: u32 = 0x9c91_0000; // lwu s1, 0(a0)
     for (status, allowed) in [

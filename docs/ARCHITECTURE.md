@@ -2031,9 +2031,12 @@ Reference execution, executable IR, demand JIT and any future cached/precompiled
 The executable CPU IR lowers LUI, logical operations and signed and unsigned
 less-than comparisons. The latter two groups use full-width operands. On
 COP0-enabled profiles it also lowers checked ADDI, ADD and SUB, wrapping
-ADDIU, ADDU and SUBU, their doubleword forms, and the word shifts.
-Checked results go through the common precise overflow path. The IR folds constant
-operands and simplifies logical identities and repeated inputs.
+ADDIU, ADDU and SUBU, their doubleword forms, and word and doubleword shifts.
+Checked results go through the common precise overflow path. Doubleword
+shifts use the low six bits of a register count or the immediate count with
+the high bit selected by the extended encoding. Restricted doubleword
+shifts take the reference exception path. The IR folds constant operands
+and simplifies logical identities and repeated inputs.
 
 Equality and signed-zero branches, including their covered likely and link
 forms, use the common branch path for targets, delay slots, annulment, and
