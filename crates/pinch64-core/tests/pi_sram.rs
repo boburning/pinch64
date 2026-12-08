@@ -153,31 +153,177 @@ fn programmed_sram_reads_follow_pi_halfword_lanes_in_each_board() {
     }
 }
 
-#[test]
-fn programmed_sram_load_during_dma_preserves_the_pending_transfer() {
-    let program = [
-        WRITE.as_slice(),
-        &[
-            0x3c09_a800, // t1 = configured SRAM
-            0x8d22_0100, // lw v0, during the pending SRAM DMA
-        ],
-    ]
-    .concat();
-    let mut machine = load_sram(&program, 0x76);
-    fill_input(&mut machine, &[0x34; LENGTH]);
-    run(&mut machine, REQUEST + 1);
-    let state = machine.state_digest();
+// Fetch from uncached RDRAM while the PI external bus owns a write.
+const JUMP_TO_RDRAM: [u32; 3] = [0x3c1a_a000, 0x0340_0008, 0];
+
+fn start_rdram_program(machine: &mut Machine, program: &[u32]) {
+    for (offset, byte) in program
+        .iter()
+        .copied()
+        .flat_map(u32::to_be_bytes)
+        .enumerate()
+    {
+        machine
+            .record_test_write(PhysicalAddress(offset as u32), byte)
+            .unwrap();
+    }
+    run(machine, JUMP_TO_RDRAM.len() as u64);
     assert_eq!(
-        request(&mut machine, 1),
-        RunReport {
-            exit: ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a800_0100),
-                access: Access::Load,
-            },
-            retired: 0,
-        }
+        machine.observe_cpu().pc,
+        VirtualAddress(0xffff_ffff_a000_0000)
     );
-    assert_eq!(machine.state_digest(), state);
+}
+
+#[test]
+fn programmed_sram_store_publishes_at_the_domain_deadline_on_each_board() {
+    for (configuration, address, offset) in [
+        (0x30, 0x0800_7ff8u32, 0x7ff8),
+        (0x40, 0x0808_7ff8, 0x17ff8),
+        (0x60, 0x0801_fff8, 0x1fff8),
+    ] {
+        let mut program = vec![
+            0x3c08_a460, // t0 = PI registers
+            0x340b_0005,
+            0xad0b_0024, // Domain 2 LAT
+            0x340b_0002,
+            0xad0b_0028, // Domain 2 PWD
+            0x340b_0001,
+            0xad0b_0030, // Domain 2 RLS
+            0x3c09_0000 | ((address | 0xa000_0000) >> 16),
+            0x3529_0000 | (address & 0xffff),
+            0x3c0a_1234,
+            0x354a_5678,
+            0xad2a_0000, // sw t2, first programmed word
+        ];
+        let issued = program.len() as u64;
+        // One 20-clock address phase and two 5-clock halfwords cost 45 CPU ticks.
+        let deadline = issued - 1 + 45;
+        program.extend([
+            0x8d10_0004, // s0 = PI_CART_ADDR
+            0x8d11_0010, // s1 = PI_STATUS
+            0xad20_0004, // a second valid store while busy is ignored
+        ]);
+        program.resize(deadline as usize - 1, 0);
+        program.extend([
+            0x8d12_0010, // s2 = PI_STATUS just before the deadline
+            0x8d13_0010, // s3 = PI_STATUS after publication
+            0x9d34_0000, // s4 = committed word
+            0xa52a_0006, // sh t2, crosses the end of the selected decode
+        ]);
+        let cartridge =
+            CartridgeImage::from_bytes(declared_sram_rom(&JUMP_TO_RDRAM, configuration)).unwrap();
+        let mut machine = Machine::load_cartridge_test_program(cartridge, ENTRY).unwrap();
+        start_rdram_program(&mut machine, &program);
+        run(&mut machine, issued);
+        let boundary = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            machine.restore(&boundary);
+            run(&mut machine, deadline - 1 - issued);
+            assert_eq!(
+                machine.cartridge_sram_bytes().unwrap()[offset..offset + 8],
+                [0xff; 8]
+            );
+            run(&mut machine, 1);
+            assert_eq!(
+                machine.cartridge_sram_bytes().unwrap()[offset..offset + 8],
+                [0x12, 0x34, 0x56, 0x78, 0xff, 0xff, 0xff, 0xff]
+            );
+            run(&mut machine, 2);
+            let cpu = machine.observe_cpu();
+            for (register, expected) in [
+                (16, u64::from(address + 4)),
+                (17, 2),
+                (18, 2),
+                (19, 0),
+                (20, 0x1234_5678),
+            ] {
+                assert_eq!(cpu.register(register), Some(expected), "r{register}");
+            }
+            let current = machine.state_digest();
+            assert_eq!(
+                request(&mut machine, 1),
+                RunReport {
+                    exit: ExecutionExit::UnsupportedAddress {
+                        address: VirtualAddress(((address + 6) | 0xa000_0000) as i32 as i64 as u64),
+                        access: Access::Store,
+                    },
+                    retired: 0,
+                }
+            );
+            assert_eq!(machine.state_digest(), current);
+            assert_eq!(*digest.get_or_insert(current), current);
+        }
+    }
+}
+
+#[test]
+fn programmed_cartridge_load_returns_the_pending_sram_store_word() {
+    for read in [0x9d02_0110, 0x9d62_0000] {
+        let program = [
+            0x3c08_a800, // t0 = SRAM
+            0x3c09_a460, // t1 = PI registers
+            0x3c0b_b000, // t3 = ROM
+            0x3c0a_89ab,
+            0x354a_cdef,
+            0xa50a_0102, // sh t2, starts at $102 and drives the full unshifted word
+            read,        // lwu v0 from another SRAM address or from ROM
+            0x8d23_0004, // v1 = PI_CART_ADDR, still at the store's next halfword
+            0x8d24_0010, // a0 = PI_STATUS after the read completes the pending store
+            0x9505_0102, // lhu a1, now reads the committed bus word at $102
+        ];
+        let mut machine = load_sram(&JUMP_TO_RDRAM, 0x7e);
+        start_rdram_program(&mut machine, &program);
+        run(&mut machine, 6);
+        let pending = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            machine.restore(&pending);
+            let bytes = &machine.cartridge_sram().unwrap()[0x100..0x108];
+            assert_eq!(bytes, &[0x7e; 8]);
+            run(&mut machine, 4);
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(2), Some(0x89ab_cdef));
+            assert_eq!(cpu.register(3), Some(0x0800_0106));
+            assert_eq!(cpu.register(4), Some(0));
+            assert_eq!(cpu.register(5), Some(0xcdef));
+            assert_eq!(
+                machine.cartridge_sram().unwrap()[0x100..0x108],
+                [0x7e, 0x7e, 0x89, 0xab, 0xcd, 0xef, 0x7e, 0x7e]
+            );
+            let current = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(current), current);
+        }
+    }
+}
+
+#[test]
+fn programmed_sram_access_during_dma_preserves_the_pending_transfer() {
+    for (instruction, access) in [(0x8d22_0100, Access::Load), (0xad22_0100, Access::Store)] {
+        let program = [
+            WRITE.as_slice(),
+            &[
+                0x3c09_a800, // t1 = configured SRAM
+                instruction, // access during the pending SRAM DMA
+            ],
+        ]
+        .concat();
+        let mut machine = load_sram(&program, 0x76);
+        fill_input(&mut machine, &[0x34; LENGTH]);
+        run(&mut machine, REQUEST + 1);
+        let state = machine.state_digest();
+        assert_eq!(
+            request(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a800_0100),
+                    access,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), state);
+    }
 }
 
 #[test]
