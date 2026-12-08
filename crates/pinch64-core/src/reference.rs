@@ -34,6 +34,11 @@ impl Machine {
             if let Some(exit) = request.boundary(&self.cpu, retired) {
                 return RunReport { exit, retired };
             }
+            if let Some(rsp) = self.rsp.as_mut()
+                && let Err(exit) = rsp.retry_cpu_clock_tick()
+            {
+                return RunReport { exit, retired };
+            }
             if self.cop0.as_ref().is_some_and(Cop0::tlb_shut_down) {
                 return RunReport {
                     exit: ExecutionExit::TlbShutdown,
@@ -65,6 +70,14 @@ impl Machine {
                 return RunReport {
                     exit: ExecutionExit::AddressErrorDelivered { address, access },
                     retired,
+                };
+            }
+            if let Some(rsp) = self.rsp.as_mut()
+                && let Err(exit) = rsp.advance_cpu_clock(self.cpu.time)
+            {
+                return RunReport {
+                    exit,
+                    retired: retired + 1,
                 };
             }
         }

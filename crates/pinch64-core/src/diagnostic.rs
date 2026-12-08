@@ -287,10 +287,11 @@ impl Machine {
         machine
     }
 
-    /// Run the cartridge test's scalar RSP for at most this many retirements.
+    /// Run the cartridge test's RSP for at most this many retirements.
     /// Other profiles do not expose an RSP test execution entry point.
     pub fn run_rsp(&mut self, instruction_budget: u64) -> Option<RspRunReport> {
-        Some(self.rsp.as_mut()?.run(instruction_budget))
+        let rsp = self.rsp.as_mut()?;
+        rsp.manually_clocked().then(|| rsp.run(instruction_budget))
     }
 
     fn load_words(

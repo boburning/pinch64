@@ -215,6 +215,7 @@ pub fn classify_exit(exit: ExecutionExit) -> Outcome {
         | ExecutionExit::FloatingPointExceptionDelivered
         | ExecutionExit::ArithmeticOverflowDelivered => Outcome::Fail,
         ExecutionExit::UnsupportedInstruction { .. }
+        | ExecutionExit::RspUnsupportedInstruction { .. }
         | ExecutionExit::UnsupportedAddress { .. }
         | ExecutionExit::UnknownTarget
         | ExecutionExit::RejectedAssumption => Outcome::Unsupported,
@@ -234,6 +235,10 @@ pub(crate) fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>)
         ExecutionExit::UnsupportedInstruction { word } => (
             "unsupported_instruction",
             Some(format!("word {}", hex32(word))),
+        ),
+        ExecutionExit::RspUnsupportedInstruction { pc, word } => (
+            "rsp_unsupported_instruction",
+            Some(format!("RSP PC 0x{pc:03X}, word {}", hex32(word))),
         ),
         ExecutionExit::UnsupportedAddress { address, access } => (
             "unsupported_address",
@@ -492,6 +497,7 @@ impl Execution {
                     | ExecutionExit::SoftwareExceptionDelivered { .. }
                     | ExecutionExit::ReservedInstructionDelivered { .. }
                     | ExecutionExit::UnsupportedInstruction { .. }
+                    | ExecutionExit::RspUnsupportedInstruction { .. }
                     | ExecutionExit::UnsupportedAddress { .. }
                     | ExecutionExit::UnknownTarget
                     | ExecutionExit::RejectedAssumption
@@ -892,6 +898,22 @@ impl Report {
 mod tests {
     use super::*;
     use pinch64_core::{Access, GuestTime};
+
+    #[test]
+    fn rsp_unsupported_exit_has_its_own_pc_and_opcode() {
+        let exit = ExecutionExit::RspUnsupportedInstruction {
+            pc: 0x14,
+            word: 0xffff_ffff,
+        };
+        assert_eq!(classify_exit(exit), Outcome::Unsupported);
+        assert_eq!(
+            stop_reason(exit),
+            (
+                "rsp_unsupported_instruction",
+                Some("RSP PC 0x014, word 0xFFFFFFFF".into()),
+            )
+        );
+    }
 
     #[test]
     fn only_the_declared_stop_classifies_as_pass() {
