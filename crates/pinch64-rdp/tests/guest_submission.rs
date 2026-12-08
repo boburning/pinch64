@@ -5,8 +5,9 @@
 //!
 //! The machine frames the DMA'd commands and holds the guest at the next
 //! instruction boundary. This fixture acts as the host renderer: it mirrors the
-//! machine's RDRAM into paraLLEl-RDP, feeds the capture unchanged, and returns the
-//! changed bytes with `Machine::complete_rdp`. The guest then loads them. FILL
+//! machine's RDRAM and hidden RDRAM into paraLLEl-RDP, feeds the capture
+//! unchanged, and returns the changed bytes and hidden values with
+//! `Machine::complete_rdp_with_hidden`. The guest then loads them. FILL
 //! expectations follow N64brew "Reality Display Processor/Commands" rev. 5947, as
 //! in `fill.rs`: inclusive right and lower edges, even pixels from fill color
 //! bits 31:16 and odd pixels from 15:0.
@@ -242,4 +243,94 @@ fn machine_framing_agrees_with_the_renderer_length_table() {
         );
     }
     assert_eq!(commands.len(), expected.len());
+}
+
+#[test]
+fn fill_ninth_bits_reach_machine_hidden_rdram_and_return_to_a_new_renderer() {
+    // FILL stores each 16-bit pixel's ninth bits as its color LSB, both bits of
+    // the halfword alike. HailToDodongo's repeater64 "RDRAM 9th Bit" demo relies
+    // on this on hardware (fill color LSB 0 clears them, LSB 1 sets them; MIT,
+    // <https://github.com/HailToDodongo/repeater64/blob/main/src/demos/HiddenBits.cpp>),
+    // and paraLLEl-RDP's 16-bit color store writes `(color & 1) * 3`.
+    const FB: u32 = 0x0010_0000;
+    const WIDTH: u32 = 32;
+    const HEIGHT: u32 = 16;
+    let setup = [
+        set_color_image(FORMAT_RGBA, SIZE_16, WIDTH, FB),
+        set_scissor(0, 0, px(WIDTH - 1), px(HEIGHT)),
+        set_other_modes_cycle(CYCLE_FILL),
+    ];
+    let mut first = setup.to_vec();
+    first.extend([
+        set_fill_color(0xf800_f800),
+        fill_rectangle(0, 0, px(WIDTH - 1), px(HEIGHT - 1)),
+        set_fill_color(0xf801_07c0),
+        fill_rectangle(px(4), px(2), px(19), px(9)),
+        sync_full(),
+    ]);
+    let mut second = setup.to_vec();
+    second.extend([
+        set_fill_color(0x07c0_f801),
+        fill_rectangle(px(24), px(12), px(27), px(12)),
+        sync_full(),
+    ]);
+    let list: Vec<u32> = first.iter().chain(&second).flatten().copied().collect();
+    let middle = LIST + first.len() as u32 * 8;
+    let end = LIST + list.len() as u32 * 4;
+    let hi = |value: u32| value >> 16;
+    let lo = |value: u32| value & 0xffff;
+    let words = [
+        0x3c08_a410,              // lui t0, 0xa410 (DPC registers)
+        0x3c09_0000 | hi(LIST),   // lui t1, hi(LIST)
+        0x3529_0000 | lo(LIST),   // ori t1, t1, lo(LIST)
+        0xad09_0000,              // sw t1, DPC_START
+        0x3c09_0000 | hi(middle), // lui t1, hi(middle)
+        0x3529_0000 | lo(middle), // ori t1, t1, lo(middle)
+        0xad09_0004,              // sw t1, DPC_END: the first submission
+        0xad09_0000,              // sw t1, DPC_START
+        0x3c09_0000 | hi(end),    // lui t1, hi(end)
+        0x3529_0000 | lo(end),    // ori t1, t1, lo(end)
+        0xad09_0004,              // sw t1, DPC_END: the second submission
+    ];
+    let mut image = vec![0; 0x1000];
+    image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    image.extend(words.iter().flat_map(|word| word.to_be_bytes()));
+    let mut machine =
+        Machine::load_cartridge_test_program(CartridgeImage::from_bytes(image).unwrap(), ENTRY)
+            .unwrap();
+    assert!(machine.set_rdp_output(RdpOutput::Host));
+    let bytes: Vec<u8> = list.iter().flat_map(|word| word.to_be_bytes()).collect();
+    seed(&mut machine, LIST, &bytes);
+
+    // Each submission is rendered by its own renderer: the second starts with
+    // paraLLEl-RDP's cleared hidden buffer and must receive the machine's.
+    for retired in [7, 4] {
+        assert_eq!(
+            run(&mut machine, retired),
+            RunReport {
+                exit: ExecutionExit::RdpOutputPending,
+                retired,
+            }
+        );
+        let capture = machine.take_rdp_commands().unwrap();
+        render_and_complete(&mut machine, &mut renderer(), &capture.commands);
+    }
+
+    let mut hidden = vec![0; (WIDTH * (HEIGHT + 2)) as usize];
+    assert!(machine.read_hidden_rdram_for_rdp(FB - WIDTH * 2, &mut hidden));
+    for row in 0..HEIGHT + 2 {
+        for x in 0..WIDTH {
+            let y = row as i64 - 1;
+            let expected = if !(0..HEIGHT as i64).contains(&y) {
+                0b11 // outside the framebuffer: power-on
+            } else if (4..=19).contains(&x) && (2..=9).contains(&y) {
+                if x % 2 == 0 { 0b11 } else { 0 }
+            } else if (24..=27).contains(&x) && y == 12 {
+                if x % 2 == 0 { 0 } else { 0b11 }
+            } else {
+                0
+            };
+            assert_eq!(hidden[(row * WIDTH + x) as usize], expected, "({x}, {y})");
+        }
+    }
 }

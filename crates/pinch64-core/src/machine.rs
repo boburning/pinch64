@@ -116,6 +116,9 @@ pub struct Machine {
     pub(crate) vi: Option<crate::vi::Vi>,
     pub(crate) mi: Option<crate::mi::MipsInterface>,
     pub(crate) dp: Option<crate::dp::Dpc>,
+    /// Hidden RDRAM ("ninth bit") of a profile with an RDP: one value per RAM
+    /// halfword, in `ram` order. Bit 1 belongs to the even byte, bit 0 to the odd.
+    pub(crate) hidden_rdram: Option<Box<[u8]>>,
     pub(crate) ri: Option<crate::ri::RdramInterface>,
 }
 
@@ -170,6 +173,7 @@ impl Machine {
             vi: None,
             mi: None,
             dp: None,
+            hidden_rdram: None,
             ri: None,
         }
     }
