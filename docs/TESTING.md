@@ -311,6 +311,19 @@ cargo test --locked -p pinch64-core --test cartridge_ipl3 \
   production_ipl3_guest_uses_the_destination_audio_clock
 ```
 
+`production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai`
+also starts from the production IPL3. Its guest loads authored microcode
+into IMEM via SP DMA. The microcode creates both stereo frames in DMEM
+and sends them back to RDRAM through SP DMA. The CPU queues the result
+through AI. The test verifies the RAM transfer, the NTSC DAC boundaries
+at 124 and 247 nominal retirements, and fresh-machine replay from
+snapshots taken after releasing the RSP and after queuing AI.
+
+```sh
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai
+```
+
 The native test `authentic_cartridge_guest_reads_committed_sram_after_cold_restart`
 boots an authored compatibility payload with a declared SRAM board. The guest
 reads and fills blank SRAM through PI. A new authenticated machine imports the

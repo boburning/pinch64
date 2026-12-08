@@ -399,44 +399,163 @@ fn production_ipl3_guest_uses_the_destination_audio_clock() {
             event_at: None,
         });
         assert_eq!(report.exit, ExecutionExit::ReachedPc);
-        assert!(machine.audio_samples().is_none());
-        let snapshot = machine.snapshot();
-        let mut digest = None;
-        for _ in 0..2 {
-            machine.restore(&snapshot);
-            let mut elapsed = 0;
-            for (deadline, count) in [
-                (first_tick - 1, 0),
-                (first_tick, 1),
-                (second_tick - 1, 1),
-                (second_tick, 2),
-            ] {
-                let budget = deadline - elapsed;
-                assert_eq!(
-                    machine.run(RunRequest {
-                        stop_at: None,
-                        instruction_budget: budget,
-                        event_at: None,
-                    }),
-                    RunReport {
-                        exit: ExecutionExit::BudgetExhausted,
-                        retired: budget,
-                    }
-                );
-                if count == 0 {
-                    assert!(machine.audio_samples().is_none());
-                } else {
-                    let audio = machine.audio_samples().unwrap();
-                    assert_eq!((audio.clock_hz, audio.clocks_per_sample), (clock_hz, 64));
-                    assert_eq!(audio.samples, frames[..count]);
-                    assert!(!audio.incomplete);
-                }
-                elapsed = deadline;
-            }
-            let current = machine.state_digest();
-            assert_eq!(*digest.get_or_insert(current), current);
-        }
+        assert_ipl3_audio_replay(&mut machine, frames, clock_hz, [first_tick, second_tick]);
     }
+}
+
+fn assert_ipl3_audio_replay(
+    machine: &mut Machine,
+    frames: [[i16; 2]; 2],
+    clock_hz: u32,
+    [first_tick, second_tick]: [u64; 2],
+) {
+    assert!(machine.audio_samples().is_none());
+    let snapshot = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
+        *machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        let mut elapsed = 0;
+        for (deadline, count) in [
+            (first_tick - 1, 0),
+            (first_tick, 1),
+            (second_tick - 1, 1),
+            (second_tick, 2),
+        ] {
+            let budget = deadline - elapsed;
+            assert_eq!(
+                machine.run(RunRequest {
+                    stop_at: None,
+                    instruction_budget: budget,
+                    event_at: None,
+                }),
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: budget,
+                }
+            );
+            if count == 0 {
+                assert!(machine.audio_samples().is_none());
+            } else {
+                let audio = machine.audio_samples().unwrap();
+                assert_eq!((audio.clock_hz, audio.clocks_per_sample), (clock_hz, 64));
+                assert_eq!(audio.samples, frames[..count]);
+                assert!(!audio.incomplete);
+            }
+            elapsed = deadline;
+        }
+        let current = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(current), current);
+    }
+}
+
+#[test]
+fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
+    const ELF_SEGMENT: u64 = 0xffff_ffff_8000_2400;
+    const UCODE: u32 = 0x2600;
+    const PCM: u32 = 0x3000;
+    let microcode = [
+        0x3c01_1357u32, // lui r1, $1357
+        0x3421_ee01,    // ori r1, r1, $ee01
+        0xac01_0020,    // sw r1, $20(zero), first stereo frame
+        0x3c01_8000,    // lui r1, $8000
+        0x3421_2468,    // ori r1, r1, $2468
+        0xac01_0024,    // sw r1, $24(zero), second stereo frame
+        0x2401_0020,
+        0x4081_0000, // mtc0 r1, SP_MEM_ADDR
+        0x3401_0000 | PCM,
+        0x4081_0800, // mtc0 r1, SP_DRAM_ADDR
+        0x4080_1800, // mtc0 zero, SP_WR_LEN, one eight-byte beat
+        0x0000_000d, // break
+    ];
+    let mut payload = vec![
+        0x0000_000d, // trap if execution starts before the ELF entry
+        0x3c08_a404, // t0 = SP registers
+        0x3c09_a408, // t1 = SP PC register
+        0x3c0a_a000, // t2 = uncached RDRAM
+        0xad20_0000, // install IMEM entry 0 while the RSP is halted
+        0x340b_1000,
+        0xad0b_0000, // SP_MEM_ADDR selects IMEM
+        0x340b_0000 | UCODE,
+        0xad0b_0004, // SP_DRAM_ADDR selects ELF microcode
+        0x340b_0000 | (size_of_val(&microcode) as u32 - 1),
+        0xad0b_0008, // SP_RD_LEN loads IMEM
+        0x8d0b_0018, // poll SP_DMA_BUSY
+        0x1560_fffe,
+        0,
+        0x340b_0005, // clear HALT and BROKE
+        0xad0b_0010, // release the RSP
+    ];
+    let rsp_started = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
+    payload.extend([
+        0x340c_0003, // t4 = expected HALT | BROKE
+        0x8d0b_0010, // poll SP_STATUS
+        0x316b_0003,
+        0x156c_fffd,
+        0,
+        0x8d0b_0018, // poll SP_DMA_BUSY before giving the buffer to AI
+        0x1560_fffe,
+        0,
+        0x8d30_0000, // s0 = final SP PC
+        0x3c0d_a450, // t5 = AI registers
+        0x340b_003f,
+        0xadab_0010, // AI_DACRATE = 63
+        0x340b_000f,
+        0xadab_0014, // AI_BITRATE = 15
+        0x340b_0000 | PCM,
+        0xadab_0000, // AI_DRAM_ADDR
+        0x340b_0001,
+        0xadab_0008, // AI_CONTROL enables DMA
+        0x340b_0008,
+        0xadab_0004, // AI_LEN queues the RSP-produced stereo frames
+    ]);
+    let ai_queued = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
+    payload.extend([0x1000_ffff, 0]); // stay here while AI drains the buffer
+    payload.resize(((UCODE - 0x2400) / 4) as usize, 0);
+    payload.extend(microcode);
+    let mut rom = production_ipl3_rom(&payload);
+    rom[0x3e] = b'E';
+    let mut machine =
+        Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+    let run = |machine: &mut Machine, stop_at, instruction_budget| {
+        machine.run(RunRequest {
+            stop_at,
+            instruction_budget,
+            event_at: None,
+        })
+    };
+    let started = run(&mut machine, Some(rsp_started), 2_000_000);
+    assert_eq!(started.exit, ExecutionExit::ReachedPc, "{started:?}");
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(PCM), 8),
+        Some(&[0; 8][..])
+    );
+    assert!(machine.audio_samples().is_none());
+    let rsp_pending = machine.snapshot();
+
+    let mut queued_digest = None;
+    for _ in 0..2 {
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&rsp_pending);
+        let queued = run(&mut machine, Some(ai_queued), 1_024);
+        assert_eq!(queued.exit, ExecutionExit::ReachedPc, "{queued:?}");
+        assert_eq!(machine.observe_cpu().register(16), Some(48));
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(PCM), 8),
+            Some(&[0x13, 0x57, 0xee, 0x01, 0x80, 0, 0x24, 0x68][..])
+        );
+        assert!(machine.audio_samples().is_none());
+        let digest = machine.state_digest();
+        assert_eq!(*queued_digest.get_or_insert(digest), digest);
+    }
+
+    // Ceil(n * 64 * 93,750,000 / 48,681,818) gives NTSC deadlines 124 and 247.
+    assert_ipl3_audio_replay(
+        &mut machine,
+        [[0x1357, -4607], [i16::MIN, 0x2468]],
+        48_681_818,
+        [124, 247],
+    );
 }
 
 #[test]
