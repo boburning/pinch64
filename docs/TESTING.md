@@ -483,6 +483,18 @@ checks that every field and a second process give the same digests.
 Without a renderer, the RDP guest halts at the DPC_END store and the command
 exits with status 1.
 
+## nemu64-test baseline
+
+The pinned [nemu64-test](https://github.com/thelemmy/nemu64-test) ROM runs
+as one `cartridge run` session with the Expansion Pak, an IS-Viewer and the
+renderer. The [conformance runner](../conformance/nemu64-test/README.md)
+skips each test that stops Pinch64 and runs the ROM again, until the ROM
+prints its summary. The tracked `baseline.json` lists every test as `pass`,
+`fail` or `blocked`, with the stop for each blocked test. The expectations
+come from the ROM, not from Pinch64. The walk needs the ROM's own toolchain
+and a Vulkan device, so CI does not run it. A PR that changes a listed result
+refreshes the file and explains the change.
+
 ## Performance and automatic quality
 
 ### Development targets and release qualification
