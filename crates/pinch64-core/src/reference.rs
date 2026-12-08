@@ -280,7 +280,40 @@ impl Machine {
                 }
                 return Ok(InstructionFlow::Sequential);
             }
+            0x30 | 0x34 if self.cop0.is_some() => {
+                let access = Access::Load;
+                let width = if opcode == 0x30 { 4 } else { 8 };
+                let physical = self.linked_address(address, width, access)?;
+                let line = self.cached_data_line(address, physical, access)?;
+                let value = if width == 4 {
+                    sign_extend_word(u32::from_be_bytes(line.read(physical)))
+                } else {
+                    u64::from_be_bytes(line.read(physical))
+                };
+                let cop0 = self
+                    .cop0
+                    .as_mut()
+                    .expect("linked instruction requires COP0");
+                cop0.ll_addr = physical.0 >> 4;
+                cop0.ll_bit = true;
+                value
+            }
             0x37 => self.read_doubleword(address)?,
+            0x38 | 0x3c if self.cop0.is_some() => {
+                let access = Access::Store;
+                let width = if opcode == 0x38 { 4 } else { 8 };
+                let physical = self.linked_address(address, width, access)?;
+                let linked = self
+                    .cop0
+                    .as_ref()
+                    .expect("linked instruction requires COP0")
+                    .ll_bit;
+                if linked {
+                    let line = self.cached_data_line(address, physical, access)?;
+                    line.write(physical, &target.to_be_bytes()[8 - width..]);
+                }
+                u64::from(linked)
+            }
             0x3f => {
                 self.write_doubleword(address, target)?;
                 return Ok(InstructionFlow::Sequential);
@@ -919,6 +952,22 @@ impl Machine {
             self.ram[range].copy_from_slice(&bytes);
         }
         Ok(())
+    }
+
+    fn linked_address(
+        &mut self,
+        address: VirtualAddress,
+        width: usize,
+        access: Access,
+    ) -> Result<PhysicalAddress, ExecutionExit> {
+        // Translation and alignment precede checking LLBit, even for a
+        // conditional store that will fail without accessing the cache.
+        let physical = self.access_address(address, width, access)?;
+        if !self.cached_kseg0(address) || Self::ram_range(self.ram.len(), physical, width).is_none()
+        {
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
+        }
+        Ok(physical)
     }
 
     fn cached_data_line(
