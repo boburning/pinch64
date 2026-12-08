@@ -8,6 +8,8 @@
 //! side: window and presentation, keyboard input, audio output, host-clock
 //! pacing and state files.
 
+#![forbid(unsafe_code)]
+
 mod cartridge;
 mod input;
 mod script;

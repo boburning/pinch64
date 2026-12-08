@@ -1,6 +1,10 @@
 # Architecture
 
-This document summarizes the approved design in [Implementation Plan v1.5](IMPLEMENTATION_PLAN.md). It describes intended contracts, not implemented capabilities. The [decision register](DECISIONS.md) distinguishes approved choices from proposed tools and conditional experiments; [testing](TESTING.md) defines the evidence needed for a claim.
+The [implementation plan](IMPLEMENTATION_PLAN.md) defines approved scope and
+milestones. This guide describes the [shared contracts](#ownership) and
+[modeled profiles](#modeled-machine-profiles), including their evidence and
+limits. The [decision register](DECISIONS.md) tracks approved choices and
+experiments. The [testing guide](TESTING.md) defines how to qualify a claim.
 
 ## Product and host boundary
 
@@ -47,6 +51,12 @@ These are ownership boundaries, not a mandate for one crate per row. Start with 
 | Developer tools | Diagnostics, observations, comparison, replay and measurements | Inspection does not alter guest behavior |
 
 Keep reference CPU/RSP diagnostic builds independent of compiler, Vulkan and GUI dependencies. A full-machine case requiring RDP results still needs a valid renderer. Use concrete modules and narrow state access; add traits at actual substitution boundaries. Proposed interface names in the full plan are explanatory, not a stable public ABI.
+
+The core, shared host library, headless binary and desktop binary forbid unsafe
+Rust in first-party production code. JNI, libretro and the renderer own their
+foreign interfaces. Document the safety obligations at those interfaces.
+Integration tests may exercise a foreign interface directly when that is the
+boundary being verified.
 
 Keep OS-specific files, executable-memory APIs, windows, audio and graphics in the
 owning host integration. Default distributables must not silently inherit the
@@ -134,6 +144,13 @@ execution environments.
 Use exact integer/rational clock conversions and documented event ordering. Distinguish an operation's request, resource access, visible effects, emulated completion/interrupt, and host computation completion. Retain explicit progress for interruptible operations so continuation neither repeats nor loses effects. Add timing detail from N64 evidence; a universal cycle-by-cycle simulator is not required before the first diagnostic.
 
 Host pacing may wait for results while guest order stays fixed. Host elapsed time, thermal pressure and GPU completion must not choose guest event order. VI fields and region behavior determine output progression; there is no universal fixed 60 Hz machine loop.
+
+## Modeled machine profiles
+
+- [M0 reference diagnostic](#m0-diagnostic-contract) and [M1 direct load](#m1-direct-load-diagnostic)
+- Kernel CPU: [exceptions and COP0](#kernel-address-error-test-profile), [coprocessors and floating point](#coprocessor-execution), [TLB, caches and LL/SC](#translation-caches-and-reservations)
+- Cartridge: [supplied bootstrap](#supplied-bootstrap-diagnostic-rom), [cold IPL3](#cartridge-ipl3-handoff), [direct test and bus](#direct-cartridge-execution-test), [RDRAM/RI](#rdram-and-ri), [RSP/SP](#rsp-and-sp), [PI and saves](#pi-and-cartridge-saves), [MI and DPC](#mi-and-dpc), [snapshot](#direct-cartridge-snapshot)
+- Cartridge I/O: [SI and Joybus](#cartridge-si-eeprom-and-controller-pak), [AI](#cartridge-audio-dma), [VI](#cartridge-video-interface), [host session](#cartridge-host-session)
 
 ### M0 diagnostic contract
 
@@ -340,6 +357,8 @@ in bits 24:6 are ignored. Covered TLB commands still enforce their
 existing validation. See NEC U10504EJ7V0UM00 §6.4.13 and the
 [pinned nemu64-test decode probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/reserved.rs).
 Valid uncovered operations still return an unsupported exit.
+
+#### Coprocessor execution
 
 The recognized word CFC0 and CTC0 encodings and four standard BC0
 selectors retire sequentially when COP0 is usable. CFC0 preserves its
@@ -577,6 +596,8 @@ and [BGEZAL probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f
 anchor the VR4300-specific behavior. The [pinned ares interpreter](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
 agrees on source ordering for these two forms. The other REGIMM
 link-source aliases and branch-in-slot cases remain uncovered.
+
+#### Translation, caches and reservations
 
 The 32-entry indexed TLB uses the architectural Index, PageMask,
 EntryHi, and EntryLo0/1 fields. TLBWI, TLBR and TLBP operate on guest-installed
@@ -1038,6 +1059,8 @@ unpopulated windows. The transfer advances its nominal PI cursors and
 raises the completion IRQ. The external writes have no recipient.
 Physical PI timing remains outside this profile.
 
+#### RDRAM and RI
+
 The cartridge direct test profile supplies the base console's zeroed
 4 MiB of RDRAM at physical zero. Both unmapped kernel aliases use that
 storage. Cold cartridge execution starts with two unselected 2 MiB
@@ -1157,6 +1180,8 @@ covered slice. The
 [RI address mapping](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302),
 and the [pinned ares comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/rdram.cpp#L52-L180)
 give the selected digital behavior.
+
+#### RSP and SP
 
 The cartridge profile includes separate 4 KiB SP DMEM and IMEM banks.
 Uncached aligned CPU word fetches, loads and stores use the same local bytes
@@ -1406,6 +1431,8 @@ stores wrapping the vector source selector. See
 [RSP CPU Core revision 5539](https://n64brew.dev/wiki/Reality_Signal_Processor/CPU_Core?oldid=5539)
 and the pinned paraLLEl-RSP comparison.
 
+#### PI and cartridge saves
+
 The cartridge profile also exposes the PI timing fields for domains 1 and 2.
 Aligned word MMIO recognizes their 64-byte register mirrors. Writes retain the
 defined 8/8/4/2-bit fields; readback keeps undefined upper bits zero in this
@@ -1560,6 +1587,8 @@ side effects and nominal deadlines use the established word path. See the
 [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763#Physical_Memory_Map_accesses)
 and [pinned ares RCP mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp).
 
+#### MI and DPC
+
 Aligned CPU word loads of MI_VERSION return the common console revision value
 `0x02020102` at physical `0x04300004`. MI_INTERRUPT at `0x04300008`
 reports the PI completion source in bit 4. MI_MASK at `0x0430000c`
@@ -1657,6 +1686,8 @@ state. Until renderer state is materialized, a session that adopts
 `RdpOutput::Host` must report any restore as unsupported. Hidden RDRAM (the ninth bit), texture reads at
 their modeled time beyond what the mirror provides, renderer state in
 snapshots are not connected yet. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+
+#### Direct cartridge snapshot
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and

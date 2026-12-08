@@ -41,12 +41,13 @@ impl Outcome {
 }
 
 /// Host-side limits for one run. They never alter guest semantics.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Budgets {
     /// Overrides the manifest's instruction budget when set.
     pub instructions: Option<u64>,
     /// Maximum trace entries to record; zero disables tracing.
     pub trace_entries: usize,
+    pub trace_from_retired: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -144,6 +145,8 @@ pub struct TraceBudget {
     pub recorded: usize,
     pub dropped: u64,
     pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_retired: Option<u64>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -312,6 +315,9 @@ fn reproduce(manifest: &Path, budgets: Budgets, skipped_id: Option<&str>) -> Str
     if budgets.trace_entries > 0 {
         let _ = write!(command, " --trace-budget={}", budgets.trace_entries);
     }
+    if let Some(start) = budgets.trace_from_retired {
+        let _ = write!(command, " --trace-from-retired={start}");
+    }
     if let Some(id) = skipped_id {
         let _ = write!(command, " {}", shell_word(&format!("--skip={id}")));
     }
@@ -338,6 +344,7 @@ fn blank(manifest: &Path, outcome: Outcome, reason: String, budgets: Budgets) ->
             instructions: None,
             trace: TraceBudget {
                 limit: budgets.trace_entries,
+                from_retired: budgets.trace_from_retired,
                 ..TraceBudget::default()
             },
         },
@@ -445,12 +452,11 @@ pub fn run_case(manifest: &Path, budgets: Budgets, skip: &[String]) -> CaseResul
     if let Some(initial) = result.initial_state.as_mut() {
         initial.state_digest = Some(lower_hex(&machine.state_digest()));
     }
-    let limit = budgets.instructions.unwrap_or(case.instruction_budget);
     let execution = execute(
         &mut machine,
         case.stop_at_pc,
-        limit,
-        budgets.trace_entries,
+        case.instruction_budget,
+        budgets,
         &case.controller_inputs,
     );
     conclude(&case, &machine, execution, &mut result);
@@ -512,23 +518,37 @@ impl Execution {
 fn execute(
     machine: &mut Machine,
     stop_at_pc: u64,
-    limit: u64,
-    trace_limit: usize,
+    manifest_limit: u64,
+    budgets: Budgets,
     inputs: &[ControllerInput],
 ) -> Execution {
+    let limit = budgets.instructions.unwrap_or(manifest_limit);
     let mut inputs = inputs.iter().peekable();
-    let mut trace = (trace_limit > 0).then(Vec::new);
+    let mut trace = (budgets.trace_entries > 0).then(Vec::new);
+    let untraced_prefix = budgets.trace_from_retired.map_or(0, |start| {
+        start.saturating_sub(machine.observe_cpu().time.retired())
+    });
     let mut used = 0;
     let exit = loop {
-        // Once the optional trace is full, resume bounded bulk execution.
-        let record = trace
-            .as_ref()
-            .is_some_and(|entries| entries.len() < trace_limit);
-        let before = record.then(|| machine.observe_cpu());
         let remaining = limit - used;
+        let until_trace = untraced_prefix.saturating_sub(used);
+        let record = until_trace == 0
+            && trace
+                .as_ref()
+                .is_some_and(|entries| entries.len() < budgets.trace_entries);
+        let before = record.then(|| machine.observe_cpu());
+        // Only single-step while recording. The bulk prefix still honors event
+        // and completion boundaries, and shares the same instruction budget.
+        let step = if until_trace > 0 {
+            remaining.min(until_trace)
+        } else if record {
+            remaining.min(1)
+        } else {
+            remaining
+        };
         let report = machine.run(RunRequest {
             stop_at: Some(VirtualAddress(stop_at_pc)),
-            instruction_budget: if record { remaining.min(1) } else { remaining },
+            instruction_budget: step,
             event_at: inputs.peek().map(|input| input.time),
         });
         if let (Some(entries), Some(before)) = (trace.as_mut(), before)
@@ -550,7 +570,9 @@ fn execute(
             exit => break exit,
         }
     };
-    let dropped = trace.as_ref().map_or(0, |items| used - items.len() as u64);
+    let dropped = trace.as_ref().map_or(0, |items| {
+        used.saturating_sub(untraced_prefix) - items.len() as u64
+    });
     Execution {
         exit,
         used,
@@ -875,6 +897,9 @@ impl Report {
             }
             let t = &case.budgets.trace;
             if t.limit > 0 {
+                if let Some(start) = t.from_retired {
+                    let _ = writeln!(out, "  trace start: after {start} retired");
+                }
                 let _ = writeln!(
                     out,
                     "  trace: {} recorded, limit {}, {} dropped{}",
@@ -964,10 +989,7 @@ mod tests {
             Path::new("x.json"),
             outcome,
             String::new(),
-            Budgets {
-                instructions: None,
-                trace_entries: 0,
-            },
+            Budgets::default(),
         )
     }
 
@@ -979,12 +1001,15 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cases/m0-integer-seed/case.json");
         let case = case::load(&manifest).unwrap();
         let program = std::fs::read(&case.program_path).unwrap();
-        let budgets = Budgets {
-            instructions: None,
-            trace_entries: 0,
-        };
+        let budgets = Budgets::default();
         let finish = |machine: &mut Machine| {
-            let execution = execute(machine, case.stop_at_pc, case.instruction_budget, 0, &[]);
+            let execution = execute(
+                machine,
+                case.stop_at_pc,
+                case.instruction_budget,
+                budgets,
+                &[],
+            );
             let mut result = declared(&manifest, &case, budgets);
             conclude(&case, machine, execution, &mut result);
             (
@@ -1002,7 +1027,7 @@ mod tests {
         // Stop inside the first loop iteration, snapshot, finish, then restore
         // the completed machine to that boundary and finish again.
         let mut machine = load(&case, &program).unwrap();
-        let prefix = execute(&mut machine, case.stop_at_pc, 8, 0, &[]);
+        let prefix = execute(&mut machine, case.stop_at_pc, 8, budgets, &[]);
         assert_eq!(prefix.exit, ExecutionExit::BudgetExhausted);
         assert_eq!(prefix.used, 8);
         let snapshot = machine.snapshot();
