@@ -2051,6 +2051,10 @@ state and guest clock before retirement. Cause reads include live interrupt
 inputs. Accepted writes capture the full GPR source in the transfer latch.
 Both execution paths use the same width, privilege and register rules.
 
+COP1 ADD, SUB, MUL and DIV at both precisions use the same arithmetic,
+register views, rounding, FCSR effects and precise floating-point exception
+delivery as reference execution. The live CU1 and FR settings govern each use.
+
 Each lowered instruction uses the common fetch, retirement and event
 boundaries. The reference decoder runs uncovered words through the same
 machine. A caller can switch engines at a stop or after restoring a snapshot.

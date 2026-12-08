@@ -592,7 +592,7 @@ fn add_and_sub_round_under_each_guest_mode() {
     for (instruction, operands, answers) in cases {
         for (rm, answer) in answers.into_iter().enumerate() {
             let initial_fcsr = 0x0080_4040 | rm as u32; // C, sticky Invalid, stale Overflow cause
-            let machine = run_result(instruction, operands, initial_fcsr);
+            let machine = run_binary_result(instruction, operands, initial_fcsr);
             let cpu = machine.observe_cpu();
             assert_eq!(
                 cpu.register(9),
@@ -621,6 +621,32 @@ fn run_result(instruction: u32, operands: [u64; 2], fcsr: u32) -> Machine {
         "word {instruction:08x}, operands {operands:016x?}, fcsr {fcsr:08x}"
     );
     machine
+}
+
+fn run_binary_result(instruction: u32, operands: [u64; 2], fcsr: u32) -> Machine {
+    let words = result_program(instruction, fcsr);
+    let mut reference = load(&words, operands);
+    let before = words.len() as u64 - 3;
+    assert_eq!(run(&mut reference, None, before).retired, before);
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&reference.snapshot());
+    let report = mixed.run_integer_ir(RunRequest {
+        stop_at: None,
+        instruction_budget: 1,
+        event_at: None,
+    });
+    assert_eq!(report.run, run(&mut reference, None, 1));
+    assert_eq!(report.run.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(mixed.state_digest(), reference.state_digest());
+
+    // Read FCSR and the destination using the guest's transfer instructions.
+    let stop = VirtualAddress(ENTRY + 4 * words.len() as u64);
+    let continued = run(&mut mixed, Some(stop), 2);
+    assert_eq!(continued, run(&mut reference, Some(stop), 2));
+    assert_eq!(continued.exit, ExecutionExit::ReachedPc);
+    assert_eq!(mixed.state_digest(), reference.state_digest());
+    assert_eq!(report.ir_retired, 1, "word {instruction:08x}");
+    mixed
 }
 
 #[test]
@@ -742,18 +768,28 @@ fn arithmetic_fpe_replaces_cause_and_keeps_the_aliased_destination() {
         let before = words.len() as u64 - 3;
         assert_eq!(run(&mut machine, None, before).retired, before);
         let cpu = machine.observe_cpu();
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let report = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(report.run, run(&mut machine, None, 1));
         assert_eq!(
-            run(&mut machine, None, 1),
+            report.run,
             RunReport {
                 exit: ExecutionExit::FloatingPointExceptionDelivered,
                 retired: 0
             },
             "word {instruction:08x}, operands {operands:016x?}"
         );
-        assert_eq!(machine.observe_cpu().pc, VECTOR);
-        assert_eq!(machine.observe_cpu().time, cpu.time);
-        assert_eq!(run(&mut machine, None, 4).retired, 4);
-        let handled = machine.observe_cpu();
+        assert_eq!(report.ir_retired, 0);
+        assert_eq!(mixed.observe_cpu().pc, VECTOR);
+        assert_eq!(mixed.observe_cpu().time, cpu.time);
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        assert_eq!(run(&mut mixed, None, 4), run(&mut machine, None, 4));
+        let handled = mixed.observe_cpu();
         assert_eq!(
             handled.register(5),
             Some(u64::from(0x0080_0040 | control | cause | masked_flags))
@@ -761,6 +797,54 @@ fn arithmetic_fpe_replaces_cause_and_keeps_the_aliased_destination() {
         assert_eq!(handled.register(6), Some(0x3c));
         assert_eq!(handled.register(7), Some(cpu.pc.0));
         assert_eq!(handled.register(9), Some(operands[1]));
+    }
+}
+
+#[test]
+fn binary_arithmetic_checks_cu1_before_effects_in_a_live_delay_slot() {
+    let mut words = result_program(0x4602_0080, 0x0000_0080); // ADD.S with Inexact enabled.
+    let branch_index = words.len() - 3;
+    words.insert(branch_index, 0x1000_0001);
+    for usable in [true, false] {
+        if !usable {
+            words[10] = 0x4080_6000; // mtc0 zero, Status (clear CU1)
+        }
+        let mut reference = load_with_handler(
+            &words,
+            [0x3f80_0000, 0x3380_0000], // 1 plus half an ULP
+            &[
+                0x4006_6800, // mfc0 a2, Cause
+                0x4007_7000, // mfc0 a3, EPC
+            ],
+        );
+        let prefix = branch_index as u64 + 1;
+        assert_eq!(run(&mut reference, None, prefix).retired, prefix);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+        let actual = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        let (exit, cause) = if usable {
+            (
+                ExecutionExit::FloatingPointExceptionDelivered,
+                0xffff_ffff_8000_003c,
+            )
+        } else {
+            (ExecutionExit::Cop1UnusableDelivered, 0xffff_ffff_9000_002c)
+        };
+        assert_eq!(actual.run, run(&mut reference, None, 1));
+        assert_eq!(actual.run, RunReport { exit, retired: 0 });
+        assert_eq!(actual.ir_retired, 0);
+        assert_eq!(mixed.observe_cpu().pc, VECTOR);
+        assert_eq!(run(&mut mixed, None, 2), run(&mut reference, None, 2));
+        assert_eq!(mixed.observe_cpu().register(6), Some(cause));
+        assert_eq!(
+            mixed.observe_cpu().register(7),
+            Some(ENTRY + 4 * branch_index as u64)
+        );
+        assert_eq!(mixed.state_digest(), reference.state_digest());
     }
 }
 
@@ -797,12 +881,25 @@ fn fr_clear_add_reads_even_fs_and_exact_ft_and_fd_at_both_widths() {
             ],
         ]
         .concat();
-        let mut machine = load(&words, operands);
+        let mut reference = load(&words, operands);
+        let before = (PREPARE.len() + 5) as u64;
+        assert_eq!(run(&mut reference, None, before).retired, before);
+        let mut machine = Machine::new(VirtualAddress(0));
+        machine.restore(&reference.snapshot());
+        let report = machine.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(report.run, run(&mut reference, None, 1));
+        assert_eq!(report.ir_retired, 1);
+        let remaining = words.len() as u64 - before - 1;
         assert_eq!(
-            run(&mut machine, None, words.len() as u64).retired,
-            words.len() as u64
+            run(&mut machine, None, remaining),
+            run(&mut reference, None, remaining)
         );
         assert_eq!(machine.observe_cpu().register(9), Some(expected));
+        assert_eq!(machine.state_digest(), reference.state_digest());
     }
 }
 
@@ -898,7 +995,7 @@ fn mul_div_set_the_guest_flags_for_signed_zero_and_all_range_boundaries() {
         ),
     ];
     for (instruction, operands, control, result, fcsr) in cases {
-        let machine = run_result(instruction, operands, control);
+        let machine = run_binary_result(instruction, operands, control);
         let cpu = machine.observe_cpu();
         assert_eq!(
             cpu.register(9),
