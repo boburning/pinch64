@@ -1838,8 +1838,15 @@ controller channels and a cartridge with no modeled serial peripheral
 set RX bit 7 and retain the prepared response bytes for any well-formed
 handshake that requests a reply. Its command byte does not require a
 modeled device. The controller sample, wire response and DMA progress are
-represented in the cartridge SI state. PIF hardware-reset escapes and
-send-only transfers remain outside the covered commands.
+represented in the cartridge SI state.
+
+The one-byte PIF line-reset escape `fd` occupies the selected channel and
+advances to the next one. It has no reply header or data. The prepared
+layout records it through SI transfer and restore. The reference models
+the frame and RD64B completion. Wire pulse duration, device-specific
+reset effects, the TX bit-6 form, and send-only transfers remain uncovered.
+See the [pinned SM5 parser](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L768-L830)
+and [pinned ares channel preparation](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L98-L106).
 [Nintendo osContReset](https://ultra64.ca/files/documentation/online-manuals/man/n64man/os/osContReset.html) ·
 [N64brew Joybus rev. 5942](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942).
 [Pinned PIF firmware error handler](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L445-L460) ·
@@ -1945,8 +1952,9 @@ fixed 512-byte view when a 4-Kibit device is active. The cartridge
 fingerprint appends an SI presence byte after RI. With SI present, the
 diagnostic SI field order is followed by a flag for awaiting boot termination,
 the initialized-word mask (BE u16),
-a layout presence byte and, when present, five start/end byte pairs in
-channel order (`ff ff` for an absent packet). A direct-write presence byte
+a layout presence byte and, when present, five entries in channel order.
+Each entry is a start/end byte pair, `ff ff` for a skipped channel, or
+`ff fe` for a line-reset escape. A direct-write presence byte
 precedes its deadline (BE u64), byte offset and four data bytes when pending.
 An EEPROM presence byte follows.
 An attached EEPROM appends its capacity (0 for 4 Kibits or 1 for 16 Kibits),
