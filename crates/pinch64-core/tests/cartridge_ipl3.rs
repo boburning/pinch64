@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    CartridgeImage, ExecutionExit, Ipl3BootError, Machine, PhysicalAddress, RunReport, RunRequest,
-    VirtualAddress,
+    CartridgeImage, ExecutionExit, GuestTime, Ipl3BootError, Machine, PhysicalAddress, RunReport,
+    RunRequest, VirtualAddress,
 };
 
 const LIBDRAGON: &[u8; 4096] = include_bytes!("fixtures/libdragon-ipl3-compat.z64");
@@ -424,6 +424,60 @@ fn production_ipl3_resumes_the_guest_aplib_decoder_during_cartridge_dma() {
             Some(0x789a_bcde)
         );
         let outcome = (result, candidate.state_digest());
+        assert_eq!(*completed.get_or_insert(outcome), outcome);
+    }
+}
+
+#[test]
+fn production_ipl3_restores_guest_shrinkler_with_live_cached_decoder_state() {
+    const OUTPUT: PhysicalAddress = PhysicalAddress(0x2400);
+    const PAYLOAD_END: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2410);
+    let elf = include_bytes!("fixtures/libdragon-ipl3-shrinkler.elf");
+    let decoded = production_ipl3_compressed_payload();
+    let cartridge = CartridgeImage::from_bytes(production_ipl3_with_elf(elf)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(cartridge).unwrap();
+
+    // The decoder has copied a match and is about to resume decoding. The output
+    // pointer has advanced, and the first 32 bytes remain in the guest
+    // data cache along with the range decoder's stack contexts.
+    let at = GuestTime::from_retired(1_131_994);
+    assert_eq!(
+        machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: 2_000_000,
+            event_at: Some(at),
+        }),
+        RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: at.retired(),
+        }
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.pc, VirtualAddress(0xffff_ffff_803f_f6bc));
+    assert_eq!(cpu.register(6), Some(0xffff_ffff_8000_2425));
+    assert_eq!(cpu.register(29), Some(0xffff_ffff_803f_ed38));
+    assert_eq!(machine.observe_bytes(OUTPUT, 32), Some(&[0; 32][..]));
+
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    let request = RunRequest {
+        stop_at: Some(PAYLOAD_END),
+        instruction_budget: 2_000_000,
+        event_at: None,
+    };
+    let mut completed = None;
+    for candidate in [&mut machine, &mut replay] {
+        let run = candidate.run(request);
+        assert_eq!(run.exit, ExecutionExit::ReachedPc, "{run:?}");
+        assert_eq!(
+            candidate.observe_bytes(OUTPUT, decoded.len()),
+            Some(decoded.as_slice())
+        );
+        assert_eq!(
+            candidate.observe_word(PhysicalAddress(0x2000)),
+            Some(0x789a_bcde)
+        );
+        let outcome = (run, candidate.state_digest());
         assert_eq!(*completed.get_or_insert(outcome), outcome);
     }
 }

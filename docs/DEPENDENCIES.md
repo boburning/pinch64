@@ -279,8 +279,8 @@ execution.
   its manifest's SHA-256. Unicorn was used once as a comparison and is not a
   dependency.
 - The compatibility and production IPL3 binaries are unchanged Unlicense
-  artifacts from the pinned libdragon revision. The production LZ4 and aPLib
-  ELFs include the matching MIPS decoders and a Pinch64-authored payload.
+  artifacts from the pinned libdragon revision. The production LZ4, aPLib and
+  Shrinkler ELFs include the matching MIPS decoders and a Pinch64-authored payload.
   Checked-in fixtures require only the repository's Rust toolchain at build
   and test time. [Provenance and regeneration](../crates/pinch64-core/tests/fixtures/README.md)
 - The repository contains no proprietary ROMs, Nintendo IPL/BIOS, SDK,
