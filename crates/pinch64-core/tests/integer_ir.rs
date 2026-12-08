@@ -572,11 +572,49 @@ fn word_loads_extend_the_bus_word_and_sample_aliased_base_before_the_write() {
 }
 
 #[test]
-fn unaligned_word_load_in_a_live_slot_delivers_a_precise_exception() {
+fn byte_and_halfword_loads_extend_values_and_preserve_aliased_addresses() {
+    // VR4300 user manual, chapter 16: the low address bits choose the
+    // big-endian lane, and the signed forms extend the selected byte/halfword.
+    let words = [
+        0x3c08_a000, // lui t0, $a000
+        0x3508_1202, // ori t0, t0, $1202
+        0x8110_ffff, // lb s0, -1(t0)
+        0x9111_ffff, // lbu s1, -1(t0)
+        0x8512_0000, // lh s2, 0(t0)
+        0x9508_0000, // lhu t0, 0(t0), replacing the base
+    ];
+    let mut bytes = encode(&words);
+    bytes.resize(0x200, 0);
+    bytes.extend([0x11, 0x91, 0xe2, 0x35]);
+    let mut reference = Machine::load_test_program(LOAD, ENTRY, &bytes).unwrap();
+    let mut ir = Machine::new(VirtualAddress(0));
+    ir.restore(&reference.snapshot());
+
+    let bounds = request(words.len() as u64);
+    let report = ir.run_integer_ir(bounds);
+    assert_eq!(report.run, reference.run(bounds));
+    assert_eq!(report.run.exit, ExecutionExit::BudgetExhausted);
+    let cpu = ir.observe_cpu();
+    assert_eq!(cpu.register(16), Some(0xffff_ffff_ffff_ff91));
+    assert_eq!(cpu.register(17), Some(0x91));
+    assert_eq!(cpu.register(18), Some(0xffff_ffff_ffff_e235));
+    assert_eq!(cpu.register(8), Some(0xe235));
+    assert_eq!(ir.state_digest(), reference.state_digest());
+    assert_eq!(report.ir_retired, words.len() as u64);
+}
+
+#[test]
+fn unaligned_integer_loads_in_a_live_slot_deliver_precise_exceptions() {
+    for load in [0x8d10_0001, 0x8510_0001, 0x9510_0001] {
+        check_unaligned_integer_load(load);
+    }
+}
+
+fn check_unaligned_integer_load(load: u32) {
     let words = [
         0x3c08_a000, // lui t0, $a000
         0x0800_0404, // j $a0001010
-        0x8d10_0001, // lw s0, 1(t0) in the slot
+        load,        // lw, lh or lhu s0, 1(t0) in the slot
     ];
     let handler = [
         0x4002_6800, // mfc0 v0, Cause

@@ -5,7 +5,7 @@ use crate::cop0::{Cop0, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
-use crate::integer_ir::{IntegerEffect, IntegerOp};
+use crate::integer_ir::{IntegerEffect, IntegerOp, LoadWidth};
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
@@ -139,14 +139,17 @@ impl Machine {
                     i64::from(displacement),
                     ExecutionExit::UnsupportedInstruction { word: instruction },
                 ),
-                IntegerEffect::LoadWord {
+                IntegerEffect::Load {
                     output,
                     address,
+                    width,
                     unsigned,
-                } => self.load_word_value(address, unsigned).map(|value| {
-                    self.write_register(output, value);
-                    InstructionFlow::Sequential
-                }),
+                } => self
+                    .load_integer_value(address, width, unsigned)
+                    .map(|value| {
+                        self.write_register(output, value);
+                        InstructionFlow::Sequential
+                    }),
             }
         } else {
             self.execute(instruction)
@@ -368,23 +371,9 @@ impl Machine {
                     value
                 }
             }
-            0x20 | 0x24 => {
-                let [byte] = self.read_data(address)?;
-                if opcode == 0x20 {
-                    byte as i8 as i64 as u64
-                } else {
-                    u64::from(byte)
-                }
-            }
-            0x21 | 0x25 => {
-                let halfword = u16::from_be_bytes(self.read_data(address)?);
-                if opcode == 0x21 {
-                    halfword as i16 as i64 as u64
-                } else {
-                    u64::from(halfword)
-                }
-            }
-            0x23 | 0x27 => self.load_word_value(address, opcode == 0x27)?,
+            0x20 | 0x24 => self.load_integer_value(address, LoadWidth::Byte, opcode == 0x24)?,
+            0x21 | 0x25 => self.load_integer_value(address, LoadWidth::Halfword, opcode == 0x25)?,
+            0x23 | 0x27 => self.load_integer_value(address, LoadWidth::Word, opcode == 0x27)?,
             0x28 => {
                 self.write_data::<1>(address, target)?;
                 return Ok(InstructionFlow::Sequential);
@@ -1105,16 +1094,37 @@ impl Machine {
         })
     }
 
-    fn load_word_value(
+    fn load_integer_value(
         &mut self,
         address: VirtualAddress,
+        width: LoadWidth,
         unsigned: bool,
     ) -> Result<u64, ExecutionExit> {
-        let word = self.read_word(address)?;
-        Ok(if unsigned {
-            u64::from(word)
-        } else {
-            sign_extend_word(word)
+        Ok(match width {
+            LoadWidth::Byte => {
+                let [byte] = self.read_data(address)?;
+                if unsigned {
+                    u64::from(byte)
+                } else {
+                    byte as i8 as i64 as u64
+                }
+            }
+            LoadWidth::Halfword => {
+                let halfword = u16::from_be_bytes(self.read_data(address)?);
+                if unsigned {
+                    u64::from(halfword)
+                } else {
+                    halfword as i16 as i64 as u64
+                }
+            }
+            LoadWidth::Word => {
+                let word = self.read_word(address)?;
+                if unsigned {
+                    u64::from(word)
+                } else {
+                    sign_extend_word(word)
+                }
+            }
         })
     }
 
