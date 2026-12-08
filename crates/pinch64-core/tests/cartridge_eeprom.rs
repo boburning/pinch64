@@ -83,6 +83,88 @@ const REPEAT_READ: [u32; 4] = [
 ];
 
 #[test]
+fn cartridge_si_dma_round_trips_raw_bytes_without_configuring_joybus() {
+    let mut machine =
+        Machine::load_cartridge_test_program_with_eeprom(cartridge(&TRANSFER), ENTRY, [0x5a; 512])
+            .unwrap();
+    let mut request = std::array::from_fn(|offset| 0xef ^ offset as u8);
+    request[0] = 0xfd; // Unsupported as a packet header in this profile.
+    request[63] = 0;
+    write_frame(&mut machine, request);
+
+    run(&mut machine, 6);
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        run(candidate, 6);
+        assert_eq!(candidate.observe_cpu().register(2), Some(0x1000));
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY), 64),
+            Some(&[0; 64][..])
+        );
+        run(candidate, 1);
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY), 64),
+            Some(request.as_slice())
+        );
+        assert_eq!(candidate.last_controller_sample(), None);
+        assert_eq!(candidate.cartridge_eeprom(), Some(&[0x5a; 512]));
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn cartridge_si_dma_keeps_configured_joybus_layout_when_control_is_zero() {
+    let program = [&TRANSFER[..9], &TRANSFER, &TRANSFER[..12]].concat();
+    let mut machine = Machine::load_cartridge_test_program(cartridge(&program), ENTRY).unwrap();
+    let mut request = [0; 64];
+    request[..8].copy_from_slice(&[1, 4, 1, 0x55, 0x55, 0x55, 0x55, 0xfe]);
+    request[63] = 1;
+    write_frame(&mut machine, request);
+    run(&mut machine, 9);
+
+    request[63] = 0;
+    write_frame(&mut machine, request);
+    assert!(machine.set_controller(ControllerState {
+        buttons: 0x8511,
+        x: 127,
+        y: -119
+    }));
+    run(&mut machine, 11);
+    assert_eq!(machine.last_controller_sample(), None);
+    run(&mut machine, 2);
+    request[3..7].copy_from_slice(&[0x85, 0x11, 127, 137]);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY), 64),
+        Some(request.as_slice())
+    );
+    assert_eq!(
+        machine.last_controller_sample(),
+        Some(GuestTime::from_retired(20))
+    );
+
+    request[0] = 0xfe; // The raw write may replace the configured stream.
+    write_frame(&mut machine, request);
+    run(&mut machine, 11);
+    let before = machine.state_digest();
+    assert_eq!(
+        machine.run(RunRequest {
+            instruction_budget: 1,
+            stop_at: None,
+            event_at: None
+        }),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a480_0004),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+}
+
+#[test]
 fn cartridge_can_discover_controller_ports_and_eeprom_in_one_frame() {
     let program = [TRANSFER.as_slice(), &REPEAT_READ].concat();
     for has_eeprom in [false, true] {
@@ -748,37 +830,21 @@ fn direct_word_writes_prepare_but_only_rd64_samples_controller_input() {
         assert_eq!(machine.observe_cpu().register(2), Some(0x0104_0133));
         assert_eq!(machine.observe_cpu().register(3), Some(0x72e0_a100));
         assert_eq!(machine.last_controller_sample(), None);
+        run(&mut machine, 4);
         if control == 1 {
-            run(&mut machine, 4);
             frame[3..7].copy_from_slice(&[0x81, 0x20, 230, 97]);
-            frame[63] = 0;
-            assert_eq!(
-                machine.observe_bytes(PhysicalAddress(REPLY), 64),
-                Some(frame.as_slice())
-            );
             assert_eq!(
                 machine.last_controller_sample(),
                 Some(GuestTime::from_retired(staged + 2))
             );
         } else {
-            run(&mut machine, 2);
-            let before = machine.state_digest();
-            assert_eq!(
-                machine.run(RunRequest {
-                    instruction_budget: 1,
-                    stop_at: None,
-                    event_at: None,
-                }),
-                RunReport {
-                    exit: ExecutionExit::UnsupportedAddress {
-                        address: VirtualAddress(0xffff_ffff_a480_0004),
-                        access: Access::Store,
-                    },
-                    retired: 0,
-                }
-            );
-            assert_eq!(machine.state_digest(), before);
+            assert_eq!(machine.last_controller_sample(), None);
         }
+        frame[63] = 0;
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY), 64),
+            Some(frame.as_slice())
+        );
     }
 }
 
