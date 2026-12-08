@@ -8,6 +8,8 @@ use eeprom::Eeprom;
 
 const PIF_RAM_ADDRESS: u32 = 0x1fc0_07c0;
 const PIF_BYTES: usize = 64;
+const CONFIGURE_JOYBUS: u8 = 1;
+const TERMINATE_BOOT: u8 = 8;
 
 /// Joybus button bits and the two signed analog axes of controller port 1.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -37,6 +39,25 @@ struct CartridgeJoybus {
     written_words: u16,
     layout: Option<joybus::PacketLayout>,
     word_write: Option<WordWrite>,
+    awaiting_boot_termination: bool,
+}
+
+impl CartridgeJoybus {
+    fn supports_control(&self, command: u8) -> bool {
+        let terminates_boot = u8::from(self.awaiting_boot_termination) * TERMINATE_BOOT;
+        command & !(CONFIGURE_JOYBUS | terminates_boot) == 0
+    }
+
+    fn apply_control(&mut self, frame: &mut [u8; PIF_BYTES]) {
+        let command = frame[PIF_BYTES - 1];
+        if command & CONFIGURE_JOYBUS != 0 {
+            self.layout = joybus::packets(frame);
+        }
+        if command & TERMINATE_BOOT != 0 {
+            self.awaiting_boot_termination = false;
+        }
+        frame[PIF_BYTES - 1] = 0;
+    }
 }
 
 #[derive(Clone)]
@@ -76,6 +97,18 @@ impl Si {
         }
     }
 
+    pub(crate) fn enter_cold_handoff(&mut self) {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            unreachable!("cold IPL3 uses cartridge SI")
+        };
+        // The external RAM starts at zero, and IPL2 and SM5 use the
+        // earlier OSInfo and checksum bytes. The final command word is
+        // cleared by the time application code can terminate cold boot.
+        self.pif = Some([0; PIF_BYTES]);
+        cartridge.written_words = 1 << (PIF_BYTES / 4 - 1);
+        cartridge.awaiting_boot_termination = true;
+    }
+
     pub(crate) fn eeprom_contents(&self) -> Option<&[u8]> {
         match &self.joybus {
             Joybus::Cartridge(cartridge) => cartridge.eeprom.as_ref().map(Eeprom::contents),
@@ -96,6 +129,7 @@ impl Si {
         let Joybus::Cartridge(cartridge) = &self.joybus else {
             unreachable!("cartridge SI uses cartridge Joybus")
         };
+        output.push(u8::from(cartridge.awaiting_boot_termination));
         output.extend(cartridge.written_words.to_be_bytes());
         output.push(u8::from(cartridge.layout.is_some()));
         if let Some(layout) = &cartridge.layout {
@@ -186,16 +220,18 @@ impl Si {
         };
         let bytes = value.to_be_bytes();
         if offset == PIF_BYTES - 4 {
-            match bytes[3] {
-                0 => {}
-                1 if cartridge.written_words | (1 << (offset / 4)) == u16::MAX => {
-                    let mut frame = self.pif.expect("initialized PIF RAM");
-                    frame[offset..].copy_from_slice(&bytes);
-                    if joybus::packets(&frame).is_none() {
-                        return false;
-                    }
+            if !cartridge.supports_control(bytes[3]) {
+                return false;
+            }
+            if bytes[3] & CONFIGURE_JOYBUS != 0 {
+                if cartridge.written_words | (1 << (offset / 4)) != u16::MAX {
+                    return false;
                 }
-                _ => return false,
+                let mut frame = self.pif.expect("initialized PIF RAM");
+                frame[offset..].copy_from_slice(&bytes);
+                if joybus::packets(&frame).is_none() {
+                    return false;
+                }
             }
         }
         cartridge.word_write = Some(WordWrite { due, offset, bytes });
@@ -221,11 +257,21 @@ impl Si {
                 };
                 self.pending = if register == 0x10 {
                     let bytes: [u8; PIF_BYTES] = window.try_into().expect("PIF window length");
-                    let valid_packet = match &self.joybus {
-                        Joybus::Diagnostic => bytes[..3] == [1, 4, 1] && bytes[7] == 0xfe,
-                        Joybus::Cartridge(_) => joybus::packets(&bytes).is_some(),
+                    let command = bytes[PIF_BYTES - 1];
+                    let supported = match &self.joybus {
+                        Joybus::Diagnostic => {
+                            command == CONFIGURE_JOYBUS
+                                && bytes[..3] == [1, 4, 1]
+                                && bytes[7] == 0xfe
+                        }
+                        Joybus::Cartridge(cartridge) => {
+                            command != 0
+                                && cartridge.supports_control(command)
+                                && (command & CONFIGURE_JOYBUS == 0
+                                    || joybus::packets(&bytes).is_some())
+                        }
                     };
-                    if !valid_packet || bytes[63] != 1 {
+                    if !supported {
                         return false;
                     }
                     Some(Transfer {
@@ -267,9 +313,8 @@ impl Si {
                 let frame = self.pif.get_or_insert([0; PIF_BYTES]);
                 frame[write.offset..write.offset + 4].copy_from_slice(&write.bytes);
                 cartridge.written_words |= 1 << (write.offset / 4);
-                if write.offset == PIF_BYTES - 4 && frame[PIF_BYTES - 1] == 1 {
-                    cartridge.layout = joybus::packets(frame);
-                    frame[PIF_BYTES - 1] = 0;
+                if write.offset == PIF_BYTES - 4 {
+                    cartridge.apply_control(frame);
                 }
                 self.interrupt = true;
             }
@@ -284,10 +329,11 @@ impl Si {
                 ram[start..start + PIF_BYTES].copy_from_slice(&transfer.bytes);
                 self.dram = (start + PIF_BYTES - 4) as u32;
             } else {
-                transfer.bytes[63] = 0;
                 if let Joybus::Cartridge(cartridge) = &mut self.joybus {
                     cartridge.written_words = u16::MAX;
-                    cartridge.layout = joybus::packets(&transfer.bytes);
+                    cartridge.apply_control(&mut transfer.bytes);
+                } else {
+                    transfer.bytes[PIF_BYTES - 1] = 0;
                 }
             }
             self.pif = Some(transfer.bytes);

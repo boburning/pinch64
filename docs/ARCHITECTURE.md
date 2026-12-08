@@ -766,6 +766,19 @@ entry supplies type 0. The CPU stack pointer starts at
 Unspecified volatile GPRs, DMEM below offset 0x40 and initial IMEM start
 at zero in this profile.
 
+The handoff exposes the initialized zero word at PIF RAM offset `0x3C`.
+Guest code can set control bit 3 in that word to terminate cold boot.
+The pending SI write completes on its normal boundary, clears the command
+and records that PIF entered its running phase. A WR64B can set both the
+Joybus configure and boot termination bits. Joybus transfers also remain
+available in the waiting phase. The other PIF RAM words become visible
+as the guest initializes them. The [pinned SM5 reconstruction](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c)
+zeroes external RAM, clears the checksum command before the waiting phase
+and clears the command at termination. The pinned ares comparator leaves
+earlier checksum command bits until termination. The reference follows
+the SM5 reconstruction for the initial word. The boot watchdog and live
+CIC exchanges remain outside this profile.
+
 The handoff shares the existing cartridge CPU, memory, PI and snapshot
 state. The libdragon fixture reads the cold RI selector, programs AutoCC,
 waits and applies the automatic source through RI_CURRENT_LOAD. Guest
@@ -1106,7 +1119,7 @@ pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, and cartridge
 SI and cartridge save state when present. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v43` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v44` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1211,7 +1224,8 @@ events. `cartridge_eeprom_bytes` exposes committed contents for the caller
 to keep and supply at the next launch. `cartridge_eeprom` returns the
 fixed 512-byte view when a 4-Kibit device is active. The cartridge
 fingerprint appends an SI presence byte after RI. With SI present, the
-diagnostic SI field order is followed by the initialized-word mask (BE u16),
+diagnostic SI field order is followed by a flag for awaiting boot termination,
+the initialized-word mask (BE u16),
 a layout presence byte and, when present, five start/end byte pairs in
 channel order (`ff ff` for an absent packet). A direct-write presence byte
 precedes its deadline (BE u64), byte offset and four data bytes when pending.
