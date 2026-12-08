@@ -194,6 +194,103 @@ fn delivered(address: u64, access: Access, fault: TlbFault, retired: u64) -> Run
 }
 
 #[test]
+fn translation_exception_replaces_a_previous_coprocessor_number_at_its_vector() {
+    // Pinned nemu64-test TLB handlers read CE=0. The pinned ares
+    // dispatcher also clears it when the previous exception left CE=2.
+    for (fault, access, nested, cause, vector) in [
+        (TlbFault::Miss, Access::Load, false, 0x108, REFILL),
+        (TlbFault::Invalid, Access::Load, false, 0x108, GENERAL),
+        (
+            TlbFault::Modification,
+            Access::Store,
+            false,
+            0xffff_ffff_8000_0104,
+            GENERAL,
+        ),
+        (
+            TlbFault::Miss,
+            Access::Load,
+            true,
+            0xffff_ffff_8000_0108,
+            GENERAL,
+        ),
+    ] {
+        let mut program = Vec::new();
+        mtc0(&mut program, 13, 0x100); // software IP0, masked
+        if fault != TlbFault::Miss {
+            mtc0(&mut program, 10, 0x0020_0000);
+            // Uncached odd page maps physical $3000, with V clear or D clear.
+            let entry_lo = if fault == TlbFault::Invalid {
+                0xd4
+            } else {
+                0xd2
+            };
+            mtc0(&mut program, 3, entry_lo);
+            program.extend([0, 0, 0x4200_0002, 0, 0]); // TLBWI
+        }
+        program.extend([0x3c04_0020, 0x3484_1234, 0x2402_002a]); // a0, then v0=42
+        let seed = ENTRY + program.len() as u64 * 4;
+        program.extend([0x1000_0001, 0x4802_0000]); // BEQ with MFC2 in the slot
+        let next = seed + 8;
+        let mut general = READ_COP0.to_vec();
+        let branch = access == Access::Store;
+        if nested {
+            general.push(0x8c82_0000); // fault inside the first exception handler
+        } else {
+            general.extend([0x654a_0008, 0x40aa_7000, 0x4200_0018]); // EPC+8, ERET
+            if branch {
+                program.push(0x1000_0001); // put the modification in a delay slot
+            }
+            program.push(if branch { 0xac82_0000 } else { 0x8c82_0000 });
+        }
+        let mut machine = load(&program, &READ_COP0, &general);
+        assert_eq!(
+            run(&mut machine, Some(seed), 32).exit,
+            ExecutionExit::ReachedPc
+        );
+        assert_eq!(
+            run(&mut machine, None, 2),
+            RunReport {
+                exit: ExecutionExit::Cop2UnusableDelivered,
+                retired: 1,
+            }
+        );
+        let old = observe_handler(&mut machine);
+        assert_eq!((old[1], old[2]), (0xffff_ffff_a000_012c, seed));
+        if !nested {
+            assert_eq!(
+                run(&mut machine, Some(next), 3).exit,
+                ExecutionExit::ReachedPc
+            );
+        }
+        let before = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            assert_eq!(
+                run(&mut machine, None, 2),
+                delivered(MISS_ADDRESS, access, fault, u64::from(branch))
+            );
+            assert_eq!(machine.observe_cpu().pc, VirtualAddress(vector));
+            assert_eq!(machine.observe_cpu().register(2), Some(42));
+            assert_eq!(
+                machine.observe_word(PhysicalAddress(0x3234)),
+                Some(0x8142_5364)
+            );
+            let actual = observe_handler(&mut machine);
+            let epc = if nested { seed } else { next };
+            assert_eq!(
+                &actual[..4],
+                &[MISS_ADDRESS, cause, epc, 2],
+                "{fault:?}, nested={nested}"
+            );
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+            machine.restore(&before);
+        }
+    }
+}
+
+#[test]
 fn first_fetch_miss_selects_an_executable_refill_vector() {
     let mut machine = load(
         &[

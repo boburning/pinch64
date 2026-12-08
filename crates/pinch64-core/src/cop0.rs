@@ -382,6 +382,7 @@ impl Cop0 {
             (_, Access::Store) => 3,
             (_, Access::Load | Access::Fetch) => 2,
         };
+        self.set_coprocessor_error(0);
         self.enter_general_exception(cpu, code);
         self.record_address_fault(address);
         self.tlb.record_fault_address(address);

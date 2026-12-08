@@ -699,10 +699,14 @@ and [Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b9
 In the BEV-clear profile, a first TLB miss selects the 32-bit refill vector
 at `0xFFFFFFFF80000000` or the 64-bit XTLB vector at `0xFFFFFFFF80000080`.
 The faulting mode's KX, SX or UX bit selects the vector before the
-exception sets EXL, even if the faulting address fits 32 bits. Invalid and modification
-faults and a miss under EXL select the general vector. All three update BadVAddr, Context,
-XContext and EntryHi, retaining the PTE bases and current ASID. The
-faulting instruction leaves the GPRs and RAM unchanged and does not
+exception sets EXL, even if the faulting address fits 32 bits. Invalid and
+modification faults and a miss under EXL select the general vector. TLB
+faults update BadVAddr, Context, XContext and EntryHi, retaining the PTE
+bases and current ASID. They clear Cause.CE, matching the zero readback
+in [the pinned TLB guest probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
+[Pinned ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/exceptions.cpp#L16-L45)
+also clears a previously nonzero value, which NEC leaves undefined.
+The faulting instruction leaves the GPRs and RAM unchanged and does not
 retire. `TlbFaultDelivered` returns before the first handler
 instruction, with the same EPC/BD rules as other exceptions. A guest can
 write the missing entry in the refill handler and retry via ERET.
