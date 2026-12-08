@@ -144,3 +144,10 @@ pub struct RunReport {
     /// Work retired during this request, excluding instructions that could not retire.
     pub retired: u64,
 }
+
+/// Retirement attributable to the executable integer IR in one request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IntegerIrReport {
+    pub run: RunReport,
+    pub ir_retired: u64,
+}

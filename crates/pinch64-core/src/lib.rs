@@ -16,6 +16,7 @@ mod diagnostic;
 mod execution;
 mod flash;
 mod icache;
+mod integer_ir;
 mod ipl2_checksum;
 mod m1;
 mod machine;
@@ -35,7 +36,9 @@ pub use cartridge::{
     CARTRIDGE_ROM_MAX_BYTES, CartridgeHeader, CartridgeImage, CartridgeImageError,
 };
 pub use diagnostic::{Snapshot, TestLoadError, TestWrite, TestWriteError};
-pub use execution::{Access, ExecutionExit, RunReport, RunRequest, SoftwareException, TlbFault};
+pub use execution::{
+    Access, ExecutionExit, IntegerIrReport, RunReport, RunRequest, SoftwareException, TlbFault,
+};
 pub use m1::{AudioBatch, ControllerState, SnapshotError, VideoError, VideoFrame};
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 

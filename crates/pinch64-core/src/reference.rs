@@ -5,13 +5,14 @@ use crate::cop0::{Cop0, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
+use crate::integer_ir::IntegerOp;
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
 use crate::tlb::{TranslatedAddress, Translation};
 use crate::{
-    Access, DelaySlot, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
-    SoftwareException, VirtualAddress,
+    Access, DelaySlot, ExecutionExit, IntegerIrReport, Machine, PhysicalAddress, RunReport,
+    RunRequest, SoftwareException, VirtualAddress,
 };
 use std::ops::Range;
 
@@ -29,22 +30,29 @@ enum InstructionFlow {
 impl Machine {
     /// Execute covered instructions until the first requested stop or fault.
     pub fn run(&mut self, request: RunRequest) -> RunReport {
+        self.run_engine::<false>(request).run
+    }
+
+    /// Run a request using integer IR where covered and reference execution otherwise.
+    pub fn run_integer_ir(&mut self, request: RunRequest) -> IntegerIrReport {
+        self.run_engine::<true>(request)
+    }
+
+    fn run_engine<const INTEGER_IR: bool>(&mut self, request: RunRequest) -> IntegerIrReport {
         let start = self.cpu.time.retired();
-        loop {
+        let mut ir_retired = 0;
+        let exit = loop {
             let retired = self.cpu.time.retired() - start;
             if let Some(exit) = request.boundary(&self.cpu, retired) {
-                return RunReport { exit, retired };
+                break exit;
             }
             if let Some(rsp) = self.rsp.as_mut()
                 && let Err(exit) = rsp.retry_cpu_clock_tick()
             {
-                return RunReport { exit, retired };
+                break exit;
             }
             if self.cop0.as_ref().is_some_and(Cop0::tlb_shut_down) {
-                return RunReport {
-                    exit: ExecutionExit::TlbShutdown,
-                    retired,
-                };
+                break ExecutionExit::TlbShutdown;
             }
             let rcp_interrupt = self.rcp_interrupt_requested();
             if let Some(cop0) = self.cop0.as_mut()
@@ -54,37 +62,38 @@ impl Machine {
                 cop0.enter_general_exception(&self.cpu, 0);
                 self.cpu.pc = cop0.general_vector();
                 self.cpu.delay_slot = None;
-                return RunReport {
-                    exit: ExecutionExit::InterruptDelivered,
-                    retired,
-                };
+                break ExecutionExit::InterruptDelivered;
             }
-            if let Err(exit) = self.step() {
-                let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
-                    (exit, self.cop0.as_mut())
-                else {
-                    return RunReport { exit, retired };
-                };
-                cop0.enter_address_error(&self.cpu, address, access);
-                self.cpu.pc = cop0.general_vector();
-                self.cpu.delay_slot = None;
-                return RunReport {
-                    exit: ExecutionExit::AddressErrorDelivered { address, access },
-                    retired,
-                };
+            match self.step::<INTEGER_IR>() {
+                Ok(used_ir) => ir_retired += u64::from(used_ir),
+                Err(exit) => {
+                    let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
+                        (exit, self.cop0.as_mut())
+                    else {
+                        break exit;
+                    };
+                    cop0.enter_address_error(&self.cpu, address, access);
+                    self.cpu.pc = cop0.general_vector();
+                    self.cpu.delay_slot = None;
+                    break ExecutionExit::AddressErrorDelivered { address, access };
+                }
             }
             if let Some(rsp) = self.rsp.as_mut()
                 && let Err(exit) = rsp.advance_cpu_clock(self.cpu.time)
             {
-                return RunReport {
-                    exit,
-                    retired: retired + 1,
-                };
+                break exit;
             }
+        };
+        IntegerIrReport {
+            run: RunReport {
+                exit,
+                retired: self.cpu.time.retired() - start,
+            },
+            ir_retired,
         }
     }
 
-    fn step(&mut self) -> Result<(), ExecutionExit> {
+    fn step<const INTEGER_IR: bool>(&mut self) -> Result<bool, ExecutionExit> {
         let time = self
             .cpu
             .time
@@ -94,7 +103,14 @@ impl Machine {
         let (instruction, replaced_line) = self.fetch_instruction(pc)?;
         let prior_slot = self.cpu.delay_slot;
         let next_pc = VirtualAddress(pc.0.wrapping_add(4));
-        let flow = self.execute(instruction);
+        let mut used_ir = false;
+        let flow = if INTEGER_IR && let Some(op) = IntegerOp::lower(instruction) {
+            op.write(&mut self.cpu.gpr);
+            used_ir = true;
+            Ok(InstructionFlow::Sequential)
+        } else {
+            self.execute(instruction)
+        };
         if let Some(line) = replaced_line
             && matches!(
                 flow,
@@ -157,7 +173,7 @@ impl Machine {
         if let Some(rsp) = &mut self.rsp {
             rsp.advance_dma(&mut self.ram, layout);
         }
-        Ok(())
+        Ok(used_ir)
     }
 
     // MIPS IV Instruction Set, rev. 3.2, Appendix A. Evaluate any fallible

@@ -1863,6 +1863,15 @@ Distinguish virtual/physical addresses, register accesses and host pointers. Spe
 
 Reference execution, executable IR, demand JIT and any future cached/precompiled execution share this contract. Every permitted exit reconstructs the state needed by events, exceptions, snapshots and another backend. Preserve ordered device accesses and precise exceptions; native execution must stop at required observation/event boundaries rather than merely checking time after an arbitrarily long block.
 
+The first executable CPU IR lowers SLTI, SLTIU, ANDI, ORI, XORI and
+LUI from the word fetched by the canonical CPU path. It folds known
+zero inputs, drops writes to register zero, and reduces logical
+identities to a constant or register copy. Each instruction still
+retires through the common device and event boundary. Other words
+execute through the reference decoder. The caller can switch engines
+at a stop or after restoring a snapshot. The existing reference
+entry point still selects reference execution.
+
 Unknown targets, absent artifacts and rejected optimized assumptions fall back before an invalid effect occurs. Ordinary missing coverage continues within the running session through a correct available path. Fallback cannot repair an already incorrect effect. Compilation workers consume immutable inputs and revalidate before publication; code remains alive while executable references exist.
 
 D21 stages qualified demand compilation and safe lifetime first, optional persistent reuse next, and optional preparation of known code after that. Broader discovery and native exports are M6 evaluations. A service-replacing runtime with guest execution represented by host threads or call stacks needs its own contract; it does not inherit portable snapshots or mid-game interchangeability.

@@ -160,6 +160,32 @@ fn cartridge_boot_runs_the_normalized_libdragon_ipl3_to_the_requested_pc() {
             "f522db2e31a701f82597f399e76d55c9487760d015aff9d90176b463ae39a068"
         );
         assert_eq!(report["state_digest"].as_str().unwrap().len(), 64);
+        if unit == 1 {
+            let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+                .args(["cartridge", "boot"])
+                .arg(&path)
+                .args([
+                    "--instruction-budget",
+                    "4000",
+                    "--stop-at",
+                    "0xffffffff_a40003b0",
+                    "--format",
+                    "json",
+                    "--engine",
+                    "integer-ir",
+                ])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let mut mixed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let execution = mixed.as_object_mut().unwrap().remove("execution").unwrap();
+            assert_eq!(execution["engine"], "integer-ir");
+            let ir = execution["ir_retired"].as_u64().unwrap();
+            let reference = execution["reference_retired"].as_u64().unwrap();
+            assert!(ir > 0 && reference > 0);
+            assert_eq!(ir + reference, 2404);
+            assert_eq!(mixed, report);
+        }
         if let Some(expected) = previous.replace(report.clone()) {
             assert_eq!(report, expected);
         }
