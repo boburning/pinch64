@@ -338,7 +338,7 @@ impl Rsp {
                     let value = self.read_reg(address).expect("covered RSP COP0 read");
                     self.write_register(rt, value);
                 }
-                (register @ (0..=4 | 7), 4) => {
+                (register @ 0..=7, 4) => {
                     let address = PhysicalAddress(Self::SP_REGISTER_BASE + 4 * register);
                     if !self.write_reg(address, right) {
                         return Err(unsupported);

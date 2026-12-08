@@ -223,6 +223,105 @@ fn cpu_and_rsp_share_dma_registers_without_advancing_cpu_time_on_rsp_run() {
 }
 
 #[test]
+fn cpu_and_rsp_writes_to_dma_status_mirrors_leave_the_active_and_queued_dma_intact() {
+    use pinch64_core::{RspExit, RspRunReport};
+
+    // Expose the documented read-only SP DMA registers to both processors.
+    let ucode = [
+        0x4080_2800u32, // mtc0 zero, c5 (FULL)
+        0x4080_3000,    // mtc0 zero, c6 (BUSY)
+        0x4002_2800,    // mfc0 r2, c5
+        0x4003_3000,    // mfc0 r3, c6
+        0xac02_0080,    // record both readbacks outside the DMA targets
+        0xac03_0084,
+        0x0000_000d, // break
+    ];
+    let mut words = vec![
+        0x3c08_a404, // t0 = SP registers
+        0x3c09_a000, // t1 = uncached RDRAM
+        0x3c0a_a400, // t2 = SP memory
+    ];
+    for (index, instruction) in ucode.into_iter().enumerate() {
+        words.extend([
+            0x3c0b_0000 | (instruction >> 16),
+            0x356b_0000 | (instruction & 0xffff),
+            0xad4b_1000 | (4 * index as u32),
+        ]);
+    }
+    words.extend([
+        0x240b_ffff,
+        0xad0b_0014, // attempt to set idle FULL
+        0xad0b_0018, // attempt to set idle BUSY
+        0x8d10_0014,
+        0x8d11_0018,
+        0x240b_5a11,
+        0xad2b_0310, // payload for the chained DMA
+        0xad00_0000, // first transfer's DMEM address
+        0x240b_0300,
+        0xad0b_0004,
+        0x240b_003f,
+        0xad0b_0008, // start 64 bytes RDRAM -> DMEM
+    ]);
+    let first_finished = words.len() - 1 + 16; // eight beats of two ticks
+    words.extend([
+        0x240b_0010,
+        0xad0b_0000,
+        0x240b_0400,
+        0xad0b_0004,
+        0xad00_000c, // queue one beat from DMEM + $10 to RDRAM $400
+        0xad00_0014, // attempt to clear FULL while both transfers are pending
+        0xad00_0018, // attempt to clear BUSY
+        0x8d12_0014,
+        0x8d13_0018,
+        0x240b_0001,
+        0xad0b_0010, // release RSP HALT
+    ]);
+    let released = words.len() as u64;
+    words.resize(first_finished + 2, 0); // the queued one-beat transfer follows
+    words.extend([
+        0x8d54_0080, // RSP readback of FULL
+        0x8d55_0084, // RSP readback of BUSY
+        0x8d16_0014, // final FULL
+        0x8d17_0018, // final BUSY
+        0x8d38_0400, // committed chained DMA word
+    ]);
+
+    let mut machine = fixture(&words);
+    run(&mut machine, released);
+    let snapshot = machine.snapshot();
+    let mut final_digest = None;
+    for _ in 0..2 {
+        machine.restore(&snapshot);
+        assert_eq!(
+            machine.run_rsp(ucode.len() as u64),
+            Some(RspRunReport {
+                exit: RspExit::Break,
+                retired: ucode.len() as u64,
+            })
+        );
+        assert_eq!(machine.observe_cpu().time.retired(), released);
+        assert_eq!(machine.observe_word(PhysicalAddress(0x400)), Some(0));
+        run(&mut machine, words.len() as u64 - released);
+        let cpu = machine.observe_cpu();
+        for (register, expected) in [
+            (16, 0),
+            (17, 0), // CPU idle mirrors
+            (18, 1),
+            (19, 1), // CPU active and queued mirrors
+            (20, 1),
+            (21, 1), // RSP mirrors at the same clock coordinate
+            (22, 0),
+            (23, 0),      // CPU final mirrors
+            (24, 0x5a11), // expected order of DMA data dependencies
+        ] {
+            assert_eq!(cpu.register(register), Some(expected), "r{register}");
+        }
+        let digest = machine.state_digest();
+        assert_eq!(*final_digest.get_or_insert(digest), digest);
+    }
+}
+
+#[test]
 fn absent_rdram_supplies_zero_without_aliasing_populated_rdram() {
     let mut words = vec![
         0x3c08_a400, // t0 = SP memory
