@@ -1125,7 +1125,7 @@ pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, and cartridge
 SI and cartridge save state when present. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v44` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v45` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1151,7 +1151,7 @@ order. The next RI byte is the applied current source. Values 0–63
 represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.
 The shared broadcast Delay follows as a big-endian u32, with zero
 representing the initial unprogrammed phase. The cartridge fingerprint
-appends the SI and EEPROM fields described below, then the parallel save
+appends the SI, EEPROM and Controller Pak fields described below, then the parallel save
 board type (0 absent, 1 SRAM, 2 FlashRAM). SRAM appends all 32 KiB in guest
 address order. FlashRAM appends all committed 128 KiB, the page buffer,
 mode, status, encoded erase setup and a pending flag. An erase setup is
@@ -1159,7 +1159,7 @@ mode, status, encoded erase setup and a pending flag. An erase setup is
 appends the deadline (BE u64) and an operation byte. Operation 0 appends
 the same erase encoding. Operation 1 appends the page number (BE u16).
 
-### Cartridge SI and EEPROM
+### Cartridge SI, EEPROM and Controller Pak
 
 Uncached SI word accesses share the diagnostic transfer engine. WR64B
 configures a Joybus frame. RD64B runs the prepared commands at issue and
@@ -1168,8 +1168,8 @@ Each DMA asserts MI's SI source on completion. Writing SI_STATUS
 acknowledges it. A prepared frame can be read again. The supported
 frame has up to five commands with `00` channel skips, `ff` NOPs and
 `fe` end-of-frame. Invalid or unsupported packets stop before a DMA is
-armed. The cartridge profile accepts standard identify and poll commands
-for the controller channels and the EEPROM commands on channel 4.
+armed. The cartridge profile accepts standard identify, poll and accessory
+commands for the controller channels and the EEPROM commands on channel 4.
 TX bit 7 also skips execution of an individual handshake. Its packet still
 occupies one channel and the declared byte ranges using the low six bits of
 each length. The skipped handshake retains RX flags and reply bytes and
@@ -1177,12 +1177,31 @@ has no peripheral effects. A direct TX flag edit with the same prepared
 layout takes effect on the next RD64B. See [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
 the [pinned ares PIF execute order](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp).
 
-Controller port 1 returns `05 00 02` on identify. A poll samples the
+Controller port 1 returns `05 00 02` on identify without a Controller Pak.
+A poll samples the
 held buttons and both axes at the RD64B issuance boundary. The remaining
 controller channels and an absent EEPROM set RX bit 7 and retain the
 prepared response bytes. The controller sample, wire response and DMA
-progress are represented in the cartridge SI state. Controller resets and
-accessories are outside the covered commands.
+progress are represented in the cartridge SI state. Controller resets
+remain outside the covered commands.
+
+`load_cartridge_test_program_with_controller_pak` attaches one 32 KiB
+Controller Pak to port 1 using caller-owned raw bytes. It preserves the
+cartridge's declared save type. The first identify returns `05 00 03`
+and clears the insertion latch. Later identifies return `05 00 01`.
+Accessory commands `02` and `03` read and write a 32-byte aligned block
+using a CRC5-protected address and a CRC8 reply. An absent or unrecognized
+accessory, or invalid address CRC, returns a complemented data CRC. Reads in
+those cases return zero data and writes leave storage alone. A valid address
+above the single SRAM bank reads as zero and ignores writes with the ordinary
+CRC. Identify reports a bad address CRC in the previous controller command
+using status bit 2. A skipped PIF handshake leaves that status alone.
+Writes update the Pak at RD64B issue. `cartridge_controller_pak` exposes
+committed bytes for a subsequent launch. Formatting, hotplug, other accessory
+types and adapter persistence are outside this profile.
+See [N64brew Joybus rev. 5942](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942),
+[pinned libdragon CRC tables](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/joybus/joybus_accessory.c),
+and the [pinned ares controller](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/controller/gamepad/gamepad.cpp).
 
 Aligned uncached CPU word accesses use PIF RAM at `0x1FC007C0–0x1FC007FF`.
 The PIF region `0x1FC00000–0x1FCFFFFF` mirrors this window using the low 11
@@ -1239,6 +1258,9 @@ An EEPROM presence byte follows.
 An attached EEPROM appends its capacity (0 for 4 Kibits or 1 for 16 Kibits),
 the complete EEPROM bytes, a pending-write flag, and, when pending, the
 deadline (BE u64), block index (one byte) and eight bytes of latched data.
+A byte records a controller address checksum error, followed by the
+Controller Pak presence byte. When present, an insertion-latch byte precedes
+all 32 KiB of raw SRAM in address order.
 The M1 snapshot uses its existing format.
 Physical serial timing, live PIF/CIC, retail save selection and host
 save-file policy are outside this test. See the

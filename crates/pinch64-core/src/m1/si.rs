@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod controller_pak;
 mod eeprom;
 mod joybus;
 
 use crate::{GuestTime, PhysicalAddress};
+pub(crate) use controller_pak::CONTROLLER_PAK_BYTES;
+use controller_pak::ControllerPak;
 use eeprom::Eeprom;
 
 const PIF_RAM_ADDRESS: u32 = 0x1fc0_07c0;
@@ -36,6 +39,8 @@ enum Joybus {
 #[derive(Clone, Default)]
 struct CartridgeJoybus {
     eeprom: Option<Eeprom>,
+    controller_pak: Option<ControllerPak>,
+    controller_address_error: bool,
     written_words: u16,
     layout: Option<joybus::PacketLayout>,
     word_write: Option<WordWrite>,
@@ -116,6 +121,23 @@ impl Si {
         }
     }
 
+    pub(crate) fn attach_controller_pak(&mut self, contents: Box<[u8; CONTROLLER_PAK_BYTES]>) {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            unreachable!("Controller Pak is attached only to cartridge SI")
+        };
+        cartridge.controller_pak = Some(ControllerPak::new(contents));
+    }
+
+    pub(crate) fn controller_pak_contents(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        match &self.joybus {
+            Joybus::Cartridge(cartridge) => cartridge
+                .controller_pak
+                .as_ref()
+                .map(ControllerPak::contents),
+            Joybus::Diagnostic => None,
+        }
+    }
+
     pub(crate) fn register(address: PhysicalAddress) -> Option<u32> {
         (address.0 & 0xfff0_0000 == 0x0480_0000).then_some(address.0 & 0x1f)
     }
@@ -150,6 +172,11 @@ impl Si {
         output.push(u8::from(cartridge.eeprom.is_some()));
         if let Some(eeprom) = &cartridge.eeprom {
             eeprom.encode(output);
+        }
+        output.push(u8::from(cartridge.controller_address_error));
+        output.push(u8::from(cartridge.controller_pak.is_some()));
+        if let Some(pak) = &cartridge.controller_pak {
+            pak.encode(output);
         }
     }
 
@@ -374,9 +401,25 @@ impl Si {
             match channel {
                 0 if packet[2] == 1 => {
                     packet[3..].copy_from_slice(&self.controller.reply());
+                    cartridge.controller_address_error = false;
                     self.sampled_at = Some(time);
                 }
-                0 => packet[3..].copy_from_slice(&[0x05, 0x00, 0x02]),
+                0 if matches!(packet[2], 2 | 3) => {
+                    cartridge.controller_address_error =
+                        ControllerPak::exchange(cartridge.controller_pak.as_mut(), packet);
+                }
+                0 => {
+                    let status = cartridge
+                        .controller_pak
+                        .as_mut()
+                        .map_or(2, ControllerPak::status);
+                    let address_error = std::mem::take(&mut cartridge.controller_address_error);
+                    packet[3..].copy_from_slice(&[
+                        0x05,
+                        0x00,
+                        status | (u8::from(address_error) << 2),
+                    ]);
+                }
                 joybus::EEPROM_CHANNEL => {
                     if let Some(eeprom) = &mut cartridge.eeprom {
                         if !eeprom.exchange(packet, time) {

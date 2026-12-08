@@ -42,7 +42,10 @@ pub(super) fn packets(frame: &[u8; PIF_BYTES]) -> Option<PacketLayout> {
             let supported = if channel == EEPROM_CHANNEL {
                 matches!((tx, rx, command), (1, 3, 0 | 0xff) | (2, 8, 4) | (10, 1, 5))
             } else {
-                matches!((tx, rx, command), (1, 3, 0) | (1, 4, 1))
+                matches!(
+                    (tx, rx, command),
+                    (1, 3, 0) | (1, 4, 1) | (3, 33, 2) | (35, 1, 3)
+                )
             };
             if !supported || tx_header & TX_RESET != 0 {
                 return None;
