@@ -242,6 +242,17 @@ Word transfers select its low half for an even name and high half for an
 odd name. Changing FR changes the view of the same bits. The profile
 initializes raw FPR storage to zero.
 
+MOV.S and MOV.D copy the full raw register and preserve FCSR. The
+source reads its even alias with FR clear, while the destination names
+its own raw register in either mode. This includes retaining the high
+word on MOV.S and preserving exact NaN and subnormal payloads. See the
+[pinned COP1 mode cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs)
+for the hardware behavior where the manual leaves odd FR-clear operands
+undefined. BC1F and BC1T read the FCSR condition bit and execute the delay
+slot. BC1FL and BC1TL annul the slot if their condition is false. They
+use the same signed displacement and pending-slot state as integer
+branches. See the NEC VR4300 BC1F/BC1T and likely instruction definitions.
+
 COP1 opcode dispatch with CU1 clear delivers Cause.CpU and CE=1 through
 the general vector. It follows the existing bounded EPC, BD and EXL
 contract and leaves the operands and retirement coordinate unchanged.

@@ -332,6 +332,15 @@ impl Machine {
                     });
                 }
             }
+            _ if instruction & 0xfffc_0000 == 0x4500_0000 => {
+                let taken = self.cop1.condition() == (rt & 1 != 0);
+                let displacement = i64::from(instruction as i16);
+                return self.conditional_branch(taken, rt & 2 != 0, displacement, unsupported);
+            }
+            _ if matches!(instruction & 0xffff_003f, 0x4600_0006 | 0x4620_0006) => {
+                let fd = ((instruction >> 6) & 31) as usize;
+                self.cop1.move_register(fd, fs, full);
+            }
             _ => return Err(unsupported),
         }
         Ok(InstructionFlow::Sequential)

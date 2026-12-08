@@ -45,6 +45,145 @@ fn run(
 }
 
 #[test]
+fn cop1_moves_copy_raw_payload_and_keep_fcsr_in_both_fr_views() {
+    // NEC MOV.fmt and pinned nemu64-test MOV and upper-bit tests.
+    // MOV.S preserves the source's upper 32 bits even though fmt is S.
+    const PAYLOAD: u64 = 0x7ff0_1234_7fc5_1234;
+    let program = [
+        0x3c04_2400, // lui a0, $2400 (CU1 and FR)
+        0x4084_6000, // mtc0 a0, Status
+        0x3c01_7ff0, // lui at, $7ff0
+        0x3421_1234, // ori at, at, $1234
+        0x0001_083c, // dsll32 at, at, 0
+        0x3c08_7fc5, // lui t0, $7fc5
+        0x3508_1234, // ori t0, t0, $1234
+        0x0028_0825, // or at, at, t0 (raw NaN payload)
+        0x3c04_0181, // lui a0, $0181
+        0x3484_f07f, // ori a0, a0, $f07f
+        0x44c4_f800, // ctc1 a0, FCSR (FS, condition, causes, flags, RM)
+        0x44a1_0800, // dmtc1 at, f1
+        0x44a2_1800, // dmtc1 v0, f3 (different hidden source)
+        0x44a2_2000, // dmtc1 v0, f4 (different paired neighbor)
+        0x4600_0886, // mov.s f2, f1 (full source view)
+        0x3c04_2000, // lui a0, $2000 (CU1, FR clear)
+        0x4084_6000, // mtc0 a0, Status
+        0,
+        0,
+        0x4620_1946, // mov.d f5, f3 (even source f2, exact destination f5)
+        0x4600_19c6, // mov.s f7, f3 (even source f2, exact destination f7)
+        0x3c04_2400, // lui a0, $2400 (CU1 and FR)
+        0x4084_6000, // mtc0 a0, Status
+        0,
+        0,
+        0x4425_1000, // dmfc1 a1, f2
+        0x4426_2800, // dmfc1 a2, f5
+        0x4427_3800, // dmfc1 a3, f7
+        0x4429_1800, // dmfc1 t1, f3
+        0x442a_2000, // dmfc1 t2, f4
+        0x444b_f800, // cfc1 t3, FCSR
+    ];
+    let mut machine = load(&program, &[]);
+    let total = (PRELOAD.len() + program.len()) as u64;
+    assert_eq!(
+        run(&mut machine, Some(VirtualAddress(ENTRY + 4 * total)), total),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: total
+        }
+    );
+    let cpu = machine.observe_cpu();
+    for (register, value) in [
+        (5, PAYLOAD),
+        (6, PAYLOAD),
+        (7, PAYLOAD),
+        (9, SECOND),
+        (10, SECOND),
+        (11, 0x0181_f07f),
+    ] {
+        assert_eq!(cpu.register(register), Some(value), "GPR {register}");
+    }
+}
+
+#[test]
+fn cop1_condition_branches_only_annul_the_slot_on_false_likely_conditions() {
+    // NEC BC1F/BC1T/BC1FL/BC1TL. Each branch reads the existing C bit.
+    for (kind, condition, taken, slot) in [
+        (0, false, true, true),
+        (0, true, false, true),
+        (1, false, false, true),
+        (1, true, true, true),
+        (2, false, true, true),
+        (2, true, false, false),
+        (3, false, false, false),
+        (3, true, true, true),
+    ] {
+        let program = [
+            0x3c04_2000,                               // lui a0, $2000 (CU1)
+            0x4084_6000,                               // mtc0 a0, Status
+            0x3c04_0000 | (u32::from(condition) << 7), // lui a0, C bit in FCSR
+            0x44c4_f800,                               // ctc1 a0, FCSR
+            0,
+            0,
+            0x4500_0002 | (kind << 16), // bc1* +2 words
+            0x3406_0001,                // ori a2, zero, 1 (delay slot)
+            0x3407_0001,                // ori a3, zero, 1 (fall-through only)
+            0,
+        ];
+        let mut machine = load(&program, &[]);
+        let before = PRELOAD.len() as u64 + 6;
+        assert_eq!(run(&mut machine, None, before).retired, before);
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 1
+            },
+            "kind {kind}, condition {condition}"
+        );
+        assert_eq!(machine.observe_cpu().delay_slot.is_some(), slot);
+        let snapshot = machine.snapshot();
+        let stop = VirtualAddress(ENTRY + 4 * (PRELOAD.len() + program.len()) as u64);
+        for _ in 0..2 {
+            assert_eq!(
+                run(&mut machine, Some(stop), 3),
+                RunReport {
+                    exit: ExecutionExit::ReachedPc,
+                    retired: 1 + u64::from(slot) + u64::from(!taken)
+                }
+            );
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(6), Some(u64::from(slot)));
+            assert_eq!(cpu.register(7), Some(u64::from(!taken)));
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+        }
+    }
+    let mut machine = load(
+        &[
+            0x3c04_2000, // lui a0, $2000
+            0x4084_6000, // mtc0 a0, Status
+            0x3c04_0080, // lui a0, $0080 (FCSR.C)
+            0x44c4_f800, // ctc1 a0, FCSR
+            0,
+            0,
+            0x4501_fffe, // bc1t -2 words, target the second NOP
+            0x3406_0001, // ori a2, zero, 1 (delay slot)
+        ],
+        &[],
+    );
+    let target = VirtualAddress(ENTRY + 32);
+    assert_eq!(run(&mut machine, None, 9).retired, 9);
+    assert_eq!(
+        run(&mut machine, Some(target), 2),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 2
+        }
+    );
+    assert_eq!(machine.observe_cpu().register(6), Some(1));
+}
+
+#[test]
 fn transfers_preserve_raw_halves_and_fr_changes_only_the_view() {
     // NEC VR4300 §7.2.2 and pinned nemu64-test full_vs_half_mode.
     let prepare = [
