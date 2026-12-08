@@ -116,11 +116,11 @@ fn rom_reads_require_the_complete_range_and_entry_must_point_into_rom() {
 }
 
 #[test]
-fn unsupported_rom_load_widths_exit_without_reading_raw_lanes() {
+fn incomplete_pi_word_and_unsupported_rom_width_exit_before_effects() {
     let data = [0xab, 0xcd, 0x80, 1, 0xfe, 0xdc, 0xba, 0x98];
     for (word, fault_address) in [
-        (0x9102_0000, ENTRY + 0x30), // lbu v0, 0(t0)
-        (0x8503_0002, ENTRY + 0x32), // lh v1, 2(t0), external PI lane quirk
+        (0x9102_0008, ENTRY + 0x38), // lbu v0, 8(t0), incomplete PI word
+        (0x8503_0008, ENTRY + 0x38), // lh v1, 8(t0), incomplete PI word
         (0xdd05_0000, ENTRY + 0x30), // ld a1, 0(t0)
     ] {
         let mut machine =
@@ -208,4 +208,67 @@ fn cartridge_guest_uses_base_rdram_through_the_last_word_and_restores_it() {
         }
     );
     assert_eq!(machine.state_digest(), before);
+}
+
+#[test]
+fn uncached_narrow_rom_reads_observe_the_two_parallel_bus_halfwords() {
+    // N64brew Memory Map rev. 5763: PI sends the halfword at address & !1
+    // first and the next halfword second. CPU lane extraction uses the
+    // original address. Thus offsets 2 and 3 use the bytes at 4 and 5.
+    let data = [0xab, 0xcd, 0x80, 1, 0xfe, 0xdc, 0xba, 0x98];
+    for (opcode, offset, expected) in [
+        (0x20, 0, 0xffff_ffff_ffff_ffab), // LB
+        (0x20, 1, 0xffff_ffff_ffff_ffcd),
+        (0x20, 2, 0xffff_ffff_ffff_fffe),
+        (0x20, 3, 0xffff_ffff_ffff_ffdc),
+        (0x24, 0, 0xab), // LBU
+        (0x24, 1, 0xcd),
+        (0x24, 2, 0xfe),
+        (0x24, 3, 0xdc),
+        (0x21, 0, 0xffff_ffff_ffff_abcd), // LH
+        (0x21, 2, 0xffff_ffff_ffff_fedc),
+        (0x25, 0, 0xabcd), // LHU
+        (0x25, 2, 0xfedc),
+    ] {
+        for (base, immediate) in [(8, offset), (9, 0x1030 + offset)] {
+            let instruction = (opcode << 26) | (base << 21) | (3 << 16) | immediate;
+            let mut machine = Machine::load_cartridge_test_program(
+                image(instruction, data),
+                VirtualAddress(ENTRY),
+            )
+            .unwrap();
+            assert_eq!(
+                run(&mut machine, 9),
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: 9,
+                }
+            );
+            assert_eq!(machine.observe_cpu().register(3), Some(expected));
+        }
+    }
+}
+
+#[test]
+fn misaligned_rom_halfword_delivers_an_address_error_before_pi_access() {
+    let mut machine = Machine::load_cartridge_test_program(
+        image(0x8503_0001, [0; 8]), // lh v1, 1(t0)
+        VirtualAddress(ENTRY),
+    )
+    .unwrap();
+    assert_eq!(
+        run(&mut machine, 9),
+        RunReport {
+            exit: ExecutionExit::AddressErrorDelivered {
+                address: VirtualAddress(ENTRY + 0x31),
+                access: Access::Load,
+            },
+            retired: 8,
+        }
+    );
+    assert_eq!(machine.observe_cpu().register(3), Some(0));
+    assert_eq!(
+        machine.observe_cpu().pc,
+        VirtualAddress(0xffff_ffff_8000_0180)
+    );
 }

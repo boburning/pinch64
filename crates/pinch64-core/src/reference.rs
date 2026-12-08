@@ -1080,6 +1080,18 @@ impl Machine {
         address: VirtualAddress,
     ) -> Result<[u8; WIDTH], ExecutionExit> {
         let mapped = self.access_address(address, WIDTH, Access::Load)?;
+        if matches!(WIDTH, 1 | 2)
+            && !mapped.cached
+            && let Some(rom) = &self.cartridge
+            && let Some(word) = rom.read_bytes(PhysicalAddress(mapped.physical.0 & !1), 4)
+        {
+            // PI starts its two halfwords at the halfword-aligned address.
+            // The CPU still extracts a lane using the original address.
+            let lane = (mapped.physical.0 & 3) as usize;
+            return Ok(word[lane..lane + WIDTH]
+                .try_into()
+                .expect("aligned PI lane"));
+        }
         Ok(self
             .read_ram_bytes(address, mapped, WIDTH)?
             .try_into()
