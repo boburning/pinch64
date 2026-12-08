@@ -32,6 +32,132 @@ fn run(machine: &mut Machine, budget: u64) -> RunReport {
 }
 
 #[test]
+fn bootstrap_handler_can_set_and_clear_the_status_reset_indicator() {
+    let rom = firmware(&[(
+        0,
+        &[
+            0x3c08_0010, // lui t0, $10 (Status.SR)
+            0x4088_6000, // mtc0 t0, Status
+            0x4002_6000, // mfc0 v0, Status
+            0x4080_6000, // mtc0 zero, Status
+            0x4003_6000, // mfc0 v1, Status
+        ],
+    )]);
+    let mut machine = Machine::load_bootstrap_test_program(&rom).unwrap();
+    assert_eq!(
+        run(&mut machine, 5),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 5,
+        }
+    );
+    assert_eq!(machine.observe_cpu().register(2), Some(0x0010_0000));
+    assert_eq!(machine.observe_cpu().register(3), Some(0));
+}
+
+#[test]
+fn bootstrap_nmi_executes_the_uncached_handler_and_restarts_at_error_epc() {
+    const ENTRY: u64 = 0xffff_ffff_a000_1000;
+    let code = [
+        0x3403_8321_u32, // ori v1, zero, $8321
+        0x1000_0001,     // beq zero, zero, +1
+        0x2442_0001,     // addiu v0, v0, 1, executes once after restart
+        0x4004_6000,     // mfc0 a0, Status after ERET
+    ];
+    // NEC §6.4.6 makes NMI independent of IE, EXL and ERL. §6.3.12
+    // uses the branch PC if the error interrupted a pending delay slot.
+    for status in [0, 6] {
+        let rom = firmware(&[
+            (
+                0,
+                &[
+                    0x4008_6000,          // mfc0 t0, Status
+                    0x3c09_0010,          // lui t1, $10 (SR)
+                    0x0109_5024,          // and t2, t0, t1
+                    0x1540_001c,          // bnez t2, handler at ROM offset $80
+                    0,                    // nop
+                    0x340b_0200,          // ori t3, zero, $200 (IP1)
+                    0x408b_6800,          // mtc0 t3, Cause
+                    0x340b_0000 | status, // ori t3, zero, starting Status
+                    0x408b_6000,          // mtc0 t3, Status
+                    0x3c0c_a000,          // lui t4, $a000
+                    0x358c_1000,          // ori t4, t4, $1000
+                    0x0180_0008,          // jr t4
+                    0,                    // nop
+                ],
+            ),
+            (
+                0x80,
+                &[
+                    0x4030_f000, // dmfc0 s0, ErrorEPC
+                    0x4011_6000, // mfc0 s1, Status
+                    0x4012_6800, // mfc0 s2, Cause
+                    0x4033_7000, // dmfc0 s3, EPC
+                    0x4200_0018, // eret
+                ],
+            ),
+        ]);
+
+        for ticks in [14, 15] {
+            let mut machine = Machine::load_bootstrap_test_program(&rom).unwrap();
+            for (offset, byte) in code.into_iter().flat_map(u32::to_be_bytes).enumerate() {
+                machine
+                    .record_test_write(PhysicalAddress(0x1000 + offset as u32), byte)
+                    .unwrap();
+            }
+            assert_eq!(run(&mut machine, ticks).retired, ticks);
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.delay_slot.is_some(), ticks == 15);
+            assert_eq!(cpu.pc, VirtualAddress(ENTRY + (ticks - 13) * 4));
+            assert!(machine.deliver_bootstrap_nmi());
+            let entered = machine.observe_cpu();
+            assert_eq!(entered.pc, VirtualAddress(RESET));
+            assert_eq!(entered.time, cpu.time);
+            assert_eq!(entered.delay_slot, None);
+            assert_eq!(entered.registers(), cpu.registers());
+            assert_eq!(machine.observe_word(PhysicalAddress(0x1000)), Some(code[0]));
+
+            let snapshot = machine.snapshot();
+            let mut replay = Machine::new(VirtualAddress(0));
+            replay.restore(&snapshot);
+            assert_eq!(machine.state_digest(), replay.state_digest());
+            for candidate in [&mut machine, &mut replay] {
+                assert_eq!(
+                    candidate.run(RunRequest {
+                        instruction_budget: 10,
+                        stop_at: Some(VirtualAddress(ENTRY + 4)),
+                        event_at: None,
+                    }),
+                    RunReport {
+                        exit: ExecutionExit::ReachedPc,
+                        retired: 10,
+                    }
+                );
+                let handler = candidate.observe_cpu();
+                assert_eq!(handler.register(16), Some(ENTRY + 4));
+                assert_eq!(handler.register(17), Some(u64::from(0x0050_0004 | status)));
+                assert_eq!(handler.register(18), Some(0x200));
+                assert_eq!(handler.register(19), Some(0));
+                assert_eq!(run(candidate, 3).retired, 3);
+                let resumed = candidate.observe_cpu();
+                assert_eq!(resumed.register(2), Some(1));
+                assert_eq!(resumed.register(3), Some(0x8321));
+                assert_eq!(
+                    resumed.register(4),
+                    Some(u64::from(0x0050_0000 | (status & 2)))
+                );
+            }
+            assert_eq!(machine.state_digest(), replay.state_digest());
+        }
+    }
+
+    let mut legacy = Machine::new(VirtualAddress(0));
+    let digest = legacy.state_digest();
+    assert!(!legacy.deliver_bootstrap_nmi());
+    assert_eq!(legacy.state_digest(), digest);
+}
+
+#[test]
 fn bootstrap_general_handler_executes_and_can_return_to_the_normal_vector() {
     // NEC Tables 6-3/6-4: BEV selects base BFC0_0200; general adds 0x180.
     let rom = firmware(&[
