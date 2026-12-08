@@ -119,8 +119,11 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Lint the workspace
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Lint the host and desktop renderer integration
+      - name: Lint the host, desktop and headless renderer integration
         run: cargo clippy --locked -p pinch64-host -p pinch64-desktop -p pinch64-headless --features pinch64-host/rdp,pinch64-desktop/rdp,pinch64-headless/rdp --all-targets -- -D warnings
+      - name: Lint headless with only the host renderer feature
+        # Cargo unifies features: another crate can enable pinch64-host/rdp alone.
+        run: cargo clippy --locked -p pinch64-headless --features pinch64-host/rdp --all-targets -- -D warnings
       - name: Build the headless executable
         run: cargo build --locked -p pinch64-headless
       - name: Run the workspace tests

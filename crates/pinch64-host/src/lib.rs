@@ -3,8 +3,8 @@
 //! Host-side support shared by the Pinch64 adapters.
 //!
 //! The guest machine, its time and its state belong to `pinch64-core`. This crate
-//! holds the small amount of adapter logic that the desktop and libretro adapters
-//! would otherwise duplicate: the M1 direct-load session (load, reset, one guest
+//! holds the small amount of adapter logic that the desktop, libretro and
+//! headless adapters would otherwise duplicate: the M1 direct-load session (load, reset, one guest
 //! field per request, halting), its saved-state envelope, the RGBA5551 →
 //! XRGB8888 host conversion, and the cartridge session ([`CartridgeSession`]).
 //! It has no host-platform dependencies except, with the optional `rdp` feature,

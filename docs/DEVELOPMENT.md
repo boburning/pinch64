@@ -307,14 +307,16 @@ git submodule update --init third_party/parallel-rdp-standalone
 cargo test --locked -p pinch64-rdp -- --nocapture
 cargo test --locked -p pinch64-host --features rdp -- --nocapture
 cargo test --locked -p pinch64-desktop --features rdp --test cartridge -- --nocapture
+cargo test --locked -p pinch64-headless --features rdp --test cartridge_run -- --nocapture
 ```
 
 `crates/pinch64-rdp` builds the pinned paraLLEl-RDP export with the host C++17
 compiler and loads Vulkan at run time. It is outside the workspace's default
 members and only `pinch64-host`'s optional `rdp` feature depends on it (the
-desktop's `rdp` feature forwards to it), so plain `cargo build`/`cargo test`
-need no submodule or Vulkan; `--workspace`, `-p pinch64-rdp` and
-`--features rdp` on the host or desktop crate include it. The host feature's
+desktop's and headless executable's `rdp` features forward to it), so plain
+`cargo build`/`cargo test` need no submodule or Vulkan; `--workspace`,
+`-p pinch64-rdp` and `--features rdp` on the host, desktop or headless crate
+include it. The host feature's
 cartridge sessions render authored guest submissions the same way. The fixtures
 need a real Vulkan device and fail when none is available. On Debian/Ubuntu,
 `libvulkan1` and `mesa-vulkan-drivers` supply the loader and Mesa lavapipe, a
@@ -626,7 +628,8 @@ and manual dispatch. In order, it:
    always rebuild. Only `main` runs save it; PRs restore it;
 4. runs `cargo fmt --check`, Clippy with `-D warnings` for the workspace and for
    `pinch64-host`, `pinch64-desktop` and `pinch64-headless` with their `rdp`
-   features, and the headless build;
+   features, `pinch64-headless` with only `pinch64-host/rdp` (Cargo unifies
+   features, so the crate must build that way too), and the headless build;
 5. runs the workspace tests, then the `pinch64-rdp` fixtures with imported and with
    mirrored RDRAM, the host cartridge sessions, the desktop cartridge tests and the
    headless `cartridge run` tests, each with `rdp`. The `test` profile

@@ -207,6 +207,9 @@ fn cpu_drawn_fields_report_the_declared_framebuffer() {
     let rom = scratch.file("green.z64", &green_image());
     let (output, json) = run_json(&rom, &["--fields", "3", "--memory", FRAMEBUFFER]);
     assert!(output.status.success(), "{json}");
+    assert_eq!(json["format"], "pinch64-cartridge-run");
+    assert_eq!(json["version"], 1);
+    assert_eq!(json["scanout_written"], false);
     assert_eq!(json["requested_fields"], 3);
     assert_eq!(json["renderer"], Value::Null);
     assert_eq!(json["halt"], Value::Null);
@@ -246,6 +249,40 @@ fn rdp_work_without_a_renderer_halts_and_fails() {
     assert_eq!(fields.len(), 1);
     assert_eq!(fields[0]["outcome"], "halted");
     assert_eq!(json["halt"]["kind"], "unsupported_address");
+    assert_eq!(json["halt"]["detail"], "Store at 0xFFFFFFFFA4100004");
+}
+
+#[test]
+fn a_blank_vi_reports_no_field_in_text() {
+    // The guest never programs the VI, so each request ends at its budget.
+    let scratch = Scratch::new("blank");
+    let rom = scratch.file("idle.z64", &image(&IDLE, &[]));
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "2",
+        "--memory",
+        "0x400:8",
+        rom.to_str().unwrap(),
+    ]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!("Cartridge SHA-256 {}", sha256_hex(&image(&IDLE, &[])))
+    );
+    assert_eq!(lines[1], "Renderer none");
+    assert!(lines[2].starts_with("Field 1 no_field retired "), "{text}");
+    assert!(lines[3].starts_with("Field 2 no_field retired "), "{text}");
+    // The IPL3 copied the payload, the idle loop, to physical 0x400.
+    let idle: Vec<u8> = IDLE.iter().flat_map(|word| word.to_be_bytes()).collect();
+    assert_eq!(
+        lines[4],
+        format!("Memory 0x00000400+0x8 {}", sha256_hex(&idle))
+    );
+    assert!(lines[5].starts_with("State digest "));
 }
 
 #[test]
@@ -253,23 +290,47 @@ fn bad_arguments_are_rejected() {
     let scratch = Scratch::new("args");
     let rom = scratch.file("green.z64", &green_image());
     let rom = rom.to_str().unwrap();
-    for range in ["0x100000", "0x100000:0", "0xffffffff:2", "x:4"] {
+    for range in [
+        "0x100000",
+        "0x100000:0",
+        "0xffffffff:2",
+        "x:4",
+        "+16:4",
+        "0x+10:4",
+        "0x100000000:4",
+    ] {
         let output = pinch64(&["cartridge", "run", "--fields", "1", "--memory", range, rom]);
         assert_eq!(output.status.code(), Some(2), "{range}");
     }
     let output = pinch64(&["cartridge", "run", "--fields", "0", rom]);
     assert_eq!(output.status.code(), Some(2));
-    // A range beyond RDRAM is not guest memory the session can observe.
     let output = pinch64(&[
         "cartridge",
         "run",
         "--fields",
         "1",
-        "--memory",
-        "0x3f00000:4",
+        "--scanout",
+        "x.ppm",
         rom,
     ]);
+    assert_eq!(output.status.code(), Some(2));
+    // A range beyond RDRAM is not guest memory the session can observe: the
+    // report still lists it, and the command fails.
+    let (output, json) = run_json(
+        Path::new(rom),
+        &[
+            "--fields",
+            "1",
+            "--memory",
+            "0x3f00000:4",
+            "--memory",
+            "0:4",
+        ],
+    );
     assert_eq!(output.status.code(), Some(1));
+    assert_eq!(json["memory"][0]["sha256"], Value::Null);
+    assert!(json["memory"][1]["sha256"].is_string());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not observable"));
     #[cfg(not(feature = "rdp"))]
     {
         let output = pinch64(&["cartridge", "run", "--fields", "1", "--render", rom]);
@@ -323,6 +384,7 @@ mod rendered {
         eprintln!("renderer: {}", json["renderer"]);
         assert!(json["renderer"].is_string());
         assert_eq!(json["halt"], Value::Null);
+        assert_eq!(json["scanout_written"], true);
         // The renderer's RDRAM effects are guest memory.
         assert_eq!(
             json["memory"][0]["sha256"],
@@ -367,5 +429,28 @@ mod rendered {
         assert_eq!(again["fields"], json["fields"]);
         assert_eq!(again["memory"], json["memory"]);
         assert_eq!(again["state_digest"], json["state_digest"]);
+    }
+
+    #[test]
+    fn a_blank_vi_writes_no_scanout_but_still_reports() {
+        // No VI: nothing is scanned out, so --scanout cannot be written, but
+        // the report is complete and the command fails.
+        let scratch = Scratch::new("noscan");
+        let rom = scratch.file("idle.z64", &image(&IDLE, &[]));
+        let picture = scratch.0.join("none.ppm");
+        let (output, json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "1",
+                "--render",
+                "--scanout",
+                picture.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(json["fields"][0]["outcome"], "no_field");
+        assert_eq!(json["scanout_written"], false);
+        assert!(!picture.exists());
     }
 }

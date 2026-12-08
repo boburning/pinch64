@@ -12,7 +12,8 @@ authenticated cold boot through production IPL3, cartridge save hardware, Joybus
 controllers and accessories, device timing, and paraLLEl-RDP/VI integration. M3
 has started on executable CPU IR; the first Cranelift backend is still being
 evaluated and is not merged. The headless executable runs diagnostic case
-manifests and a bounded authenticated IPL3 boot of a raw cartridge image. The
+manifests, a bounded authenticated IPL3 boot of a raw cartridge image, and
+cartridge field runs that report scanout and memory digests. The
 project board below shows current package status; no compatibility claim is made
 yet.
 

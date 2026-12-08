@@ -4,15 +4,14 @@
 //! declared number of VI field requests, and report digests of what the guest
 //! produced.
 //!
-//! The session is the same `pinch64_host::CartridgeSession` the desktop and
-//! libretro adapters use, so a digest here describes the canonical machine,
-//! not a separate headless model.
+//! The session is the same `pinch64_host::CartridgeSession` the desktop
+//! adapter uses, so a digest here describes the canonical machine, not a
+//! separate headless model.
 
 use crate::Format;
 use crate::result::{hex32, lower_hex, stop_reason};
 use pinch64_core::{ControllerState, PhysicalAddress};
-use pinch64_host::{CartridgeField, CartridgeSession, Halt};
-use sha2::{Digest, Sha256};
+use pinch64_host::{CartridgeField, CartridgeSession, Halt, sha256_hex};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -24,21 +23,28 @@ pub struct MemoryRange {
     pub length: u32,
 }
 
-/// Parse `PHYSICAL:LENGTH`, both `0x`-prefixed hexadecimal or decimal.
+/// Parse `PHYSICAL:LENGTH`. Each is the repository's `0x` hexadecimal form
+/// (as in case manifests) or unsigned decimal digits.
 pub fn parse_memory_range(text: &str) -> Result<MemoryRange, String> {
     let (physical, length) = text
         .split_once(':')
         .ok_or_else(|| String::from("expected PHYSICAL:LENGTH"))?;
-    let number = |text: &str| match text.strip_prefix("0x") {
-        Some(hex) => u32::from_str_radix(hex, 16).ok(),
-        None => text.parse().ok(),
+    let number = |text: &str| -> Option<u32> {
+        if text.starts_with("0x") {
+            // At most eight digits, so the value fits.
+            crate::case::parse_hex(text, 8).map(|value| value as u32)
+        } else if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+            text.parse().ok()
+        } else {
+            None
+        }
     };
     let physical =
         number(physical).ok_or_else(|| format!("invalid physical address {physical:?}"))?;
     let length = number(length)
         .filter(|&length| length > 0)
         .ok_or_else(|| format!("invalid length {length:?}: expected a positive count"))?;
-    if physical.checked_add(length).is_none() {
+    if u64::from(physical) + u64::from(length) > 1 << 32 {
         return Err(String::from(
             "the range ends past the 32-bit physical space",
         ));
@@ -59,20 +65,22 @@ pub struct RunOptions<'a> {
 struct FieldRecord {
     outcome: &'static str,
     retired: u64,
-    scanout: Option<ScanoutRecord>,
+    scanout: Option<ScanoutDigest>,
 }
 
-struct ScanoutRecord {
+struct ScanoutDigest {
     width: u32,
     height: u32,
-    /// Row-major RGB8 bytes: the renderer's image without its alpha channel.
-    rgb: Vec<u8>,
+    /// SHA-256 of the field's [`Scanout::rgb`].
+    rgb_sha256: String,
 }
 
-impl ScanoutRecord {
-    fn sha256(&self) -> String {
-        lower_hex(&Sha256::digest(&self.rgb))
-    }
+/// A field's image as row-major RGB8 bytes: the renderer's scanout without
+/// its alpha channel.
+struct Scanout {
+    width: u32,
+    height: u32,
+    rgb: Vec<u8>,
 }
 
 pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
@@ -92,53 +100,74 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
 
     let mut fields = Vec::new();
     let mut halt = None;
+    // Each field keeps only its digest; the latest image is kept for --scanout.
+    let mut last = None;
     for _ in 0..options.fields {
         let outcome = session.run_field(ControllerState::default());
         let retired = session.machine().observe_cpu().time.retired();
-        match outcome {
-            CartridgeField::Field => fields.push(FieldRecord {
-                outcome: "field",
-                retired,
-                scanout: scanout(&session),
-            }),
-            CartridgeField::NoField => fields.push(FieldRecord {
-                outcome: "no_field",
-                retired,
-                scanout: None,
-            }),
-            CartridgeField::Halted(reason) => {
-                fields.push(FieldRecord {
-                    outcome: "halted",
-                    retired,
-                    scanout: None,
+        let (outcome, digest) = match outcome {
+            CartridgeField::Field => {
+                let image = scanout(&session);
+                let digest = image.as_ref().map(|image| ScanoutDigest {
+                    width: image.width,
+                    height: image.height,
+                    rgb_sha256: sha256_hex(&image.rgb),
                 });
-                halt = Some(reason);
-                break;
+                if image.is_some() {
+                    last = image;
+                }
+                ("field", digest)
             }
+            CartridgeField::NoField => ("no_field", None),
+            CartridgeField::Halted(reason) => {
+                halt = Some(reason);
+                ("halted", None)
+            }
+        };
+        fields.push(FieldRecord {
+            outcome,
+            retired,
+            scanout: digest,
+        });
+        if halt.is_some() {
+            break;
         }
     }
 
-    let mut memory = Vec::new();
-    for range in options.memory {
-        let bytes = session
-            .machine()
-            .observe_bytes(PhysicalAddress(range.physical), range.length as usize)
-            .ok_or_else(|| {
-                format!(
-                    "memory {}+{:#x} is not observable guest memory",
-                    hex32(range.physical),
-                    range.length
-                )
-            })?;
-        memory.push((range, lower_hex(&Sha256::digest(bytes))));
+    // `None` marks a range that is not observable guest memory, such as one
+    // outside RDRAM. The report still lists it, and the command fails.
+    let memory: Vec<(MemoryRange, Option<String>)> = options
+        .memory
+        .iter()
+        .map(|&range| {
+            let bytes = session
+                .machine()
+                .observe_bytes(PhysicalAddress(range.physical), range.length as usize);
+            (range, bytes.map(sha256_hex))
+        })
+        .collect();
+    let mut problems = Vec::new();
+    for (range, sha256) in &memory {
+        if sha256.is_none() {
+            problems.push(format!(
+                "memory {}+{:#x} is not observable guest memory",
+                hex32(range.physical),
+                range.length
+            ));
+        }
     }
-
-    let last = fields.iter().rev().find_map(|field| field.scanout.as_ref());
+    let mut scanout_written = false;
     if let Some(path) = options.scanout {
-        let last = last.ok_or_else(|| {
-            String::from("--scanout: no field was scanned out (renderer attached with --render?)")
-        })?;
-        write_ppm(path, last)?;
+        match &last {
+            Some(image) => {
+                write_ppm(path, image)?;
+                scanout_written = true;
+            }
+            None => problems.push(format!(
+                "--scanout: no field was scanned out, so {} was not written",
+                path.display()
+            )),
+        }
     }
 
     let cartridge_sha256 = lower_hex(&session.cartridge_sha256());
@@ -148,7 +177,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
             match &device {
-                Some(device) => println!("Renderer paraLLEl-RDP on {device}"),
+                Some(device) => println!("Renderer paraLLEl-RDP: {device}"),
                 None => println!("Renderer none"),
             }
             for (index, field) in fields.iter().enumerate() {
@@ -161,9 +190,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 if let Some(scanout) = &field.scanout {
                     line += &format!(
                         " scanout {}x{} {}",
-                        scanout.width,
-                        scanout.height,
-                        scanout.sha256()
+                        scanout.width, scanout.height, scanout.rgb_sha256
                     );
                 }
                 println!("{line}");
@@ -176,15 +203,18 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             for (range, sha256) in &memory {
                 println!(
-                    "Memory {}+{:#x} {sha256}",
+                    "Memory {}+{:#x} {}",
                     hex32(range.physical),
-                    range.length
+                    range.length,
+                    sha256.as_deref().unwrap_or("unobservable")
                 );
             }
             println!("State digest {state_digest}");
         }
         Format::Json => {
             let output = serde_json::json!({
+                "format": "pinch64-cartridge-run",
+                "version": 1,
                 "cartridge_sha256": cartridge_sha256,
                 "renderer": device,
                 "requested_fields": options.fields,
@@ -195,7 +225,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "scanout": field.scanout.as_ref().map(|scanout| serde_json::json!({
                         "width": scanout.width,
                         "height": scanout.height,
-                        "rgb_sha256": scanout.sha256(),
+                        "rgb_sha256": scanout.rgb_sha256,
                     })),
                 })).collect::<Vec<_>>(),
                 "halt": halt.as_ref().map(|(kind, detail)| serde_json::json!({
@@ -207,12 +237,16 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "length": range.length,
                     "sha256": sha256,
                 })).collect::<Vec<_>>(),
+                "scanout_written": scanout_written,
                 "state_digest": state_digest,
             });
             println!("{output}");
         }
     }
-    Ok(if halt.is_some() {
+    for problem in &problems {
+        eprintln!("{problem}");
+    }
+    Ok(if halt.is_some() || !problems.is_empty() {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
@@ -223,14 +257,17 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
 fn describe_halt(halt: &Halt) -> (String, Option<String>) {
     let machine = |prefix: &str, exit| {
         let (reason, detail) = stop_reason(exit);
-        let kind = format!("{prefix}{reason}");
-        (kind, detail)
+        (format!("{prefix}{reason}"), detail)
     };
     match halt {
         Halt::Machine(exit) => machine("", *exit),
         Halt::Stalled(exit) => machine("stalled_", *exit),
         #[cfg(feature = "rdp")]
         Halt::Render(error) => (String::from("render"), Some(error.to_string())),
+        // Cargo unifies features: `pinch64-host/rdp` can be on while this
+        // crate's `rdp` is off, and then `Halt::Render` exists here too.
+        #[allow(unreachable_patterns)]
+        other => (String::from("render"), Some(format!("{other:?}"))),
     }
 }
 
@@ -238,11 +275,7 @@ fn describe_halt(halt: &Halt) -> (String, Option<String>) {
 fn attach_renderer(session: &mut CartridgeSession) -> Result<String, String> {
     let renderer = pinch64_host::Renderer::new()
         .map_err(|error| format!("--render: no usable Vulkan device: {error}"))?;
-    let device = renderer.rdp().device();
-    let device = format!(
-        "{} ({}, {})",
-        device.device_name, device.driver_name, device.driver_info
-    );
+    let device = renderer.rdp().device().to_string();
     if !session.attach_renderer(renderer) {
         return Err(String::from("--render: the renderer could not be attached"));
     }
@@ -257,9 +290,9 @@ fn attach_renderer(_: &mut CartridgeSession) -> Result<String, String> {
 }
 
 #[cfg(feature = "rdp")]
-fn scanout(session: &CartridgeSession) -> Option<ScanoutRecord> {
+fn scanout(session: &CartridgeSession) -> Option<Scanout> {
     let frame = session.frame()?;
-    Some(ScanoutRecord {
+    Some(Scanout {
         width: frame.width,
         height: frame.height,
         rgb: frame
@@ -271,12 +304,12 @@ fn scanout(session: &CartridgeSession) -> Option<ScanoutRecord> {
 }
 
 #[cfg(not(feature = "rdp"))]
-fn scanout(_: &CartridgeSession) -> Option<ScanoutRecord> {
+fn scanout(_: &CartridgeSession) -> Option<Scanout> {
     None
 }
 
 /// Binary PPM (P6): a header, then exactly the bytes `rgb_sha256` covers.
-fn write_ppm(path: &Path, scanout: &ScanoutRecord) -> Result<(), String> {
+fn write_ppm(path: &Path, scanout: &Scanout) -> Result<(), String> {
     let error = |error: std::io::Error| format!("--scanout {}: {error}", path.display());
     let mut file = std::fs::File::create(path).map_err(error)?;
     write!(file, "P6\n{} {}\n255\n", scanout.width, scanout.height).map_err(error)?;

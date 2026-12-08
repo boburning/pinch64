@@ -380,8 +380,9 @@ cargo test --locked -p pinch64-core --test cartridge_ipl3 \
 ## Headless cartridge field runs
 
 `pinch64 cartridge run` boots an image normally through the host
-`CartridgeSession` that the desktop and libretro adapters use. It then makes
-a declared number of VI field requests with no controller buttons held.
+`CartridgeSession` that the desktop adapter uses, with a blank save board.
+It then makes a declared number of VI field requests with no controller
+buttons held.
 
 ```sh
 cargo run --locked -p pinch64-headless --features rdp -- cartridge run \
@@ -397,14 +398,32 @@ gives each field's scanout size and the SHA-256 of its row-major RGB8 pixels
 (`rgb_sha256`). `--scanout` writes the last scanned-out field as a binary PPM
 whose pixel bytes are exactly those digest bytes. `--memory PHYSICAL:LENGTH`
 (repeatable) adds the SHA-256 of a guest physical range after the last
-request. The command also prints the machine state digest. A halt exits with
-status 1, and `--render` in a build without the `rdp` feature is an error.
+request. The command also prints the machine state digest.
+
+The report is always printed once the image boots. Exit status 1 means a
+halt, a range that is not observable guest memory (its `sha256` is `null`),
+or a `--scanout` with no scanned-out field to write (`scanout_written` is
+`false`); the reason is also written to stderr. A tool error before the
+report, such as an unreadable image or no usable Vulkan device, also exits 1
+but prints no report. `--render` in a build without the `rdp` feature is such
+an error. Usage errors exit 2.
+
+The JSON form is `{"format": "pinch64-cartridge-run", "version": 1, ...}` with
+`cartridge_sha256`, `renderer` (device description or `null`),
+`requested_fields`, `fields[]` (`index`, `outcome`, `retired`, `scanout`:
+`null` or `{width, height, rgb_sha256}`), `halt` (`null` or `{kind,
+detail}`), `memory[]` (`physical`, `length`, `sha256`), `scanout_written` and
+`state_digest`. Consumers ignore unknown fields; removing or changing one
+needs version 2.
 
 The two digests are different kinds of evidence. A guest memory digest, such
 as the framebuffer the VI reads, can be derived from the program's source.
 The scanout digest is the renderer's VI output on the reported device. It is
 a regression and comparison observation for that device and paraLLEl-RDP
-revision. It is not an expectation derived independently of Pinch64. For a
+revision. It is not an expectation derived independently of Pinch64. It is
+defined here over RGB8 and is separate from the XRGB8888 video digest of
+`pinch64_host::trace_line`, which covers the M1 direct-load session's
+RGBA5551 framebuffer conversion instead. For a
 5-bit source channel only the upper five bits of each scanout channel are
 specified. The VI's output geometry is not the framebuffer's: on lavapipe the
 authored case below scans out its framebuffer one line lower, with blank
