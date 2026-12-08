@@ -78,6 +78,90 @@ fn authenticated_ipl3_profiles_pick_up_eeprom_from_each_image_byte_order() {
 }
 
 #[test]
+fn authentic_cartridge_guest_reads_committed_sram_after_cold_restart() {
+    // This compatibility payload first reads the configured SRAM. On a
+    // blank board it writes a record. Later boots read the same record.
+    let payload = [
+        0x3c08_a460u32, // t0 = PI registers
+        0x3c09_0800,    // t1 = SRAM
+        0x240a_2000,    // t2 = physical buffer
+        0xad0a_0000,    // PI_DRAM_ADDR
+        0xad09_0004,    // PI_CART_ADDR
+        0x240b_0007,    // t3 = 8 bytes minus one
+        0xad0b_000c,    // PI_WR_LEN reads the SRAM record
+        0x8d0c_0010,    // poll PI_STATUS.DMA_BUSY
+        0x318c_0001,
+        0x1580_fffd,
+        0,
+        0x240c_0002,
+        0xad0c_0010, // clear PI completion interrupt
+        0x3c0d_a000, // t5 = uncached RDRAM
+        0x8db0_2000, // lw s0, first record word
+        0x9db1_2004, // lwu s1, second record word
+        0x0000_7027, // t6 = all ones, erased SRAM
+        0x160e_0010, // if not erased, branch to the final boundary
+        0,
+        0x3c0f_1023,
+        0x35ef_4567,
+        0xadaf_2000,
+        0x3c0f_89ab,
+        0x35ef_cdef,
+        0xadaf_2004,
+        0xad0a_0000,
+        0xad09_0004,
+        0xad0b_0008, // PI_RD_LEN writes the new SRAM record
+        0x8d0c_0010, // poll PI_STATUS.DMA_BUSY
+        0x318c_0001,
+        0x1580_fffd,
+        0,
+        0x240c_0002,
+        0xad0c_0010, // clear PI completion interrupt
+        0,           // final boundary
+    ];
+    let mut rom = LIBDRAGON.to_vec();
+    rom[0x10..0x14].copy_from_slice(&(4 * payload.len() as u32).to_be_bytes());
+    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x30]);
+    rom.extend(payload.into_iter().flat_map(u32::to_be_bytes));
+    let request = RunRequest {
+        stop_at: Some(VirtualAddress(
+            0xffff_ffff_8000_0400 + 4 * (payload.len() - 1) as u64,
+        )),
+        instruction_budget: 2_000_000,
+        event_at: None,
+    };
+
+    let cartridge = CartridgeImage::from_bytes(rom.clone()).unwrap();
+    let mut first = Machine::start_cartridge_ipl3(cartridge).unwrap();
+    let first_run = first.run(request);
+    assert_eq!(first_run.exit, ExecutionExit::ReachedPc);
+    assert_eq!(first.observe_cpu().register(16), Some(u64::MAX));
+    assert_eq!(first.observe_cpu().register(17), Some(0xffff_ffff));
+    let committed = first.cartridge_sram().unwrap();
+    assert_eq!(
+        &committed[..8],
+        &[0x10, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]
+    );
+
+    assert!(committed[8..].iter().all(|&byte| byte == 0xff));
+
+    let cartridge = CartridgeImage::from_bytes(rom).unwrap();
+    let mut restarted =
+        Machine::start_cartridge_ipl3_with_save(cartridge, Box::new(*committed)).unwrap();
+    assert_eq!(restarted.observe_cpu().pc, IPL3_ENTRY);
+    assert_eq!(restarted.observe_cpu().time.retired(), 0);
+    let restart = restarted.run(request);
+    assert_eq!(restart.exit, ExecutionExit::ReachedPc);
+    assert!(restart.retired < first_run.retired);
+    assert_eq!(restarted.observe_cpu().register(16), Some(0x1023_4567));
+    assert_eq!(restarted.observe_cpu().register(17), Some(0x89ab_cdef));
+    assert_eq!(
+        restarted.observe_bytes(PhysicalAddress(0x2000), 8),
+        Some(&committed[..8])
+    );
+    assert_eq!(restarted.cartridge_sram(), Some(committed));
+}
+
+#[test]
 fn verified_cartridge_enters_and_executes_the_guest_ipl3_from_dmem() {
     // N64brew IPL and PIF, revs. 5596 and 5759. The authenticated payload
     // starts at ROM + 0x40, enters DMEM at +0x40, with cold NTSC boot flags.
