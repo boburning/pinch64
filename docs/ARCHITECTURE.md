@@ -386,7 +386,12 @@ the new word. Partial LWR preserves the upper 32 register bits, consistent
 with the 32-bit addressing entries in the NEC VR4300 tables and the
 [ares interpreter](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp).
 These operations translate the original unaligned byte address and keep
-the existing unsupported boundary outside RAM.
+the existing unsupported boundary outside RAM. Cached merge loads see
+the selected bytes from the data cache. Cached stores merge into the
+selected line and mark it dirty. Uncached RDRAM sees the prior bytes
+until writeback. The
+[pinned SWL cache visibility probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs)
+exercises dirty replacement after a merge store.
 
 DIV, DIVU, DDIV and DDIVU put the quotient in LO and the remainder in HI
 at retirement. Both word results sign-extend, including for DIVU. Signed
@@ -465,9 +470,8 @@ dirty line and invalidates it. All three leave a missed line alone.
 Uncached access and physical inspection see RAM, including writes from
 eviction or cache maintenance. Two virtual indices can cache independent
 copies of one physical line. Their writebacks still use the same physical
-address, as in the pinned CacheLineIndexPtagConflict probe. Cached merge
-instructions, additional CACHE operations and physical cache transfer
-timing remain uncovered. See NEC §11.2–5, the CACHE operation table,
+address, as in the pinned CacheLineIndexPtagConflict probe. Additional
+CACHE operations and physical cache transfer timing remain uncovered. See NEC §11.2–5, the CACHE operation table,
 the [pinned D-cache visibility probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/dcache_cache.rs)
 and the [pinned mapped-alias probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/dcache.rs).
 

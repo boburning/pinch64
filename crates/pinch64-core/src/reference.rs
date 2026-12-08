@@ -216,10 +216,11 @@ impl Machine {
             0x1a | 0x1b | 0x22 | 0x26 if self.cop0.is_some() => {
                 let width = if opcode >= 0x20 { 4 } else { 8 };
                 let left = matches!(opcode, 0x1a | 0x22);
-                let (memory, register) = self.merge_ranges(address, width, left, Access::Load)?;
+                let (mapped, register) = self.merge_location(address, width, left, Access::Load)?;
                 let loads_word_sign = width == 4 && register.start == 4;
                 let mut bytes = target.to_be_bytes();
-                bytes[register].copy_from_slice(&self.ram[memory]);
+                let source = self.read_ram_bytes(address, mapped, register.len())?;
+                bytes[register].copy_from_slice(source);
                 let value = u64::from_be_bytes(bytes);
                 if loads_word_sign {
                     sign_extend_word(value as u32)
@@ -256,8 +257,9 @@ impl Machine {
             0x2a | 0x2c..=0x2e if self.cop0.is_some() => {
                 let width = if matches!(opcode, 0x2a | 0x2e) { 4 } else { 8 };
                 let left = matches!(opcode, 0x2a | 0x2c);
-                let (memory, register) = self.merge_ranges(address, width, left, Access::Store)?;
-                self.ram[memory].copy_from_slice(&target.to_be_bytes()[register]);
+                let (mapped, register) =
+                    self.merge_location(address, width, left, Access::Store)?;
+                self.write_ram_bytes(address, mapped, &target.to_be_bytes()[register])?;
                 return Ok(InstructionFlow::Sequential);
             }
             0x2b => {
@@ -917,19 +919,16 @@ impl Machine {
         Err(ExecutionExit::UnsupportedAddress { address, access })
     }
 
-    fn merge_ranges(
+    fn merge_location(
         &mut self,
         address: VirtualAddress,
         width: usize,
         left: bool,
         access: Access,
-    ) -> Result<(Range<usize>, Range<usize>), ExecutionExit> {
+    ) -> Result<(TranslatedAddress, Range<usize>), ExecutionExit> {
         // Translate the original byte address before choosing its aligned
         // memory lanes. COP0 needs that address if translation faults.
         let TranslatedAddress { physical, cached } = self.access_address(address, 1, access)?;
-        if cached {
-            return Err(ExecutionExit::UnsupportedAddress { address, access });
-        }
         let offset = physical.0 as usize & (width - 1);
         let (start, length, register_start) = if left {
             (physical, width - offset, 8 - width)
@@ -940,9 +939,13 @@ impl Machine {
                 7 - offset,
             )
         };
-        let memory = Self::ram_range(self.ram.len(), start, length)
-            .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
-        Ok((memory, register_start..register_start + length))
+        Ok((
+            TranslatedAddress {
+                physical: start,
+                cached,
+            },
+            register_start..register_start + length,
+        ))
     }
 
     fn read_doubleword(&mut self, address: VirtualAddress) -> Result<u64, ExecutionExit> {
@@ -961,16 +964,29 @@ impl Machine {
         &mut self,
         address: VirtualAddress,
     ) -> Result<[u8; WIDTH], ExecutionExit> {
+        let mapped = self.access_address(address, WIDTH, Access::Load)?;
+        Ok(self
+            .read_ram_bytes(address, mapped, WIDTH)?
+            .try_into()
+            .expect("checked data range"))
+    }
+
+    fn read_ram_bytes(
+        &mut self,
+        address: VirtualAddress,
+        mapped: TranslatedAddress,
+        length: usize,
+    ) -> Result<&[u8], ExecutionExit> {
         let access = Access::Load;
-        let TranslatedAddress { physical, cached } = self.access_address(address, WIDTH, access)?;
+        let TranslatedAddress { physical, cached } = mapped;
         if cached {
             return Ok(self
                 .cached_data_line(address, physical, access)?
-                .read(physical));
+                .read_bytes(physical, length));
         }
-        let range = Self::ram_range(self.ram.len(), physical, WIDTH)
+        let range = Self::ram_range(self.ram.len(), physical, length)
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
-        Ok(self.ram[range].try_into().expect("checked data range"))
+        Ok(&self.ram[range])
     }
 
     fn write_data<const WIDTH: usize>(
@@ -978,15 +994,25 @@ impl Machine {
         address: VirtualAddress,
         bytes: [u8; WIDTH],
     ) -> Result<(), ExecutionExit> {
+        let mapped = self.access_address(address, WIDTH, Access::Store)?;
+        self.write_ram_bytes(address, mapped, &bytes)
+    }
+
+    fn write_ram_bytes(
+        &mut self,
+        address: VirtualAddress,
+        mapped: TranslatedAddress,
+        bytes: &[u8],
+    ) -> Result<(), ExecutionExit> {
         let access = Access::Store;
-        let TranslatedAddress { physical, cached } = self.access_address(address, WIDTH, access)?;
+        let TranslatedAddress { physical, cached } = mapped;
         if cached {
             self.cached_data_line(address, physical, access)?
-                .write(physical, &bytes);
+                .write(physical, bytes);
         } else {
-            let range = Self::ram_range(self.ram.len(), physical, WIDTH)
+            let range = Self::ram_range(self.ram.len(), physical, bytes.len())
                 .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
-            self.ram[range].copy_from_slice(&bytes);
+            self.ram[range].copy_from_slice(bytes);
         }
         Ok(())
     }

@@ -30,10 +30,14 @@ impl DataLine {
     }
 
     pub(crate) fn read<const WIDTH: usize>(&self, physical: PhysicalAddress) -> [u8; WIDTH] {
-        let offset = physical.0 as usize & (LINE_BYTES - 1);
-        self.data[offset..offset + WIDTH]
+        self.read_bytes(physical, WIDTH)
             .try_into()
             .expect("aligned data fits within the line")
+    }
+
+    pub(crate) fn read_bytes(&self, physical: PhysicalAddress, len: usize) -> &[u8] {
+        let offset = physical.0 as usize & (LINE_BYTES - 1);
+        &self.data[offset..offset + len]
     }
 
     pub(crate) fn write(&mut self, physical: PhysicalAddress, bytes: &[u8]) {
@@ -71,8 +75,8 @@ impl DataCache {
         let index = Self::index(address);
         let line = &mut self.lines[index];
         if !line.matches(physical) {
-            // All resident lines were filled from the same RAM using a direct
-            // alias, so tag plus the index's page offset reconstructs its backing address.
+            // Direct and TLB mappings preserve the low 12 address bits.
+            // The old tag and the index's page offset recover its backing address.
             line.write_back(index, ram);
             *line = DataLine {
                 valid: true,
