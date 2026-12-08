@@ -1,8 +1,8 @@
 # Contributing to Pinch64
 
-Pinch64 is a planned Rust N64 emulator with standalone desktop, Android, headless,
-and first-class libretro interfaces over one machine core. This bootstrap
-publishes its contracts and delivery plan; it does not establish working emulation.
+Pinch64 is a Rust N64 emulator under active development, with standalone desktop,
+Android, headless, and first-class libretro interfaces over one machine core.
+Project #3 and the issues record what is implemented and what remains.
 
 ## Choose and deliver work
 
@@ -44,9 +44,9 @@ live status. Do not maintain a competing Markdown backlog.
 
 ## Build and test
 
-The bootstrap contains documentation/configuration and a hygiene check. M0 will
-establish the pinned Rust workspace, actual build commands, and diagnostic
-execution checks. Do not treat a green bootstrap check as emulator validation.
+[Setup and checks](docs/DEVELOPMENT.md#bootstrap-and-build-inputs) lists the
+pinned toolchain, native prerequisites, and commands. The `Required` check runs
+them on every PR; a green check is merge evidence, not emulator validation.
 
 Follow the [testing strategy](docs/TESTING.md). Add the smallest meaningful check
 for a real behavior or failure risk. Preserve independent expected results and

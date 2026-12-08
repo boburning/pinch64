@@ -3,11 +3,11 @@
 A Rust N64 emulator being built around dependable defaults, deterministic guest
 execution, and one shared core for desktop, Android, libretro, and headless tools.
 
-**Status: M0 reference diagnostics.** The shared core can load and step a
-small, direct-load MIPS integer program with repeatable inspection and
-restoration. The headless executable provides help and version. Structured
-diagnostic commands follow in M0-04. `Required` covers repository hygiene and
-Rust checks.
+**Status: M2 machine coherence, with M3 execution work under way.** The
+[Project board](https://github.com/users/boburning/projects/3) shows current
+work. `Required` CI builds, lints and tests the workspace, runs the paraLLEl-RDP
+fixtures on a Vulkan device, and checks dependency policy; it does not establish
+game compatibility.
 
 [Project board](https://github.com/users/boburning/projects/3) ·
 [Implementation issues](https://github.com/boburning/pinch64/issues) ·
@@ -98,8 +98,8 @@ complete frontend applications follow in their own milestones.
 Read [AGENTS.md](AGENTS.md) for the shared agent policy and
 [DEVELOPMENT.md](docs/DEVELOPMENT.md) for review, CI, integration, and cleanup.
 The [portable development workflow](docs/DEVELOPMENT.md#portable-local-and-cloud-development)
-keeps setup and commands in the repository and stages a fresh cloud checkout,
-headless build, and public diagnostic demonstration within M0. CLAUDE.md imports
+keeps setup and commands in the repository so local and cloud runners use the
+same checks. CLAUDE.md imports
 the same shared policy; no provider-specific handbook or owner-PC connection is
 required for ordinary work.
 Substantive changes require an independent non-writing reviewer at explicitly
