@@ -29,6 +29,16 @@ const START: [u32; 16] = [
     0xad09_000c, // sw t1, PI_WR_LEN(t0)
 ];
 
+const WAIT_AND_READ: [u32; 7] = [
+    0x8d02_0010, // poll: lw v0, PI_STATUS(t0)
+    0x3049_0008, // andi t1, v0, 8
+    0x1120_fffd, // beq t1, zero, poll
+    0,
+    0x8d04_0000, // lw a0, PI_DRAM_ADDR(t0)
+    0x8d05_0004, // lw a1, PI_CART_ADDR(t0)
+    0x8d06_000c, // lw a2, PI_WR_LEN(t0)
+];
+
 fn fixture(words: &[u32]) -> Machine {
     fixture_with_payload(words, &(0..DMA_BYTES as u8).collect::<Vec<_>>())
 }
@@ -231,7 +241,6 @@ fn rdram_row_boundary_splits_the_first_block_and_reset_discards_the_tail() {
 #[test]
 fn unsupported_dma_requests_exit_before_arming_or_publishing() {
     for (index, word) in [
-        (9, 0x3409_0782),  // destination not 8-byte aligned
         (14, 0x3409_0091), // length 146 exceeds the ROM image
         (9, 0x3c09_0040),  // destination 0x00400000 is beyond installed RDRAM
     ] {
@@ -442,15 +451,6 @@ fn unmasked_pi_completion_interrupts_the_pending_branch_slot() {
 
 #[test]
 fn odd_pi_writes_match_hardware_bytes_cursors_and_length_only_followup() {
-    const WAIT_AND_READ: [u32; 7] = [
-        0x8d02_0010, // poll: lw v0, PI_STATUS(t0)
-        0x3049_0008, // andi t1, v0, 8
-        0x1120_fffd, // beq t1, zero, poll
-        0,
-        0x8d04_0000, // lw a0, PI_DRAM_ADDR(t0)
-        0x8d05_0004, // lw a1, PI_CART_ADDR(t0)
-        0x8d06_000c, // lw a2, PI_WR_LEN(t0)
-    ];
     // Decoded from rasky/n64_pi_dma_test at fea460b0. Three aligned
     // offsets exercise a shortened first row, the full 128-byte buffer,
     // and the extra byte from a subsequent buffer. The captured test
@@ -555,4 +555,118 @@ fn odd_pi_request_needs_the_full_last_source_halfword() {
         }
     );
     assert_eq!(machine.state_digest(), before);
+}
+
+#[test]
+fn misaligned_pi_dst_matches_captured_masked_bytes_and_buffer_holes() {
+    // Independent payload spans from the pinned rasky ram786/ram7fe
+    // captures. Each gives the destination offset, ROM offset and length.
+    for (dram, length, next_dram, next_cart, readback, spans) in [
+        (0x786, 1, 0x788u32, 2u32, 0x79, &[][..]),
+        (0x786, 7, 0x788, 8, 0x79, &[(0, 0, 1)][..]),
+        (0x786, 121, 0x800, 122, 0x7f, &[(0, 0, 116)][..]),
+        (
+            0x786,
+            123,
+            0x808,
+            124,
+            0x7f,
+            &[(0, 0, 116), (122, 122, 2)][..],
+        ),
+        (
+            0x7fe,
+            131,
+            0x888,
+            132,
+            0x7f,
+            &[(2, 2, 122), (130, 124, 8)][..],
+        ),
+    ] {
+        let mut start = START;
+        start[9] = 0x3409_0000 | dram;
+        start[14] = 0x3409_0000 | (length - 1);
+        let program = [start.as_slice(), &WAIT_AND_READ].concat();
+        let mut machine = fixture(&program);
+        for offset in 0..DMA_BYTES as u32 {
+            machine
+                .record_test_write(PhysicalAddress(dram + offset), 0xaa)
+                .unwrap();
+        }
+        complete(&mut machine, start.len() as u64);
+        if dram == 0x7fe {
+            // The first row carries one fetched halfword, with a 153-tick
+            // deadline. Its mask suppresses both bytes before the restore.
+            complete(&mut machine, 152);
+            assert_eq!(
+                machine
+                    .observe_bytes(PhysicalAddress(dram), DMA_BYTES)
+                    .unwrap(),
+                &[0xaa; DMA_BYTES],
+            );
+        }
+        let snapshot = machine.snapshot();
+        let digest = machine.state_digest();
+        let mut expected = [0xaa; DMA_BYTES];
+        for &(offset, rom, bytes) in spans {
+            for (target, value) in expected[offset..offset + bytes].iter_mut().zip(rom..) {
+                *target = value;
+            }
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                machine
+                    .run(RunRequest {
+                        stop_at: Some(VirtualAddress(ENTRY + program.len() as u64 * 4)),
+                        instruction_budget: 4000,
+                        event_at: None,
+                    })
+                    .exit,
+                ExecutionExit::ReachedPc,
+            );
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(4), Some(u64::from(next_dram)));
+            assert_eq!(cpu.register(5), Some(0x1000_1800 + u64::from(next_cart)));
+            assert_eq!(cpu.register(6), Some(readback));
+            assert_eq!(
+                machine
+                    .observe_bytes(PhysicalAddress(dram), DMA_BYTES)
+                    .unwrap(),
+                expected,
+                "dst {dram:#x}, len {length}",
+            );
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.state_digest(), digest);
+        }
+    }
+}
+
+#[test]
+fn misaligned_first_row_does_not_arm_a_transfer_with_an_out_of_ram_tail() {
+    // The second request's unadjusted destination plus length fits
+    // exactly, but the short-row successor leaves an extra RAM gap.
+    for (low_address, length) in [(0xfffe, 4), (0xf7fe, 2050)] {
+        let mut start = START;
+        start[14] = 0x3409_0000 | (length - 1);
+        let program = [
+            &start[..9],
+            &[0x3c09_003f, 0x3529_0000 | low_address],
+            &start[10..],
+        ]
+        .concat();
+        let mut machine = fixture_with_payload(&program, &vec![0; length as usize]);
+        complete(&mut machine, (program.len() - 1) as u64);
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a460_000c),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
 }

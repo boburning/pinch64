@@ -833,17 +833,21 @@ and the pinned paraLLEl-RSP comparison.
 The cartridge profile also exposes the PI timing fields for domains 1 and 2.
 Aligned word MMIO recognizes their 64-byte register mirrors. Writes retain the
 defined 8/8/4/2-bit fields; readback keeps undefined upper bits zero in this
-test profile. A word write to PI_WR_LEN starts an aligned Domain 1 DMA
-from the attached ROM to installed RDRAM. PI_CART_ADDR is halfword-aligned,
-PI_DRAM_ADDR must be eight-byte aligned at submission. Every transfer
-fetches full cartridge halfwords. With an odd requested count, an
-extra source byte is read and the cartridge cursor advances past it.
-The PI masks that byte from RDRAM only when a short first buffer holds
-the entire transfer. A full first buffer or a later buffer writes the
-complete final halfword. The source and destination ranges are checked
-before accepting the request. Reverse transfers, non-ROM sources,
-misaligned RDRAM destinations and in-flight address or length reads
-exit unsupported.
+test profile. A word write to PI_WR_LEN starts a Domain 1 DMA
+from the attached ROM to installed RDRAM. The address registers retain
+halfword-aligned addresses. Every transfer fetches full cartridge
+halfwords. On a first buffer, the RDRAM address's low three bits reduce
+the buffer capacity and mask the same number of trailing bytes from the
+write. An odd trailing byte is masked on a short first buffer and
+published when the first buffer reaches capacity or a later buffer
+transfers the tail. RDRAM advances by the published bytes, rounded up
+to an eight-byte boundary, while the cartridge advances by all its
+fetched bytes. When the first buffer has fewer than eight bytes to the
+RDRAM row boundary, the next buffer also uses the reduced capacity.
+This can leave a gap even in the following aligned row. The complete
+source and all RDRAM effects are checked before arming. Reverse
+transfers, non-ROM sources, and in-flight address or length reads
+remain outside the covered register operations.
 
 The PI commits each buffer to physical RDRAM at its modeled completion
 boundary. A buffer is bounded by 128 bytes and the current 2 KiB RDRAM row.
@@ -857,7 +861,9 @@ RDRAM service time, arbitration and pipeline stalls remain unqualified.
 
 PI_STATUS reports DMA busy until the last write and then raises the local
 completion flag. Idle readback gives the advanced cartridge address, the
-RDRAM address rounded up to eight bytes and 0x7f in PI_WR_LEN. Status bit 1
+RDRAM address rounded up to eight bytes. PI_WR_LEN reads 0x7f except on
+a last buffer of eight bytes or less, when it subtracts the starting
+buffer misalignment. Status bit 1
 acknowledges the local completion flag. A write to another supported register
 while DMA is busy sets an error. Status bit 0 clears the error and cancels
 the pending buffers, retaining committed bytes and the model's last
@@ -889,7 +895,7 @@ The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, and any pending branch. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v29` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v30` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -900,12 +906,12 @@ each) and VCE (one byte). The divider fields follow with the high result
 (BE u16), a one-byte pending-input flag, and the pending high input
 (BE u16) when the flag is set.
 It appends the eight PI domain values as individual bytes in ascending
-register address order, followed by the DRAM and cartridge address cursors
-(BE u32 each), the completion and error flags (one byte each), and a
-pending-transfer flag. A pending transfer appends remaining and current
-buffer lengths in bus bytes (BE u32 each), the start retirement coordinate,
-the cumulative deadline in half CPU ticks (BE u64 each), and a one-byte
-flag for masking an odd last byte from RDRAM. The MI mask follows
+register address order, followed by the DRAM and cartridge address
+cursors (BE u32 each), idle length readback, the completion and error
+flags, and a pending-transfer flag (one byte each). A pending transfer
+appends the remaining requested bytes and the current buffer's fetched
+and published byte counts (BE u32 each), the start retirement coordinate,
+and the cumulative deadline in half CPU ticks (BE u64 each). The MI mask follows
 as one byte. Cause.IP2 is derived from the stored PI flag and MI mask.
 The RI registers follow as three individual bytes in MODE, CONFIG,
 SELECT order.
