@@ -127,7 +127,11 @@ impl Ai {
     }
 
     fn set_enabled(&mut self, enabled: bool, tick: u64) -> bool {
-        if let Some(dma) = &mut self.transfer {
+        if let Some(dma) = self
+            .transfer
+            .as_mut()
+            .filter(|dma| dma.next_address < dma.end)
+        {
             let Some(fifo) = &mut self.cartridge else {
                 return false;
             };
@@ -155,20 +159,23 @@ impl Ai {
     }
 
     fn queue_transfer(&mut self, bytes: usize, tick: u64, layout: RdramMap) -> bool {
-        if bytes == 0 {
-            return self.cartridge.is_none();
+        if bytes == 0 && self.cartridge.is_none() {
+            return true;
         }
         if self.cartridge.is_none() && (!self.enabled || self.transfer.is_some()) {
             return false;
         }
         let carry = self.cartridge.as_ref().is_some_and(|fifo| {
-            self.transfer.as_ref().map_or(fifo.delayed_carry, |active| {
-                active.end.is_multiple_of(CARRY_PAGE_BYTES)
-            })
+            self.transfer
+                .as_ref()
+                .filter(|active| active.next_address < active.end)
+                .map_or(fifo.delayed_carry, |active| {
+                    active.end.is_multiple_of(CARRY_PAGE_BYTES)
+                })
         });
         let start = (self.dram as usize + usize::from(carry) * CARRY_PAGE_BYTES) & 0x00ff_ffff;
         let end = start + bytes;
-        if !layout.covers(start as u32, end as u32) {
+        if bytes != 0 && !layout.covers(start as u32, end as u32) {
             return false;
         }
         if let Some(fifo) = &mut self.cartridge {
@@ -176,7 +183,9 @@ impl Ai {
                 fifo.queued = Some(start..end);
                 return true;
             }
-            fifo.delayed_carry = false;
+            if bytes != 0 {
+                fifo.delayed_carry = false;
+            }
             fifo.interrupt = true;
         }
         self.transfer = Some(Transfer {
@@ -189,12 +198,13 @@ impl Ai {
     }
 
     pub(crate) fn advance(&mut self, tick: u64, ram: &[u8], layout: RdramMap) {
-        if !self.enabled {
-            return;
-        }
         let Some(dma) = self.transfer.as_mut() else {
             return;
         };
+        let empty = dma.next_address == dma.end;
+        if !self.enabled && !empty {
+            return;
+        }
         let clocks_per_sample = self.dac_rate + 1;
         let (clock_hz, prior_frames) = self
             .cartridge
@@ -207,32 +217,42 @@ impl Ai {
         if u128::from(tick - dma.start_tick) < next {
             return;
         }
-        let mut bytes = [0; 4];
-        if let Some(range) = layout.range(PhysicalAddress(dma.next_address as u32), bytes.len()) {
-            layout.copy_read(ram, range, &mut bytes);
+        if !empty {
+            let mut bytes = [0; 4];
+            if let Some(range) = layout.range(PhysicalAddress(dma.next_address as u32), bytes.len())
+            {
+                layout.copy_read(ram, range, &mut bytes);
+            }
+            let left = i16::from_be_bytes([bytes[0], bytes[1]]);
+            let right = i16::from_be_bytes([bytes[2], bytes[3]]);
+            let batch = self.output.get_or_insert_with(|| AudioBatch {
+                clock_hz,
+                clocks_per_sample,
+                samples: Vec::new(),
+                incomplete: false,
+            });
+            if !batch.incomplete
+                && batch.clocks_per_sample == clocks_per_sample
+                && batch.samples.len() < MAX_DMA_BYTES / 4
+            {
+                batch.samples.push([left, right]);
+            } else {
+                batch.incomplete = true;
+            }
+            dma.next_address += 4;
+            dma.samples_read += 1;
         }
-        let left = i16::from_be_bytes([bytes[0], bytes[1]]);
-        let right = i16::from_be_bytes([bytes[2], bytes[3]]);
-        let batch = self.output.get_or_insert_with(|| AudioBatch {
-            clock_hz,
-            clocks_per_sample,
-            samples: Vec::new(),
-            incomplete: false,
-        });
-        if !batch.incomplete
-            && batch.clocks_per_sample == clocks_per_sample
-            && batch.samples.len() < MAX_DMA_BYTES / 4
-        {
-            batch.samples.push([left, right]);
-        } else {
-            batch.incomplete = true;
-        }
-        dma.next_address += 4;
-        dma.samples_read += 1;
         if dma.next_address == dma.end {
             self.transfer = self.cartridge.as_mut().and_then(|fifo| {
+                let carry = if empty {
+                    fifo.delayed_carry
+                } else {
+                    dma.end.is_multiple_of(CARRY_PAGE_BYTES)
+                };
                 if let Some(buffer) = fifo.queued.take() {
-                    fifo.samples_before_active += u64::from(dma.samples_read);
+                    fifo.samples_before_active += u64::from(dma.samples_read) + u64::from(empty);
+                    fifo.delayed_carry = buffer.is_empty() && carry;
+                    fifo.paused = !self.enabled && !buffer.is_empty();
                     fifo.interrupt = true;
                     Some(Transfer {
                         next_address: buffer.start,
@@ -242,7 +262,8 @@ impl Ai {
                     })
                 } else {
                     fifo.samples_before_active = 0;
-                    fifo.delayed_carry = dma.end.is_multiple_of(CARRY_PAGE_BYTES);
+                    fifo.delayed_carry = carry;
+                    fifo.paused = false;
                     None
                 }
             });
@@ -389,6 +410,52 @@ impl Ai {
 #[cfg(test)]
 mod tests {
     use super::{Ai, MAX_DMA_BYTES, RdramMap};
+
+    #[test]
+    fn empty_cartridge_entry_completes_with_dma_gated() {
+        let layout = RdramMap::Linear(0);
+        let mut ai = Ai::cartridge(false);
+        assert!(ai.write(0, 0x0080_0000, 0, layout));
+        assert!(ai.write(4, 0, 0, layout));
+        assert_eq!(ai.read(0x0c), Some(0x4110_0000));
+        assert!(ai.interrupt_pending());
+        assert!(ai.write(0x0c, 0, 1, layout));
+        ai.advance(2, &[], layout);
+        assert_eq!(ai.read(0x0c), Some(0x4110_0000));
+        ai.advance(3, &[], layout);
+        assert_eq!(ai.read(0x0c), Some(0x0110_0000));
+        assert!(!ai.interrupt_pending());
+        assert!(ai.output().is_none());
+    }
+
+    #[test]
+    fn empty_cartridge_entry_does_not_consume_the_delayed_carry() {
+        let mut ram = vec![0; 0x5000];
+        ram[0x4400..0x4408].copy_from_slice(&[0, 0x12, 0, 0x34, 0, 0x56, 0, 0x78]);
+        let layout = RdramMap::Linear(ram.len());
+        let mut ai = Ai::cartridge(false);
+        assert!(ai.write(8, 1, 0, layout));
+        assert!(ai.write(0, 0x1ff8, 0, layout));
+        assert!(ai.write(4, 8, 0, layout));
+        assert!(ai.write(4, 0, 0, layout)); // queue an empty entry behind the crossing buffer
+        for tick in 1..=5 {
+            ai.advance(tick, &ram, layout);
+        }
+        assert_eq!(ai.output().unwrap().samples, [[0, 0]; 2]);
+        assert!(ai.write(0, 0x2400, 5, layout));
+        assert!(ai.write(4, 8, 5, layout)); // the next real read carries to $4400
+        for tick in 6..=7 {
+            ai.advance(tick, &ram, layout);
+        }
+        assert_eq!(ai.output().unwrap().samples, [[0, 0]; 2]);
+        for tick in 8..=11 {
+            ai.advance(tick, &ram, layout);
+        }
+        assert_eq!(
+            ai.output().unwrap().samples,
+            [[0, 0], [0, 0], [0x12, 0x34], [0x56, 0x78]]
+        );
+    }
 
     #[test]
     fn draining_does_not_change_dma_or_register_behavior() {

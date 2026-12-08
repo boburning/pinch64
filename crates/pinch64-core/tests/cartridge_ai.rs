@@ -263,3 +263,77 @@ fn cartridge_ai_preserves_the_sample_clock_across_dma_pause_and_restore() {
         assert_eq!(*digest.get_or_insert(end), end);
     }
 }
+
+#[test]
+fn empty_ai_buffer_promotes_the_queued_pcm_without_reading_rdram() {
+    // DACRATE=7 gives sample boundaries at ticks 26, 41 and 57 from tick 10.
+    let mut code = [0u32; 58];
+    code[..20].copy_from_slice(&[
+        0x3c08_a450, // t0 = AI registers
+        0x3c0c_a430, // t4 = MI registers
+        0x2409_0007, // t1 = DACRATE
+        0xad09_0010,
+        0x2409_0001, // t1 = DMA enable
+        0xad09_0008,
+        0x3c0a_0080, // t2 = unselected RDRAM
+        0xad0a_0000,
+        0x240a_0007, // the low three length bits are discarded
+        0xad0a_0004, // empty AI transfer starts its clock at tick 10
+        0x8d10_000c, // s0 = BUSY, enabled
+        0x8d11_0004, // s1 = zero bytes remaining
+        0x8d92_0008, // s2 = AI interrupt for accepting the empty entry
+        0x240b_0200, // t3 = PCM buffer
+        0xad0b_0000,
+        0x240a_0008,
+        0xad0a_0004, // queue PCM behind the empty buffer
+        0x8d13_000c, // s3 = FIFO full
+        0xad00_000c,
+        0x8d94_0008, // s4 = cleared AI interrupt before promotion
+    ]);
+    code[26..29].copy_from_slice(&[
+        0x8d95_0008, // s5 = AI interrupt on promoting the PCM buffer
+        0x8d16_000c, // s6 = FIFO busy with one entry
+        0x8d17_0004, // s7 = eight bytes remaining
+    ]);
+    let mut rom = vec![0; 0x1000];
+    rom[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
+    rom.extend(code.into_iter().flat_map(u32::to_be_bytes));
+    let mut machine =
+        Machine::load_cartridge_test_program(CartridgeImage::from_bytes(rom).unwrap(), ENTRY)
+            .unwrap();
+    put_bytes(
+        &mut machine,
+        0x200,
+        FRAMES[..2]
+            .iter()
+            .flatten()
+            .flat_map(|sample| sample.to_be_bytes()),
+    );
+
+    tick(&mut machine, 20);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(16), Some(0x4310_0000));
+    assert_eq!(cpu.register(17), Some(0));
+    assert_eq!(cpu.register(18), Some(4));
+    assert_eq!(cpu.register(19).unwrap() as u32, 0xc310_0001);
+    assert_eq!(cpu.register(20), Some(0));
+    let queued = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
+        machine.restore(&queued);
+        tick(&mut machine, 29);
+        assert!(machine.audio_samples().is_none());
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(21), Some(4));
+        assert_eq!(cpu.register(22), Some(0x4310_0000));
+        assert_eq!(cpu.register(23), Some(8));
+        tick(&mut machine, 40);
+        assert!(machine.audio_samples().is_none());
+        tick(&mut machine, 41);
+        assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
+        tick(&mut machine, 57);
+        assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..2]);
+        let end = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(end), end);
+    }
+}
