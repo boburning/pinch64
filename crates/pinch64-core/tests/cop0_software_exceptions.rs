@@ -166,8 +166,18 @@ fn synchronous_exception_replaces_stale_ce_and_preserves_ip_epc_and_bd() {
                 assert_eq!(run(&mut machine, 1).retired, 1);
             }
             let before = machine.observe_cpu();
-            assert_eq!(run(&mut machine, 1), RunReport { exit, retired: 0 });
-            let entered = machine.observe_cpu();
+            let mut mixed = Machine::new(VirtualAddress(0));
+            mixed.restore(&machine.snapshot());
+            let report = mixed.run_integer_ir(RunRequest {
+                instruction_budget: 1,
+                stop_at: None,
+                event_at: None,
+            });
+            assert_eq!(report.run, run(&mut machine, 1));
+            assert_eq!(report.run, RunReport { exit, retired: 0 });
+            assert_eq!(report.ir_retired, 0);
+            assert_eq!(mixed.state_digest(), machine.state_digest());
+            let entered = mixed.observe_cpu();
             assert_eq!(entered.pc, VECTOR);
             assert_eq!(entered.time, before.time);
             assert_eq!(entered.registers(), before.registers());
@@ -179,7 +189,7 @@ fn synchronous_exception_replaces_stale_ce_and_preserves_ip_epc_and_bd() {
                 0
             };
             assert_eq!(
-                observe_cop0(&mut machine),
+                observe_cop0(&mut mixed),
                 [bd | 0x100 | (code << 2), ENTRY + 24, 2],
                 "word {word:08x}, delay slot {in_delay_slot}"
             );
@@ -266,8 +276,17 @@ fn register_and_immediate_traps_compare_with_the_architectural_signedness() {
         let mut machine = load(&[word], &READ_COP0, operands);
         assert_eq!(run(&mut machine, 3).retired, 3);
         let before = machine.observe_cpu();
-        let report = run(&mut machine, 1);
-        let cpu = machine.observe_cpu();
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let result = mixed.run_integer_ir(RunRequest {
+            instruction_budget: 1,
+            stop_at: None,
+            event_at: None,
+        });
+        let report = result.run;
+        assert_eq!(report, run(&mut machine, 1));
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        let cpu = mixed.observe_cpu();
         assert_eq!(before.registers(), cpu.registers());
         if taken {
             assert_eq!(
@@ -277,7 +296,7 @@ fn register_and_immediate_traps_compare_with_the_architectural_signedness() {
             );
             assert_eq!(cpu.pc, VECTOR, "word {word:08x}");
             assert_eq!(cpu.time, before.time);
-            assert_eq!(observe_cop0(&mut machine), [13 << 2, ENTRY + 12, 2]);
+            assert_eq!(observe_cop0(&mut mixed), [13 << 2, ENTRY + 12, 2]);
         } else {
             assert_eq!(
                 report,
@@ -289,6 +308,7 @@ fn register_and_immediate_traps_compare_with_the_architectural_signedness() {
             );
             assert_eq!(cpu.pc, VirtualAddress(ENTRY + 16));
         }
+        assert_eq!(result.ir_retired, u64::from(!taken), "word {word:08x}");
     }
 }
 
@@ -329,14 +349,24 @@ fn legacy_software_exceptions_and_reserved_encodings_remain_before_effect() {
     let assert_unsupported = |mut machine: Machine, word| {
         assert_eq!(run(&mut machine, 3).retired, 3);
         let digest = machine.state_digest();
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let result = mixed.run_integer_ir(RunRequest {
+            instruction_budget: 1,
+            stop_at: None,
+            event_at: None,
+        });
+        assert_eq!(result.run, run(&mut machine, 1));
         assert_eq!(
-            run(&mut machine, 1),
+            result.run,
             RunReport {
                 exit: ExecutionExit::UnsupportedInstruction { word },
                 retired: 0
             }
         );
+        assert_eq!(result.ir_retired, 0);
         assert_eq!(machine.state_digest(), digest);
+        assert_eq!(mixed.state_digest(), digest);
     };
     for word in [
         SYSCALL,

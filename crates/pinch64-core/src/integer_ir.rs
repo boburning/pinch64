@@ -20,6 +20,11 @@ enum Action {
         left: Operand,
         right: Operand,
     },
+    ConditionalTrap {
+        condition: usize,
+        left: Operand,
+        right: Operand,
+    },
     DirectJump {
         index: u32,
         link: bool,
@@ -83,6 +88,11 @@ enum Action {
 
 pub(crate) enum IntegerEffect {
     Sequential,
+    ConditionalTrap {
+        condition: usize,
+        left: u64,
+        right: u64,
+    },
     CheckedArithmetic {
         output: usize,
         value: Option<u64>,
@@ -469,6 +479,13 @@ impl IntegerOp {
                     ),
                 }));
             }
+            0 if has_cop0 && matches!(function, 0x30..=0x34 | 0x36) => {
+                return Some(Self(Action::ConditionalTrap {
+                    condition: (function & 7) as usize,
+                    left: Operand::register(rs),
+                    right: Operand::register(rt),
+                }));
+            }
             0 if shift == 0 => {
                 let operation = match function {
                     0x20 | 0x22 | 0x2c | 0x2e
@@ -507,6 +524,13 @@ impl IntegerOp {
                     operation,
                     Operand::register(rt),
                 )
+            }
+            0x01 if has_cop0 && matches!(rt, 8..=12 | 14) => {
+                return Some(Self(Action::ConditionalTrap {
+                    condition: rt & 7,
+                    left: Operand::register(rs),
+                    right: signed,
+                }));
             }
             0x01 if matches!(rt, 0..=3 | 0x10..=0x13) => {
                 let link = rt & 0x10 != 0;
@@ -689,6 +713,15 @@ impl IntegerOp {
             } => IntegerEffect::CheckedArithmetic {
                 output,
                 value: operation.evaluate(left.evaluate(registers), right.evaluate(registers)),
+            },
+            Action::ConditionalTrap {
+                condition,
+                left,
+                right,
+            } => IntegerEffect::ConditionalTrap {
+                condition,
+                left: left.evaluate(registers),
+                right: right.evaluate(registers),
             },
             Action::DirectJump { index, link } => IntegerEffect::Jump {
                 target: direct_jump_target(pc, index),
