@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::machine::HiLo;
+use crate::mi::MipsInterface;
 use crate::pi::Pi;
 use crate::rsp::{Rsp, RspRunReport};
 use crate::{CartridgeImage, CpuObservation, GuestTime, Machine, PhysicalAddress, VirtualAddress};
@@ -42,6 +43,7 @@ pub struct Snapshot {
     cartridge: Option<Arc<CartridgeImage>>,
     rsp: Option<Rsp>,
     pi: Option<Pi>,
+    mi: Option<MipsInterface>,
 }
 
 impl Machine {
@@ -99,6 +101,7 @@ impl Machine {
         machine.cartridge = Some(Arc::new(cartridge));
         machine.rsp = Some(Rsp::default());
         machine.pi = Some(Pi::default());
+        machine.mi = Some(MipsInterface::default());
         Ok(machine)
     }
 
@@ -174,6 +177,7 @@ impl Machine {
             cartridge: self.cartridge.clone(),
             rsp: self.rsp.clone(),
             pi: self.pi,
+            mi: self.mi,
         }
     }
 
@@ -189,13 +193,14 @@ impl Machine {
         self.cartridge.clone_from(&snapshot.cartridge);
         self.rsp.clone_from(&snapshot.rsp);
         self.pi = snapshot.pi;
+        self.mi = snapshot.mi;
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         let tag: &[u8] = if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v24\0"
+            b"pinch64/cartridge-test-state/v25\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v13\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
@@ -256,6 +261,9 @@ impl Machine {
         }
         if let Some(pi) = &self.pi {
             pi.hash_state(&mut hash);
+        }
+        if let Some(mi) = &self.mi {
+            hash.update([mi.mask()]);
         }
         hash.finalize().into()
     }

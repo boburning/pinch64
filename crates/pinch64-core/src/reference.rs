@@ -4,6 +4,7 @@ use crate::cop0::Cop0;
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
+use crate::mi::MipsInterface;
 use crate::tlb::{TranslatedAddress, Translation};
 use crate::{
     Access, DelaySlot, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
@@ -27,8 +28,9 @@ impl Machine {
             if let Some(exit) = request.boundary(&self.cpu, retired) {
                 return RunReport { exit, retired };
             }
+            let rcp_interrupt = self.rcp_interrupt_requested();
             if let Some(cop0) = self.cop0.as_mut()
-                && cop0.interrupt_ready()
+                && cop0.interrupt_ready(rcp_interrupt)
             {
                 cop0.enter_general_exception(&self.cpu, 0);
                 self.cpu.pc = Cop0::GENERAL_VECTOR;
@@ -390,17 +392,38 @@ impl Machine {
         Ok(InstructionFlow::Sequential)
     }
 
+    fn mi_interrupt_sources(&self) -> u8 {
+        if self
+            .pi
+            .as_ref()
+            .is_some_and(crate::pi::Pi::interrupt_pending)
+        {
+            MipsInterface::PI_INTERRUPT
+        } else {
+            0
+        }
+    }
+
+    fn rcp_interrupt_requested(&self) -> bool {
+        self.mi
+            .as_ref()
+            .is_some_and(|mi| mi.interrupt_requested(self.mi_interrupt_sources()))
+    }
+
     fn cop0_instruction(
         &mut self,
         instruction: u32,
         rt: usize,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
+        let rcp_interrupt = self.rcp_interrupt_requested();
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
         let register = (instruction >> 11) & 31;
         match instruction & 0xffe0_07ff {
             0x4000_0000 => {
-                let value = cop0.read_word(register, self.cpu.time).ok_or(unsupported)?;
+                let value = cop0
+                    .read_word(register, self.cpu.time, rcp_interrupt)
+                    .ok_or(unsupported)?;
                 self.write_register(rt, sign_extend_word(value));
             }
             0x4020_0000 => {
@@ -925,12 +948,13 @@ impl Machine {
         {
             return Ok(value);
         }
-        // MI_VERSION repeats every 16 bytes within the 1 MiB MI window.
         if access == Access::Load
-            && self.cartridge.is_some()
-            && physical.0 & 0xfff0_000f == 0x0430_0004
+            && let Some(value) = self
+                .mi
+                .as_ref()
+                .and_then(|mi| mi.read_word(physical, self.mi_interrupt_sources()))
         {
-            return Ok(0x0202_0102);
+            return Ok(value);
         }
         if let Some(value) = self
             .rsp
@@ -979,6 +1003,11 @@ impl Machine {
         }
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
             && pi.write_word(physical, value, self.cpu.time, self.ram.len(), cartridge)
+        {
+            return Ok(());
+        }
+        if let Some(mi) = self.mi.as_mut()
+            && mi.write_word(physical, value)
         {
             return Ok(());
         }

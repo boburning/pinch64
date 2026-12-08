@@ -747,23 +747,34 @@ RDRAM address rounded up to eight bytes and 0x7f in PI_WR_LEN. Status bit 1
 acknowledges the local completion flag. A write to another supported register
 while DMA is busy sets an error. Status bit 0 clears the error and cancels
 the pending buffers, retaining committed bytes and the model's last
-committed address cursors. Partial bus address progress and MI interrupt
-routing remain outside this slice. See
+committed address cursors. In-flight bus address progress remains outside
+this slice. The local completion flag drives the MI PI interrupt source. See
 [PI register and buffer behavior](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761),
 [hardware transfer captures](https://github.com/rasky/n64_pi_dma_test/tree/fea460b063f6f3069c67ff8c6c200455f2224db0)
 and the [ares scheduling comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp).
 
 Aligned CPU word loads of MI_VERSION return the common console revision value
-`0x02020102` at physical `0x04300004` and its 16-byte mirrors through
-`0x043fffff`. This fixed cartridge-profile value needs no mutable snapshot
-state. Other MI registers and other forms of access remain unsupported.
-See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
-and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
+`0x02020102` at physical `0x04300004`. MI_INTERRUPT at `0x04300008`
+reports the PI completion source in bit 4. MI_MASK at `0x0430000c`
+has six source mask bits on read and six clear/set command pairs on write.
+If both commands for a source are set, its enable command takes precedence
+as in the pinned ares comparator. These registers use the 16-byte mirrors
+through `0x043fffff`. The PI interrupt flag is visible in MI_INTERRUPT
+while masked. When enabled it drives the RCP interrupt in COP0 Cause.IP2
+at the next guest boundary. The same level feeds the CPU exception check
+and Cause reads. A guest clears the PI source with PI_STATUS bit 1,
+including while servicing the interrupt. The MI mask is initialized to
+zero. PI is the only connected source here. MI_MODE, source writes,
+nonword accesses and other source devices remain outside this profile.
+See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753),
+the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763),
+NEC U10504EJ7V0UM00 §6.3.6, and
+[ares MI registers](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/io.cpp).
 
-The in-memory snapshot shares immutable ROM and copies the PI registers and
-pending transfer, mutable SP local memory, scalar and vector state, SP status and semaphore, and any
+The in-memory snapshot shares immutable ROM and copies the PI registers,
+pending transfer, MI mask, mutable SP local memory, scalar and vector state, SP status and semaphore, and any
 pending branch. The fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v24` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v25` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -778,7 +789,8 @@ register address order, followed by the DRAM and cartridge address cursors
 (BE u32 each), the completion and error flags (one byte each), and a
 pending-transfer flag. A pending transfer appends remaining and current
 buffer lengths (BE u32 each), the start retirement coordinate, and the
-cumulative deadline in half CPU ticks (BE u64 each).
+cumulative deadline in half CPU ticks (BE u64 each). The MI mask follows
+as one byte. Cause.IP2 is derived from the stored PI flag and MI mask.
 
 ### M1 direct-load diagnostic
 

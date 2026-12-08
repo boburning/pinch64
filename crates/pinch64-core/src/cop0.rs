@@ -53,6 +53,7 @@ impl Cop0 {
     const FR: u32 = 1 << 26;
     const INTERRUPT_MASK: u32 = 0xff << 8;
     const SOFTWARE_PENDING: u32 = 3 << 8;
+    const RCP_PENDING: u32 = 1 << 10;
     const TIMER_PENDING: u32 = 1 << 15;
     const BD: u32 = 1 << 31;
     const CONFIG_FIXED: u32 = 0x7006_e460;
@@ -71,14 +72,19 @@ impl Cop0 {
         Self::count_ticks(time).wrapping_add(self.count_offset)
     }
 
-    pub(crate) fn read_word(&self, register: u32, time: GuestTime) -> Option<u32> {
+    pub(crate) fn read_word(
+        &self,
+        register: u32,
+        time: GuestTime,
+        rcp_interrupt: bool,
+    ) -> Option<u32> {
         match register {
             4 => Some(self.context as u32),
             8 => Some(self.bad_vaddr.0 as u32),
             9 => Some(self.count(time)),
             11 => Some(self.compare),
             12 => Some(self.status),
-            13 => Some(self.cause),
+            13 => Some(self.cause(rcp_interrupt)),
             14 => Some(self.epc.0 as u32),
             16 => Some(self.config),
             17 => Some(self.ll_addr),
@@ -140,10 +146,14 @@ impl Cop0 {
         self.cause = (self.cause & !Self::CE) | (1 << 28);
     }
 
-    pub(crate) fn interrupt_ready(&self) -> bool {
+    fn cause(&self, rcp_interrupt: bool) -> u32 {
+        self.cause | (u32::from(rcp_interrupt) * Self::RCP_PENDING)
+    }
+
+    pub(crate) fn interrupt_ready(&self, rcp_interrupt: bool) -> bool {
         // The direct test profile holds ERL clear.
         self.status & (Self::IE | Self::EXL) == Self::IE
-            && self.status & self.cause & Self::INTERRUPT_MASK != 0
+            && self.status & self.cause(rcp_interrupt) & Self::INTERRUPT_MASK != 0
     }
 
     pub(crate) fn read_doubleword(&self, register: u32) -> Option<u64> {
