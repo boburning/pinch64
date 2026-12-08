@@ -748,9 +748,11 @@ the pinned ares and Gopher64 interpreters. NEC mentions a reset on
 cache invalidation without specifying the mechanism and leaves
 success after intervening misses unguaranteed. Reservation behavior
 across those boundaries and external device interactions remains
-unqualified. Uncached linked accesses are unavailable. SYNC retires
-without a memory or cache effect, as specified for the in-order VR4300
-CPU. Device event ordering remains separate. See NEC §5.4.7 and the LL/LLD, SC/SCD and ERET operation
+unqualified. Uncached linked accesses are unavailable. Reference and
+integer IR retire canonical SYNC without a memory or cache effect, as
+specified for the in-order VR4300. Pending device events retain their
+scheduled retirement boundaries. See NEC §5.4.7 and the SYNC, LL/LLD,
+SC/SCD and ERET operation
 descriptions, the
 [pinned LL/SC tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/ll_sc.rs),
 [COP0 LLAddr readback](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs),

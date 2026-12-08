@@ -22,6 +22,7 @@ enum Action {
         right: Operand,
     },
     SoftwareException(SoftwareException),
+    Sync,
     ConditionalTrap {
         condition: usize,
         left: Operand,
@@ -565,6 +566,7 @@ impl IntegerOp {
                     SoftwareException::Breakpoint,
                 )));
             }
+            0 if has_cop0 && word == 0x0000_000f => return Some(Self(Action::Sync)),
             0 if has_cop0 && matches!(function, 0x30..=0x34 | 0x36) => {
                 return Some(Self(Action::ConditionalTrap {
                     condition: (function & 7) as usize,
@@ -826,6 +828,7 @@ impl IntegerOp {
                 value: operation.evaluate(left.evaluate(registers), right.evaluate(registers)),
             },
             Action::SoftwareException(exception) => IntegerEffect::SoftwareException(exception),
+            Action::Sync => IntegerEffect::Sequential,
             Action::ConditionalTrap {
                 condition,
                 left,

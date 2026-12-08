@@ -903,3 +903,24 @@ fn check_unaligned_integer_load(load: u32) {
         assert_eq!(ir.observe_cpu().register(3), Some(ENTRY.0 + 4));
     }
 }
+
+#[test]
+fn sync_preserves_portable_and_noncanonical_decode_boundaries() {
+    for (word, has_cop0) in [(0x0000_000f, false), (0x0000_004f, true)] {
+        let bytes = encode(&[word]);
+        let mut reference = if has_cop0 {
+            Machine::load_kernel_test_program(LOAD, ENTRY, &bytes).unwrap()
+        } else {
+            Machine::load_test_program(LOAD, ENTRY, &bytes).unwrap()
+        };
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+        let before = reference.state_digest();
+        let report = mixed.run_integer_ir(request(1));
+        assert_eq!(report.run, reference.run(request(1)));
+        assert_eq!(report.run.retired, 0);
+        assert_eq!(report.ir_retired, 0);
+        assert_eq!(mixed.state_digest(), before);
+        assert_eq!(reference.state_digest(), before);
+    }
+}
