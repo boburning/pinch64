@@ -286,12 +286,43 @@ commit when pinned). The submodule is unpatched.
 
 - **Incorporated files.** The build compiles the sources named by the export's
   `config.mk`: `parallel-rdp/*.cpp`, the listed Granite `vulkan/` and `util/`
-  files, and `volk/volk.c`, with the export's Khronos Vulkan headers. It also
-  embeds the pre-generated SPIR-V bank `parallel-rdp/shaders/slangmosh.hpp`
-  (SHA-256
-  `105b29237da8510e1ac41760111030733ca679575e295b65d4bbb799fe811493`).
-  No `PARALLEL_RDP_SHADER_DIR` is defined, so no shader is compiled or loaded
-  at run time.
+  files, and `volk/volk.c`, with the export's Khronos Vulkan headers. It embeds
+  the SPIR-V bank `crates/pinch64-rdp/generated/slangmosh.hpp`, regenerated
+  from recorded inputs (see *Shader bank* below), not the export's own
+  `parallel-rdp/shaders/slangmosh.hpp`. No `PARALLEL_RDP_SHADER_DIR` is
+  defined, so no shader is compiled or loaded at run time.
+- **Shader bank.** The export's bank (SHA-256
+  `105b29237da8510e1ac41760111030733ca679575e295b65d4bbb799fe811493`) came from
+  an unrecorded `slangmosh`: the export history alternates between two header
+  formats, and the current generator emits the other one. Upstream `1cecd04`'s
+  `generate_standalone_codebase.sh`, run with the `slangmosh` built from its
+  pinned Granite `cf71dee71fb00110749a9a3fcbd87b0297e49b6a`, reproduces every
+  exported source and header byte for byte. The only differences are the bank
+  and a stale, unreferenced `vulkan-headers/include/vulkan/vk_sdk_platform.h`
+  left in the export. The regenerated bank (SHA-256
+  `16d1f6c503980077dbbe5baadcaa18659a7cd6e60e56fffa6d490a467a47bf60`,
+  5,252,286 bytes) was identical across three runs and is committed as
+  `generated/slangmosh.hpp`. `build.rs` stages the export's `parallel-rdp/`
+  files with it in `OUT_DIR`, because upstream includes the bank relative to
+  each source file. With the export's bank replaced by `#error` the crate still
+  built and passed every fixture; with the committed bank replaced the build
+  failed. Its inputs are upstream's GLSL (MIT) and Granite's shader include
+  files (MIT). To reproduce it from a disposable directory:
+
+  ```sh
+  git clone https://github.com/Themaister/parallel-rdp
+  git -C parallel-rdp checkout 1cecd042b2619bc505c12bfdc713808386f2b54d
+  git -C parallel-rdp submodule update --init --recursive
+  cmake -S parallel-rdp -B build -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 '-DCMAKE_CXX_FLAGS=-include cstdint'
+  cmake --build build --target slangmosh --parallel
+  (cd parallel-rdp && ../build/Granite/slangmosh/slangmosh --strip -O \
+    --namespace RDP parallel-rdp/shaders/slangmosh.json --output ../slangmosh.hpp)
+  sha256sum slangmosh.hpp
+  ```
+
+  This used CMake 4.2.3 and GCC 15.2.0; the SPIR-V comes from Granite's pinned
+  glslang and SPIRV-Tools, not from the host compiler.
 - **Licenses.** paraLLEl-RDP and the Granite subset (`vulkan/`, `util/`) are MIT;
   volk is MIT (notice at the end of `volk.h`); the Khronos headers are
   Apache-2.0. Notices stay in the submodule files. A redistributed binary must
@@ -300,9 +331,11 @@ commit when pinned). The submodule is unpatched.
   and `VK_USE_PLATFORM_WIN32_KHR` on Windows as `config.mk` specifies. Linux
   links `pthread` and `dl`. Built with GCC 15.2.0 and binutils 2.46 on Ubuntu
   26.04 x86-64 (about 30 s on 16 threads).
-- **Pin updates.** A submodule bump (manual or Renovate) must update the
-  revisions, the shader-bank hash and the license inventory in this section,
-  rerun the fixtures in both RDRAM modes, and reassess the open gaps below.
+- **Pin updates.** A submodule bump (manual or Renovate) must regenerate
+  `generated/slangmosh.hpp` with the procedure above at the new upstream and
+  Granite revisions, update the revisions, hashes and license inventory in this
+  section, rerun the fixtures in both RDRAM modes, and reassess the open gaps
+  below.
 - **Runtime.** volk opens the system Vulkan loader. Upstream requires Vulkan 1.1,
   8/16-bit storage and, for zero-copy RDRAM, `VK_EXT_external_memory_host`;
   without it upstream mirrors RDRAM in device memory. The shim rejects a device
@@ -351,7 +384,8 @@ repository change.
   at host access, within a 120 s host bound. With the NOP filters removed, the
   fixture failed: after NOP 0x01 host access did not complete. FILL fixtures
   check inclusive rectangle edges, alternating 16-bit fill halves, fractional
-  upper-left rounding, scissor upper-left clipping, every pixel of the framebuffer plus
+  upper-left rounding, scissor upper-left clipping, every pixel of the
+  framebuffer plus
   guard rows, host RDRAM writes ordered between two command batches, and
   rejection of a truncated command before submission. VI
   fixtures scan a 640×200 RGBA5551 window in REPLICATE mode, a FILL drawn into
@@ -403,8 +437,10 @@ standalone subset Pinch64 compiles.
   hidden RDRAM against angrylion-rdp-plus; `vi-conformance` compares scanout
   images. That build defines `PARALLEL_RDP_SHADER_DIR` and compiles the GLSL at
   run time through Granite's shader manager. It therefore did not execute the
-  baked `slangmosh.hpp` bank that Pinch64 compiles in. It qualifies upstream's
-  sources on this device, not Pinch64's SPIR-V or behavior.
+  baked bank that Pinch64 compiles in. Both come from the same GLSL and Granite
+  revision, but the runtime path does not apply the bank's `--strip -O`
+  options. The run qualifies upstream's sources on this device, not Pinch64's
+  SPIR-V or behavior.
 
 - `rdp-validate-dump` and `rdp-replayer` replay the upstream dump format, which
   records RDRAM and hidden-RDRAM updates, RDP commands, VI register writes, frame
@@ -418,17 +454,11 @@ standalone subset Pinch64 compiles.
 
 **Open gaps for M2-05.**
 
-- *Generated shaders are not yet reproducible.* Granite `cf71dee`'s
-  `slangmosh`, run as `generate_standalone_codebase.sh` does, produced a
-  different header layout and a smaller bank (SHA-256
-  `16d1f6c503980077dbbe5baadcaa18659a7cd6e60e56fffa6d490a467a47bf60`,
-  5,252,286 versus 5,785,057 bytes). The generator revision behind the export
-  is unrecorded. Identify it, or generate the bank from recorded inputs, before
-  closing #30.
 - *Machine integration.* `pinch64-core` has no DP command registers, XBUS/DMEM
   command source, MI DP interrupt or RDP completion event. Its RAM is in guest
-  byte order, while upstream addresses RDRAM as host-native 32-bit words (guest
-  byte `a` at host byte `a ^ 3` on little-endian hosts). Zero-copy import needs
+  byte order, while upstream addresses RDRAM as little-endian 32-bit words
+  (guest byte `a` at host byte `a ^ 3`; the crate builds only for little-endian
+  hosts). Zero-copy import needs
   a canonical word layout or an explicit copy at synchronization points; the
   crate keeps the upstream layout private and exposes guest byte order.
 - *State.* Upstream keeps RDP state (other modes, combiner, tiles, scissor,
