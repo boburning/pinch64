@@ -301,6 +301,16 @@ cargo test --locked -p pinch64-core --test cartridge_ipl3 \
   production_ipl3_loads_and_executes_a_big_endian_mips_elf
 ```
 
+The native test `production_ipl3_guest_uses_the_destination_audio_clock`
+boots the same authored ELF from NTSC and PAL destination headers. The guest
+queues two PCM frames. The test checks each region's first two nominal DAC
+boundaries, the PCM data and replay from the pending buffer.
+
+```sh
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  production_ipl3_guest_uses_the_destination_audio_clock
+```
+
 The native test `authentic_cartridge_guest_reads_committed_sram_after_cold_restart`
 boots an authored compatibility payload with a declared SRAM board. The guest
 reads and fills blank SRAM through PI. A new authenticated machine imports the
