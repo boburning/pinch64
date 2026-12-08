@@ -252,6 +252,8 @@ impl RdramInterface {
         let value = match physical.0 & 0xfff0_001f {
             0x0470_0000 => u32::from(self.mode),
             0x0470_0004 => u32::from(self.config),
+            // Mixed CURRENT_LOAD readback, with no missing ACK in this profile.
+            0x0470_0008 => u32::from(0x06 | (self.mode & 0x08) | (self.select & 0x10)),
             0x0470_000c => u32::from(self.select),
             0x0470_0010 => self.refresh,
             _ => return None,

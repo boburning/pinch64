@@ -144,6 +144,63 @@ fn ri_refresh_reads_programmed_fields_through_mirrors_and_replays() {
 }
 
 #[test]
+fn current_load_reads_mode_and_select_bits_through_ri_mirrors() {
+    // N64brew RI rev. 5302 and pinned ares describe the mixed readback.
+    let prefix = [
+        0x3c08_a470, // t0 = RI base
+        0x3c0a_a47f,
+        0x354a_ffe0, // t2 = final RI mirror
+        0x8d02_0008, // v0 = reset value with STOP_R set
+        0x3409_0014,
+        0xad49_000c, // program TSEL[0] through the mirror
+        0x8d43_0008, // v1 = STOP_R | TSEL[0] | 6
+    ];
+    let suffix = [
+        0x3409_0002,
+        0xad09_0000, // clear STOP_R
+        0x9144_000b, // lbu a0, low lane of the mirrored register
+        0xad00_000c, // clear TSEL[0]
+        0x9505_000a, // lhu a1, low halfword of the base register
+        0x3409_0008,
+        0xad49_0000, // set STOP_R with TSEL[0] still clear
+        0x3409_007e,
+        0xad49_0008, // the write still strobes RI_CONFIG, regardless of data
+        0x8d06_0008, // a2 = readback derived from mode and select, not the store value
+    ];
+    let mut machine = load(&[prefix.as_slice(), &suffix].concat());
+    let retired = prefix.len() as u64;
+    assert_eq!(
+        run(&mut machine, retired),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired
+        }
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0x0e));
+    assert_eq!(cpu.register(3), Some(0x1e));
+    let snapshot = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
+        machine.restore(&snapshot);
+        let retired = suffix.len() as u64;
+        assert_eq!(
+            run(&mut machine, retired),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired
+            }
+        );
+        let cpu = machine.observe_cpu();
+        for (register, expected) in [(4, 0x16), (5, 0x06), (6, 0x0e)] {
+            assert_eq!(cpu.register(register), Some(expected), "r{register}");
+        }
+        let current = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(current), current);
+    }
+}
+
+#[test]
 fn current_load_latches_the_configured_source_and_ignores_store_data() {
     let words = [
         0x3c08_a470, // lui t0, $a470
@@ -194,27 +251,21 @@ fn current_load_latches_the_configured_source_and_ignores_store_data() {
 }
 
 #[test]
-fn uncovered_current_load_readback_exits_before_effects() {
-    for (word, offset, access) in [
-        (0x8d02_0008, 8, Access::Load),  // lw v0, RI_CURRENT_LOAD(t0)
-        (0x9102_000b, 11, Access::Load), // lbu v0, low byte of RI_CURRENT_LOAD
-        (0xdd02_0008, 8, Access::Load),  // ld v0, unqualified RI access width
-    ] {
-        let mut machine = load(&[0x3c08_a470, word]);
-        assert_eq!(run(&mut machine, 1).retired, 1);
-        let before = machine.state_digest();
-        assert_eq!(
-            run(&mut machine, 1),
-            RunReport {
-                exit: ExecutionExit::UnsupportedAddress {
-                    address: VirtualAddress(0xffff_ffff_a470_0000 + offset),
-                    access,
-                },
-                retired: 0,
-            }
-        );
-        assert_eq!(machine.state_digest(), before);
-    }
+fn doubleword_current_load_read_exits_before_effects() {
+    let mut machine = load(&[0x3c08_a470, 0xdd02_0008]); // ld v0, RI_CURRENT_LOAD(t0)
+    assert_eq!(run(&mut machine, 1).retired, 1);
+    let before = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a470_0008),
+                access: Access::Load,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
 }
 
 const DELAY_SETUP: [u32; 14] = [
