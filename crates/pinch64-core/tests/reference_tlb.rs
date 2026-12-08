@@ -325,6 +325,119 @@ fn tlb_install_takes_the_high_bit_of_each_mask_pair_and_retains_raw_staging() {
 }
 
 #[test]
+fn noncontiguous_mask_round_trips_but_a_matching_load_stops_before_effects() {
+    // Pinned nemu64-test TLBWriteReadPageMask and TLBWriteReadBackEntry.
+    for (operation, raw, installed, hi) in [
+        (TLBWI, 0x0001_0000, 0x0001_8000, 0x01fe_6031),
+        (TLBWR, 0x007f_2000, 0x007f_8000, 0x0180_6031),
+    ] {
+        let mut program = Vec::new();
+        mtc0(&mut program, WIRED, 31); // only slot 31 is eligible for TLBWR
+        write_pair(&mut program, 31, raw, 0x01ff_e031, 0x3fff_ffff, 0x3fff_ffff);
+        let install = program.len() - 3;
+        program[install] = operation;
+        program.extend([
+            mfc0(2, PAGE_MASK),
+            TLBR,
+            0,
+            0,
+            mfc0(3, PAGE_MASK),
+            mfc0(4, ENTRY_HI),
+            mfc0(5, ENTRY_LO0),
+            mfc0(6, ENTRY_LO1),
+            0x3c07_01ff, // lui a3, $01ff
+            0x34e7_e000, // ori a3, a3, $e000
+            0x8ce9_0000, // lw t1, 0(a3), matches the noncontiguous entry
+        ]);
+        let mut reference = load(&program, &[]);
+        let before = install as u64;
+        assert_eq!(
+            run(&mut reference, Some(ENTRY + 4 * before), before),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: before
+            },
+        );
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+        let remaining = program.len() as u64 - 1 - before;
+        let fault_pc = ENTRY + (program.len() as u64 - 1) * 4;
+        let reached = RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: remaining,
+        };
+        assert_eq!(run(&mut reference, Some(fault_pc), remaining), reached);
+        let outcome = mixed.run_integer_ir(RunRequest {
+            instruction_budget: remaining,
+            stop_at: Some(VirtualAddress(fault_pc)),
+            event_at: None,
+        });
+        assert_eq!(outcome.run, reached);
+        assert_eq!(outcome.ir_retired, remaining);
+        let cpu = mixed.observe_cpu();
+        assert_eq!(
+            [2, 3, 4, 5, 6].map(|r| cpu.register(r).unwrap()),
+            [u64::from(raw), installed, hi, 0x03ff_ffff, 0x03ff_ffff],
+        );
+        let digest = reference.state_digest();
+        assert_eq!(mixed.state_digest(), digest);
+        let stop = RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0x01ff_e000),
+                access: Access::Load,
+            },
+            retired: 0,
+        };
+        assert_eq!(run(&mut reference, None, 1), stop);
+        assert_eq!(
+            mixed
+                .run_integer_ir(RunRequest {
+                    instruction_budget: 1,
+                    stop_at: None,
+                    event_at: None,
+                })
+                .run,
+            stop
+        );
+        assert_eq!(reference.state_digest(), digest);
+        assert_eq!(mixed.state_digest(), digest);
+    }
+}
+
+#[test]
+fn matching_noncontiguous_mask_stops_in_any_slot_even_with_two_canonical_matches() {
+    let address = VirtualAddress(EVEN);
+    let load_word = 0x8c82_0000; // lw v0, 0(a0)
+    for noncontiguous in [0, 1, 2] {
+        let mut program = Vec::new();
+        for index in 0..3 {
+            let mask = if index == noncontiguous { 0x10000 } else { 0 };
+            write_pair(&mut program, index, mask, 0x0040_2031, 0x96, 0xd6);
+        }
+        program.extend([0x3c04_0040, 0x3484_2000, load_word]);
+        let mut machine = load(&program, &[]);
+        let setup = program.len() as u64 - 1;
+        assert_eq!(
+            run(&mut machine, Some(ENTRY + 4 * setup), setup).retired,
+            setup
+        );
+        let digest = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address,
+                    access: Access::Load
+                },
+                retired: 0,
+            },
+            "noncontiguous entry at index {noncontiguous}",
+        );
+        assert_eq!(machine.state_digest(), digest);
+    }
+}
+
+#[test]
 fn paired_mask_normalization_applies_to_indexed_and_random_translation() {
     for operation in [TLBWI, TLBWR] {
         let mut program = Vec::new();
@@ -408,8 +521,9 @@ fn paired_mask_normalization_applies_to_indexed_and_random_translation() {
 
 #[test]
 fn uncovered_indexed_operations_preserve_staged_and_installed_state() {
-    let mut invalid_mask = Vec::new();
-    write_pair(&mut invalid_mask, 0, 0x10000, 0x0040_2031, 0x96, 0xd6);
+    let mut noncontiguous = Vec::new();
+    write_pair(&mut noncontiguous, 0, 0x10000, 0x0040_2031, 0x96, 0xd6);
+    noncontiguous.push(TLBP);
     let mut duplicates = Vec::new();
     for index in [0, 1] {
         write_pair(&mut duplicates, index, 0, 0x0040_2031, 0x96, 0xd6);
@@ -417,7 +531,7 @@ fn uncovered_indexed_operations_preserve_staged_and_installed_state() {
     duplicates.push(TLBP);
     for (program, setup, word) in [
         (vec![TLBR], 0, TLBR), // no test entry installed at reset
-        (invalid_mask, 17, TLBWI),
+        (noncontiguous, 20, TLBP),
         (duplicates, 40, TLBP),
     ] {
         let mut machine = load(&program, &[]);
