@@ -127,7 +127,7 @@ fn runs_uploaded_microcode_to_break_after_live_slot_restore() {
 
 #[test]
 fn unsupported_rsp_instruction_leaves_state_at_the_faulting_pc() {
-    let word = 0x0000_000c; // SYSCALL is unavailable in the RSP's scalar unit
+    let word = 0xffff_ffff; // Unsupported scalar major opcode
     let mut machine = load(&[word]);
     run_cpu(&mut machine, BEFORE_READBACK);
     let digest = machine.state_digest();
@@ -658,7 +658,7 @@ fn scalar_decoder_rejects_unqualified_encodings_before_effects() {
         0x0021_2100, // immediate SLL with nonzero rs field
         0x0061_2044, // variable SLLV with nonzero shift field
         0x3c24_800f, // LUI with nonzero rs field
-        0x0022_202d, // DADDU is a VR4300 operation
+        0x0061_2047, // variable SRAV with nonzero shift field
         0x0422_0001, // unsupported REGIMM selector
         0x1821_0001, // BLEZ with nonzero rt field
         0x1c21_0001, // BGTZ with nonzero rt field
@@ -674,6 +674,80 @@ fn scalar_decoder_rejects_unqualified_encodings_before_effects() {
             })
         );
         assert_eq!(machine.state_digest(), before);
+    }
+}
+
+#[test]
+fn unused_special_functions_shift_rs_by_its_own_low_bits() {
+    // sauraen/rsp_inval_instrs at 25b99a4 checked this function set on hardware.
+    let functions = [
+        0x01, 0x05, 0x0a, 0x0b, 0x0c, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x28, 0x29, 0x2c, 0x2d, 0x2e, 0x2f, 0x30,
+        0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
+    ];
+    let mut words = vec![
+        0x3c01_8000,
+        0x3421_0001, // r1 = 0x80000001, result 0x40000000
+        0x3402_000a, // Distinct ignored RT value.
+        0x3c06_8000,
+        0x34c6_001f, // r6 = 0x8000001f, result 1
+        0x3c07_8123,
+        0x34e7_4560, // r7 = 0x81234560, result 0x81234560
+        0x3c08_4000,
+        0x3409_0001,
+    ];
+    for (index, function) in functions.into_iter().enumerate() {
+        let (source, expected) = [(1, 8), (6, 9), (7, 7)][index % 3];
+        let shift_field = (index as u32) & 31;
+        words.extend([
+            0x3404_4444, // Distinguish a missing destination write.
+            (source << 21) | (2 << 16) | (4 << 11) | (shift_field << 6) | function,
+            0x0080_2026 | (expected << 16), // xor r4, r4, expected
+            0x0164_5825,                    // or r11, r11, r4
+        ]);
+    }
+    words.extend([
+        0xac0b_0000, // Record any difference from the expected results.
+        0x1000_0002, // beq zero, zero, target
+    ]);
+    let checkpoint = words.len() as u64;
+    words.extend([
+        0x0020_0c6d, // DADDU function in the slot, rd aliases rs.
+        0x3401_5555, // Poison overwritten by the branch redirect.
+        0xac01_0004, // target: read the slot result
+        0x00c2_003c, // Reserved function writes to zero.
+        0xac00_0008,
+        0x0000_000d,
+    ]);
+    let readback = [0x8de4_0000, 0x8de5_0004, 0x8de6_0008];
+    let mut machine = load_with_readback(&words, &readback);
+    run_upload(&mut machine, words.len());
+    assert_eq!(
+        machine.run_rsp(checkpoint),
+        Some(RspRunReport {
+            exit: RspExit::BudgetExhausted,
+            retired: checkpoint
+        })
+    );
+    let snapshot = machine.snapshot();
+    let remaining = words.len() as u64 - checkpoint - 1;
+    for restored in [false, true] {
+        if restored {
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+        }
+        assert_eq!(
+            machine.run_rsp(remaining),
+            Some(RspRunReport {
+                exit: RspExit::Break,
+                retired: remaining
+            })
+        );
+        run_cpu(&mut machine, ENTRY + 0x50 + 4 * readback.len() as u64);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(4), Some(0));
+        assert_eq!(cpu.register(5), Some(0x4000_0000));
+        assert_eq!(cpu.register(6), Some(0));
     }
 }
 

@@ -357,6 +357,10 @@ impl Rsp {
             0x27 if shift == 0 => !(left | right),
             0x2a if shift == 0 => u32::from((left as i32) < (right as i32)),
             0x2b if shift == 0 => u32::from(left < right),
+            // Unused SPECIAL functions on the RSP select RS for both shift operands.
+            0x01 | 0x05 | 0x0a..=0x0c | 0x0e..=0x1f | 0x28 | 0x29 | 0x2c..=0x3f => {
+                left >> shift_register
+            }
             _ => return None,
         };
         Some(value)
