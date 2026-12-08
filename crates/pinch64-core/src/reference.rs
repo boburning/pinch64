@@ -1164,7 +1164,7 @@ impl Machine {
             return Ok(word);
         }
         if access == Access::Load
-            && let Some(word) = self.read_empty_pi_save_window(physical)
+            && let Some(word) = self.read_pi_open_bus(physical)
         {
             return Ok(word);
         }
@@ -1337,10 +1337,10 @@ impl Machine {
         Ok(u64::from_be_bytes(self.read_data(address)?))
     }
 
-    fn read_empty_pi_save_window(&self, physical: PhysicalAddress) -> Option<u32> {
-        if !crate::pi::Pi::is_save_address(physical.0)
-            || self.cartridge_save.is_some()
-            || !self.pi.as_ref().is_some_and(crate::pi::Pi::dma_idle)
+    fn read_pi_open_bus(&self, physical: PhysicalAddress) -> Option<u32> {
+        if !self.pi.as_ref().is_some_and(crate::pi::Pi::dma_idle)
+            || crate::pi::Pi::open_bus_window_end(physical.0, self.cartridge_save.is_some())
+                .is_none()
         {
             return None;
         }
@@ -1366,9 +1366,7 @@ impl Machine {
             // PI starts its two halfwords at the halfword-aligned address.
             // The CPU still extracts a lane using the original address.
             let aligned = PhysicalAddress(mapped.physical.0 & !1);
-            let open_word = self
-                .read_empty_pi_save_window(aligned)
-                .map(u32::to_be_bytes);
+            let open_word = self.read_pi_open_bus(aligned).map(u32::to_be_bytes);
             if let Some(word) = self
                 .cartridge
                 .as_ref()
