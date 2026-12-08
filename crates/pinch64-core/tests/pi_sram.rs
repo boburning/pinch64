@@ -82,18 +82,85 @@ fn load_sram(words: &[u32], initial: u8) -> Machine {
 }
 
 #[test]
+fn homebrew_sram_declaration_enables_the_pi_device_in_each_image_byte_order() {
+    let mut program = WRITE.to_vec();
+    program.resize(COMPLETE as usize, 0);
+    let base = image(&program);
+    for unit in [1, 2, 4] {
+        let mut bytes = base.bytes().to_vec();
+        // The ED marker and save nibble 3 come from libdragon's SRAM256K
+        // header format. Low configuration flags do not select capacity.
+        bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, 0x32]);
+        for chunk in bytes.chunks_exact_mut(unit) {
+            chunk.reverse();
+        }
+        let cartridge = CartridgeImage::from_bytes(bytes.clone()).unwrap();
+        let mut machine = Machine::load_cartridge_test_program(cartridge, ENTRY).unwrap();
+        assert!(
+            machine.cartridge_sram().is_some(),
+            "declared SRAM should be active"
+        );
+        assert!(
+            machine
+                .cartridge_sram()
+                .unwrap()
+                .iter()
+                .all(|&byte| byte == 0xff)
+        );
+        assert_eq!(machine.cartridge_eeprom_bytes(), None);
+        fill_input(&mut machine, &[0xa6; LENGTH]);
+        run(&mut machine, COMPLETE);
+        let sram = machine.cartridge_sram().unwrap();
+        assert_eq!(sram[SRAM_OFFSET..SRAM_OFFSET + LENGTH], [0xa6; LENGTH]);
+        assert_eq!(sram[SRAM_OFFSET + LENGTH], 0xff);
+
+        let cartridge = CartridgeImage::from_bytes(bytes).unwrap();
+        let explicit =
+            Machine::load_cartridge_test_program_with_eeprom(cartridge, ENTRY, [0x53; 512])
+                .unwrap();
+        assert!(explicit.cartridge_sram().is_none());
+        assert_eq!(explicit.cartridge_eeprom(), Some(&[0x53; 512]));
+    }
+
+    let mut bytes = base.bytes().to_vec();
+    for (id, code) in [
+        (*b"SM", 0x30),
+        (*b"ED", 0x40),
+        (*b"ED", 0x50),
+        (*b"ED", 0x60),
+    ] {
+        bytes[0x3c..0x3e].copy_from_slice(&id);
+        bytes[0x3f] = code;
+        let cartridge = CartridgeImage::from_bytes(bytes.clone()).unwrap();
+        let machine = Machine::load_cartridge_test_program(cartridge, ENTRY).unwrap();
+        assert!(machine.cartridge_sram().is_none());
+        assert_eq!(machine.cartridge_eeprom_bytes(), None);
+    }
+}
+
+#[test]
 fn explicit_sram_board_takes_precedence_over_rom_header_configuration() {
     let mut bytes = image(&[0]).bytes().to_vec();
-    bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, 0x10]);
+    for eeprom in [0x10, 0x20] {
+        bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, eeprom]);
+        let cartridge = CartridgeImage::from_bytes(bytes.clone()).unwrap();
+        let machine = Machine::load_cartridge_test_program_with_sram(
+            cartridge,
+            ENTRY,
+            Box::new([0x42; SRAM_BYTES]),
+        )
+        .unwrap();
+        assert_eq!(machine.cartridge_eeprom_bytes(), None);
+        assert_eq!(machine.cartridge_sram(), Some(&[0x42; SRAM_BYTES]));
+    }
+
+    bytes[0x3f] = 0x30;
     let cartridge = CartridgeImage::from_bytes(bytes).unwrap();
-    let machine = Machine::load_cartridge_test_program_with_sram(
-        cartridge,
-        ENTRY,
-        Box::new([0x42; SRAM_BYTES]),
-    )
-    .unwrap();
-    assert_eq!(machine.cartridge_eeprom(), None);
-    assert_eq!(machine.cartridge_sram(), Some(&[0x42; SRAM_BYTES]));
+    let eeprom =
+        Machine::load_cartridge_test_program_with_eeprom_16k(cartridge, ENTRY, [0x83; 2048])
+            .unwrap();
+    assert!(eeprom.cartridge_sram().is_none());
+    assert_eq!(eeprom.cartridge_eeprom_bytes(), Some(&[0x83; 2048][..]));
 }
 
 #[test]
