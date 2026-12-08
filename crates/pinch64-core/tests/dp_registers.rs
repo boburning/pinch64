@@ -305,6 +305,7 @@ fn assert_unsupported_store(p: &Program, address: u64) {
     let mut machine = p.machine();
     let before_budget = p.words.len() - 1;
     retire_all_but_last(&mut machine, before_budget);
+    machine.take_rdp_commands();
     let digest = machine.state_digest();
     assert_eq!(
         run(&mut machine, 1),
@@ -354,4 +355,91 @@ fn unqualified_controls_and_out_of_range_transfers_stop_before_effects() {
             access: Access::Load,
         }
     );
+}
+
+#[test]
+fn an_empty_pending_transfer_is_promoted_when_freeze_clears() {
+    // Interface rev. 5765: START = END is a valid zero-byte transfer, and FREEZE
+    // only defers it. Once it runs, nothing is pending and CURRENT equals END.
+    let mut p = Program::new();
+    p.commands(T0, 0x2000, &[SYNC_FULL]);
+    p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    p.store(T1, 0x00, 0x1000);
+    p.store(T1, 0x04, 0x1000);
+    p.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+    let status = p.lw(T1, 0x0c);
+    let current = p.lw(T1, 0x08);
+    p.store(T1, 0x00, 0x2000);
+    p.store(T1, 0x04, 0x2008);
+    let after_status = p.lw(T1, 0x0c);
+    let after_current = p.lw(T1, 0x08);
+
+    let mut machine = p.machine();
+    retire_all(&mut machine, &p);
+    // The empty transfer started, so PIPE_BUSY is set until SYNC_FULL.
+    assert_eq!(reg(&machine, status), STATUS_PIPE_BUSY);
+    assert_eq!(reg(&machine, current), 0x1000);
+    assert_eq!(reg(&machine, after_status), 0);
+    assert_eq!(reg(&machine, after_current), 0x2008);
+}
+
+#[test]
+fn a_pending_transfer_follows_a_frozen_incremental_one() {
+    // A frozen incremental extension keeps the transfer running; a new START and
+    // END then wait as pending and run after it once FREEZE clears.
+    let mut p = Program::new();
+    p.commands(T0, 0x1000, &[SET_FILL_COLOR, FILL_RECTANGLE]);
+    p.commands(T0, 0x3000, &[SYNC_FULL]);
+    p.store(T1, 0x00, 0x1000);
+    p.store(T1, 0x04, 0x1008);
+    p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    p.store(T1, 0x04, 0x1010); // incremental, held by FREEZE
+    p.store(T1, 0x00, 0x3000);
+    p.store(T1, 0x04, 0x3008);
+    let frozen_status = p.lw(T1, 0x0c);
+    let frozen_current = p.lw(T1, 0x08);
+    p.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+    let status = p.lw(T1, 0x0c);
+    let current = p.lw(T1, 0x08);
+
+    let mut machine = p.machine();
+    retire_all(&mut machine, &p);
+    assert_eq!(
+        reg(&machine, frozen_status),
+        STATUS_FREEZE | STATUS_PIPE_BUSY | STATUS_END_PENDING | STATUS_START_PENDING
+    );
+    assert_eq!(reg(&machine, frozen_current), 0x1008);
+    assert_eq!(reg(&machine, status), 0);
+    assert_eq!(reg(&machine, current), 0x3008);
+    assert_eq!(
+        machine.take_rdp_commands().unwrap().commands,
+        vec![
+            command(&[SET_FILL_COLOR]),
+            command(&[FILL_RECTANGLE]),
+            command(&[SYNC_FULL])
+        ]
+    );
+}
+
+#[test]
+fn ends_before_current_or_start_stop_before_effects() {
+    // The interface page only describes START <= CURRENT <= END.
+    let mut below_current = Program::new();
+    below_current.commands(T0, 0x1000, &[SET_FILL_COLOR, SET_FILL_COLOR]);
+    below_current.store(T1, 0x00, 0x1000);
+    below_current.store(T1, 0x04, 0x1010);
+    below_current.store(T1, 0x04, 0x1008); // incremental END below CURRENT
+    assert_unsupported_store(&below_current, 0xffff_ffff_a410_0004);
+
+    let mut below_start = Program::new();
+    below_start.store(T1, 0x00, 0x1008);
+    below_start.store(T1, 0x04, 0x1000);
+    assert_unsupported_store(&below_start, 0xffff_ffff_a410_0004);
+
+    let mut start_after_pending_end = Program::new();
+    start_after_pending_end.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    start_after_pending_end.store(T1, 0x00, 0x1000);
+    start_after_pending_end.store(T1, 0x04, 0x1008);
+    start_after_pending_end.store(T1, 0x00, 0x1010); // START beyond the pending END
+    assert_unsupported_store(&start_after_pending_end, 0xffff_ffff_a410_0000);
 }

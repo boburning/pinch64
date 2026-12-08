@@ -1157,8 +1157,8 @@ byte and halfword loads select signed or unsigned register extension, and
 the corresponding stores update only their selected lanes. LW and LWU
 both transfer the full word into the 32-bit register, including wrapped
 DMEM reads as in the [pinned LWU probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_lwu.rs).
-Unsupported or uncovered instructions stop before effects. RDP command delivery remains
-outside the profile.
+Unsupported or uncovered instructions stop before effects. RSP COP0 access to
+the DPC registers (c8–c15) remains outside the profile.
 
 Cold cartridge execution advances the RSP on the second and third CPU
 retirements of each group of three. The ratio follows the [VR4300's 93.75 MHz
@@ -1528,8 +1528,8 @@ with zero padding before duplication. Other MMIO, including PI domain
 register stores, leaves Repeat armed. The reference stops before
 unsupported RAM reads, nonzero starting lanes, row crossings, merge
 stores, and cached data or cache writeback operations while armed.
-The store uses the existing guest instruction boundary. EBus mode, DP
-acknowledgment and physical burst timing remain open. See [MI bus modes rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
+The store uses the existing guest instruction boundary. EBus mode and
+physical burst timing remain open. See [MI bus modes rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
 and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/bus.hpp).
 
 The cartridge profile connects the RDP command interface (DPC) at
@@ -1543,11 +1543,14 @@ instead of RDRAM; RDRAM reads use the RI chip map. Command DMA and RDP
 execution take no guest time: a transfer completes within the store that
 allows it, and a SYNC_FULL raises MI source 5 at that boundary. This is a
 modeling simplification, not a hardware timing claim. PIPE_BUSY spans from
-the first fetched command doubleword to SYNC_FULL. GCLK, TMEM_BUSY,
+the start of a transfer, including an empty one, to SYNC_FULL. GCLK, TMEM_BUSY,
 CMD_BUSY, CBUF_READY and DMA_BUSY read 0 because the modeled work is
 finished. The guest stops before any effect on a DPC_CLOCK or busy-counter
-read, SET_FLUSH, a simultaneous set and clear, or a transfer reaching
-outside the available memory. Counter clears have no visible effect. A command whose remaining
+read, a write to DPC_CURRENT, DPC_CLOCK or a busy counter, SET_FLUSH, a
+simultaneous set and clear, an END below CURRENT for an incremental
+transfer or below START for a new one, a transfer reaching outside the
+available memory, and byte, halfword, doubleword or unaligned accesses to
+the DPC window. Counter clears have no visible effect. A command whose remaining
 doublewords lie beyond DPC_END waits for a later transfer. Framed commands,
 with opcode lengths from [RDP commands rev. 5947](https://n64brew.dev/wiki/Reality_Display_Processor/Commands?oldid=5947),
 go to a host capture drained by `Machine::take_rdp_commands`. The capture

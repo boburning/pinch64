@@ -14,12 +14,13 @@
 //! Timing model: command DMA and execution take no guest time. A transfer runs to
 //! its end within the register write that allows it, and a SYNC_FULL raises the MI
 //! DP interrupt at that same boundary. This is a modeling simplification, not a
-//! hardware timing claim. PIPE_BUSY follows its documented span (from the first
-//! fetched command until SYNC_FULL). The per-command and DMA activity bits
+//! hardware timing claim. PIPE_BUSY follows its documented span (from the start of
+//! a transfer, even an empty one, until SYNC_FULL). The per-command and DMA activity bits
 //! (GCLK, TMEM_BUSY, CMD_BUSY, CBUF_READY, DMA_BUSY) read 0 because the modeled
-//! work has already finished. Counter reads, SET_FLUSH and simultaneous set/clear
-//! requests have no qualified behavior and stop as unsupported accesses; counter
-//! clears are accepted without a visible effect.
+//! work has already finished. Counter reads, writes to DPC_CURRENT or the counters,
+//! SET_FLUSH, simultaneous set/clear requests, and an END below CURRENT (incremental)
+//! or below START (new transfer) have no qualified behavior and stop as unsupported
+//! accesses. Counter clears are accepted without a visible effect.
 //!
 //! Framed commands are captured for the host renderer, like AI PCM capture. The
 //! capture never stalls the guest: past its host budget it is marked incomplete.
@@ -144,17 +145,28 @@ impl Dpc {
             0x00 => {
                 cursor.start = value & ADDRESS_MASK;
                 cursor.start_pending = true;
+                // A transfer ending before its start is undocumented.
+                if cursor.end_pending && cursor.end < cursor.start {
+                    return false;
+                }
             }
             0x04 => {
                 cursor.end = value & ADDRESS_MASK;
                 if !cursor.start_pending {
-                    cursor.run_end = cursor.end; // incremental transfer
+                    // Shrinking an incremental transfer below CURRENT is undocumented.
+                    if cursor.end < cursor.current {
+                        return false;
+                    }
+                    cursor.run_end = cursor.end;
+                } else if cursor.end < cursor.start {
+                    return false; // as above, for a new transfer
                 } else if cursor.current < cursor.run_end || freeze {
                     cursor.end_pending = true;
                 } else {
                     cursor.current = cursor.start;
                     cursor.run_end = cursor.end;
                     cursor.start_pending = false;
+                    cursor.end_pending = false;
                 }
             }
             0x0c => {
@@ -177,21 +189,25 @@ impl Dpc {
             _ => return false,
         }
         // Read the whole transfer before any effect so a failing fetch leaves none.
+        // The planned cursor also carries any pending transfer it promoted, even
+        // one that fetches nothing.
         let mut data = Vec::new();
         if !freeze {
-            let mut planned = cursor;
-            while let Some(address) = planned.next() {
+            while let Some(address) = cursor.next() {
                 match fetch(address, xbus) {
                     Some(bytes) => data.push(bytes),
                     None => return false,
                 }
             }
         }
+        // PIPE_BUSY becomes 1 as soon as a transfer starts, including an empty one.
+        if self.cursor.start_pending && !cursor.start_pending {
+            self.pipe_busy = true;
+        }
         self.cursor = cursor;
         self.xbus = xbus;
         self.freeze = freeze;
         for bytes in data {
-            self.cursor.next().expect("planned fetch");
             self.receive(bytes);
         }
         true
