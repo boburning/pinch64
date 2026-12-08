@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use crate::{PhysicalAddress, ri::RdramMap};
 
-use super::{NTSC_VIDEO_HZ, cpu_ticks, cpu_ticks_at};
+use super::{CPU_HZ, NTSC_VIDEO_HZ, cpu_ticks, cpu_ticks_at};
 
 const MAX_DMA_BYTES: usize = 0x3fff8;
 const CARRY_PAGE_BYTES: usize = 0x2000;
@@ -35,6 +35,7 @@ struct CartridgeFifo {
     samples_before_active: u64,
     interrupt: bool,
     delayed_carry: bool,
+    paused: bool,
 }
 
 #[derive(Clone, Default)]
@@ -60,6 +61,7 @@ impl Ai {
                 samples_before_active: 0,
                 interrupt: false,
                 delayed_carry: false,
+                paused: false,
             }),
             ..Self::default()
         }
@@ -126,12 +128,26 @@ impl Ai {
 
     fn set_enabled(&mut self, enabled: bool, tick: u64) -> bool {
         if let Some(dma) = &mut self.transfer {
-            if self.cartridge.is_none() || self.enabled && !enabled {
+            let Some(fifo) = &mut self.cartridge else {
                 return false;
-            }
-            if enabled && !self.enabled {
-                // A request submitted with DMA gated has not sampled RAM yet.
-                dma.start_tick = tick + 1;
+            };
+            match (self.enabled, enabled) {
+                (true, false) => fifo.paused = true,
+                (false, true) if fifo.paused => {
+                    // The DAC clock runs with DMA gated. Skip elapsed
+                    // sampling deadlines without consuming DMA bytes.
+                    let ticks = u128::from(tick - dma.start_tick);
+                    let clocks_per_sample = u128::from(self.dac_rate + 1);
+                    let elapsed_frames =
+                        (ticks * u128::from(fifo.clock_hz) / (clocks_per_sample * CPU_HZ)) as u64;
+                    fifo.samples_before_active = elapsed_frames - u64::from(dma.samples_read);
+                    fifo.paused = false;
+                }
+                (false, true) => {
+                    // A buffer submitted while gated has yet to start.
+                    dma.start_tick = tick + 1;
+                }
+                _ => {}
             }
         }
         self.enabled = enabled;
@@ -265,7 +281,7 @@ impl Ai {
         output.extend(fifo.samples_before_active.to_be_bytes());
         output.extend([
             u8::from(fifo.interrupt),
-            u8::from(fifo.delayed_carry),
+            u8::from(fifo.delayed_carry) | (u8::from(fifo.paused) << 1),
             u8::from(fifo.queued.is_some()),
         ]);
         if let Some(buffer) = &fifo.queued {
