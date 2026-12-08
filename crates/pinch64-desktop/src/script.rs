@@ -11,7 +11,10 @@
 //! to, and a replay checks them: `program SHA256` names the loaded program, and
 //! `start fresh` or `start state SHA256 FIELD` the starting point (a fresh
 //! direct load at field 0, or a state file restored before field `FIELD`).
-//! Recording writes both, then one line per change.
+//! An optional last line `end FIELD` says that the sequence covers only the
+//! fields before `FIELD`; a replay stops there instead of holding the last
+//! state into fields that were never recorded. Recording writes the identity
+//! lines, one line per change, and the end.
 
 use pinch64_core::ControllerState;
 use std::fmt::Write as _;
@@ -48,6 +51,7 @@ pub struct Script {
     program: Option<String>,
     start: Option<Start>,
     changes: Vec<(u64, ControllerState)>,
+    end: Option<u64>,
 }
 
 fn sha256(text: &str) -> Option<String> {
@@ -62,12 +66,26 @@ impl Script {
     pub fn parse(text: &str) -> Result<Self, String> {
         let (mut program, mut start) = (None, None);
         let mut changes: Vec<(u64, ControllerState)> = Vec::new();
+        let mut end = None;
         for (index, raw) in text.lines().enumerate() {
             let line = raw.split('#').next().unwrap_or("").trim();
             if line.is_empty() {
                 continue;
             }
+            if end.is_some() {
+                return Err(format!("line {}: nothing may follow `end`", index + 1));
+            }
             let fields: Vec<&str> = line.split_whitespace().collect();
+            if let ["end", field] = fields[..] {
+                let field: u64 = field
+                    .parse()
+                    .map_err(|_| format!("line {}: malformed end line: {raw}", index + 1))?;
+                if changes.last().is_some_and(|(last, _)| *last >= field) {
+                    return Err(format!("line {}: the end precedes a change", index + 1));
+                }
+                end = Some(field);
+                continue;
+            }
             if matches!(fields.first(), Some(&("program" | "start"))) {
                 let bad = || format!("line {}: malformed identity line: {raw}", index + 1);
                 if !changes.is_empty() {
@@ -110,11 +128,22 @@ impl Script {
             }
             changes.push((field, state));
         }
+        if let (Some(end), Some(start)) = (end, &start)
+            && end < start.field()
+        {
+            return Err(format!("the end {end} precedes the start `{start}`"));
+        }
         Ok(Self {
             program,
             start,
             changes,
+            end,
         })
+    }
+
+    /// The first field the sequence does not cover, if it says.
+    pub fn end(&self) -> Option<u64> {
+        self.end
     }
 
     /// Refuse to replay a sequence declared for another program or start.
@@ -165,8 +194,10 @@ impl Recorder {
         }
     }
 
-    pub fn text(&self) -> &str {
-        &self.text
+    /// The script, covering the fields before `end`.
+    pub fn finish(mut self, end: u64) -> String {
+        let _ = writeln!(self.text, "end {end}");
+        self.text
     }
 }
 
@@ -217,11 +248,14 @@ mod tests {
         for (field, input) in used.iter().enumerate() {
             recorder.record(field as u64, *input);
         }
-        assert_eq!(recorder.text().lines().count(), 2 + 3);
-        let script = Script::parse(recorder.text()).unwrap();
+        let text = recorder.finish(used.len() as u64);
+        // Identity, three changes, and the end.
+        assert_eq!(text.lines().count(), 2 + 3 + 1);
+        let script = Script::parse(&text).unwrap();
         for (field, input) in used.iter().enumerate() {
             assert_eq!(script.state_at(field as u64), *input);
         }
+        assert_eq!(script.end(), Some(5));
         assert_eq!(script.check(&program, &Start::Fresh), Ok(()));
     }
 
@@ -244,6 +278,9 @@ mod tests {
             field: 4,
         };
         assert!(script.check(&program, &later).is_err());
+        // A recording stopped before its first field covers nothing.
+        let empty = Script::parse(&format!("start state {} 3\nend 3", "cd".repeat(32))).unwrap();
+        assert_eq!(empty.end(), Some(3));
         // Without identity lines, a hand-written sequence is not checked.
         assert_eq!(
             Script::parse("0 0x0 0 0")
@@ -257,6 +294,11 @@ mod tests {
             "start fresh\nstart fresh",
             "0 0x0 0 0\nstart fresh",
             &format!("start state {program} x"),
+            "end x",
+            "end 2\n3 0x0 0 0",
+            "end 2\nend 3",
+            "2 0x0 0 0\nend 2",
+            &format!("start state {state} 3\nend 2", state = "cd".repeat(32)),
         ] {
             assert!(Script::parse(text).is_err(), "{text:?}");
         }

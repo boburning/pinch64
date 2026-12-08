@@ -16,9 +16,9 @@ crate owns only the desktop host side:
 | Stepping | Each loop iteration samples input, holds it on controller port 1 and runs the guest to its next field boundary. A guest that stops for any other reason is reported once, and the window keeps showing its last image. |
 | Pacing | The host clock: one field per nominal field period (the core's `Machine::m1_nominal_field_rate`). If the host falls more than four fields behind, the schedule restarts instead of running a burst. `--no-pacing` runs as fast as the host allows. Guest time never depends on host time. |
 | Video | The latest scanout, expanded from RGBA5551 to XRGB8888 by bit replication, in a streaming texture with nearest sampling. Logical presentation is 320×240 letterboxed; `--scale` sets the initial window size. |
-| Audio | An SDL audio stream opened when the guest first produces PCM, at the guest rate rounded to whole hertz, signed 16-bit stereo, first halfword first. SDL resamples to the device. A reset or restore clears queued output. An incomplete guest capture is reported once and the captured samples are still played. |
+| Audio | An SDL audio stream opened when the guest first produces PCM, at the guest rate rounded to whole hertz, signed 16-bit stereo, first halfword first. SDL resamples to the device. A reset or restore clears queued output. An incomplete guest capture is reported once and the captured samples are still played. Without an audio output (no device, or SDL's audio cannot start), this is reported once and the diagnostic runs silently; `--audio-dump` still works. |
 | Input | Keyboard (below), or a per-field script with `--input`. |
-| State | F5 saves `pinch64-host`'s state envelope (the loaded program's SHA-256 and the core snapshot), F7 restores it. It goes to the `--state` file, or to one in-memory slot without it. State saved from another program, or damaged, is rejected and leaves the running session unchanged. The libretro adapter's serialized state is the same envelope, zero-padded. |
+| State | F5 saves `pinch64-host`'s state envelope (the loaded program's SHA-256 and the core snapshot), F7 restores it. It goes to the `--state` file, written through a temporary `.partial` file and a rename so that a failed write keeps the previous state, or to one in-memory slot without it. State saved from another program, or damaged, is rejected and leaves the running session unchanged. The libretro adapter's serialized state is the same envelope, zero-padded. |
 
 Not provided: gamepads, configurable keys, save RAM, cartridge loading, UI, and
 audio/video synchronisation beyond host-clock pacing.
@@ -43,14 +43,17 @@ two seconds). With it, `--screenshot FILE.bmp` saves the presented window as BMP
 just before the last present. Use `--scale 1` for one window pixel per guest pixel.
 
 `--input SCRIPT` replaces the keyboard with a script, and `--record SCRIPT`
-writes the input actually used. A script line `FIELD 0xBUTTONS X Y` holds that
-state from field `FIELD` on. Fields are counted from 0, and `#` starts a comment.
+writes the controller input actually used. It does not record F1/F5/F7. A
+script line `FIELD 0xBUTTONS X Y` holds that state from field `FIELD` on. Fields are counted from 0, and `#` starts a comment.
 A recording starts with two identity lines: `program SHA256` (the loaded
 program) and `start fresh` or `start state SHA256 FIELD` (the state file
-restored before field `FIELD`). A replay refuses a script whose identity lines
-name another program or start; hand-written scripts may omit them. A reset or
-state load from the keyboard ends the recording and the trace, because the
-sequence no longer describes one timeline.
+restored before field `FIELD`; the SHA-256 is of the state envelope, so a
+libretro state and the same desktop state file match). A replay refuses a script
+whose identity lines name another program or start; hand-written scripts may
+omit them. A recording ends with `end FIELD`, the first field it does not
+cover, and a replay stops there rather than holding the last input into fields
+that were never recorded. A reset or state load from the keyboard ends the
+recording and the trace, because the sequence no longer describes one timeline.
 
 `--audio-dump FILE` writes exactly the PCM handed to SDL, as interleaved signed
 16-bit little-endian stereo. SDL's own output is resampled: SDL 3 opens
@@ -74,10 +77,12 @@ where `fixture.script` holds the fixture's two controller states:
 - `--trace FILE` writes one line per field in `pinch64-host`'s trace format:
   - the field number;
   - the core's canonical state digest;
-  - the presented XRGB8888 pixels (`WxH:` and their SHA-256);
+  - the field's new scanout as XRGB8888 pixels (`WxH:` and their SHA-256), or
+    `-` if the field produced none, whatever the window still shows;
   - the PCM delivered during that field (`FRAMES:` and its SHA-256).
 - `--save-state-at FIELD` writes the `--state` file at the boundary before
-  field `FIELD`.
+  field `FIELD`. A run that ends without reaching that boundary fails, and a
+  field before the first is refused.
 - `--restore FILE --from-field FIELD` restores a state file before the first
   field and numbers fields from there.
 

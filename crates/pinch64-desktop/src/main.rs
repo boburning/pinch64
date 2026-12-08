@@ -21,7 +21,7 @@ use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{FRect, ScaleMode};
 use sdl3::sys::render::SDL_RendererLogicalPresentation;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -71,6 +71,7 @@ struct Options {
     #[arg(long, value_name = "FILE")]
     trace: Option<PathBuf>,
     /// Save state to the --state file at the boundary before this field.
+    /// It is an error if the run ends without reaching that boundary.
     #[arg(long, value_name = "FIELD", requires = "state")]
     save_state_at: Option<u64>,
     /// Restore this state file before the first field.
@@ -105,12 +106,21 @@ fn run(options: &Options) -> Result<(), String> {
                 .restore_state(&bytes)
                 .map_err(|e| format!("state not restored: {e:?}"))?;
             script::Start::State {
-                sha256: host::sha256_hex(&bytes),
+                sha256: host::state_sha256(&bytes)
+                    .map_err(|e| format!("state not restored: {e:?}"))?,
                 field: options.from_field,
             }
         }
         None => script::Start::Fresh,
     };
+    if let Some(field) = options.save_state_at
+        && field < start.field()
+    {
+        return Err(format!(
+            "--save-state-at {field} is before the first field, {}",
+            start.field()
+        ));
+    }
     let script = match &options.input {
         Some(path) => {
             let script = std::fs::read_to_string(path)
@@ -131,10 +141,17 @@ fn run(options: &Options) -> Result<(), String> {
     };
     // A reset or a state load from the keyboard leaves the recorded timeline.
     let mut replayable = true;
+    let mut recorded_until = None;
+    let mut saved = false;
 
     let sdl = sdl3::init().map_err(|e| e.to_string())?;
     let video = sdl.video().map_err(|e| e.to_string())?;
-    let audio = sdl.audio().map_err(|e| e.to_string())?;
+    // Without sound output the diagnostic still runs: video, input, state and
+    // --audio-dump do not need it.
+    let audio = sdl
+        .audio()
+        .inspect_err(|e| eprintln!("no audio output ({e}); continuing without sound"))
+        .ok();
     let window = video
         .window(
             "Pinch64 (M1 direct-load diagnostic)",
@@ -151,7 +168,11 @@ fn run(options: &Options) -> Result<(), String> {
     let creator = canvas.texture_creator();
     let mut texture = None;
     let mut pixels = Vec::new();
-    let mut sound = Sound::default();
+    let mut sound = Sound {
+        // A missing audio subsystem was reported above.
+        reported: audio.is_none(),
+        ..Sound::default()
+    };
     if let Some(path) = &options.audio_dump {
         let file = std::fs::File::create(path)
             .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
@@ -163,7 +184,6 @@ fn run(options: &Options) -> Result<(), String> {
     let mut reported = Reported::default();
     let mut fields = start.field();
     let mut run = 0u64;
-    let mut presented = None;
 
     'fields: loop {
         for event in pump.poll_iter() {
@@ -181,6 +201,7 @@ fn run(options: &Options) -> Result<(), String> {
                     let changed = command(key, &mut session, &mut slot, options, &mut sound);
                     if changed && replayable && (options.record.is_some() || trace.is_some()) {
                         replayable = false;
+                        recorded_until = Some(fields);
                         eprintln!(
                             "reset or state load: the recording and trace stop before field {fields}"
                         );
@@ -189,8 +210,15 @@ fn run(options: &Options) -> Result<(), String> {
                 _ => {}
             }
         }
+        if let Some(end) = script.as_ref().and_then(script::Script::end)
+            && fields >= end
+        {
+            eprintln!("the input script ends before field {end}");
+            break;
+        }
         if options.save_state_at == Some(fields) {
             save_state(&session, options)?;
+            saved = true;
         }
         let state = match &script {
             Some(script) => script.state_at(fields),
@@ -214,12 +242,15 @@ fn run(options: &Options) -> Result<(), String> {
                 reported.audio_gap = true;
                 eprintln!("guest audio capture was incomplete: delivering what was captured");
             }
-            sound.play(&audio, batch)?;
+            sound.play(audio.as_ref(), batch)?;
         }
+        // The field's new scanout, for the trace; the window keeps showing
+        // the last one when there is none.
+        let mut scanout = None;
         match session.video() {
             Ok(Some(frame)) => {
                 host::to_xrgb8888(frame, &mut pixels);
-                presented = Some((frame.width, frame.height));
+                scanout = Some((frame.width, frame.height));
                 let size = (u32::from(frame.width), u32::from(frame.height));
                 if texture.as_ref().is_none_or(|(_, current)| *current != size) {
                     let mut created = creator
@@ -252,7 +283,7 @@ fn run(options: &Options) -> Result<(), String> {
             let line = host::trace_line(
                 fields,
                 &session.machine().state_digest(),
-                presented.map(|(width, height)| (width, height, pixels.as_slice())),
+                scanout.map(|(width, height)| (width, height, pixels.as_slice())),
                 batch.as_ref().map_or(&[][..], |batch| &batch.samples),
             );
             writeln!(trace, "{line}").map_err(|e| format!("cannot write the trace: {e}"))?;
@@ -273,8 +304,9 @@ fn run(options: &Options) -> Result<(), String> {
             pacer.wait();
         }
     }
-    if options.save_state_at == Some(fields) {
+    if options.save_state_at == Some(fields) && !saved {
         save_state(&session, options)?;
+        saved = true;
     }
     if let Some(trace) = &mut trace {
         trace
@@ -283,18 +315,25 @@ fn run(options: &Options) -> Result<(), String> {
     }
     sound.drain_if(options.frames.is_some())?;
     if let Some(path) = &options.record {
-        std::fs::write(path, recorder.text())
+        std::fs::write(path, recorder.finish(recorded_until.unwrap_or(fields)))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     if options.screenshot.is_some() && options.frames.is_none() {
         eprintln!("--screenshot is only taken with --frames");
+    }
+    if let Some(field) = options.save_state_at
+        && !saved
+    {
+        return Err(format!(
+            "the run ended before field {field}: no state was saved"
+        ));
     }
     Ok(())
 }
 
 fn save_state(session: &Session, options: &Options) -> Result<(), String> {
     let path = options.state.as_ref().expect("clap requires --state");
-    std::fs::write(path, session.save_state())
+    write_state(path, &session.save_state())
         .map_err(|e| format!("cannot save state to {}: {e}", path.display()))
 }
 
@@ -316,7 +355,7 @@ fn command(
         Scancode::F5 => {
             let bytes = session.save_state();
             if let Some(path) = &options.state
-                && let Err(e) = std::fs::write(path, &bytes)
+                && let Err(e) = write_state(path, &bytes)
             {
                 eprintln!("cannot save state to {}: {e}", path.display());
                 return false;
@@ -360,16 +399,27 @@ struct Reported {
     video: bool,
 }
 
+/// Write a state file through a temporary file and a rename, so a failed
+/// write leaves the previous state in place.
+fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let partial = path.with_added_extension("partial");
+    std::fs::write(&partial, bytes)?;
+    std::fs::rename(&partial, path)
+}
+
 /// Host audio output. Opened when the guest first produces PCM, at the guest's
 /// own rate rounded to whole hertz; SDL converts to the device format.
 #[derive(Default)]
 struct Sound {
-    stream: Option<(AudioStreamOwner, (u32, u16))>,
+    /// The output stream for the guest rate, or `None` at that rate if the
+    /// host could not open one.
+    stream: Option<(Option<AudioStreamOwner>, (u32, u16))>,
     dump: Option<std::io::BufWriter<std::fs::File>>,
+    reported: bool,
 }
 
 impl Sound {
-    fn play(&mut self, audio: &AudioSubsystem, batch: &AudioBatch) -> Result<(), String> {
+    fn play(&mut self, audio: Option<&AudioSubsystem>, batch: &AudioBatch) -> Result<(), String> {
         if batch.samples.is_empty() {
             return Ok(());
         }
@@ -385,11 +435,23 @@ impl Sound {
                 channels: Some(2),
                 format: Some(AudioFormat::s16_sys()),
             };
-            let stream = audio
-                .default_playback_device()
-                .open_device_stream(Some(&spec))
-                .map_err(|e| format!("cannot open audio output: {e}"))?;
-            stream.resume().map_err(|e| e.to_string())?;
+            let opened = audio
+                .ok_or_else(|| "no audio subsystem".to_owned())
+                .and_then(|audio| {
+                    let stream = audio
+                        .default_playback_device()
+                        .open_device_stream(Some(&spec))
+                        .map_err(|e| e.to_string())?;
+                    stream.resume().map_err(|e| e.to_string())?;
+                    Ok(stream)
+                });
+            let stream = opened
+                .inspect_err(|e| {
+                    if !std::mem::replace(&mut self.reported, true) {
+                        eprintln!("cannot open audio output ({e}); continuing without sound");
+                    }
+                })
+                .ok();
             self.stream = Some((stream, rate));
         }
         let pcm = batch.samples.as_flattened();
@@ -398,13 +460,15 @@ impl Sound {
             dump.write_all(&bytes)
                 .map_err(|e| format!("cannot write the audio dump: {e}"))?;
         }
-        let (stream, _) = self.stream.as_ref().expect("opened above");
-        stream.put_data_i16(pcm).map_err(|e| e.to_string())
+        match &self.stream {
+            Some((Some(stream), _)) => stream.put_data_i16(pcm).map_err(|e| e.to_string()),
+            _ => Ok(()),
+        }
     }
 
     /// Drop queued output, so a reset or restore does not play the old timeline.
     fn clear(&mut self) {
-        if let Some((stream, _)) = &self.stream {
+        if let Some((Some(stream), _)) = &self.stream {
             let _ = stream.clear();
         }
     }
@@ -419,7 +483,7 @@ impl Sound {
         if !play_out {
             return Ok(());
         }
-        let Some((stream, _)) = &self.stream else {
+        let Some((Some(stream), _)) = &self.stream else {
             return Ok(());
         };
         let _ = stream.flush();

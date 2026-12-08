@@ -10,11 +10,12 @@ pub fn state_size(session: &Session) -> usize {
     session.state_capacity()
 }
 
-/// Write the session's saved-state envelope into a buffer of exactly
-/// [`state_size`] bytes, zero-padded. The envelope is `pinch64-host`'s, so the
-/// desktop adapter's state files hold the same bytes without the padding.
+/// Write the session's saved-state envelope into a buffer of at least
+/// [`state_size`] bytes, zero-padded; libretro refuses only a smaller one. The
+/// envelope is `pinch64-host`'s, so the desktop adapter's state files hold the
+/// same bytes without the padding.
 pub fn save_state(session: &Session, out: &mut [u8]) -> bool {
-    if out.len() != state_size(session) {
+    if out.len() < state_size(session) {
         return false;
     }
     let state = session.save_state();
@@ -142,7 +143,12 @@ mod tests {
         let mut session = Session::load(&program).unwrap();
         let mut state = vec![0xAA; state_size(&session)];
         assert!(save_state(&session, &mut state));
-        assert!(!save_state(&session, &mut state[1..]), "wrong buffer size");
+        assert!(!save_state(&session, &mut state[1..]), "smaller buffer");
+        // libretro.h: serialize fails only if the buffer is smaller.
+        let mut larger = vec![0xAA; state_size(&session) + 16];
+        assert!(save_state(&session, &mut larger), "larger buffer");
+        assert!(larger[state.len()..].iter().all(|&byte| byte == 0));
+        assert!(restore_state(&mut session, &larger));
         let envelope = session.save_state();
         assert_eq!(&state[..envelope.len()], envelope.as_slice());
         assert!(state[envelope.len()..].iter().all(|&byte| byte == 0));

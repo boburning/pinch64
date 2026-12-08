@@ -104,10 +104,48 @@ fn fixture_inputs_reach_the_window_and_the_audio_stream() {
     // SDL's disk driver wrote its (resampled) device output.
     assert!(std::fs::metadata(&disk).unwrap().len() > 0);
     // The recording names the program (the README's SHA-256 of program.bin)
-    // and a fresh start, then reproduces the script.
+    // and a fresh start, then reproduces the script and ends after the six fields run.
     assert_eq!(
         std::fs::read_to_string(&record).unwrap(),
         "program 7666cb24626b25b80eff4ce7c6c172fe33a4c1d123d295f0fa9076ddb6f53040\n\
-         start fresh\n0 0x8800 32 -16\n1 0x4021 0 127\n"
+         start fresh\n0 0x8800 32 -16\n1 0x4021 0 127\nend 6\n"
+    );
+}
+
+#[test]
+fn the_diagnostic_runs_without_an_audio_output() {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("desktop-silent");
+    std::fs::create_dir_all(&out).unwrap();
+    let pcm = out.join("pcm.raw");
+    // An audio driver SDL does not have: no output can be opened.
+    let output = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+        .env("SDL_VIDEO_DRIVER", "offscreen")
+        .env("SDL_AUDIO_DRIVER", "pinch64-no-such-driver")
+        .args([
+            "--scale",
+            "1",
+            "--frames",
+            "4",
+            "--no-pacing",
+            "--audio-dump",
+        ])
+        .arg(&pcm)
+        .arg(repo().join("cases/m1-input-video-audio/program.bin"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr.matches("continuing without sound").count(),
+        1,
+        "{stderr}"
+    );
+    // The guest PCM is still captured: whole stereo frames of the README's
+    // square wave, starting high.
+    let pcm = std::fs::read(&pcm).unwrap();
+    assert!(pcm.len() >= 1024 * 4);
+    assert_eq!(
+        &pcm[..4],
+        [4096_i16.to_le_bytes(), 2048_i16.to_le_bytes()].concat()
     );
 }

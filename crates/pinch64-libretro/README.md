@@ -10,11 +10,11 @@ This crate only translates between the core and libretro callbacks:
 | libretro | Adapter behaviour |
 | --- | --- |
 | `retro_load_game` | Direct-loads the content bytes as a diagnostic program at RDRAM `0x1000`, entry `0xFFFFFFFF_A0001000` (`cases/m1-input-video-audio`'s environment). Loading is labelled as a diagnostic, not cartridge boot. |
-| `retro_run` | Polls input once, holds it on controller port 1, and runs the guest to the next field boundary. It then passes guest PCM through and presents the latest scanout. |
-| Video | Big-endian RGBA5551 is expanded to `RETRO_PIXEL_FORMAT_XRGB8888` by bit replication, and alpha is dropped. Every run presents a frame: the previous one again when there is no new scanout, or black before the first. The maximum size starts at 640×480. Before presenting a larger scanout, the core announces a maximum that fits it with `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`; if the frontend refuses, such frames are not presented, and this is logged once. |
-| Audio | Guest stereo PCM goes through `audio_sample_batch` unresampled. The guest rate (`clock_hz / clocks_per_sample`) is announced with `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO` once audio arrives. Before that, `retro_get_system_av_info` reports a provisional 32 kHz. |
+| `retro_run` | Polls input once, holds it on controller port 1, and runs the guest to the next field boundary. It then passes guest PCM through and presents the latest scanout. A guest that stops for any other reason (a fault, or a field that does not finish) is logged once and keeps presenting its last frame until reset or a state load. |
+| Video | Big-endian RGBA5551 is expanded to `RETRO_PIXEL_FORMAT_XRGB8888` by bit replication, and alpha is dropped. Every run presents a frame. Without a new scanout, a frontend that accepts dupes (`RETRO_ENVIRONMENT_GET_CAN_DUPE`) gets a dupe (a null frame); otherwise the previous frame is passed again, or black before the first. The maximum size starts at 640×480. Before presenting a larger scanout, the core announces a maximum that fits it with `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`; if the frontend refuses, such frames are not presented (a dupe is passed where allowed), and this is logged once. |
+| Audio | Guest stereo PCM goes through `audio_sample_batch` unresampled, the guest's first halfword as left. The guest rate (`clock_hz / clocks_per_sample`) is announced with `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO` once audio arrives. Before that, `retro_get_system_av_info` reports a provisional 32 kHz. |
 | Input | RetroPad → N64: B→A, Y→B, L2→Z, Start, D-pad, L, R. The left stick becomes the signed stick byte (Y inverted). The right stick past half deflection gives the C buttons. Input descriptors are announced. |
-| `retro_serialize*` | Fixed size per loaded content: `pinch64-host`'s state envelope (an 8-byte magic, the loaded program's SHA-256, a little-endian `u32` length, the core's `m1_snapshot_bytes`), zero-padded to its capacity. Restore rejects state saved from another program, bad magic, oversize lengths, non-zero padding and core-rejected snapshots, without changing the session. A desktop state file for the same program restores too. |
+| `retro_serialize*` | Fixed size per loaded content (a larger frontend buffer is accepted and zero-filled): `pinch64-host`'s state envelope (an 8-byte magic, the loaded program's SHA-256, a little-endian `u32` length, the core's `m1_snapshot_bytes`), zero-padded to its capacity. Restore rejects state saved from another program, bad magic, oversize lengths, non-zero padding and core-rejected snapshots, without changing the session. A desktop state file for the same program restores too. |
 | `retro_reset` | Reloads the program into a fresh machine. |
 
 Frontends call back into the core from inside callbacks. RetroArch 1.18 calls
@@ -26,7 +26,9 @@ the core this way, and it times out if a lock is held.
 `pinch64-desktop`'s `tests/replay.rs` drives this core through its C entry
 points with a recorded input sequence and compares per-field canonical
 observations with the desktop adapter (M1-05). It covers a fresh replay, a state
-reload in place, and state saved by either adapter restored in the other. In
+reload in place, and state saved by either adapter restored in the other. Its
+frontend accepts dupes, so a field without a new scanout is recorded as such,
+as the desktop trace records it. In
 RetroArch 1.18.0, state saves and loads need `core_info_savestate_bypass` (or a
 core info file declaring save states, which this crate does not ship). Its
 state files wrap this core's buffer in a `RASTATE` `MEM ` block.

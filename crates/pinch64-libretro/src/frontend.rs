@@ -55,15 +55,22 @@ struct Frontend {
     /// The presented frame. `retro_run` moves it out while the frontend reads it.
     pixels: Vec<u32>,
     last_size: Option<(u16, u16)>,
+    /// The frontend accepts a null frame as "present the previous one again"
+    /// (`RETRO_ENVIRONMENT_GET_CAN_DUPE`).
+    can_dupe: bool,
     /// An incomplete guest audio capture was already reported for this content.
     reported_audio_gap: bool,
+    /// A guest halt was reported; cleared when reset or a state load resumes.
+    reported_halt: bool,
 }
 
 static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     session: None,
     pixels: Vec::new(),
     last_size: None,
+    can_dupe: false,
     reported_audio_gap: false,
+    reported_halt: false,
 });
 
 /// Guest audio rate announced to the frontend, packed as
@@ -357,6 +364,7 @@ pub unsafe extern "C" fn retro_reset() {
     let mut state = frontend();
     if let Some(session) = state.session.as_mut() {
         session.reset();
+        state.reported_halt = false;
     }
 }
 
@@ -364,7 +372,7 @@ pub unsafe extern "C" fn retro_reset() {
 pub unsafe extern "C" fn retro_run() {
     let callbacks = *callbacks();
     let pad = read_pad(callbacks.input_poll, callbacks.input_state);
-    let (audio, audio_gap, pixels, (width, height)) = {
+    let (audio, audio_gap, halted, pixels, (width, height), fresh, can_dupe) = {
         let mut guard = frontend();
         let state = &mut *guard;
         let Some(session) = state.session.as_mut() else {
@@ -372,30 +380,52 @@ pub unsafe extern "C" fn retro_run() {
         };
         // A halted guest (a fault or a budget stop outside a field boundary)
         // keeps presenting its last frame; reset or a state load resumes it.
-        let _outcome: FieldOutcome = session.run_field(retro::controller(pad));
+        let outcome = session.run_field(retro::controller(pad));
+        let halted = matches!(outcome, FieldOutcome::Halted(_))
+            && !std::mem::replace(&mut state.reported_halt, true);
         let audio = session.take_audio();
         let audio_gap = audio.as_ref().is_some_and(|batch| batch.incomplete)
             && !std::mem::replace(&mut state.reported_audio_gap, true);
-        match session.video() {
+        let fresh = match session.video() {
             Ok(Some(frame)) => {
                 host::to_xrgb8888(frame, &mut state.pixels);
                 state.last_size = Some((frame.width, frame.height));
+                true
             }
-            // No new scanout: present the previous frame again. Before the
-            // first scanout that is a black frame of the nominal size, because
-            // libretro expects a frame from every `retro_run`.
+            // No new scanout: the previous frame is presented again, as a
+            // dupe where the frontend allows one. Otherwise it is passed
+            // again; before the first scanout that is a black frame of the
+            // nominal size, because libretro expects a frame from every
+            // `retro_run`.
             Ok(None) | Err(VideoError::UnsupportedMode | VideoError::OutsideRam) => {
-                if state.last_size.is_none() {
+                if state.last_size.is_none() && !state.can_dupe {
                     state.pixels.clear();
                     state.pixels.resize((BASE_WIDTH * BASE_HEIGHT) as usize, 0);
                     state.last_size = Some((BASE_WIDTH as u16, BASE_HEIGHT as u16));
                 }
+                false
             }
-        }
-        let size = state.last_size.expect("set above");
-        (audio, audio_gap, std::mem::take(&mut state.pixels), size)
+        };
+        let size = state
+            .last_size
+            .unwrap_or((BASE_WIDTH as u16, BASE_HEIGHT as u16));
+        (
+            audio,
+            audio_gap,
+            halted,
+            std::mem::take(&mut state.pixels),
+            size,
+            fresh,
+            state.can_dupe,
+        )
     };
 
+    if halted {
+        warn(
+            callbacks.log,
+            c"Pinch64: the guest stopped (a fault, or a field that did not finish); reset or a state load resumes it\n",
+        );
+    }
     if audio_gap {
         warn(
             callbacks.log,
@@ -405,30 +435,50 @@ pub unsafe extern "C" fn retro_run() {
     if let Some(batch) = audio {
         submit_audio(callbacks.environment, callbacks.audio_batch, &batch);
     }
-    let fits = match larger_max(announced_max(), (width, height)) {
-        None => true,
-        Some(max) => {
-            let accepted = announce_av(callbacks.environment, announced_rate(), max);
-            if !accepted && !REPORTED_SIZE_REFUSAL.swap(true, Ordering::Relaxed) {
-                warn(
+    // Without a new scanout, a frontend that accepts dupes
+    // (`RETRO_ENVIRONMENT_GET_CAN_DUPE`) gets one instead of the old pixels.
+    let present = fresh || !can_dupe;
+    let fits = present
+        && match larger_max(announced_max(), (width, height)) {
+            None => true,
+            Some(max) => {
+                let accepted = announce_av(callbacks.environment, announced_rate(), max);
+                if !accepted && !REPORTED_SIZE_REFUSAL.swap(true, Ordering::Relaxed) {
+                    warn(
                     callbacks.log,
                     c"Pinch64: the frontend refused a larger maximum frame size; larger frames are not presented\n",
                 );
+                }
+                accepted
             }
-            accepted
-        }
-    };
-    if fits && let Some(video) = callbacks.video {
-        // SAFETY: `pixels` holds width × height XRGB8888 pixels with row pitch
-        // width × 4, and stays alive for the call; the frontend copies it.
-        unsafe {
-            video(
-                pixels.as_ptr().cast(),
-                c_uint::from(width),
-                c_uint::from(height),
-                usize::from(width) * 4,
-            )
         };
+    // The pointer below is read for width × height pixels: checked here
+    // rather than trusted from the frame's producer.
+    let whole = pixels.len() == usize::from(width) * usize::from(height);
+    if let Some(video) = callbacks.video {
+        if present && fits && whole {
+            // SAFETY: `pixels` holds width × height XRGB8888 pixels (checked
+            // above) with row pitch width × 4, and stays alive for the call;
+            // the frontend copies it.
+            unsafe {
+                video(
+                    pixels.as_ptr().cast(),
+                    c_uint::from(width),
+                    c_uint::from(height),
+                    usize::from(width) * 4,
+                )
+            };
+        } else if can_dupe {
+            // SAFETY: a dupe the frontend agreed to; it reads no pixels.
+            unsafe {
+                video(
+                    core::ptr::null(),
+                    c_uint::from(width),
+                    c_uint::from(height),
+                    0,
+                )
+            };
+        }
     }
     frontend().pixels = pixels;
 }
@@ -535,10 +585,15 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     }
     // SAFETY: the frontend passes a readable buffer of `size` bytes (module contract).
     let input = unsafe { core::slice::from_raw_parts(data.cast::<u8>(), size) };
-    frontend()
+    let mut state = frontend();
+    let restored = state
         .session
         .as_mut()
-        .is_some_and(|session| retro::restore_state(session, input))
+        .is_some_and(|session| retro::restore_state(session, input));
+    if restored {
+        state.reported_halt = false;
+    }
+    restored
 }
 
 #[unsafe(no_mangle)]
@@ -583,11 +638,21 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     } {
         callbacks().log = log.log;
     }
+    let mut can_dupe = false;
+    // SAFETY: frontend callback with a writable `bool`.
+    let can_dupe = unsafe {
+        environment(
+            sys::RETRO_ENVIRONMENT_GET_CAN_DUPE,
+            (&raw mut can_dupe).cast(),
+        )
+    } && can_dupe;
     match Session::load(program) {
         Ok(session) => {
             let mut state = frontend();
             state.session = Some(session);
+            state.can_dupe = can_dupe;
             state.reported_audio_gap = false;
+            state.reported_halt = false;
             state.last_size = None;
             announce_rate(None);
             announce_max(None);
@@ -890,6 +955,184 @@ mod tests {
         let (presented, announced) = run_wide_field(false);
         assert_eq!(presented, []);
         assert_eq!(announced, MAX_WIDTH);
+    }
+
+    static CAN_DUPE: AtomicBool = AtomicBool::new(false);
+    /// Per presented frame: whether it was a dupe, its size, and whether
+    /// every pixel was black.
+    static FRAMES: Mutex<Vec<(bool, c_uint, c_uint, bool)>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn dupe_environment(command: c_uint, data: *mut c_void) -> bool {
+        match command {
+            sys::RETRO_ENVIRONMENT_GET_CAN_DUPE => {
+                // SAFETY: the core passes a writable `bool`.
+                unsafe { data.cast::<bool>().write(CAN_DUPE.load(Ordering::SeqCst)) };
+                true
+            }
+            sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT
+            | sys::RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS => true,
+            _ => false,
+        }
+    }
+
+    unsafe extern "C" fn recorded_video(
+        data: *const c_void,
+        width: c_uint,
+        height: c_uint,
+        pitch: usize,
+    ) {
+        let black = !data.is_null() && {
+            // SAFETY: a non-null frame holds `height` rows of `pitch` bytes.
+            let bytes =
+                unsafe { core::slice::from_raw_parts(data.cast::<u8>(), pitch * height as usize) };
+            bytes.iter().all(|&byte| byte == 0)
+        };
+        FRAMES
+            .lock()
+            .unwrap()
+            .push((data.is_null(), width, height, black));
+    }
+
+    /// Run a program that never enables the VI for two fields.
+    fn run_without_scanout(can_dupe: bool) -> Vec<(bool, c_uint, c_uint, bool)> {
+        // idle: beq $0, $0, idle; nop
+        let program: Vec<u8> = [0x1000_ffff_u32, 0]
+            .iter()
+            .flat_map(|w| w.to_be_bytes())
+            .collect();
+        CAN_DUPE.store(can_dupe, Ordering::SeqCst);
+        FRAMES.lock().unwrap().clear();
+        // SAFETY: a single-threaded test frontend calling the entry points in
+        // the documented order with valid arguments.
+        unsafe {
+            retro_set_environment(Some(dupe_environment));
+            retro_set_video_refresh(Some(recorded_video));
+            retro_set_audio_sample_batch(Some(audio));
+            retro_set_input_poll(Some(poll));
+            retro_set_input_state(Some(input));
+            retro_init();
+            let game = sys::retro_game_info {
+                path: core::ptr::null(),
+                data: program.as_ptr().cast(),
+                size: program.len(),
+                meta: core::ptr::null(),
+            };
+            assert!(retro_load_game(&raw const game));
+            retro_run();
+            retro_run();
+            retro_unload_game();
+            retro_deinit();
+        }
+        FRAMES.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn a_field_without_a_new_scanout_is_a_dupe_where_the_frontend_allows_one() {
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(
+            run_without_scanout(true),
+            [(true, BASE_WIDTH, BASE_HEIGHT, false); 2]
+        );
+        // Otherwise libretro still gets a frame each run: black, nominal size.
+        assert_eq!(
+            run_without_scanout(false),
+            [(false, BASE_WIDTH, BASE_HEIGHT, true); 2]
+        );
+    }
+
+    /// Per run: a hash of the presented pixels and of the PCM delivered.
+    static OBSERVED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+    static RUN_PCM: Mutex<Vec<i16>> = Mutex::new(Vec::new());
+
+    fn hash<T: std::hash::Hash>(value: &T) -> u64 {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        BuildHasherDefault::<DefaultHasher>::default().hash_one(value)
+    }
+
+    unsafe extern "C" fn hashing_video(
+        data: *const c_void,
+        width: c_uint,
+        height: c_uint,
+        pitch: usize,
+    ) {
+        assert!(!data.is_null(), "this frontend does not accept dupes");
+        // SAFETY: the core passes `height` rows of `pitch` bytes.
+        let bytes =
+            unsafe { core::slice::from_raw_parts(data.cast::<u8>(), pitch * height as usize) };
+        let pcm = std::mem::take(&mut *RUN_PCM.lock().unwrap());
+        OBSERVED
+            .lock()
+            .unwrap()
+            .push((hash(&(width, height, bytes)), hash(&pcm)));
+    }
+
+    unsafe extern "C" fn collecting_audio(data: *const i16, frames: usize) -> usize {
+        // SAFETY: the core passes `frames` interleaved stereo frames.
+        let samples = unsafe { core::slice::from_raw_parts(data, frames * 2) };
+        RUN_PCM.lock().unwrap().extend_from_slice(samples);
+        frames
+    }
+
+    /// Run the core `fields` times; what each run presented and delivered.
+    fn observe(fields: usize) -> Vec<(u64, u64)> {
+        OBSERVED.lock().unwrap().clear();
+        for _ in 0..fields {
+            // SAFETY: test frontend, content loaded.
+            unsafe { retro_run() };
+        }
+        OBSERVED.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn reset_and_state_load_through_the_entry_points_repeat_the_same_fields() {
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        RUN_PCM.lock().unwrap().clear();
+        // SAFETY: a single-threaded test frontend calling the entry points in
+        // the documented order with valid arguments.
+        unsafe {
+            retro_set_environment(Some(dupe_environment));
+            CAN_DUPE.store(false, Ordering::SeqCst);
+            retro_set_video_refresh(Some(hashing_video));
+            retro_set_audio_sample_batch(Some(collecting_audio));
+            retro_set_input_poll(Some(poll));
+            retro_set_input_state(Some(input));
+            retro_init();
+            let game = sys::retro_game_info {
+                path: core::ptr::null(),
+                data: FIXTURE.as_ptr().cast(),
+                size: FIXTURE.len(),
+                meta: core::ptr::null(),
+            };
+            assert!(retro_load_game(&raw const game));
+        }
+        let fresh = observe(4);
+        // Not vacuous: the fixture delivers PCM, a different stretch of its
+        // square wave each field. (Its picture changes only with input.)
+        assert!(
+            fresh
+                .iter()
+                .all(|(_, pcm)| *pcm != hash(&Vec::<i16>::new()))
+        );
+        assert_ne!(fresh[0].1, fresh[1].1);
+
+        // SAFETY: as above; the state buffer has the size the core asks for.
+        unsafe { retro_reset() };
+        assert_eq!(observe(4), fresh, "after retro_reset");
+
+        // SAFETY: as above.
+        let mut state = vec![0; unsafe { retro_serialize_size() }];
+        unsafe { retro_reset() };
+        observe(1);
+        assert!(unsafe { retro_serialize(state.as_mut_ptr().cast(), state.len()) });
+        let continuation = observe(3);
+        assert_eq!(continuation, fresh[1..], "the continuation of a reset run");
+        assert!(unsafe { retro_unserialize(state.as_ptr().cast(), state.len()) });
+        assert_eq!(observe(3), continuation, "after retro_unserialize");
+        // SAFETY: as above.
+        unsafe {
+            retro_unload_game();
+            retro_deinit();
+        }
     }
 
     #[test]

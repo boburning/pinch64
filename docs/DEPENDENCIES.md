@@ -150,7 +150,10 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   `sdl3` (`MIT`), `sdl3-sys` and `sdl3-src` (`Zlib`) and `rpkg-config` (adds
   `Zlib`).
   The workspace crates are GPL-3.0-or-later by contributor policy. No third-party source is vendored
-  or patched, and no `[patch]` or git source exists.
+  or patched, and no `[patch]` or git source exists. The one derived file is
+  `crates/pinch64-libretro/src/sys.rs`: bindgen declarations generated from the
+  MIT `libretro.h`, with its pinned commit, hash and command in the
+  [libretro crate README](../crates/pinch64-libretro/README.md#pinned-libretro-interface).
 
 ### Policy check
 

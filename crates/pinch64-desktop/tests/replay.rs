@@ -5,7 +5,7 @@
 //! libretro core (through its C entry points, driven here as a frontend would).
 //!
 //! Each adapter writes a trace in `pinch64-host`'s format: per guest field, the
-//! canonical state digest, the presented pixels and the delivered PCM. The
+//! canonical state digest, the new scanout's pixels and the delivered PCM. The
 //! traces must agree field by field, from a fresh load and after restoring state
 //! saved by either adapter into either adapter. The fixture README
 //! (cases/m1-input-video-audio/README.md), not a run, gives the images and the
@@ -123,6 +123,7 @@ const DEVICE_ANALOG: c_uint = 5;
 const INDEX_ANALOG_LEFT: c_uint = 0;
 const INDEX_ANALOG_RIGHT: c_uint = 1;
 const ID_ANALOG_X: c_uint = 0;
+const ENVIRONMENT_GET_CAN_DUPE: c_uint = 3;
 const ENVIRONMENT_SET_PIXEL_FORMAT: c_uint = 10;
 const ENVIRONMENT_SET_INPUT_DESCRIPTORS: c_uint = 11;
 const ENVIRONMENT_SET_SYSTEM_AV_INFO: c_uint = 32;
@@ -138,17 +139,26 @@ static PAD: Mutex<retro::RetroPad> = Mutex::new(retro::RetroPad {
 static VIDEO: Mutex<Option<(u16, u16, Vec<u32>)>> = Mutex::new(None);
 static AUDIO: Mutex<Vec<[i16; 2]>> = Mutex::new(Vec::new());
 
-unsafe extern "C" fn environment(command: c_uint, _data: *mut c_void) -> bool {
-    matches!(
-        command,
+unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
+    match command {
+        ENVIRONMENT_GET_CAN_DUPE => {
+            // SAFETY: the core passes a writable `bool`.
+            unsafe { data.cast::<bool>().write(true) };
+            true
+        }
         ENVIRONMENT_SET_PIXEL_FORMAT
-            | ENVIRONMENT_SET_INPUT_DESCRIPTORS
-            | ENVIRONMENT_SET_SYSTEM_AV_INFO
-    )
+        | ENVIRONMENT_SET_INPUT_DESCRIPTORS
+        | ENVIRONMENT_SET_SYSTEM_AV_INFO => true,
+        _ => false,
+    }
 }
 
+/// Keeps the frame the core presents in a run; a dupe (null frame) or no call
+/// leaves nothing, as the trace records a field without a new scanout.
 unsafe extern "C" fn video(data: *const c_void, width: c_uint, height: c_uint, pitch: usize) {
-    assert!(!data.is_null(), "the core presents a frame every run");
+    if data.is_null() {
+        return;
+    }
     let (width, height) = (width as usize, height as usize);
     let mut pixels = Vec::with_capacity(width * height);
     for row in 0..height {
@@ -340,13 +350,14 @@ fn a_recorded_sequence_replays_identically_through_both_adapters() {
     assert_eq!(
         recording,
         format!(
-            "program {}\nstart fresh\n{INPUT}",
+            "program {}\nstart fresh\n{INPUT}end {FIELDS}\n",
             host::sha256_hex(PROGRAM)
         )
     );
+    // Asked for more fields than were recorded, the replay stops at the end.
     let replayed = desktop(
         "desktop-replay",
-        &["--frames", &frames],
+        &["--frames", &(FIELDS + 4).to_string()],
         &[("--input", &recorded)],
     );
     assert_same(&first, &replayed, "desktop recording vs its replay");
@@ -456,10 +467,46 @@ fn state_saved_by_either_adapter_continues_identically_in_both() {
         );
         assert_same(&resumed, &continuation, &format!("{from} state in desktop"));
         // The continuation's recording names its starting state and field.
+        // Both files hold one state: libretro's zero padding is not part of
+        // its identity.
         let recording = std::fs::read_to_string(record).unwrap();
         assert!(recording.contains(&format!(
             "start state {} {SPLIT}\n",
-            host::sha256_hex(state)
+            host::sha256_hex(&desktop_state)
         )));
+        assert!(recording.ends_with(&format!("end {FIELDS}\n")));
     }
+}
+
+#[test]
+fn a_state_save_the_run_does_not_reach_is_an_error() {
+    let state = scratch("unreached.state");
+    let _ = std::fs::remove_file(&state);
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+            .env("SDL_VIDEO_DRIVER", "offscreen")
+            .env("SDL_AUDIO_DRIVER", "dummy")
+            .args(["--scale", "1", "--no-pacing", "--state"])
+            .arg(&state)
+            .args(args)
+            .arg(program_path())
+            .output()
+            .unwrap()
+    };
+    // Beyond the last field run: the boundary before field 5 is never reached.
+    let output = run(&["--frames", "4", "--save-state-at", "5"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("no state was saved"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!state.exists());
+    // The boundary after the last field is reached.
+    assert!(
+        run(&["--frames", "4", "--save-state-at", "4"])
+            .status
+            .success()
+    );
+    assert!(state.exists());
 }
