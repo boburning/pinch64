@@ -40,12 +40,16 @@ fn load(program: &[u32]) -> Machine {
     Machine::load_kernel_test_program(PhysicalAddress(0), VirtualAddress(ENTRY), &image).unwrap()
 }
 
-fn run(machine: &mut Machine, instructions: usize) -> RunReport {
-    machine.run(RunRequest {
+fn request(instructions: usize) -> RunRequest {
+    RunRequest {
         stop_at: None,
         instruction_budget: instructions as u64,
         event_at: None,
-    })
+    }
+}
+
+fn run(machine: &mut Machine, instructions: usize) -> RunReport {
+    machine.run(request(instructions))
 }
 
 #[test]
@@ -64,34 +68,38 @@ fn linked_word_sign_extends_and_conditional_store_uses_its_own_line_after_restor
         0xbd19_0040, // cache Hit_Write_Back_D, $40(t0)
     ];
     let mut machine = load(&[before, after].concat());
-    assert_eq!(
-        run(&mut machine, SETUP.len() + before.len()).exit,
-        ExecutionExit::BudgetExhausted
-    );
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&machine.snapshot());
+    let prefix = request(SETUP.len() + before.len());
+    let reference = machine.run(prefix);
+    assert_eq!(reference.exit, ExecutionExit::BudgetExhausted);
     assert_eq!(
         machine.observe_cpu().register(2),
         Some(0xffff_ffff_89ab_cdef)
     );
     assert_eq!(machine.observe_cpu().register(3), Some(0x201));
     let snapshot = machine.snapshot();
-    let digest = machine.state_digest();
-    for _ in 0..2 {
-        assert_eq!(
-            run(&mut machine, after.len()).exit,
-            ExecutionExit::BudgetExhausted
-        );
-        assert_eq!(machine.observe_cpu().register(5), Some(1));
-        assert_eq!(machine.observe_cpu().register(6), Some(0x2345));
-        assert_eq!(machine.observe_cpu().register(7), Some(0x201));
-        assert_eq!(machine.observe_word(PhysicalAddress(0x2050)), Some(0x2345));
-        assert_eq!(
-            machine.observe_word(PhysicalAddress(0x2010)),
-            Some(0x89ab_cdef)
-        );
-        machine = Machine::new(VirtualAddress(0));
-        machine.restore(&snapshot);
-        assert_eq!(machine.state_digest(), digest);
-    }
+    let mixed_prefix = mixed.run_integer_ir(prefix);
+    assert_eq!(mixed_prefix.run, reference);
+    assert_eq!(mixed.state_digest(), machine.state_digest());
+
+    let reference = run(&mut machine, after.len());
+    assert_eq!(reference.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(machine.observe_cpu().register(5), Some(1));
+    assert_eq!(machine.observe_cpu().register(6), Some(0x2345));
+    assert_eq!(machine.observe_cpu().register(7), Some(0x201));
+    assert_eq!(machine.observe_word(PhysicalAddress(0x2050)), Some(0x2345));
+    assert_eq!(
+        machine.observe_word(PhysicalAddress(0x2010)),
+        Some(0x89ab_cdef)
+    );
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&snapshot);
+    let mixed_suffix = restored.run_integer_ir(request(after.len()));
+    assert_eq!(mixed_suffix.run, reference);
+    assert_eq!(restored.state_digest(), machine.state_digest());
+    assert_eq!(mixed_prefix.ir_retired, mixed_prefix.run.retired);
+    assert_eq!(mixed_suffix.ir_retired, mixed_suffix.run.retired);
 }
 
 #[test]
@@ -118,10 +126,10 @@ fn conditional_doubleword_store_fails_after_eret_without_erasing_lladdr() {
         }
     );
     assert_eq!(first.retired, (SETUP.len() + 1) as u64);
-    assert_eq!(
-        run(&mut machine, 5 + program.len() - 2).exit,
-        ExecutionExit::BudgetExhausted
-    );
+    let checkpoint = machine.snapshot();
+    let suffix = request(5 + program.len() - 2);
+    let reference = machine.run(suffix);
+    assert_eq!(reference.exit, ExecutionExit::BudgetExhausted);
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.register(2), Some(0x89ab_cdef_0123_4567));
     assert_eq!(cpu.register(3), Some(0));
@@ -130,6 +138,12 @@ fn conditional_doubleword_store_fails_after_eret_without_erasing_lladdr() {
     assert_eq!(cpu.register(7), Some(0x89ab_cdef_0123_4567));
     assert_eq!(cpu.register(10), Some(1));
     assert_eq!(machine.observe_word(PhysicalAddress(0x2014)), Some(0x1234));
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&checkpoint);
+    let mixed = restored.run_integer_ir(suffix);
+    assert_eq!(mixed.run, reference);
+    assert_eq!(restored.state_digest(), machine.state_digest());
+    assert_eq!(mixed.ir_retired, mixed.run.retired);
 }
 
 #[test]
@@ -145,8 +159,10 @@ fn failed_conditional_stores_still_prioritize_alignment_faults() {
             ExecutionExit::BudgetExhausted
         );
         let before = machine.observe_cpu();
+        let snapshot = machine.snapshot();
+        let reference = run(&mut machine, 1);
         assert_eq!(
-            run(&mut machine, 1),
+            reference,
             RunReport {
                 exit: ExecutionExit::AddressErrorDelivered {
                     address: VirtualAddress(0xffff_ffff_8000_2010 + offset),
@@ -160,6 +176,10 @@ fn failed_conditional_stores_still_prioritize_alignment_faults() {
             machine.observe_word(PhysicalAddress(0x2010)),
             Some(0x89ab_cdef)
         );
+        let mut restored = Machine::new(VirtualAddress(0));
+        restored.restore(&snapshot);
+        assert_eq!(restored.run_integer_ir(request(1)).run, reference);
+        assert_eq!(restored.state_digest(), machine.state_digest());
     }
 }
 

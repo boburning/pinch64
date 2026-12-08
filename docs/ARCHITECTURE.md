@@ -715,6 +715,7 @@ as in the NEC SC/SCD operation descriptions. The pinned ares and Gopher64
 interpreters test the bit first. LLAddr is writable diagnostic state
 independent of LLBit. The direct profile starts both fields at zero,
 and ERET clears LLBit while retaining LLAddr.
+The reference and integer IR paths use the same linked memory effect.
 
 The pinned Nemu test observes SC succeeding to a different physical
 line from LL. NEC leaves this case undefined. The direct profile

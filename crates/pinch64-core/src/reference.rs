@@ -9,8 +9,8 @@ use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
 use crate::integer_ir::HiLoOperation;
 use crate::integer_ir::{
-    CheckedArithmetic, DataWidth, DoublewordShift, IntegerEffect, IntegerOp, MergeTransfer,
-    direct_jump_target, supported_cache_op,
+    CheckedArithmetic, DataWidth, DoublewordShift, IntegerEffect, IntegerOp, LinkedTransfer,
+    MergeTransfer, direct_jump_target, supported_cache_op,
 };
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
@@ -179,6 +179,11 @@ impl Machine {
                 } => self
                     .store_integer_value(address, width, value)
                     .map(|()| InstructionFlow::Sequential),
+                IntegerEffect::Linked {
+                    register,
+                    address,
+                    transfer,
+                } => self.execute_linked_transfer(address, register, transfer),
                 IntegerEffect::MoveCop0 { gpr, transfer } => {
                     self.execute_cop0_move(instruction, gpr, transfer)
                 }
@@ -472,38 +477,9 @@ impl Machine {
             0x2f if self.cop0.is_some() && supported_cache_op(rt) => {
                 return self.execute_cache(address, rt, unsupported);
             }
-            0x30 | 0x34 if self.cop0.is_some() => {
-                let access = Access::Load;
-                let width = if opcode == 0x30 { 4 } else { 8 };
-                let physical = self.linked_address(address, width, access)?;
-                let line = self.cached_data_line(address, physical, access)?;
-                let value = if width == 4 {
-                    sign_extend_word(u32::from_be_bytes(line.read(physical)))
-                } else {
-                    u64::from_be_bytes(line.read(physical))
-                };
-                let cop0 = self
-                    .cop0
-                    .as_mut()
-                    .expect("linked instruction requires COP0");
-                cop0.ll_addr = physical.0 >> 4;
-                cop0.ll_bit = true;
-                value
-            }
-            0x38 | 0x3c if self.cop0.is_some() => {
-                let access = Access::Store;
-                let width = if opcode == 0x38 { 4 } else { 8 };
-                let physical = self.linked_address(address, width, access)?;
-                let linked = self
-                    .cop0
-                    .as_ref()
-                    .expect("linked instruction requires COP0")
-                    .ll_bit;
-                if linked {
-                    let line = self.cached_data_line(address, physical, access)?;
-                    line.write(physical, &target.to_be_bytes()[8 - width..]);
-                }
-                u64::from(linked)
+            0x30 | 0x34 | 0x38 | 0x3c if self.cop0.is_some() => {
+                let transfer = LinkedTransfer::decode(opcode).expect("decoded linked instruction");
+                return self.execute_linked_transfer(address, rt, transfer);
             }
             0x13 | 0x1c..=0x1f | 0x33 | 0x3b if self.cop0.is_some() => {
                 return Ok(Self::reserved_instruction(instruction));
@@ -1861,6 +1837,51 @@ impl Machine {
             self.ram[range].copy_from_slice(bytes);
         }
         Ok(())
+    }
+
+    fn execute_linked_transfer(
+        &mut self,
+        address: VirtualAddress,
+        register: usize,
+        transfer: LinkedTransfer,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let width = transfer.width();
+        let value = match transfer {
+            LinkedTransfer::LoadWord | LinkedTransfer::LoadDoubleword => {
+                let access = Access::Load;
+                let physical = self.linked_address(address, width, access)?;
+                let line = self.cached_data_line(address, physical, access)?;
+                let value = if width == 4 {
+                    sign_extend_word(u32::from_be_bytes(line.read(physical)))
+                } else {
+                    u64::from_be_bytes(line.read(physical))
+                };
+                let cop0 = self
+                    .cop0
+                    .as_mut()
+                    .expect("linked instruction requires COP0");
+                cop0.ll_addr = physical.0 >> 4;
+                cop0.ll_bit = true;
+                value
+            }
+            LinkedTransfer::StoreWord | LinkedTransfer::StoreDoubleword => {
+                let target = self.cpu.gpr[register];
+                let access = Access::Store;
+                let physical = self.linked_address(address, width, access)?;
+                let linked = self
+                    .cop0
+                    .as_ref()
+                    .expect("linked instruction requires COP0")
+                    .ll_bit;
+                if linked {
+                    let line = self.cached_data_line(address, physical, access)?;
+                    line.write(physical, &target.to_be_bytes()[8 - width..]);
+                }
+                u64::from(linked)
+            }
+        };
+        self.write_register(register, value);
+        Ok(InstructionFlow::Sequential)
     }
 
     fn linked_address(
