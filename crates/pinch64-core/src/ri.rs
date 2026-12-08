@@ -15,9 +15,12 @@ const CURRENT_MODE_AND_VALUE: u32 = 0x80c0_c0c0;
 
 #[derive(Clone, Copy)]
 enum ChipRegister {
+    DeviceType,
     DeviceId,
     Mode,
     RefreshRow,
+    RasInterval,
+    DeviceManufacturer,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -25,6 +28,7 @@ struct Chip {
     device_id: u32,
     mode: u32,
     refresh_row: u32,
+    ras_interval: u32,
 }
 
 impl Chip {
@@ -43,9 +47,12 @@ impl Chip {
 
     fn read(self, register: ChipRegister) -> u32 {
         match register {
+            ChipRegister::DeviceType => 0xb419_0010, // 2 MiB with the ninth bit
             ChipRegister::DeviceId => self.device_id,
             ChipRegister::Mode => self.mode ^ 0xc0c0_c0c0,
             ChipRegister::RefreshRow => self.refresh_row,
+            ChipRegister::RasInterval => self.ras_interval,
+            ChipRegister::DeviceManufacturer => 0x0000_0500, // NEC in bus byte order
         }
     }
 
@@ -55,6 +62,8 @@ impl Chip {
             // SkipValue (bit 28) reads zero.
             ChipRegister::Mode => self.mode = value & 0x6f08_0000,
             ChipRegister::RefreshRow => self.refresh_row = value & 0xfe08_0300,
+            ChipRegister::RasInterval => self.ras_interval = value & 0x1f1f_1f1f,
+            ChipRegister::DeviceType | ChipRegister::DeviceManufacturer => {}
         }
     }
 }
@@ -158,9 +167,12 @@ impl RdramInterface {
             return None;
         }
         match address & 0x3f {
+            0x00 => Some(ChipRegister::DeviceType),
             0x04 => Some(ChipRegister::DeviceId),
             0x0c => Some(ChipRegister::Mode),
             0x14 => Some(ChipRegister::RefreshRow),
+            0x18 => Some(ChipRegister::RasInterval),
+            0x24 => Some(ChipRegister::DeviceManufacturer),
             _ => None,
         }
     }
@@ -178,8 +190,8 @@ impl RdramInterface {
         if physical.0 & 0x0008_0000 != 0 {
             return None; // Broadcast space is write-only.
         }
-        if !upper {
-            return Some(0); // All covered chip registers are odd words.
+        if !upper && physical.0 & 4 != 0 {
+            return Some(0); // Only Upper routes an odd-word read.
         }
         Some(
             self.selected_chip(physical)
@@ -221,6 +233,12 @@ impl RdramInterface {
                 hash.update(chip.device_id.to_be_bytes());
                 hash.update(chip.mode.to_be_bytes());
                 hash.update(chip.refresh_row.to_be_bytes());
+            }
+            if self.chips.iter().any(|chip| chip.ras_interval != 0) {
+                hash.update(b"RIRA\0");
+                for chip in self.chips {
+                    hash.update(chip.ras_interval.to_be_bytes());
+                }
             }
         }
     }
