@@ -55,6 +55,9 @@ struct Frontend {
     /// The presented frame. `retro_run` moves it out while the frontend reads it.
     pixels: Vec<u32>,
     last_size: Option<(u16, u16)>,
+    /// Size of the last frame passed to the frontend, which a dupe repeats.
+    /// It differs from `last_size` after a frame the frontend could not take.
+    presented: Option<(u16, u16)>,
     /// The frontend accepts a null frame as "present the previous one again"
     /// (`RETRO_ENVIRONMENT_GET_CAN_DUPE`).
     can_dupe: bool,
@@ -68,6 +71,7 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     session: None,
     pixels: Vec::new(),
     last_size: None,
+    presented: None,
     can_dupe: false,
     reported_audio_gap: false,
     reported_halt: false,
@@ -304,6 +308,7 @@ pub unsafe extern "C" fn retro_deinit() {
     let mut state = frontend();
     state.session = None;
     state.last_size = None;
+    state.presented = None;
 }
 
 #[unsafe(no_mangle)]
@@ -372,7 +377,7 @@ pub unsafe extern "C" fn retro_reset() {
 pub unsafe extern "C" fn retro_run() {
     let callbacks = *callbacks();
     let pad = read_pad(callbacks.input_poll, callbacks.input_state);
-    let (audio, audio_gap, halted, pixels, (width, height), fresh, can_dupe) = {
+    let (audio, audio_gap, halted, pixels, (width, height), presented, fresh, can_dupe) = {
         let mut guard = frontend();
         let state = &mut *guard;
         let Some(session) = state.session.as_mut() else {
@@ -415,6 +420,7 @@ pub unsafe extern "C" fn retro_run() {
             halted,
             std::mem::take(&mut state.pixels),
             size,
+            state.presented,
             fresh,
             state.can_dupe,
         )
@@ -444,10 +450,7 @@ pub unsafe extern "C" fn retro_run() {
             Some(max) => {
                 let accepted = announce_av(callbacks.environment, announced_rate(), max);
                 if !accepted && !REPORTED_SIZE_REFUSAL.swap(true, Ordering::Relaxed) {
-                    warn(
-                    callbacks.log,
-                    c"Pinch64: the frontend refused a larger maximum frame size; larger frames are not presented\n",
-                );
+                    warn(callbacks.log, SIZE_REFUSED);
                 }
                 accepted
             }
@@ -468,20 +471,27 @@ pub unsafe extern "C" fn retro_run() {
                     usize::from(width) * 4,
                 )
             };
+            frontend().presented = Some((width, height));
         } else if can_dupe {
+            // A dupe repeats the frame the frontend last received, so it
+            // carries that frame's geometry, not a frame it could not take.
+            let (width, height) = presented.unwrap_or((BASE_WIDTH as u16, BASE_HEIGHT as u16));
             // SAFETY: a dupe the frontend agreed to; it reads no pixels.
             unsafe {
                 video(
                     core::ptr::null(),
                     c_uint::from(width),
                     c_uint::from(height),
-                    0,
+                    usize::from(width) * 4,
                 )
             };
         }
     }
     frontend().pixels = pixels;
 }
+
+const SIZE_REFUSED: &core::ffi::CStr =
+    c"Pinch64: the frontend refused a larger maximum frame size; larger frames are not presented\n";
 
 /// One line through the frontend's log interface, if it offered one.
 fn warn(log: sys::retro_log_printf_t, message: &core::ffi::CStr) {
@@ -654,6 +664,7 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
             state.reported_audio_gap = false;
             state.reported_halt = false;
             state.last_size = None;
+            state.presented = None;
             announce_rate(None);
             announce_max(None);
             REPORTED_SIZE_REFUSAL.store(false, Ordering::Relaxed);
@@ -750,6 +761,7 @@ pub unsafe extern "C" fn retro_unload_game() {
     announce_rate(None);
     announce_max(None);
     state.last_size = None;
+    state.presented = None;
 }
 
 #[unsafe(no_mangle)]
@@ -879,8 +891,9 @@ mod tests {
     static ACCEPT_AV_INFO: AtomicBool = AtomicBool::new(true);
     /// The largest maximum width the frontend accepted.
     static ACCEPTED_MAX_WIDTH: AtomicU32 = AtomicU32::new(0);
-    /// Widths of the frames presented, each checked against the accepted maximum.
-    static PRESENTED: Mutex<Vec<(c_uint, c_uint)>> = Mutex::new(Vec::new());
+    /// Per video call: whether it was a dupe, its width and pitch, and the
+    /// accepted maximum width at the time.
+    static PRESENTED: Mutex<Vec<(bool, c_uint, usize, c_uint)>> = Mutex::new(Vec::new());
 
     unsafe extern "C" fn negotiating_environment(command: c_uint, data: *mut c_void) -> bool {
         match command {
@@ -893,6 +906,11 @@ mod tests {
                 }
                 accept
             }
+            sys::RETRO_ENVIRONMENT_GET_CAN_DUPE => {
+                // SAFETY: the core passes a writable `bool`.
+                unsafe { data.cast::<bool>().write(CAN_DUPE.load(Ordering::SeqCst)) };
+                true
+            }
             sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT
             | sys::RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS => true,
             _ => false,
@@ -900,22 +918,28 @@ mod tests {
     }
 
     unsafe extern "C" fn checked_video(
-        _data: *const c_void,
+        data: *const c_void,
         width: c_uint,
         _height: c_uint,
-        _pitch: usize,
+        pitch: usize,
     ) {
-        PRESENTED
-            .lock()
-            .unwrap()
-            .push((width, ACCEPTED_MAX_WIDTH.load(Ordering::SeqCst)));
+        PRESENTED.lock().unwrap().push((
+            data.is_null(),
+            width,
+            pitch,
+            ACCEPTED_MAX_WIDTH.load(Ordering::SeqCst),
+        ));
     }
 
     /// Run the wide program for two fields with a frontend that accepts or
-    /// refuses `SET_SYSTEM_AV_INFO`; the presented widths and their limits.
-    fn run_wide_field(accept: bool) -> (Vec<(c_uint, c_uint)>, c_uint) {
+    /// refuses `SET_SYSTEM_AV_INFO`, with or without dupes; the video calls.
+    fn run_wide_field(
+        accept: bool,
+        can_dupe: bool,
+    ) -> (Vec<(bool, c_uint, usize, c_uint)>, c_uint) {
         let program: Vec<u8> = WIDE_FIELD.iter().flat_map(|w| w.to_be_bytes()).collect();
         ACCEPT_AV_INFO.store(accept, Ordering::SeqCst);
+        CAN_DUPE.store(can_dupe, Ordering::SeqCst);
         ACCEPTED_MAX_WIDTH.store(MAX_WIDTH, Ordering::SeqCst);
         PRESENTED.lock().unwrap().clear();
         // SAFETY: a single-threaded test frontend calling the entry points in
@@ -948,12 +972,21 @@ mod tests {
     #[test]
     fn a_frame_wider_than_announced_is_presented_only_after_the_frontend_accepts() {
         let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
-        let (presented, announced) = run_wide_field(true);
-        assert_eq!(presented, [(800, 800), (800, 800)]);
+        let (presented, announced) = run_wide_field(true, false);
+        assert_eq!(presented, [(false, 800, 3200, 800); 2]);
         assert_eq!(announced, 800);
 
-        let (presented, announced) = run_wide_field(false);
+        let (presented, announced) = run_wide_field(false, false);
         assert_eq!(presented, []);
+        assert_eq!(announced, MAX_WIDTH);
+
+        // Refused, with dupes: the dupe repeats what the frontend last got (here
+        // nothing yet, so the nominal size), never the refused geometry.
+        let (presented, announced) = run_wide_field(false, true);
+        assert_eq!(
+            presented,
+            [(true, BASE_WIDTH, BASE_WIDTH as usize * 4, MAX_WIDTH); 2]
+        );
         assert_eq!(announced, MAX_WIDTH);
     }
 
@@ -1055,7 +1088,12 @@ mod tests {
         height: c_uint,
         pitch: usize,
     ) {
-        assert!(!data.is_null(), "this frontend does not accept dupes");
+        if data.is_null() {
+            // This frontend does not accept dupes: recorded as a frame no
+            // field can match, so the comparison fails instead of aborting.
+            OBSERVED.lock().unwrap().push((0, 0));
+            return;
+        }
         // SAFETY: the core passes `height` rows of `pitch` bytes.
         let bytes =
             unsafe { core::slice::from_raw_parts(data.cast::<u8>(), pitch * height as usize) };
@@ -1115,11 +1153,11 @@ mod tests {
         );
         assert_ne!(fresh[0].1, fresh[1].1);
 
-        // SAFETY: as above; the state buffer has the size the core asks for.
+        // SAFETY: as above.
         unsafe { retro_reset() };
         assert_eq!(observe(4), fresh, "after retro_reset");
 
-        // SAFETY: as above.
+        // SAFETY: as above; the state buffer has the size the core asks for.
         let mut state = vec![0; unsafe { retro_serialize_size() }];
         unsafe { retro_reset() };
         observe(1);

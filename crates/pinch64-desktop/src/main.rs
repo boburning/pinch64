@@ -211,6 +211,8 @@ fn run(options: &Options) -> Result<(), String> {
                     ..
                 } => {
                     let changed = command(key, &mut session, &mut slot, options, &mut sound);
+                    // A reset or restored state resumes a halted guest.
+                    reported.halt &= !changed;
                     if changed
                         && replayable
                         && (options.record.is_some()
