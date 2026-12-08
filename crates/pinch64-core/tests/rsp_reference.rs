@@ -1357,6 +1357,98 @@ fn vco_transfers_sign_extend_and_respect_control_register_aliases() {
 }
 
 #[test]
+fn vector_absolute_saturates_destination_without_clamping_the_accumulator() {
+    // SGI RSP Programmer's Guide pp. 67–68 and nemu64-test VABS
+    // establish the sign-controlled lanes and the distinct minimum edge.
+    let sign = [0xffff, 0x8000, 0, 0x7fff, 0, 1, 0xffff, 1];
+    let operand = [0x8000, 0x7fff, 0xffff, 0x8000, 1, 0xffff, 0, 0x1234];
+    for (element, destination, vector, accumulator) in [
+        (
+            0,
+            1,
+            [0x7fffu16, 0x8001, 0, 0x8000, 0, 0xffff, 0, 0x1234],
+            [0x8000u16, 0x8001, 0, 0x8000, 0, 0xffff, 0, 0x1234],
+        ),
+        (
+            8,
+            2,
+            [0x7fff, 0x7fff, 0, 0x8000, 0, 0x8000, 0x7fff, 0x8000],
+            [0x8000, 0x8000, 0, 0x8000, 0, 0x8000, 0x8000, 0x8000],
+        ),
+    ] {
+        let mut words = Vec::new();
+        for (register, values) in [(1, sign), (2, operand)] {
+            for (lane, value) in values.into_iter().enumerate() {
+                words.extend([0x3401_0000 | value, mtc2(1, register, 2 * lane as u32)]);
+            }
+        }
+        words.extend([
+            0x3401_81a5,
+            0x48c1_0000, // VCO
+            0x3401_8103,
+            0x48c1_0800, // VCC
+            0x3401_00fe,
+            0x48c1_1000, // VCE
+            vector_op(0x13, element, destination, 1, 2),
+        ]);
+        let checkpoint = words.len() as u64;
+        words.extend([
+            vector_op(0x1d, 10, 3, 0, 0),
+            0xe800_2000 | (destination << 16), // sqv vd, 0(zero)
+            0xe803_2001,                       // sqv low accumulator, $10(zero)
+            0x4844_0000,
+            0x4845_0800,
+            0x4846_1000,
+            0xac04_0020,
+            0xac05_0024,
+            0xac06_0028,
+            0x0000_000d,
+        ]);
+        let readback: [u32; 11] =
+            std::array::from_fn(|i| 0x8de0_0000 | ((4 + i as u32) << 16) | (i as u32 * 4));
+        let mut machine = load_with_readback(&words, &readback);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(checkpoint),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: checkpoint
+            }),
+            "selector {element}"
+        );
+        let snapshot = machine.snapshot();
+        for attempt in 0..2 {
+            if attempt == 1 {
+                machine = Machine::new(VirtualAddress(0));
+                machine.restore(&snapshot);
+            }
+            assert_eq!(
+                machine.run_rsp(10),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: 10
+                })
+            );
+            run_cpu(&mut machine, ENTRY + 0x50 + 4 * readback.len() as u64);
+            let cpu = machine.observe_cpu();
+            for (group, lanes) in [vector, accumulator].into_iter().enumerate() {
+                for (pair, [hi, lo]) in lanes.as_chunks::<2>().0.iter().enumerate() {
+                    let word = (u32::from(*hi) << 16) | u32::from(*lo);
+                    assert_eq!(
+                        cpu.register((4 + 4 * group + pair) as u8),
+                        Some(word as i32 as i64 as u64),
+                        "selector {element}, group {group}, pair {pair}"
+                    );
+                }
+            }
+            assert_eq!(cpu.register(12), Some(0xffff_ffff_ffff_81a5));
+            assert_eq!(cpu.register(13), Some(0xffff_ffff_ffff_8103));
+            assert_eq!(cpu.register(14), Some(0xfe));
+        }
+    }
+}
+
+#[test]
 fn vector_add_sub_preserves_carry_borrow_and_unclamped_accumulator() {
     // Pinned nemu64-test vector arithmetic expectations and the
     // paraLLEl-RSP comparator. The packed result is VCO:accumulator-low.
