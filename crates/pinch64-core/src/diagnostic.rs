@@ -283,6 +283,7 @@ impl Machine {
         machine.rsp = Some(Rsp::default());
         machine.pi = Some(Pi::default());
         machine.mi = Some(MipsInterface::default());
+        machine.dp = Some(crate::dp::Dpc::default());
         machine.ri = Some(RdramInterface::default());
         machine
     }
@@ -472,6 +473,9 @@ impl Machine {
         }
         if let Some(ri) = &self.ri {
             ri.hash_state(&mut hash);
+        }
+        if let Some(dp) = &self.dp {
+            dp.hash_state(&mut hash);
         }
         if self.cartridge.is_some() {
             hash.update([u8::from(self.cartridge_si.is_some())]);

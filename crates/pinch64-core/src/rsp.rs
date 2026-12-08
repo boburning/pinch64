@@ -80,6 +80,11 @@ impl Rsp {
     const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
     const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
 
+    /// One RDP command doubleword fetched over XBUS; DMEM addresses wrap.
+    pub(crate) fn dmem_doubleword(&self, address: u32) -> [u8; 8] {
+        self.memory.read_dmem::<8>(address)
+    }
+
     pub(crate) fn read_local_word(&self, address: PhysicalAddress) -> Option<u32> {
         self.halted
             .then(|| self.memory.read_word(address))

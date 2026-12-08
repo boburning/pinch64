@@ -16,6 +16,7 @@ impl MipsInterface {
     pub(crate) const SI_INTERRUPT: u8 = 1 << 1;
     pub(crate) const AI_INTERRUPT: u8 = 1 << 2;
     pub(crate) const PI_INTERRUPT: u8 = 1 << 4;
+    pub(crate) const DP_INTERRUPT: u8 = 1 << 5;
 
     pub(crate) fn read_word(&self, physical: PhysicalAddress, sources: u8) -> Option<u32> {
         match physical.0 & 0xfff0_000f {
@@ -30,7 +31,7 @@ impl MipsInterface {
     pub(crate) fn write_word(&mut self, physical: PhysicalAddress, word: u32) -> bool {
         match physical.0 & 0xfff0_000f {
             0x0430_0000 if word & 0x0600 == 0 => {
-                // ClearDP has no pending source to clear in this reference.
+                // ClearDP (bit 11) is applied to the DPC by the machine.
                 self.repeat_count = word as u8 & 0x7f;
                 if word & 0x100 != 0 {
                     self.repeat = true;
