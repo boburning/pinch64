@@ -100,7 +100,10 @@ impl Machine {
                     .as_mut()
                     .expect("exception instructions require COP0");
                 match exit {
-                    ExecutionExit::Cop0UnusableDelivered => cop0.set_coprocessor_error(0),
+                    ExecutionExit::Cop0UnusableDelivered
+                    | ExecutionExit::FloatingPointExceptionDelivered => {
+                        cop0.set_coprocessor_error(0)
+                    }
                     ExecutionExit::Cop1UnusableDelivered => cop0.set_coprocessor_error(1),
                     ExecutionExit::Cop2UnusableDelivered => cop0.set_coprocessor_error(2),
                     _ => {}
@@ -746,7 +749,27 @@ impl Machine {
                     });
                 }
             }
-            _ => return Err(unsupported),
+            _ => {
+                // Reserve fail-atomic stops for unsupported forms of valid operations.
+                let function = instruction & 63;
+                let unimplemented = match (instruction >> 21) & 31 {
+                    3 | 7 | 9..=15 | 18..=19 | 22..=31 => true,
+                    8 => rt > 3,
+                    16 | 17 => {
+                        !matches!(function, 0..=15 | 0x20 | 0x21 | 0x24 | 0x25 | 0x30..=0x3f)
+                    }
+                    20 | 21 => !matches!(function, 0x20 | 0x21),
+                    _ => false,
+                };
+                if !unimplemented {
+                    return Err(unsupported);
+                }
+                self.cop1.signal_unimplemented();
+                return Ok(InstructionFlow::GeneralException {
+                    code: 15,
+                    exit: ExecutionExit::FloatingPointExceptionDelivered,
+                });
+            }
         }
         Ok(InstructionFlow::Sequential)
     }
