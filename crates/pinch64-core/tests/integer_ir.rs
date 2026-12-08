@@ -232,6 +232,107 @@ fn word_shift_lowering_preserves_reserved_fields_and_portable_restrictions() {
 }
 
 #[test]
+fn runs_full_width_equality_branches_with_both_delay_slot_behaviors() {
+    // MIPS IV, BEQ/BNE/BEQL/BNEL. The unequal source shares the entire low word.
+    const LEFT: u64 = 0x8000_0123_89ab_cdef;
+    const UNEQUAL: u64 = 0x0000_0123_89ab_cdef;
+    for (opcode, rt, right, resume, retirements, expected) in [
+        (0x04, 10, LEFT, Some(28), 1, [0x11, 0]),
+        (0x04, 10, UNEQUAL, Some(24), 2, [0x11, 0x22]),
+        (0x05, 10, LEFT, Some(24), 2, [0x11, 0x22]),
+        (0x05, 10, UNEQUAL, Some(28), 1, [0x11, 0]),
+        (0x14, 10, LEFT, Some(28), 1, [0x11, 0]),
+        (0x14, 10, UNEQUAL, None, 1, [0, 0x22]),
+        (0x15, 10, LEFT, None, 1, [0, 0x22]),
+        (0x15, 10, UNEQUAL, Some(28), 1, [0x11, 0]),
+        (0x14, 9, UNEQUAL, Some(28), 1, [0x11, 0]), // BEQL uses the same register twice
+        (0x15, 9, UNEQUAL, None, 1, [0, 0x22]),     // BNEL uses the same register twice
+    ] {
+        let words = [
+            0x3c08_a000,                               // lui t0, $a000
+            0x3508_1200,                               // ori t0, t0, $1200
+            0xdd09_0000,                               // ld t1, 0(t0)
+            0xdd0a_0008,                               // ld t2, 8(t0)
+            (opcode << 26) | (rt << 16) | 0x0120_0002, // branch t1, t2, +2
+            0x3410_0011,                               // ori s0, zero, $11 in the slot
+            0x3411_0022,                               // ori s1, zero, $22 on the untaken path
+            0x0000_000d,                               // the requested endpoint, before BREAK
+        ];
+        let mut bytes = encode(&words);
+        bytes.resize(0x200, 0);
+        bytes.extend(LEFT.to_be_bytes());
+        bytes.extend(right.to_be_bytes());
+        let mut reference = Machine::load_test_program(LOAD, ENTRY, &bytes).unwrap();
+        let mut ir = Machine::new(VirtualAddress(0));
+        ir.restore(&reference.snapshot());
+        assert_eq!(ir.run_integer_ir(request(4)).run, reference.run(request(4)));
+        let branch = ir.run_integer_ir(request(1));
+        assert_eq!(branch.run, reference.run(request(1)));
+        assert_eq!(branch.run.retired, 1);
+        let cpu = ir.observe_cpu();
+        assert_eq!(
+            cpu.delay_slot,
+            resume.map(|offset| DelaySlot {
+                branch_pc: VirtualAddress(ENTRY.0 + 16),
+                resume_pc: VirtualAddress(ENTRY.0 + offset),
+            })
+        );
+        assert_eq!(
+            cpu.pc,
+            VirtualAddress(ENTRY.0 + if resume.is_some() { 20 } else { 24 })
+        );
+        assert_eq!(ir.state_digest(), reference.state_digest());
+        let mut restored = Machine::new(VirtualAddress(0));
+        restored.restore(&ir.snapshot());
+        let finish = RunRequest {
+            stop_at: Some(VirtualAddress(ENTRY.0 + 28)),
+            ..request(4)
+        };
+        let result = restored.run_integer_ir(finish);
+        assert_eq!(result.run, reference.run(finish));
+        assert_eq!(result.run.exit, ExecutionExit::ReachedPc);
+        assert_eq!(result.run.retired, retirements);
+        assert_eq!(&restored.observe_cpu().registers()[16..18], &expected);
+        assert_eq!(restored.state_digest(), reference.state_digest());
+        assert_eq!(branch.ir_retired, 1, "opcode {opcode:#x}");
+    }
+}
+
+#[test]
+fn backward_branch_preserves_its_pending_slot_on_nested_likely_rejection() {
+    let words = [
+        0x3408_0001, // ori t0, zero, 1
+        0x1000_fffe, // beq zero, zero, -2 back to ENTRY
+        0x5100_0002, // beql t0, zero, +2 (untaken but still a nested branch)
+    ];
+    let mut reference = Machine::load_test_program(LOAD, ENTRY, &encode(&words)).unwrap();
+    let mut ir = Machine::new(VirtualAddress(0));
+    ir.restore(&reference.snapshot());
+    let setup = ir.run_integer_ir(request(2));
+    assert_eq!(setup.run, reference.run(request(2)));
+    assert_eq!(
+        ir.observe_cpu().delay_slot,
+        Some(DelaySlot {
+            branch_pc: VirtualAddress(ENTRY.0 + 4),
+            resume_pc: ENTRY,
+        })
+    );
+    let before = ir.state_digest();
+    let result = ir.run_integer_ir(request(2));
+    assert_eq!(result.run, reference.run(request(2)));
+    assert_eq!(
+        result.run,
+        RunReport {
+            exit: ExecutionExit::UnsupportedInstruction { word: words[2] },
+            retired: 0,
+        }
+    );
+    assert_eq!(result.ir_retired, 0);
+    assert_eq!(ir.state_digest(), before);
+    assert_eq!(setup.ir_retired, 2);
+}
+
+#[test]
 fn compares_execution_across_a_pending_branch_and_a_reference_store() {
     let words = [
         0x3c08_a000, // lui t0, $a000
@@ -255,7 +356,7 @@ fn compares_execution_across_a_pending_branch_and_a_reference_store() {
             retired: 2,
         }
     );
-    assert_eq!(middle.ir_retired, 1);
+    assert_eq!(middle.ir_retired, 2);
     assert_eq!(machine.observe_cpu().pc, slot);
     assert_eq!(
         machine.observe_cpu().delay_slot,
@@ -319,7 +420,7 @@ fn uncovered_encodings_and_precise_exception_fallback_keep_reference_effects() {
             retired: 2,
         }
     );
-    assert_eq!(result.ir_retired, 1);
+    assert_eq!(result.ir_retired, 2);
     assert_eq!(ir.observe_cpu().pc, VirtualAddress(0xffff_ffff_8000_0180));
     assert_eq!(ir.state_digest(), reference.state_digest());
 }
