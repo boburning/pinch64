@@ -1390,7 +1390,9 @@ board with manufacturer and device IDs `0032:00f1`. The explicit
 `load_cartridge_test_program_with_flashram` entry imports caller-owned bytes
 and overrides other save declarations. The explicit EEPROM and SRAM entries
 can override this header too. `cartridge_flashram` exposes committed bytes.
-The command register is at `0x08010000`. With PI DMA idle,
+The command register is at `0x08010000`. An accepted FlashRAM word
+access advances PI_CART_ADDR after its two transferred halfwords when
+the PI is idle. With PI DMA idle,
 aligned uncached word accesses use the selected array, ID, status or
 page-buffer mode. The ID and status word views cover the first 64 KiB.
 PI Domain 2 DMA requires even lengths and eight-byte-aligned RDRAM. It

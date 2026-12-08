@@ -115,6 +115,65 @@ fn flash_identification_and_byte_addressed_array_are_visible_through_pi() {
 }
 
 #[test]
+fn flash_programmed_io_supplies_the_next_pi_dma_source() {
+    let mut program = setup();
+    command(&mut program, 0xf000_0000); // Read Array mode
+    program.extend([
+        0x8d50_0004, // lw s0, PI_CART_ADDR after a write to CIR
+        0x9d02_0000, // lwu v0, first FlashRAM array word
+        0x8d51_0004, // lw s1, PI_CART_ADDR after the array word
+    ]);
+    let after_pio = program.len() as u64;
+
+    load_t3(&mut program, 0x200);
+    program.push(0xad4b_0000); // PI_DRAM_ADDR
+    load_t3(&mut program, 3);
+    program.push(0xad4b_000c); // PI_WR_LEN, without rewriting PI_CART_ADDR
+    // One address phase and two halfwords complete after 78 retirements.
+    program.resize(program.len() + 77, 0);
+    program.push(0x8d52_0004); // lw s2, PI_CART_ADDR after DMA
+    let before_rejected_write = program.len() as u64;
+    program.push(0xad00_0000); // array writes are unsupported outside the command port
+
+    let mut contents = Box::new([0xff; SAVE_BYTES]);
+    contents[..8].copy_from_slice(&[0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef]);
+    let mut machine = load(&program, contents);
+    run(&mut machine, after_pio);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(16), Some(0x0801_0004));
+    assert_eq!(cpu.register(2), Some(0x1234_5678));
+    assert_eq!(cpu.register(17), Some(0x0800_0004));
+    let snapshot = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
+        machine.restore(&snapshot);
+        run(&mut machine, before_rejected_write - after_pio);
+        assert_eq!(machine.observe_cpu().register(18), Some(0x0800_0008));
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x200), 4),
+            Some(&[0x90, 0xab, 0xcd, 0xef][..])
+        );
+        let end = machine.state_digest();
+        assert_eq!(
+            machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget: 1,
+                event_at: None,
+            }),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a800_0000),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), end);
+        assert_eq!(*digest.get_or_insert(end), end);
+    }
+}
+
+#[test]
 fn flash_page_dma_precedes_programming_and_status_survives_restore() {
     let mut program = setup();
     command(&mut program, 0xb400_0000); // Load Byte Page mode
