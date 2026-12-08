@@ -3,7 +3,7 @@
 use crate::{
     Access, VirtualAddress,
     cop0::{Cop0, Cop0Move},
-    cop1::{Cop1Binary, Cop1Condition, Cop1Transfer},
+    cop1::{Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1Unary},
 };
 
 /// A lowered VR4300 instruction. The machine applies any bus operation.
@@ -17,6 +17,11 @@ enum Action {
     CheckedArithmetic {
         output: usize,
         operation: CheckedArithmetic,
+        left: Operand,
+        right: Operand,
+    },
+    ConditionalTrap {
+        condition: usize,
         left: Operand,
         right: Operand,
     },
@@ -52,7 +57,9 @@ enum Action {
         gpr: usize,
         transfer: Cop0Move,
     },
+    ExceptionReturn,
     Cop1Binary(Cop1Binary),
+    Cop1Unary(Cop1Unary),
     Cop1Condition(Cop1Condition),
     HiLo {
         operation: HiLoOperation,
@@ -67,6 +74,12 @@ enum Action {
         transfer: MergeTransfer,
     },
     Cop1Transfer(Cop1Transfer),
+    Cop1Memory {
+        operation: Cop1MemoryOp,
+        register: usize,
+        base: Operand,
+        displacement: i16,
+    },
     Cache {
         base: Operand,
         displacement: i16,
@@ -76,6 +89,11 @@ enum Action {
 
 pub(crate) enum IntegerEffect {
     Sequential,
+    ConditionalTrap {
+        condition: usize,
+        left: u64,
+        right: u64,
+    },
     CheckedArithmetic {
         output: usize,
         value: Option<u64>,
@@ -105,7 +123,9 @@ pub(crate) enum IntegerEffect {
         gpr: usize,
         transfer: Cop0Move,
     },
+    ExceptionReturn,
     Cop1Binary(Cop1Binary),
+    Cop1Unary(Cop1Unary),
     Cop1Condition(Cop1Condition),
     HiLo {
         operation: HiLoOperation,
@@ -119,6 +139,11 @@ pub(crate) enum IntegerEffect {
         transfer: MergeTransfer,
     },
     Cop1Transfer(Cop1Transfer),
+    Cop1Memory {
+        operation: Cop1MemoryOp,
+        register: usize,
+        address: VirtualAddress,
+    },
     Cache {
         address: VirtualAddress,
         operation: usize,
@@ -456,6 +481,13 @@ impl IntegerOp {
                     ),
                 }));
             }
+            0 if has_cop0 && matches!(function, 0x30..=0x34 | 0x36) => {
+                return Some(Self(Action::ConditionalTrap {
+                    condition: (function & 7) as usize,
+                    left: Operand::register(rs),
+                    right: Operand::register(rt),
+                }));
+            }
             0 if shift == 0 => {
                 let operation = match function {
                     0x20 | 0x22 | 0x2c | 0x2e
@@ -494,6 +526,13 @@ impl IntegerOp {
                     operation,
                     Operand::register(rt),
                 )
+            }
+            0x01 if has_cop0 && matches!(rt, 8..=12 | 14) => {
+                return Some(Self(Action::ConditionalTrap {
+                    condition: rt & 7,
+                    left: Operand::register(rs),
+                    right: signed,
+                }));
             }
             0x01 if matches!(rt, 0..=3 | 0x10..=0x13) => {
                 let link = rt & 0x10 != 0;
@@ -568,6 +607,9 @@ impl IntegerOp {
                 }));
             }
             0x10 if cop0.is_some_and(Cop0::cop0_usable) => {
+                if word & Cop0::CO_FUNCTION_MASK == Cop0::ERET {
+                    return Some(Self(Action::ExceptionReturn));
+                }
                 return Some(Self(Action::MoveCop0 {
                     gpr: rt,
                     transfer: Cop0Move::decode(word)?,
@@ -591,7 +633,10 @@ impl IntegerOp {
                 if let Some(condition) = Cop1Condition::decode(word) {
                     return Some(Self(Action::Cop1Condition(condition)));
                 }
-                return Some(Self(Action::Cop1Binary(Cop1Binary::decode(word)?)));
+                if let Some(operation) = Cop1Binary::decode(word) {
+                    return Some(Self(Action::Cop1Binary(operation)));
+                }
+                return Some(Self(Action::Cop1Unary(Cop1Unary::decode(word)?)));
             }
             0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37
                 if !matches!(opcode, 0x27 | 0x37)
@@ -608,6 +653,14 @@ impl IntegerOp {
                         _ => DataWidth::Word,
                     },
                     unsigned: matches!(opcode, 0x24 | 0x25 | 0x27),
+                }));
+            }
+            0x31 | 0x35 | 0x39 | 0x3d if cop0.is_some_and(Cop0::cop1_usable) => {
+                return Some(Self(Action::Cop1Memory {
+                    operation: Cop1MemoryOp::decode(opcode)?,
+                    register: rt,
+                    base: Operand::register(rs),
+                    displacement: immediate as i16,
                 }));
             }
             0x2f if cop0.is_some_and(Cop0::cop0_usable) && supported_cache_op(rt) => {
@@ -666,6 +719,15 @@ impl IntegerOp {
                 output,
                 value: operation.evaluate(left.evaluate(registers), right.evaluate(registers)),
             },
+            Action::ConditionalTrap {
+                condition,
+                left,
+                right,
+            } => IntegerEffect::ConditionalTrap {
+                condition,
+                left: left.evaluate(registers),
+                right: right.evaluate(registers),
+            },
             Action::DirectJump { index, link } => IntegerEffect::Jump {
                 target: direct_jump_target(pc, index),
                 link: link.then_some(31),
@@ -715,7 +777,9 @@ impl IntegerOp {
                 width,
             },
             Action::MoveCop0 { gpr, transfer } => IntegerEffect::MoveCop0 { gpr, transfer },
+            Action::ExceptionReturn => IntegerEffect::ExceptionReturn,
             Action::Cop1Binary(operation) => IntegerEffect::Cop1Binary(operation),
+            Action::Cop1Unary(operation) => IntegerEffect::Cop1Unary(operation),
             Action::Cop1Condition(operation) => IntegerEffect::Cop1Condition(operation),
             Action::HiLo {
                 operation,
@@ -742,6 +806,19 @@ impl IntegerOp {
                 transfer,
             },
             Action::Cop1Transfer(transfer) => IntegerEffect::Cop1Transfer(transfer),
+            Action::Cop1Memory {
+                operation,
+                register,
+                base,
+                displacement,
+            } => IntegerEffect::Cop1Memory {
+                operation,
+                register,
+                address: VirtualAddress(
+                    base.evaluate(registers)
+                        .wrapping_add_signed(i64::from(displacement)),
+                ),
+            },
             Action::Cache {
                 base,
                 displacement,

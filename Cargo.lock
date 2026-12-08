@@ -293,6 +293,7 @@ name = "pinch64-host"
 version = "0.1.0"
 dependencies = [
  "pinch64-core",
+ "pinch64-rdp",
  "sha2",
 ]
 

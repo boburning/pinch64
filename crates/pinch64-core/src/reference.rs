@@ -2,7 +2,9 @@
 
 use crate::cartridge::{CartridgeImage, ParallelSave};
 use crate::cop0::{Cop0, Cop0Move, OperatingMode};
-use crate::cop1::{Cop1, Cop1Binary, Cop1Condition, Cop1Transfer, Cop1TransferKind};
+use crate::cop1::{
+    Cop1, Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1TransferKind, Cop1Unary,
+};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
 use crate::integer_ir::HiLoOperation;
@@ -134,6 +136,11 @@ impl Machine {
             used_ir = true;
             match op.execute(&mut self.cpu.gpr, pc) {
                 IntegerEffect::Sequential => Ok(InstructionFlow::Sequential),
+                IntegerEffect::ConditionalTrap {
+                    condition,
+                    left,
+                    right,
+                } => Ok(Self::conditional_trap(condition, left, right)),
                 IntegerEffect::CheckedArithmetic { output, value } => {
                     Ok(self.write_arithmetic_result(output, value))
                 }
@@ -175,6 +182,11 @@ impl Machine {
                 IntegerEffect::MoveCop0 { gpr, transfer } => {
                     self.execute_cop0_move(instruction, gpr, transfer)
                 }
+                IntegerEffect::ExceptionReturn => {
+                    self.execute_exception_return(ExecutionExit::UnsupportedInstruction {
+                        word: instruction,
+                    })
+                }
                 IntegerEffect::Cop1Binary(operation) => {
                     let full = self
                         .cop0
@@ -182,6 +194,14 @@ impl Machine {
                         .expect("COP1 operations require COP0")
                         .full_fpr_width();
                     Ok(self.execute_cop1_binary(operation, full))
+                }
+                IntegerEffect::Cop1Unary(operation) => {
+                    let full = self
+                        .cop0
+                        .as_ref()
+                        .expect("COP1 operations require COP0")
+                        .full_fpr_width();
+                    Ok(self.execute_cop1_unary(operation, full))
                 }
                 IntegerEffect::Cop1Condition(operation) => self.execute_cop1_condition(
                     operation,
@@ -207,6 +227,11 @@ impl Machine {
                 IntegerEffect::Cop1Transfer(transfer) => {
                     Ok(self.execute_cop1_transfer(instruction, transfer))
                 }
+                IntegerEffect::Cop1Memory {
+                    operation,
+                    register,
+                    address,
+                } => self.execute_cop1_memory(operation, register, address),
                 IntegerEffect::Cache { address, operation } => self.execute_cache(
                     address,
                     operation,
@@ -395,15 +420,20 @@ impl Machine {
                         exit: ExecutionExit::Cop1UnusableDelivered,
                     });
                 }
-                let full = cop0.full_fpr_width();
                 if opcode == 0x11 {
                     if let Some(transfer) = Cop1Transfer::decode(instruction) {
                         return Ok(self.execute_cop1_transfer(instruction, transfer));
                     }
-                    return self.cop1_instruction(instruction, rt, full, unsupported);
+                    return self.cop1_instruction(
+                        instruction,
+                        rt,
+                        cop0.full_fpr_width(),
+                        unsupported,
+                    );
                 }
-                self.cop1_memory(opcode, rt, address, full)?;
-                return Ok(InstructionFlow::Sequential);
+                let operation =
+                    Cop1MemoryOp::decode(opcode).expect("decoded COP1 memory operation");
+                return self.execute_cop1_memory(operation, rt, address);
             }
             0x12 | 0x32 | 0x36 | 0x3a | 0x3e => {
                 return self.cop2_instruction(instruction, rt, unsupported);
@@ -588,14 +618,10 @@ impl Machine {
         }
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
         if instruction & 0x0200_0000 != 0 {
-            // COP0 CO decodes the low function field and ignores bits 24:6.
-            let operation = instruction & 0xfe00_003f;
+            let operation = instruction & Cop0::CO_FUNCTION_MASK;
             return match operation {
                 0x4200_0010 => Ok(Self::reserved_instruction(instruction)), // obsolete RFE
-                0x4200_0018 if self.cpu.delay_slot.is_none() => {
-                    Ok(InstructionFlow::Redirect(cop0.exception_return()))
-                }
-                0x4200_0018 => Err(unsupported),
+                Cop0::ERET => self.execute_exception_return(unsupported),
                 0x4200_0001 | 0x4200_0002 | 0x4200_0006 | 0x4200_0008 => cop0
                     .tlb
                     .execute(operation)
@@ -611,6 +637,17 @@ impl Machine {
             _ => {}
         }
         Err(unsupported)
+    }
+
+    fn execute_exception_return(
+        &mut self,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        if self.cpu.delay_slot.is_some() {
+            return Err(unsupported);
+        }
+        let cop0 = self.cop0.as_mut().expect("ERET requires COP0");
+        Ok(InstructionFlow::Redirect(cop0.exception_return()))
     }
 
     fn cop2_instruction(
@@ -651,6 +688,14 @@ impl Machine {
     }
 
     fn execute_cop1_binary(&mut self, operation: Cop1Binary, full: bool) -> InstructionFlow {
+        if operation.execute(&mut self.cop1, full) {
+            Self::floating_point_exception()
+        } else {
+            InstructionFlow::Sequential
+        }
+    }
+
+    fn execute_cop1_unary(&mut self, operation: Cop1Unary, full: bool) -> InstructionFlow {
         if operation.execute(&mut self.cop1, full) {
             Self::floating_point_exception()
         } else {
@@ -759,108 +804,52 @@ impl Machine {
         if let Some(operation) = Cop1Condition::decode(instruction) {
             return self.execute_cop1_condition(operation, unsupported);
         }
-        let fs = ((instruction >> 11) & 31) as usize;
-        match instruction & 0xffe0_07ff {
-            _ if matches!(instruction & 0xffff_003f, 0x4600_0004 | 0x4620_0004) => {
-                let fd = ((instruction >> 6) & 31) as usize;
-                let single = instruction & 0x0020_0000 == 0;
-                if self.cop1.square_root(fd, fs, full, single) {
-                    return Ok(Self::floating_point_exception());
-                }
+        if let Some(operation) = Cop1Unary::decode(instruction) {
+            return Ok(self.execute_cop1_unary(operation, full));
+        }
+
+        // Preserve fail-atomic stops for unsupported forms of valid operations.
+        let function = instruction & 63;
+        let unimplemented = match (instruction >> 21) & 31 {
+            3 | 7 | 9..=15 | 18..=19 | 22..=31 => true,
+            8 => rt > 3,
+            16 | 17 => !matches!(function, 0..=15 | 0x20 | 0x21 | 0x24 | 0x25 | 0x30..=0x3f),
+            20 | 21 => !matches!(function, 0x20 | 0x21),
+            _ => false,
+        };
+        if !unimplemented {
+            return Err(unsupported);
+        }
+        self.cop1.signal_unimplemented();
+        Ok(Self::floating_point_exception())
+    }
+
+    fn execute_cop1_memory(
+        &mut self,
+        operation: Cop1MemoryOp,
+        ft: usize,
+        address: VirtualAddress,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let full = self
+            .cop0
+            .as_ref()
+            .expect("COP1 requires COP0")
+            .full_fpr_width();
+        match operation {
+            Cop1MemoryOp::LoadWord => {
+                let word = self.read_word(address)?;
+                self.cop1.write_word(ft, full, word);
             }
-            _ if matches!(instruction & 0xffff_003f, 0x4600_0006 | 0x4620_0006) => {
-                let fd = ((instruction >> 6) & 31) as usize;
-                self.cop1.move_register(fd, fs, full);
+            Cop1MemoryOp::LoadDoubleword => {
+                let doubleword = self.read_doubleword(address)?;
+                self.cop1.write_doubleword(ft, full, doubleword);
             }
-            _ if matches!(
-                instruction & 0xffff_003f,
-                0x4600_0005 | 0x4600_0007 | 0x4620_0005 | 0x4620_0007
-            ) =>
-            {
-                let fd = ((instruction >> 6) & 31) as usize;
-                let single = instruction & 0x0020_0000 == 0;
-                let negate = instruction & 2 != 0;
-                if self.cop1.sign_operation(fd, fs, full, single, negate) {
-                    return Ok(Self::floating_point_exception());
-                }
-            }
-            _ if matches!(
-                instruction & 0xffdf_003f,
-                0x4600_0008..=0x4600_000f | 0x4600_0024 | 0x4600_0025
-            ) =>
-            {
-                let fd = ((instruction >> 6) & 31) as usize;
-                let single = instruction & 0x0020_0000 == 0;
-                if self
-                    .cop1
-                    .convert_to_fixed(fd, fs, full, single, instruction & 63)
-                {
-                    return Ok(Self::floating_point_exception());
-                }
-            }
-            _ if instruction & 0xffdf_003e == 0x4680_0020 => {
-                let fd = ((instruction >> 6) & 31) as usize;
-                let long = instruction & 0x0020_0000 != 0;
-                let single = instruction & 1 == 0;
-                if self.cop1.convert_from_fixed(fd, fs, full, long, single) {
-                    return Ok(Self::floating_point_exception());
-                }
-            }
-            _ if instruction & 0xffdf_003e == 0x4600_0020 => {
-                let fd = ((instruction >> 6) & 31) as usize;
-                let source_single = instruction & 0x0020_0000 == 0;
-                let destination_single = instruction & 1 == 0;
-                if self
-                    .cop1
-                    .convert_precision(fd, fs, full, source_single, destination_single)
-                {
-                    return Ok(Self::floating_point_exception());
-                }
-            }
-            _ => {
-                // Reserve fail-atomic stops for unsupported forms of valid operations.
-                let function = instruction & 63;
-                let unimplemented = match (instruction >> 21) & 31 {
-                    3 | 7 | 9..=15 | 18..=19 | 22..=31 => true,
-                    8 => rt > 3,
-                    16 | 17 => {
-                        !matches!(function, 0..=15 | 0x20 | 0x21 | 0x24 | 0x25 | 0x30..=0x3f)
-                    }
-                    20 | 21 => !matches!(function, 0x20 | 0x21),
-                    _ => false,
-                };
-                if !unimplemented {
-                    return Err(unsupported);
-                }
-                self.cop1.signal_unimplemented();
-                return Ok(Self::floating_point_exception());
+            Cop1MemoryOp::StoreWord => self.write_word(address, self.cop1.read_word(ft, full))?,
+            Cop1MemoryOp::StoreDoubleword => {
+                self.write_doubleword(address, self.cop1.read_doubleword(ft, full))?;
             }
         }
         Ok(InstructionFlow::Sequential)
-    }
-
-    fn cop1_memory(
-        &mut self,
-        opcode: u32,
-        ft: usize,
-        address: VirtualAddress,
-        full: bool,
-    ) -> Result<(), ExecutionExit> {
-        match opcode {
-            0x31 => {
-                let word = self.read_word(address)?;
-                self.cop1.write_word(ft, full, word);
-                Ok(())
-            }
-            0x35 => {
-                let doubleword = self.read_doubleword(address)?;
-                self.cop1.write_doubleword(ft, full, doubleword);
-                Ok(())
-            }
-            0x39 => self.write_word(address, self.cop1.read_word(ft, full)),
-            0x3d => self.write_doubleword(address, self.cop1.read_doubleword(ft, full)),
-            _ => unreachable!("decoded COP1 memory operation"),
-        }
     }
 
     fn special(

@@ -1989,6 +1989,43 @@ and [pinned libdragon VI presets](https://github.com/DragonMinded/libdragon/blob
 cases, and `production_ipl3_guest_video_fields_follow_the_destination_clock`
 in `cartridge_ipl3` covers both region clocks after a normal IPL3 boot.
 
+### Cartridge host session
+
+`pinch64_host::CartridgeSession` is the adapters' shared entry to normal
+cartridge play. `boot` authenticates the image and starts the guest's own IPL3
+through `Machine::start_cartridge_ipl3[_with_save]`; image and boot errors,
+including a save whose size does not match the declared board, are returned
+unchanged. Its identity is the core's normalized-image SHA-256, so byte-swapped
+dumps match. `run_field` holds one controller state on port 1 and runs to the
+next field start with `Machine::run_to_field` and at most `CARTRIDGE_FIELD_BUDGET`
+(2,000,000) retirements, longer than any standard field, so a blank VI ends the
+request with `NoField`. Exceptions the guest's own handlers take (interrupts,
+TLB, address, software and coprocessor exceptions) continue inside the request.
+The core charges no time for exception entry, so each machine stop costs the
+request at least one retirement, and consecutive deliveries that retire nothing
+and leave the full state digest unchanged halt with `Halt::Stalled` instead of
+looping. Any other stop halts the session with the machine's exit
+until reset or restore. `take_audio` drains guest PCM, and `save` exposes the
+committed EEPROM, SRAM or FlashRAM bytes for the adapter's single persistence
+owner. `reset` cold-boots the same image with those bytes and gives an attached
+renderer fresh RDP state and no frame. Without a renderer, `snapshot` returns a
+`CartridgeSnapshot` of the machine tagged with the cartridge identity; `restore` refuses another
+cartridge's snapshot or a session with a renderer (`RestoreError`), leaving the
+session unchanged, and otherwise clears any halt.
+
+With the `rdp` feature an attached `Renderer` selects `RdpOutput::Host` before
+the guest first uses the RDP. At each `RdpOutputPending` it copies base RDRAM
+into paraLLEl-RDP, draws the captured commands and completes the submission
+with every changed byte before the guest continues; an incomplete capture or
+renderer error halts. At each field start it copies RDRAM and the 14 VI
+registers and keeps paraLLEl-RDP's scanout as the session frame. Both copies
+move all 4 MiB: simple to verify, not yet measured. Renderer-held state (hidden
+RDRAM bits, TMEM, pipeline) is outside machine snapshots, so a session with a
+renderer offers none. Without a renderer, a guest submission that reaches RDRAM
+halts with the core's unsupported-access exit. `cargo test -p pinch64-host
+--test cartridge`, plus `--features rdp` on a Vulkan device, runs authored
+guests booted through libdragon's compatibility IPL3.
+
 ### M1 direct-load diagnostic
 
 The M1 loader enables the base 4 MiB RDRAM window at physical address zero.
@@ -2053,7 +2090,9 @@ ADDIU, ADDU and SUBU, their doubleword forms, and word and doubleword shifts.
 Checked results go through the common precise overflow path. Doubleword
 shifts use the low six bits of a register count or the immediate count with
 the high bit selected by the extended encoding. Restricted doubleword
-shifts take the reference exception path. The IR folds constant operands
+shifts take the reference exception path. Conditional traps use the same
+signed or unsigned comparisons and precise Cause.Tr entry as reference.
+The IR folds constant operands
 and simplifies logical identities and repeated inputs.
 
 Equality and signed-zero branches, including their covered likely and link
@@ -2070,17 +2109,23 @@ rules as the reference path.
 CPU IR COP1 transfers share the canonical FPR and FCR accesses and their
 effective width and usability checks. An accepted CTC1 write commits
 FCSR before any resulting floating-point exception.
+COP1 memory transfers use the same raw register views, translated bus
+and cache rules in both paths. CU1 is checked before address checks.
 
 COP0 moves through MFC0, DMFC0, MTC0 and DMTC0 use the current register
 state and guest clock before retirement. Cause reads include live interrupt
 inputs. Accepted writes capture the full GPR source in the transfer latch.
 Both execution paths use the same width, privilege and register rules.
+ERET uses the same exception-return effect in both paths, including
+ErrorEPC precedence, live privilege and LLBit clearing.
 
 COP1 ADD, SUB, MUL and DIV at both precisions use the same arithmetic,
 register views, rounding, FCSR effects and precise floating-point exception
 delivery as reference execution. The live CU1 and FR settings govern each use.
 COP1 comparisons update FCSR through the existing predicate path. BC1 reads
 the condition bit at execution and uses the common branch and slot rules.
+COP1 moves, sign operations, square roots and conversions share their
+existing raw register, rounding and floating-point exception effects.
 
 Each lowered instruction uses the common fetch, retirement and event
 boundaries. The reference decoder runs uncovered words through the same

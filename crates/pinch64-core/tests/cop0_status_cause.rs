@@ -249,5 +249,5 @@ fn wide_status_and_cause_route_a_software_interrupt_before_the_next_instruction(
     assert_eq!(machine.observe_cpu().register(3), Some(0x100));
     assert_eq!(machine.observe_cpu().register(2), Some(42));
     assert_eq!(result.ir_retired, 4);
-    assert_eq!(resumed.ir_retired, 3); // ERET still uses reference.
+    assert_eq!(resumed.ir_retired, 4);
 }

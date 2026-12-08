@@ -106,8 +106,9 @@ The [portable development workflow](docs/DEVELOPMENT.md#portable-local-and-cloud
 keeps setup and commands in the repository so local and cloud runners use the
 same checks. CLAUDE.md imports the same shared policy; no provider-specific
 handbook or owner-PC connection is required for ordinary work.
-Substantive changes require an independent non-writing reviewer at explicitly
-requested native high reasoning effort, applicable checks, and a guarded PR merge.
+Substantive changes require [independent technical review](docs/DEVELOPMENT.md#independent-review)
+at a depth proportional to the consequences and uncertainty, applicable checks,
+and a guarded PR merge.
 Testing must establish behavior with independent expectations and reproducible
 failures; arbitrary coverage targets and exhaustive per-PR matrices are excluded.
 

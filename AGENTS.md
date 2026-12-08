@@ -100,14 +100,12 @@ instruction to install everything or expand the current milestone.
 
 ## Delivery and verification
 
-Follow the [development guide](docs/DEVELOPMENT.md) for independent review,
-guarded merging, and continuous-runner cleanup. Every substantive agent-authored
-or materially modified PR needs a fresh, independent, non-writing reviewer at
-explicitly selected native **high reasoning effort**. The reviewer must not have
-helped design or implement the candidate. Record the exact reviewed commit and
-review settings/outcome in the PR. Normative policy changes require review too.
-If the required reviewer/effort is unavailable, retain the merge blocker; do not
-substitute self-review or claim that CI supplies independent review.
+Follow the [review policy](docs/DEVELOPMENT.md#independent-review). Substantive
+changes need independent, non-writing technical review at a depth proportional to
+the consequences and uncertainty. Consequential emulator and policy changes
+default to high effort. Record the exact reviewed commit, settings, and outcome
+in the PR. If the required review is unavailable, keep merge pending. Apply the
+accepted target-branch policy to the candidate, including policy changes.
 
 Use [meaningful behavioral tests](docs/TESTING.md), independent expectations,
 reproducible diagnostics, and focused validation. Do not mirror implementation,
@@ -116,16 +114,12 @@ matrices without a concrete risk. Report actual native execution separately from
 compilation or fallback-only success. Measure performance claims on identified
 workloads; do not invent thresholds before baselines exist.
 
-`Required` checks hygiene, workflows, formatting, lint, the headless build,
-workspace tests, both RDP memory paths on Vulkan, Cargo dependency policy, and
-Renovate configuration when a PR changes it
-([CI contract](docs/DEVELOPMENT.md#ci-and-merge-contract)). Keep it present for
-every PR and reject failed, canceled, missing, or unexpectedly skipped selected
-work.
+Follow the [CI and merge contract](docs/DEVELOPMENT.md#ci-and-merge-contract) for
+`Required`, relevant integration verification, and the guarded squash merge.
 Keep the reviewed head steady during final checks and merge against its exact SHA.
-Confirm the remote merge before disposing of any branch or worktree. Preserve
-evidence, valuable files, and reusable caches; remove only owned disposable
-resources. Report unfinished verification and cleanup separately.
+Confirm the remote merge and follow the
+[post-merge checks and cleanup](docs/DEVELOPMENT.md#complete-a-merged-pr) before
+removing owned disposable resources.
 
 ## Product, cost, and contribution limits
 

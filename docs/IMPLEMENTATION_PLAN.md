@@ -618,7 +618,7 @@ After M0 contracts exist, three workstreams can proceed:
 | Graphics | paraLLEl-RDP integration, existing comparison/capture facilities, VI, dependency tracking | Source-memory versions, guest completion, and snapshot materialization |
 | Host and product | Desktop/Android/libretro, input/audio services, persistence UX, packaging | Core execution/output API and resource rebuilding |
 
-Use one primary implementation/integration agent and an independent reviewer, with temporary specialists for bounded tasks when parallel work is useful. Keep one integration owner for shared contracts; parallel work should not invent competing memory or timing rules. With one implementer, follow the same dependency order serially. Review existing Rust implementations and their tooling where relevant; avoid claiming the new project is the first to use these techniques.
+Use one primary implementation/integration agent and follow the [coordination policy](DEVELOPMENT.md#coordinate-delegated-work). Keep one integration owner for shared contracts and preserve the common memory and timing rules across workstreams. With one implementer, follow the same dependency order serially. Review existing Rust implementations and their tooling where relevant; avoid claiming the new project is the first to use these techniques.
 
 M3 experiments can overlap M2 implementation on already validated subsets. M5 compatibility recording begins when workloads become runnable; it is not postponed until the end.
 
@@ -801,11 +801,9 @@ Keep short documents for the architecture, decisions, test evidence, supported c
 
 Use one authoritative shared agent policy in `AGENTS.md`, with a thin `CLAUDE.md` entry point that loads or directs Claude to it. Verify both agents actually read the shared policy. Keep source-adjacent evidence notes for unusual hardware behavior: observation, provenance, reproducing case, and unresolved assumptions. Avoid divergent copied instruction sets or a separate agent-memory database.
 
-Accept human and AI-assisted contributions under the same responsibility, provenance, review, and evidence expectations. Respect an upstream project's contribution policy when submitting there. Use one primary implementer/integrator and an independent reviewer for critical changes, adding temporary bounded specialists when useful. Distinct models agreeing is not an independent hardware oracle.
+Accept human and AI-assisted contributions under the same responsibility, provenance, review, and evidence expectations. Respect an upstream project's contribution policy when submitting there. The [development guide](DEVELOPMENT.md#independent-review) owns review depth and the review lifecycle. Hardware claims follow the [evidence policy](TESTING.md#evidence-and-independent-expectations).
 
 Implement cohesive behavior changes. Each change explains the problem, resulting behavior, evidence, and any remaining limitation.
-
-Use an independent reviewer for changes to semantics, timing, memory visibility, code generation, GPU synchronization, or snapshot formats. Review should examine the contract and test relevance, not merely style.
 
 Do not make every PR wait for unrelated platform qualification. Broaden checks only for a concrete remaining risk or release requirement.
 

@@ -55,6 +55,98 @@ impl Cop1Binary {
     }
 }
 
+pub(crate) struct Cop1Unary {
+    operation: UnaryOperation,
+    destination: usize,
+    source: usize,
+}
+
+enum UnaryOperation {
+    Move,
+    SquareRoot {
+        single: bool,
+    },
+    Sign {
+        single: bool,
+        negate: bool,
+    },
+    ToFixed {
+        single: bool,
+        function: u32,
+    },
+    FromFixed {
+        long: bool,
+        single: bool,
+    },
+    ConvertPrecision {
+        source_single: bool,
+        destination_single: bool,
+    },
+}
+
+impl Cop1Unary {
+    pub(crate) fn decode(word: u32) -> Option<Self> {
+        let narrow_source = word & 0x0020_0000 == 0;
+        let operation = match word & 0xffdf_003f {
+            0x4600_0004 => UnaryOperation::SquareRoot {
+                single: narrow_source,
+            },
+            0x4600_0006 => UnaryOperation::Move,
+            0x4600_0005 | 0x4600_0007 => UnaryOperation::Sign {
+                single: narrow_source,
+                negate: word & 2 != 0,
+            },
+            0x4600_0008..=0x4600_000f | 0x4600_0024 | 0x4600_0025 => UnaryOperation::ToFixed {
+                single: narrow_source,
+                function: word & 63,
+            },
+            0x4680_0020 | 0x4680_0021 => UnaryOperation::FromFixed {
+                long: !narrow_source,
+                single: word & 1 == 0,
+            },
+            0x4600_0020 | 0x4600_0021 => UnaryOperation::ConvertPrecision {
+                source_single: narrow_source,
+                destination_single: word & 1 == 0,
+            },
+            _ => return None,
+        };
+        Some(Self {
+            operation,
+            destination: ((word >> 6) & 31) as usize,
+            source: ((word >> 11) & 31) as usize,
+        })
+    }
+
+    pub(crate) fn execute(self, cop1: &mut Cop1, full: bool) -> bool {
+        let destination = self.destination;
+        let source = self.source;
+        match self.operation {
+            UnaryOperation::Move => {
+                cop1.move_register(destination, source, full);
+                false
+            }
+            UnaryOperation::SquareRoot { single } => {
+                cop1.square_root(destination, source, full, single)
+            }
+            UnaryOperation::Sign { single, negate } => {
+                cop1.sign_operation(destination, source, full, single, negate)
+            }
+            UnaryOperation::ToFixed { single, function } => {
+                cop1.convert_to_fixed(destination, source, full, single, function)
+            }
+            UnaryOperation::FromFixed { long, single } => {
+                cop1.convert_from_fixed(destination, source, full, long, single)
+            }
+            UnaryOperation::ConvertPrecision {
+                source_single,
+                destination_single,
+            } => {
+                cop1.convert_precision(destination, source, full, source_single, destination_single)
+            }
+        }
+    }
+}
+
 pub(crate) enum Cop1Condition {
     Branch {
         take_when_true: bool,
@@ -89,6 +181,25 @@ impl Cop1Condition {
             single,
             predicate: word & 15,
         })
+    }
+}
+
+pub(crate) enum Cop1MemoryOp {
+    LoadWord,
+    LoadDoubleword,
+    StoreWord,
+    StoreDoubleword,
+}
+
+impl Cop1MemoryOp {
+    pub(crate) fn decode(opcode: u32) -> Option<Self> {
+        match opcode {
+            0x31 => Some(Self::LoadWord),
+            0x35 => Some(Self::LoadDoubleword),
+            0x39 => Some(Self::StoreWord),
+            0x3d => Some(Self::StoreDoubleword),
+            _ => None,
+        }
     }
 }
 

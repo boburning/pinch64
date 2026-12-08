@@ -83,6 +83,10 @@ impl Default for Cop0 {
 }
 
 impl Cop0 {
+    // COP0 CO decodes the low function field and ignores bits 24:6.
+    pub(crate) const CO_FUNCTION_MASK: u32 = 0xfe00_003f;
+    pub(crate) const ERET: u32 = 0x4200_0018;
+
     pub(crate) const BOOTSTRAP_STATUS: u32 = Self::BEV | Self::ERL;
     const BEV: u32 = 1 << 22;
     const IE: u32 = 1;
