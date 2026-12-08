@@ -46,7 +46,8 @@ enum CartridgeAction {
     /// Authenticate and execute a bounded cold IPL3 diagnostic.
     ///
     /// With a stop PC, exit 0 only when that PC is reached. Without a stop
-    /// PC, exit 0 after running the requested budget. Other stops exit 1.
+    /// PC, exit 0 after running the requested budget. With `--until-output`,
+    /// exit 0 only when the text appears. Other stops exit 1.
     Boot {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
@@ -238,7 +239,8 @@ fn boot_cartridge(
     let mut ir_retired = matches!(engine, BootEngine::IntegerIr).then_some(0);
     let mut output = IsViewerOutput::default();
     let mut found_output = false;
-    while report.retired < limits.instruction_budget {
+    // Always issue one request so that a zero budget still checks the stop PC.
+    loop {
         let request = RunRequest {
             stop_at: limits.stop_at,
             instruction_budget: (limits.instruction_budget - report.retired).min(slice),
@@ -255,12 +257,22 @@ fn boot_cartridge(
         report.retired += step.retired;
         report.exit = step.exit;
         let drained = machine.take_is_viewer_output();
-        output.bytes.extend_from_slice(&drained.bytes);
-        output.dropped += drained.dropped;
         if let Some(text) = &limits.until_output {
-            found_output = contains_bytes(&output.bytes, text.as_bytes());
+            // Only the new bytes and an overlap can complete a first match.
+            let overlap = output
+                .bytes
+                .len()
+                .saturating_sub(text.len().saturating_sub(1));
+            output.bytes.extend_from_slice(&drained.bytes);
+            found_output = contains_bytes(&output.bytes[overlap..], text.as_bytes());
+        } else {
+            output.bytes.extend_from_slice(&drained.bytes);
         }
-        if found_output || step.exit != ExecutionExit::BudgetExhausted {
+        output.dropped += drained.dropped;
+        if found_output
+            || step.exit != ExecutionExit::BudgetExhausted
+            || report.retired >= limits.instruction_budget
+        {
             break;
         }
     }

@@ -991,13 +991,16 @@ the same PIO write latch, deadline and cursor rules as a ROM store. Each
 completed bus word stores two halfwords, wrapping within the window. A
 halfword written at offset `0x16` is not stored; it sends that many bytes
 from offset `0x20`, stopping at the window end, to a host output stream.
-Snapshots copy the RAM but do not rewind text already delivered. The core
-keeps up to 1 MiB of undrained text and counts later bytes as dropped.
+Snapshots copy the RAM. Restore leaves the text stream unchanged, drained
+or not, so a replay emits its text again; restoring a snapshot taken without
+the board detaches the board and its stream. The core keeps up to 1 MiB of
+undrained text and counts later bytes as dropped.
 DMA to or from the window stops before effects. The protocol follows the
 [pinned nemu64-test writer](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/isviewer.rs)
 and the [pinned ares board](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/isviewer.cpp).
 The model leaves out the ares read-pointer reset at offset `0x04`, which
-ares itself labels a compatibility workaround. Without the board the
+ares itself labels a compatibility workaround, and stops a count at the
+window end where ares wraps. Neither choice has hardware evidence. Without the board the
 window keeps its unsupported stop.
 
 PI_WR_LEN can read one unpopulated window into RDRAM. The initial

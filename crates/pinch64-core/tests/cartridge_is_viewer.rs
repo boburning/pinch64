@@ -139,3 +139,30 @@ fn the_board_is_a_cold_launch_choice_outside_the_rom() {
         Err(IsViewerAttachError::NoCartridge)
     );
 }
+
+#[test]
+fn restore_leaves_the_text_stream_alone_so_a_replay_sends_again() {
+    let mut machine = machine_running_from_ram(&SEND_HI);
+    let detached = machine.snapshot();
+    machine.attach_is_viewer().unwrap();
+    assert_eq!(run(&mut machine, 3 + 8), ExecutionExit::BudgetExhausted);
+    let pending = machine.snapshot();
+
+    assert_eq!(run(&mut machine, 2), ExecutionExit::BudgetExhausted);
+    machine.restore(&pending);
+    assert_eq!(run(&mut machine, 2), ExecutionExit::BudgetExhausted);
+    assert_eq!(machine.take_is_viewer_output().bytes, b"hi\nhi\n");
+
+    // A snapshot from before the attach has no board and no stream.
+    machine.restore(&pending);
+    assert_eq!(run(&mut machine, 2), ExecutionExit::BudgetExhausted);
+    machine.restore(&detached);
+    assert!(machine.take_is_viewer_output().bytes.is_empty());
+    assert_eq!(
+        run(&mut machine, 3 + 10),
+        ExecutionExit::UnsupportedAddress {
+            address: VirtualAddress(0xffff_ffff_b3ff_0020),
+            access: Access::Load,
+        }
+    );
+}

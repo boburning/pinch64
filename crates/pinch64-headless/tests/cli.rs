@@ -343,3 +343,23 @@ fn cartridge_boot_reports_is_viewer_text_and_stops_once_it_appears() {
     assert!(report.get("is_viewer").is_none());
     assert_eq!(report["retired"], 2_500_000);
 }
+
+#[test]
+fn cartridge_boot_with_zero_budget_still_reports_a_stop_at_the_entry() {
+    let fixture = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-boot-zero");
+    std::fs::create_dir_all(&dir).unwrap();
+    let image = dir.join("valid.z64");
+    std::fs::write(&image, fixture).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .args(["cartridge", "boot"])
+        .arg(&image)
+        .args(["--instruction-budget", "0", "--format", "json"])
+        .args(["--stop-at", "0xFFFFFFFFA4000040"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["stop_reason"], "reached_pc");
+    assert_eq!(report["retired"], 0);
+}

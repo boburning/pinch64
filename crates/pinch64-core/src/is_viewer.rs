@@ -3,11 +3,13 @@
 //! Optional IS-Viewer 64 development-cartridge text port.
 //!
 //! The board exposes 64 KiB of RAM in the PI window `0x13FF0000–0x13FFFFFF`.
-//! A halfword store to offset `0x16` does not reach the RAM. It emits that
-//! many bytes from the buffer at offset `0x20`. Guest software such as
+//! A PI bus halfword at offset `0x16`, such as the low half of a CPU word
+//! store to `0x14`, does not reach the RAM. It emits that many bytes from
+//! the buffer at offset `0x20`, stopping at the window end. Guest software such as
 //! libdragon and nemu64-test writes the text with word stores and then the
 //! byte count with a word store to offset `0x14`. Guest-visible state is
-//! the RAM; emitted text is a host-delivered stream.
+//! the RAM; emitted text is a host stream that snapshot restore leaves as it
+//! is.
 
 use crate::{Machine, PhysicalAddress};
 use sha2::{Digest, Sha256};

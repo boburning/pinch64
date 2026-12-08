@@ -445,8 +445,9 @@ impl Machine {
         self.dcache.clone_from(&snapshot.dcache);
         self.cartridge.clone_from(&snapshot.cartridge);
         self.cartridge_save.clone_from(&snapshot.cartridge_save);
-        // Emitted IS-Viewer text was already delivered to the host; only
-        // the board's RAM is guest state.
+        // Only the board's RAM is guest state. Restore leaves the emitted
+        // text stream as it is, drained or not; a snapshot without the
+        // board detaches it together with its stream.
         match &snapshot.is_viewer_ram {
             None => self.is_viewer = None,
             Some(ram) => self
