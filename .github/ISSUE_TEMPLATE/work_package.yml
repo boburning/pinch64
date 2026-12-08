@@ -1,6 +1,5 @@
 name: Work package or proposal
 description: Scope a cohesive change with dependencies, acceptance, and evidence.
-labels: [enhancement]
 body:
   - type: textarea
     id: purpose

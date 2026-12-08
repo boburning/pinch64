@@ -20,7 +20,9 @@ dependencies, and status. Keep stable work-package IDs and explicit acceptance
 when [grouping delivery](docs/DEVELOPMENT.md#work-tracking-and-integration).
 Follow the [slice claim workflow](docs/DEVELOPMENT.md#claim-and-hand-off-a-slice).
 Triage [dependency updates and alerts](docs/DEPENDENCIES.md#updates-and-verification)
-as part of normal work. Check supported capabilities before adding a
+as part of normal work. Classify issues and request status moves under the
+[label policy](docs/DEVELOPMENT.md#labels-and-issue-metadata). Check supported
+capabilities before adding a
 [dependency or reusable mechanism](docs/DEPENDENCIES.md#agent-workflow).
 
 ## Architecture and evidence
