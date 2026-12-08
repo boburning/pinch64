@@ -17,6 +17,7 @@ mod icache;
 mod ipl2_checksum;
 mod m1;
 mod machine;
+mod mi;
 mod pi;
 mod reference;
 mod rsp;

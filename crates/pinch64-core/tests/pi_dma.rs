@@ -30,14 +30,16 @@ const START: [u32; 16] = [
 ];
 
 fn fixture(words: &[u32]) -> Machine {
-    let mut image = vec![0; PAYLOAD_START + DMA_BYTES];
+    fixture_with_payload(words, &(0..DMA_BYTES as u8).collect::<Vec<_>>())
+}
+
+fn fixture_with_payload(words: &[u32], payload: &[u8]) -> Machine {
+    let mut image = vec![0; PAYLOAD_START + payload.len()];
     image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
     for (bytes, word) in image[0x1000..].as_chunks_mut::<4>().0.iter_mut().zip(words) {
         *bytes = word.to_be_bytes();
     }
-    for (byte, value) in image[PAYLOAD_START..].iter_mut().zip(0..) {
-        *byte = value;
-    }
+    image[PAYLOAD_START..].copy_from_slice(payload);
     Machine::load_cartridge_test_program(
         CartridgeImage::from_bytes(image).unwrap(),
         VirtualAddress(ENTRY),
@@ -250,5 +252,191 @@ fn unsupported_dma_requests_exit_before_arming_or_publishing() {
             }
         );
         assert_eq!(machine.state_digest(), before);
+    }
+}
+
+fn fixture_with_interrupt_handler(words: &[u32]) -> Machine {
+    let handler: [u32; 8] = [
+        0x4010_6800, // mfc0 s0, Cause
+        0x4011_7000, // mfc0 s1, EPC
+        0x3409_0002, // ori t1, zero, 2
+        0xad09_0010, // sw t1, PI_STATUS(t0), acknowledge the PI interrupt
+        0x8d52_0008, // lw s2, MI_INTERRUPT(t2)
+        0x4013_6800, // mfc0 s3, Cause
+        0x4200_0018, // eret
+        0,
+    ];
+    let payload: Vec<_> = handler.into_iter().flat_map(u32::to_be_bytes).collect();
+    fixture_with_payload(words, &payload)
+}
+
+#[test]
+fn pi_completion_can_unmask_into_the_installed_guest_handler_and_replay() {
+    // N64brew MI (rev 5753) gives PI its own source bit, independent of
+    // the mask. The mask gates CPU Int0 (Cause.IP2, NEC §6.3.6).
+    // This guest installs the actual handler through PI before unmasking.
+    let mut start = START;
+    start[9] = 0x3409_0180; // ori t1, zero, $180 (BEV-clear general vector)
+    start[14] = 0x3409_001f; // ori t1, zero, 31 (32 bytes)
+    let before = [
+        &[
+            0x3409_0401, // ori t1, zero, $401 (IM2 | IE)
+            0x4089_6000, // mtc0 t1, Status
+            0,
+        ],
+        start.as_slice(),
+        &[
+            0x3c0a_a430, // lui t2, $a430
+            0x8d42_0008, // poll: lw v0, MI_INTERRUPT(t2)
+            0x1040_fffe, // beq v0, zero, poll
+            0,
+            0x8d44_000c, // lw a0, MI_MASK(t2)
+            0x4005_6800, // mfc0 a1, Cause
+            0x3409_0200, // ori t1, zero, $200 (enable PI in MI_MASK)
+        ],
+    ]
+    .concat();
+    let unmask_pc = VirtualAddress(ENTRY + 4 * before.len() as u64);
+    let resume_pc = VirtualAddress(unmask_pc.0 + 4);
+    let program = [
+        before.as_slice(),
+        &[
+            0xad49_000c, // sw t1, MI_MASK(t2)
+            0x3403_dead, // ori v1, zero, $dead (resume here after ERET)
+        ],
+    ]
+    .concat();
+    let mut machine = fixture_with_interrupt_handler(&program);
+    let stop = |machine: &mut Machine, pc| {
+        machine.run(RunRequest {
+            stop_at: Some(pc),
+            instruction_budget: 1000,
+            event_at: None,
+        })
+    };
+    assert_eq!(stop(&mut machine, unmask_pc).exit, ExecutionExit::ReachedPc);
+    assert_eq!(
+        machine.observe_word(PhysicalAddress(0x180)).unwrap(),
+        0x4010_6800
+    );
+    assert_eq!(machine.observe_cpu().register(2), Some(0x10));
+    assert_eq!(machine.observe_cpu().register(4), Some(0));
+    assert_eq!(machine.observe_cpu().register(5), Some(0));
+    let snapshot = machine.snapshot();
+    let mut completed_digest = None;
+    for _ in 0..2 {
+        assert_eq!(
+            run(&mut machine, 2),
+            RunReport {
+                exit: ExecutionExit::InterruptDelivered,
+                retired: 1,
+            }
+        );
+        assert_eq!(
+            machine.observe_cpu().pc,
+            VirtualAddress(0xffff_ffff_8000_0180)
+        );
+        assert_eq!(machine.observe_cpu().register(3), Some(0));
+        assert_eq!(
+            stop(&mut machine, resume_pc),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: 7,
+            }
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(16), Some(0x400));
+        assert_eq!(cpu.register(17), Some(resume_pc.0));
+        assert_eq!(cpu.register(18), Some(0));
+        assert_eq!(cpu.register(19), Some(0));
+        complete(&mut machine, 1);
+        assert_eq!(machine.observe_cpu().register(3), Some(0xdead));
+        let digest = machine.state_digest();
+        assert_eq!(*completed_digest.get_or_insert(digest), digest);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+    }
+}
+
+#[test]
+fn mi_interrupt_mask_commands_read_back_from_register_mirrors() {
+    let program = [
+        0x3c0a_a430, // lui t2, $a430
+        0x3409_0aaa, // ori t1, zero, $aaa, set all mask bits
+        0xad49_001c, // sw t1, MI_MASK mirror(t2)
+        0x8d42_000c, // lw v0, MI_MASK(t2)
+        0x3409_0111, // ori t1, zero, $111, clear SP, AI and PI
+        0xad49_000c, // sw t1, MI_MASK(t2)
+        0x8d43_001c, // lw v1, MI_MASK mirror(t2)
+        0x8d44_0018, // lw a0, MI_INTERRUPT mirror(t2)
+    ];
+    let mut machine = fixture(&program);
+    complete(&mut machine, program.len() as u64);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0x3f));
+    assert_eq!(cpu.register(3), Some(0x2a));
+    assert_eq!(cpu.register(4), Some(0));
+}
+
+#[test]
+fn unmasked_pi_completion_interrupts_the_pending_branch_slot() {
+    let setup = [
+        0x3c0a_a430, // lui t2, $a430
+        0x3409_0200, // ori t1, zero, $200 (set PI mask)
+        0xad49_000c, // sw t1, MI_MASK(t2)
+        0x3409_0401, // ori t1, zero, $401 (IM2 | IE)
+        0x4089_6000, // mtc0 t1, Status
+        0,
+    ];
+    let mut start = START;
+    start[9] = 0x3409_0180; // ori t1, zero, $180 (general vector)
+    start[14] = 0x3409_001f; // ori t1, zero, 31 (32 bytes)
+    let program = [
+        setup.as_slice(),
+        start.as_slice(),
+        &[
+            0,
+            0x1000_ffff, // polling branch to itself
+            0,
+        ],
+    ]
+    .concat();
+    let branch_pc = VirtualAddress(ENTRY + (setup.len() + START.len() + 1) as u64 * 4);
+    let mut machine = fixture_with_interrupt_handler(&program);
+    // ceil((79 + 16*23) * 3/2) = 671 ticks. The loop's branch retires
+    // on odd elapsed ticks, so the exception reaches the delay slot.
+    complete(&mut machine, (setup.len() + START.len() - 1) as u64 + 670);
+    assert_eq!(machine.observe_cpu().pc, branch_pc);
+    assert_eq!(machine.observe_word(PhysicalAddress(0x180)), Some(0));
+    for _ in 0..2 {
+        let snapshot = machine.snapshot();
+        assert_eq!(
+            run(&mut machine, 2),
+            RunReport {
+                exit: ExecutionExit::InterruptDelivered,
+                retired: 1,
+            }
+        );
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x180)),
+            Some(0x4010_6800)
+        );
+        assert_eq!(
+            machine.run(RunRequest {
+                stop_at: Some(branch_pc),
+                instruction_budget: 10,
+                event_at: None,
+            }),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: 7,
+            }
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(16), Some(0xffff_ffff_8000_0400));
+        assert_eq!(cpu.register(17), Some(branch_pc.0));
+        assert_eq!(cpu.register(18), Some(0));
+        assert_eq!(cpu.register(19), Some(0xffff_ffff_8000_0000));
+        machine.restore(&snapshot);
     }
 }

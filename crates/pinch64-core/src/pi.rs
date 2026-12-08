@@ -44,6 +44,10 @@ pub(crate) struct Pi {
 }
 
 impl Pi {
+    pub(crate) fn interrupt_pending(&self) -> bool {
+        self.interrupt
+    }
+
     fn offset(physical: PhysicalAddress) -> Option<u32> {
         let address = physical.0;
         if !(0x0460_0000..=0x046f_ffff).contains(&address) || !address.is_multiple_of(4) {

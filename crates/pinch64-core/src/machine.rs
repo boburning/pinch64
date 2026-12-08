@@ -101,6 +101,7 @@ pub struct Machine {
     pub(crate) cartridge: Option<std::sync::Arc<crate::CartridgeImage>>,
     pub(crate) rsp: Option<crate::rsp::Rsp>,
     pub(crate) pi: Option<crate::pi::Pi>,
+    pub(crate) mi: Option<crate::mi::MipsInterface>,
 }
 
 impl Machine {
@@ -130,6 +131,7 @@ impl Machine {
             cartridge: None,
             rsp: None,
             pi: None,
+            mi: None,
         }
     }
 
