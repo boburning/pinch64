@@ -244,10 +244,18 @@ fn cartridge_can_discover_controller_ports_and_eeprom_in_one_frame() {
 
 #[test]
 fn cartridge_controller_poll_samples_at_read_issue_and_restores_the_reply() {
+    for receive_bytes in 1..=4 {
+        check_controller_poll_reply(receive_bytes);
+    }
+}
+
+fn check_controller_poll_reply(receive_bytes: usize) {
     let program = [TRANSFER.as_slice(), &REPEAT_READ].concat();
     let mut machine = Machine::load_cartridge_test_program(cartridge(&program), ENTRY).unwrap();
-    let mut request = [0; 64];
-    request[..8].copy_from_slice(&[1, 4, 1, 0, 0, 0, 0, 0xfe]);
+    let mut request = [0x55; 64];
+    request[..3].copy_from_slice(&[1, 0xc0 | receive_bytes as u8, 1]);
+    let next = 3 + receive_bytes;
+    request[next..next + 7].copy_from_slice(&[1, 3, 0, 0xa1, 0xb2, 0xc3, 0xfe]);
     request[63] = 1;
     write_frame(&mut machine, request);
     assert!(machine.set_controller(ControllerState {
@@ -270,13 +278,21 @@ fn cartridge_controller_poll_samples_at_read_issue_and_restores_the_reply() {
         }));
         run(candidate, 1);
         assert_eq!(
-            candidate.observe_bytes(PhysicalAddress(REPLY + 3), 4),
-            Some(&[0x85, 0x11, 127, 137][..])
+            candidate.observe_bytes(PhysicalAddress(REPLY + 1), 2 + receive_bytes),
+            Some(&[receive_bytes as u8, 1, 0x85, 0x11, 127, 137][..2 + receive_bytes])
+        );
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY + next as u32), 7),
+            Some(&[1, 0x83, 0, 0xa1, 0xb2, 0xc3, 0xfe][..])
         );
         run(candidate, 4);
         assert_eq!(
-            candidate.observe_bytes(PhysicalAddress(REPLY + 3), 4),
-            Some(&[0x20, 0x40, 249, 34][..])
+            candidate.observe_bytes(PhysicalAddress(REPLY + 3), receive_bytes),
+            Some(&[0x20, 0x40, 249, 34][..receive_bytes])
+        );
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY + next as u32), 7),
+            Some(&[1, 0x83, 0, 0xa1, 0xb2, 0xc3, 0xfe][..])
         );
         assert_eq!(
             candidate.last_controller_sample(),
@@ -284,6 +300,36 @@ fn cartridge_controller_poll_samples_at_read_issue_and_restores_the_reply() {
         );
     }
     assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn controller_poll_rejects_reply_sizes_outside_the_wire_response() {
+    for receive_bytes in [0u8, 5] {
+        let mut machine =
+            Machine::load_cartridge_test_program(cartridge(&TRANSFER), ENTRY).unwrap();
+        let mut request = [0x55; 64];
+        request[..3].copy_from_slice(&[1, receive_bytes, 1]);
+        request[3 + usize::from(receive_bytes)] = 0xfe;
+        request[63] = 1;
+        write_frame(&mut machine, request);
+        run(&mut machine, 5);
+        let before = machine.state_digest();
+        assert_eq!(
+            machine.run(RunRequest {
+                instruction_budget: 1,
+                stop_at: None,
+                event_at: None
+            }),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a480_0010),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
 }
 
 #[test]

@@ -430,7 +430,8 @@ impl Si {
             packet[1] &= 0x3f;
             match channel {
                 0 if packet[2] == 1 => {
-                    packet[3..].copy_from_slice(&self.controller.reply());
+                    let reply_bytes = packet.len() - 3;
+                    packet[3..].copy_from_slice(&self.controller.reply()[..reply_bytes]);
                     cartridge.controller_address_error = false;
                     self.sampled_at = Some(time);
                 }
