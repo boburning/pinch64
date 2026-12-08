@@ -112,6 +112,16 @@ fn inspect_cartridge(path: &Path) -> Result<(), String> {
     println!("Header entry {}", result::hex32(header.entry_word));
     println!("Game code {}", result::lower_hex(&header.game_code));
     println!("Version {}", header.version);
+    let checksum = image.ipl2_checksum(0x3f);
+    let check = if checksum == [0xa5, 0x36, 0xc0, 0xf1, 0xd8, 0x59] {
+        "match"
+    } else {
+        "mismatch"
+    };
+    println!(
+        "IPL2 checksum (CIC 6102/7101) {} ({check})",
+        result::lower_hex(&checksum)
+    );
     Ok(())
 }
 

@@ -358,6 +358,26 @@ Hardware measurements remain outstanding.
   FPR and control bits in guest snapshots when their implementation arrives.
 
 
+### IPL2 bootcode checksum
+
+The cartridge inspection path adapts the MIT-licensed
+[jago85/PifChecksum](https://github.com/jago85/PifChecksum/tree/9cceba3b390191a3ffb2251f16aecbe456215409)
+algorithm. Attribution and the license are in `ipl2_checksum.rs`.
+The upstream C CLI matched the documented CIC 6102/7101 value on the
+pinned libdragon compat, dev and prod IPL3 images. GCC's undefined
+behavior sanitizer rejected a rotate encoded with a shift of 32.
+The C implementation also reads one unused word past IPL3 on the final
+iteration. The Rust adaptation uses explicit unsigned rotations, wrapping
+arithmetic and a fixed IPL3 slice. It adds no external build input.
+A scratch C comparison with these behaviors defined produced independent
+fixtures for the normalized image, both IPL3 boundaries and distinct seeds.
+
+[Decompollaborate/ipl3checksum](https://github.com/Decompollaborate/ipl3checksum/tree/b27adddf5f8d474be3aca4deb924ddd87dc2355e)
+uses original bootcode fingerprints and computes cartridge header CRC1/CRC2.
+The library could not identify the pinned libdragon bootcode, and the
+header checksum requires the payload through offset `0x100fff`.
+The six-byte IPL2 check serves a different boot step over the IPL3 area.
+
 ### RSP upstream reuse evaluation
 
 Use the paraLLEl-RSP runner and selected vector helpers as external
