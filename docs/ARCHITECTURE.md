@@ -554,8 +554,8 @@ unmapped kernel aliases. ROM writes, other read widths, and reads outside
 the image within the aperture return explicit unsupported exits. Narrow
 external PI accesses can select different lanes than raw byte indexing,
 and doubleword transactions require separate qualification. This profile
-keeps the retirement coordinate for ordering and leaves PI timing, DMA
-and normal PIF/CIC boot to their own slices.
+uses the retirement coordinate for bus ordering. Normal PIF/CIC boot is
+qualified separately.
 
 The cartridge direct profile supplies the base console's zeroed 4 MiB of
 RDRAM at physical zero. Both unmapped kernel aliases use that storage.
@@ -706,8 +706,34 @@ and the pinned paraLLEl-RSP comparison.
 The cartridge profile also exposes the PI timing fields for domains 1 and 2.
 Aligned word MMIO recognizes their 64-byte register mirrors. Writes retain the
 defined 8/8/4/2-bit fields; readback keeps undefined upper bits zero in this
-test profile. There is no transfer timing effect until the PI transaction
-model is present. DMA and the other PI registers continue to exit unsupported.
+test profile. A word write to PI_WR_LEN starts an aligned Domain 1 DMA
+from the attached ROM to installed RDRAM. PI_CART_ADDR is halfword-aligned,
+PI_DRAM_ADDR must be eight-byte aligned at submission, and the programmed
+length plus one must be even. The entire source and destination ranges are
+checked before a request is accepted. Reverse transfers, non-ROM sources,
+misaligned DMA and in-flight address or length reads exit unsupported.
+
+The PI commits each buffer to physical RDRAM at its modeled completion
+boundary. A buffer is bounded by 128 bytes and the current 2 KiB RDRAM row.
+CPU cache contents are independent of these writes. The nominal bus cost
+uses one address setup of `14 + LAT + 1` RCP clocks at the first address and
+each new `2^(PGS+2)`-byte cartridge page, and `PWD + RLS + 2` clocks per
+halfword. The cumulative deadline uses three half CPU ticks per RCP clock
+and retires each buffer at the first whole tick at or past the deadline.
+This models cartridge bus timing with retirement as the time coordinate.
+RDRAM service time, arbitration and pipeline stalls remain unqualified.
+
+PI_STATUS reports DMA busy until the last write and then raises the local
+completion flag. Idle readback gives the advanced cartridge address, the
+RDRAM address rounded up to eight bytes and 0x7f in PI_WR_LEN. Status bit 1
+acknowledges the local completion flag. A write to another supported register
+while DMA is busy sets an error. Status bit 0 clears the error and cancels
+the pending buffers, retaining committed bytes and the model's last
+committed address cursors. Partial bus address progress and MI interrupt
+routing remain outside this slice. See
+[PI register and buffer behavior](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761),
+[hardware transfer captures](https://github.com/rasky/n64_pi_dma_test/tree/fea460b063f6f3069c67ff8c6c200455f2224db0)
+and the [ares scheduling comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp).
 
 Aligned CPU word loads of MI_VERSION return the common console revision value
 `0x02020102` at physical `0x04300004` and its 16-byte mirrors through
@@ -716,10 +742,10 @@ state. Other MI registers and other forms of access remain unsupported.
 See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
 and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 
-The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
-SP local memory, scalar and vector state, SP status and semaphore, and any
+The in-memory snapshot shares immutable ROM and copies the PI registers and
+pending transfer, mutable SP local memory, scalar and vector state, SP status and semaphore, and any
 pending branch. The fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v22` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v23` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -729,8 +755,12 @@ follow, each as sixteen bytes in guest lane order, then VCO and VCC (BE u16
 each) and VCE (one byte). The divider fields follow with the high result
 (BE u16), a one-byte pending-input flag, and the pending high input
 (BE u16) when the flag is set.
-It appends the eight PI values as individual bytes in
-ascending register address order.
+It appends the eight PI domain values as individual bytes in ascending
+register address order, followed by the DRAM and cartridge address cursors
+(BE u32 each), the completion and error flags (one byte each), and a
+pending-transfer flag. A pending transfer appends remaining and current
+buffer lengths (BE u32 each), the start retirement coordinate, and the
+cumulative deadline in half CPU ticks (BE u64 each).
 
 ### M1 direct-load diagnostic
 

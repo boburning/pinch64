@@ -1,42 +1,172 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::PhysicalAddress;
+use crate::{CartridgeImage, GuestTime, PhysicalAddress};
+use sha2::{Digest, Sha256};
 
-/// Defined timing fields in address order for PI bus domains 1 and 2.
+const BUFFER_BYTES: u32 = 128;
+const RDRAM_ROW_BYTES: u32 = 0x800;
+
+#[derive(Clone, Copy)]
+struct WriteDma {
+    remaining: u32,
+    block: u32,
+    start: GuestTime,
+    half_ticks: u64,
+}
+
+impl WriteDma {
+    fn schedule_block(&mut self, dram: u32, cart: u32, domain: &[u8; 8], first: bool) {
+        let row_remaining = RDRAM_ROW_BYTES - (dram & (RDRAM_ROW_BYTES - 1));
+        self.block = self.remaining.min(BUFFER_BYTES).min(row_remaining);
+
+        let [lat, pwd, pgs, rls, ..] = *domain;
+        let page_shift = u32::from(pgs) + 2;
+        let page_start = cart.is_multiple_of(1 << page_shift);
+        let end = cart + self.block - 2;
+        let pages = (end >> page_shift) - (cart >> page_shift) + u32::from(first || page_start);
+        // Two address strobes, domain latency, then one pulse/release pair
+        // per halfword. RCP clocks are three half CPU ticks.
+        let address_clocks = pages * (14 + u32::from(lat) + 1);
+        let transfer_clocks = (u32::from(pwd) + u32::from(rls) + 2) * (self.block / 2);
+        self.half_ticks += u64::from(address_clocks + transfer_clocks) * 3;
+    }
+}
+
+/// Cartridge PI registers and pending ROM-to-RDRAM transfers.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct PiDomains([u8; 8]);
+pub(crate) struct Pi {
+    domains: [u8; 8],
+    dram: u32,
+    cart: u32,
+    interrupt: bool,
+    error: bool,
+    pending: Option<WriteDma>,
+}
 
-impl PiDomains {
-    fn index(physical: PhysicalAddress) -> Option<usize> {
-        const BASE: u32 = 0x0460_0000;
-        const END: u32 = 0x046f_ffff;
+impl Pi {
+    fn offset(physical: PhysicalAddress) -> Option<u32> {
         let address = physical.0;
-        if !(BASE..=END).contains(&address) {
+        if !(0x0460_0000..=0x046f_ffff).contains(&address) || !address.is_multiple_of(4) {
             return None;
         }
         // N64brew Memory Map rev. 5763 mirrors the 64-byte register unit.
-        let offset = address & 0x3f;
-        if !(0x14..=0x30).contains(&offset) || !offset.is_multiple_of(4) {
-            return None;
-        }
-        Some(((offset - 0x14) / 4) as usize)
+        Some(address & 0x3f)
     }
 
     pub(crate) fn read_word(&self, physical: PhysicalAddress) -> Option<u32> {
-        Some(u32::from(self.0[Self::index(physical)?]))
+        match Self::offset(physical)? {
+            0x00 if self.pending.is_none() => Some(self.dram),
+            0x04 if self.pending.is_none() => Some(self.cart),
+            0x0c if self.pending.is_none() => Some(0x7f),
+            0x10 => Some(
+                u32::from(self.pending.is_some())
+                    | (u32::from(self.error) << 2)
+                    | (u32::from(self.interrupt) << 3),
+            ),
+            offset @ 0x14..=0x30 => Some(u32::from(self.domains[((offset - 0x14) / 4) as usize])),
+            _ => None,
+        }
     }
 
-    pub(crate) fn write_word(&mut self, physical: PhysicalAddress, word: u32) -> bool {
-        let Some(index) = Self::index(physical) else {
+    pub(crate) fn write_word(
+        &mut self,
+        physical: PhysicalAddress,
+        word: u32,
+        time: GuestTime,
+        ram_bytes: usize,
+        cartridge: &CartridgeImage,
+    ) -> bool {
+        let Some(offset @ (0x00 | 0x04 | 0x0c | 0x10 | 0x14..=0x30)) = Self::offset(physical)
+        else {
             return false;
         };
-        // LAT, PWD, PGS and RLS are 8, 8, 4 and 2 bits respectively.
-        const FIELD_MASKS: [u8; 4] = [0xff, 0xff, 0xf, 0x3];
-        self.0[index] = word as u8 & FIELD_MASKS[index % FIELD_MASKS.len()];
+        if self.pending.is_some() && offset != 0x10 {
+            self.error = true;
+            return true;
+        }
+        match offset {
+            0x00 => self.dram = word & 0x00ff_fffe,
+            0x04 => self.cart = word & !1,
+            0x0c => {
+                let length = (word & 0x00ff_ffff) + 1;
+                let end = self.dram as usize + length as usize;
+                if !self.dram.is_multiple_of(8)
+                    || !length.is_multiple_of(2)
+                    || end > ram_bytes
+                    || cartridge
+                        .read_bytes(PhysicalAddress(self.cart), length as usize)
+                        .is_none()
+                {
+                    return false;
+                }
+                let mut transfer = WriteDma {
+                    remaining: length,
+                    block: 0,
+                    start: time,
+                    half_ticks: 0,
+                };
+                transfer.schedule_block(self.dram, self.cart, &self.domains, true);
+                self.pending = Some(transfer);
+            }
+            0x10 => {
+                if word & 1 != 0 {
+                    self.pending = None;
+                    self.error = false;
+                }
+                if word & 2 != 0 {
+                    self.interrupt = false;
+                }
+            }
+            _ => {
+                let index = ((offset - 0x14) / 4) as usize;
+                const FIELD_MASKS: [u8; 4] = [0xff, 0xff, 0xf, 0x3];
+                self.domains[index] = word as u8 & FIELD_MASKS[index % FIELD_MASKS.len()];
+            }
+        }
         true
     }
 
-    pub(crate) fn fields(&self) -> &[u8; 8] {
-        &self.0
+    pub(crate) fn advance(&mut self, time: GuestTime, ram: &mut [u8], cartridge: &CartridgeImage) {
+        let Some(mut transfer) = self.pending else {
+            return;
+        };
+        if time.retired() - transfer.start.retired() < transfer.half_ticks.div_ceil(2) {
+            return;
+        }
+
+        let start = self.dram as usize;
+        let length = transfer.block as usize;
+        let bytes = cartridge
+            .read_bytes(PhysicalAddress(self.cart), length)
+            .expect("validated PI DMA source");
+        ram[start..start + length].copy_from_slice(bytes);
+        self.dram += transfer.block;
+        self.cart += transfer.block;
+        transfer.remaining -= transfer.block;
+        if transfer.remaining == 0 {
+            self.dram = self.dram.next_multiple_of(8);
+            self.interrupt = true;
+            self.pending = None;
+        } else {
+            transfer.schedule_block(self.dram, self.cart, &self.domains, false);
+            self.pending = Some(transfer);
+        }
+    }
+
+    pub(crate) fn hash_state(&self, hash: &mut Sha256) {
+        hash.update(self.domains);
+        hash.update(self.dram.to_be_bytes());
+        hash.update(self.cart.to_be_bytes());
+        hash.update([u8::from(self.interrupt), u8::from(self.error)]);
+        match self.pending {
+            Some(transfer) => {
+                hash.update([1]);
+                hash.update(transfer.remaining.to_be_bytes());
+                hash.update(transfer.block.to_be_bytes());
+                hash.update(transfer.start.retired().to_be_bytes());
+                hash.update(transfer.half_ticks.to_be_bytes());
+            }
+            None => hash.update([0]),
+        }
     }
 }

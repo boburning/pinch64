@@ -107,6 +107,9 @@ impl Machine {
         if let Some(devices) = self.devices.as_mut() {
             devices.advance(time, &mut self.ram);
         }
+        if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref()) {
+            pi.advance(time, &mut self.ram, cartridge);
+        }
         Ok(())
     }
 
@@ -919,10 +922,7 @@ impl Machine {
             return Ok(value);
         }
         if access == Access::Load
-            && let Some(value) = self
-                .pi_domains
-                .as_ref()
-                .and_then(|pi| pi.read_word(physical))
+            && let Some(value) = self.pi.as_ref().and_then(|pi| pi.read_word(physical))
         {
             return Ok(value);
         }
@@ -954,8 +954,8 @@ impl Machine {
         {
             return Ok(());
         }
-        if let Some(pi) = self.pi_domains.as_mut()
-            && pi.write_word(physical, value)
+        if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
+            && pi.write_word(physical, value, self.cpu.time, self.ram.len(), cartridge)
         {
             return Ok(());
         }
