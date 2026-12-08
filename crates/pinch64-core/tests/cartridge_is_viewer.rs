@@ -80,7 +80,7 @@ fn guest_text_reaches_the_host_and_the_buffer_reads_back() {
 }
 
 #[test]
-fn a_pending_send_completes_after_snapshot_restore_without_repeating_text() {
+fn a_send_pending_at_a_snapshot_completes_once_per_execution() {
     let mut machine = machine_running_from_ram(&SEND_HI);
     machine.attach_is_viewer().unwrap();
     // Stop right after the count store, while the PI write is still pending.
