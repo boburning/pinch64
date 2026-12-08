@@ -153,6 +153,10 @@ fn a_modified_ipl3_is_rejected_even_when_the_cartridge_header_is_valid() {
         Machine::start_pal_7101_ipl3(CartridgeImage::from_bytes(bytes.clone()).unwrap()),
         Err(Ipl3BootError::ChecksumMismatch { actual }) if actual == checksum
     ));
+    assert!(matches!(
+        Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(bytes.clone()).unwrap()),
+        Err(Ipl3BootError::ChecksumMismatch { actual }) if actual == checksum
+    ));
 
     let direct = Machine::load_cartridge_test_program(
         CartridgeImage::from_bytes(bytes).unwrap(),
@@ -212,5 +216,38 @@ fn pal_cic_7101_authenticates_the_shared_ipl3_and_hands_off_pal_television_type(
         pal.restore(&initial);
         assert_eq!(pal.run(limit), result);
         assert_eq!(pal.state_digest(), terminal);
+    }
+}
+
+#[test]
+fn declared_destination_selects_the_qualified_ipl3_console_profile() {
+    // ROM Header rev. 5943 and the pinned ares country mapping. Ordinary
+    // image revision bits do not act as homebrew region-free flags.
+    for (id, destination, flags, television) in [
+        (*b"SM", b'P', 2, 0), // Europe PAL, normal ROM revision
+        (*b"SM", b'W', 0, 0), // Scandinavia PAL
+        (*b"SM", b'E', 0, 1), // North America NTSC
+        (*b"SM", b'J', 0, 1), // Japan NTSC
+        (*b"ED", b'P', 2, 1), // explicitly region-free, default profile
+        (*b"ED", b'P', 0, 0), // homebrew can request PAL
+        (*b"ED", 0, 0, 1),    // no specified region
+        (*b"SM", 0xab, 0, 1), // unknown destination retains the fallback
+    ] {
+        for unit in [1, 2, 4] {
+            let mut bytes = LIBDRAGON.to_vec();
+            bytes[0x3c..0x3e].copy_from_slice(&id);
+            bytes[0x3e] = destination;
+            bytes[0x3f] = flags;
+            for chunk in bytes.chunks_exact_mut(unit) {
+                chunk.reverse();
+            }
+            let image = CartridgeImage::from_bytes(bytes).unwrap();
+            let machine = Machine::start_cartridge_ipl3(image).unwrap();
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.pc, IPL3_ENTRY);
+            assert_eq!(cpu.time.retired(), 0);
+            assert_eq!(cpu.register(20), Some(television));
+            assert_eq!(cpu.register(22), Some(0x3f));
+        }
     }
 }

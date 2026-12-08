@@ -33,6 +33,21 @@ impl fmt::Display for Ipl3BootError {
 impl std::error::Error for Ipl3BootError {}
 
 impl Machine {
+    /// Authenticate and enter the 6102/7101 IPL3 using the cartridge destination.
+    ///
+    /// Recognized PAL destinations select the PAL handoff. The default is NTSC,
+    /// including homebrew images that explicitly permit any region.
+    pub fn start_cartridge_ipl3(cartridge: CartridgeImage) -> Result<Self, Ipl3BootError> {
+        let header = cartridge.header();
+        let region_free = header.game_code[1..3] == *b"ED" && header.version & 2 != 0;
+        let pal_destination = matches!(
+            header.game_code[3],
+            b'D' | b'F' | b'H' | b'I' | b'L' | b'P' | b'S' | b'U' | b'W' | b'X' | b'Y' | b'Z'
+        );
+        let television_type = u64::from(region_free || !pal_destination);
+        Self::start_6102_7101_ipl3(cartridge, television_type)
+    }
+
     /// Authenticate and enter the cartridge's IPL3 for a cold NTSC CIC-6102 boot.
     ///
     /// Guest time starts at the IPL2 handoff. This implements the checksum and
