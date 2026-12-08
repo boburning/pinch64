@@ -483,6 +483,105 @@ checks that every field and a second process give the same digests.
 Without a renderer, the RDP guest halts at the DPC_END store and the command
 exits with status 1.
 
+## Compatibility and regressions
+
+### Compatibility evidence levels
+
+Record the highest demonstrated level for the exact build, content revision,
+scenario, and host path. A lower level is useful during development.
+
+| Level | Required observation |
+| --- | --- |
+| Boots | Normal cartridge boot hands control to game code. A loader, logo, or lit VI alone cannot establish the handoff. Direct-load diagnostics are recorded separately. |
+| Title/menu | Reaches a recognizable in-game title or menu and responds where interaction is expected. |
+| Gameplay demonstrated | Completes a named interactive objective with the required video, audio and input available. Record the path and any material issue. |
+| Playable | A representative session meets its predefined objectives with usable video, sound, input and progress handling, without blocking faults. Record whether stock settings sufficed, the tested modes and the session limits. |
+| Verified through completion | A recorded playthrough reaches the declared ending or completion objective from a specified start, with material issues and settings recorded. This covers the paths played. |
+
+Keep outcome separate from level. Record passed, failed and the first failing
+boundary, unsupported hardware/mode, skipped, timed out, harness error or
+untested as applicable. Record effective defaults and any changes needed for
+launch, play, or recovery. A run with a manual workaround can supply useful
+evidence while remaining outside the default-playable cohort. Reaching an
+ending with a blocking failure elsewhere does not qualify that other mode.
+A game can be playable on its standard path while a Transfer Pak mode remains
+unsupported.
+
+Use [M5-02](https://github.com/boburning/pinch64/issues/39) for evidence and the
+shipped compatibility inventory. Record build and toolchain, image revision and
+region, effective guest options and accessories, host/driver/frontend, intended
+scenario and evidence link. Preserve exact identity in the local record for
+private game assets. Publish cleared metadata and aggregate observations,
+without distributing ROMs, firmware, save files or proprietary captures. Use
+the inventory to explain compatibility. Unknown images retain generic launch.
+
+### Validation cohorts
+
+Choose a small default cohort and add a title, revision or mode when it exercises
+a distinct failure or risk. An issue report nominates a scenario. Hardware
+measurements, independent cases and matching source establish the relevant
+expectations. Confirm the scene and content revision before locking a case.
+The examples below describe workloads to investigate.
+
+| Workload and scenario | What to compare and why |
+| --- | --- |
+| Super Mario 64, boot through a first star and cold reload | Normal boot and baseline 3D/input, EEPROM-backed progress and deterministic continuation. Use [matching source](https://github.com/n64decomp/sm64/tree/master/src/game) to isolate guest behavior. |
+| Ocarina of Time, inventory and resume. Majora's Mask, a save/reload and Lens of Truth scene | Repeated OoT inventory transitions exercise first-use/stall behavior. Majora's Mask adds FlashRAM and a depth-sensitive effect. Check native effects and persisted progress independently. [OoT report](https://github.com/libretro/mupen64plus-libretro-nx/issues/665) · [MM FlashRAM source](https://github.com/zeldaret/mm/blob/main/src/code/sys_flashrom.c) · [Lens scenario](https://github.com/Zelda64Recomp/Zelda64Recomp#accurate-graphics) |
+| Mario Kart 64, a local split-screen race and distinct reconnects. Perfect Dark, an Expansion Pak mode and Mauler/cloak scene | Multiple ports, independent analog input and split-screen output. Perfect Dark adds memory configuration and depth/blending interactions. [Mario Kart source](https://github.com/n64decomp/mk64) · [Perfect Dark source](https://gitlab.com/ryandwyer/perfect-dark) · [Depth report](https://github.com/gonetz/GLideN64/issues/973) |
+| Pokémon Snap, take, judge and reopen a photo. Pokémon Stadium 2, base game with a separate accessory case | Framebuffer/readback effects with an observable gameplay result in Snap. Keep Stadium 2's Transfer Pak save ownership and GB modes scoped separately from the base game. [Snap reports](https://github.com/gonetz/GLideN64/issues/2492) · [Transfer Pak protocol](https://n64brew.dev/wiki/Transfer_Pak) · [Stadium workflow precedent](https://github.com/GamesExObscura/simple64X#controllers-and-paks) |
+| Rogue Squadron or Indiana Jones, first loaded scene after the intro | Use one initial Factor 5 RSP/custom microcode workload. Compare command delivery, sync, scene progression and audio independently. Expand only when a different mechanism earns it. [Historical ares report and follow-up](https://github.com/ares-emulator/ares/issues/32) |
+| International Superstar Soccer 2000, matched NTSC/PAL low/high modes. Donkey Kong 64, new game and intro | Compare VI cadence, game progress, sound and high-resolution mode on console where available. DK64 is a timing/Expansion Pak scenario with mixed historical findings. [ISS timing report](https://github.com/ares-emulator/ares/issues/2342) · [DK64 follow-up](https://github.com/ares-emulator/ares/issues/1652) |
+| Resident Evil 2, first camera/scene transitions with declared expansion setting | Assess VI mode changes and native versus added slowdown. Reproduce the same scene on hardware before classifying a slowdown as a defect. [Scene discussion](https://github.com/ares-emulator/ares/issues/705) · [VI research](https://n64brew.dev/wiki/Video_Interface) |
+| A pinned B3313 build or another redistributable patch against its specified base, plus libdragon homebrew | Exercise unfamiliar identity, modified memory/performance assumptions, and normal boot without title exceptions. Use the suspected hardware mechanism only after validation. [B3313 report](https://github.com/gopher64/gopher64/issues/1170) · [libdragon](https://github.com/n64brew/libdragon) |
+
+GoldenEye is an alternate irregular-cadence or split-screen workload if it adds
+coverage beyond Mario Kart/Perfect Dark. Jet Force Gemini's historically fixed
+[crosshair case](https://github.com/gonetz/GLideN64/issues/2653) is an alternate
+effects regression. Keep World Driver Championship, Conker, Earthworm Jim 3D and
+Knife Edge as expansion candidates. Select an exact scene and establish the
+additional behavior before promoting one into the release cohort. [ares library
+reports](https://ares-emu.net/compatibility/nintendo-nintendo-64) help locate
+observations, with the recorded build and test scope controlling their use.
+
+Keep commercial validation alongside independently authored, redistributable
+CPU/RSP, cache/translation, IRQ/DMA and bus-contention tests. Start with the
+relevant [nemu64-test](https://github.com/thelemmy/nemu64-test),
+[libdragon](https://github.com/n64brew/libdragon) and existing Pinch64 cases.
+Verify exact fixture provenance and completion under the
+[dependency policy](DEPENDENCIES.md). Cover relevant CIC/region, 4/8 MiB,
+EEPROM/SRAM/FlashRAM and Joybus variants using focused cases. Use
+[N64brew hardware research](https://n64brew.dev/wiki/Joybus_Protocol) and
+[controller measurements](https://n64brew.dev/wiki/Controller) where applicable.
+
+Compare native RDP results for framebuffer reads and feedback, texture
+addressing/filtering, depth, blending, coverage, and VI scanout including
+interlace, filtering and mode changes. Rendering effects such as fog, shadows
+or motion blur should be reduced to the operations used by the scenario. Follow
+with a valid rendered game scene and an output check. Use Angrylion or
+paraLLEl-RDP comparisons for relevant effects and flag shared implementation
+lineage. A same-renderer comparison is useful for integration differences.
+Use hardware-derived or independently authored expectations for correctness.
+
+Record inputs at defined guest observation points. Compare a clean repeat and
+restore/continue at a boundary with unfinished work when applicable. Check
+canonical state and emitted video/audio separately. Run sustained scenarios for
+buffer stability, pacing and data integrity on the scoped host paths. Use the
+same content and input on both released adapters for shared behavior, with
+adapter-specific checks for presentation, device events and persistence.
+
+### Track compatibility changes
+
+Compare only cases with matching content/scenario and sufficiently equivalent
+host/configuration, including required backend execution. Report the number of
+regressions over the comparable rerun set, newly covered cases, remaining
+failures and unavailable comparisons separately. State what changed if the
+cohort changes. A lost evidence level, new required override, degraded mode or
+new risk to progress needs a linked reproduction, ownership and a release
+disposition. Preserve a reduced case with independent expectations where
+practical. Ordinary CI runs focused tests and bounded reproductions. Review a
+risk-based release sample across the qualified hosts, with long or private game
+runs outside required per-PR CI.
+
 ## Performance and automatic quality
 
 ### Development targets and release qualification
@@ -554,6 +653,40 @@ Measure useful fixed configurations against automatic behavior on the selected
 host classes. Qualify sustained thermal/power behavior for an Android release and
 frontend ownership/missing metrics for libretro. Do not add long thermal tests to
 every PR or reduce guest accuracy/timing to reach an arbitrary performance target.
+
+### Player experience measurement and release budgets
+
+M4-04 establishes the measurement points and yields paced baselines. M5-03
+matches relevant current comparator builds and measures both the default journey
+and technically comparable settings. M5-04 records the proposed host/workload
+budgets and rationale in its qualification evidence before applying the release
+gates. Identify host, build, driver, frontend, content revision, settings,
+cache state, measurement tool and repeat variability. Include a cheap normal
+case, the highest-risk representative cases, and a sustained run long enough
+to observe the behavior under test. Pick the duration from warm-up, drift,
+commit or thermal behavior. Record missing observations and scope the claim
+accordingly.
+
+| Measure | Method and target basis |
+| --- | --- |
+| Boot and configuration burden | From a clean profile, start the clock at accepted Open/Load and record first usable output and first control response for cold and warm runs. Count required decisions, per-game overrides, restarts and external lookups, with reasons. The declared default cohort requires zero technical per-title changes. Compare clean installations on their normal entry paths. |
+| Emulated speed and native timing | Compare guest time advanced per wall time at 1× and check interrupt/DMA order, VI cadence, audio sample timing and gameplay markers against independent expectations. Preserve console slowdown and irregular native output. Track guest fields, distinct game frames when observable, and host-presented frames separately. |
+| Frame pacing and stutter | Timestamp delivery/actual presentation when available. Report frame interval distribution, missed deadlines and burst length with CPU/RSP, pipeline compilation, transfers, GPU waits and intentional waiting separated. Exercise fullscreen/windowed or relevant fixed/variable refresh modes when claimed, including a game with irregular cadence. Use intended presentation cadence and matched baselines to choose tolerances. |
+| Audio continuity and A/V sync | Measure guest PCM and AI progress before resampling. During normal paced output record host underruns, gaps, queue occupancy, resampler behavior and A/V marker offset over time. No accumulating drift at steady pace. Check bounded buffering and recovery after a representative host stall or audio-device change. Record phase resets and paused/speculative intervals separately. |
+| End-to-end input latency | Measure from a physical button or controlled event to visible output with a timestamped capture or suitable instrument. Use traces to attribute poll, guest observation, queue and display delay. Report distribution, controller transport, display mode and whether the measurement excluded physical stages. Choose the budget from console/game latency, matched competitors and the measured stability margin. |
+| Sustained resource use | Record CPU/RSP cost, GPU utilization/waits, peak and steady memory, allocation/bandwidth pressure, code/pipeline cache growth and first-use cost. Compare Auto, fixed native and relevant optimized backends under identical workloads. Exercise a representative host slowdown and recovery. On later qualified ARM64/Android devices, add native execution, sustained clocks, thermals and power. |
+| Saves and restore | Interrupt a commit at applicable boundaries, including replacement and reopen. Verify the previously committed progress or the complete new commit as defined by the policy, with usable recovery and a single writer. Replay from a selected checkpoint and compare continuation including pending transfers, render and audio. Try invalid states and failed imports while a session and durable saves are present. |
+| Diagnostics and usability | Ask a fresh evaluator to complete the clean workflow and identify a next step from a representative unreadable image, unsupported host capability or unwritable save location. Record completed steps, interventions and confused or blocked decisions. Verify that copied diagnostics identify build/path category, backend and relevant state without including private paths or game/save bytes by default. |
+
+Measure capture overhead. Use an independently timed A/V marker or comparable
+hardware run where available. A guest trace alone qualifies guest timing. An
+adapter timestamp qualifies only the measured part of the physical path. Where
+a baseline is unavailable, first gather a reproducible scoped baseline and
+document the missing oracle. Keep the corresponding performance or support
+claim pending. For numerical budgets use test repeat variability, hardware
+cadence and user-visible consequences. Resolve or narrow an unmet release
+claim through the existing tradeoff workflow. Keep the budget separate from
+the measured result and from any optional feature comparison.
 
 ## Fixtures, reports, and completion
 

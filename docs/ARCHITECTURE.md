@@ -2327,6 +2327,34 @@ Restore and resource recreation establish a new resource generation. Stop new su
 
 Keep cartridge saves distinct from versioned snapshots. Each adapter has exactly one persistence owner for cartridge and Controller Pak data. Standalone adapters provide safe writes and interruption recovery; libretro follows frontend conventions without a competing standalone save writer. Its cartridge save memory uses Mupen64Plus-Next's combined `.srm` layout, so files that RetroArch shares between N64 cores keep each core's data ([layout](../crates/pinch64-libretro/README.md#save-file-layout)). Rebuild disposable host resources on restore and report incompatible snapshot schemas or behavioral assumptions clearly.
 
+## Player workflows and host boundaries
+
+Give each host enough session information to explain whether content is ready,
+which accessories and input ports are active, what progress is committed,
+and whether recovery is possible. Keep detailed execution reasons available for
+diagnostics. The adapter translates them into a player-facing explanation and
+an applicable recovery action. Use existing result and capability boundaries
+first. Add fields when a workflow needs them. Keep presentation text, host
+paths and settings out of canonical state and prevent diagnostics from
+introducing guest reads with side effects.
+
+The host owns physical device discovery and assignment. The machine observes
+N64 controller/accessory state and explicit changes at defined guest boundaries.
+Keep the input sequence independent of host timing and controller identity so
+covered replay can reproduce it. Restore/replay comparisons identify the first
+divergent boundary. Keep host output timing and live device identifiers outside
+the guest comparison. M4 local multiplayer needs distinct ports and reliable
+assignment. Future rollback also needs cross-host/version agreement, cheap
+restore and controlled side effects, which are separately qualified.
+
+For durable progress, qualify when each owner reports a commit or failure.
+Preserve recoverable originals through failed import or migration. Validate
+snapshot identity and content before replacing the live session, and keep
+snapshot restoration distinct from external persistence. The user-facing
+workflow identifies the effect of restoring an older state on later in-game
+saves or Pak commits. See [beta acceptance](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
+and the [measurement protocol](TESTING.md#player-experience-measurement-and-release-budgets).
+
 ## Automatic quality outside the machine
 
 D22 orders its objectives: preserve guest behavior, sustain intended speed and healthy audio with stable presentation/bounded latency, then maximize permitted quality. Full speed is a qualification target, not a promise on every device.
