@@ -50,22 +50,25 @@ impl Machine {
                 .as_mut()
                 .is_some_and(crate::dp::Dpc::finish_applied_output)
             {
-                // The deferred rest of the submitting store's tick.
+                // The deferred rest of the submitting store's tick. Its RSP tick
+                // can submit again, so check for that before anything else.
                 self.advance_tick(self.cpu.time);
-                if let Some(rsp) = self.rsp.as_mut()
-                    && let Err(exit) = rsp.advance_cpu_clock(self.cpu.time)
-                {
+                if let Err(exit) = self.advance_rsp_clock() {
                     break exit;
                 }
+                continue;
             }
             let retired = self.cpu.time.retired() - start;
             if let Some(exit) = request.boundary(&self.cpu, retired) {
                 break exit;
             }
-            if let Some(rsp) = self.rsp.as_mut()
-                && let Err(exit) = rsp.retry_cpu_clock_tick()
+            if let Some((rsp, mut dpc)) = self.rsp_with_dpc()
+                && let Err(exit) = rsp.retry_cpu_clock_tick(&mut dpc)
             {
                 break exit;
+            }
+            if self.rdp_output_pending() {
+                continue;
             }
             if self.cop0.as_ref().is_some_and(Cop0::tlb_shut_down) {
                 break ExecutionExit::TlbShutdown;
@@ -98,9 +101,7 @@ impl Machine {
                 // The tick's tail waits for the host's RDP output.
                 continue;
             }
-            if let Some(rsp) = self.rsp.as_mut()
-                && let Err(exit) = rsp.advance_cpu_clock(self.cpu.time)
-            {
+            if let Err(exit) = self.advance_rsp_clock() {
                 break exit;
             }
         };
@@ -195,6 +196,16 @@ impl Machine {
             self.advance_tick(time);
         }
         Ok(used_ir)
+    }
+
+    /// Clocks a CPU-clocked RSP for the tick at the current time. Its DPC moves
+    /// can submit RDP commands, which the next loop iteration holds for.
+    fn advance_rsp_clock(&mut self) -> Result<(), ExecutionExit> {
+        let time = self.cpu.time;
+        match self.rsp_with_dpc() {
+            Some((rsp, mut dpc)) => rsp.advance_cpu_clock(time, &mut dpc),
+            None => Ok(()),
+        }
     }
 
     /// Advances timers, devices and DMA to `time` after the instruction there.
@@ -1440,22 +1451,16 @@ impl Machine {
         {
             let layout = self.rdram_map();
             let (ram, rsp) = (&self.ram, self.rsp.as_ref());
-            let fetch = |address: u32, xbus: bool| -> Option<[u8; 8]> {
-                if xbus {
-                    rsp.map(|rsp| rsp.dmem_doubleword(address))
-                } else {
-                    let range = layout.range(PhysicalAddress(address), 8)?;
-                    let mut bytes = [0; 8];
-                    layout.copy_read(ram, range, &mut bytes);
-                    Some(bytes)
-                }
+            let dmem = rsp.map(crate::rsp::Rsp::local_memory);
+            let fetch = |address: u32, xbus: bool| {
+                crate::dp::fetch_doubleword(address, xbus, dmem, ram, layout)
             };
-            if self
-                .dp
-                .as_mut()
-                .expect("checked")
-                .write(register, value, fetch)
-            {
+            if self.dp.as_mut().expect("checked").write(
+                register,
+                value,
+                fetch,
+                crate::dp::Submitter::Cpu,
+            ) {
                 return Ok(());
             }
         }

@@ -1162,8 +1162,12 @@ byte and halfword loads select signed or unsigned register extension, and
 the corresponding stores update only their selected lanes. LW and LWU
 both transfer the full word into the 32-bit register, including wrapped
 DMEM reads as in the [pinned LWU probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_lwu.rs).
-Unsupported or uncovered instructions stop before effects. RSP COP0 access to
-the DPC registers (c8–c15) remains outside the profile.
+Unsupported or uncovered instructions stop before effects. RSP COP0
+registers 8–15 reach DPC_START, DPC_END, DPC_CURRENT, DPC_STATUS and the
+four counters in CPU order, as in [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+MFC0 and MTC0 follow the CPU path's rules, so a DPC access the CPU would
+refuse stops the RSP before effects. Single-stepped access stays outside the
+profile. XBUS transfers read the RSP's own DMEM.
 
 Cold cartridge execution advances the RSP on the second and third CPU
 retirements of each group of three. The ratio follows the [VR4300's 93.75 MHz
@@ -1585,7 +1589,13 @@ finished tick boundaries. Until the tick finishes, test writes are refused
 with `UnfinishedTick`, `run_rsp` offers no RSP entry, and `set_controller`
 changes nothing. A manual RSP step or a test write could otherwise observe
 or change memory ahead of the tick's own SP DMA progress. Save contents read
-in this state predate any PI or SI completion due in the tick. A host whose drained capture is
+in this state predate any PI or SI completion due in the tick. An RSP MTC0
+that completes an RDRAM command under `RdpOutput::Host` retires the same
+way. A manual `run_rsp` then stops with `RspExit::RdpOutputPending`,
+counting the move. On the CPU clock the RSP step is the last work of its
+tick, so `run` stops with `RdpOutputPending` after a finished tick and owes
+no tail. Completion lets the next `run_rsp` or `run` continue, and the
+renderer's reads use the RI map at that finished tick. A host whose drained capture is
 `incomplete` cannot produce the writes and must not complete. The output
 mode is session configuration, but it decides whether a later store
 completes or stops. It is therefore carried in the snapshot and fingerprint
@@ -1593,7 +1603,7 @@ with the submission's progress. Restoring a snapshot restores no renderer
 state. Until renderer state is materialized, a session that adopts
 `RdpOutput::Host` must report any restore as unsupported. Hidden RDRAM (the ninth bit), texture reads at
 their modeled time beyond what the mirror provides, renderer state in
-snapshots and SP COP0 access to the DPC registers are not connected yet. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+snapshots are not connected yet. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
@@ -1657,8 +1667,9 @@ If the DPC differs from reset or uses `RdpOutput::Host`, `DPCS` and a zero
 byte precede DPC_START, DPC_END, DPC_CURRENT and the running transfer's end
 (BE u32 each). A flags byte follows with START_PENDING, END_PENDING, XBUS,
 FREEZE, PIPE_BUSY and the DP interrupt in bits 0–5 and host output in bit 6.
-An output-stage byte follows: 0 idle, 1 awaiting the host, or 2 applied with
-the store's tick still to finish. Then the partial command's word count (one
+An output-stage byte follows: 0 idle, 1 awaiting the host after a CPU store,
+2 applied with the store's tick still to finish, or 3 awaiting the host after
+an RSP move. Then the partial command's word count (one
 byte) and its words (BE u32) follow. The host command capture is excluded.
 The cartridge fingerprint then
 appends the SI, EEPROM and Controller Pak fields described below, followed

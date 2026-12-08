@@ -9,6 +9,7 @@
 
 #![allow(dead_code)]
 
+use pinch64_core::{Machine, RdpCommand, RdpWrite};
 use pinch64_rdp::{RDRAM_BASE_BYTES, Rdp};
 
 pub const FORMAT_RGBA: u32 = 0;
@@ -139,4 +140,34 @@ pub fn pixel16(rdp: &mut Rdp, base: u32, width: u32, x: u32, y: u32) -> u16 {
         .expect("host access")
         .read_u16(address)
         .expect("in RDRAM")
+}
+
+/// The host side of a submission: renders `commands` over a mirror of the
+/// machine's RDRAM and returns every changed byte run as the completion.
+pub fn render_and_complete(machine: &mut Machine, rdp: &mut Rdp, commands: &[RdpCommand]) {
+    let mut before = vec![0; RDRAM_BASE_BYTES];
+    assert!(machine.read_rdram_for_rdp(0, &mut before));
+    rdp.rdram().unwrap().write(0, &before).unwrap();
+    for command in commands {
+        rdp.command(command).expect("well-formed command");
+    }
+    let mut after = vec![0; RDRAM_BASE_BYTES];
+    rdp.rdram().unwrap().read(0, &mut after).unwrap();
+    let mut writes = Vec::new();
+    let mut index = 0;
+    while index < after.len() {
+        if before[index] == after[index] {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < after.len() && before[index] != after[index] {
+            index += 1;
+        }
+        writes.push(RdpWrite {
+            address: start as u32,
+            bytes: &after[start..index],
+        });
+    }
+    machine.complete_rdp(&writes).expect("writes inside RDRAM");
 }

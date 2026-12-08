@@ -11,7 +11,25 @@ pub enum RspExit {
     Halted,
     Break,
     BudgetExhausted,
-    UnsupportedInstruction { pc: u16, word: u32 },
+    UnsupportedInstruction {
+        pc: u16,
+        word: u32,
+    },
+    /// An MTC0 to the DPC submitted commands whose RDRAM effects the host must
+    /// apply with `Machine::complete_rdp`. The MTC0 has retired.
+    RdpOutputPending,
+}
+
+/// The DPC registers as the RSP reaches them through COP0 $c8–$c15 (N64brew
+/// Reality Display Processor/Interface rev. 5765). Register offsets are the CPU's, 0x00–0x1c.
+pub(crate) trait DpcPort {
+    /// `None` for a register read this machine does not support.
+    fn read(&mut self, register: u32) -> Option<u32>;
+    /// `false`, with no effect, for an unsupported write. XBUS transfers fetch
+    /// from `dmem`.
+    fn write(&mut self, register: u32, value: u32, dmem: &SpLocalMemory) -> bool;
+    /// Whether a submission's RDRAM effects await the host.
+    fn output_pending(&self) -> bool;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,9 +102,9 @@ impl Rsp {
     const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
     const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
 
-    /// One RDP command doubleword fetched over XBUS; DMEM addresses wrap.
-    pub(crate) fn dmem_doubleword(&self, address: u32) -> [u8; 8] {
-        self.memory.read_dmem::<8>(address)
+    /// SP local memory, which the DPC reads over XBUS.
+    pub(crate) fn local_memory(&self) -> &SpLocalMemory {
+        &self.memory
     }
 
     pub(crate) fn read_local_word(&self, address: PhysicalAddress) -> Option<u32> {
@@ -205,29 +223,36 @@ impl Rsp {
         };
     }
 
-    pub(crate) fn advance_cpu_clock(&mut self, time: GuestTime) -> Result<(), ExecutionExit> {
+    pub(crate) fn advance_cpu_clock(
+        &mut self,
+        time: GuestTime,
+        dpc: &mut dyn DpcPort,
+    ) -> Result<(), ExecutionExit> {
         // Two RSP ticks per three nominal CPU clocks, rounded down.
         if !self.halted
             && matches!(self.clock, ExecutionClock::CpuRetirement { .. })
             && time.retired() % 3 != 1
         {
-            return self.cpu_clock_tick();
+            return self.cpu_clock_tick(dpc);
         }
         Ok(())
     }
 
-    pub(crate) fn retry_cpu_clock_tick(&mut self) -> Result<(), ExecutionExit> {
+    pub(crate) fn retry_cpu_clock_tick(
+        &mut self,
+        dpc: &mut dyn DpcPort,
+    ) -> Result<(), ExecutionExit> {
         if matches!(
             self.clock,
             ExecutionClock::CpuRetirement { tick_pending: true }
         ) {
-            return self.cpu_clock_tick();
+            return self.cpu_clock_tick(dpc);
         }
         Ok(())
     }
 
-    fn cpu_clock_tick(&mut self) -> Result<(), ExecutionExit> {
-        let result = self.step();
+    fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
+        let result = self.step(dpc);
         self.clock = ExecutionClock::CpuRetirement {
             tick_pending: result.is_err(),
         };
@@ -242,7 +267,7 @@ impl Rsp {
         matches!(self.clock, ExecutionClock::Manual)
     }
 
-    pub(crate) fn run(&mut self, budget: u64) -> RspRunReport {
+    pub(crate) fn run(&mut self, budget: u64, dpc: &mut dyn DpcPort) -> RspRunReport {
         if self.halted {
             return RspRunReport {
                 exit: RspExit::Halted,
@@ -250,7 +275,14 @@ impl Rsp {
             };
         }
         for retired in 0..budget {
-            match self.step() {
+            let step = self.step(dpc);
+            if step.is_ok() && dpc.output_pending() {
+                return RspRunReport {
+                    exit: RspExit::RdpOutputPending,
+                    retired: retired + 1,
+                };
+            }
+            match step {
                 Ok(false) if self.halted => {
                     return RspRunReport {
                         exit: RspExit::Halted,
@@ -278,7 +310,7 @@ impl Rsp {
         }
     }
 
-    fn step(&mut self) -> Result<bool, UnsupportedInstruction> {
+    fn step(&mut self, dpc: &mut dyn DpcPort) -> Result<bool, UnsupportedInstruction> {
         let pc = self.pc;
         let word = self.memory.instruction(pc);
         let unsupported = UnsupportedInstruction { pc, word };
@@ -370,6 +402,17 @@ impl Rsp {
                 (register @ 0..=7, 4) => {
                     let address = PhysicalAddress(Self::SP_REGISTER_BASE + 4 * register);
                     if !self.write_reg(address, right) {
+                        return Err(unsupported);
+                    }
+                }
+                // $c8–$c15 are the DPC registers in CPU order. A single-stepped
+                // DPC move is unqualified.
+                (register @ 8..=15, 0) if !self.single_step => {
+                    let value = dpc.read(4 * (register - 8)).ok_or(unsupported)?;
+                    self.write_register(rt, value);
+                }
+                (register @ 8..=15, 4) if !self.single_step => {
+                    if !dpc.write(4 * (register - 8), right, &self.memory) {
                         return Err(unsupported);
                     }
                 }
