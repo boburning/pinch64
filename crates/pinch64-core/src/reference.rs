@@ -270,7 +270,7 @@ impl Machine {
                 return Ok(InstructionFlow::Sequential);
             }
             0x2f if self.cop0.is_some()
-                && matches!(rt, 0 | 1 | 0x10 | 0x11 | 0x14 | 0x15 | 0x18 | 0x19) =>
+                && matches!(rt, 0 | 1 | 4 | 8 | 0x10 | 0x11 | 0x14 | 0x15 | 0x18 | 0x19) =>
             {
                 let TranslatedAddress { physical, cached } =
                     self.access_address(address, 1, Access::Load)?;
@@ -288,6 +288,29 @@ impl Machine {
                         if let Some(cache) = &mut self.dcache {
                             cache.index_write_back_invalidate(address, physical, &mut self.ram);
                         }
+                    }
+                    4 => {
+                        self.cop0
+                            .as_mut()
+                            .expect("cache operation requires COP0")
+                            .tag_lo = self
+                            .icache
+                            .as_ref()
+                            .map_or(0, |cache| cache.read_indexed_tag(address));
+                    }
+                    8 => {
+                        let tag_lo = self
+                            .cop0
+                            .as_ref()
+                            .expect("cache operation requires COP0")
+                            .tag_lo;
+                        let state = (tag_lo >> 6) & 3;
+                        if !matches!(state, 0 | 2) {
+                            return Err(unsupported);
+                        }
+                        self.icache
+                            .get_or_insert_with(Box::default)
+                            .write_indexed_tag(address, (tag_lo >> 8) & 0x000f_ffff, state != 0);
                     }
                     0x14 => {
                         let range = self.instruction_line_range(address, physical, Access::Load)?;

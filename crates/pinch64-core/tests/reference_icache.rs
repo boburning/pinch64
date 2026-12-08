@@ -278,3 +278,171 @@ fn unavailable_explicit_fill_does_not_replace_a_valid_instruction_line() {
     );
     assert_eq!(machine.state_digest(), saved);
 }
+
+#[test]
+fn cop0_cache_tag_registers_preserve_the_vr4300_transfer_widths() {
+    // NEC §5.4.8 defines TagHi as zero. The pinned Nemu TagLoMasking
+    // probe reads back every low-word bit through DMFC0 after DMTC0.
+    let program = [
+        0x3c0a_89ab, // lui t2, $89ab
+        0x354a_cdef, // ori t2, t2, $cdef
+        0x40aa_e000, // dmtc0 t2, TagLo
+        0,
+        0x4002_e000, // mfc0 v0, TagLo
+        0x4023_e000, // dmfc0 v1, TagLo
+        0x408a_e800, // mtc0 t2, TagHi
+        0x40aa_e800, // dmtc0 t2, TagHi
+        0,
+        0x4004_e800, // mfc0 a0, TagHi
+        0x4025_e800, // dmfc0 a1, TagHi
+        0x4026_e000, // dmfc0 a2, TagLo
+        0x4080_e000, // mtc0 zero, TagLo
+        0,
+        0x4027_e000, // dmfc0 a3, TagLo
+    ];
+    let mut machine = load(&program, 0);
+    assert_eq!(
+        run(&mut machine, None, program.len() as u64).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let cpu = machine.observe_cpu();
+    for (register, expected) in [
+        (2, 0xffff_ffff_89ab_cdef),
+        (3, 0x89ab_cdef),
+        (4, 0),
+        (5, 0),
+        (6, 0x89ab_cdef),
+        (7, 0),
+    ] {
+        assert_eq!(cpu.register(register), Some(expected), "r{register}");
+    }
+}
+
+#[test]
+fn icache_tag_operations_keep_the_index_payload_and_restore_invalid_lines() {
+    // NEC CACHE Index operations use the virtual index, and move the
+    // tag with neither fill nor writeback. Nemu's pinned I-cache probe
+    // expects Index Invalidate to preserve the PFN while clearing PState.
+    let before = [
+        SETUP.as_slice(),
+        &[
+            0xbd14_0000, // cache Fill_I, 0(t0)
+            0x3c0a_3402, // lui t2, $3402
+            0x354a_2222, // ori t2, t2, $2222
+            0xad2a_0000, // sw t2, 0(t1), patch physical RAM
+            0x250b_4000, // addiu t3, t0, $4000, same index with different operand PFN
+            0xbd64_0003, // cache Index_Load_Tag_I, 3(t3)
+            0,
+            0x4004_e000, // mfc0 a0, TagLo
+            0xbd60_0000, // cache Index_Invalidate_I, 0(t3)
+            0xbd64_0000, // cache Index_Load_Tag_I, 0(t3)
+            0,
+            0x4005_e000, // mfc0 a1, TagLo
+        ],
+    ]
+    .concat();
+    let after = [
+        &[
+            0x3c0a_f000, // lui t2, $f000
+            0x354a_03bf, // ori t2, t2, $3bf (valid for PFN 3, reserved bits set)
+            0x408a_e000, // mtc0 t2, TagLo
+            0,
+            0xbd68_0000, // cache Index_Store_Tag_I, 0(t3)
+            0xbd04_0000, // cache Index_Load_Tag_I, 0(t0)
+            0,
+            0x4006_e000, // mfc0 a2, TagLo
+            0x340a_0280, // ori t2, zero, $280, valid for PFN 2
+            0x408a_e000, // mtc0 t2, TagLo
+            0,
+            0xbd68_0000, // cache Index_Store_Tag_I, 0(t3)
+        ],
+        CALL.as_slice(),
+    ]
+    .concat();
+    let mut machine = load(&[before.as_slice(), &after].concat(), 0x3402_1111);
+    assert_eq!(
+        run(&mut machine, None, before.len() as u64).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    assert_eq!(machine.observe_cpu().register(4), Some(0x280));
+    assert_eq!(machine.observe_cpu().register(5), Some(0x200));
+    assert_eq!(
+        machine.observe_word(PhysicalAddress(0x2000)),
+        Some(0x3402_2222)
+    );
+    let snapshot = machine.snapshot();
+    let saved = machine.state_digest();
+    for _ in 0..2 {
+        let end = VirtualAddress(ENTRY + 4 * (before.len() + after.len()) as u64);
+        assert_eq!(
+            run(&mut machine, Some(end), after.len() as u64 + 3).exit,
+            ExecutionExit::ReachedPc
+        );
+        assert_eq!(machine.observe_cpu().register(6), Some(0x380));
+        assert_eq!(machine.observe_cpu().register(2), Some(0x1111));
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x2000)),
+            Some(0x3402_2222)
+        );
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        assert_eq!(machine.state_digest(), saved);
+    }
+}
+
+#[test]
+fn invalid_icache_payloads_are_distinct_when_tag_store_can_expose_them() {
+    let program = [
+        SETUP.as_slice(),
+        &[
+            0xbd14_0000, // cache Fill_I, 0(t0)
+            0xbd00_0000, // cache Index_Invalidate_I, 0(t0)
+            0xad20_0000, // sw zero, 0(t1), make physical RAM equal
+        ],
+    ]
+    .concat();
+    let digests = [0x3402_1111, 0x3402_2222].map(|stub| {
+        let mut machine = load(&program, stub);
+        assert_eq!(
+            run(&mut machine, None, program.len() as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        assert_eq!(machine.observe_word(PhysicalAddress(0x2000)), Some(0));
+        machine.state_digest()
+    });
+    assert_ne!(digests[0], digests[1]);
+}
+
+#[test]
+fn unsupported_icache_tag_operations_preserve_guest_state() {
+    for instruction in [
+        0xbd08_0000, // cache Index_Store_Tag_I, 0(t0), unsupported PState 01
+        0xbd24_0000, // cache Index_Load_Tag_I, 0(t1), uncached address
+        0xbd28_0000, // cache Index_Store_Tag_I, 0(t1), uncached address
+    ] {
+        let program = [
+            SETUP.as_slice(),
+            &[
+                0x340a_0240, // ori t2, zero, $240
+                0x408a_e000, // mtc0 t2, TagLo
+                0,
+                instruction,
+            ],
+        ]
+        .concat();
+        let mut machine = load(&program, 0x3402_1111);
+        assert_eq!(
+            run(&mut machine, None, program.len() as u64 - 1).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let saved = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word: instruction },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), saved);
+    }
+}

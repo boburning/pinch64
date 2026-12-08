@@ -14,6 +14,7 @@ pub(crate) struct Cop0 {
     pub(crate) config: u32,
     pub(crate) ll_addr: u32,
     pub(crate) ll_bit: bool,
+    pub(crate) tag_lo: u32,
     pub(crate) watch_lo: u32,
     pub(crate) watch_hi: u8,
     pub(crate) tlb: Tlb,
@@ -33,6 +34,7 @@ impl Default for Cop0 {
             config: Self::CONFIG_FIXED | 2,
             ll_addr: 0,
             ll_bit: false,
+            tag_lo: 0,
             watch_lo: 0,
             watch_hi: 0,
             tlb: Tlb::default(),
@@ -83,6 +85,8 @@ impl Cop0 {
             18 => Some(self.watch_lo),
             19 => Some(u32::from(self.watch_hi)),
             20 => Some(self.xcontext as u32),
+            28 => Some(self.tag_lo),
+            29 => Some(0),
             _ => self.tlb.read_word(register),
         }
     }
@@ -90,7 +94,7 @@ impl Cop0 {
     pub(crate) fn write_word(&mut self, register: u32, source: u64, time: GuestTime) -> bool {
         let value = source as u32;
         match register {
-            4 | 20 => return self.write_doubleword(register, source),
+            4 | 20 | 28 | 29 => return self.write_doubleword(register, source),
             9 => self.count_offset = value.wrapping_sub(Self::count_ticks(time)),
             11 => {
                 self.compare = value;
@@ -149,6 +153,8 @@ impl Cop0 {
             10 => Some(self.tlb.entry_hi()),
             17 => Some(u64::from(self.ll_addr)),
             20 => Some(self.xcontext),
+            28 => Some(u64::from(self.tag_lo)),
+            29 => Some(0),
             _ => None,
         }
     }
@@ -165,6 +171,8 @@ impl Cop0 {
                 self.xcontext =
                     (self.xcontext & !Self::XCONTEXT_PTE_BASE) | (source & Self::XCONTEXT_PTE_BASE);
             }
+            28 => self.tag_lo = source as u32,
+            29 => {}
             _ => return false,
         }
         true

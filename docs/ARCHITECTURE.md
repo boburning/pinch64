@@ -463,6 +463,21 @@ uncovered data accesses are reverted at
 the unsupported boundary. See NEC §5.4.6, §11.2–3 and the
 [pinned uncached-patch probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/icache_functional.rs).
 
+MFC0 sign-extends TagLo and DMFC0 zero-extends it. MTC0 and DMTC0
+retain all 32 low bits of TagLo, following the pinned VR4300 readback test.
+TagHi reads zero and ignores writes. The direct profiles initialize TagLo
+to zero. Instruction-cache Index Load Tag packs the indexed physical
+tag into bits 27:8 and puts validity in bit 7. Index Store Tag sets the
+indexed tag and accepts PState 00 (invalid) or 10 (valid). It retains the
+indexed instruction bytes and ignores reserved fields. Index Invalidate
+and Hit Invalidate retain the tag and bytes while clearing validity.
+Index tag operations translate as loads, select the virtual index
+without comparing physical tags, and accept cacheable operands.
+Other instruction-cache PState values and D-cache tag operations remain
+uncovered. See NEC §5.4.8 and CACHE instructions, the
+[pinned COP0 tag probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs)
+and the [pinned I-cache tag probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/icache_cache.rs).
+
 Aligned integer and COP1 data transfers through cacheable RDRAM use the
 separate 8 KiB write-back, write-allocate data cache. Its 16-byte
 lines use virtual index bits 12:4 and physical tag bits 31:12. Eviction
@@ -525,7 +540,7 @@ their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and
 §6.4.8 and the [pinned exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v12` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v13` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC (u64), Count offset
 (u32), Compare (u32), WatchLo (u32), WatchHi (one byte), HI (u64) and LO
 (u64), all big-endian. The offset is relative to the low
@@ -536,12 +551,15 @@ and three BE u32s). Each slot in index order has a one-byte presence flag
 and, if present, the entry in the same order. Context and XContext follow
 as two BE u64s, then the 32 raw COP1 registers as BE u64s in index order
 and FCSR (BE u32). Config and LLAddr (BE u32 each) follow, then LLBit
-(one byte). Each indexed instruction cache line contributes a Valid byte. Valid lines also contribute their
-physical tag (BE u32) and 32 guest-order bytes. The data cache follows
-in index order with a Valid byte per line. A valid data line contributes
-a Dirty byte, its physical tag (BE u32), and its 16 guest-order bytes.
-Invalid tags and data are omitted because the covered instructions
-cannot observe them. An unallocated cache encodes like 512 invalid lines.
+(one byte) and TagLo (BE u32). Each indexed instruction cache line
+contributes a Valid byte, its physical tag (BE u32), and 32 guest-order
+bytes. The reference includes invalid instruction lines because the
+guest can inspect their tag or make their bytes visible by updating
+their state. The data cache follows in index order with a Valid byte per
+line. A valid data line contributes a Dirty byte, its physical tag
+(BE u32), and its 16 guest-order bytes. Invalid data-cache tags and data
+are omitted under the currently covered operations. An unallocated
+cache encodes like 512 reset lines.
 Snapshots preserve both caches and every register, including unused odd
 registers under the FR-clear view.
 
@@ -745,7 +763,7 @@ and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 The in-memory snapshot shares immutable ROM and copies the PI registers and
 pending transfer, mutable SP local memory, scalar and vector state, SP status and semaphore, and any
 pending branch. The fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v23` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v24` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
