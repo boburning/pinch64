@@ -46,6 +46,54 @@ fn run(machine: &mut Machine, count: u64) -> RunReport {
 }
 
 #[test]
+fn kseg0_data_visibility_follows_each_config_k0_and_preserves_cu() {
+    // NEC §5.4.6 and Table 5-6 define all eight K0 values. CU is stored
+    // independently and has no cache effect.
+    for config_low in 0..16 {
+        let config = [
+            0x3c0b_7006,              // lui t3, $7006
+            0x356b_e460 | config_low, // ori t3, t3, Config fixed fields and low nibble
+            0x408b_8000,              // mtc0 t3, Config
+            0,
+            0,
+        ];
+        let data = [
+            0x4002_8000, // mfc0 v0, Config
+            0x340c_2468, // ori t4, zero, $2468
+            0xad0c_0000, // sw t4, 0(t0), KSEG0
+            0x8d03_0000, // lw v1, 0(t0), KSEG0
+            0x8d24_0000, // lw a0, 0(t1), KSEG1
+        ];
+        let mut machine = load(&[config, data].concat());
+        let count = (SETUP.len() + config.len()) as u64;
+        assert_eq!(
+            run(&mut machine, count),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: count
+            }
+        );
+        let snapshot = machine.snapshot();
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&snapshot);
+        let ram_word = if config_low & 7 == 2 {
+            0x2468
+        } else {
+            0x1122_3344
+        };
+        for candidate in [&mut machine, &mut replay] {
+            assert_eq!(run(candidate, 5).retired, 5);
+            let cpu = candidate.observe_cpu();
+            assert_eq!(cpu.register(2), Some(0x7006_e460 | u64::from(config_low)));
+            assert_eq!(cpu.register(3), Some(0x2468));
+            assert_eq!(cpu.register(4), Some(u64::from(ram_word)));
+            assert_eq!(candidate.observe_word(DATA), Some(ram_word));
+        }
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+}
+
+#[test]
 fn cold_stores_allocate_and_dirty_lines_survive_snapshot_and_evict_to_their_tag() {
     // NEC §11.3.2 store miss, dirty replacement, and big-endian byte lanes.
     let before = [

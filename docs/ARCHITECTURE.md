@@ -533,9 +533,11 @@ The manual and existing interpreter differ on bit 5 of the selection
 when Wired exceeds 31. There is no qualification for this case or for
 cycle-level TLB hazards.
 
-The kernel and cartridge profiles start with KSEG0 uncached. MFC0
-reads Config, and MTC0 can select K0=2 or K0=3 while retaining big endian
-memory and the standard transfer pattern. A cacheable instruction fetch
+The direct kernel and cartridge test profiles start with KSEG0 uncached.
+MFC0 reads Config and MTC0 sets all three K0 bits and the stored CU bit
+while retaining big-endian memory and the standard transfer pattern.
+Only K0=2 bypasses the cache, as specified by NEC §5.4.6 Figure 5-16
+and Table 5-6. A cacheable instruction fetch
 in RDRAM uses the direct-mapped 16 KiB instruction cache. Its 32-byte lines
 are virtually indexed by bits 13:5 and physically tagged by bits 31:12.
 Uncached writes update RAM without changing an already cached line.

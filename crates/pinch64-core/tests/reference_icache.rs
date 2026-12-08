@@ -48,6 +48,46 @@ fn run(
 }
 
 #[test]
+fn kseg0_instruction_fetch_bypasses_the_cache_only_for_k0_two() {
+    // NEC §5.4.6 Figure 5-16. Patch backing RDRAM through KSEG1 and see
+    // which K0 values still execute the previously fetched instruction.
+    for k0 in 0..8 {
+        let program = [
+            SETUP.as_slice(),
+            &[
+                0x3c0a_7006,      // lui t2, $7006
+                0x354a_e460 | k0, // ori t2, t2, Config with selected K0
+                0x408a_8000,      // mtc0 t2, Config
+                0,
+                0,
+            ],
+            &CALL,
+            &[
+                0x0040_1825, // or v1, v0, zero (first result)
+                0x3c0a_3402, // lui t2, $3402
+                0x354a_2222, // ori t2, t2, $2222
+                0xad2a_0000, // sw t2, 0(t1) (uncached patch)
+            ],
+            &CALL,
+        ]
+        .concat();
+        let finish = VirtualAddress(ENTRY + 4 * program.len() as u64);
+        let mut machine = load(&program, 0x3402_1111);
+        assert_eq!(
+            run(&mut machine, Some(finish), 64).exit,
+            ExecutionExit::ReachedPc
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(3), Some(0x1111));
+        assert_eq!(cpu.register(2), Some(if k0 == 2 { 0x2222 } else { 0x1111 }));
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x2000)),
+            Some(0x3402_2222)
+        );
+    }
+}
+
+#[test]
 fn cached_fetch_keeps_the_old_instruction_until_the_correct_line_is_invalidated() {
     // NEC §11.2 and the pinned nemu64-test IcacheUncachedPatchStallsUntilInvalidate.
     let before = [

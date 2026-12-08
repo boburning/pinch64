@@ -134,9 +134,7 @@ impl Cop0 {
             4 | 7..=9 | 11..=15 | 20..=31 => {
                 return self.write_doubleword(register, source, time);
             }
-            16 if value & Self::CONFIG_BE_EP == Self::CONFIG_FIXED & Self::CONFIG_BE_EP
-                && matches!(value & 7, 2 | 3) =>
-            {
+            16 if value & Self::CONFIG_BE_EP == Self::CONFIG_FIXED & Self::CONFIG_BE_EP => {
                 self.config = Self::CONFIG_FIXED | (value & 15);
             }
             17 => self.ll_addr = value,
@@ -150,7 +148,7 @@ impl Cop0 {
     }
 
     pub(crate) fn cached_kseg0(&self) -> bool {
-        self.config & 7 == 3
+        self.config & 7 != 2
     }
 
     pub(crate) fn cop1_usable(&self) -> bool {
