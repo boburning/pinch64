@@ -565,14 +565,71 @@ fn icache_tag_store_state_11_decodes_as_valid() {
 }
 
 #[test]
-fn unsupported_icache_tag_operations_preserve_guest_state() {
+fn kseg1_instruction_cache_commands_operate_on_the_same_cached_line() {
+    // The pinned Nemu I-cache probes use a cached entry and issue Fill,
+    // Index Load/Store Tag and both invalidate commands with a KSEG1 operand.
+    let program = [
+        SETUP.as_slice(),
+        &[
+            0xbd34_0000, // cache Fill_I, 0(t1) through KSEG1
+            0xbd24_0000, // cache Index_Load_Tag_I, 0(t1)
+            0x4004_e000, // mfc0 a0, TagLo
+            0x3c0a_3402, // lui t2, $3402
+            0x354a_2222, // ori t2, t2, $2222
+            0xad2a_0000, // sw t2, 0(t1), patch uncached RAM
+        ],
+        CALL.as_slice(),
+        &[
+            0x0040_2825, // or a1, v0, zero (retained code)
+            0xbd30_0000, // cache Hit_Invalidate_I, 0(t1) through KSEG1
+        ],
+        CALL.as_slice(),
+        &[
+            0x0040_3025, // or a2, v0, zero (refetched patched code)
+            0x340a_0680, // ori t2, zero, $680 (valid PFN 6)
+            0x408a_e000, // mtc0 t2, TagLo
+            0xbd28_0000, // cache Index_Store_Tag_I, 0(t1)
+            0xbd24_0000, // cache Index_Load_Tag_I, 0(t1)
+            0x4007_e000, // mfc0 a3, TagLo
+            0xbd20_0000, // cache Index_Invalidate_I, 0(t1)
+            0xbd24_0000, // cache Index_Load_Tag_I, 0(t1)
+            0x4010_e000, // mfc0 s0, TagLo
+        ],
+    ]
+    .concat();
+    let mut machine = load(&program, 0x3402_1111);
+    assert_eq!(
+        run(&mut machine, None, program.len() as u64 + 6),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: program.len() as u64 + 6,
+        }
+    );
+    let cpu = machine.observe_cpu();
+    for (register, expected) in [
+        (4, 0x280),
+        (5, 0x1111),
+        (6, 0x2222),
+        (7, 0x680),
+        (16, 0x200),
+    ] {
+        assert_eq!(cpu.register(register), Some(expected), "r{register}");
+    }
+}
+
+#[test]
+fn uncovered_uncached_icache_operations_preserve_guest_state() {
     for instruction in [
-        0xbd24_0000, // cache Index_Load_Tag_I, 0(t1), uncached address
-        0xbd28_0000, // cache Index_Store_Tag_I, 0(t1), uncached address
+        0xbd04_0000, // cache Index_Load_Tag_I, 0(t0), uncached KSEG0
+        0xbd08_0000, // cache Index_Store_Tag_I, 0(t0), uncached KSEG0
+        0xbd38_0000, // cache Hit_Write_Back_I, 0(t1), KSEG1
     ] {
         let program = [
             SETUP.as_slice(),
             &[
+                0x400a_8000, // mfc0 t2, Config
+                0x394a_0001, // xori t2, t2, 1 (K0=3 to K0=2)
+                0x408a_8000, // mtc0 t2, Config
                 0x340a_0240, // ori t2, zero, $240
                 0x408a_e000, // mtc0 t2, TagLo
                 0,

@@ -585,6 +585,11 @@ See the [pinned CACHE address-error cases](https://github.com/thelemmy/nemu64-te
 Index Invalidate and Hit Invalidate use the virtual index. Hit Invalidate
 also compares the physical tag. CACHE Fill I reads an entire RDRAM line
 and installs it immediately.
+Instruction-cache Index Invalidate, Index Load Tag, Index Store Tag,
+Hit Invalidate and Fill accept a KSEG1 operand. The
+[pinned I-cache maintenance cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L1085-L1190)
+and [Index Store Tag case](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L1369-L1460)
+use uncached pointers for these operations.
 Hit Write Back I writes the full matching valid instruction line to RAM.
 A miss leaves RAM unchanged. An uncovered cache operation stops before
 changing a cache line. Cache fills for uncovered instructions or
@@ -605,8 +610,7 @@ the selected line is already invalid. Hit Invalidate clears validity
 only on a matching tag and preserves the tag. Both keep the line bytes.
 See the [pinned I-cache invalidation cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L1255-L1340).
 Index tag operations translate as loads, select the virtual index
-without comparing physical tags, and accept cacheable operands. The
-behavior of 01 and 11 follows the pinned directed expectations for the
+without comparing physical tags. The behavior of 01 and 11 follows the pinned directed expectations for the
 encodings NEC leaves undefined on the instruction cache. See NEC §5.4.8
 and CACHE instructions, the
 [pinned COP0 tag probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs)
