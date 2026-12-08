@@ -2039,16 +2039,16 @@ fn vector_quantization_rounds_and_preserves_live_accumulator_bits() {
     for (function, element, destination, left, right, selected, accumulator) in [
         (
             0x03,
-            0,
-            1,
-            [64, 0xffc0, 0xffff, 2, 0xfffe, 0, 0x8000, 0x8000],
+            2,
+            2,
+            [64, 0xffc0, 0xffff, 2, 0xfffe, 0, 0x8000, 0x7fff],
             [1, 1, 3, 31, 31, 123, 0x8000, 0x7fff],
-            [0x20u16, 0xffe0, 0, 0x10, 0xfff0, 0, 0x7ff0, 0x8000],
+            [0x20u16, 0xffe0, 0, 0, 0xfff0, 0, 0x7ff0, 0x8000],
             [
                 0x0000_0040_0000u64,
                 0xffff_ffdf_0000,
                 0x0000_001c_0000,
-                0x0000_003e_0000,
+                0x0000_0006_0000,
                 0xffff_ffe1_0000,
                 0,
                 0x4000_0000_0000,
@@ -2088,12 +2088,9 @@ fn vector_quantization_rounds_and_preserves_live_accumulator_bits() {
             0x3401_00fe,
             0x48c1_1000,
         ]);
-        let oddify = function == 0x0b;
-        if oddify {
-            words.push(vector_op(0, 0, 7, 1, 2)); // seed low bits and signed upper products
-        }
+        words.push(vector_op(0, 0, 7, 1, 2)); // seed nonzero low bits before quantizing
+        let checkpoint = words.len() as u64;
         words.push(vector_op(function, element, destination, 1, 2));
-        let checkpoint = words.len() as u64 - u64::from(oddify);
         words.extend([
             vector_op(0x1d, 8, 3, 0, 0),
             vector_op(0x1d, 9, 4, 0, 0),
