@@ -931,6 +931,8 @@ The cartridge profile has no 64DD. Its register window
 the PI open bus. The save window `0x08000000–0x0fffffff` also exposes
 open bus when no parallel save device is attached. An idle CPU word
 load receives the low halfword of the cartridge bus address twice.
+Its PI_CART_ADDR advances by one bus word when the PI is idle. A pending
+ROM store retains its cursor across a read of these open-bus windows.
 Byte and halfword loads use the same PI halfword alignment and CPU lane
 selection as ROM loads. EEPROM uses Joybus independently.
 

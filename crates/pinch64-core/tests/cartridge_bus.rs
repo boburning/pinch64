@@ -302,6 +302,94 @@ fn pending_rom_pio_blocks_dma_programming_and_keeps_the_latch_across_dma_reset()
 }
 
 #[test]
+fn idle_open_bus_reads_leave_a_cursor_for_the_next_dma() {
+    // N64brew PI rev. 5761 defines the next-address rule for direct I/O.
+    let program = [
+        0x3c08_a460, // t0 = PI registers
+        0x3c09_a500, // t1 = unpopulated 64DD register window
+        0x3529_1230,
+        0x9d30_0000, // lwu s0, $1230 repeated
+        0x8d11_0004, // s1 = next cursor
+        0x3c09_a600, // t1 = unpopulated 64DD IPL window
+        0x3529_2000,
+        0x9532_0002, // lhu s2, data from two halfwords at $2002 and $2004
+        0x8d13_0004,
+        0x3c09_a800, // t1 = unpopulated parallel save window
+        0x3529_3340,
+        0x9134_0003, // lbu s4, data from two halfwords at $3342 and $3344
+        0x8d15_0004,
+        0x240a_0400,
+        0xad0a_0000, // PI_DRAM_ADDR = $400
+        0x240a_0001,
+        0xad0a_000c, // transfer two bytes from the existing cursor
+        0x8d16_0010, // poll PI_STATUS.DMA_BUSY
+        0x32d6_0001,
+        0x16c0_fffd,
+        0,
+        0x8d17_0004, // s7 = cursor after completion
+    ];
+    let mut machine = pio_program(&program);
+    let prefix = run(&mut machine, 13);
+    assert_eq!(prefix.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(prefix.retired, 13);
+    let cpu = machine.observe_cpu();
+    for (register, value) in [
+        (16, 0x1230_1230),
+        (17, 0x0500_1234),
+        (18, 0x2002),
+        (19, 0x0600_2006),
+        (20, 0x42),
+        (21, 0x0800_3346),
+    ] {
+        assert_eq!(cpu.register(register), Some(value), "r{register}");
+    }
+    let snapshot = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
+        machine.restore(&snapshot);
+        let result = machine.run(RunRequest {
+            instruction_budget: 128,
+            stop_at: Some(VirtualAddress(
+                0xffff_ffff_a000_0000 + program.len() as u64 * 4,
+            )),
+            event_at: None,
+        });
+        assert_eq!(result.exit, ExecutionExit::ReachedPc);
+        assert!(result.retired > 0);
+        assert_eq!(machine.observe_cpu().register(23), Some(0x0800_3348));
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x400), 2),
+            Some(&[0x33, 0x46][..])
+        );
+        let end = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(end), end);
+    }
+}
+
+#[test]
+fn open_bus_load_during_rom_write_preserves_the_pending_cursor() {
+    let mut machine = pio_program(&[
+        0x3c08_b000, // t0 = ROM
+        0x3c09_a460, // t1 = PI registers
+        0x3c0a_a500, // t2 = unpopulated 64DD register window
+        0x240b_5577,
+        0xad0b_0000, // latch a ROM write
+        0x9d4c_0120, // existing open-bus response during the ROM write
+        0x8d2d_0004, // PI_CART_ADDR must still belong to the first write
+        0x8d2e_0010, // IO_BUSY
+        0x9d0f_0000, // ROM read still returns the original latch
+    ]);
+    let result = run(&mut machine, 9);
+    assert_eq!(result.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(result.retired, 9);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(12), Some(0x0120_0120));
+    assert_eq!(cpu.register(13), Some(0x1000_0004));
+    assert_eq!(cpu.register(14), Some(2));
+    assert_eq!(cpu.register(15), Some(0x5577));
+}
+
+#[test]
 fn absent_disk_drive_probe_reads_open_bus_even_with_a_parallel_save() {
     // Without a DD attached, the register probe and IPL aperture both
     // repeat the physical halfword address. The CPU selects narrow lanes.
