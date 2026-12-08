@@ -25,13 +25,18 @@ impl DataLine {
         self.valid && self.tag == physical.0 >> 12
     }
 
-    fn write_back(&self, index: usize, ram: &mut [u8], layout: RdramMap) {
-        if self.valid
-            && self.dirty
-            && let Some(range) = layout.range(backing_address(index, self.tag), LINE_BYTES)
-        {
-            ram[range].copy_from_slice(&self.data);
+    /// Write a dirty line to its backing chip. Returns whether the writeback
+    /// reached the chip bus where no device answers it, so it was discarded.
+    fn write_back(&self, index: usize, ram: &mut [u8], layout: RdramMap) -> bool {
+        if !self.valid || !self.dirty {
+            return false;
         }
+        let backing = backing_address(index, self.tag);
+        if let Some(range) = layout.range(backing, LINE_BYTES) {
+            ram[range].copy_from_slice(&self.data);
+            return false;
+        }
+        layout.unanswered(backing, LINE_BYTES)
     }
 
     pub(crate) fn read<const WIDTH: usize>(&self, physical: PhysicalAddress) -> [u8; WIDTH] {
@@ -80,15 +85,22 @@ impl DataCache {
         physical: PhysicalAddress,
         ram: &mut [u8],
         layout: RdramMap,
-    ) -> Option<&mut DataLine> {
+    ) -> Option<(&mut DataLine, bool)> {
         let index = Self::index(address);
         let line = &mut self.lines[index];
+        let mut unanswered = false;
         if !line.matches(physical) {
             let physical_line = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
-            let fill_range = layout.range(physical_line, LINE_BYTES)?;
-            line.write_back(index, ram, layout);
+            let fill_range = layout.range(physical_line, LINE_BYTES);
+            // A line that no chip answers fills with zeros, like an uncached read.
+            if fill_range.is_none() && !layout.unanswered(physical_line, LINE_BYTES) {
+                return None;
+            }
+            unanswered = line.write_back(index, ram, layout) | fill_range.is_none();
             let mut data = [0; LINE_BYTES];
-            layout.copy_read(ram, fill_range, &mut data);
+            if let Some(fill_range) = fill_range {
+                layout.copy_read(ram, fill_range, &mut data);
+            }
             *line = DataLine {
                 valid: true,
                 dirty: false,
@@ -96,7 +108,7 @@ impl DataCache {
                 data,
             };
         }
-        Some(line)
+        Some((line, unanswered))
     }
 
     pub(crate) fn create_dirty_exclusive(
@@ -105,15 +117,17 @@ impl DataCache {
         physical: PhysicalAddress,
         ram: &mut [u8],
         layout: RdramMap,
-    ) {
+    ) -> bool {
         let index = Self::index(address);
         let line = &mut self.lines[index];
+        let mut unanswered = false;
         if !line.matches(physical) {
-            line.write_back(index, ram, layout);
+            unanswered = line.write_back(index, ram, layout);
             line.valid = true;
             line.dirty = false;
             line.tag = physical.0 >> 12;
         }
+        unanswered
     }
 
     pub(crate) fn index_write_back_invalidate(
@@ -122,14 +136,16 @@ impl DataCache {
         physical: PhysicalAddress,
         ram: &mut [u8],
         layout: RdramMap,
-    ) {
+    ) -> bool {
         let index = Self::index(address);
         let line = &mut self.lines[index];
+        let mut unanswered = false;
         if line.valid {
-            line.write_back(index, ram, layout);
+            unanswered = line.write_back(index, ram, layout);
             line.valid = false;
             line.tag = physical.0 >> 12;
         }
+        unanswered
     }
 
     pub(crate) fn hit_operation(
@@ -140,12 +156,13 @@ impl DataCache {
         invalidate: bool,
         ram: &mut [u8],
         layout: RdramMap,
-    ) {
+    ) -> bool {
         let index = Self::index(address);
         let line = &mut self.lines[index];
+        let mut unanswered = false;
         if line.matches(physical) {
             if write_back {
-                line.write_back(index, ram, layout);
+                unanswered = line.write_back(index, ram, layout);
             }
             if invalidate {
                 line.valid = false;
@@ -153,6 +170,7 @@ impl DataCache {
                 line.dirty = false;
             }
         }
+        unanswered
     }
 
     pub(crate) fn read_indexed_tag(&self, address: VirtualAddress) -> u32 {
