@@ -150,7 +150,7 @@ impl Machine {
     ) -> Result<Self, TestLoadError> {
         let mut machine = Self::load_cartridge_test_program(cartridge, entry)?;
         machine.cartridge_sram = None;
-        machine.cartridge_si = Some(Si::with_eeprom(eeprom));
+        machine.cartridge_si = Some(Si::cartridge(Some(eeprom)));
         Ok(machine)
     }
 
@@ -171,7 +171,7 @@ impl Machine {
         sram: Box<[u8; SRAM_BYTES]>,
     ) -> Result<Self, TestLoadError> {
         let mut machine = Self::load_cartridge_test_program(cartridge, entry)?;
-        machine.cartridge_si = None;
+        machine.cartridge_si = Some(Si::cartridge(None));
         machine.cartridge_sram = Some(sram);
         Ok(machine)
     }
@@ -186,9 +186,11 @@ impl Machine {
         machine.cop0 = Some(crate::cop0::Cop0::default());
         if cartridge.declares_sram_32k() {
             machine.cartridge_sram = Some(Box::new([0xff; SRAM_BYTES]));
-        } else if let Some(size) = cartridge.declared_eeprom_bytes() {
-            machine.cartridge_si = Some(Si::with_eeprom(vec![0xff; size].into_boxed_slice()));
         }
+        let eeprom = cartridge
+            .declared_eeprom_bytes()
+            .map(|size| vec![0xff; size].into_boxed_slice());
+        machine.cartridge_si = Some(Si::cartridge(eeprom));
         machine.cartridge = Some(Arc::new(cartridge));
         machine.rsp = Some(Rsp::default());
         machine.pi = Some(Pi::default());
@@ -304,7 +306,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v5\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v40\0"
+            b"pinch64/cartridge-test-state/v41\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v19\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {

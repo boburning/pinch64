@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
-    VirtualAddress,
+    Access, CartridgeImage, ControllerState, ExecutionExit, GuestTime, Machine, PhysicalAddress,
+    RunReport, RunRequest, VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -24,6 +24,10 @@ fn frame(machine: &mut Machine, packet: &[u8]) {
     bytes[4..4 + packet.len()].copy_from_slice(packet);
     bytes[4 + packet.len()] = 0xfe;
     bytes[63] = 1;
+    write_frame(machine, bytes);
+}
+
+fn write_frame(machine: &mut Machine, bytes: [u8; 64]) {
     for (offset, byte) in bytes.into_iter().enumerate() {
         machine
             .record_test_write(PhysicalAddress(FRAME + offset as u32), byte)
@@ -70,6 +74,129 @@ const PROGRAM_WAIT: [u32; 5] = [
     0,           // nop in delay slot
 ];
 const PROGRAM_WAIT_TICKS: u64 = 2 + 3 * 187_500;
+
+const REPEAT_READ: [u32; 4] = [
+    0x3409_0280, // ori t1, zero, $280
+    0xad09_0000, // sw t1, SI_DRAM_ADDR
+    0xad0a_0004, // sw t2, SI_PIF_ADDR_RD64B
+    0,           // nop
+];
+
+#[test]
+fn cartridge_can_discover_controller_ports_and_eeprom_in_one_frame() {
+    let program = [TRANSFER.as_slice(), &REPEAT_READ].concat();
+    for has_eeprom in [false, true] {
+        let image = cartridge(&program);
+        let mut machine = if has_eeprom {
+            Machine::load_cartridge_test_program_with_eeprom(image, ENTRY, [0; 512]).unwrap()
+        } else {
+            Machine::load_cartridge_test_program(image, ENTRY).unwrap()
+        };
+        let mut request = [0; 64];
+        // Libultra packs each controller request with a leading and trailing NOP.
+        for command in request[..32].as_chunks_mut::<8>().0 {
+            *command = [0xff, 1, 3, 0, 0xff, 0xff, 0xff, 0xff];
+        }
+        request[32..39].copy_from_slice(&[1, 3, 0, 0xff, 0xff, 0xff, 0xfe]);
+        request[63] = 1;
+        write_frame(&mut machine, request);
+
+        for ticks in [13, 4] {
+            run(&mut machine, ticks);
+            let reply = machine.observe_bytes(PhysicalAddress(REPLY), 64).unwrap();
+            assert_eq!(&reply[4..7], &[0x05, 0, 0x02]);
+            for rx in [10, 18, 26] {
+                assert_eq!(reply[rx], 0x83);
+                assert_eq!(&reply[rx + 2..rx + 5], &[0xff; 3]);
+            }
+            let save_rx = if has_eeprom { 3 } else { 0x83 };
+            assert_eq!(reply[33], save_rx);
+            let save_reply = if has_eeprom { [0, 0x80, 0] } else { [0xff; 3] };
+            assert_eq!(&reply[35..38], &save_reply);
+            assert_eq!(reply[63], 0);
+        }
+    }
+}
+
+#[test]
+fn cartridge_controller_poll_samples_at_read_issue_and_restores_the_reply() {
+    let program = [TRANSFER.as_slice(), &REPEAT_READ].concat();
+    let mut machine = Machine::load_cartridge_test_program(cartridge(&program), ENTRY).unwrap();
+    let mut request = [0; 64];
+    request[..8].copy_from_slice(&[1, 4, 1, 0, 0, 0, 0, 0xfe]);
+    request[63] = 1;
+    write_frame(&mut machine, request);
+    assert!(machine.set_controller(ControllerState {
+        buttons: 0x8511,
+        x: 127,
+        y: -119
+    }));
+    run(&mut machine, 12);
+    assert_eq!(
+        machine.last_controller_sample(),
+        Some(GuestTime::from_retired(11))
+    );
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        assert!(candidate.set_controller(ControllerState {
+            buttons: 0x2040,
+            x: -7,
+            y: 34
+        }));
+        run(candidate, 1);
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY + 3), 4),
+            Some(&[0x85, 0x11, 127, 137][..])
+        );
+        run(candidate, 4);
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY + 3), 4),
+            Some(&[0x20, 0x40, 249, 34][..])
+        );
+        assert_eq!(
+            candidate.last_controller_sample(),
+            Some(GuestTime::from_retired(15))
+        );
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn cartridge_joybus_reply_may_end_before_but_not_overlap_the_control_byte() {
+    let mut request = [0xff; 64];
+    request[56..63].copy_from_slice(&[1, 4, 1, 0xff, 0xff, 0xff, 0xff]);
+    request[63] = 1;
+    let mut machine = Machine::load_cartridge_test_program(cartridge(&TRANSFER), ENTRY).unwrap();
+    write_frame(&mut machine, request);
+    run(&mut machine, 13);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY + 59), 5),
+        Some(&[0; 5][..])
+    );
+
+    request.copy_within(56..62, 57);
+    request[56] = 0xff;
+    let mut rejected = Machine::load_cartridge_test_program(cartridge(&TRANSFER), ENTRY).unwrap();
+    write_frame(&mut rejected, request);
+    run(&mut rejected, 5);
+    let before = rejected.state_digest();
+    assert_eq!(
+        rejected.run(RunRequest {
+            instruction_budget: 1,
+            stop_at: None,
+            event_at: None
+        }),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a480_0010),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(rejected.state_digest(), before);
+}
 
 #[test]
 fn homebrew_16_kibit_eeprom_reports_its_own_joybus_identifier() {
@@ -189,19 +316,11 @@ fn homebrew_header_selects_4_kibit_eeprom_for_guest_si() {
         )
         .unwrap();
         assert_eq!(other.cartridge_eeprom(), None);
+        frame(&mut other, &[1, 3, 0, 0xff, 0xff, 0xff]);
+        run(&mut other, 13);
         assert_eq!(
-            other.run(RunRequest {
-                instruction_budget: 3,
-                stop_at: None,
-                event_at: None,
-            }),
-            RunReport {
-                exit: ExecutionExit::UnsupportedAddress {
-                    address: VirtualAddress(0xffff_ffff_a480_0000),
-                    access: Access::Store,
-                },
-                retired: 2,
-            }
+            other.observe_bytes(PhysicalAddress(REPLY + 5), 1),
+            Some(&[0x83][..])
         );
     }
 }
