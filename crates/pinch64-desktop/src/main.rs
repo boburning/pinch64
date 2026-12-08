@@ -449,11 +449,11 @@ struct Reported {
 }
 
 /// Write a state file through a temporary file and a rename, so a failed
-/// write leaves the previous state in place and no temporary file behind. The
-/// data is flushed to disk before the rename, and on Unix the rename itself
-/// after it; a failure of that last step is reported but does not fail the
-/// save, which has already replaced the file. A symlinked path keeps its link:
-/// the file it names is replaced.
+/// write leaves the previous state in place and no temporary file it created
+/// behind. The data is flushed to disk before the rename, and on Unix the
+/// rename itself after it; a failure of that last step is reported but does
+/// not fail the save, which has already replaced the file. A symlinked path
+/// keeps its link: the file it names is replaced.
 fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let resolved;
@@ -471,12 +471,15 @@ fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         path
     };
     let partial = path.with_added_extension("partial");
-    let written = std::fs::File::create(&partial).and_then(|mut file| {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&partial, path)
-    });
+    let mut file = std::fs::File::create(&partial)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            drop(file);
+            std::fs::rename(&partial, path)
+        });
+    // Only a temporary file this call created is removed.
     if let Err(e) = written {
         let _ = std::fs::remove_file(&partial);
         return Err(e);

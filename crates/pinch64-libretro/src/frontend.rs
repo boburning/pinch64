@@ -77,9 +77,10 @@ struct Frontend {
     /// newer pixels with the kept geometry, which reads only within the
     /// allocation. RetroArch 1.18 does not redraw it then: each run-ahead or
     /// preemptive-frames iteration that runs the core more than once ends with
-    /// a call made with video active. (Its run-ahead and preemptive-frames
-    /// error paths return without one when `retro_serialize` fails, which this
-    /// core's fixed-size state does not.)
+    /// a call made with video active. (Its error paths return without one
+    /// when a state cannot be saved, which this core's fixed-size state does
+    /// not cause, or when run-ahead's second instance cannot be loaded; a
+    /// redraw then still reads only within the allocation.)
     retired: Vec<Vec<u32>>,
     /// An incomplete guest audio capture was already reported for this content.
     reported_audio_gap: bool,

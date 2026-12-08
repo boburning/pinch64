@@ -576,6 +576,7 @@ fn a_state_saved_through_a_symlink_replaces_the_file_it_names() {
         std::fs::read(&plain).unwrap()
     );
     assert!(!target.with_added_extension("partial").exists());
+    assert!(!link.with_added_extension("partial").exists());
 }
 
 #[test]
