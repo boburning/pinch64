@@ -38,10 +38,12 @@
 //! checked: they reach the later fetch, which hardware may have made earlier.
 //! CBUF_READY also reads 1 before any transfer; the pinned
 //! cases show it only from a transfer's start on, so that value is extrapolated
-//! (as in ares). Counter reads, writes to DPC_CURRENT or the counters,
+//! (as in ares). CLOCK runs at the nominal RCP ratio. The PIPE_BUSY counter
+//! measures the modeled active interval. CMD_BUSY and TMEM_BUSY counters read
+//! zero. Writes to DPC_CURRENT or the counters,
 //! simultaneous set/clear requests, and an END below CURRENT (incremental) or below
 //! START (new transfer) have no qualified behavior and stop as unsupported
-//! accesses. Counter clears are accepted without a visible effect.
+//! accesses.
 //!
 //! Framed commands are captured for the host renderer, like AI PCM capture. The
 //! capture never stalls the guest: past its host budget it is marked incomplete.
@@ -60,12 +62,28 @@
 //! until then, so the renderer sees and changes RDRAM exactly as the store left
 //! it, before any same-tick DMA.
 
+use crate::GuestTime;
+
 /// Host budget for captured commands between drains, in 64-bit command words.
 /// One pass over the 8 MiB RDRAM expansion fits.
 const CAPTURE_DOUBLEWORDS: usize = 1 << 20;
 
 const ADDRESS_MASK: u32 = 0x00ff_fff8;
 const SYNC_FULL: u32 = 0x29;
+const COUNTER_MASK: u32 = 0x00ff_ffff;
+const CLEAR_PIPE_COUNTER: u32 = 1 << 7;
+const CLEAR_CLOCK: u32 = 1 << 9;
+
+fn rcp_counter_clock(time: GuestTime) -> u32 {
+    let ticks = time.retired();
+    // 62.5 MHz RCP : 93.75 MHz nominal CPU, with a phase anchored at boot.
+    let cycles = ticks / 3 * 2 + (ticks % 3) * 2 / 3;
+    cycles as u32 & COUNTER_MASK
+}
+
+fn counter_elapsed(now: u32, origin: u32) -> u32 {
+    now.wrapping_sub(origin) & COUNTER_MASK
+}
 
 /// Command doublewords per opcode: triangles carry 4 edge doublewords plus 8
 /// shade, 8 texture and 2 depth doublewords selected by opcode bits 2..0;
@@ -198,6 +216,9 @@ pub(crate) struct Dpc {
     freeze: bool,
     flush: bool,
     pipe_busy: bool,
+    clock_origin: u32,
+    pipe_origin: u32,
+    pipe_accumulated: u32,
     interrupt: bool,
     /// Words of a command whose remaining doublewords have not been fetched yet.
     partial: Vec<u32>,
@@ -235,7 +256,7 @@ impl Dpc {
         (physical & 0xfff0_0000 == 0x0410_0000).then_some(physical & 0x1c)
     }
 
-    pub(crate) fn read(&self, register: u32) -> Option<u32> {
+    pub(crate) fn read(&self, register: u32, time: GuestTime) -> Option<u32> {
         let cursor = &self.cursor;
         // FREEZE holds a transfer whose fetch-ahead is not qualified.
         let held = self.freeze && cursor.current < cursor.run_end;
@@ -244,9 +265,20 @@ impl Dpc {
             0x04 => Some(cursor.end),
             0x08 if !held => Some(cursor.current),
             0x0c if !held => Some(self.status()),
-            // DPC_CLOCK and the busy counters need cycle timing this model lacks.
+            0x10 => Some(counter_elapsed(rcp_counter_clock(time), self.clock_origin)),
+            0x14 | 0x1c => Some(0), // Zero-time command execution and TMEM loads.
+            0x18 => Some(self.pipe_counter(rcp_counter_clock(time))),
             _ => None,
         }
+    }
+
+    fn pipe_counter(&self, now: u32) -> u32 {
+        let active = if self.pipe_busy {
+            counter_elapsed(now, self.pipe_origin)
+        } else {
+            0
+        };
+        (self.pipe_accumulated + active) & COUNTER_MASK
     }
 
     fn status(&self) -> u32 {
@@ -269,6 +301,7 @@ impl Dpc {
         &mut self,
         register: u32,
         value: u32,
+        time: GuestTime,
         mut fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
         submitter: Submitter,
     ) -> bool {
@@ -312,9 +345,6 @@ impl Dpc {
                 }
             }
             0x0c => {
-                // Bits 9..6 clear cycle counters that this model does not keep and
-                // whose reads stop as unsupported, so the clears have no visible
-                // effect.
                 for (clear, set, bit) in [
                     (1, 2, &mut xbus),
                     (4, 8, &mut freeze),
@@ -375,6 +405,13 @@ impl Dpc {
                 tail_owed: submitter == Submitter::Cpu,
             };
         }
+        let now = rcp_counter_clock(time);
+        let pipe_before = self.pipe_busy;
+        let pipe_total = self.pipe_counter(now);
+        let clear_pipe_counter = register == 0x0c && value & CLEAR_PIPE_COUNTER != 0;
+        if register == 0x0c && value & CLEAR_CLOCK != 0 {
+            self.clock_origin = now;
+        }
         // PIPE_BUSY becomes 1 as soon as a transfer starts, including an empty one.
         if starts {
             self.pipe_busy = true;
@@ -385,6 +422,10 @@ impl Dpc {
         self.flush = flush;
         for bytes in data {
             self.receive(bytes);
+        }
+        if pipe_before != self.pipe_busy || clear_pipe_counter {
+            self.pipe_accumulated = if clear_pipe_counter { 0 } else { pipe_total };
+            self.pipe_origin = if self.pipe_busy { now } else { 0 };
         }
         true
     }
@@ -454,10 +495,12 @@ impl Dpc {
         use sha2::Digest;
         let c = &self.cursor;
         let host = self.output == RdpOutput::Host;
+        let counters = [self.clock_origin, self.pipe_origin, self.pipe_accumulated];
         if *c == Cursor::default()
             && !(self.xbus || self.freeze || self.flush || self.pipe_busy || self.interrupt || host)
             && self.partial.is_empty()
             && self.stage == OutputStage::Idle
+            && counters == [0; 3]
         {
             return;
         }
@@ -489,6 +532,12 @@ impl Dpc {
         for word in &self.partial {
             hash.update(word.to_be_bytes());
         }
+        if counters != [0; 3] {
+            hash.update(b"DPCT\0");
+            for count in counters {
+                hash.update(count.to_be_bytes());
+            }
+        }
     }
 }
 
@@ -510,7 +559,9 @@ impl crate::Machine {
             && !(dp.xbus || dp.freeze || dp.flush || dp.pipe_busy || dp.interrupt)
             && dp.stage == OutputStage::Idle
             && dp.partial.is_empty()
-            && dp.capture == RdpCapture::default();
+            && dp.capture == RdpCapture::default()
+            && dp.clock_origin == 0
+            && dp.pipe_accumulated == 0;
         if at_reset {
             dp.output = output;
         }
@@ -597,6 +648,7 @@ impl crate::Machine {
                 dp: self.dp.as_mut(),
                 ram: &self.ram,
                 layout,
+                time: self.cpu.time,
             },
         ))
     }
@@ -607,11 +659,16 @@ pub(crate) struct DpcBus<'a> {
     dp: Option<&'a mut Dpc>,
     ram: &'a [u8],
     layout: crate::ri::RdramMap,
+    time: GuestTime,
 }
 
 impl crate::rsp::DpcPort for DpcBus<'_> {
     fn read(&mut self, register: u32) -> Option<u32> {
-        self.dp.as_ref()?.read(register)
+        // The interface documentation only qualifies DPC_CLOCK as an RSP counter.
+        if matches!(register, 0x14 | 0x18 | 0x1c) {
+            return None;
+        }
+        self.dp.as_ref()?.read(register, self.time)
     }
 
     fn write(&mut self, register: u32, value: u32, dmem: &crate::sp_memory::SpLocalMemory) -> bool {
@@ -621,7 +678,7 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
         };
         let fetch =
             |address: u32, xbus: bool| fetch_doubleword(address, xbus, Some(dmem), ram, layout);
-        dp.write(register, value, fetch, Submitter::Rsp)
+        dp.write(register, value, self.time, fetch, Submitter::Rsp)
     }
 
     fn output_pending(&self) -> bool {
@@ -645,4 +702,19 @@ pub(crate) fn fetch_doubleword(
     let mut bytes = [0; 8];
     layout.copy_read(ram, range, &mut bytes);
     Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GuestTime, counter_elapsed, rcp_counter_clock};
+
+    #[test]
+    fn counter_wrap_retains_the_cpu_to_rcp_phase() {
+        let clock = |time| rcp_counter_clock(GuestTime::from_retired(time));
+        assert_eq!(clock(25_165_823), 0x00ff_ffff);
+        assert_eq!(clock(25_165_824), 0);
+        assert_eq!(clock(25_165_825), 0);
+        assert_eq!(clock(25_165_826), 1);
+        assert_eq!(counter_elapsed(clock(25_165_826), clock(25_165_823)), 2);
+    }
 }
