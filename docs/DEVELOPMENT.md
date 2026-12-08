@@ -398,13 +398,15 @@ the newest remaining status label wins. Labels on pull requests have no effect.
 The Project owns status. To repeat a request whose label is already present,
 remove and re-add it. Backlog and Done have no labels.
 
-Project #3's own workflows add new issues (Backlog) and set Done when an issue
-closes. When the repository workflow enrolls a card, it waits until that default
-Status is visible before applying the request. It reports success only after
-reading back the requested Status. On closure, or when a label request finds a
-closed issue, it preserves Done and removes active status labels. A failed or
-unconfirmed API operation fails the run; check the run and the Project when a
-requested move does not appear.
+Project #3's own workflows add new issues with the default Backlog Status and set
+Done when an issue closes; "Auto-close issue" closes an issue whose card is set to
+Done. No other native workflow should change Status. The repository workflow waits
+up to 60 seconds for a new card's default Status before applying a request, then
+reads the requested Status back. On closure, or when a label request finds a
+closed issue, it sets Done, adding the card if needed, and removes active status
+labels. A failed or unconfirmed operation fails the run, except a read-back that
+loses to the issue's own closure. Check the run and the Project when a requested
+move does not appear.
 
 The workflow reads `PROJECT_TOKEN` from the `project-board` environment, whose
 deployment branches are limited to `main`, so workflows on other branches cannot

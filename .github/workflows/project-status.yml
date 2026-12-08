@@ -48,7 +48,10 @@ jobs:
             echo "::error::The PROJECT_TOKEN secret is missing. See docs/DEVELOPMENT.md#project-status-labels."
             exit 1
           fi
-          response="$(GH_TOKEN="${PROJECT_TOKEN}" gh api --include user)"
+          if ! response="$(GH_TOKEN="${PROJECT_TOKEN}" gh api --include user)"; then
+            echo "::warning::Could not read the PROJECT_TOKEN metadata; the next step still checks the token."
+            exit 0
+          fi
           headers="$(tr -d '\r' <<<"${response}" | sed '/^$/q')"
           scopes="$(sed -n 's/^x-oauth-scopes: *//Ip' <<<"${headers}")"
           expiry="$(sed -n 's/^github-authentication-token-expiration: *//Ip' <<<"${headers}")"
@@ -163,11 +166,8 @@ jobs:
                 node(id: $issue) { ... on Issue { projectItems(first: 100) { nodes { id project { id } } } } }
               }' | jq -r --arg p "${project_id}" '.data.node.projectItems.nodes[]? | select(.project.id == $p) | .id')"
           if [[ -z "${item_id}" ]]; then
-            if [[ "${state}" == "closed" ]]; then
-              prune_labels
-              echo "Closed issue #${ISSUE_NUMBER} has no card on Project ${PROJECT_NUMBER}."
-              exit 0
-            fi
+            # Enroll a closed issue too, so it holds Done rather than the default
+            # Status that auto-add would give it.
             # shellcheck disable=SC2016
             item_id="$(GH_TOKEN="${PROJECT_TOKEN}" gh api graphql \
               -f project="${project_id}" -f content="${ISSUE_NODE_ID}" -f query='
@@ -192,7 +192,8 @@ jobs:
             status="$(item_status "${item_id}")"
           done
           if [[ -z "${status}" ]]; then
-            echo "::warning::The card has no default Status after 60 seconds; check the Project's item-added automation."
+            echo "::error::The card has no default Status after 60 seconds, so the Project's item-added automation could still replace this request. Check that automation, then re-run this job."
+            exit 1
           fi
 
           # shellcheck disable=SC2016
@@ -208,7 +209,11 @@ jobs:
           # Report success only for the Status the Project actually holds.
           status="$(item_status "${item_id}")"
           if [[ "${status}" != "${option}" ]]; then
-            echo "::error::Project ${PROJECT_NUMBER} shows '${status:-no Status}' for #${ISSUE_NUMBER} instead of '${option}'; re-run this job."
+            if [[ "${state}" == "open" ]] && GH_TOKEN="${ISSUES_TOKEN}" gh api "${issue_url}" --jq '.state' | grep -Fxq closed; then
+              echo "#${ISSUE_NUMBER} closed during this run; its closure run applies Done and removes status labels."
+              exit 0
+            fi
+            echo "::error::Project ${PROJECT_NUMBER} shows '${status:-no Status}' for #${ISSUE_NUMBER} instead of '${option}'. Something else changed the card after this run's update; check the card, then remove and re-add the status label if the request still applies."
             exit 1
           fi
 
