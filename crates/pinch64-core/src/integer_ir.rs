@@ -3,7 +3,7 @@
 use crate::{
     Access, VirtualAddress,
     cop0::{Cop0, Cop0Move},
-    cop1::{Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer},
+    cop1::{Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1Unary},
 };
 
 /// A lowered VR4300 instruction. The machine applies any bus operation.
@@ -54,6 +54,7 @@ enum Action {
     },
     ExceptionReturn,
     Cop1Binary(Cop1Binary),
+    Cop1Unary(Cop1Unary),
     Cop1Condition(Cop1Condition),
     HiLo {
         operation: HiLoOperation,
@@ -114,6 +115,7 @@ pub(crate) enum IntegerEffect {
     },
     ExceptionReturn,
     Cop1Binary(Cop1Binary),
+    Cop1Unary(Cop1Unary),
     Cop1Condition(Cop1Condition),
     HiLo {
         operation: HiLoOperation,
@@ -607,7 +609,10 @@ impl IntegerOp {
                 if let Some(condition) = Cop1Condition::decode(word) {
                     return Some(Self(Action::Cop1Condition(condition)));
                 }
-                return Some(Self(Action::Cop1Binary(Cop1Binary::decode(word)?)));
+                if let Some(operation) = Cop1Binary::decode(word) {
+                    return Some(Self(Action::Cop1Binary(operation)));
+                }
+                return Some(Self(Action::Cop1Unary(Cop1Unary::decode(word)?)));
             }
             0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37
                 if !matches!(opcode, 0x27 | 0x37)
@@ -741,6 +746,7 @@ impl IntegerOp {
             Action::MoveCop0 { gpr, transfer } => IntegerEffect::MoveCop0 { gpr, transfer },
             Action::ExceptionReturn => IntegerEffect::ExceptionReturn,
             Action::Cop1Binary(operation) => IntegerEffect::Cop1Binary(operation),
+            Action::Cop1Unary(operation) => IntegerEffect::Cop1Unary(operation),
             Action::Cop1Condition(operation) => IntegerEffect::Cop1Condition(operation),
             Action::HiLo {
                 operation,

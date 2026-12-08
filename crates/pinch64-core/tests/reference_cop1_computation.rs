@@ -334,6 +334,100 @@ fn result_program(instruction: u32, fcsr: u32) -> Vec<u32> {
 }
 
 #[test]
+fn mixed_unary_cop1_operations_preserve_raw_results_and_fcsr_after_restore() {
+    // NEC per-instruction descriptions, pinned nemu64-test COP1 results,
+    // and the accepted SoftFloat square-root neighbor expectations.
+    const UNCHANGED: u64 = 0x0080_4040;
+    const EXACT: u64 = 0x0080_0040;
+    const INEXACT: u64 = 0x0080_1044;
+    for (word, input, output, fcsr) in [
+        (
+            0x4600_0086,
+            0xdead_beef_7fc0_0001,
+            0xdead_beef_7fc0_0001,
+            UNCHANGED,
+        ), // mov.s
+        (
+            0x4620_0086,
+            0x7ff8_1234_c567_89ab,
+            0x7ff8_1234_c567_89ab,
+            UNCHANGED,
+        ), // mov.d
+        (0x4600_0085, 0xdead_beef_8000_0000, 0, EXACT), // abs.s -0
+        (
+            0x4620_0087,
+            0x7ff0_0000_0000_0000,
+            0xfff0_0000_0000_0000,
+            EXACT,
+        ), // neg.d +inf
+        (0x4600_0084, 0x4000_0000, 0x3fb5_04f3, INEXACT), // sqrt.s 2
+        (
+            0x4620_0084,
+            0x4010_0000_0000_0000,
+            0x4000_0000_0000_0000,
+            EXACT,
+        ), // sqrt.d 4
+        (0x4600_008d, 0xc060_0000, 0x0000_0000_ffff_fffd, INEXACT), // trunc.w.s -3.5
+        (
+            0x4620_008a,
+            0xc008_0000_0000_0000,
+            0xffff_ffff_ffff_fffd,
+            EXACT,
+        ), // ceil.l.d -3
+        (
+            0x4680_0080 | 0x20,
+            0x8811_ffee_ffff_fff7,
+            0xc110_0000,
+            EXACT,
+        ), // cvt.s.w -9
+        (
+            0x46a0_0080 | 0x21,
+            0xffff_ffff_ffff_fff7,
+            0xc022_0000_0000_0000,
+            EXACT,
+        ), // cvt.d.l -9
+        (
+            0x4600_0080 | 0x21,
+            0x3fc0_0000,
+            0x3ff8_0000_0000_0000,
+            EXACT,
+        ), // cvt.d.s 1.5
+        (
+            0x4620_0080 | 0x20,
+            0x3ff8_0000_0000_0000,
+            0x3fc0_0000,
+            EXACT,
+        ), // cvt.s.d 1.5
+    ] {
+        let words = result_program(word, UNCHANGED as u32);
+        let mut reference = load(&words, [input, 0x1122_3344_5566_7788]);
+        let before = words.len() as u64 - 3;
+        assert_eq!(run(&mut reference, None, before).retired, before);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+        let stop = VirtualAddress(ENTRY + 4 * words.len() as u64);
+        let result = mixed.run_integer_ir(RunRequest {
+            stop_at: Some(stop),
+            instruction_budget: 3,
+            event_at: None,
+        });
+        assert_eq!(result.run, run(&mut reference, Some(stop), 3));
+        assert_eq!(
+            result.run,
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: 3
+            }
+        );
+        assert_eq!(mixed.state_digest(), reference.state_digest());
+        let cpu = mixed.observe_cpu();
+        assert_eq!(cpu.register(5), Some(fcsr), "word {word:08x}");
+        assert_eq!(cpu.register(9), Some(output), "word {word:08x}");
+        assert_eq!(result.ir_retired, 3, "word {word:08x}");
+    }
+}
+
+#[test]
 fn abs_and_neg_apply_guest_sign_semantics_and_masked_invalid_payload() {
     // NEC ABS.fmt/NEG.fmt and pinned nemu64-test AbsS/AbsD/NegS/NegD.
     // FPR f2 has a nonzero high word before every single result.
