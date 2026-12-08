@@ -1009,12 +1009,18 @@ and [register selectors](https://github.com/ares-emulator/ares/blob/99a40a486770
 The RSP starts halted. CPU word accesses to SP_PC and SP_STATUS
 cover PC replacement while halted, set/clear HALT, clear BROKE, and the
 eight signal flags. The RSP reads the same status through MFC0 and can
-write signal and interrupt commands through MTC0. A paired set and clear
-leaves the corresponding flag or interrupt unchanged. RSP writes that
-request other status commands remain unsupported. CPU code can upload words to IMEM, select a start PC and release
+issue the same covered commands through MTC0. A paired set and clear
+leaves the corresponding flag or interrupt unchanged. CPU code can upload words to IMEM, select a start PC and release
 HALT. The direct test driver advances the RSP with its own retirement
 budget. This does not advance the VR4300 retirement position or define
-interprocessor clock scheduling. BREAK latches HALT and BROKE. Instructions
+interprocessor clock scheduling. An RSP instruction that sets HALT
+retires, commits its sequential or branch-slot continuation, and exits
+as Halted. A CPU release then resumes at the recorded PC. BREAK latches
+HALT and BROKE and returns the existing Break result. This follows the
+[pinned ares MTC0 dispatch](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/interpreter-scc.cpp)
+and [instruction epilogue](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/rsp.cpp),
+with independent execution through the pinned [paraLLEl-RSP status handling](https://github.com/libretro/parallel-rsp/blob/9ab776a2ce28899769c4f911403234cac62fc799/rsp/cp0.cpp#L75-L105).
+Instructions
 fetch from IMEM using the 12-bit PC and read or write DMEM using its byte
 lanes, including misaligned and wrapping scalar halfwords and words. The
 byte and halfword loads select signed or unsigned register extension, and

@@ -57,7 +57,7 @@ impl Rsp {
     // Eight clear/set pairs in SP_STATUS writes, starting with signal 0.
     const SIGNAL_COMMANDS: u32 = 0xffff << 9;
     const IRQ_COMMANDS: u32 = 0x198;
-    const SHARED_STATUS_COMMANDS: u32 = Self::SIGNAL_COMMANDS | Self::IRQ_COMMANDS;
+    const STATUS_COMMANDS: u32 = Self::SIGNAL_COMMANDS | Self::IRQ_COMMANDS | 7;
     const SP_REGISTER_BASE: u32 = 0x0404_0000;
     const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
     const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
@@ -85,7 +85,18 @@ impl Rsp {
         self.interrupt_pending
     }
 
-    fn write_status_flags(&mut self, commands: u32) {
+    fn write_status(&mut self, commands: u32) -> bool {
+        if commands & !Self::STATUS_COMMANDS != 0 {
+            return false;
+        }
+        match commands & 3 {
+            1 => self.halted = false,
+            2 => self.halted = true,
+            _ => {}
+        }
+        if commands & 4 != 0 {
+            self.broke = false;
+        }
         match commands & 0x18 {
             0x08 => self.interrupt_pending = false,
             0x10 => self.interrupt_pending = true,
@@ -104,6 +115,7 @@ impl Rsp {
                 _ => {}
             }
         }
+        true
     }
 
     fn read_semaphore(&mut self) -> u32 {
@@ -136,17 +148,7 @@ impl Rsp {
             return false;
         };
         match address {
-            Self::SP_STATUS if value & !(Self::SHARED_STATUS_COMMANDS | 7) == 0 => {
-                match value & 3 {
-                    1 => self.halted = false,
-                    2 => self.halted = true,
-                    _ => {}
-                }
-                if value & 4 != 0 {
-                    self.broke = false;
-                }
-                self.write_status_flags(value);
-            }
+            Self::SP_STATUS => return self.write_status(value),
             Self::SP_SEMAPHORE => self.semaphore = false,
             Self::SP_PC if self.halted => {
                 self.pc = value as u16 & Self::PC_MASK;
@@ -174,6 +176,12 @@ impl Rsp {
         }
         for retired in 0..budget {
             match self.step() {
+                Ok(false) if self.halted => {
+                    return RspRunReport {
+                        exit: RspExit::Halted,
+                        retired: retired + 1,
+                    };
+                }
                 Ok(false) => {}
                 Ok(true) => {
                     return RspRunReport {
@@ -267,15 +275,12 @@ impl Rsp {
             0x0e => self.write_register(rt, left ^ immediate),
             0x0f if rs == 0 => self.write_register(rt, immediate << 16),
             0x10 if word & 0x7ff == 0 => match ((word >> 11) & 31, rs) {
-                (4, 4) if right & !Self::SHARED_STATUS_COMMANDS == 0 => {
-                    self.write_status_flags(right)
-                }
                 (register @ 0..=7, 0) => {
                     let address = PhysicalAddress(Self::SP_REGISTER_BASE + 4 * register);
                     let value = self.read_reg(address).expect("covered RSP COP0 read");
                     self.write_register(rt, value);
                 }
-                (register @ (0..=3 | 7), 4) => {
+                (register @ (0..=4 | 7), 4) => {
                     let address = PhysicalAddress(Self::SP_REGISTER_BASE + 4 * register);
                     if !self.write_reg(address, right) {
                         return Err(unsupported);
