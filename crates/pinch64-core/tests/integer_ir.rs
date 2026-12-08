@@ -133,6 +133,105 @@ fn runs_register_logic_and_comparisons_with_full_width_inputs_and_aliases() {
 }
 
 #[test]
+fn runs_word_shifts_with_full_width_sources_and_masked_counts() {
+    // Pinned Nemu immediate SRA/SRL vectors use these noncanonical inputs.
+    // The variable-count counterparts follow the pinned ares VR4300 behavior.
+    let words = [
+        0x3c08_a000, // lui t0, $a000
+        0x3508_1200, // ori t0, t0, $1200
+        0xdd09_0000, // ld t1, 0(t0)
+        0xdd0a_0008, // ld t2, 8(t0)
+        0xdd0b_0010, // ld t3, 16(t0)
+        0xdd0c_0018, // ld t4, 24(t0)
+        0x0009_8100, // sll s0, t1, 4
+        0x0009_8902, // srl s1, t1, 4
+        0x0009_9103, // sra s2, t1, 4
+        0x0169_9804, // sllv s3, t1, t3 (low five bits = 4)
+        0x0169_a006, // srlv s4, t1, t3
+        0x016a_a807, // srav s5, t2, t3
+        0x0189_b006, // srlv s6, t1, t4 (low five bits = 0)
+        0x000a_bfc3, // sra s7, t2, 31
+        0x016a_5004, // sllv t2, t2, t3 (aliased data input)
+        0x0169_0007, // srav zero, t1, t3
+        0x0009_4800, // sll t1, t1, 0 (sign-extension on zero shift)
+    ];
+    let mut bytes = encode(&words);
+    bytes.resize(0x200, 0);
+    for value in [
+        0x0123_4567_89ab_cdefu64,
+        0x0000_0008_789a_bcde,
+        0xffff_fffe_0000_0024,
+        0x8000_0000_0000_0020,
+    ] {
+        bytes.extend(value.to_be_bytes());
+    }
+    let mut reference = Machine::load_kernel_test_program(LOAD, ENTRY, &bytes).unwrap();
+    let mut ir = Machine::new(VirtualAddress(0));
+    ir.restore(&reference.snapshot());
+    let bounds = request(words.len() as u64);
+    let result = ir.run_integer_ir(bounds);
+    assert_eq!(result.run, reference.run(bounds));
+    assert_eq!(result.run.exit, ExecutionExit::BudgetExhausted);
+    let cpu = ir.observe_cpu();
+    assert_eq!(cpu.register(0), Some(0));
+    assert_eq!(cpu.register(9), Some(0xffff_ffff_89ab_cdef));
+    assert_eq!(cpu.register(10), Some(0xffff_ffff_89ab_cde0));
+    assert_eq!(
+        &cpu.registers()[16..24],
+        &[
+            0xffff_ffff_9abc_def0,
+            0x089a_bcde,
+            0x789a_bcde,
+            0xffff_ffff_9abc_def0,
+            0x089a_bcde,
+            0xffff_ffff_8789_abcd,
+            0xffff_ffff_89ab_cdef,
+            0x10,
+        ]
+    );
+    assert_eq!(ir.state_digest(), reference.state_digest());
+    assert_eq!(result.ir_retired, words.len() as u64 - 4);
+}
+
+#[test]
+fn word_shift_lowering_preserves_reserved_fields_and_portable_restrictions() {
+    const NONCANONICAL_SRA: u32 = 0x0009_9103;
+    for (word, portable) in [
+        (0x0029_8100, false), // SLL with nonzero rs
+        (0x0169_9844, false), // SLLV with nonzero shift field
+        (NONCANONICAL_SRA, true),
+    ] {
+        let words = [
+            0x3c08_a000, // lui t0, $a000
+            0x3508_1200, // ori t0, t0, $1200
+            0xdd09_0000, // ld t1, 0(t0)
+            word,
+        ];
+        let mut bytes = encode(&words);
+        bytes.resize(0x200, 0);
+        bytes.extend(0x0123_4567_89ab_cdefu64.to_be_bytes());
+        let mut reference = if portable {
+            Machine::load_test_program(LOAD, ENTRY, &bytes).unwrap()
+        } else {
+            Machine::load_kernel_test_program(LOAD, ENTRY, &bytes).unwrap()
+        };
+        let mut ir = Machine::new(VirtualAddress(0));
+        ir.restore(&reference.snapshot());
+        let result = ir.run_integer_ir(request(4));
+        assert_eq!(result.run, reference.run(request(4)));
+        assert_eq!(
+            result.run,
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word },
+                retired: 3,
+            }
+        );
+        assert_eq!(result.ir_retired, 2);
+        assert_eq!(ir.state_digest(), reference.state_digest());
+    }
+}
+
+#[test]
 fn compares_execution_across_a_pending_branch_and_a_reference_store() {
     let words = [
         0x3c08_a000, // lui t0, $a000

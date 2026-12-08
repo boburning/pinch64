@@ -39,6 +39,9 @@ enum Binary {
     Nor,
     WordAdd,
     WordSubtract,
+    WordShiftLeft,
+    WordShiftRightLogical,
+    WordShiftRightArithmetic,
 }
 
 impl Binary {
@@ -52,6 +55,10 @@ impl Binary {
             Self::Nor => !(left | right),
             Self::WordAdd => (left as i32).wrapping_add(right as i32) as i64 as u64,
             Self::WordSubtract => (left as i32).wrapping_sub(right as i32) as i64 as u64,
+            Self::WordShiftLeft => ((left as u32) << (right & 31)) as i32 as i64 as u64,
+            Self::WordShiftRightLogical => ((left as u32) >> (right & 31)) as i32 as i64 as u64,
+            // VR4300 SRA takes bits above bit 31 before sign-extending the result.
+            Self::WordShiftRightArithmetic => ((left as i64) >> (right & 31)) as i32 as i64 as u64,
         }
     }
 }
@@ -93,12 +100,31 @@ impl IntegerOp {
     pub(crate) fn lower(word: u32, has_cop0: bool) -> Option<Self> {
         let rs = ((word >> 21) & 31) as usize;
         let rt = ((word >> 16) & 31) as usize;
+        let shift = (word >> 6) & 31;
+        let function = word & 63;
         let immediate = word as u16;
         let signed = Operand::Constant(i64::from(immediate as i16) as u64);
         let unsigned = Operand::Constant(u64::from(immediate));
         let (output, operation, right) = match word >> 26 {
-            0 if word & 0x7c0 == 0 => {
-                let operation = match word & 63 {
+            0 if has_cop0 && matches!(function, 0 | 2 | 3 | 4 | 6 | 7) => {
+                let immediate_count = Operand::Constant(u64::from(shift));
+                let register_count = Operand::register(rs);
+                let (operation, count) = match (function, rs, shift) {
+                    (0, 0, _) => (Binary::WordShiftLeft, immediate_count),
+                    (2, 0, _) => (Binary::WordShiftRightLogical, immediate_count),
+                    (3, 0, _) => (Binary::WordShiftRightArithmetic, immediate_count),
+                    (4, _, 0) => (Binary::WordShiftLeft, register_count),
+                    (6, _, 0) => (Binary::WordShiftRightLogical, register_count),
+                    (7, _, 0) => (Binary::WordShiftRightArithmetic, register_count),
+                    _ => return None,
+                };
+                return Some(Self {
+                    output: ((word >> 11) & 31) as usize,
+                    expression: Expression::simplify(operation, Operand::register(rt), count),
+                });
+            }
+            0 if shift == 0 => {
+                let operation = match function {
                     0x21 if has_cop0 => Binary::WordAdd,
                     0x23 if has_cop0 => Binary::WordSubtract,
                     0x24 => Binary::And,
