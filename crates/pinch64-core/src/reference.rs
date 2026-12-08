@@ -33,7 +33,7 @@ impl Machine {
                 && cop0.interrupt_ready(rcp_interrupt)
             {
                 cop0.enter_general_exception(&self.cpu, 0);
-                self.cpu.pc = Cop0::GENERAL_VECTOR;
+                self.cpu.pc = cop0.general_vector();
                 self.cpu.delay_slot = None;
                 return RunReport {
                     exit: ExecutionExit::InterruptDelivered,
@@ -47,7 +47,7 @@ impl Machine {
                     return RunReport { exit, retired };
                 };
                 cop0.enter_address_error(&self.cpu, address, access);
-                self.cpu.pc = Cop0::GENERAL_VECTOR;
+                self.cpu.pc = cop0.general_vector();
                 self.cpu.delay_slot = None;
                 return RunReport {
                     exit: ExecutionExit::AddressErrorDelivered { address, access },
@@ -95,7 +95,7 @@ impl Machine {
                     cop0.set_cop1_error();
                 }
                 cop0.enter_general_exception(&self.cpu, code);
-                self.cpu.pc = Cop0::GENERAL_VECTOR;
+                self.cpu.pc = cop0.general_vector();
                 self.cpu.delay_slot = None;
                 return Err(exit);
             }
@@ -964,6 +964,14 @@ impl Machine {
             .and_then(|rom| rom.read_word(physical))
         {
             return Ok(value);
+        }
+        if let Some(rom) = &self.pif_rom
+            && let Some(offset) = physical.0.checked_sub(0x1fc0_0000)
+            && let Some(word) = rom.get(offset as usize..offset as usize + 4)
+        {
+            return Ok(u32::from_be_bytes(
+                word.try_into().expect("checked PIF ROM word"),
+            ));
         }
         if access == Access::Load
             && let Some(value) = self

@@ -47,9 +47,8 @@ impl Default for Cop0 {
 }
 
 impl Cop0 {
-    pub(crate) const GENERAL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0180);
-    const REFILL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0000);
-    const EXTENDED_REFILL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0080);
+    pub(crate) const BOOTSTRAP_STATUS: u32 = Self::BEV | Self::ERL;
+    const BEV: u32 = 1 << 22;
     const IE: u32 = 1;
     const EXL: u32 = 1 << 1;
     const ERL: u32 = 1 << 2;
@@ -121,6 +120,7 @@ impl Cop0 {
                     | Self::EXL
                     | Self::ERL
                     | Self::KX
+                    | Self::BEV
                     | Self::INTERRUPT_MASK)
                 == 0 =>
             {
@@ -234,6 +234,19 @@ impl Cop0 {
         self.bad_vaddr = address;
     }
 
+    fn exception_vector(&self, offset: u64) -> VirtualAddress {
+        let base = if self.status & Self::BEV != 0 {
+            0xffff_ffff_bfc0_0200
+        } else {
+            0xffff_ffff_8000_0000
+        };
+        VirtualAddress(base + offset)
+    }
+
+    pub(crate) fn general_vector(&self) -> VirtualAddress {
+        self.exception_vector(0x180)
+    }
+
     pub(crate) fn enter_tlb_fault(
         &mut self,
         cpu: &CpuObservation,
@@ -242,13 +255,14 @@ impl Cop0 {
         fault: TlbFault,
     ) -> VirtualAddress {
         let vector = if fault == TlbFault::Miss && self.status & Self::EXL == 0 {
-            if self.extended_kernel_addressing() {
-                Self::EXTENDED_REFILL_VECTOR
+            let offset = if self.extended_kernel_addressing() {
+                0x80
             } else {
-                Self::REFILL_VECTOR
-            }
+                0
+            };
+            self.exception_vector(offset)
         } else {
-            Self::GENERAL_VECTOR
+            self.general_vector()
         };
         let code = match (fault, access) {
             (TlbFault::Modification, _) => 1,

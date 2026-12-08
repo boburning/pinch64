@@ -570,7 +570,7 @@ between these segments and bits above physical bit 31 in XKPHYS deliver
 address errors. ERL still directs low 2 GiB accesses to uncached physical
 memory. EPC retains all 64 bits through MTC0/DMTC0, sign-extends its low
 word on MFC0, and reads in full on DMFC0. The handler can return to
-extended code via ERET. BEV and user/supervisor privilege changes remain
+extended code via ERET. User and supervisor privilege changes remain
 outside this profile. See NEC §5.2.4, Table 6-3 and the
 [ares kernel map](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp).
 
@@ -603,6 +603,29 @@ covered D-cache operations cannot expose payload or dirty bits in an
 invalid data line. An unallocated cache encodes like 512 reset lines.
 Snapshots preserve both caches and every register, including unused odd
 registers under the FR-clear view.
+
+### Supplied bootstrap diagnostic ROM
+
+A bootstrap CPU test can supply exactly 0x7c0 bytes in guest byte order.
+The core starts at `0xFFFFFFFFBFC00000` with Status.BEV and Status.ERL set.
+The test uses the existing kernel RAM window, deterministic register
+defaults, and an immutable PIF ROM at physical `0x1FC00000` through
+`0x1FC007BF`. Uncached aligned word fetches and loads can use the image.
+PIF RAM begins beyond the image and remains outside the supplied ROM
+profile. The loader requires no bundled console firmware.
+
+With BEV set, first TLB misses use `0xFFFFFFFFBFC00200` with KX clear
+or `0xFFFFFFFFBFC00280` with KX set. General exceptions use
+`0xFFFFFFFFBFC00380`, including nested TLB faults and delivered interrupts. Clearing BEV restores the normal vector base. These
+addresses follow NEC VR4300 Tables 6-3 and 6-4 and the
+[PIF ROM mapping](https://n64brew.dev/wiki/Memory_map?oldid=5763).
+This is a test entry into the supplied bytes, without live PIF/CIC
+exchanges, reset button behavior, or normal cartridge launch.
+
+Snapshots share the test ROM and include the CPU state and RAM. The
+diagnostic fingerprint uses the kernel field order with the distinct
+`pinch64/bootstrap-test-state/v1` tag and the ROM bytes appended in
+address order.
 
 ### NTSC cartridge IPL3 handoff
 

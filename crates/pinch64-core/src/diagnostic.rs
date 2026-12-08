@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::machine::HiLo;
+use crate::machine::{HiLo, PIF_ROM_BYTES};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
 use crate::ri::RdramInterface;
@@ -42,6 +42,7 @@ pub struct Snapshot {
     icache: Option<Box<crate::icache::InstructionCache>>,
     dcache: Option<Box<crate::dcache::DataCache>>,
     cartridge: Option<Arc<CartridgeImage>>,
+    pif_rom: Option<Arc<[u8; PIF_ROM_BYTES]>>,
     rsp: Option<Rsp>,
     pi: Option<Pi>,
     mi: Option<MipsInterface>,
@@ -84,6 +85,23 @@ impl Machine {
             entry,
             program,
         )
+    }
+
+    /// Start a bootstrap CPU test with a supplied 0x7c0-byte PIF ROM image.
+    ///
+    /// The entry is the reset vector and the test starts with BEV and ERL set.
+    /// The image supplies execution bytes only. Live PIF and CIC behavior is absent.
+    pub fn load_bootstrap_test_program(program: &[u8]) -> Result<Self, TestLoadError> {
+        let rom: [u8; PIF_ROM_BYTES] = program
+            .try_into()
+            .map_err(|_| TestLoadError::InvalidProgram)?;
+        let mut machine = Self::with_ram(VirtualAddress(0xffff_ffff_bfc0_0000), Self::M0_RAM_BYTES);
+        machine.cop0 = Some(crate::cop0::Cop0 {
+            status: crate::cop0::Cop0::BOOTSTRAP_STATUS,
+            ..crate::cop0::Cop0::default()
+        });
+        machine.pif_rom = Some(Arc::new(rom));
+        Ok(machine)
     }
 
     /// Start an uncached kernel test directly in an attached cartridge image.
@@ -182,6 +200,7 @@ impl Machine {
             icache: self.icache.clone(),
             dcache: self.dcache.clone(),
             cartridge: self.cartridge.clone(),
+            pif_rom: self.pif_rom.clone(),
             rsp: self.rsp.clone(),
             pi: self.pi,
             mi: self.mi,
@@ -199,6 +218,7 @@ impl Machine {
         self.icache.clone_from(&snapshot.icache);
         self.dcache.clone_from(&snapshot.dcache);
         self.cartridge.clone_from(&snapshot.cartridge);
+        self.pif_rom.clone_from(&snapshot.pif_rom);
         self.rsp.clone_from(&snapshot.rsp);
         self.pi = snapshot.pi;
         self.mi = snapshot.mi;
@@ -208,7 +228,9 @@ impl Machine {
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
-        let tag: &[u8] = if self.cartridge.is_some() {
+        let tag: &[u8] = if self.pif_rom.is_some() {
+            b"pinch64/bootstrap-test-state/v1\0"
+        } else if self.cartridge.is_some() {
             b"pinch64/cartridge-test-state/v29\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v15\0"
@@ -277,6 +299,9 @@ impl Machine {
         }
         if let Some(ri) = &self.ri {
             hash.update(ri.state_bytes());
+        }
+        if let Some(rom) = &self.pif_rom {
+            hash.update(rom.as_slice());
         }
         hash.finalize().into()
     }
