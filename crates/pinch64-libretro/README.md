@@ -10,10 +10,10 @@ This crate only translates between the core and libretro callbacks:
 
 | libretro | Adapter behaviour |
 | --- | --- |
-| Content | Content whose first word is the cartridge header's in any of the three dump byte orders (`.z64`, `.v64`, `.n64`) is a cartridge image; anything else (`.bin`) is a diagnostic program. |
+| Content | Content whose path ends in `.z64`, `.v64` or `.n64`, or whose first word is the cartridge header's PI timing word `0x80371240` in one of those three byte orders, is a cartridge image; anything else (`.bin`) is a diagnostic program. |
 | Cartridges | `pinch64-host`'s cartridge session: the core authenticates the image and runs the guest's own IPL3, and each `retro_run` runs to the next VI field start. An image or boot the core refuses is refused with its reason logged. A guest that stops is logged once, with the reason, and stays stopped until `retro_reset`, which cold-boots the image keeping the committed save. Video needs the paraLLEl-RDP renderer, which this adapter does not attach yet (Vulkan negotiation is M3-06): every cartridge run passes the black nominal frame, and a guest that uses the RDP stops with the core's unsupported-access report. The announced timing is the nominal NTSC field rate, and the region is NTSC. States are not offered: `retro_serialize_size` is 0, and a state load is refused and logged. |
-| Save memory | For a cartridge that declares EEPROM, SRAM or FlashRAM, `RETRO_MEMORY_SAVE_RAM` is the committed save, at the board's size; the frontend persists it, and the adapter writes no save file. It reads all ones (erased) until the frontend writes the save file it loaded into it. The first `retro_run` or `retro_reset` then cold-boots with those bytes, which is the boot the console would have done with that save inserted, as nothing has run yet. After every run and reset the memory holds the guest's committed save again. Writes the frontend makes later are overwritten, not applied. Its address stays fixed until unload. Diagnostic programs and images without a save board expose no memory. |
-| `retro_load_game` | Direct-loads a diagnostic program the content bytes as a diagnostic program at RDRAM `0x1000`, entry `0xFFFFFFFF_A0001000` (`cases/m1-input-video-audio`'s environment). Loading is labelled as a diagnostic, not cartridge boot. A program that does not load is refused with its reason logged through the frontend's log interface. |
+| Save memory | For a cartridge that declares EEPROM, SRAM or FlashRAM, `RETRO_MEMORY_SAVE_RAM` is the save file; the frontend persists it, and the adapter writes no file. See [Save file layout](#save-file-layout). The board's part reads all ones (erased) until the frontend writes the file it loaded. The first `retro_run` or `retro_reset` then cold-boots with the board's bytes from it. Nothing has run yet, so this is the boot the console would have done with that save inserted. After every run and reset the board's part holds the guest's committed save again; the frontend's later writes to it are overwritten, not applied. The rest of the file is kept as loaded. The address stays fixed until unload. Diagnostic programs and images without a save board expose no memory. |
+| `retro_load_game` | Direct-loads a diagnostic program's bytes at RDRAM `0x1000`, entry `0xFFFFFFFF_A0001000` (`cases/m1-input-video-audio`'s environment). Loading is labelled as a diagnostic, not cartridge boot. A program that does not load is refused with its reason logged through the frontend's log interface. |
 | `retro_run` | Polls input once, holds it on controller port 1, and runs the guest to the next field boundary. It then passes guest PCM through and presents the latest scanout. A guest that stops for any other reason (a fault, or a field that does not finish) is logged once and keeps presenting its last frame until reset or a state load. |
 | Video | Big-endian RGBA5551 is expanded to `RETRO_PIXEL_FORMAT_XRGB8888` by bit replication, and alpha is dropped. Every run passes one frame: a new scanout, otherwise the previous frame again, or black of the nominal size before the first. The maximum size starts at 640×480. Before presenting a larger scanout, the core announces a maximum that fits it with `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`; if the frontend refuses, such frames are not presented (the previous frame is passed again), and this is logged once. A frame the core passed is not changed until the core passes another, and its memory is not freed before load, unload or deinit: frontends such as RetroArch keep the pointer of the last frame they drew to redraw it, and RetroArch's run-ahead runs the core with video suspended, so the core cannot tell which frame was kept. For the same reason the core sends no dupes (null frames), whose geometry could belong to a frame the frontend did not keep. |
 | Audio | Guest stereo PCM goes through `audio_sample_batch` unresampled, the guest's first halfword as left. The guest rate (`clock_hz / clocks_per_sample`) is announced with `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO` once audio arrives. Before that, `retro_get_system_av_info` reports a provisional 32 kHz. |
@@ -48,15 +48,47 @@ core info file declaring save states, which this crate does not ship). Its
 state files wrap this core's buffer in a `RASTATE` `MEM ` block.
 
 `tests/cartridge.rs` drives cartridge content through the C entry points with
-authored images booted by libdragon's compatibility IPL3: a save loaded into
-save memory is the one the guest counts from, reset keeps it, all three dump
-byte orders load, a damaged image is refused, and a drawing guest stops until
-reset.
+authored images booted by libdragon's compatibility IPL3:
+- a save loaded into save memory, in the layout above, is the one the guest
+  counts from;
+- reset keeps that save, and the rest of the file is kept;
+- the address stays fixed;
+- all three dump byte orders load;
+- each board type gets its size and round-trips a loaded file;
+- a damaged image, or a dump extension with an unknown first word, is refused;
+- a drawing guest stops until reset.
 
 Not provided: cartridge video, cartridge states, PAL timing, memory maps other
 than save memory, cheats, special content, core options, hardware rendering or
 Vulkan negotiation, and frontend-independent pacing. The
 frontend owns pacing, presentation, audio buffering and state files.
+
+## Save file layout
+
+RetroArch keeps one `saves/<content>.srm` per game, shared by every N64 core
+by default. It copies a file of another size in truncated or partly, and
+writes it back at the core's size. So that a save made by another N64 core is
+neither misread nor destroyed, save memory uses Mupen64Plus-Next's combined
+`save_memory_data` (`libretro/libretro_memory.h` at
+[`8623e490`](https://github.com/libretro/mupen64plus-libretro-nx/blob/8623e490a8773fcb6c10f424cebbdb0ac44e88ea/libretro/libretro_memory.h)),
+which ParaLLEl-N64 is understood to share (not checked):
+
+| Offset | Bytes | Contents |
+| --- | --- | --- |
+| `0x00000` | `0x800` | EEPROM (4 Kbit boards use the first `0x200`), cartridge byte order |
+| `0x00800` | `4 × 0x8000` | Controller Paks 1–4, kept as loaded (not used yet) |
+| `0x20800` | `0x8000` | 32 KiB SRAM, each 32-bit word's bytes reversed |
+| `0x28800` | `0x20000` | FlashRAM, each 32-bit word's bytes reversed |
+
+The file is `0x48800` bytes. Mupen64Plus addresses SRAM and FlashRAM as
+host-order words (`^S8`, which is 3 on little-endian hosts, in
+`osal/preproc.h`), so its files hold each word's bytes reversed; it copies
+EEPROM bytewise. Regions the cartridge does not use stay as loaded, so another
+core's data survives a session here. A new file holds all ones outside the
+board, where Mupen64Plus-Next would have formatted Controller Paks.
+
+The banked 96 KiB and linear 128 KiB SRAM boards do not fit this layout. Their
+save memory is the board's bytes alone, in cartridge byte order.
 
 ## Pinned libretro interface
 

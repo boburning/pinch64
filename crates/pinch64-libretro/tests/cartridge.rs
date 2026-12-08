@@ -10,6 +10,11 @@
 //! The frontend owns the save file: it writes the file it loaded into
 //! `RETRO_MEMORY_SAVE_RAM` after `retro_load_game` and reads that memory back to
 //! write the file. These tests stand in for the file with the memory itself.
+//! Its layout is Mupen64Plus-Next's `save_memory_data`
+//! (`libretro/libretro_memory.h` at `8623e490`): EEPROM `0x800`, four
+//! Controller Paks of `0x8000`, SRAM `0x8000`, FlashRAM `0x20000`, with SRAM
+//! and FlashRAM stored as little-endian host words (`^S8`), so each 32-bit
+//! word's bytes are reversed from cartridge order.
 
 use pinch64_libretro::retro;
 use std::ffi::{c_char, c_uint, c_void};
@@ -17,7 +22,10 @@ use std::sync::{Mutex, MutexGuard};
 
 const COMPAT_IPL3: &[u8; 4096] =
     include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
-const SRAM_BYTES: usize = 32 * 1024;
+/// Mupen64Plus-Next's `sizeof(save_memory_data)`.
+const SAVE_MEMORY_BYTES: usize = 0x800 + 4 * 0x8000 + 0x8000 + 0x2_0000;
+/// Its `sram` member.
+const SRAM: std::ops::Range<usize> = 0x2_0800..0x2_8800;
 /// RDRAM buffer for the SRAM word, after the guest code at 0x400.
 const BUFFER: u32 = 0xc00;
 const FB: u32 = 0x0010_0000;
@@ -218,12 +226,16 @@ struct Core {
 
 impl Core {
     fn load(content: &[u8]) -> Option<Self> {
+        Self::load_from(None, content)
+    }
+
+    fn load_from(path: Option<&std::ffi::CStr>, content: &[u8]) -> Option<Self> {
         let turn = INSTANCE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         FRAMES.lock().unwrap().clear();
         let game = GameInfo {
-            path: std::ptr::null(),
+            path: path.map_or(std::ptr::null(), std::ffi::CStr::as_ptr),
             data: content.as_ptr().cast(),
             size: content.len(),
             meta: std::ptr::null(),
@@ -272,8 +284,20 @@ impl Core {
         }
     }
 
+    /// The first SRAM word as the guest reads it: the file stores it as a
+    /// little-endian host word.
     fn first_word(&mut self) -> u32 {
-        u32::from_be_bytes(self.save_ram()[..4].try_into().unwrap())
+        u32::from_le_bytes(self.save_ram()[SRAM][..4].try_into().unwrap())
+    }
+
+    /// Store the first SRAM word as Mupen64Plus-Next's file holds it.
+    fn set_first_word(&mut self, value: u32) {
+        self.save_ram()[SRAM][..4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn address(&self) -> usize {
+        // SAFETY: content is loaded.
+        unsafe { retro_get_memory_data(MEMORY_SAVE_RAM) as usize }
     }
 }
 
@@ -290,22 +314,29 @@ impl Drop for Core {
 #[test]
 fn a_save_the_frontend_loads_is_the_one_the_guest_reads() {
     let mut core = Core::load(&counter()).unwrap();
+    let address = core.address();
     let save = core.save_ram();
-    assert_eq!(save.len(), SRAM_BYTES);
+    assert_eq!(save.len(), SAVE_MEMORY_BYTES);
     assert!(
         save.iter().all(|&byte| byte == 0xff),
         "erased before a load"
     );
-    // The frontend loads its save file between load and the first run.
-    save[..4].copy_from_slice(&5u32.to_be_bytes());
-    save[4..].fill(0x5a);
+    // The frontend loads its save file between load and the first run: a
+    // file another core wrote, with Controller Pak and EEPROM bytes this
+    // cartridge does not use.
+    save.fill(0x5a);
+    core.set_first_word(5);
     core.run(RUNS);
     assert_eq!(core.first_word(), 6);
-    assert!(core.save_ram()[4..].iter().all(|&byte| byte == 0x5a));
+    let save = core.save_ram();
+    assert!(save[..SRAM.start].iter().all(|&byte| byte == 0x5a));
+    assert!(save[SRAM.start + 4..].iter().all(|&byte| byte == 0x5a));
     // A console reset keeps the cartridge's save: the guest counts again.
     core.reset();
     core.run(RUNS);
     assert_eq!(core.first_word(), 7);
+    // The frontend keeps the address it was given.
+    assert_eq!(core.address(), address);
 }
 
 #[test]
@@ -314,11 +345,13 @@ fn without_a_save_file_the_guest_starts_from_erased_sram() {
     core.run(RUNS);
     // 0xffff_ffff + 1 wraps to zero; the rest stays erased.
     assert_eq!(core.first_word(), 0);
-    assert!(core.save_ram()[4..].iter().all(|&byte| byte == 0xff));
+    let save = core.save_ram();
+    assert!(save[..SRAM.start].iter().all(|&byte| byte == 0xff));
+    assert!(save[SRAM.start + 4..].iter().all(|&byte| byte == 0xff));
     // Reset before ever running applies a loaded save too.
     drop(core);
     let mut core = Core::load(&counter()).unwrap();
-    core.save_ram()[..4].copy_from_slice(&41u32.to_be_bytes());
+    core.set_first_word(41);
     core.reset();
     core.run(RUNS);
     assert_eq!(core.first_word(), 42);
@@ -341,7 +374,7 @@ fn byte_swapped_dumps_load_as_the_same_cartridge() {
         .collect();
     for dump in [v64, n64] {
         let mut core = Core::load(&dump).unwrap();
-        core.save_ram()[..4].copy_from_slice(&9u32.to_be_bytes());
+        core.set_first_word(9);
         core.run(RUNS);
         assert_eq!(core.first_word(), 10);
     }
@@ -359,11 +392,50 @@ fn an_image_without_a_save_board_exposes_no_save_memory() {
     assert!(core.save_ram().is_empty());
 }
 
+/// An idle guest whose header declares libdragon save type `code`.
+fn declaring(code: u8) -> Vec<u8> {
+    let mut image = build(Parts {
+        count: false,
+        fill: false,
+    });
+    image[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', code << 4]);
+    image
+}
+
+#[test]
+fn boards_the_combined_layout_holds_use_it_and_others_their_own_size() {
+    // libdragon header save types: 1 EEPROM 4 Kbit, 2 EEPROM 16 Kbit,
+    // 3 SRAM 256 Kbit, 5 FlashRAM 1 Mbit; 4 banked 768 Kbit and 6 linear
+    // 1 Mbit SRAM have no place in Mupen64Plus-Next's layout.
+    for (code, size) in [
+        (1, SAVE_MEMORY_BYTES),
+        (2, SAVE_MEMORY_BYTES),
+        (3, SAVE_MEMORY_BYTES),
+        (5, SAVE_MEMORY_BYTES),
+        (4, 96 * 1024),
+        (6, 128 * 1024),
+    ] {
+        let mut core = Core::load(&declaring(code)).unwrap();
+        assert_eq!(core.save_ram().len(), size, "save type {code}");
+        // A loaded file round-trips through boot and every run unchanged.
+        let file: Vec<u8> = (0..size).map(|i| (i % 253) as u8).collect();
+        core.save_ram().copy_from_slice(&file);
+        core.run(RUNS);
+        assert_eq!(core.save_ram(), file.as_slice(), "save type {code}");
+    }
+}
+
 #[test]
 fn a_damaged_cartridge_is_refused() {
     let mut image = counter();
     image[0x40] ^= 1; // IPL3 no longer matches its checksum.
     assert!(Core::load(&image).is_none());
+    // A dump's extension makes it a cartridge even with an unknown first
+    // word, so it is refused rather than run as a diagnostic program.
+    let mut unknown = counter();
+    unknown[0] = 0;
+    assert!(Core::load_from(Some(c"/roms/game.Z64"), &unknown).is_none());
+    assert!(Core::load_from(Some(c"/roms/game.z64"), &counter()).is_some());
 }
 
 #[test]

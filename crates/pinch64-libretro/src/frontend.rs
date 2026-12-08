@@ -7,7 +7,13 @@
 //! - callback pointers stay valid until replaced or until `retro_deinit`;
 //! - `retro_get_system_info`/`retro_get_system_av_info` receive writable structs;
 //! - `retro_load_game` content data is readable for `size` bytes during the call;
-//! - `retro_serialize`/`retro_unserialize` buffers are valid for `size` bytes.
+//! - `retro_serialize`/`retro_unserialize` buffers are valid for `size` bytes;
+//! - the frontend accesses `RETRO_MEMORY_SAVE_RAM` only between entry points
+//!   or from its own threads while no `retro_run` is running (RetroArch's
+//!   autosave locks around `retro_run`), and not after unload. Rust code reaches
+//!   that memory only through its raw pointer, under the frontend lock
+//!   ([`SaveMemory`]); `retro_reset` writes it, which a concurrent autosave read
+//!   could see partly, but only with bytes the guest already committed.
 //!
 //! Frontends re-enter the core from inside callbacks: RetroArch 1.18 calls
 //! `retro_set_environment` and `retro_get_system_av_info` from inside
@@ -30,6 +36,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use pinch64_core::{AudioBatch, VideoError, VideoFrame};
 
 use crate::retro::{self, RetroPad};
+use crate::save::{self, SaveMemory};
 use crate::sys;
 use pinch64_host::{self as host, CartridgeField, CartridgeSession, FieldOutcome, Session};
 
@@ -64,60 +71,71 @@ enum Content {
 /// A booted cartridge and the save memory the frontend persists.
 struct Cartridge {
     session: CartridgeSession,
-    /// `RETRO_MEMORY_SAVE_RAM`: the committed EEPROM, SRAM or FlashRAM bytes,
-    /// copied after every run; empty when the image declares no save board.
-    /// Its allocation never moves while the content is loaded, because the
-    /// frontend writes the save file it loaded into this memory after
-    /// `retro_load_game` and reads it back to write that file.
-    save_ram: Box<[u8]>,
-    /// The first run has applied what the frontend loaded into `save_ram`.
+    /// `RETRO_MEMORY_SAVE_RAM` (see [`save`]): the frontend writes the save
+    /// file it loaded into it after `retro_load_game`, and it holds the
+    /// committed save after every run and reset.
+    save_memory: SaveMemory,
+    /// The first run has applied what the frontend loaded into save memory.
     started: bool,
 }
 
 impl Cartridge {
     fn new(session: CartridgeSession) -> Self {
-        let save_ram = session.save().map(Box::from).unwrap_or_default();
+        let mut save_memory = SaveMemory::new(save::Layout::of(session.machine()));
+        // Erased boards read all ones, as `SaveMemory::new` starts; publishing
+        // keeps save memory equal to the core's blank board whatever it holds.
+        if let Some(blank) = session.save() {
+            save_memory.publish(blank);
+        }
         Self {
             session,
-            save_ram,
+            save_memory,
             started: false,
         }
     }
 
     /// Before the first run, cold-boot again with a save the frontend loaded
-    /// into `save_ram`; nothing has run yet, so this is the boot it would
+    /// into save memory; nothing has run yet, so this is the boot it would
     /// have been with that save inserted.
     fn start(&mut self) {
         if std::mem::replace(&mut self.started, true) {
             return;
         }
-        if self
-            .session
-            .save()
-            .is_some_and(|save| *save != *self.save_ram)
-        {
+        let Some(loaded) = self.save_memory.board() else {
+            return;
+        };
+        if self.session.save() != Some(loaded.as_slice()) {
             self.session
-                .reset_with_save(self.save_ram.clone())
-                .expect("save RAM has the declared board's size");
+                .reset_with_save(loaded.into_boxed_slice())
+                .expect("save memory holds the declared board's size");
         }
     }
 
-    /// Mirror the committed save into `save_ram`, for the frontend to persist.
+    /// Store the committed save in save memory, for the frontend to persist.
     fn publish_save(&mut self) {
         if let Some(save) = self.session.save() {
-            self.save_ram.copy_from_slice(save);
+            self.save_memory.publish(save);
         }
     }
 }
 
-/// Whether `bytes` start with the cartridge header's first word in one of the
-/// three dump byte orders (.z64, .v64, .n64), which `pinch64-core` accepts.
-/// Other content is a direct-load diagnostic program.
-fn is_cartridge(bytes: &[u8]) -> bool {
-    matches!(
-        bytes.get(..4),
-        Some([0x80, 0x37, 0x12, 0x40] | [0x37, 0x80, 0x40, 0x12] | [0x40, 0x12, 0x37, 0x80])
-    )
+/// Whether content is a cartridge image: its path names a dump (.z64, .v64,
+/// .n64), or its first word is the cartridge header's PI timing word
+/// `0x80371240` in one of those three byte orders, which `pinch64-core`
+/// accepts. Other content is a direct-load diagnostic program.
+fn is_cartridge(path: Option<&CStr>, bytes: &[u8]) -> bool {
+    let dump_extension = path
+        .and_then(|path| path.to_bytes().rsplit(|&byte| byte == b'.').next())
+        .is_some_and(|extension| {
+            [b"z64".as_slice(), b"v64", b"n64"]
+                .iter()
+                .any(|dump| extension.eq_ignore_ascii_case(dump))
+        });
+    dump_extension
+        || matches!(
+            bytes.get(..4),
+            Some([0x80, 0x37, 0x12, 0x40] | [0x37, 0x80, 0x40, 0x12] | [0x40, 0x12, 0x37, 0x80])
+        )
 }
 
 struct Frontend {
@@ -803,7 +821,10 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     } {
         callbacks().log = log.log;
     }
-    let content = if is_cartridge(program) {
+    // SAFETY: a non-null path is a NUL-terminated string readable during this
+    // call (module contract).
+    let path = (!game.path.is_null()).then(|| unsafe { CStr::from_ptr(game.path) });
+    let content = if is_cartridge(path, program) {
         CartridgeSession::boot(program.to_vec(), None)
             .map(|session| Content::Cartridge(Cartridge::new(session)))
             .map_err(|error| format!("the cartridge was not loaded: {error}"))
@@ -925,16 +946,14 @@ pub unsafe extern "C" fn retro_get_region() -> c_uint {
     sys::RETRO_REGION_NTSC
 }
 
-/// A cartridge's committed save as `RETRO_MEMORY_SAVE_RAM`, which the frontend
-/// persists; no other memory is exposed. The pointer stays valid until the
-/// content is unloaded (see [`Cartridge::save_ram`]).
+/// A cartridge's save memory as `RETRO_MEMORY_SAVE_RAM`, which the frontend
+/// persists; no other memory is exposed. The address stays fixed until the
+/// content is unloaded (see [`SaveMemory`]).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
     match frontend().content.as_mut() {
-        Some(Content::Cartridge(cartridge))
-            if id == sys::RETRO_MEMORY_SAVE_RAM && !cartridge.save_ram.is_empty() =>
-        {
-            cartridge.save_ram.as_mut_ptr().cast()
+        Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_SAVE_RAM => {
+            cartridge.save_memory.as_ptr().cast()
         }
         _ => core::ptr::null_mut(),
     }
@@ -944,7 +963,7 @@ pub unsafe extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
 pub unsafe extern "C" fn retro_get_memory_size(id: c_uint) -> usize {
     match frontend().content.as_ref() {
         Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_SAVE_RAM => {
-            cartridge.save_ram.len()
+            cartridge.save_memory.len()
         }
         _ => 0,
     }

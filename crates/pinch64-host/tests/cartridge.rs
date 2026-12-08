@@ -477,6 +477,10 @@ fn drawing_without_a_renderer_halts_until_reset() {
     let again = session.run_field(ControllerState::default());
     assert_eq!(again, halted);
     assert_eq!(retired(&session), at);
+    // A refused save leaves the halt in place too.
+    assert!(session.reset_with_save(vec![0; 32].into()).is_err());
+    assert_eq!(session.run_field(ControllerState::default()), halted);
+    assert_eq!(retired(&session), at);
     session.reset();
     assert_eq!(retired(&session), 0);
     assert_eq!(session.run_field(ControllerState::default()), halted);
