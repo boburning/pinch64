@@ -15,7 +15,7 @@ use crate::integer_ir::{
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
-use crate::tlb::{TranslatedAddress, Translation};
+use crate::tlb::{TlbOperation, TranslatedAddress, Translation};
 use crate::{
     Access, DelaySlot, ExecutionExit, IntegerIrReport, Machine, PhysicalAddress, RunReport,
     RunRequest, SoftwareException, VirtualAddress,
@@ -187,6 +187,10 @@ impl Machine {
                         word: instruction,
                     })
                 }
+                IntegerEffect::Tlb(operation) => self.execute_tlb_operation(
+                    operation,
+                    ExecutionExit::UnsupportedInstruction { word: instruction },
+                ),
                 IntegerEffect::Cop1Binary(operation) => {
                     let full = self
                         .cop0
@@ -616,17 +620,15 @@ impl Machine {
         if let Some(transfer) = Cop0Move::decode(instruction) {
             return self.execute_cop0_move(instruction, rt, transfer);
         }
-        let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
+        self.cop0.as_ref().ok_or(unsupported)?;
         if instruction & 0x0200_0000 != 0 {
             let operation = instruction & Cop0::CO_FUNCTION_MASK;
+            if let Some(operation) = TlbOperation::decode(operation) {
+                return self.execute_tlb_operation(operation, unsupported);
+            }
             return match operation {
                 0x4200_0010 => Ok(Self::reserved_instruction(instruction)), // obsolete RFE
                 Cop0::ERET => self.execute_exception_return(unsupported),
-                0x4200_0001 | 0x4200_0002 | 0x4200_0006 | 0x4200_0008 => cop0
-                    .tlb
-                    .execute(operation)
-                    .then_some(InstructionFlow::Sequential)
-                    .ok_or(unsupported),
                 _ => Ok(InstructionFlow::Sequential),
             };
         }
@@ -637,6 +639,20 @@ impl Machine {
             _ => {}
         }
         Err(unsupported)
+    }
+
+    fn execute_tlb_operation(
+        &mut self,
+        operation: TlbOperation,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        self.cop0
+            .as_mut()
+            .expect("TLB instructions require COP0")
+            .tlb
+            .execute(operation)
+            .then_some(InstructionFlow::Sequential)
+            .ok_or(unsupported)
     }
 
     fn execute_exception_return(
