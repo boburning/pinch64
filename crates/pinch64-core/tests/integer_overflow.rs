@@ -11,6 +11,9 @@ const VECTOR: u64 = 0xffff_ffff_8000_0180;
 const ADD: u32 = 0x012a_1020; // add v0, t1, t2
 const ADDI: u32 = 0x2122_0001; // addi v0, t1, 1
 const SUB: u32 = 0x012a_1022; // sub v0, t1, t2
+const ADDU: u32 = 0x012a_1021; // addu v0, t1, t2
+const ADDIU: u32 = 0x2522_0001; // addiu v0, t1, 1
+const SUBU: u32 = 0x012a_1023; // subu v0, t1, t2
 const DADD: u32 = 0x012a_102c; // dadd v0, t1, t2
 const DADDI: u32 = 0x6122_ffff; // daddi v0, t1, -1
 const DSUB: u32 = 0x012a_102e; // dsub v0, t1, t2
@@ -70,6 +73,10 @@ fn signed_arithmetic_overflow_preserves_destination_and_does_not_retire() {
         (ADD, WORD_MAX, 1),
         (ADDI, WORD_MAX, 0),
         (SUB, WORD_MIN, 1),
+        // Pinned ares checks overflow at bit 31, independent of the upper word.
+        (ADD, 0xffff_ffff_7fff_ffff, 0x1234_4321_0000_0001),
+        (ADDI, 0xffff_ffff_7fff_ffff, 0),
+        (SUB, 0x0000_0000_8000_0000, 0x1234_4321_0000_0001),
         (DADD, DOUBLE_MAX, 1),
         (DADDI, DOUBLE_MIN, 0),
         (DSUB, DOUBLE_MIN, 1),
@@ -212,24 +219,62 @@ fn overflow_in_a_delay_slot_records_the_branch_and_eret_resumes_as_directed() {
 }
 
 #[test]
-fn noncanonical_word_operands_and_legacy_profiles_keep_the_before_effect_exit() {
-    let program = [SET_UP.as_slice(), &[ADD]].concat();
-    let bytes = image(&program, &READ_COP0, WORD_MAX, 1);
-    let entry = VirtualAddress(ENTRY);
-    for mut machine in [
-        load(&program, &READ_COP0, 0x0000_0000_8000_0000, 1),
-        Machine::load_test_program(PhysicalAddress(0), entry, &bytes).unwrap(),
-        Machine::load_m1_program(PhysicalAddress(0), entry, &bytes).unwrap(),
+fn noncanonical_word_inputs_use_the_low_words_of_both_operands() {
+    // Pinned Nemu hardware operands for ADD/ADDU, ADDI/ADDIU, SUB and SUBU.
+    let negative = 0x1234_5678_9876_0110;
+    let positive = 0x4321_4321_4321_4321;
+    for (word, left, right, expected) in [
+        (ADD, positive, negative, 0xffff_ffff_db97_4431),
+        (ADDU, positive, negative, 0xffff_ffff_db97_4431),
+        (0x2122_1234, negative, 0, 0xffff_ffff_9876_1344), // ADDI
+        (0x2522_1234, negative, 0, 0xffff_ffff_9876_1344), // ADDIU
+        (0x2122_f234, negative, 0, 0xffff_ffff_9875_f344), // ADDI, negative immediate
+        (0x2522_f234, negative, 0, 0xffff_ffff_9875_f344), // ADDIU, negative immediate
+        (SUB, positive, 0x1234_5678_1876_0110, 0x2aab_4211),
+        (SUBU, positive, negative, 0xffff_ffff_aaab_4211),
+        // The wrapping forms retire with the same low words that trap above.
+        (ADDU, 0xffff_ffff_7fff_ffff, 0x1234_4321_0000_0001, WORD_MIN),
+        (ADDIU, 0xffff_ffff_7fff_ffff, 0, WORD_MIN),
+        (SUBU, 0x0000_0000_8000_0000, 0x1234_4321_0000_0001, WORD_MAX),
     ] {
-        assert_eq!(run(&mut machine, 4).retired, 4);
-        let digest = machine.state_digest();
+        let program = [SET_UP.as_slice(), &[word]].concat();
+        let mut machine = load(&program, &READ_COP0, left, right);
         assert_eq!(
-            run(&mut machine, 1),
+            run(&mut machine, 5),
             RunReport {
-                exit: ExecutionExit::UnsupportedInstruction { word: ADD },
-                retired: 0,
-            }
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 5,
+            },
+            "word {word:08x}"
         );
-        assert_eq!(machine.state_digest(), digest);
+        assert_eq!(machine.observe_cpu().register(2), Some(expected));
+    }
+}
+
+#[test]
+fn legacy_arithmetic_keeps_the_before_effect_exit() {
+    let entry = VirtualAddress(ENTRY);
+    for (word, left) in [
+        (ADD, WORD_MAX),
+        (ADDIU, 0x0000_0000_8000_0000),
+        (ADDU, 0x0000_0000_8000_0000),
+    ] {
+        let program = [SET_UP.as_slice(), &[word]].concat();
+        let bytes = image(&program, &READ_COP0, left, 1);
+        for mut machine in [
+            Machine::load_test_program(PhysicalAddress(0), entry, &bytes).unwrap(),
+            Machine::load_m1_program(PhysicalAddress(0), entry, &bytes).unwrap(),
+        ] {
+            assert_eq!(run(&mut machine, 4).retired, 4);
+            let digest = machine.state_digest();
+            assert_eq!(
+                run(&mut machine, 1),
+                RunReport {
+                    exit: ExecutionExit::UnsupportedInstruction { word },
+                    retired: 0,
+                }
+            );
+            assert_eq!(machine.state_digest(), digest);
+        }
     }
 }

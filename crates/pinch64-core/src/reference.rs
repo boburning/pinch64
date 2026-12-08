@@ -237,15 +237,13 @@ impl Machine {
                 return self.conditional_branch(base as i64 > 0, false, signed, unsupported);
             }
             0x08 if self.cop0.is_some() => {
-                let word = word_operand(base).ok_or(unsupported)? as i32;
-                let value = word
+                let value = (base as i32)
                     .checked_add(i32::from(immediate as i16))
                     .map(|result| result as i64 as u64);
                 return Ok(self.write_arithmetic_result(rt, value));
             }
-            0x09 => {
-                let word = word_operand(base).ok_or(unsupported)?;
-                sign_extend_word(word.wrapping_add_signed(i32::from(immediate as i16)))
+            0x09 if self.cop0.is_some() || word_operand(base).is_some() => {
+                sign_extend_word((base as u32).wrapping_add_signed(i32::from(immediate as i16)))
             }
             0x0a => u64::from((base as i64) < signed),
             0x0b => u64::from(base < signed as u64),
@@ -884,8 +882,8 @@ impl Machine {
             0x16 if shift == 0 => right >> doubleword_count,
             0x17 if shift == 0 => ((right as i64) >> doubleword_count) as u64,
             0x20 | 0x22 if shift == 0 && self.cop0.is_some() => {
-                let left = word_operand(left).ok_or(unsupported)? as i32;
-                let right = word_operand(right).ok_or(unsupported)? as i32;
+                let left = left as i32;
+                let right = right as i32;
                 let value = if funct == 0x20 {
                     left.checked_add(right)
                 } else {
@@ -895,15 +893,14 @@ impl Machine {
                     self.write_arithmetic_result(rd, value.map(|result| result as i64 as u64))
                 );
             }
-            0x21 if shift == 0 => {
-                let left = word_operand(left).ok_or(unsupported)?;
-                let right = word_operand(right).ok_or(unsupported)?;
-                sign_extend_word(left.wrapping_add(right))
+            0x21 if shift == 0
+                && (self.cop0.is_some()
+                    || (word_operand(left).is_some() && word_operand(right).is_some())) =>
+            {
+                sign_extend_word((left as u32).wrapping_add(right as u32))
             }
             0x23 if shift == 0 && self.cop0.is_some() => {
-                let left = word_operand(left).ok_or(unsupported)?;
-                let right = word_operand(right).ok_or(unsupported)?;
-                sign_extend_word(left.wrapping_sub(right))
+                sign_extend_word((left as u32).wrapping_sub(right as u32))
             }
             0x24 if shift == 0 => left & right,
             0x25 if shift == 0 => left | right,
