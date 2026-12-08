@@ -98,9 +98,9 @@ fn programs_both_pi_domains_and_restores_mirrored_registers() {
 }
 
 #[test]
-fn unsupported_pi_length_and_cpu_narrow_access_preserve_state() {
+fn unsupported_pi_source_and_cpu_narrow_access_preserve_state() {
     for (word, offset, access) in [
-        (0xad00_000c, 0x0c, Access::Store), // sw zero, PI_WR_LEN, unsupported odd byte count
+        (0xad00_000c, 0x0c, Access::Store), // sw zero, PI_WR_LEN, no cartridge source programmed
         (0x9102_0014, 0x14, Access::Load),  // lbu v0, PI_BSD_DOM1_LAT
     ] {
         let mut machine = load(&[0x3c08_a460, word]);
