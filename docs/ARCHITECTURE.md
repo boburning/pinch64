@@ -1597,6 +1597,9 @@ types and adapter persistence are outside this profile.
 See [N64brew Joybus rev. 5942](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942),
 [pinned libdragon CRC tables](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/joybus/joybus_accessory.c),
 and the [pinned ares controller](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/controller/gamepad/gamepad.cpp).
+A programmed read can request a prefix of the 32-byte block. It appends
+the CRC only when the receive length includes byte 33. See the
+[pinned ares accessory command](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/controller/gamepad/gamepad.cpp#L202-L261).
 
 Aligned uncached CPU word accesses use PIF RAM at `0x1FC007C0–0x1FC007FF`.
 The PIF region `0x1FC00000–0x1FCFFFFF` mirrors this window using the low 11

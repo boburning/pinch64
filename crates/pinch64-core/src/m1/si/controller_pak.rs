@@ -41,18 +41,22 @@ impl ControllerPak {
         let absent = ready.is_none();
         let offset = usize::from(address & ADDRESS_MASK);
         let block = ready.and_then(|pak| pak.bytes.get_mut(offset..offset + BLOCK_BYTES));
-        let data = &mut packet[DATA_START..CRC_OFFSET];
+        let has_crc = packet.len() > CRC_OFFSET;
+        let end = packet.len().min(CRC_OFFSET);
+        let data = &mut packet[DATA_START..end];
         if read {
             if let Some(block) = block {
-                data.copy_from_slice(block);
+                data.copy_from_slice(&block[..data.len()]);
             } else {
                 data.fill(0);
             }
         } else if let Some(block) = block {
             block.copy_from_slice(data);
         }
-        let crc = data_crc(data);
-        packet[CRC_OFFSET] = if absent { !crc } else { crc };
+        if has_crc {
+            let crc = data_crc(data);
+            packet[CRC_OFFSET] = if absent { !crc } else { crc };
+        }
         bad_address_crc
     }
 
