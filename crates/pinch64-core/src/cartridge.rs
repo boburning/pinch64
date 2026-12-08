@@ -19,13 +19,13 @@ pub(crate) enum ParallelSave {
     Flash(Box<crate::flash::Flash>),
 }
 
-pub(crate) enum DeclaredSave {
+pub(crate) enum SaveConfiguration {
     Eeprom(usize),
     Sram(usize),
     Flash,
 }
 
-impl DeclaredSave {
+impl SaveConfiguration {
     pub(crate) fn byte_count(&self) -> usize {
         match *self {
             Self::Eeprom(bytes) | Self::Sram(bytes) => bytes,
@@ -123,19 +123,27 @@ impl CartridgeImage {
         self.sha256
     }
 
-    pub(crate) fn declared_save(&self) -> Option<DeclaredSave> {
-        if self.bytes[0x3c..0x3e] != *b"ED" {
-            return None;
+    pub(crate) fn configured_save(&self) -> Option<SaveConfiguration> {
+        if self.bytes[0x3c..0x3e] == *b"ED" {
+            return match self.bytes[0x3f] >> 4 {
+                1 => Some(SaveConfiguration::Eeprom(EEPROM_4K_BYTES)),
+                2 => Some(SaveConfiguration::Eeprom(EEPROM_16K_BYTES)),
+                3 => Some(SaveConfiguration::Sram(SRAM_BYTES)),
+                4 => Some(SaveConfiguration::Sram(BANKED_SRAM_BYTES)),
+                5 => Some(SaveConfiguration::Flash),
+                6 => Some(SaveConfiguration::Sram(LINEAR_SRAM_BYTES)),
+                _ => None,
+            };
         }
-        match self.bytes[0x3f] >> 4 {
-            1 => Some(DeclaredSave::Eeprom(EEPROM_4K_BYTES)),
-            2 => Some(DeclaredSave::Eeprom(EEPROM_16K_BYTES)),
-            3 => Some(DeclaredSave::Sram(SRAM_BYTES)),
-            4 => Some(DeclaredSave::Sram(BANKED_SRAM_BYTES)),
-            5 => Some(DeclaredSave::Flash),
-            6 => Some(DeclaredSave::Sram(LINEAR_SRAM_BYTES)),
-            _ => None,
-        }
+
+        // North American Super Mario 64 revision 0, from the pinned
+        // Mupen64Plus record and ares NSM cartridge hardware rule.
+        let header = self.header();
+        let checksums = self.bytes[0x10..0x18].as_chunks::<4>().0;
+        (header.game_code == *b"NSME"
+            && header.version == 0
+            && checksums == [0x635a_2bff_u32.to_be_bytes(), 0x8b02_2326_u32.to_be_bytes()])
+        .then_some(SaveConfiguration::Eeprom(EEPROM_4K_BYTES))
     }
 
     /// The six-byte checksum IPL2 computes over the canonical IPL3 bootcode

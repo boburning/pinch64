@@ -29,7 +29,7 @@ impl fmt::Display for Ipl3BootError {
                 formatter.write_str(")")
             }
             Self::SaveNotDeclared => {
-                formatter.write_str("cartridge declares no supported save device")
+                formatter.write_str("cartridge has no supported save configuration")
             }
             Self::SaveSizeMismatch { expected, actual } => {
                 write!(
@@ -54,9 +54,9 @@ impl Machine {
 
     /// Authenticate a cold IPL3 launch with caller-owned committed save bytes.
     ///
-    /// The normalized ED header must declare a supported save device, and
-    /// the contents must match its capacity exactly. This restores storage
-    /// without importing runtime registers, pending operations, or host state.
+    /// The cartridge configuration must select a supported save device.
+    /// Contents must match the selected capacity exactly. This restores
+    /// storage while starting the device and pending operations in cold state.
     pub fn start_cartridge_ipl3_with_save(
         cartridge: CartridgeImage,
         contents: Box<[u8]>,
@@ -105,7 +105,7 @@ impl Machine {
         }
         if let Some(contents) = &save_contents {
             let save = cartridge
-                .declared_save()
+                .configured_save()
                 .ok_or(Ipl3BootError::SaveNotDeclared)?;
             let expected = save.byte_count();
             let actual = contents.len();
@@ -161,6 +161,23 @@ impl Machine {
 mod tests {
     use super::*;
     use crate::{Access, ControllerState, ExecutionExit, RunReport, RunRequest};
+
+    const BOOT_JOYBUS_EXCHANGE: [u32; 14] = [
+        0x3c08_a480, // lui t0, $a480, SI
+        0x3c09_bfc0, // lui t1, $bfc0, PIF
+        0x340a_0200, // ori t2, zero, $200
+        0xad0a_0000, // sw t2, SI_DRAM_ADDR
+        0x3c0b_1fc0, // lui t3, $1fc0
+        0x356b_07c0, // ori t3, t3, $07c0
+        0xad0b_0010, // sw t3, WR64B
+        0,
+        0x8d22_07fc, // lw v0, PIF control word
+        0xad00_0018, // acknowledge the WR64B
+        0x340a_0280, // ori t2, zero, $280
+        0xad0a_0000, // sw t2, SI_DRAM_ADDR
+        0xad0b_0004, // sw t3, RD64B
+        0,
+    ];
 
     fn handoff_with_probe(program: &[u32]) -> Machine {
         let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
@@ -428,33 +445,95 @@ mod tests {
         assert_eq!(machine.state_digest(), replay.state_digest());
     }
 
-    #[test]
-    fn cold_pif_dma_can_prepare_joybus_as_it_terminates_boot() {
-        let probe = [
-            0x3c08_a480, // lui t0, $a480, SI
-            0x3c09_bfc0, // lui t1, $bfc0, PIF
-            0x340a_0200, // ori t2, zero, $200
-            0xad0a_0000, // sw t2, SI_DRAM_ADDR
-            0x3c0b_1fc0, // lui t3, $1fc0
-            0x356b_07c0, // ori t3, t3, $07c0
-            0xad0b_0010, // sw t3, WR64B
-            0,
-            0x8d22_07fc, // lw v0, PIF control word
-            0xad00_0018, // acknowledge the WR64B
-            0x340a_0280, // ori t2, zero, $280
-            0xad0a_0000, // sw t2, SI_DRAM_ADDR
-            0xad0b_0004, // sw t3, RD64B
-            0,
-        ];
-        let mut machine = handoff_with_probe(&probe);
-        let mut frame = [0; 64];
-        frame[..8].copy_from_slice(&[1, 4, 1, 0, 0, 0, 0, 0xfe]);
-        frame[63] = 9; // prepare Joybus and terminate boot
+    fn write_joybus_frame(machine: &mut Machine, frame: [u8; 64]) {
         for (offset, byte) in frame.into_iter().enumerate() {
             machine
                 .record_test_write(PhysicalAddress(0x200 + offset as u32), byte)
                 .unwrap();
         }
+    }
+
+    fn us_sm64_save_header() -> Vec<u8> {
+        // Reuse the redistribution-safe IPL3 and configure only the
+        // factual identifying fields from the North American revision.
+        let mut rom = save_fixture(0);
+        rom[0x10..0x18].copy_from_slice(&[0x63, 0x5a, 0x2b, 0xff, 0x8b, 0x02, 0x23, 0x26]);
+        rom[0x3b..0x40].copy_from_slice(b"NSME\0");
+        rom
+    }
+
+    #[test]
+    fn us_sm64_header_selects_eeprom_for_an_authenticated_guest_block_read() {
+        let mut rom = us_sm64_save_header();
+        for chunk in rom.as_chunks_mut::<2>().0 {
+            chunk.reverse();
+        }
+        let erased =
+            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom.clone()).unwrap())
+                .unwrap();
+        assert_eq!(erased.cartridge_eeprom(), Some(&[0xff; 512]));
+        let data = [0x64, 0x85, 0x37, 0xc8, 0x3e, 0xa9, 0x01, 0xed];
+        let mut contents = Box::new([0x6c; 512]);
+        contents[504..].copy_from_slice(&data);
+        let mut machine = Machine::start_cartridge_ipl3_with_save(
+            CartridgeImage::from_bytes(rom).unwrap(),
+            contents,
+        )
+        .unwrap();
+        assert_eq!(machine.observe_cpu().register(20), Some(1)); // NTSC
+        install_probe(&mut machine, &BOOT_JOYBUS_EXCHANGE);
+        let mut frame = [0; 64];
+        // Four channel skips, EEPROM block read in channel 4, end marker.
+        frame[4..8].copy_from_slice(&[2, 8, 4, 63]);
+        frame[16] = 0xfe;
+        frame[63] = 9;
+        write_joybus_frame(&mut machine, frame);
+        assert_eq!(run_probe(&mut machine, 14).retired, 14);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x288), 8),
+            Some(data.as_slice())
+        );
+        assert_eq!(machine.last_controller_sample(), None);
+    }
+
+    #[test]
+    fn retail_save_metadata_requires_the_selected_header_fields() {
+        for offset in [0x10, 0x14, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f] {
+            let mut rom = us_sm64_save_header();
+            rom[offset] ^= 1;
+            let machine =
+                Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom.clone()).unwrap())
+                    .unwrap();
+            assert!(
+                machine.cartridge_eeprom_bytes().is_none(),
+                "offset {offset:x}"
+            );
+            assert!(matches!(
+                Machine::start_cartridge_ipl3_with_save(
+                    CartridgeImage::from_bytes(rom).unwrap(),
+                    Box::new([0; 512])
+                ),
+                Err(Ipl3BootError::SaveNotDeclared)
+            ));
+        }
+        let mut rom = us_sm64_save_header();
+        rom[0x3c..0x3e].copy_from_slice(b"ED");
+        rom[0x3f] = 0x20;
+        let machine =
+            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+        assert_eq!(
+            machine.cartridge_eeprom_bytes().map(<[u8]>::len),
+            Some(2048)
+        );
+    }
+
+    #[test]
+    fn cold_pif_dma_can_prepare_joybus_as_it_terminates_boot() {
+        let mut machine = handoff_with_probe(&BOOT_JOYBUS_EXCHANGE);
+        let mut frame = [0; 64];
+        frame[..8].copy_from_slice(&[1, 4, 1, 0, 0, 0, 0, 0xfe]);
+        frame[63] = 9; // prepare Joybus and terminate boot
+        write_joybus_frame(&mut machine, frame);
         assert!(machine.set_controller(ControllerState {
             buttons: 0x1234,
             x: -28,

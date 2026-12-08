@@ -810,7 +810,8 @@ and [pinned ares region mapping](https://github.com/ares-emulator/ares/blob/99a4
 
 `start_cartridge_ipl3_with_save` uses the same region and authentication
 path. After authentication, it accepts raw committed bytes for a supported
-save type declared by the normalized `ED` header. The exact capacities are
+save type selected by the normalized `ED` header or recognized cartridge
+hardware metadata. The exact capacities are
 512 bytes or 2 KiB for EEPROM, 32 KiB, 96 KiB or 128 KiB for SRAM,
 and 128 KiB for FlashRAM.
 Wrong sizes and declarations without a supported device fail before a
@@ -1371,6 +1372,15 @@ and ordinary headers keep the generic cartridge path. The explicit
 bytes for the respective devices and take precedence over a different
 header declaration.
 
+The North American revision 0 of Super Mario 64 selects 4-Kibit EEPROM
+when the normalized header carries product code `NSME` and CRC words
+`635a2bff` and `8b022326`. The record uses the
+[pinned Mupen64Plus catalog](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L15217-L15222)
+and the [pinned ares EEPROM capacity](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L722-L726).
+The header record selects hardware. The cold path still authenticates IPL3
+and preserves the whole image identity. The guest SI probe uses the
+redistributable IPL3 fixture with the identifying header fields.
+
 Channel 4 supports EEPROM identify, reset identify, block read and block
 write. Blocks are eight bytes. The 4-Kibit device ignores
 the two high block-address bits, and the 16-Kibit device uses all eight.
@@ -1399,8 +1409,8 @@ A byte records a controller address checksum error, followed by the
 Controller Pak presence byte. When present, an insertion-latch byte precedes
 all 32 KiB of raw SRAM in address order.
 The M1 snapshot uses its existing format.
-Physical serial timing, live PIF/CIC, retail save selection and host
-save-file policy are outside this test. See the
+Physical serial timing, live PIF/CIC, retail gameplay and host save-file
+policy are outside these tests. See the
 [homebrew header](https://n64brew.dev/wiki/ROM_Header?oldid=5943),
 [libdragon header writer](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/tools/ed64romconfig.c),
 [Mupen64Plus blank EEPROM](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/cart/eeprom.c),
