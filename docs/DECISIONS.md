@@ -1,6 +1,6 @@
 # Decisions
 
-This is a navigation summary of the accepted [Implementation Plan v1.5 decision register](IMPLEMENTATION_PLAN.md#3-decision-register), including the December 7, 2026 compilation, automatic-quality, and tradeoff-policy updates. It records design decisions, not delivered features. GitHub issues and the [Project](https://github.com/users/boburning/projects/3) track implementation and evidence.
+This is a navigation summary of the accepted [Implementation Plan v1.5 decision register](IMPLEMENTATION_PLAN.md#3-decision-register), including the December 7, 2026 compilation, automatic-quality, and tradeoff-policy updates and the December 8, 2026 D18 outcome for M2-03. It records design decisions, not delivered features. GitHub issues and the [Project](https://github.com/users/boburning/projects/3) track implementation and evidence.
 
 **Approved** means an accepted contract or starting choice. A starting implementation may be replaced when evidence justifies it. **Proposed** recommendations have not become individually finalized APIs. **Experiments** require a concrete question and an adopt, narrow, defer or reject result; they are not an obligation to ship every candidate.
 
@@ -25,7 +25,7 @@ This is a navigation summary of the accepted [Implementation Plan v1.5 decision 
 | D15 | Solver-assisted checks for selected transformations | Conditional experiment | Scoped arithmetic/vector proofs; no ordinary-play solver or prerequisite proof framework. |
 | D16 | CPU rendering alongside GPU rendering | Experiment | Adoption requires benefits exceeding duplicated computation. |
 | D17 | Parallel guest execution | Later experiment | Establish deterministic ordering and equivalence before overlap. |
-| D18 | Evaluate paraLLEl-RSP against execution/state contracts | Approved evaluation | Reuse when exits, DMA/status, state and debugging fit; otherwise keep as a comparator. |
+| D18 | Evaluate paraLLEl-RSP against execution/state contracts | Approved for M2-03: comparator | Keep it as an external comparator. A bounded spike showed a local patch can add an instruction budget and pointer-free restore on a scalar probe, and found one upstream delay-slot divergence; reconsider integration in M3-01 only when measured microcode needs it. |
 | D19 | Pinch64, public project, GPL-3.0-or-later original code | Approved | Preserve third-party terms and exact incorporated-source provenance. |
 | D20 | Structured, reproducible agent investigation tools | Proposed incremental design | Stage cases, replay, divergence tools and reducers according to demonstrated usefulness. |
 | D21 | Optional persistent compilation/AOT over the shared machine | Approved architecture and staged roadmap | Common state/time/memory/device contracts; safe in-session fallback; native exports separately evaluated. |
