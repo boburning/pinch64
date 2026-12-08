@@ -556,3 +556,85 @@ fn mapped_instruction_cache_keeps_an_uncached_patch_invisible_until_hit_invalida
         Some(0x3402_2222)
     );
 }
+
+#[test]
+fn linked_mapped_store_uses_the_target_line_and_sync_does_not_publish_it() {
+    // Pinned nemu64-test SCIgnoresLLAddr uses two cached TLB aliases of
+    // one physical page. SC targets a different line from the LL.
+    let mut program = Vec::new();
+    write_pair(&mut program, 0, 0, 0x0040_2031, 0xde, 0xde);
+    program.extend([
+        0x3c05_0040, // lui a1, $0040
+        0x34a5_2000, // ori a1, a1, $2000
+        0x3c09_a000, // lui t1, $a000
+        0x3529_3040, // ori t1, t1, $3040 (uncached SC destination)
+        0x8ca0_1040, // lw zero, $1040(a1) (prime the conditional line)
+        0xc0a2_0000, // ll v0, 0(a1)
+        0x3403_5678, // ori v1, zero, $5678
+        0xe0a3_1040, // sc v1, $1040(a1)
+        0x0000_000f, // sync (must not write back the line)
+        0x8d24_0000, // lw a0, 0(t1) (old RAM)
+        0x8ca6_1040, // lw a2, $1040(a1) (cached result)
+        0x4027_8800, // dmfc0 a3, LLAddr
+        0xbcb9_1040, // cache Hit_Write_Back_D, $1040(a1)
+        0x8d2a_0000, // lw t2, 0(t1) (new RAM)
+    ]);
+    let mut machine = load(&program, &[]);
+    let budget = program.len() as u64;
+    assert_eq!(
+        run(&mut machine, None, budget),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: budget
+        }
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0xffff_ffff_8142_5364));
+    assert_eq!(cpu.register(3), Some(1));
+    assert_eq!(cpu.register(4), Some(0));
+    assert_eq!(cpu.register(6), Some(0x5678));
+    assert_eq!(cpu.register(7), Some(0x300));
+    assert_eq!(cpu.register(10), Some(0x5678));
+    assert_eq!(
+        machine.observe_word(PhysicalAddress(0x3000)),
+        Some(0x8142_5364)
+    );
+}
+
+#[test]
+fn mapped_conditional_faults_take_priority_with_a_clear_link_bit() {
+    for (lo1, word, fault) in [
+        (0xda, 0xe0a2_0000, TlbFault::Modification), // cached read-only SC
+        (0xd8, 0xf0a2_0000, TlbFault::Invalid),      // cached invalid SCD
+    ] {
+        let mut program = Vec::new();
+        write_pair(&mut program, 0, 0, 0x0040_2031, 0xde, lo1);
+        program.extend([
+            0x3c05_0040, // lui a1, $0040
+            0x34a5_3000, // ori a1, a1, $3000
+            0x3402_1234, // ori v0, zero, $1234
+            word,
+        ]);
+        let mut machine = load(&program, &[]);
+        assert_eq!(
+            run(&mut machine, None, (program.len() - 1) as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::TlbFaultDelivered {
+                    address: VirtualAddress(ODD),
+                    access: Access::Store,
+                    fault
+                },
+                retired: 0
+            }
+        );
+        assert_eq!(machine.observe_cpu().register(2), Some(0x1234));
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x3000)),
+            Some(0x8142_5364)
+        );
+    }
+}

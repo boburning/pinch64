@@ -391,7 +391,7 @@ the selected bytes from the data cache. Cached stores merge into the
 selected line and mark it dirty. Uncached RDRAM sees the prior bytes
 until writeback. The
 [pinned SWL cache visibility probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs)
-exercises dirty replacement after a merge store.
+uses SW to dirty a line and a conflicting SWL to trigger writeback.
 
 DIV, DIVU, DDIV and DDIVU put the quotient in LO and the remainder in HI
 at retirement. Both word results sign-extend, including for DIVU. Signed
@@ -481,7 +481,7 @@ CACHE operations and physical cache transfer timing remain uncovered. See NEC §
 the [pinned D-cache visibility probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/dcache_cache.rs)
 and the [pinned mapped-alias probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/dcache.rs).
 
-LL and LLD on cached KSEG0 RDRAM load through the data cache, latch LLBit,
+LL and LLD on cacheable RDRAM load through the data cache, latch LLBit,
 and write physical bits 31:4 to LLAddr. LL sign-extends the loaded word.
 SC and SCD return 1 and store through the data cache when LLBit is set.
 They return 0 without accessing cache data or RAM when LLBit is clear.
@@ -499,7 +499,9 @@ the pinned ares and Gopher64 interpreters. NEC mentions a reset on
 cache invalidation without specifying the mechanism and leaves
 success after intervening misses unguaranteed. Reservation behavior
 across those boundaries and external device interactions remains
-unqualified. TLB-mapped and uncached linked accesses are unavailable. See NEC §5.4.7 and the LL/LLD, SC/SCD and ERET operation
+unqualified. Uncached linked accesses are unavailable. SYNC retires
+without a memory or cache effect, as specified for the in-order VR4300
+CPU. Device event ordering remains separate. See NEC §5.4.7 and the LL/LLD, SC/SCD and ERET operation
 descriptions, the
 [pinned LL/SC tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/ll_sc.rs),
 [COP0 LLAddr readback](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs),

@@ -589,6 +589,10 @@ impl Machine {
             0x0d if self.cop0.is_some() => {
                 return Ok(Self::software_exception(SoftwareException::Breakpoint));
             }
+            0x0f if instruction == 0x0000_000f && self.cop0.is_some() => {
+                // NEC SYNC: the VR4300 already orders its CPU accesses.
+                return Ok(InstructionFlow::Sequential);
+            }
             0x10..=0x13 | 0x18..=0x1f if self.cop0.is_some() => {
                 return self.hi_lo_instruction(instruction, rd, left, right, unsupported);
             }
@@ -1037,10 +1041,7 @@ impl Machine {
         // Translation and alignment precede checking LLBit, even for a
         // conditional store that will fail without accessing the cache.
         let TranslatedAddress { physical, cached } = self.access_address(address, width, access)?;
-        if !address.is_kseg0()
-            || !cached
-            || Self::ram_range(self.ram.len(), physical, width).is_none()
-        {
+        if !cached || Self::ram_range(self.ram.len(), physical, width).is_none() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
         Ok(physical)
