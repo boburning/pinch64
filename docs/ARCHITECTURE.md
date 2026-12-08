@@ -1147,9 +1147,10 @@ and [register selectors](https://github.com/ares-emulator/ares/blob/99a40a486770
 The RSP starts halted. CPU word accesses to SP_PC and SP_STATUS
 cover PC replacement while halted, set/clear HALT, clear BROKE, and the
 eight signal flags. The RSP reads the same status through MFC0 and can
-issue the same covered commands through MTC0. A paired set and clear
-leaves the corresponding flag or interrupt unchanged. CPU code can upload words to IMEM, select a start PC and release
-HALT. The direct test driver advances the RSP with its own retirement
+issue the same covered commands through MTC0. SP_STATUS writes ignore
+bits 31:25 on both paths. Bit 24 remains the set command for signal 7.
+A paired set and clear leaves the corresponding flag or interrupt unchanged.
+CPU code can upload words to IMEM, select a start PC and release HALT. The direct test driver advances the RSP with its own retirement
 budget. This does not advance the VR4300 retirement position or define
 interprocessor clock scheduling. An RSP instruction that sets HALT
 retires, commits its sequential or branch-slot continuation, and exits
@@ -2049,6 +2050,10 @@ COP0 moves through MFC0, DMFC0, MTC0 and DMTC0 use the current register
 state and guest clock before retirement. Cause reads include live interrupt
 inputs. Accepted writes capture the full GPR source in the transfer latch.
 Both execution paths use the same width, privilege and register rules.
+
+COP1 ADD, SUB, MUL and DIV at both precisions use the same arithmetic,
+register views, rounding, FCSR effects and precise floating-point exception
+delivery as reference execution. The live CU1 and FR settings govern each use.
 
 Each lowered instruction uses the common fetch, retirement and event
 boundaries. The reference decoder runs uncovered words through the same
