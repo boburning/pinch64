@@ -85,33 +85,48 @@ impl MipsInterface {
     pub(crate) fn write_repeat(
         &mut self,
         physical: PhysicalAddress,
-        bytes: &[u8],
+        pattern: [u8; 8],
         ram: &mut [u8],
-        hidden: Option<&mut [u8]>,
+        mut hidden: Option<&mut [u8]>,
         layout: crate::ri::RdramMap,
     ) -> bool {
         let count = u32::from(self.repeat_count) + 1;
-        // The supported DBus start has no lane offset, and all repeats
-        // stay within the selected RDRAM row.
-        if !physical.0.is_multiple_of(8) || physical.0 % RDRAM_ROW_BYTES + count > RDRAM_ROW_BYTES {
-            return false;
-        }
-        let Some(range) = layout.range(physical, count as usize) else {
+        let lane = physical.0 & 7;
+        let bytes = count.saturating_sub(lane);
+        let row_offset = physical.0 % RDRAM_ROW_BYTES;
+        let first_bytes = bytes.min(RDRAM_ROW_BYTES - row_offset);
+        let wrapped_bytes = bytes - first_bytes;
+        // Validate both ranges before changing RAM or consuming Repeat.
+        let Some(first) = layout.range(physical, first_bytes.max(1) as usize) else {
             return false;
         };
-
-        let mut pattern = [0; 8];
-        pattern[..bytes.len()].copy_from_slice(bytes);
-        if bytes.len() < 8 {
-            pattern.copy_within(..4, 4);
+        let wrapped = if wrapped_bytes == 0 {
+            None
+        } else {
+            let row = PhysicalAddress(physical.0 - row_offset);
+            let Some(range) = layout.range(row, wrapped_bytes as usize) else {
+                return false;
+            };
+            Some(range)
+        };
+        let first = first.start..first.start + first_bytes as usize;
+        Self::repeat_pattern(&mut ram[first.clone()], pattern, lane as usize);
+        // Each repeat is a doubleword transfer; only the edges can be partial.
+        crate::hidden_rdram::transfer(hidden.as_deref_mut(), ram, first);
+        if let Some(range) = wrapped {
+            Self::repeat_pattern(&mut ram[range.clone()], pattern, 0);
+            crate::hidden_rdram::transfer(hidden, ram, range);
         }
-        for chunk in ram[range.clone()].chunks_mut(8) {
-            chunk.copy_from_slice(&pattern[..chunk.len()]);
-        }
-        // Each repeat is a doubleword transfer; only the last can be partial.
-        crate::hidden_rdram::transfer(hidden, ram, range);
         self.consume_repeat();
         true
+    }
+
+    fn repeat_pattern(bytes: &mut [u8], pattern: [u8; 8], lane: usize) {
+        let (first, rest) = bytes.split_at_mut(bytes.len().min(8 - lane));
+        first.copy_from_slice(&pattern[lane..lane + first.len()]);
+        for chunk in rest.chunks_mut(8) {
+            chunk.copy_from_slice(&pattern[..chunk.len()]);
+        }
     }
 
     pub(crate) fn interrupt_requested(&self, sources: u8) -> bool {

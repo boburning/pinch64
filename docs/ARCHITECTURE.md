@@ -601,8 +601,18 @@ aliases because a branch retried after an exception may observe the new
 register value. The [pinned JALR probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/jr_and_jalr.rs#L148-L216)
 and [BGEZAL probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/conditionals.rs#L98-L146)
 anchor the VR4300-specific behavior. The [pinned ares interpreter](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
-agrees on source ordering for these two forms. The other REGIMM
-link-source aliases and branch-in-slot cases remain uncovered.
+agrees on source ordering for these two forms. In the full CPU profile,
+J, JAL, JR and JALR in a live delay slot leave the scheduled outer
+destination in place when it differs from the slot's sequential successor.
+Inner JAL and JALR write that destination plus four to the link register.
+The [pinned J and JAL probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/j_and_jal.rs)
+and [pinned JR and JALR probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/jr_and_jalr.rs)
+exercise this sequence. [Pinned Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs)
+distinguishes taken and untaken outer branches. A slot whose recorded
+successor equals sequential flow remains uncovered, since this record
+cannot distinguish a true fall-through from a taken branch to the same
+address. Other REGIMM link-source aliases and relative branches in delay
+slots remain uncovered.
 
 #### Translation, caches and reservations
 
@@ -715,8 +725,13 @@ the stored physical tag in bits 27:8. Valid clean and dirty lines both
 read PState 11. Invalid lines read 00. Index Store Tag installs the
 physical tag and sets validity from PState bit 1. The old payload and
 hidden dirty latch remain available even after temporary invalidation.
-Valid stores require a backing line in installed RDRAM. The tag
-operations require cacheable operands. Create Dirty Exclusive preserves
+Tag load and store operate locally on the cache and permit tags without
+installed RDRAM, as in the pinned Nemu unused-bit readback probe. An
+actual dirty writeback stops before changing the line or RAM if the
+modeled bus cannot handle it. An unanswered write on an active RDRAM bus
+still takes the defined missing-chip path. The tag operations require
+cacheable operands. Create
+Dirty Exclusive preserves
 a hit. On a miss it writes back a dirty valid victim, retags the old
 payload without a refill, and clears the hidden dirty latch. An ordinary
 store then marks the line dirty. The [pinned Nemu D-cache probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/dcache.rs)
@@ -933,8 +948,8 @@ and [pinned ares region mapping](https://github.com/ares-emulator/ares/blob/99a4
 
 `start_cartridge_ipl3_with_save` uses the same region and authentication
 path. After authentication, it accepts raw committed bytes for a supported
-save type selected by the normalized `ED` header or recognized cartridge
-hardware metadata. The exact capacities are
+save type selected by the normalized `ED` header or the recognized retail
+board. The exact capacities are
 512 bytes or 2 KiB for EEPROM, 32 KiB, 96 KiB or 128 KiB for SRAM,
 and 128 KiB for FlashRAM.
 Wrong sizes and declarations without a supported device fail before a
@@ -1634,8 +1649,8 @@ page data. [Pinned ares](https://github.com/ares-emulator/ares/blob/99a40a486770
 corroborates the selected ID, bit-clearing buffer and status fields while
 applying array changes at issue. The reference publishes on completion.
 PIO addresses outside the covered modes, DMA bursts that wrap within a
-flash burst region, other chip variants, retail board selection and physical
-PI I/O timing remain open.
+flash burst region, other chip variants such as the Macronix IDs on some retail
+boards, and physical PI I/O timing remain open.
 
 In the cartridge profile, uncached byte and halfword accesses to supported
 MI, AI, PI, RI and SI register words use the on-chip RCP lane rules. A
@@ -1672,16 +1687,19 @@ NEC U10504EJ7V0UM00 §6.3.6, and
 
 MI_MODE exposes RepeatCount in bits 6:0 and the armed Repeat flag in
 read bit 7. Write bits 7 and 8 clear and set the flag, with set taking
-precedence. A CPU uncached RDRAM store at an eight-byte-aligned physical
-address can publish RepeatCount+1 bytes within one row and clears the
-flag on success. Doublewords supply the full eight-byte pattern.
-Word data is duplicated, while byte and halfword data are left-aligned
-with zero padding before duplication. Other MMIO, including PI domain
-register stores, leaves Repeat armed. The reference stops before
-unsupported RAM reads, nonzero starting lanes, row crossings, merge
-stores, and cached data or cache writeback operations while armed.
-The store uses the existing guest instruction boundary. EBus mode and
-physical burst timing remain open. See [MI bus modes rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
+precedence. For an uncached CPU store to installed RDRAM, RepeatCount+1
+counts bytes from the aligned doubleword base. The store's starting lane
+masks the preceding bytes, and the burst wraps within the starting 2 KiB
+row. An SD supplies the full eight-byte pattern. SW repeats its low word
+in both halves, and SB and SH shift the full low GPR word into the
+selected SysAD lane before duplication. Each covered store validates the
+whole destination before writing and consumes Repeat on success, even if
+all lanes are masked. Other MMIO, including PI domain register stores,
+leaves Repeat armed. RAM reads, merge stores and cached data or cache
+writeback operations stay outside the covered Repeat behavior. The store
+uses the existing guest instruction boundary. EBus mode and physical
+burst timing remain open. See the [pinned Nemu Repeat probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/mi/repeat.rs),
+[MI bus modes rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
 and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/bus.hpp).
 
 The cartridge profile connects the RDP command interface (DPC) at
@@ -1813,7 +1831,7 @@ transfer each, so partial stores (SWL, SWR, SDL, SDR) apply their byte mask,
 while ares splits them into byte and halfword writes. Data and instruction
 cache writebacks write their whole line, at writeback and not at the cached
 store. SP and SI DMA write whole beats. An MI repeat write is one transfer per
-doubleword, the last possibly partial. PI DMA writes one byte at a time, as
+doubleword, partial at its start lane, its end and a row wrap. PI DMA writes one byte at a time, as
 ares does, so a halfword it writes keeps bit 1 clear and bit 0 at its odd
 byte's LSB. Test writes (`record_test_write`) and direct program loads are
 host input and leave hidden RDRAM unchanged. MI EBUS test mode reads and
@@ -2026,20 +2044,26 @@ has `ED` at ROM offsets `0x3C–0x3D` and the high nibble at `0x3F` is 1
 for 4 Kibits or 2 for 16 Kibits. This applies to direct entry and the
 authenticated NTSC/PAL IPL3 handoffs in any supported byte order. New
 storage begins with 512 or 2,048 bytes of `ff`. Unrecognized save declarations
-and ordinary headers keep the generic cartridge path. The explicit
+and ordinary headers without a recognized retail ID (below) keep the generic
+cartridge path. The explicit
 `load_cartridge_test_program_with_eeprom` and
 `load_cartridge_test_program_with_eeprom_16k` entries take caller-owned
 bytes for the respective devices and take precedence over a different
 header declaration.
 
-The North American revision 0 of Super Mario 64 selects 4-Kibit EEPROM
-when the normalized header carries product code `NSME` and CRC words
-`635a2bff` and `8b022326`. The record uses the
-[pinned Mupen64Plus catalog](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L15217-L15222)
-and the [pinned ares EEPROM capacity](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L722-L726).
-The header record selects hardware. The cold path still authenticates IPL3
-and preserves the whole image identity. The guest SI probe uses the
-redistributable IPL3 fixture with the identifying header fields.
+Retail headers do not declare their save chip. Without an `ED`
+declaration, the three-character game ID at `0x3b` selects the board's
+4-Kibit or 16-Kibit EEPROM, 32-KiB or 96-KiB SRAM, or FlashRAM from the
+retail board table in `save_boards.rs`. Kirby 64 uses its region and
+revision, and five other IDs use the Japanese region code, as in the source.
+Unknown IDs keep the generic path with no save chip.
+The facts come from [pinned ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749)
+under its ISC notice. Pinch64 attaches its one modeled Matsushita device
+(`0032:00f1`) to every listed FlashRAM board. ares records Macronix
+MX29L1100 for some of them, which is not modeled. The header record selects hardware. The cold path still
+authenticates IPL3 and preserves the whole image identity. The guest SI
+probe uses the redistributable IPL3 fixture with the identifying header
+fields of North American Super Mario 64.
 
 Channel 4 supports EEPROM identify, reset identify, block read and block
 write. Blocks are eight bytes. The 4-Kibit device ignores

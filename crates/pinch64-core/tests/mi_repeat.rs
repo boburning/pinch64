@@ -118,11 +118,125 @@ fn repeat_mode_publishes_guest_width_patterns_and_preserves_the_count() {
 }
 
 #[test]
+fn repeat_counts_from_doubleword_base_but_starts_at_the_store_lane() {
+    // Pinned Nemu SB/SH/SW tests keep raw SysAD bytes from the full low word
+    // and leave bytes before the store lane and after the count unchanged.
+    for (count, store, expected) in [
+        (
+            11,
+            0xa12b_0102,
+            [
+                0xff, 0xff, 0xef, 0, 0xab, 0xcd, 0xef, 0, 0xab, 0xcd, 0xef, 0xff,
+            ],
+        ),
+        (
+            11,
+            0xa52b_0106,
+            [
+                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xcd, 0xef, 0x89, 0xab, 0xcd, 0xff,
+            ],
+        ),
+        (
+            11,
+            0xad2b_0104,
+            [
+                0xff, 0xff, 0xff, 0xff, 0x89, 0xab, 0xcd, 0xef, 0x89, 0xab, 0xcd, 0xff,
+            ],
+        ),
+        (3, 0xa12b_0104, [0xff; 12]), // no enabled lanes, still consumes Repeat
+    ] {
+        let mut reference = load(&[
+            0x340c_0100 | (count - 1),
+            0xad0c_0000, // sw t4, MI_MODE
+            store,
+            0x8d02_0000, // lw v0, MI_MODE
+        ]);
+        for address in 0x100..0x10c {
+            reference
+                .record_test_write(PhysicalAddress(address), 0xff)
+                .unwrap();
+        }
+        assert_eq!(run(&mut reference, 2).retired, 2);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+        let expected_run = RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 2,
+        };
+        assert_eq!(run(&mut reference, 2), expected_run);
+        let result = mixed.run_integer_ir(RunRequest {
+            instruction_budget: 2,
+            stop_at: None,
+            event_at: None,
+        });
+        assert_eq!(result.run, expected_run);
+        assert_eq!(result.ir_retired, 2);
+        assert_eq!(mixed.state_digest(), reference.state_digest());
+        assert_eq!(mixed.observe_cpu().register(2), Some(u64::from(count - 1)));
+        assert_eq!(
+            mixed.observe_bytes(PhysicalAddress(0x100), 12),
+            Some(expected.as_slice())
+        );
+    }
+}
+
+#[test]
+fn repeat_wraps_within_the_original_rdram_row() {
+    // Pinned Nemu Wrap2KiB writes one doubleword at the end of the row and
+    // fifteen more at its start. The next physical row is untouched.
+    let mut machine = load(&[0x340c_017f, 0xad0c_0000, 0xfd2b_07f8]);
+    for address in (0..121).chain(0x7f7..=0x800) {
+        machine
+            .record_test_write(PhysicalAddress(address), 0xff)
+            .unwrap();
+    }
+    assert_eq!(run(&mut machine, 2).retired, 2);
+    let pending = machine.snapshot();
+    assert_eq!(
+        run(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 1
+        }
+    );
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(0x7f8), 8),
+        Some(PATTERN.as_slice())
+    );
+    let repeated = PATTERN.repeat(15);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(0), 120),
+        Some(repeated.as_slice())
+    );
+    for address in [120, 0x7f7, 0x800] {
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(address), 1),
+            Some([0xff].as_slice())
+        );
+    }
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&pending);
+    let result = mixed.run_integer_ir(RunRequest {
+        instruction_budget: 1,
+        stop_at: None,
+        event_at: None,
+    });
+    assert_eq!(
+        result.run,
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 1
+        }
+    );
+    assert_eq!(result.ir_retired, 1);
+    assert_eq!(mixed.state_digest(), machine.state_digest());
+}
+
+#[test]
 fn clear_repeat_and_undefined_transactions_preserve_the_expected_boundary() {
     let set = [0x340c_010f, 0xad0c_0000];
     for (operation, address, access) in [
-        (0xad2b_07f8, 0xa000_07f8_u32, Access::Store), // crosses a row
-        (0xad2b_0104, 0xa000_0104, Access::Store),     // nonzero DBus start lane
+        (0xa92b_0103, 0xa000_0103_u32, Access::Store), // uncovered SWL
         (0x8d22_0100, 0xa000_0100, Access::Load),      // unknown repeat-mode RAM read
         (0xad0b_0000, 0xa430_0000, Access::Store),     // requests uncovered MI_MODE bits
     ] {

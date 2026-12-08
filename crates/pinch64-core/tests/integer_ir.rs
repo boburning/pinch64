@@ -390,15 +390,100 @@ fn direct_jumps_select_the_delay_slot_region_before_a_fetch_fault() {
 }
 
 #[test]
-fn jump_link_in_a_live_slot_leaves_the_pending_branch_and_link_intact() {
+fn unconditional_jump_in_a_live_slot_keeps_the_outer_target_and_links_from_it() {
+    // Pinned Nemu JWithinDelay, JALWithinDelay, and the three JALR-slot
+    // cases. A register inner jump's deliberately unaligned target is ignored.
+    let outer_target = VirtualAddress(ENTRY.0 + 32);
+    for outer in [0x0800_0408, 0x0100_5009, 0x1000_0003] {
+        // j outer_target; jalr t2, t0; beq zero, zero, outer_target
+        for (inner, link) in [
+            (0x0800_040c, None),     // j elsewhere
+            (0x0c00_040c, Some(31)), // jal elsewhere
+            (0x0120_0008, None),     // jr t1
+            (0x0120_4809, Some(9)),  // jalr t1, t1
+        ] {
+            let words = [
+                0x3c08_a000, // lui t0, $a000
+                0x3508_1020, // ori t0, t0, $1020 (outer target)
+                0x3409_0001, // ori t1, zero, 1 (inner register target)
+                0x341f_7000, // ori ra, zero, $7000
+                outer,
+                inner,
+                0x0000_000d, // break if the outer jump is lost
+                0,
+                0x3402_1234, // ori v0, zero, $1234 at the outer target
+            ];
+            let image = encode(&words);
+            let mut reference = Machine::load_kernel_test_program(LOAD, ENTRY, &image).unwrap();
+            assert_eq!(reference.run(request(5)).retired, 5);
+            assert_eq!(
+                reference.observe_cpu().delay_slot,
+                Some(DelaySlot {
+                    branch_pc: VirtualAddress(ENTRY.0 + 16),
+                    resume_pc: outer_target,
+                })
+            );
+            let mut mixed = Machine::new(VirtualAddress(0));
+            mixed.restore(&reference.snapshot());
+            let stop = RunRequest {
+                stop_at: Some(outer_target),
+                instruction_budget: 2,
+                event_at: None,
+            };
+            let expected = RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: 1,
+            };
+            assert_eq!(reference.run(stop), expected);
+            let result = mixed.run_integer_ir(stop);
+            assert_eq!(result.run, expected);
+            assert_eq!(result.ir_retired, 1);
+            let cpu = mixed.observe_cpu();
+            assert_eq!(cpu.delay_slot, None);
+            assert_eq!(
+                cpu.register(9),
+                Some(if link == Some(9) {
+                    outer_target.0 + 4
+                } else {
+                    1
+                })
+            );
+            assert_eq!(
+                cpu.register(31),
+                Some(if link == Some(31) {
+                    outer_target.0 + 4
+                } else {
+                    0x7000
+                })
+            );
+            assert_eq!(
+                cpu.register(10),
+                Some(if outer == 0x0100_5009 {
+                    ENTRY.0 + 24
+                } else {
+                    0
+                })
+            );
+            assert_eq!(mixed.state_digest(), reference.state_digest());
+            assert_eq!(
+                mixed.run_integer_ir(request(1)).run,
+                reference.run(request(1))
+            );
+            assert_eq!(mixed.observe_cpu().register(2), Some(0x1234));
+            assert_eq!(mixed.state_digest(), reference.state_digest());
+        }
+    }
+}
+
+#[test]
+fn portable_jump_link_in_a_live_slot_stops_before_effects() {
     for word in [0x0c00_0408, 0x0000_f809] {
-        // jal or jalr ra, zero
         let words = [
             0x341f_7000, // ori ra, zero, $7000
             0x1000_0003, // beq zero, zero, +12
-            word,
+            word,        // jal or jalr ra, zero
         ];
-        let mut machine = Machine::load_kernel_test_program(LOAD, ENTRY, &encode(&words)).unwrap();
+        let mut machine = Machine::load_test_program(LOAD, ENTRY, &encode(&words)).unwrap();
         assert_eq!(machine.run_integer_ir(request(2)).ir_retired, 2);
         let digest = machine.state_digest();
         let result = machine.run_integer_ir(request(1));
@@ -406,6 +491,30 @@ fn jump_link_in_a_live_slot_leaves_the_pending_branch_and_link_intact() {
             result.run,
             RunReport {
                 exit: ExecutionExit::UnsupportedInstruction { word },
+                retired: 0,
+            }
+        );
+        assert_eq!(result.ir_retired, 0);
+        assert_eq!(machine.observe_cpu().register(31), Some(0x7000));
+        assert_eq!(machine.state_digest(), digest);
+    }
+}
+
+#[test]
+fn nested_jump_with_a_sequential_outer_successor_stops_before_effects() {
+    // A false BNE and a J explicitly targeting PC+8 have the same pending
+    // successor in this profile. Neither currently qualifies the inner jump.
+    let inner = 0x0c00_0408; // jal elsewhere
+    for outer in [0x1400_0003, 0x0800_0403] {
+        let words = [0x341f_7000, outer, inner];
+        let mut machine = Machine::load_kernel_test_program(LOAD, ENTRY, &encode(&words)).unwrap();
+        assert_eq!(machine.run(request(2)).retired, 2);
+        let digest = machine.state_digest();
+        let result = machine.run_integer_ir(request(1));
+        assert_eq!(
+            result.run,
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word: inner },
                 retired: 0,
             }
         );

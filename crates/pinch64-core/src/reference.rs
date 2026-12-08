@@ -1077,11 +1077,27 @@ impl Machine {
         link: Option<usize>,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        let slot = self.delay_slot(target.0, unsupported)?;
+        let (link_address, flow) = if let Some(slot) = self.cpu.delay_slot
+            && self.cop0.is_some()
+            && slot.resume_pc.0 != self.cpu.pc.0.wrapping_add(4)
+        {
+            // The VR4300 discards an unconditional jump in a live slot,
+            // but a linking jump uses the already scheduled next PC plus four.
+            (
+                slot.resume_pc.0.wrapping_add(4),
+                InstructionFlow::Sequential,
+            )
+        } else {
+            let slot = self.delay_slot(target.0, unsupported)?;
+            (
+                self.cpu.pc.0.wrapping_add(8),
+                InstructionFlow::Delayed(slot),
+            )
+        };
         if let Some(register) = link {
-            self.write_register(register, self.cpu.pc.0.wrapping_add(8));
+            self.write_register(register, link_address);
         }
-        Ok(InstructionFlow::Delayed(slot))
+        Ok(flow)
     }
 
     fn delay_slot(
@@ -1251,15 +1267,17 @@ impl Machine {
             }
             1 => {
                 if let Some(cache) = &mut self.dcache
-                    && cache.index_write_back_invalidate(
-                        address,
-                        physical,
-                        &mut Rdram {
-                            data: &mut self.ram,
-                            hidden: self.hidden_rdram.as_deref_mut(),
-                        },
-                        layout,
-                    )
+                    && cache
+                        .index_write_back_invalidate(
+                            address,
+                            physical,
+                            &mut Rdram {
+                                data: &mut self.ram,
+                                hidden: self.hidden_rdram.as_deref_mut(),
+                            },
+                            layout,
+                        )
+                        .ok_or(unsupported)?
                 {
                     self.record_unacknowledged();
                 }
@@ -1293,10 +1311,6 @@ impl Machine {
                         .get_or_insert_with(Box::default)
                         .write_indexed_tag(address, tag, valid);
                 } else {
-                    let backing = dcache::DataCache::indexed_backing_address(address, tag);
-                    if valid && layout.range(backing, dcache::LINE_BYTES).is_none() {
-                        return Err(unsupported);
-                    }
                     self.dcache
                         .get_or_insert_with(Box::default)
                         .write_indexed_tag(address, tag, valid);
@@ -1316,6 +1330,7 @@ impl Machine {
                         },
                         layout,
                     )
+                    .ok_or(unsupported)?
                 {
                     self.record_unacknowledged();
                 }
@@ -1345,17 +1360,19 @@ impl Machine {
             }
             _ => {
                 if let Some(cache) = &mut self.dcache
-                    && cache.hit_operation(
-                        address,
-                        physical,
-                        operation != 0x11,
-                        operation != 0x19,
-                        &mut Rdram {
-                            data: &mut self.ram,
-                            hidden: self.hidden_rdram.as_deref_mut(),
-                        },
-                        layout,
-                    )
+                    && cache
+                        .hit_operation(
+                            address,
+                            physical,
+                            operation != 0x11,
+                            operation != 0x19,
+                            &mut Rdram {
+                                data: &mut self.ram,
+                                hidden: self.hidden_rdram.as_deref_mut(),
+                            },
+                            layout,
+                        )
+                        .ok_or(unsupported)?
                 {
                     self.record_unacknowledged();
                 }
@@ -1570,7 +1587,7 @@ impl Machine {
         let TranslatedAddress { physical, cached } = mapped;
         let layout = self.rdram_map();
         if cached || layout.range(physical, 4).is_some() || layout.unanswered(physical, 4) {
-            return self.write_ram_bytes(address, mapped, &value.to_be_bytes());
+            return self.write_scalar_ram::<4>(address, mapped, u64::from(value));
         }
         self.write_uncached_word(address, physical, value)
     }
@@ -1916,7 +1933,43 @@ impl Machine {
             let word = (value as u32) << (8 * (4 - WIDTH - lane));
             return self.write_uncached_word(address, aligned, word);
         }
-        self.write_ram_bytes(address, mapped, &value.to_be_bytes()[8 - WIDTH..])
+        self.write_scalar_ram::<WIDTH>(address, mapped, value)
+    }
+
+    fn write_scalar_ram<const WIDTH: usize>(
+        &mut self,
+        address: VirtualAddress,
+        mapped: TranslatedAddress,
+        value: u64,
+    ) -> Result<(), ExecutionExit> {
+        if mapped.cached || !self.mi_repeat_active() || self.mi_upper_active() {
+            return self.write_ram_bytes(address, mapped, &value.to_be_bytes()[8 - WIDTH..]);
+        }
+        let physical = mapped.physical;
+        let pattern = if WIDTH == 8 {
+            value.to_be_bytes()
+        } else {
+            // Like other narrow SysAD stores, Repeat sees the full low GPR
+            // word shifted into its lane. The DBus repeats that word twice.
+            let lane = (physical.0 & 3) as usize;
+            let word = u64::from((value as u32) << (8 * (4 - WIDTH - lane)));
+            ((word << 32) | word).to_be_bytes()
+        };
+        let layout = self.rdram_map();
+        if self.mi.as_mut().expect("MI Repeat active").write_repeat(
+            physical,
+            pattern,
+            &mut self.ram,
+            self.hidden_rdram.as_deref_mut(),
+            layout,
+        ) {
+            Ok(())
+        } else {
+            Err(ExecutionExit::UnsupportedAddress {
+                address,
+                access: Access::Store,
+            })
+        }
     }
 
     fn write_ram_bytes(
@@ -1930,19 +1983,8 @@ impl Machine {
         if cached {
             self.cached_data_line(address, physical, access)?
                 .write(physical, bytes);
-        } else if self.mi_upper_active() {
+        } else if self.mi_upper_active() || self.mi_repeat_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
-        } else if self.mi_repeat_active() {
-            let layout = self.rdram_map();
-            if !self.mi.as_mut().expect("MI Repeat active").write_repeat(
-                physical,
-                bytes,
-                &mut self.ram,
-                self.hidden_rdram.as_deref_mut(),
-                layout,
-            ) {
-                return Err(ExecutionExit::UnsupportedAddress { address, access });
-            }
         } else {
             let layout = self.rdram_map();
             if let Some(range) = layout.range(physical, bytes.len()) {

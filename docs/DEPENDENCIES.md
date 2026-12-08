@@ -194,10 +194,20 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   grants additional permissions for embedded code and GPLv2 linking.
   Preserve its license and notices with redistribution.
   The workspace crates are GPL-3.0-or-later by contributor policy. No `[patch]`
-  or Cargo git source exists. The one derived file is
-  `crates/pinch64-libretro/src/sys.rs`: bindgen declarations generated from the
+  or Cargo git source exists. Three files are derived.
+  `crates/pinch64-core/src/ipl2_checksum.rs` is described under
+  [IPL2 bootcode checksum](#ipl2-bootcode-checksum).
+  `crates/pinch64-libretro/src/sys.rs` holds bindgen declarations generated from the
   MIT `libretro.h`, with its pinned commit, hash and command in the
   [libretro crate README](../crates/pinch64-libretro/README.md#pinned-libretro-interface).
+  `crates/pinch64-core/src/save_boards.rs` holds the retail save-board facts
+  from [ares `mia/medium/nintendo-64.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749) at commit
+  `99a40a48677075c4b6b120ef69c656fe48fbed98`
+  (SHA-256 `78dd779ccf6d7adcfc3fdcbf7dbf6016093b20b5390ce18c573f6773e8b73d4d`).
+  It keeps the ares ISC notice in the file. Only the save type is kept. Pak,
+  RTC and 64DD flags are dropped, the FlashRAM model names map to the one
+  modeled device, and an `ED` declaration is checked first, with the same
+  result as ares applying it afterwards.
   The only third-party native source in the repository is the unpatched
   paraLLEl-RDP submodule described below; cargo-deny does not scan it.
 

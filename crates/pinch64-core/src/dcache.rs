@@ -25,19 +25,20 @@ impl DataLine {
         self.valid && self.tag == physical.0 >> 12
     }
 
-    /// Write a dirty line to its backing chip. Returns whether the writeback
-    /// reached the chip bus where no device answers it, so it was discarded.
-    fn write_back(&self, index: usize, ram: &mut Rdram<'_>, layout: RdramMap) -> bool {
+    /// Write a dirty line to its backing chip. A successful result reports
+    /// whether a chip-bus write went unanswered. A tag outside the modeled
+    /// RDRAM address range cannot complete a writeback.
+    fn write_back(&self, index: usize, ram: &mut Rdram<'_>, layout: RdramMap) -> Option<bool> {
         if !self.valid || !self.dirty {
-            return false;
+            return Some(false);
         }
         let backing = backing_address(index, self.tag);
         if let Some(range) = layout.range(backing, LINE_BYTES) {
             ram.data[range.clone()].copy_from_slice(&self.data);
             crate::hidden_rdram::transfer(ram.hidden.as_deref_mut(), ram.data, range);
-            return false;
+            return Some(false);
         }
-        layout.unanswered(backing, LINE_BYTES)
+        layout.unanswered(backing, LINE_BYTES).then_some(true)
     }
 
     pub(crate) fn read<const WIDTH: usize>(&self, physical: PhysicalAddress) -> [u8; WIDTH] {
@@ -76,10 +77,6 @@ impl DataCache {
         (address.0 as usize / LINE_BYTES) & (LINE_COUNT - 1)
     }
 
-    pub(crate) fn indexed_backing_address(address: VirtualAddress, tag: u32) -> PhysicalAddress {
-        backing_address(Self::index(address), tag)
-    }
-
     pub(crate) fn line(
         &mut self,
         address: VirtualAddress,
@@ -97,7 +94,7 @@ impl DataCache {
             if fill_range.is_none() && !layout.unanswered(physical_line, LINE_BYTES) {
                 return None;
             }
-            unanswered = line.write_back(index, ram, layout) | fill_range.is_none();
+            unanswered = line.write_back(index, ram, layout)? | fill_range.is_none();
             let mut data = [0; LINE_BYTES];
             if let Some(fill_range) = fill_range {
                 layout.copy_read(ram.data, fill_range, &mut data);
@@ -118,17 +115,17 @@ impl DataCache {
         physical: PhysicalAddress,
         ram: &mut Rdram<'_>,
         layout: RdramMap,
-    ) -> bool {
+    ) -> Option<bool> {
         let index = Self::index(address);
         let line = &mut self.lines[index];
         let mut unanswered = false;
         if !line.matches(physical) {
-            unanswered = line.write_back(index, ram, layout);
+            unanswered = line.write_back(index, ram, layout)?;
             line.valid = true;
             line.dirty = false;
             line.tag = physical.0 >> 12;
         }
-        unanswered
+        Some(unanswered)
     }
 
     pub(crate) fn index_write_back_invalidate(
@@ -137,16 +134,16 @@ impl DataCache {
         physical: PhysicalAddress,
         ram: &mut Rdram<'_>,
         layout: RdramMap,
-    ) -> bool {
+    ) -> Option<bool> {
         let index = Self::index(address);
         let line = &mut self.lines[index];
         let mut unanswered = false;
         if line.valid {
-            unanswered = line.write_back(index, ram, layout);
+            unanswered = line.write_back(index, ram, layout)?;
             line.valid = false;
             line.tag = physical.0 >> 12;
         }
-        unanswered
+        Some(unanswered)
     }
 
     pub(crate) fn hit_operation(
@@ -157,13 +154,13 @@ impl DataCache {
         invalidate: bool,
         ram: &mut Rdram<'_>,
         layout: RdramMap,
-    ) -> bool {
+    ) -> Option<bool> {
         let index = Self::index(address);
         let line = &mut self.lines[index];
         let mut unanswered = false;
         if line.matches(physical) {
             if write_back {
-                unanswered = line.write_back(index, ram, layout);
+                unanswered = line.write_back(index, ram, layout)?;
             }
             if invalidate {
                 line.valid = false;
@@ -171,7 +168,7 @@ impl DataCache {
                 line.dirty = false;
             }
         }
-        unanswered
+        Some(unanswered)
     }
 
     pub(crate) fn read_indexed_tag(&self, address: VirtualAddress) -> u32 {
@@ -196,5 +193,45 @@ impl DataCache {
         } else {
             hash.update([0; LINE_COUNT * (2 + size_of::<u32>() + LINE_BYTES)]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DataCache, LINE_BYTES};
+    use crate::{GuestTime, PhysicalAddress, VirtualAddress, hidden_rdram::Rdram, ri::RdramMap};
+
+    #[test]
+    fn dirty_writeback_requires_active_rdram_bus_for_an_unanswered_transfer() {
+        let address = VirtualAddress(0xffff_ffff_8000_0000);
+        let physical = PhysicalAddress(0);
+        let mut cache = DataCache::default();
+        let mut data = [0; LINE_BYTES];
+        let mut ram = Rdram {
+            data: &mut data,
+            hidden: None,
+        };
+        let (line, _) = cache
+            .line(address, physical, &mut ram, RdramMap::Linear(LINE_BYTES))
+            .unwrap();
+        line.write(physical, &[0x12, 0x34]);
+
+        let layout = |bus_active| RdramMap::Chips {
+            selected: [None; 4],
+            bus_active,
+            current: [0; 4],
+            time: GuestTime::from_retired(0),
+        };
+        assert_eq!(
+            cache.index_write_back_invalidate(address, physical, &mut ram, layout(false)),
+            None
+        );
+        assert_eq!(cache.read_indexed_tag(address), 0xc0);
+        assert_eq!(
+            cache.index_write_back_invalidate(address, physical, &mut ram, layout(true)),
+            Some(true)
+        );
+        assert_eq!(cache.read_indexed_tag(address), 0);
+        assert_eq!(data, [0; LINE_BYTES]);
     }
 }
