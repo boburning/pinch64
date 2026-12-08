@@ -608,11 +608,25 @@ Inner JAL and JALR write that destination plus four to the link register.
 The [pinned J and JAL probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/j_and_jal.rs)
 and [pinned JR and JALR probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/jr_and_jalr.rs)
 exercise this sequence. [Pinned Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs)
-distinguishes taken and untaken outer branches. A slot whose recorded
-successor equals sequential flow remains uncovered, since this record
-cannot distinguish a true fall-through from a taken branch to the same
-address. Other REGIMM link-source aliases and relative branches in delay
-slots remain uncovered.
+distinguishes taken and untaken outer branches. An inner unconditional
+jump whose recorded outer successor equals sequential flow remains
+uncovered. The pending record cannot distinguish a true fall-through
+from a taken branch to the same address.
+
+A non-likely relative branch can execute in a full-profile delay slot
+when the prior branch's recorded successor is the sequential next PC.
+The [pinned Nemu BEQ and BGEZAL probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/conditionals.rs)
+establish relative displacement from the scheduled outer successor and,
+for linking forms, a link one word farther. The
+[pinned split-page probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/cross_page_exec.rs)
+exercises the adjacent case. Its +1 inner branch reaches the same endpoint
+if it is skipped. The directed core test uses +2 to distinguish execution.
+The inner branch owns the next slot and its restart PC in the reference,
+following the [pinned ares pipeline](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/cpu.hpp),
+[ares exception entry](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/exceptions.cpp)
+and NEC §6.1. This adjacent EPC/BD behavior is verified in the emulator.
+Inner likely branches, displaced relative slots and other REGIMM
+link-source aliases remain uncovered.
 
 #### Translation, caches and reservations
 
@@ -2344,7 +2358,7 @@ and simplifies logical identities and repeated inputs.
 
 Equality and signed-zero branches, including their covered likely and link
 forms, use the common branch path for targets, delay slots, annulment, and
-unsupported nested branches. The path resolves a valid branch before writing
+the supported and unsupported nested cases. The path resolves a valid branch before writing
 a link. J, JAL, JR and JALR use the same jump target, delay-slot and link
 rules as the reference. Aligned byte, halfword, word and doubleword loads
 and stores use the common width-specific translated bus. Reads still reach
