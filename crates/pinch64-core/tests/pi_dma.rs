@@ -488,9 +488,9 @@ fn aligned_pi_dma_publishes_blocks_in_order_and_replays_the_pending_tail() {
         &[
             0x8d02_0010, // lw v0, PI_STATUS(t0)
             0x1040_0002, // beq v0, zero, +2
-            0,
+            0x8d04_0040, // lw a0, PI_DRAM_ADDR mirror(t0)
             0x1000_fffc, // beq zero, zero, loop
-            0,
+            0x8d04_0000, // lw a0, PI_DRAM_ADDR(t0)
         ],
     ]
     .concat();
@@ -501,6 +501,7 @@ fn aligned_pi_dma_publishes_blocks_in_order_and_replays_the_pending_tail() {
         &[0; DMA_BYTES]
     );
     complete(&mut machine, 2325);
+    assert_eq!(machine.observe_cpu().register(4), Some(0x780));
     assert_eq!(
         machine.observe_bytes(DESTINATION, DMA_BYTES).unwrap(),
         &[0; DMA_BYTES]
@@ -519,13 +520,19 @@ fn aligned_pi_dma_publishes_blocks_in_order_and_replays_the_pending_tail() {
     let saved = machine.state_digest();
     let mut completed_digest = None;
     for _ in 0..2 {
-        complete(&mut machine, 275);
+        complete(&mut machine, 3);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(2), Some(1));
+        assert_eq!(cpu.register(4), Some(0x800));
+        complete(&mut machine, 272);
         assert_eq!(
             machine.observe_bytes(DESTINATION, DMA_BYTES).unwrap(),
             prefix
         );
-        complete(&mut machine, 6);
-        assert_eq!(machine.observe_cpu().register(2), Some(8));
+        complete(&mut machine, 8);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(2), Some(8));
+        assert_eq!(cpu.register(4), Some(0x810));
         assert_eq!(
             machine.observe_bytes(DESTINATION, DMA_BYTES).unwrap(),
             (0..144).collect::<Vec<u8>>()

@@ -269,7 +269,12 @@ impl Pi {
 
     pub(crate) fn read_word(&self, physical: PhysicalAddress) -> Option<u32> {
         match Self::offset(physical)? {
-            0x00 if self.pending.is_none() => Some(self.dram),
+            0x00 if self
+                .pending
+                .is_none_or(|transfer| transfer.kind == DmaKind::RomToRdram) =>
+            {
+                Some(self.dram)
+            }
             0x04 if self.pending.is_none() => Some(self.cart),
             0x08 if self.pending.is_none() => Some(0x7f),
             0x0c if self.pending.is_none() => Some(u32::from(self.write_length)),
