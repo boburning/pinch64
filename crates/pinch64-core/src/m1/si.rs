@@ -76,7 +76,7 @@ struct WordWrite {
 struct Transfer {
     due: GuestTime,
     bytes: [u8; PIF_BYTES],
-    // A read commits to RDRAM; a write prepares the command packet in PIF RAM.
+    // A read commits to RDRAM and a write replaces PIF RAM.
     rdram_destination: Option<usize>,
 }
 
@@ -296,8 +296,7 @@ impl Si {
                                 && bytes[7] == 0xfe
                         }
                         Joybus::Cartridge(cartridge) => {
-                            command != 0
-                                && cartridge.supports_control(command)
+                            cartridge.supports_control(command)
                                 && (command & CONFIGURE_JOYBUS == 0
                                     || joybus::packets(&bytes).is_some())
                         }
@@ -387,15 +386,16 @@ impl Si {
             return true;
         };
 
-        // WR4B may have edited the bytes since they were parsed. Only reuse
-        // a prepared layout when the current packets still fit those offsets.
-        let Some(packets) = joybus::packets(frame) else {
-            return false;
+        let Some(layout) = &cartridge.layout else {
+            return cartridge.written_words == u16::MAX;
         };
-        if cartridge.layout.as_ref() != Some(&packets) {
+
+        // A write without the configure bit may have edited the bytes since
+        // they were parsed. The packets must still fit the configured offsets.
+        if joybus::packets(frame).as_ref() != Some(layout) {
             return false;
         }
-        for (channel, window) in packets.into_iter().enumerate().rev() {
+        for (channel, window) in layout.iter().cloned().enumerate().rev() {
             let Some(window) = window else { continue };
             let packet = &mut frame[window];
             if packet[0] & joybus::TX_SKIP != 0 {

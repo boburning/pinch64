@@ -1213,7 +1213,8 @@ the same erase encoding. Operation 1 appends the page number (BE u16).
 ### Cartridge SI, EEPROM and Controller Pak
 
 Uncached SI word accesses share the diagnostic transfer engine. WR64B
-configures a Joybus frame. RD64B runs the prepared commands at issue and
+copies the frame to PIF RAM and configures Joybus when control bit 0
+is set. RD64B runs any prepared commands at issue and
 publishes the response in RDRAM after the existing two nominal ticks.
 Each DMA asserts MI's SI source on completion. Writing SI_STATUS
 acknowledges it. A prepared frame can be read again. The supported
@@ -1279,8 +1280,12 @@ written. A complete DMA write initializes all of them. Direct reads
 before that point can see individually initialized words. A write to
 the last word can set control bit 0 to parse a complete, supported frame.
 The PIF clears the bit on completion and remembers the packet ranges.
-The subsequent RD64B can use edits that preserve those ranges and packet
-validity. The modeled RD64B stops on an edited layout until another parse.
+A WR64B with control byte zero transfers raw data and preserves any
+configured ranges. Without a configured layout, RD64B returns the
+initialized 64 bytes unchanged, without sampling input or advancing a
+save command. With a layout, RD64B can use edits that preserve the
+configured ranges and packet validity. The modeled RD64B stops on an
+incompatible edit until another parse.
 Reads during a pending SI transfer, DMA overlap, other control commands,
 ROM writes, and physical serial timing remain uncovered. See
 [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
