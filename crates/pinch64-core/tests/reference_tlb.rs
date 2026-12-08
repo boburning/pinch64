@@ -779,8 +779,10 @@ fn mapped_conditional_faults_take_priority_with_a_clear_link_bit() {
             run(&mut machine, None, (program.len() - 1) as u64).exit,
             ExecutionExit::BudgetExhausted
         );
+        let checkpoint = machine.snapshot();
+        let reference = run(&mut machine, None, 1);
         assert_eq!(
-            run(&mut machine, None, 1),
+            reference,
             RunReport {
                 exit: ExecutionExit::TlbFaultDelivered {
                     address: VirtualAddress(ODD),
@@ -795,6 +797,15 @@ fn mapped_conditional_faults_take_priority_with_a_clear_link_bit() {
             machine.observe_word(PhysicalAddress(0x3000)),
             Some(0x8142_5364)
         );
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&checkpoint);
+        let report = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(report.run, reference);
+        assert_eq!(mixed.state_digest(), machine.state_digest());
     }
 }
 
