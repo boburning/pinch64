@@ -542,3 +542,81 @@ fn wrapping_word_arithmetic_preserves_portable_and_exception_fallback() {
         assert_eq!(ir.state_digest(), reference.state_digest());
     }
 }
+
+#[test]
+fn word_loads_extend_the_bus_word_and_sample_aliased_base_before_the_write() {
+    let words = [
+        0x3c08_a000, // lui t0, $a000
+        0x3508_1204, // ori t0, t0, $1204
+        0x8d10_fffc, // lw s0, -4(t0)
+        0x9d11_fffc, // lwu s1, -4(t0)
+        0x8d08_0000, // lw t0, 0(t0)
+    ];
+    let mut bytes = encode(&words);
+    bytes.resize(0x200, 0);
+    bytes.extend(0x8102_0304u32.to_be_bytes());
+    bytes.extend(0xf102_0300u32.to_be_bytes());
+    let mut reference = Machine::load_test_program(LOAD, ENTRY, &bytes).unwrap();
+    let mut ir = Machine::new(VirtualAddress(0));
+    ir.restore(&reference.snapshot());
+    let bounds = request(words.len() as u64);
+    let report = ir.run_integer_ir(bounds);
+    assert_eq!(report.run, reference.run(bounds));
+    assert_eq!(report.run.exit, ExecutionExit::BudgetExhausted);
+    let cpu = ir.observe_cpu();
+    assert_eq!(cpu.register(16), Some(0xffff_ffff_8102_0304));
+    assert_eq!(cpu.register(17), Some(0x8102_0304));
+    assert_eq!(cpu.register(8), Some(0xffff_ffff_f102_0300));
+    assert_eq!(ir.state_digest(), reference.state_digest());
+    assert_eq!(report.ir_retired, 5);
+}
+
+#[test]
+fn unaligned_word_load_in_a_live_slot_delivers_a_precise_exception() {
+    let words = [
+        0x3c08_a000, // lui t0, $a000
+        0x0800_0404, // j $a0001010
+        0x8d10_0001, // lw s0, 1(t0) in the slot
+    ];
+    let handler = [
+        0x4002_6800, // mfc0 v0, Cause
+        0x4023_7000, // dmfc0 v1, EPC
+    ];
+    let mut image = vec![0; LOAD.0 as usize + size_of_val(&words)];
+    image[LOAD.0 as usize..].copy_from_slice(&encode(&words));
+    image[0x180..0x188].copy_from_slice(&encode(&handler));
+    let mut reference =
+        Machine::load_kernel_test_program(PhysicalAddress(0), ENTRY, &image).unwrap();
+    let mut ir = Machine::new(VirtualAddress(0));
+    ir.restore(&reference.snapshot());
+    assert_eq!(ir.run_integer_ir(request(2)).run, reference.run(request(2)));
+    assert_eq!(
+        ir.observe_cpu().delay_slot,
+        Some(DelaySlot {
+            branch_pc: VirtualAddress(ENTRY.0 + 4),
+            resume_pc: VirtualAddress(ENTRY.0 + 16),
+        })
+    );
+    let snapshot = ir.snapshot();
+    let fault = RunReport {
+        exit: ExecutionExit::AddressErrorDelivered {
+            address: VirtualAddress(0xffff_ffff_a000_0001),
+            access: pinch64_core::Access::Load,
+        },
+        retired: 0,
+    };
+    assert_eq!(reference.run(request(1)), fault);
+    for _ in 0..2 {
+        ir = Machine::new(VirtualAddress(0));
+        ir.restore(&snapshot);
+        let report = ir.run_integer_ir(request(1));
+        assert_eq!(report.run, fault);
+        assert_eq!(report.ir_retired, 0);
+        assert_eq!(ir.observe_cpu().register(16), Some(0));
+        assert_eq!(ir.observe_cpu().pc, VirtualAddress(0xffff_ffff_8000_0180));
+        assert_eq!(ir.state_digest(), reference.state_digest());
+        assert_eq!(ir.run_integer_ir(request(2)).run.retired, 2);
+        assert_eq!(ir.observe_cpu().register(2), Some(0xffff_ffff_8000_0010));
+        assert_eq!(ir.observe_cpu().register(3), Some(ENTRY.0 + 4));
+    }
+}

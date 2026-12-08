@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// A lowered VR4300 instruction without a data-bus effect.
+use crate::{VirtualAddress, cop0::Cop0};
+
+/// A lowered VR4300 instruction. The machine applies any bus operation.
 pub(crate) struct IntegerOp(Action);
 
 enum Action {
@@ -13,14 +15,25 @@ enum Action {
         likely: bool,
         displacement: i16,
     },
+    LoadWord {
+        output: usize,
+        base: Operand,
+        displacement: i16,
+        unsigned: bool,
+    },
 }
 
-pub(crate) enum IntegerFlow {
+pub(crate) enum IntegerEffect {
     Sequential,
     Branch {
         taken: bool,
         likely: bool,
         displacement: i16,
+    },
+    LoadWord {
+        output: usize,
+        address: VirtualAddress,
+        unsigned: bool,
     },
 }
 
@@ -120,7 +133,8 @@ impl Expression {
 }
 
 impl IntegerOp {
-    pub(crate) fn lower(word: u32, has_cop0: bool) -> Option<Self> {
+    pub(crate) fn lower(word: u32, cop0: Option<&Cop0>) -> Option<Self> {
+        let has_cop0 = cop0.is_some();
         let opcode = word >> 26;
         let rs = ((word >> 21) & 31) as usize;
         let rt = ((word >> 16) & 31) as usize;
@@ -196,6 +210,16 @@ impl IntegerOp {
                     )),
                 }));
             }
+            0x23 | 0x27
+                if opcode == 0x23 || !cop0.is_some_and(Cop0::restrict_doubleword_operations) =>
+            {
+                return Some(Self(Action::LoadWord {
+                    output: rt,
+                    base: Operand::register(rs),
+                    displacement: immediate as i16,
+                    unsigned: opcode == 0x27,
+                }));
+            }
             _ => return None,
         };
         Some(Self(Action::Write {
@@ -204,22 +228,35 @@ impl IntegerOp {
         }))
     }
 
-    pub(crate) fn execute(self, registers: &mut [u64; 32]) -> IntegerFlow {
+    pub(crate) fn execute(self, registers: &mut [u64; 32]) -> IntegerEffect {
         match self.0 {
             Action::Write { output, expression } => {
                 if output != 0 {
                     registers[output] = expression.evaluate(registers);
                 }
-                IntegerFlow::Sequential
+                IntegerEffect::Sequential
             }
             Action::Branch {
                 condition,
                 likely,
                 displacement,
-            } => IntegerFlow::Branch {
+            } => IntegerEffect::Branch {
                 taken: condition.evaluate(registers) != 0,
                 likely,
                 displacement,
+            },
+            Action::LoadWord {
+                output,
+                base,
+                displacement,
+                unsigned,
+            } => IntegerEffect::LoadWord {
+                output,
+                address: VirtualAddress(
+                    base.evaluate(registers)
+                        .wrapping_add_signed(i64::from(displacement)),
+                ),
+                unsigned,
             },
         }
     }

@@ -1933,16 +1933,21 @@ Distinguish virtual/physical addresses, register accesses and host pointers. Spe
 
 Reference execution, executable IR, demand JIT and any future cached/precompiled execution share this contract. Every permitted exit reconstructs the state needed by events, exceptions, snapshots and another backend. Preserve ordered device accesses and precise exceptions; native execution must stop at required observation/event boundaries rather than merely checking time after an arbitrarily long block.
 
-The executable CPU IR lowers SLTI, SLTIU, ANDI, ORI, XORI, LUI and the
-AND, OR, XOR, NOR, SLT and SLTU register forms from the word fetched by
-the canonical CPU path. It folds known zero inputs, drops writes to
-register zero, and simplifies logical identities and repeated inputs.
-Register operations consume full-width values. An unsupported shift
-field on a register form goes through reference decoding. Each instruction
-retires through the common device and event boundary. Other words
-execute through the reference decoder. The caller can switch engines
-at a stop or after restoring a snapshot. The existing reference
-entry point still selects reference execution.
+The executable CPU IR lowers LUI, logical operations and signed and unsigned
+less-than comparisons. The latter two groups use full-width operands. On
+COP0-enabled profiles it also lowers ADDIU, ADDU, SUBU and word shifts, using
+the qualified VR4300 result width and shift rules. The IR folds constant
+operands and simplifies logical identities and repeated inputs.
+
+BEQ, BNE, BEQL and BNEL use the common branch path for the target, delay slot,
+annulment, and unsupported nested branch. LW and LWU use the common translated
+word read for cache and device behavior. A word read can have a bus effect
+when its destination is zero. Restricted LWU encodings take the existing
+reference exception path before the read.
+
+Each lowered instruction uses the common fetch, retirement and event
+boundaries. The reference decoder runs uncovered words through the same
+machine. A caller can switch engines at a stop or after restoring a snapshot.
 
 Unknown targets, absent artifacts and rejected optimized assumptions fall back before an invalid effect occurs. Ordinary missing coverage continues within the running session through a correct available path. Fallback cannot repair an already incorrect effect. Compilation workers consume immutable inputs and revalidate before publication; code remains alive while executable references exist.
 
