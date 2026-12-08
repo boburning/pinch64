@@ -181,6 +181,8 @@ impl VectorUnit {
         let mut unpacked = [0; 16];
         for (lane, advance) in [0, 4, 8, 12, 8, 12, 0, 4].into_iter().enumerate() {
             // The first temporary lane adds the selector, the other lanes subtract it.
+            // Unverified for lane 0: the pinned hardware fixture cannot
+            // distinguish adding from subtracting, and paraLLEl-RSP subtracts.
             let index = if lane == 0 {
                 offset + element
             } else {

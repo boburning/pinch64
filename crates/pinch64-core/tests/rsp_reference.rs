@@ -1381,7 +1381,11 @@ fn rsp_quad_transfers_obey_dmem_boundaries_and_vector_element_rules() {
 #[test]
 fn fractional_vector_transfers_respect_byte_ranges_and_store_selectors() {
     // Pinned nemu64-test LFV and SFV cases establish the odd first byte,
-    // the clipped load range and the store lane choices.
+    // the clipped load range and the store lane choices. For LFV element 1
+    // the first temporary lane may add or subtract the selector: the
+    // hardware fixture cannot tell them apart, and paraLLEl-RSP subtracts.
+    // Both candidate source bytes (0xffc and 0xffe) are odd, so this case
+    // holds under either rule.
     let mut words = Vec::new();
     for (address, value) in [
         (0x020, 0xa0a1_a2a3u32),
@@ -1389,7 +1393,7 @@ fn fractional_vector_transfers_respect_byte_ranges_and_store_selectors() {
         (0x028, 0xa8a9_aaab),
         (0x02c, 0xacad_aeaf),
         (0xff8, 0xe310_2030),
-        (0xffc, 0x2250_8170),
+        (0xffc, 0x2350_8170),
         (0x000, 0xb190_a0b0),
         (0x004, 0xd2d0_e0f0),
     ] {
