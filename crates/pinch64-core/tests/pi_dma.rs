@@ -546,6 +546,85 @@ fn aligned_pi_dma_publishes_blocks_in_order_and_replays_the_pending_tail() {
 }
 
 #[test]
+fn sp_dma_reads_after_pi_publication_on_a_shared_retirement() {
+    const BUFFER: PhysicalAddress = PhysicalAddress(0x300);
+    const OLD: [u8; 8] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+    const NEW: [u8; 8] = [0x6a, 0x5b, 0x4c, 0x3d, 0x2e, 0x1f, 0x0a, 0x9b];
+
+    for (sp_lead, expected_dmem) in [
+        (0, [0x6a5b_4c3d, 0x2e1f_0a9b]),
+        (1, [0x1122_3344, 0x5566_7788]),
+    ] {
+        let mut program = vec![
+            0x3c08_a460, // t0 = PI registers
+            0x3c09_a404, // t1 = SP registers
+            0x3c0a_a400, // t2 = SP memory
+            0x340b_0300, // t3 = shared RDRAM buffer
+            0xad0b_0000, // PI_DRAM_ADDR
+            0xad2b_0004, // SP_DRAM_ADDR
+            0xad20_0000, // SP_MEM_ADDR = DMEM + 0
+            0x3c0b_1000,
+            0x356b_1800, // t3 = ROM payload
+            0xad0b_0004, // PI_CART_ADDR
+            0xad00_0014, // Domain 1 LAT = 0
+            0xad00_0018, // Domain 1 PWD = 0
+            0xad00_001c, // Domain 1 PGS = 0 (four-byte pages)
+            0xad00_0020, // Domain 1 RLS = 0
+            0x340b_0007, // t3 = eight transfer bytes minus one
+            0xad0b_000c, // PI_WR_LEN
+        ];
+        // The documented nominal PI clock takes two 15-cycle page starts and
+        // four two-cycle halfwords: 38 RCP clocks, or 57 CPU retirements
+        // including the PI_WR_LEN store. The SP beat is due one retirement
+        // after its start store.
+        let pi_publish = program.len() + 56;
+        let sp_start = pi_publish - sp_lead - 1;
+        program.resize(sp_start - 1, 0);
+        program.push(0xad2b_0008); // SP_RD_LEN
+        program.resize(pi_publish, 0);
+        program.extend([
+            0x8d4c_0000, // lw t4, 0(t2): first DMEM word
+            0x8d4d_0004, // lw t5, 4(t2): second DMEM word
+        ]);
+
+        let mut machine = fixture_with_payload(&program, &NEW);
+        for (offset, byte) in OLD.into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(BUFFER.0 + offset as u32), byte)
+                .unwrap();
+        }
+        complete(&mut machine, sp_start as u64);
+        assert_eq!(
+            machine.observe_bytes(BUFFER, OLD.len()),
+            Some(OLD.as_slice())
+        );
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+
+        for candidate in [&mut machine, &mut replay] {
+            complete(candidate, (pi_publish - sp_start) as u64);
+            assert_eq!(
+                candidate.observe_bytes(BUFFER, NEW.len()),
+                Some(NEW.as_slice())
+            );
+            complete(candidate, 2);
+            let cpu = candidate.observe_cpu();
+            assert_eq!(
+                cpu.register(12),
+                Some(expected_dmem[0]),
+                "SP lead {sp_lead}"
+            );
+            assert_eq!(
+                cpu.register(13),
+                Some(expected_dmem[1]),
+                "SP lead {sp_lead}"
+            );
+        }
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+}
+
+#[test]
 fn completed_dma_updates_registers_without_snooping_the_cpu_cache() {
     let mut start = START;
     start[14] = 0x3409_008d; // ori t1, zero, 141 (142 bytes, rounds only DRAM)
