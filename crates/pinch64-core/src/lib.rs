@@ -7,28 +7,40 @@
 /// Build version of the shared core.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+mod boot;
 mod cartridge;
 mod cop0;
 mod cop1;
+mod dcache;
 mod diagnostic;
+mod dp;
 mod execution;
+mod flash;
 mod icache;
+mod integer_ir;
 mod ipl2_checksum;
 mod m1;
 mod machine;
+mod mi;
 mod pi;
 mod reference;
+mod ri;
 mod rsp;
 mod rsp_divider;
 mod rsp_vector;
+mod sp_dma;
 mod sp_memory;
 mod tlb;
 
+pub use boot::Ipl3BootError;
 pub use cartridge::{
     CARTRIDGE_ROM_MAX_BYTES, CartridgeHeader, CartridgeImage, CartridgeImageError,
 };
 pub use diagnostic::{Snapshot, TestLoadError, TestWrite, TestWriteError};
-pub use execution::{Access, ExecutionExit, RunReport, RunRequest, SoftwareException, TlbFault};
+pub use dp::{RdpCapture, RdpCommand, RdpCompletionError, RdpOutput, RdpWrite};
+pub use execution::{
+    Access, ExecutionExit, IntegerIrReport, RunReport, RunRequest, SoftwareException, TlbFault,
+};
 pub use m1::{AudioBatch, ControllerState, SnapshotError, VideoError, VideoFrame};
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 

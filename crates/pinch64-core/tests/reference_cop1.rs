@@ -319,7 +319,7 @@ fn disabled_cop1_move_is_precise_in_a_delay_slot_and_retries_after_eret() {
 
 #[test]
 fn unsupported_cop1_work_leaves_legacy_and_enabled_test_state_intact() {
-    const SQRT_S: u32 = 0x4600_0804;
+    const RESERVED_SQRT_S: u32 = 0x4601_0804; // Nonzero reserved ft field.
     const MFC1: u32 = 0x4406_0800;
     let mut machine = Machine::load_test_program(
         PhysicalAddress(0x1000),
@@ -342,7 +342,7 @@ fn unsupported_cop1_work_leaves_legacy_and_enabled_test_state_intact() {
             0x3c04_2400, // lui a0, $2400 (CU1 and FR)
             0x4084_6000, // mtc0 a0, Status
             0x44a1_0800, // dmtc1 at, f1
-            SQRT_S,
+            RESERVED_SQRT_S,
         ],
         &[],
     );
@@ -351,7 +351,9 @@ fn unsupported_cop1_work_leaves_legacy_and_enabled_test_state_intact() {
     assert_eq!(
         run(&mut machine, None, 1),
         RunReport {
-            exit: ExecutionExit::UnsupportedInstruction { word: SQRT_S },
+            exit: ExecutionExit::UnsupportedInstruction {
+                word: RESERVED_SQRT_S
+            },
             retired: 0
         }
     );

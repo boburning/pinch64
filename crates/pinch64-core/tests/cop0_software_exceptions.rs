@@ -79,6 +79,147 @@ fn delivered(exception: SoftwareException) -> RunReport {
     }
 }
 
+// The first CpU primes Cause.CE. Its handler reads the old Cause and
+// skips the instruction with ERET. Later exceptions can read the same vector.
+const RESUME_COP2: [u32; 10] = [
+    READ_COP0[0],
+    READ_COP0[1],
+    READ_COP0[2],
+    0x310b_007c, // andi t3, t0, ExcCode mask
+    0x340c_002c, // ori t4, zero, CpU code
+    0x156c_0004, // bne t3, t4, end
+    0,
+    0x6529_0004, // daddiu t1, t1, 4
+    0x40a9_7000, // dmtc0 t1, EPC
+    0x4200_0018, // eret
+];
+
+fn prime_coprocessor_error(machine: &mut Machine, setup: u64, expected_cause: u64) {
+    assert_eq!(run(machine, setup).retired, setup);
+    assert_eq!(
+        run(machine, 1),
+        RunReport {
+            exit: ExecutionExit::Cop2UnusableDelivered,
+            retired: 0
+        }
+    );
+    assert_eq!(run(machine, RESUME_COP2.len() as u64).retired, 10);
+    assert_eq!(machine.observe_cpu().register(8), Some(expected_cause));
+}
+
+#[test]
+fn synchronous_exception_replaces_stale_ce_and_preserves_ip_epc_and_bd() {
+    // These pinned Nemu cases seed CE=2 before SYSCALL, BREAK, TLT,
+    // ADD overflow and the ordinary reserved encoding 0x7c03e83b.
+    let cases = [
+        (
+            SYSCALL,
+            [0, 0],
+            ExecutionExit::SoftwareExceptionDelivered {
+                exception: SoftwareException::Syscall,
+            },
+            8,
+        ),
+        (
+            BREAK,
+            [0, 0],
+            ExecutionExit::SoftwareExceptionDelivered {
+                exception: SoftwareException::Breakpoint,
+            },
+            9,
+        ),
+        (
+            0x0022_0032,
+            [0, 1],
+            ExecutionExit::SoftwareExceptionDelivered {
+                exception: SoftwareException::Trap,
+            },
+            13,
+        ),
+        (
+            0x0022_0020,
+            [0x7fff_ffff, 1],
+            ExecutionExit::ArithmeticOverflowDelivered,
+            12,
+        ),
+        (
+            0x7c03_e83b,
+            [0, 0],
+            ExecutionExit::ReservedInstructionDelivered { word: 0x7c03_e83b },
+            10,
+        ),
+    ];
+    for (word, operands, exit, code) in cases {
+        for in_delay_slot in [false, true] {
+            let mut program = vec![
+                0x3404_0100, // ori a0, zero, IP0
+                0x4084_6800, // mtc0 a0, Cause
+                0x4800_0000, // mfc2 zero, f0 (CU2 clear)
+            ];
+            if in_delay_slot {
+                program.push(0x1000_0001); // beq zero, zero, +1
+            }
+            program.push(word);
+            let mut machine = load(&program, &RESUME_COP2, operands);
+            prime_coprocessor_error(&mut machine, 5, 0x2000_012c);
+            if in_delay_slot {
+                assert_eq!(run(&mut machine, 1).retired, 1);
+            }
+            let before = machine.observe_cpu();
+            assert_eq!(run(&mut machine, 1), RunReport { exit, retired: 0 });
+            let entered = machine.observe_cpu();
+            assert_eq!(entered.pc, VECTOR);
+            assert_eq!(entered.time, before.time);
+            assert_eq!(entered.registers(), before.registers());
+            assert_eq!(entered.delay_slot, None);
+
+            let bd = if in_delay_slot {
+                0xffff_ffff_8000_0000
+            } else {
+                0
+            };
+            assert_eq!(
+                observe_cop0(&mut machine),
+                [bd | 0x100 | (code << 2), ENTRY + 24, 2],
+                "word {word:08x}, delay slot {in_delay_slot}"
+            );
+        }
+    }
+}
+
+#[test]
+fn software_interrupt_clears_ce_on_delivery_but_a_pending_level_keeps_it() {
+    // The pinned Nemu interrupt cases seed CE before delivery. Setting IP
+    // before IE makes the distinction observable without pipeline timing.
+    let mut machine = load(
+        &[
+            0x4800_0000, // mfc2 zero, f0 (CU2 clear)
+            0x3404_0300, // ori a0, zero, IP0 and IP1
+            0x4084_6800, // mtc0 a0, Cause
+            0x4010_6800, // mfc0 s0, Cause: both IPs pending, CE=2
+            0x3404_0101, // ori a0, zero, IM0 and IE
+            0x4084_6000, // mtc0 a0, Status
+            0,
+        ],
+        &RESUME_COP2,
+        [0, 0],
+    );
+    prime_coprocessor_error(&mut machine, 3, 0x2000_002c);
+    assert_eq!(run(&mut machine, 5).retired, 5);
+    let before = machine.observe_cpu();
+    assert_eq!(before.register(16), Some(0x2000_032c));
+    assert_eq!(
+        run(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::InterruptDelivered,
+            retired: 0
+        }
+    );
+    assert_eq!(machine.observe_cpu().pc, VECTOR);
+    assert_eq!(machine.observe_cpu().time, before.time);
+    assert_eq!(observe_cop0(&mut machine), [0x300, ENTRY + 36, 0x103]);
+}
+
 #[test]
 fn register_and_immediate_traps_compare_with_the_architectural_signedness() {
     // NEC VR4300 §6.4.14 and Chapter 16. The pinned nemu64-test's
@@ -184,7 +325,7 @@ fn syscall_and_breakpoint_have_distinct_codes_and_keep_nested_delay_slot_restart
 }
 
 #[test]
-fn uncovered_encodings_and_legacy_software_exceptions_remain_before_effect() {
+fn legacy_software_exceptions_and_reserved_encodings_remain_before_effect() {
     let assert_unsupported = |mut machine: Machine, word| {
         assert_eq!(run(&mut machine, 3).retired, 3);
         let digest = machine.state_digest();
@@ -197,10 +338,14 @@ fn uncovered_encodings_and_legacy_software_exceptions_remain_before_effect() {
         );
         assert_eq!(machine.state_digest(), digest);
     };
-    for word in [0x0022_0035, 0x042d_0000] {
-        assert_unsupported(load(&[word], &READ_COP0, [0, 0]), word);
-    }
-    for word in [SYSCALL, BREAK, 0x0022_0034, 0x042c_0000] {
+    for word in [
+        SYSCALL,
+        BREAK,
+        0x0022_0034,
+        0x042c_0000,
+        0x0022_0035,
+        0x042d_0000,
+    ] {
         let bytes = image(&[word], &[], [0, 0]);
         let entry = VirtualAddress(ENTRY);
         for machine in [

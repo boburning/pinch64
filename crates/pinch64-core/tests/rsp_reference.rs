@@ -166,6 +166,40 @@ fn rsp_unaligned_words_wrap_within_dmem() {
 }
 
 #[test]
+fn rsp_lwu_reads_a_full_wrapping_dmem_word_and_discards_r0() {
+    // The pinned RSP LWU probe reads all four bytes even across $fff.
+    let words = [
+        0x3c01_1234, // lui r1, $1234
+        0x3421_5678, // ori r1, r1, $5678
+        0xac01_0000, // sw r1, DMEM[$000]
+        0x3c02_cdef, // lui r2, $cdef
+        0x3442_ab89, // ori r2, r2, $ab89
+        0xac02_0ffc, // sw r2, DMEM[$ffc]
+        0x9c03_fffe, // lwu r3, -2(zero), DMEM[$ffe] crossing the boundary
+        0x9c04_0ffc, // lwu r4, $ffc(zero), aligned word with bit 31 set
+        0x9c00_0000, // lwu zero, 0(zero)
+        0xac03_0010, // sw r3, DMEM[$010]
+        0xac04_0014, // sw r4, DMEM[$014]
+        0xac00_0018, // sw zero, DMEM[$018]
+        0x0000_000d, // break
+    ];
+    let mut machine = load_with_readback(&words, &[0x8de4_0010, 0x8de5_0014, 0x8de6_0018]);
+    run_upload(&mut machine, words.len());
+    assert_eq!(
+        machine.run_rsp(words.len() as u64),
+        Some(RspRunReport {
+            exit: RspExit::Break,
+            retired: words.len() as u64,
+        })
+    );
+    run_cpu(&mut machine, DONE + 4);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(4), Some(0xffff_ffff_ab89_1234));
+    assert_eq!(cpu.register(5), Some(0xffff_ffff_cdef_ab89));
+    assert_eq!(cpu.register(6), Some(0));
+}
+
+#[test]
 fn break_in_a_taken_delay_slot_leaves_pc_at_the_target() {
     // Cross-checked using the pinned Lightning and debug C JIT runner.
     let mut machine = load(&[
@@ -335,6 +369,57 @@ fn rsp_calls_latch_jump_targets_and_expose_links_in_delay_slots() {
         assert_eq!(cpu.register(3), Some(0x3c));
         assert_eq!(cpu.register(4), Some(8));
         assert_eq!(cpu.register(5), Some(0x14));
+    }
+}
+
+#[test]
+fn rsp_register_jumps_mask_target_bits_and_latch_an_aliased_source() {
+    // Pinned RSP JR/JALR hardware tests use an address with high and low
+    // bits outside the IMEM PC, including JALR with the same src and dst.
+    for (jump, target, slot, slot_result, result) in [
+        (0x0020_0008, 0xf026, 0x3401_0018, 0, 0x18), // JR, slot rewrites r1
+        (
+            0x0020_2809,
+            0xf027,
+            0xac05_0000,
+            0x10,
+            0xffff_ffff_ffff_f027,
+        ), // JALR r5,r1, slot stores r5
+        (0x0020_0809, 0xf024, 0xac01_0000, 0x10, 0x10), // JALR r1,r1
+    ] {
+        let mut words = [0x0000_000d; 11]; // unselected PCs break early
+        words[..4].copy_from_slice(&[0x3c01_ffff, 0x3421_0000 | target, jump, slot]);
+        words[9] = 0xac01_0004; // $024: sw r1, 4(zero)
+        let mut machine = load(&words);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(3),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: 3,
+            }),
+            "jump {jump:08x}",
+        );
+        let snapshot = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            assert_eq!(
+                machine.run_rsp(3),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: 3,
+                })
+            );
+            run_cpu(&mut machine, DONE);
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(3), Some(0x2c));
+            assert_eq!(cpu.register(4), Some(slot_result));
+            assert_eq!(cpu.register(5), Some(result));
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+        }
     }
 }
 
@@ -549,7 +634,8 @@ fn sp_status_signals_are_shared_and_paired_commands_preserve_bits() {
 fn sp_status_rejects_mixed_unsupported_commands_before_signaling() {
     let write_status = 0x4081_2000;
     let words = [
-        0x3401_0410, // signal 0 set and an unmodeled interrupt request
+        0x3c01_0200, // bit 25 remains unmodeled
+        0x3421_0400, // combine it with SET_SIG0
         0x1000_0001, // branch with the status write in its delay slot
         write_status,
         0x0000_000d,
@@ -557,10 +643,10 @@ fn sp_status_rejects_mixed_unsupported_commands_before_signaling() {
     let mut machine = load(&words);
     run_upload(&mut machine, words.len());
     assert_eq!(
-        machine.run_rsp(2),
+        machine.run_rsp(3),
         Some(RspRunReport {
             exit: RspExit::BudgetExhausted,
-            retired: 2,
+            retired: 3,
         })
     );
     let before = machine.state_digest();
@@ -568,7 +654,7 @@ fn sp_status_rejects_mixed_unsupported_commands_before_signaling() {
         machine.run_rsp(1),
         Some(RspRunReport {
             exit: RspExit::UnsupportedInstruction {
-                pc: 8,
+                pc: 12,
                 word: write_status
             },
             retired: 0,
@@ -652,9 +738,83 @@ fn scalar_alu_uses_32_bit_registers_and_reads_back_through_the_cpu() {
 }
 
 #[test]
+fn rsp_signed_scalar_arithmetic_wraps_and_replays_from_a_delay_slot() {
+    // Pinned RSP hardware tests execute the signed encodings. The pinned
+    // paraLLEl-RSP comparator uses the same 32-bit operations for both forms.
+    let words = [
+        0x3c01_7fff, // lui r1, $7fff
+        0x3421_ffff, // ori r1, r1, $ffff, signed maximum
+        0x3c02_8000, // lui r2, $8000, signed minimum
+        0x2403_0001, // addiu r3, zero, 1
+        0x0023_2020, // add r4, r1, r3, wraps negative
+        0x0043_2822, // sub r5, r2, r3, wraps positive
+        0x1000_0002, // beq zero, zero, +2 words
+        0x2046_ffff, // addi r6, r2, -1 in the slot, wraps positive
+        0x0000_000d, // skipped
+        0x0042_3820, // add r7, r2, r2, wraps to 0
+        0x0022_4022, // sub r8, r1, r2, wraps to -1
+        0x2029_0001, // addi r9, r1, 1, wraps negative
+        0x0023_0020, // add zero, r1, r3
+        0x0043_0022, // sub zero, r2, r3
+        0x2020_0001, // addi zero, r1, 1
+        0xac04_0000, // sw r4, 0(zero)
+        0xac05_0004, // sw r5, 4(zero)
+        0xac06_0008, // sw r6, 8(zero)
+        0xac07_000c, // sw r7, 12(zero)
+        0xac08_0010, // sw r8, 16(zero)
+        0xac09_0014, // sw r9, 20(zero)
+        0xac00_0018, // sw zero, 24(zero)
+        0x0000_000d, // break
+    ];
+    let readback =
+        std::array::from_fn::<_, 7, _>(|i| 0x8de4_0000 + ((i as u32) << 16) + 4 * i as u32);
+    let mut machine = load_with_readback(&words, &readback);
+    run_upload(&mut machine, words.len());
+    assert_eq!(
+        machine.run_rsp(7),
+        Some(RspRunReport {
+            exit: RspExit::BudgetExhausted,
+            retired: 7,
+        })
+    );
+    let snapshot = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
+        assert_eq!(
+            machine.run_rsp(15),
+            Some(RspRunReport {
+                exit: RspExit::Break,
+                retired: 15,
+            })
+        );
+        run_cpu(&mut machine, ENTRY + 0x50 + 4 * readback.len() as u64);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(3), Some(0x5c));
+        let expected = [
+            0xffff_ffff_8000_0000,
+            0x7fff_ffff,
+            0x7fff_ffff,
+            0,
+            u64::MAX,
+            0xffff_ffff_8000_0000,
+            0,
+        ];
+        for (i, value) in expected.into_iter().enumerate() {
+            assert_eq!(cpu.register(4 + i as u8), Some(value));
+        }
+        let end = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(end), end);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+    }
+}
+
+#[test]
 fn scalar_decoder_rejects_unqualified_encodings_before_effects() {
     for word in [
+        0x0022_2060, // ADD with nonzero shift field
         0x0022_2061, // ADDU with nonzero shift field
+        0x0022_2062, // SUB with nonzero shift field
         0x0021_2100, // immediate SLL with nonzero rs field
         0x0061_2044, // variable SLLV with nonzero shift field
         0x3c24_800f, // LUI with nonzero rs field
@@ -1308,6 +1468,127 @@ fn half_vector_transfers_stride_through_wrapping_byte_windows() {
                     Some(word as i32 as i64 as u64),
                     "window {start:#05x}, DMEM word {:#05x}",
                     addresses[i]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn transposed_vector_transfers_stay_within_the_eight_register_group() {
+    // The pinned nemu64-test LTV/STV fixtures give the independent
+    // destination register and lane rotations and the wrapped DMEM window.
+    let seed = [0xa0a1_a2a3u32, 0xa4a5_a6a7, 0xa8a9_aaab, 0xacad_aeaf];
+    let mut words = Vec::new();
+    for (address, value) in [
+        (0x020, seed[0]),
+        (0x024, seed[1]),
+        (0x028, seed[2]),
+        (0x02c, seed[3]),
+        (0xff8, 0x1011_1213),
+        (0xffc, 0x1415_1617),
+        (0x000, 0x1819_1a1b),
+        (0x004, 0x1c1d_1e1f),
+    ] {
+        words.extend([
+            0x3c01_0000 | (value >> 16),
+            0x3421_0000 | (value & 0xffff),
+            0xac01_0000 | address,
+        ]);
+    }
+    words.extend((7..=16).map(|reg| 0xc800_2002 | (reg << 16)));
+    words.extend([
+        0x3408_100b,
+        0xc90d_5fff, // ltv v13[15], -16(r8), from the window starting at $ff8
+    ]);
+    let checkpoint = words.len() as u64;
+    words.extend([
+        0x3408_0175,
+        0xe90f_5f81, // stv v15[15], +16(r8), into the window starting at $180
+        0x3408_100d,
+        0xe90f_5fff, // stv v15[15], -16(r8), crosses the DMEM boundary
+        mfc2(4, 7, 0),
+        mfc2(5, 16, 0),
+        0xac04_00c0,
+        0xac05_00c4,
+    ]);
+    for reg in 8..16 {
+        words.push(0xe800_2000 | (reg << 16) | (reg - 4));
+    }
+    words.push(0x0000_000d);
+
+    let mut expected = Vec::new();
+    for (vector, (word, value)) in [
+        (0, 0xa0a1_191au32), // v8 lane 1
+        (1, 0x1b1c_a6a7),
+        (1, 0xa4a5_1d1e),
+        (2, 0x1f10_aaab),
+        (2, 0xa8a9_1112),
+        (3, 0x1314_aeaf),
+        (3, 0xacad_1516),
+        (0, 0x1718_a2a3), // v15 lane 0
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut lanes = seed;
+        lanes[word] = value;
+        expected.extend(
+            lanes
+                .into_iter()
+                .enumerate()
+                .map(|(i, value)| (0x40 + 0x10 * vector as u32 + 4 * i as u32, value)),
+        );
+    }
+    expected.extend([(0xc0, 0xffff_a0a1), (0xc4, 0xffff_a0a1)]);
+    for start in [0x180u32, 0xff8] {
+        for (i, word) in [0x1213_1415, 0x1617_1819, 0x1a1b_1c1d, 0x1e1f_1011]
+            .into_iter()
+            .enumerate()
+        {
+            expected.push(((start + 4 * i as u32) & 0xfff, word));
+        }
+    }
+    let registers: [u8; 21] = std::array::from_fn(|i| 4 + i as u8 + u8::from(i >= 11));
+    let readback: Vec<u32> = expected
+        .iter()
+        .zip(registers.into_iter().cycle())
+        .map(|(&(address, _), register)| 0x8de0_0000 | (u32::from(register) << 16) | address)
+        .collect();
+    let mut machine = load_with_readback(&words, &readback);
+    run_upload(&mut machine, words.len());
+    assert_eq!(
+        machine.run_rsp(checkpoint),
+        Some(RspRunReport {
+            exit: RspExit::BudgetExhausted,
+            retired: checkpoint
+        })
+    );
+    let snapshot = machine.snapshot();
+    let remaining = words.len() as u64 - checkpoint;
+    for restored in [false, true] {
+        if restored {
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+        }
+        assert_eq!(
+            machine.run_rsp(remaining),
+            Some(RspRunReport {
+                exit: RspExit::Break,
+                retired: remaining
+            })
+        );
+        for (batch, expected) in expected.chunks_exact(registers.len()).enumerate() {
+            run_cpu(
+                &mut machine,
+                ENTRY + 0x50 + 4 * ((batch + 1) * registers.len()) as u64,
+            );
+            let cpu = machine.observe_cpu();
+            for (&(address, word), register) in expected.iter().zip(registers) {
+                assert_eq!(
+                    cpu.register(register),
+                    Some(word as i32 as i64 as u64),
+                    "DMEM offset {address:#05x}"
                 );
             }
         }

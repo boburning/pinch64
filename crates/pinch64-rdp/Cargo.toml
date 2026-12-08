@@ -10,3 +10,7 @@ links = "pinch64_parallel_rdp"
 
 [build-dependencies]
 cc = { version = "1.2", features = ["parallel"] }
+
+[dev-dependencies]
+# Guest-submission fixtures drive the canonical machine's RDP command interface.
+pinch64-core = { path = "../pinch64-core" }

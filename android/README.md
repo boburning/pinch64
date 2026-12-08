@@ -1,0 +1,118 @@
+# Pinch64 Android diagnostic app
+
+The thin Android shell for the M1 direct-load diagnostic
+([M1-04](https://github.com/boburning/pinch64/issues/24)). It loads a
+diagnostic program, such as
+[`cases/m1-input-video-audio/program.bin`](../cases/m1-input-video-audio/README.md),
+runs one guest field per paced tick and draws each new scanout. This is an
+early portability check, not the Android product UI.
+
+## Ownership
+
+| Owner | Owns |
+| --- | --- |
+| `pinch64-core` (through [`pinch64-android`](../crates/pinch64-android/README.md)) | The guest machine, guest time and state contents. |
+| `DiagnosticViewModel` | The native session: one handle at a time, every native call on one serial dispatcher, release when cleared. Program document reads and every status message. It survives configuration changes. |
+| `MainActivity` | The `SurfaceView` and its surface (drawing only between `surfaceCreated` and `surfaceDestroyed`), padding for the system bars and display cutout (the app is drawn edge to edge), key and gamepad input, and the document picker. Fields run only while the activity is started (`repeatOnLifecycle(STARTED)`). |
+
+Pacing follows the desktop adapter: one field per nominal field period; if the
+schedule falls more than four fields behind, it restarts instead of running a
+burst. Guest time never depends on host time.
+
+- **Programs** are opened with the Storage Access Framework
+  (`ACTION_OPEN_DOCUMENT`) and read through `ContentResolver`, so a document
+  need not be a file. The read belongs to the view model, so a rotation does
+  not drop it. It stops at 4 MiB (the base RDRAM size); the core still
+  validates what fits. On a device with no document picker (an Automated Test
+  Device emulator image, for one), Open reports that in the status line; while
+  the guest is halted or its scanout is not shown, the next field's status
+  replaces it.
+- **Video.** A scanout outside the diagnostic subset is not shown; the status
+  line says why, and the previous frame stays until a new one is shown.
+- **State** is the shared envelope, the same bytes as a desktop state file. It
+  is saved to `m1.state` in app-specific storage through the platform's
+  `AtomicFile`, which also recovers the backup an interrupted write leaves on
+  older releases. One file; a rejected state leaves the session unchanged. It
+  is excluded from cloud backup and device-to-device transfer.
+- **Input.** Gamepads use Android's standard layout: A, B, L2 as Z, Start,
+  D-pad, L1, R1, the left stick (outside the device's dead zone), and the
+  right stick as C buttons. A D-pad reported as hat axes, and L2 reported as a
+  trigger axis, count as well. A keyboard uses the desktop's button keys (X,
+  C, Z, Enter, T/F/G/H, A, S, I/K/J/L) by key code, so they follow the
+  keyboard's layout rather than key positions (on AZERTY, A and Z are where
+  QWERTY has Q and W, for example). Its arrow keys arrive as D-pad key codes, so here they
+  press the D-pad, and a keyboard cannot move the stick. Everything held is
+  released when the window loses focus.
+- **Not provided:** audio output (each field's PCM is drained, not played),
+  touch controls, settings, and recovery after process death.
+
+## Building
+
+Requirements:
+- JDK 17 or later;
+- the Rust toolchain from `rust-toolchain.toml` with the `aarch64-linux-android`
+  and `x86_64-linux-android` targets;
+- [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) 4.1.2;
+- an Android SDK with platform 37 and NDK `30.0.16248370`.
+
+Installing the SDK components requires accepting the Android SDK License
+Agreement. [DEPENDENCIES.md](../docs/DEPENDENCIES.md#toolchain-and-inputs-outside-cargo)
+lists the exact inputs and download hosts.
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo install --locked cargo-ndk@4.1.2
+cd android
+echo "sdk.dir=$ANDROID_HOME" > local.properties
+./gradlew assembleDebug
+```
+
+The `cargoNdk` task builds `libpinch64_android.so` for `arm64-v8a` and
+`x86_64` with `cargo ndk -P 26 build --locked --release -p pinch64-android`,
+and the APK packages them.
+
+## Checks
+
+- **Rust (no Android SDK needed).**
+  - `cargo test -p pinch64-android` checks the adapter logic:
+    - the README pictures as opaque ARGB;
+    - buffer-size refusal;
+    - restore continuation;
+    - rejected states;
+    - reset and restore forgetting the last field's frame and PCM, and a stopped guest running again (from the start after a reset, from the saved point after a restore).
+  - `pinch64-desktop`'s `tests/replay.rs` replays the recorded M1 sequence through the adapter's `Instance` and compares it field by field with the desktop and libretro adapters, fresh and after restoring each adapter's state.
+- **JVM unit tests** (`./gradlew testDebugUnitTest`):
+  - the controller mapping, including hat axes, the trigger and clearing;
+  - bounded document reads;
+  - the lifecycle owner's rules, against a recording stand-in session: release, pacing, halts, scanouts that are not shown, document read failures (including a provider's runtime exception), a newer document choice replacing a pending read, a missing document picker, and state storage.
+  - `AppStateStore` itself is not tested: `AtomicFile` is an Android framework class, and the JVM tests run against stubs.
+- **The real JNI library on the host JVM.** Set the `pinch64.hostLibrary` property to a host build of the library:
+
+  ```sh
+  cargo build -p pinch64-android
+  cd android
+  ./gradlew testDebugUnitTest -Ppinch64.hostLibrary=$PWD/../target/debug/libpinch64_android.so
+  ```
+
+  `NativeLibraryTest` then runs the fixture through the native methods: it checks the README pictures, a restored state's continuation and rejections, including the null handle. Without the property those tests are reported as skipped. This exercises the JNI symbols, marshalling and handle release on Linux. It is not an Android run.
+
+## What has run on Android
+
+Only a launch and one tap on Open, on an x86_64 emulator (an Automated Test
+Device image, API 37, 4 KB pages, headless, SwiftShader graphics) under software
+emulation (QEMU TCG, no hardware acceleration). The x86_64 library loaded, the
+diagnostic screen appeared, and Open on that image, which has no document picker,
+reported that in the status line. The run, its builds and its limits are recorded
+on [M1-04](https://github.com/boburning/pinch64/issues/24).
+
+## What has not run
+
+- No program has run on Android. An emulator image with a document picker did
+  not stay stable under software emulation: its system server kept restarting
+  and shared storage did not stay mounted. Program loading, frames, input,
+  state storage, surface handling and lifecycle on Android remain unverified.
+- Nothing has run on ARM64 or on a physical device.
+- Behaviour on 16 KB pages is unverified too: the libraries' 16 KB `LOAD`
+  alignment is a link property, not a run.
+- [Android Studio/AVD execution](../docs/TESTING.md#optional-android-development-on-the-pc) is optional.
+- Physical-device qualification belongs to [M4-05](https://github.com/boburning/pinch64/issues/12).

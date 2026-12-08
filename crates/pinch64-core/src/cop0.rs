@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{Access, CpuObservation, GuestTime, TlbFault, VirtualAddress, tlb::Tlb};
+use crate::{
+    Access, CpuObservation, GuestTime, PhysicalAddress, TlbFault, VirtualAddress, tlb::Tlb,
+};
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum OperatingMode {
+    Kernel,
+    Supervisor,
+    User,
+}
 
 /// COP0 register subset for the 32-bit kernel test profile.
 #[derive(Clone, Copy)]
@@ -9,11 +18,17 @@ pub(crate) struct Cop0 {
     pub(crate) status: u32,
     pub(crate) cause: u32,
     pub(crate) epc: VirtualAddress,
+    pub(crate) error_epc: VirtualAddress,
     pub(crate) count_offset: u32,
     pub(crate) compare: u32,
     pub(crate) config: u32,
+    pub(crate) ll_addr: u32,
+    pub(crate) ll_bit: bool,
+    pub(crate) tag_lo: u32,
     pub(crate) watch_lo: u32,
     pub(crate) watch_hi: u8,
+    pub(crate) parity_error: u8,
+    pub(crate) write_latch: u64,
     pub(crate) tlb: Tlb,
     pub(crate) context: u64,
     pub(crate) xcontext: u64,
@@ -26,11 +41,17 @@ impl Default for Cop0 {
             status: 0,
             cause: 0,
             epc: VirtualAddress(0),
+            error_epc: VirtualAddress(0),
             count_offset: 0,
             compare: 0,
             config: Self::CONFIG_FIXED | 2,
+            ll_addr: 0,
+            ll_bit: false,
+            tag_lo: 0,
             watch_lo: 0,
             watch_hi: 0,
+            parity_error: 0,
+            write_latch: 0,
             tlb: Tlb::default(),
             context: 0,
             xcontext: 0,
@@ -39,20 +60,35 @@ impl Default for Cop0 {
 }
 
 impl Cop0 {
-    pub(crate) const GENERAL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0180);
-    const REFILL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0000);
+    pub(crate) const BOOTSTRAP_STATUS: u32 = Self::BEV | Self::ERL;
+    const BEV: u32 = 1 << 22;
     const IE: u32 = 1;
     const EXL: u32 = 1 << 1;
+    const ERL: u32 = 1 << 2;
+    const KSU: u32 = 3 << 3;
+    const UX: u32 = 1 << 5;
+    const SX: u32 = 1 << 6;
+    const KX: u32 = 1 << 7;
+    const CU0: u32 = 1 << 28;
     const CU1: u32 = 1 << 29;
+    const CU2: u32 = 1 << 30;
+    const CU3: u32 = 1 << 31;
     const FR: u32 = 1 << 26;
+    const RE: u32 = 1 << 25;
     const INTERRUPT_MASK: u32 = 0xff << 8;
+    const SOFTWARE_DIAGNOSTIC_BITS: u32 = 7 << 16; // CH, CE, DE
+    const STATUS_RESERVED_BIT_19: u32 = 1 << 19;
+    const SOFT_RESET: u32 = 1 << 20;
+    const TLB_SHUTDOWN: u32 = 1 << 21;
     const SOFTWARE_PENDING: u32 = 3 << 8;
+    const RCP_PENDING: u32 = 1 << 10;
     const TIMER_PENDING: u32 = 1 << 15;
     const BD: u32 = 1 << 31;
     const CONFIG_FIXED: u32 = 0x7006_e460;
     const CONFIG_BE_EP: u32 = 0x0f00_8000;
     const CE: u32 = 3 << 28;
     const EXC_CODE: u32 = 0x1f << 2;
+    const PROCESSOR_REVISION_ID: u32 = 0x0b22;
     const CONTEXT_PTE_BASE: u64 = !0x007f_ffff;
     const XCONTEXT_PTE_BASE: u64 = !0x0000_0001_ffff_ffff;
 
@@ -65,19 +101,32 @@ impl Cop0 {
         Self::count_ticks(time).wrapping_add(self.count_offset)
     }
 
-    pub(crate) fn read_word(&self, register: u32, time: GuestTime) -> Option<u32> {
+    pub(crate) fn read_word(
+        &self,
+        register: u32,
+        time: GuestTime,
+        rcp_interrupt: bool,
+    ) -> Option<u32> {
         match register {
             4 => Some(self.context as u32),
+            7 | 21..=25 | 31 => Some(self.write_latch as u32),
             8 => Some(self.bad_vaddr.0 as u32),
             9 => Some(self.count(time)),
             11 => Some(self.compare),
             12 => Some(self.status),
-            13 => Some(self.cause),
+            13 => Some(self.cause(rcp_interrupt)),
             14 => Some(self.epc.0 as u32),
+            15 => Some(Self::PROCESSOR_REVISION_ID),
             16 => Some(self.config),
+            17 => Some(self.ll_addr),
             18 => Some(self.watch_lo),
             19 => Some(u32::from(self.watch_hi)),
             20 => Some(self.xcontext as u32),
+            26 => Some(u32::from(self.parity_error)),
+            27 => Some(0),
+            28 => Some(self.tag_lo),
+            29 => Some(0),
+            30 => Some(self.error_epc.0 as u32),
             _ => self.tlb.read_word(register),
         }
     }
@@ -85,78 +134,198 @@ impl Cop0 {
     pub(crate) fn write_word(&mut self, register: u32, source: u64, time: GuestTime) -> bool {
         let value = source as u32;
         match register {
-            4 | 20 => return self.write_doubleword(register, source),
-            9 => self.count_offset = value.wrapping_sub(Self::count_ticks(time)),
-            11 => {
-                self.compare = value;
-                self.cause &= !Self::TIMER_PENDING;
+            4 | 7..=9 | 11..=15 | 20..=31 => {
+                return self.write_doubleword(register, source, time);
             }
-            12 if value & !(Self::CU1 | Self::FR | Self::IE | Self::EXL | Self::INTERRUPT_MASK)
-                == 0 =>
-            {
-                self.status = value;
-            }
-            13 => {
-                self.cause =
-                    (self.cause & !Self::SOFTWARE_PENDING) | (value & Self::SOFTWARE_PENDING)
-            }
-            14 => self.epc = VirtualAddress(i64::from(value as i32) as u64),
-            16 if value & Self::CONFIG_BE_EP == Self::CONFIG_FIXED & Self::CONFIG_BE_EP
-                && matches!(value & 7, 2 | 3) =>
-            {
+            16 if value & Self::CONFIG_BE_EP == Self::CONFIG_FIXED & Self::CONFIG_BE_EP => {
                 self.config = Self::CONFIG_FIXED | (value & 15);
             }
-            // Watch match and deferred delivery are not modeled yet.
-            18 if value & 3 == 0 => self.watch_lo = value & !7,
-            19 => self.watch_hi = value as u8 & 0xf,
+            17 => self.ll_addr = value,
+            18 if self.watch_hi == 0 || value & 3 == 0 => self.watch_lo = value & !4,
+            19 if self.watch_lo & 3 == 0 || value & 0xf == 0 => {
+                self.watch_hi = value as u8 & 0xf;
+            }
             _ => return self.tlb.write_word(register, source),
         }
         true
     }
 
     pub(crate) fn cached_kseg0(&self) -> bool {
-        self.config & 7 == 3
+        self.config & 7 != 2
     }
 
     pub(crate) fn cop1_usable(&self) -> bool {
         self.status & Self::CU1 != 0
     }
 
+    pub(crate) fn cop0_usable(&self) -> bool {
+        self.operating_mode() == OperatingMode::Kernel || self.status & Self::CU0 != 0
+    }
+
+    pub(crate) fn cop2_usable(&self) -> bool {
+        self.status & Self::CU2 != 0
+    }
+
     pub(crate) fn full_fpr_width(&self) -> bool {
         self.status & Self::FR != 0
     }
 
-    pub(crate) fn set_cop1_error(&mut self) {
-        self.cause = (self.cause & !Self::CE) | (1 << 28);
+    pub(crate) fn reverse_endian(&self) -> bool {
+        self.status & Self::RE != 0 && self.operating_mode() == OperatingMode::User
     }
 
-    pub(crate) fn interrupt_ready(&self) -> bool {
-        // The direct test profile holds ERL clear.
-        self.status & (Self::IE | Self::EXL) == Self::IE
-            && self.status & self.cause & Self::INTERRUPT_MASK != 0
+    pub(crate) fn set_coprocessor_error(&mut self, coprocessor: u32) {
+        self.cause = (self.cause & !Self::CE) | (coprocessor << 28);
     }
 
-    pub(crate) fn read_doubleword(&self, register: u32) -> Option<u64> {
+    pub(crate) fn operating_mode(&self) -> OperatingMode {
+        match self.status & (Self::KSU | Self::EXL | Self::ERL) {
+            0x08 => OperatingMode::Supervisor,
+            0x10 => OperatingMode::User,
+            _ => OperatingMode::Kernel,
+        }
+    }
+
+    fn extended_addressing(&self, mode: OperatingMode) -> bool {
+        let bit = match mode {
+            OperatingMode::Kernel => Self::KX,
+            OperatingMode::Supervisor => Self::SX,
+            OperatingMode::User => Self::UX,
+        };
+        self.status & bit != 0
+    }
+
+    pub(crate) fn address_mode(&self) -> (OperatingMode, bool) {
+        let mode = self.operating_mode();
+        (mode, self.extended_addressing(mode))
+    }
+
+    pub(crate) fn restrict_doubleword_operations(&self) -> bool {
+        let (mode, extended) = self.address_mode();
+        mode != OperatingMode::Kernel && !extended
+    }
+
+    pub(crate) fn error_level(&self) -> bool {
+        self.status & Self::ERL != 0
+    }
+
+    pub(crate) fn exception_level(&self) -> bool {
+        self.status & Self::EXL != 0
+    }
+
+    pub(crate) fn tlb_shut_down(&self) -> bool {
+        self.status & Self::TLB_SHUTDOWN != 0
+    }
+
+    pub(crate) fn shut_down_tlb(&mut self) {
+        self.status |= Self::TLB_SHUTDOWN;
+    }
+
+    pub(crate) fn watch_matches(&self, physical: PhysicalAddress, access: Access) -> bool {
+        let enable = match access {
+            Access::Store => 1,
+            Access::Load => 2,
+            Access::Fetch => return false,
+        };
+        self.watch_lo & enable != 0 && self.watch_lo & !7 == physical.0 & !7
+    }
+
+    pub(crate) fn enter_nmi(&mut self, restart: VirtualAddress) {
+        self.error_epc = restart;
+        self.status =
+            (self.status & !Self::TLB_SHUTDOWN) | Self::SOFT_RESET | Self::BOOTSTRAP_STATUS;
+    }
+
+    fn cause(&self, rcp_interrupt: bool) -> u32 {
+        self.cause | (u32::from(rcp_interrupt) * Self::RCP_PENDING)
+    }
+
+    pub(crate) fn interrupt_ready(&self, rcp_interrupt: bool) -> bool {
+        self.status & (Self::IE | Self::EXL | Self::ERL) == Self::IE
+            && self.status & self.cause(rcp_interrupt) & Self::INTERRUPT_MASK != 0
+    }
+
+    pub(crate) fn read_doubleword(
+        &self,
+        register: u32,
+        time: GuestTime,
+        rcp_interrupt: bool,
+    ) -> Option<u64> {
         match register {
             4 => Some(self.context),
+            7 | 21..=25 | 31 => Some(self.write_latch),
             8 => Some(self.bad_vaddr.0),
+            9 => Some(u64::from(self.count(time))),
             10 => Some(self.tlb.entry_hi()),
+            11 => Some(u64::from(self.compare)),
+            12 | 13 => self.read_word(register, time, rcp_interrupt).map(u64::from),
+            14 => Some(self.epc.0),
+            15 => Some(u64::from(Self::PROCESSOR_REVISION_ID)),
+            17 => Some(u64::from(self.ll_addr)),
             20 => Some(self.xcontext),
+            26 => Some(u64::from(self.parity_error)),
+            27 => Some(0),
+            28 => Some(u64::from(self.tag_lo)),
+            29 => Some(0),
+            30 => Some(self.error_epc.0),
             _ => None,
         }
     }
 
-    pub(crate) fn write_doubleword(&mut self, register: u32, source: u64) -> bool {
+    pub(crate) fn write_doubleword(&mut self, register: u32, source: u64, time: GuestTime) -> bool {
+        let word = source as u32;
         match register {
             4 => {
                 self.context =
                     (self.context & !Self::CONTEXT_PTE_BASE) | (source & Self::CONTEXT_PTE_BASE);
             }
+            9 => self.count_offset = (source as u32).wrapping_sub(Self::count_ticks(time)),
             10 => return self.tlb.write_word(register, source),
+            11 => {
+                self.compare = word;
+                self.cause &= !Self::TIMER_PENDING;
+            }
+            12 if word
+                & !(Self::CU0
+                    | Self::CU1
+                    | Self::CU2
+                    | Self::CU3
+                    | Self::FR
+                    | Self::RE
+                    | Self::IE
+                    | Self::EXL
+                    | Self::ERL
+                    | Self::KSU
+                    | Self::UX
+                    | Self::SX
+                    | Self::KX
+                    | Self::SOFTWARE_DIAGNOSTIC_BITS
+                    | Self::STATUS_RESERVED_BIT_19
+                    | Self::SOFT_RESET
+                    | Self::TLB_SHUTDOWN
+                    | Self::BEV
+                    | Self::INTERRUPT_MASK)
+                == 0
+                && word & Self::KSU != Self::KSU =>
+            {
+                let shutdown = self.status & Self::TLB_SHUTDOWN;
+                self.status =
+                    (word & !(Self::STATUS_RESERVED_BIT_19 | Self::TLB_SHUTDOWN)) | shutdown;
+            }
+            13 => {
+                self.cause =
+                    (self.cause & !Self::SOFTWARE_PENDING) | (word & Self::SOFTWARE_PENDING);
+            }
+            14 => self.epc = VirtualAddress(source),
+            7 | 8 | 15 | 21..=25 | 27 | 29 | 31 => {}
+            17 => self.ll_addr = source as u32,
             20 => {
                 self.xcontext =
                     (self.xcontext & !Self::XCONTEXT_PTE_BASE) | (source & Self::XCONTEXT_PTE_BASE);
             }
+            26 => self.parity_error = source as u8,
+            28 => self.tag_lo = source as u32,
+            30 => self.error_epc = VirtualAddress(source),
             _ => return false,
         }
         true
@@ -179,8 +348,22 @@ impl Cop0 {
             crate::Access::Fetch | crate::Access::Load => 4,
             crate::Access::Store => 5,
         };
+        self.set_coprocessor_error(0);
         self.enter_general_exception(cpu, code);
-        self.bad_vaddr = address;
+        self.record_address_fault(address);
+    }
+
+    fn exception_vector(&self, offset: u64) -> VirtualAddress {
+        let base = if self.status & Self::BEV != 0 {
+            0xffff_ffff_bfc0_0200
+        } else {
+            0xffff_ffff_8000_0000
+        };
+        VirtualAddress(base + offset)
+    }
+
+    pub(crate) fn general_vector(&self) -> VirtualAddress {
+        self.exception_vector(0x180)
     }
 
     pub(crate) fn enter_tlb_fault(
@@ -190,28 +373,38 @@ impl Cop0 {
         access: Access,
         fault: TlbFault,
     ) -> VirtualAddress {
-        let vector = if fault == TlbFault::Miss && self.status & Self::EXL == 0 {
-            Self::REFILL_VECTOR
+        let vector = if fault == TlbFault::Miss && !self.exception_level() {
+            let offset = if self.extended_addressing(self.operating_mode()) {
+                0x80
+            } else {
+                0
+            };
+            self.exception_vector(offset)
         } else {
-            Self::GENERAL_VECTOR
+            self.general_vector()
         };
         let code = match (fault, access) {
             (TlbFault::Modification, _) => 1,
             (_, Access::Store) => 3,
             (_, Access::Load | Access::Fetch) => 2,
         };
+        self.set_coprocessor_error(0);
         self.enter_general_exception(cpu, code);
-        self.bad_vaddr = address;
+        self.record_address_fault(address);
         self.tlb.record_fault_address(address);
+        vector
+    }
+
+    fn record_address_fault(&mut self, address: VirtualAddress) {
+        self.bad_vaddr = address;
         self.context = (self.context & Self::CONTEXT_PTE_BASE) | ((address.0 & 0xffff_e000) >> 9);
         let region = (address.0 >> 62) << 31;
         let bad_vpn2 = (address.0 & 0xff_ffff_e000) >> 9;
         self.xcontext = (self.xcontext & Self::XCONTEXT_PTE_BASE) | region | bad_vpn2;
-        vector
     }
 
     pub(crate) fn enter_general_exception(&mut self, cpu: &crate::CpuObservation, code: u32) {
-        if self.status & Self::EXL == 0 {
+        if !self.exception_level() {
             self.epc = cpu.delay_slot.map_or(cpu.pc, |slot| slot.branch_pc);
             self.cause = (self.cause & !Self::BD) | (u32::from(cpu.delay_slot.is_some()) << 31);
         }
@@ -220,8 +413,13 @@ impl Cop0 {
     }
 
     pub(crate) fn exception_return(&mut self) -> VirtualAddress {
-        // The kernel test profile holds ERL clear.
-        self.status &= !Self::EXL;
-        self.epc
+        self.ll_bit = false;
+        if self.error_level() {
+            self.status &= !Self::ERL;
+            self.error_epc
+        } else {
+            self.status &= !Self::EXL;
+            self.epc
+        }
     }
 }

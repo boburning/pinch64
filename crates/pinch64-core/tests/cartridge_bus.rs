@@ -19,7 +19,7 @@ fn image(last_instruction: u32, data: [u8; 8]) -> CartridgeImage {
         0x9d26_1034,      // lwu a2, $1034(t1)
         0,                // nop
         0,                // nop
-        last_instruction, // deliberate unsupported ROM access
+        last_instruction, // final ROM bus probe
     ];
     let mut bytes = vec![0; 0x103a];
     bytes[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
@@ -37,6 +37,562 @@ fn run(machine: &mut Machine, budget: u64) -> RunReport {
         stop_at: None,
         event_at: None,
     })
+}
+
+fn save_bus_program(program: &[u32]) -> CartridgeImage {
+    let mut bytes = vec![0; 0x1000];
+    bytes[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
+    bytes.extend(program.iter().copied().flat_map(u32::to_be_bytes));
+    CartridgeImage::from_bytes(bytes).unwrap()
+}
+
+fn pio_program(program: &[u32]) -> Machine {
+    let jump_to_rdram = [0x3c08_a000, 0x0100_0008, 0]; // lui t0, $a000; jr t0; nop
+    let cart = save_bus_program(&jump_to_rdram);
+    let mut machine = Machine::load_cartridge_test_program(cart, VirtualAddress(ENTRY)).unwrap();
+    for (i, byte) in program
+        .iter()
+        .copied()
+        .flat_map(u32::to_be_bytes)
+        .enumerate()
+    {
+        machine
+            .record_test_write(PhysicalAddress(i as u32), byte)
+            .unwrap();
+    }
+    for (i, byte) in 0x91ab_d225_8765_4321u64
+        .to_be_bytes()
+        .into_iter()
+        .enumerate()
+    {
+        machine
+            .record_test_write(PhysicalAddress(0x200 + i as u32), byte)
+            .unwrap();
+    }
+    assert_eq!(run(&mut machine, 3).retired, 3);
+    assert_eq!(
+        machine.observe_cpu().pc,
+        VirtualAddress(0xffff_ffff_a000_0000)
+    );
+    machine
+}
+
+#[test]
+fn rom_pio_write_latches_the_first_bus_word_until_the_next_rom_read() {
+    // Pinned Nemu ROM write probes. The ROM-side read completes the write
+    // and returns the latched word even if the addresses differ.
+    for (store, read, expected) in [
+        (0xadab_0000, 0x9d11_0000, 0x1234_56ba), // sw at last ROM aperture word; lwu first
+        (0xa10b_0001, 0x9d11_0000, 0x56ba_0000), // sb shifts the low source word
+        (0xa50b_0000, 0x9d11_0000, 0x56ba_0000), // sh
+        (0xfd0a_0000, 0x9d11_0000, 0x91ab_d225), // sd sends the high word
+        (0xadab_0000, 0x9111_0000, 0x12),        // lbu
+        (0xadab_0000, 0x9511_0000, 0x1234),      // lhu
+    ] {
+        let program = [
+            0x3c08_b000, // lui t0, $b000, start of ROM
+            0x3c09_a46f, // lui t1, $a46f
+            0x3529_ffc0, // ori t1, t1, $ffc0, last PI register mirror
+            0x3c0b_1234, // lui t3, $1234
+            0x356b_56ba, // ori t3, t3, $56ba
+            0x3c0d_bfbf, // lui t5, $bfbf
+            0x35ad_fffc, // ori t5, t5, $fffc, end of ROM aperture
+            0x3c0e_a000, // lui t6, $a000
+            0xddca_0200, // ld t2, $200(t6), distinct high and low halves
+            store,
+            0x8d30_0010, // lw s0, PI_STATUS
+            0xad00_0000, // sw zero at the ROM base, cannot replace pending data
+            read,
+            0x8d32_0010, // lw s2, PI_STATUS after the read
+            0x9d13_0000, // lwu s3, real immutable header word
+        ];
+        let mut machine = pio_program(&program);
+        assert_eq!(
+            run(&mut machine, 11),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 11,
+            }
+        );
+        assert_eq!(machine.observe_cpu().register(16), Some(2)); // IO_BUSY
+        let snapshot = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            assert_eq!(run(&mut machine, 4).exit, ExecutionExit::BudgetExhausted);
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(17), Some(expected));
+            assert_eq!(cpu.register(18), Some(0)); // no completion interrupt
+            assert_eq!(cpu.register(19), Some(0x8037_1240));
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+            machine.restore(&snapshot);
+        }
+    }
+}
+
+#[test]
+fn integer_ir_narrow_load_to_zero_still_completes_the_rom_pio_write() {
+    // As in the reference probe above, a ROM read consumes the pending
+    // first bus word. Discarding the register result cannot discard the read.
+    for read in [0x9100_0001, 0x9500_0000] {
+        // lbu or lhu zero from the ROM
+        let before = [
+            0x3c08_b000, // lui t0, $b000, start of ROM
+            0x3c09_a460, // lui t1, $a460, PI registers
+            0x3c0a_1234, // lui t2, $1234
+            0x354a_5678, // ori t2, t2, $5678
+            0xad0a_0000, // sw t2, 0(t0), starts IO_BUSY
+            0x8d22_0010, // lw v0, PI_STATUS before the read
+        ];
+        let after = [
+            read,
+            0x8d23_0010, // lw v1, PI_STATUS after the read
+            0x9d04_0000, // lwu a0, immutable ROM header
+        ];
+        let mut reference = pio_program(&[before.as_slice(), after.as_slice()].concat());
+        assert_eq!(
+            run(&mut reference, before.len() as u64).retired,
+            before.len() as u64
+        );
+        assert_eq!(reference.observe_cpu().register(2), Some(2));
+
+        let mut ir = Machine::new(VirtualAddress(0));
+        ir.restore(&reference.snapshot());
+        let bounds = RunRequest {
+            instruction_budget: after.len() as u64,
+            stop_at: None,
+            event_at: None,
+        };
+        let report = ir.run_integer_ir(bounds);
+        assert_eq!(report.run, reference.run(bounds));
+        assert_eq!(report.run.exit, ExecutionExit::BudgetExhausted);
+        assert_eq!(ir.observe_cpu().register(0), Some(0));
+        assert_eq!(ir.observe_cpu().register(3), Some(0));
+        assert_eq!(ir.observe_cpu().register(4), Some(0x8037_1240));
+        assert_eq!(ir.state_digest(), reference.state_digest());
+        assert_eq!(report.ir_retired, after.len() as u64);
+    }
+}
+
+#[test]
+fn rom_pio_cursor_counts_bus_words_and_keeps_the_first_pending_write() {
+    // N64brew PI rev. 5761 defines the next-address rule. The two
+    // halfwords for an odd byte load start at the preceding even address.
+    let program = [
+        0x3c08_b000, // t0 = ROM
+        0x3c09_a46f, // t1 = final PI register mirror
+        0x3529_ffc0,
+        0x9d10_0000, // lwu s0, header word
+        0x8d31_0004, // lw s1, word read leaves cursor $10000004
+        0x9112_0003, // lbu s2, two halfwords start at $10000002
+        0x8d33_0004, // lw s3, byte read leaves cursor $10000006
+        0x240a_5577,
+        0xad0a_1000, // first ROM write leaves cursor $10001004
+        0x8d34_0004,
+        0xad00_1010, // ignored write cannot replace the cursor or data
+        0x8d35_0004,
+        0x9d16_0000, // returns latched $5577 without advancing the cursor
+        0x8d37_0004,
+        0x9d03_1004, // now reads the ROM and leaves cursor $10001008
+        0x8d24_0004,
+    ];
+    let mut machine = pio_program(&program);
+    let first = run(&mut machine, 10);
+    assert_eq!(first.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(first.retired, 10);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(16), Some(0x8037_1240));
+    assert_eq!(cpu.register(17), Some(0x1000_0004));
+    assert_eq!(cpu.register(18), Some(0));
+    assert_eq!(cpu.register(19), Some(0x1000_0006));
+    assert_eq!(cpu.register(20), Some(0x1000_1004));
+    let snapshot = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
+        let rest = run(&mut machine, 6);
+        assert_eq!(rest.exit, ExecutionExit::BudgetExhausted);
+        assert_eq!(rest.retired, 6);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(21), Some(0x1000_1004));
+        assert_eq!(cpu.register(22), Some(0x5577));
+        assert_eq!(cpu.register(23), Some(0x1000_1004));
+        assert_eq!(cpu.register(3), Some(0x0100_0008));
+        assert_eq!(cpu.register(4), Some(0x1000_1008));
+        let end = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(end), end);
+        machine.restore(&snapshot);
+    }
+}
+
+#[test]
+fn narrow_rom_writes_keep_bit_one_in_the_pi_bus_address() {
+    for store in [
+        0xa10a_0003, // sb t2, 3(t0)
+        0xa50a_0002, // sh t2, 2(t0)
+    ] {
+        let mut machine = pio_program(&[
+            0x3c08_b000, // t0 = ROM
+            0x3c09_a460, // t1 = PI registers
+            0x240a_5577,
+            store,
+            0x8d22_0004, // PI_CART_ADDR after two halfwords at $10000002 and $10000004
+            0x9d03_0000, // the original low word from SysAD remains in the latch
+        ]);
+        let report = run(&mut machine, 6);
+        assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+        assert_eq!(report.retired, 6);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(2), Some(0x1000_0006));
+        assert_eq!(cpu.register(3), Some(0x5577));
+    }
+}
+
+#[test]
+fn rom_pio_cursor_can_supply_the_next_dma_source() {
+    let program = [
+        0x3c08_b000, // t0 = ROM
+        0x3c09_a460, // t1 = PI registers
+        0x9d02_0ffc, // data read leaves PI_CART_ADDR at $10001000
+        0x240a_0400, // PI_DRAM_ADDR = $400 past the guest code
+        0xad2a_0000,
+        0x240a_0007, // copy 8 bytes without rewriting PI_CART_ADDR
+        0xad2a_000c,
+        0x9d03_0000, // the existing ROM load path during DMA leaves its source intact
+        0x8d30_0010, // poll PI_STATUS.DMA_BUSY
+        0x3210_0001,
+        0x1600_fffd,
+        0,
+        0x8d24_0004, // PI_CART_ADDR after completion
+    ];
+    let mut machine = pio_program(&program);
+    let report = machine.run(RunRequest {
+        instruction_budget: 128,
+        stop_at: Some(VirtualAddress(
+            0xffff_ffff_a000_0000 + program.len() as u64 * 4,
+        )),
+        event_at: None,
+    });
+    assert_eq!(report.exit, ExecutionExit::ReachedPc);
+    assert_eq!(machine.observe_cpu().register(3), Some(0x8037_1240));
+    assert_eq!(machine.observe_cpu().register(4), Some(0x1000_1008));
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(0x400), 8),
+        Some(&[0x3c, 8, 0xa0, 0, 1, 0, 0, 8][..])
+    );
+}
+
+#[test]
+fn rom_pio_write_expires_on_the_configured_nominal_pi_boundary() {
+    for (latency, duration) in [(0, 29), (10, 44)] {
+        let mut program = vec![
+            0x3c08_b000,           // lui t0, $b000
+            0x3c09_a460,           // lui t1, $a460
+            0x240a_0000 | latency, // addiu t2, zero, LAT
+            0xad2a_0014,           // sw t2, PI_BSD_DOM1_LAT
+            0xad00_0000,           // sw zero at ROM
+        ];
+        // Fifteen address clocks plus LAT and two pairs of pulse/release
+        // clocks. Two PI clocks correspond to three nominal CPU retirements.
+        program.extend(std::iter::repeat_n(0, duration - 2));
+        program.extend([
+            0x8d22_0010, // lw v0, PI_STATUS, read just before the deadline
+            0x8d23_0010, // lw v1, PI_STATUS, read after the deadline
+            0x9d04_0000, // lwu a0, actual immutable ROM
+        ]);
+        let mut machine = pio_program(&program);
+        assert_eq!(
+            run(&mut machine, (program.len() - 3) as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let snapshot = machine.snapshot();
+        for _ in 0..2 {
+            assert_eq!(run(&mut machine, 3).exit, ExecutionExit::BudgetExhausted);
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(2), Some(2), "LAT {latency}");
+            assert_eq!(cpu.register(3), Some(0), "LAT {latency}");
+            assert_eq!(cpu.register(4), Some(0x8037_1240));
+            machine.restore(&snapshot);
+        }
+    }
+}
+
+#[test]
+fn pending_rom_pio_blocks_dma_programming_and_keeps_the_latch_across_dma_reset() {
+    let program = [
+        0x3c08_b000, // lui t0, $b000
+        0x3c09_a460, // lui t1, $a460
+        0x3c0a_1000, // lui t2, $1000, physical cartridge start
+        0xad2a_0004, // sw t2, PI_CART_ADDR
+        0x340a_0001, // ori t2, zero, 1, PI reset command
+        0xad0a_0000, // sw t2, ROM, starts IO_BUSY
+        0xad20_000c, // sw zero, PI_WR_LEN, cannot start DMA
+        0x8d22_0010, // lw v0, PI_STATUS
+        0xad2a_0010, // sw t2, PI_STATUS, clear DMA/error
+        0x8d23_0010, // lw v1, PI_STATUS, PIO remains busy
+        0x9d04_0000, // lwu a0, returns and consumes ROM latch
+        0x8d25_0010, // lw a1, PI_STATUS
+    ];
+    let mut machine = pio_program(&program);
+    assert_eq!(
+        run(&mut machine, program.len() as u64).retired,
+        program.len() as u64
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(6)); // IO_BUSY and ERROR, DMA idle
+    assert_eq!(cpu.register(3), Some(2));
+    assert_eq!(cpu.register(4), Some(1));
+    assert_eq!(cpu.register(5), Some(0));
+    assert_eq!(machine.observe_word(PhysicalAddress(0)), Some(program[0]));
+}
+
+#[test]
+fn idle_open_bus_reads_leave_a_cursor_for_the_next_dma() {
+    // N64brew PI rev. 5761 defines the next-address rule for direct I/O.
+    let program = [
+        0x3c08_a460, // t0 = PI registers
+        0x3c09_a500, // t1 = unpopulated 64DD register window
+        0x3529_1230,
+        0x9d30_0000, // lwu s0, $1230 repeated
+        0x8d11_0004, // s1 = next cursor
+        0x3c09_a600, // t1 = unpopulated 64DD IPL window
+        0x3529_2000,
+        0x9532_0002, // lhu s2, data from two halfwords at $2002 and $2004
+        0x8d13_0004,
+        0x3c09_a800, // t1 = unpopulated parallel save window
+        0x3529_3340,
+        0x9134_0003, // lbu s4, data from two halfwords at $3342 and $3344
+        0x8d15_0004,
+        0x240a_0400,
+        0xad0a_0000, // PI_DRAM_ADDR = $400
+        0x240a_0001,
+        0xad0a_000c, // transfer two bytes from the existing cursor
+        0x8d16_0010, // poll PI_STATUS.DMA_BUSY
+        0x32d6_0001,
+        0x16c0_fffd,
+        0,
+        0x8d17_0004, // s7 = cursor after completion
+    ];
+    let mut machine = pio_program(&program);
+    let prefix = run(&mut machine, 13);
+    assert_eq!(prefix.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(prefix.retired, 13);
+    let cpu = machine.observe_cpu();
+    for (register, value) in [
+        (16, 0x1230_1230),
+        (17, 0x0500_1234),
+        (18, 0x2002),
+        (19, 0x0600_2006),
+        (20, 0x42),
+        (21, 0x0800_3346),
+    ] {
+        assert_eq!(cpu.register(register), Some(value), "r{register}");
+    }
+    let snapshot = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
+        machine.restore(&snapshot);
+        let result = machine.run(RunRequest {
+            instruction_budget: 128,
+            stop_at: Some(VirtualAddress(
+                0xffff_ffff_a000_0000 + program.len() as u64 * 4,
+            )),
+            event_at: None,
+        });
+        assert_eq!(result.exit, ExecutionExit::ReachedPc);
+        assert!(result.retired > 0);
+        assert_eq!(machine.observe_cpu().register(23), Some(0x0800_3348));
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x400), 2),
+            Some(&[0x33, 0x46][..])
+        );
+        let end = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(end), end);
+    }
+}
+
+#[test]
+fn open_bus_load_during_rom_write_preserves_the_pending_cursor() {
+    let mut machine = pio_program(&[
+        0x3c08_b000, // t0 = ROM
+        0x3c09_a460, // t1 = PI registers
+        0x3c0a_a500, // t2 = unpopulated 64DD register window
+        0x240b_5577,
+        0xad0b_0000, // latch a ROM write
+        0x9d4c_0120, // existing open-bus response during the ROM write
+        0x8d2d_0004, // PI_CART_ADDR must still belong to the first write
+        0x8d2e_0010, // IO_BUSY
+        0x9d0f_0000, // ROM read still returns the original latch
+    ]);
+    let result = run(&mut machine, 9);
+    assert_eq!(result.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(result.retired, 9);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(12), Some(0x0120_0120));
+    assert_eq!(cpu.register(13), Some(0x1000_0004));
+    assert_eq!(cpu.register(14), Some(2));
+    assert_eq!(cpu.register(15), Some(0x5577));
+}
+
+#[test]
+fn absent_disk_drive_probe_reads_open_bus_even_with_a_parallel_save() {
+    // Without a DD attached, the register probe and IPL aperture both
+    // repeat the physical halfword address. The CPU selects narrow lanes.
+    let program = [
+        0x3c08_a500, // lui t0, $a500 (64DD register aperture)
+        0x8d02_0508, // lw v0, $508(t0)
+        0x8503_050a, // lh v1, $50a(t0)
+        0x3c09_a5ff, // lui t1, $a5ff (last register page)
+        0x3529_fffc, // ori t1, t1, $fffc
+        0x8d24_0000, // lw a0, 0(t1)
+        0x9125_0003, // lbu a1, 3(t1)
+        0x8526_0002, // lh a2, 2(t1)
+        0x3c0a_a600, // lui t2, $a600 (64DD IPL aperture)
+        0x8d47_1234, // lw a3, $1234(t2)
+        0x3c0b_a7ff, // lui t3, $a7ff (last IPL word)
+        0x356b_fffc, // ori t3, t3, $fffc
+        0x9d70_0000, // lwu s0, 0(t3)
+    ];
+    let mut machine = Machine::load_cartridge_test_program_with_sram(
+        save_bus_program(&program),
+        VirtualAddress(ENTRY),
+        Box::new([0x6a; 32 * 1024]),
+    )
+    .unwrap();
+    assert_eq!(
+        run(&mut machine, program.len() as u64),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: program.len() as u64
+        }
+    );
+    let cpu = machine.observe_cpu();
+    for (register, expected) in [
+        (2, 0x0508_0508),
+        (3, 0x050a),
+        (4, 0xffff_ffff_fffc_fffc),
+        (5, 0xfe),
+        (6, 0xffff_ffff_ffff_fffe),
+        (7, 0x1234_1234),
+        (16, 0x0000_0000_fffc_fffc),
+    ] {
+        assert_eq!(cpu.register(register), Some(expected), "r{register}");
+    }
+    assert!(
+        machine
+            .cartridge_sram()
+            .unwrap()
+            .iter()
+            .all(|&byte| byte == 0x6a)
+    );
+}
+
+#[test]
+fn idle_unpopulated_pi_save_reads_repeat_the_latched_halfword_address() {
+    // N64brew PI rev. 5761 and Memory Map rev. 5763. An unpopulated
+    // PI read uses the aligned starting halfword address twice, while
+    // the VR4300 extracts narrow lanes using the original address.
+    let program = [
+        0x3c08_a800, // lui t0, $a800
+        0x3508_dab8, // ori t0, t0, $dab8
+        0x8d02_0000, // lw v0, 0(t0), sign-extend $dab8dab8
+        0x9d03_0000, // lwu v1, 0(t0)
+        0x8104_0001, // lb a0, 1(t0)
+        0x9105_0000, // lbu a1, 0(t0)
+        0x8506_0002, // lh a2, 2(t0), bus starts at $daba
+        0x9507_0002, // lhu a3, 2(t0)
+        0x3c09_afff, // lui t1, $afff
+        0x3529_fffc, // ori t1, t1, $fffc, last aligned aperture word
+        0x9d30_0000, // lwu s0, 0(t1)
+        0x3c0a_a460, // lui t2, $a460 (PI)
+        0x8d51_0010, // lw s1, PI_STATUS
+    ];
+    for eeprom in [false, true] {
+        let image = save_bus_program(&program);
+        let mut machine = if eeprom {
+            Machine::load_cartridge_test_program_with_eeprom(image, VirtualAddress(ENTRY), [0; 512])
+        } else {
+            Machine::load_cartridge_test_program(image, VirtualAddress(ENTRY))
+        }
+        .unwrap();
+        assert_eq!(run(&mut machine, 2).retired, 2);
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+        let remaining = program.len() as u64 - 2;
+        for candidate in [&mut machine, &mut replay] {
+            assert_eq!(
+                run(candidate, remaining),
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: remaining
+                },
+            );
+            for (register, expected) in [
+                (2, 0xffff_ffff_dab8_dab8),
+                (3, 0xdab8_dab8),
+                (4, 0xffff_ffff_ffff_ffb8),
+                (5, 0xda),
+                (6, 0xffff_ffff_ffff_daba),
+                (7, 0xdaba),
+                (16, 0xfffc_fffc),
+                (17, 0),
+            ] {
+                assert_eq!(candidate.observe_cpu().register(register), Some(expected));
+            }
+        }
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+}
+
+#[test]
+fn a_populated_sram_window_never_uses_the_unpopulated_read_fallback() {
+    let program = [0x3c08_a800, 0x8d02_0124]; // lui t0, $a800; lw v0, $124(t0)
+    let mut machine = Machine::load_cartridge_test_program_with_sram(
+        save_bus_program(&program),
+        VirtualAddress(ENTRY),
+        Box::new([0x61; 32 * 1024]),
+    )
+    .unwrap();
+    assert_eq!(
+        run(&mut machine, 2),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 2,
+        },
+    );
+    assert_eq!(machine.observe_cpu().register(2), Some(0x6161_6161));
+}
+
+#[test]
+fn unpopulated_save_reads_leave_a_pending_rom_dma_undisturbed() {
+    let program = [
+        0x3c08_a460, // lui t0, $a460 (PI)
+        0x3c09_1000, // lui t1, $1000 (cartridge ROM)
+        0xad09_0004, // sw t1, PI_CART_ADDR
+        0x340a_0200, // ori t2, zero, $200
+        0xad0a_0000, // sw t2, PI_DRAM_ADDR
+        0x340b_003f, // ori t3, zero, 63
+        0xad0b_000c, // sw t3, PI_WR_LEN, 64 bytes
+        0x3c0c_a800, // lui t4, $a800 (unpopulated save aperture)
+        0x8d10_0010, // lw s0, PI_STATUS
+        0x9182_1235, // lbu v0, $1235(t4), while ROM DMA is active
+    ];
+    let mut machine =
+        Machine::load_cartridge_test_program(save_bus_program(&program), VirtualAddress(ENTRY))
+            .unwrap();
+    assert_eq!(run(&mut machine, 9).retired, 9);
+    assert_eq!(machine.observe_cpu().register(16), Some(1));
+    let before = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a800_1235),
+                access: Access::Load,
+            },
+            retired: 0,
+        },
+    );
+    assert_eq!(machine.state_digest(), before);
 }
 
 #[test]
@@ -69,13 +625,20 @@ fn uncached_rom_fetch_and_load_use_the_same_normalized_bytes_after_restore() {
         assert_eq!(cpu.register(2), Some(0xffff_ffff_abcd_8001));
         assert_eq!(cpu.register(4), Some(0xffff_ffff_fedc_ba98));
         assert_eq!(cpu.register(6), Some(0x0000_0000_fedc_ba98));
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 1,
+            }
+        );
         let before = machine.state_digest();
         assert_eq!(
             run(&mut machine, 1),
             RunReport {
                 exit: ExecutionExit::UnsupportedAddress {
-                    address: VirtualAddress(ENTRY + 0x30),
-                    access: Access::Store
+                    address: VirtualAddress(ENTRY + 0x24),
+                    access: Access::Fetch
                 },
                 retired: 0
             }
@@ -116,11 +679,11 @@ fn rom_reads_require_the_complete_range_and_entry_must_point_into_rom() {
 }
 
 #[test]
-fn unsupported_rom_load_widths_exit_without_reading_raw_lanes() {
+fn incomplete_pi_word_and_unsupported_rom_width_exit_before_effects() {
     let data = [0xab, 0xcd, 0x80, 1, 0xfe, 0xdc, 0xba, 0x98];
     for (word, fault_address) in [
-        (0x9102_0000, ENTRY + 0x30), // lbu v0, 0(t0)
-        (0x8503_0002, ENTRY + 0x32), // lh v1, 2(t0), external PI lane quirk
+        (0x9102_0008, ENTRY + 0x38), // lbu v0, 8(t0), incomplete PI word
+        (0x8503_0008, ENTRY + 0x38), // lh v1, 8(t0), incomplete PI word
         (0xdd05_0000, ENTRY + 0x30), // ld a1, 0(t0)
     ] {
         let mut machine =
@@ -208,4 +771,67 @@ fn cartridge_guest_uses_base_rdram_through_the_last_word_and_restores_it() {
         }
     );
     assert_eq!(machine.state_digest(), before);
+}
+
+#[test]
+fn uncached_narrow_rom_reads_observe_the_two_parallel_bus_halfwords() {
+    // N64brew Memory Map rev. 5763: PI sends the halfword at address & !1
+    // first and the next halfword second. CPU lane extraction uses the
+    // original address. Thus offsets 2 and 3 use the bytes at 4 and 5.
+    let data = [0xab, 0xcd, 0x80, 1, 0xfe, 0xdc, 0xba, 0x98];
+    for (opcode, offset, expected) in [
+        (0x20, 0, 0xffff_ffff_ffff_ffab), // LB
+        (0x20, 1, 0xffff_ffff_ffff_ffcd),
+        (0x20, 2, 0xffff_ffff_ffff_fffe),
+        (0x20, 3, 0xffff_ffff_ffff_ffdc),
+        (0x24, 0, 0xab), // LBU
+        (0x24, 1, 0xcd),
+        (0x24, 2, 0xfe),
+        (0x24, 3, 0xdc),
+        (0x21, 0, 0xffff_ffff_ffff_abcd), // LH
+        (0x21, 2, 0xffff_ffff_ffff_fedc),
+        (0x25, 0, 0xabcd), // LHU
+        (0x25, 2, 0xfedc),
+    ] {
+        for (base, immediate) in [(8, offset), (9, 0x1030 + offset)] {
+            let instruction = (opcode << 26) | (base << 21) | (3 << 16) | immediate;
+            let mut machine = Machine::load_cartridge_test_program(
+                image(instruction, data),
+                VirtualAddress(ENTRY),
+            )
+            .unwrap();
+            assert_eq!(
+                run(&mut machine, 9),
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: 9,
+                }
+            );
+            assert_eq!(machine.observe_cpu().register(3), Some(expected));
+        }
+    }
+}
+
+#[test]
+fn misaligned_rom_halfword_delivers_an_address_error_before_pi_access() {
+    let mut machine = Machine::load_cartridge_test_program(
+        image(0x8503_0001, [0; 8]), // lh v1, 1(t0)
+        VirtualAddress(ENTRY),
+    )
+    .unwrap();
+    assert_eq!(
+        run(&mut machine, 9),
+        RunReport {
+            exit: ExecutionExit::AddressErrorDelivered {
+                address: VirtualAddress(ENTRY + 0x31),
+                access: Access::Load,
+            },
+            retired: 8,
+        }
+    );
+    assert_eq!(machine.observe_cpu().register(3), Some(0));
+    assert_eq!(
+        machine.observe_cpu().pc,
+        VirtualAddress(0xffff_ffff_8000_0180)
+    );
 }

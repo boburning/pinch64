@@ -169,6 +169,48 @@ impl VectorUnit {
         }
     }
 
+    pub(crate) fn load_transposed(
+        &mut self,
+        memory: &SpLocalMemory,
+        register: usize,
+        element: usize,
+        address: u32,
+    ) {
+        let register_group = register & !7;
+        let window = memory.read_dmem::<16>(address & !7);
+        let offset = element + (address as usize & 8);
+        for lane in 0..8 {
+            let target = register_group + ((element / 2 + lane) & 7);
+            let byte = 2 * lane;
+            self.registers[target][byte..byte + 2].copy_from_slice(&[
+                window[(offset + byte) & 15],
+                window[(offset + byte + 1) & 15],
+            ]);
+        }
+    }
+
+    pub(crate) fn store_transposed(
+        &self,
+        memory: &mut SpLocalMemory,
+        register: usize,
+        element: usize,
+        address: u32,
+    ) {
+        let register_group = register & !7;
+        let element = element & !1;
+        let lane_offset = 16 - element;
+        let address_offset = lane_offset + (address as usize & 7);
+        let mut window = [0; 16];
+        for index in 0..8 {
+            let source = &self.registers[register_group + index];
+            let byte = (lane_offset + 2 * index) & 15;
+            let destination = (address_offset + 2 * index) & 15;
+            window[destination] = source[byte];
+            window[(destination + 1) & 15] = source[byte + 1];
+        }
+        memory.write_dmem(address & !7, &window);
+    }
+
     pub(crate) fn store_whole(
         &self,
         memory: &mut SpLocalMemory,

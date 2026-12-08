@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{PhysicalAddress, rsp_vector::VectorUnit, sp_memory::SpLocalMemory};
+use crate::{
+    ExecutionExit, GuestTime, PhysicalAddress, rsp_vector::VectorUnit, sp_dma::SpDma,
+    sp_memory::SpLocalMemory,
+};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -8,7 +11,25 @@ pub enum RspExit {
     Halted,
     Break,
     BudgetExhausted,
-    UnsupportedInstruction { pc: u16, word: u32 },
+    UnsupportedInstruction {
+        pc: u16,
+        word: u32,
+    },
+    /// An MTC0 to the DPC submitted commands whose RDRAM effects the host must
+    /// apply with `Machine::complete_rdp`. The MTC0 has retired.
+    RdpOutputPending,
+}
+
+/// The DPC registers as the RSP reaches them through COP0 $c8–$c15 (N64brew
+/// Reality Display Processor/Interface rev. 5765). Register offsets are the CPU's, 0x00–0x1c.
+pub(crate) trait DpcPort {
+    /// `None` for a register read this machine does not support.
+    fn read(&mut self, register: u32) -> Option<u32>;
+    /// `false`, with no effect, for an unsupported write. XBUS transfers fetch
+    /// from `dmem`.
+    fn write(&mut self, register: u32, value: u32, dmem: &SpLocalMemory) -> bool;
+    /// Whether a submission's RDRAM effects await the host.
+    fn output_pending(&self) -> bool;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -17,15 +38,32 @@ pub struct RspRunReport {
     pub retired: u64,
 }
 
+#[derive(Clone, Copy)]
+enum ExecutionClock {
+    Manual,
+    CpuRetirement { tick_pending: bool },
+}
+
+#[derive(Clone, Copy)]
+struct UnsupportedInstruction {
+    pc: u16,
+    word: u32,
+}
+
 #[derive(Clone)]
 pub(crate) struct Rsp {
     memory: SpLocalMemory,
+    dma: SpDma,
+    clock: ExecutionClock,
     pc: u16,
     resume_pc: Option<u16>,
     registers: [u32; 32],
     vector: VectorUnit,
     halted: bool,
     broke: bool,
+    interrupt_on_break: bool,
+    single_step: bool,
+    interrupt_pending: bool,
     signals: u8,
     semaphore: bool,
 }
@@ -34,12 +72,17 @@ impl Default for Rsp {
     fn default() -> Self {
         Self {
             memory: SpLocalMemory::default(),
+            dma: SpDma::default(),
+            clock: ExecutionClock::Manual,
             pc: 0,
             resume_pc: None,
             registers: [0; 32],
             vector: VectorUnit::default(),
             halted: true,
             broke: false,
+            interrupt_on_break: false,
+            single_step: false,
+            interrupt_pending: false,
             signals: 0,
             semaphore: false,
         }
@@ -50,9 +93,19 @@ impl Rsp {
     const PC_MASK: u16 = 0x0ffc;
     // Eight clear/set pairs in SP_STATUS writes, starting with signal 0.
     const SIGNAL_COMMANDS: u32 = 0xffff << 9;
+    const IRQ_COMMANDS: u32 = 0x198;
+    const STEP_COMMANDS: u32 = 0x60;
+    const STATUS_COMMANDS: u32 =
+        Self::SIGNAL_COMMANDS | Self::IRQ_COMMANDS | Self::STEP_COMMANDS | 7;
+    const SP_REGISTER_BASE: u32 = 0x0404_0000;
     const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
     const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
     const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
+
+    /// SP local memory, which the DPC reads over XBUS.
+    pub(crate) fn local_memory(&self) -> &SpLocalMemory {
+        &self.memory
+    }
 
     pub(crate) fn read_local_word(&self, address: PhysicalAddress) -> Option<u32> {
         self.halted
@@ -65,10 +118,45 @@ impl Rsp {
     }
 
     fn status(&self) -> u16 {
-        u16::from(self.halted) | (u16::from(self.broke) << 1) | (u16::from(self.signals) << 7)
+        u16::from(self.halted)
+            | (u16::from(self.broke) << 1)
+            | self.dma.status()
+            | (u16::from(self.single_step) << 5)
+            | (u16::from(self.interrupt_on_break) << 6)
+            | (u16::from(self.signals) << 7)
     }
 
-    fn write_signals(&mut self, commands: u32) {
+    pub(crate) fn interrupt_pending(&self) -> bool {
+        self.interrupt_pending
+    }
+
+    fn write_status(&mut self, commands: u32) -> bool {
+        if commands & !Self::STATUS_COMMANDS != 0 {
+            return false;
+        }
+        match commands & 3 {
+            1 => self.halted = false,
+            2 => self.halted = true,
+            _ => {}
+        }
+        if commands & 4 != 0 {
+            self.broke = false;
+        }
+        match commands & 0x18 {
+            0x08 => self.interrupt_pending = false,
+            0x10 => self.interrupt_pending = true,
+            _ => {}
+        }
+        match commands & Self::STEP_COMMANDS {
+            0x20 => self.single_step = false,
+            0x40 => self.single_step = true,
+            _ => {}
+        }
+        match commands & 0x180 {
+            0x080 => self.interrupt_on_break = false,
+            0x100 => self.interrupt_on_break = true,
+            _ => {}
+        }
         for signal in 0..8 {
             let pair = (commands >> (9 + 2 * signal)) & 3;
             match pair {
@@ -77,45 +165,109 @@ impl Rsp {
                 _ => {}
             }
         }
+        true
     }
 
     fn read_semaphore(&mut self) -> u32 {
         u32::from(std::mem::replace(&mut self.semaphore, true))
     }
 
-    pub(crate) fn read_reg(&mut self, address: PhysicalAddress) -> Option<u32> {
-        match address {
-            Self::SP_STATUS => Some(u32::from(self.status())),
-            Self::SP_SEMAPHORE => Some(self.read_semaphore()),
-            Self::SP_PC if self.halted => Some(u32::from(self.pc)),
+    pub(crate) fn register_address(physical: PhysicalAddress) -> Option<PhysicalAddress> {
+        let offset = physical.0 & 0x1c;
+        match physical.0 {
+            0x0404_0000..=0x0407_ffff => Some(PhysicalAddress(Self::SP_REGISTER_BASE + offset)),
+            0x0408_0000..=0x040b_ffff if offset == 0 => Some(Self::SP_PC),
             _ => None,
         }
     }
 
-    pub(crate) fn write_reg(&mut self, address: PhysicalAddress, value: u32) -> bool {
+    pub(crate) fn read_reg(&mut self, physical: PhysicalAddress) -> Option<u32> {
+        let address = Self::register_address(physical)?;
         match address {
-            Self::SP_STATUS if value & !(Self::SIGNAL_COMMANDS | 7) == 0 => {
-                match value & 3 {
-                    1 => self.halted = false,
-                    2 => self.halted = true,
-                    _ => {}
-                }
-                if value & 4 != 0 {
-                    self.broke = false;
-                }
-                self.write_signals(value);
-            }
+            Self::SP_STATUS => Some(u32::from(self.status())),
+            Self::SP_SEMAPHORE => Some(self.read_semaphore()),
+            Self::SP_PC if self.halted => Some(u32::from(self.pc)),
+            _ => self
+                .dma
+                .read(address.0.wrapping_sub(Self::SP_REGISTER_BASE)),
+        }
+    }
+
+    pub(crate) fn write_reg(&mut self, physical: PhysicalAddress, value: u32) -> bool {
+        let Some(address) = Self::register_address(physical) else {
+            return false;
+        };
+        match address {
+            Self::SP_STATUS => return self.write_status(value),
             Self::SP_SEMAPHORE => self.semaphore = false,
             Self::SP_PC if self.halted => {
                 self.pc = value as u16 & Self::PC_MASK;
                 self.resume_pc = None;
             }
-            _ => return false,
+            _ => {
+                return self
+                    .dma
+                    .write(address.0.wrapping_sub(Self::SP_REGISTER_BASE), value);
+            }
         }
         true
     }
 
-    pub(crate) fn run(&mut self, budget: u64) -> RspRunReport {
+    pub(crate) fn advance_dma(&mut self, dram: &mut [u8], layout: crate::ri::RdramMap) {
+        self.dma.advance(&mut self.memory, dram, layout);
+    }
+
+    pub(crate) fn enable_cpu_clock(&mut self) {
+        self.clock = ExecutionClock::CpuRetirement {
+            tick_pending: false,
+        };
+    }
+
+    pub(crate) fn advance_cpu_clock(
+        &mut self,
+        time: GuestTime,
+        dpc: &mut dyn DpcPort,
+    ) -> Result<(), ExecutionExit> {
+        // Two RSP ticks per three nominal CPU clocks, rounded down.
+        if !self.halted
+            && matches!(self.clock, ExecutionClock::CpuRetirement { .. })
+            && time.retired() % 3 != 1
+        {
+            return self.cpu_clock_tick(dpc);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn retry_cpu_clock_tick(
+        &mut self,
+        dpc: &mut dyn DpcPort,
+    ) -> Result<(), ExecutionExit> {
+        if matches!(
+            self.clock,
+            ExecutionClock::CpuRetirement { tick_pending: true }
+        ) {
+            return self.cpu_clock_tick(dpc);
+        }
+        Ok(())
+    }
+
+    fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
+        let result = self.step(dpc);
+        self.clock = ExecutionClock::CpuRetirement {
+            tick_pending: result.is_err(),
+        };
+        result
+            .map(|_| ())
+            .map_err(|UnsupportedInstruction { pc, word }| {
+                ExecutionExit::RspUnsupportedInstruction { pc, word }
+            })
+    }
+
+    pub(crate) fn manually_clocked(&self) -> bool {
+        matches!(self.clock, ExecutionClock::Manual)
+    }
+
+    pub(crate) fn run(&mut self, budget: u64, dpc: &mut dyn DpcPort) -> RspRunReport {
         if self.halted {
             return RspRunReport {
                 exit: RspExit::Halted,
@@ -123,7 +275,20 @@ impl Rsp {
             };
         }
         for retired in 0..budget {
-            match self.step() {
+            let step = self.step(dpc);
+            if step.is_ok() && dpc.output_pending() {
+                return RspRunReport {
+                    exit: RspExit::RdpOutputPending,
+                    retired: retired + 1,
+                };
+            }
+            match step {
+                Ok(false) if self.halted => {
+                    return RspRunReport {
+                        exit: RspExit::Halted,
+                        retired: retired + 1,
+                    };
+                }
                 Ok(false) => {}
                 Ok(true) => {
                     return RspRunReport {
@@ -131,7 +296,12 @@ impl Rsp {
                         retired: retired + 1,
                     };
                 }
-                Err(exit) => return RspRunReport { exit, retired },
+                Err(UnsupportedInstruction { pc, word }) => {
+                    return RspRunReport {
+                        exit: RspExit::UnsupportedInstruction { pc, word },
+                        retired,
+                    };
+                }
             }
         }
         RspRunReport {
@@ -140,11 +310,15 @@ impl Rsp {
         }
     }
 
-    fn step(&mut self) -> Result<bool, RspExit> {
+    fn step(&mut self, dpc: &mut dyn DpcPort) -> Result<bool, UnsupportedInstruction> {
         let pc = self.pc;
         let word = self.memory.instruction(pc);
-        let unsupported = RspExit::UnsupportedInstruction { pc, word };
+        let unsupported = UnsupportedInstruction { pc, word };
         let opcode = word >> 26;
+        if self.single_step && matches!(opcode, 1 | 4..=7) {
+            // Conditional branches can choose the wrong path in hardware SSTEP.
+            return Err(unsupported);
+        }
         let rs = ((word >> 21) & 31) as usize;
         let rt = ((word >> 16) & 31) as usize;
         let left = self.registers[rs];
@@ -162,17 +336,10 @@ impl Rsp {
             0 => {
                 let rd = ((word >> 11) & 31) as usize;
                 match word & 63 {
-                    0x08 if self.resume_pc.is_none()
-                        && word & 0x001f_ffc0 == 0
-                        && left & 3 == 0 =>
-                    {
+                    0x08 if self.resume_pc.is_none() && word & 0x001f_ffc0 == 0 => {
                         next_slot = Some(left as u16 & Self::PC_MASK);
                     }
-                    0x09 if self.resume_pc.is_none()
-                        && word & 0x001f_07c0 == 0
-                        && rd != rs
-                        && left & 3 == 0 =>
-                    {
+                    0x09 if self.resume_pc.is_none() && word & 0x001f_07c0 == 0 => {
                         next_slot = Some(left as u16 & Self::PC_MASK);
                         self.write_register(rd, u32::from(link_pc));
                     }
@@ -209,7 +376,7 @@ impl Rsp {
                 };
                 next_slot = Some(resume & Self::PC_MASK);
             }
-            9 => self.write_register(rt, left.wrapping_add_signed(offset)),
+            8 | 9 => self.write_register(rt, left.wrapping_add_signed(offset)),
             0x0a => self.write_register(rt, u32::from((left as i32) < offset)),
             0x0b => self.write_register(rt, u32::from(left < offset as u32)),
             0x0c => self.write_register(rt, left & immediate),
@@ -217,13 +384,38 @@ impl Rsp {
             0x0e => self.write_register(rt, left ^ immediate),
             0x0f if rs == 0 => self.write_register(rt, immediate << 16),
             0x10 if word & 0x7ff == 0 => match ((word >> 11) & 31, rs) {
-                (4, 0) => self.write_register(rt, u32::from(self.status())),
-                (4, 4) if right & !Self::SIGNAL_COMMANDS == 0 => self.write_signals(right),
-                (7, 0) => {
-                    let value = self.read_semaphore();
+                // In SSTEP the delayed COP0 writeback is lost. MFC0 observes
+                // the sequential IMEM word index instead of the register.
+                (0..=7, 0) if self.single_step => {
+                    // The anomalous readback is unqualified at the IMEM wrap.
+                    if pc == Self::PC_MASK {
+                        return Err(unsupported);
+                    }
+                    self.write_register(rt, u32::from(slot_pc) / 4);
+                }
+                (0..=7, 4) if self.single_step => {}
+                (register @ 0..=7, 0) => {
+                    let address = PhysicalAddress(Self::SP_REGISTER_BASE + 4 * register);
+                    let value = self.read_reg(address).expect("covered RSP COP0 read");
                     self.write_register(rt, value);
                 }
-                (7, 4) => self.semaphore = false,
+                (register @ 0..=7, 4) => {
+                    let address = PhysicalAddress(Self::SP_REGISTER_BASE + 4 * register);
+                    if !self.write_reg(address, right) {
+                        return Err(unsupported);
+                    }
+                }
+                // $c8–$c15 are the DPC registers in CPU order. A single-stepped
+                // DPC move is unqualified.
+                (register @ 8..=15, 0) if !self.single_step => {
+                    let value = dpc.read(4 * (register - 8)).ok_or(unsupported)?;
+                    self.write_register(rt, value);
+                }
+                (register @ 8..=15, 4) if !self.single_step => {
+                    if !dpc.write(4 * (register - 8), right, &self.memory) {
+                        return Err(unsupported);
+                    }
+                }
                 _ => return Err(unsupported),
             },
             0x12 if rs & 16 != 0 => {
@@ -252,7 +444,9 @@ impl Rsp {
                 rt,
                 i16::from_be_bytes(self.memory.read_dmem(address)) as i32 as u32,
             ),
-            0x23 => self.write_register(rt, u32::from_be_bytes(self.memory.read_dmem(address))),
+            0x23 | 0x27 => {
+                self.write_register(rt, u32::from_be_bytes(self.memory.read_dmem(address)));
+            }
             0x24 => {
                 self.write_register(rt, u8::from_be_bytes(self.memory.read_dmem(address)).into())
             }
@@ -270,7 +464,7 @@ impl Rsp {
                 let offset = ((word << 25) as i32) >> 25; // signed seven-bit displacement
                 let width = match subtype {
                     0..=3 => 1usize << subtype,
-                    4 | 5 | 8 | 10 => 16,
+                    4 | 5 | 8 | 10 | 11 => 16,
                     6 | 7 => 8,
                     _ => return Err(unsupported),
                 };
@@ -320,6 +514,14 @@ impl Rsp {
                         self.vector
                             .store_whole(&mut self.memory, rt, element, address);
                     }
+                    (0x32, 11) => {
+                        self.vector
+                            .load_transposed(&self.memory, rt, element, address);
+                    }
+                    (0x3a, 11) => {
+                        self.vector
+                            .store_transposed(&mut self.memory, rt, element, address);
+                    }
                     _ => return Err(unsupported),
                 }
             }
@@ -328,9 +530,10 @@ impl Rsp {
 
         self.pc = self.resume_pc.unwrap_or(slot_pc);
         self.resume_pc = next_slot;
+        self.halted |= self.single_step || broke;
         if broke {
-            self.halted = true;
             self.broke = true;
+            self.interrupt_pending |= self.interrupt_on_break;
         }
         Ok(broke)
     }
@@ -346,8 +549,8 @@ impl Rsp {
             0x04 if shift == 0 => right << shift_register,
             0x06 if shift == 0 => right >> shift_register,
             0x07 if shift == 0 => ((right as i32) >> shift_register) as u32,
-            0x21 if shift == 0 => left.wrapping_add(right),
-            0x23 if shift == 0 => left.wrapping_sub(right),
+            0x20 | 0x21 if shift == 0 => left.wrapping_add(right),
+            0x22 | 0x23 if shift == 0 => left.wrapping_sub(right),
             0x24 if shift == 0 => left & right,
             0x25 if shift == 0 => left | right,
             0x26 if shift == 0 => left ^ right,
@@ -378,5 +581,13 @@ impl Rsp {
             hash.update(pc.to_be_bytes());
         }
         self.vector.hash_state(hash);
+        self.dma.hash_state(hash);
+        if self.interrupt_pending {
+            hash.update(b"SPIR\0");
+        }
+        if let ExecutionClock::CpuRetirement { tick_pending } = self.clock {
+            hash.update(b"SPCK\0");
+            hash.update([u8::from(tick_pending)]);
+        }
     }
 }

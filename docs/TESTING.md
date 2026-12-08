@@ -137,6 +137,14 @@ repeat the same mistaken assumption; different model names do not supply an
 independent oracle. If sources conflict, preserve the disagreement and qualify the
 claim instead of treating the most convenient result as hardware truth.
 
+`pinch64 cartridge boot --engine integer-ir` selects the executable integer IR
+for covered instructions and uses reference execution for other words. The
+result reports the retired instruction count for each path. A reference fallback
+that faults before retirement only contributes its normal stop reason. Compare
+both modes using the same image and stop boundary. Directed tests additionally
+check independently encoded operands and results, event delivery before a live
+delay slot, and exact continuation after switching engines on restore.
+
 Do not compute expected results with the production implementation or duplicate
 its algorithm in a test. Small explicit examples, independent golden values, and
 algebraic/invariant properties can each be useful. Property generation and fuzzing
@@ -264,6 +272,109 @@ host behavior. Check the headless dependency boundary when the graph can affect
 it, and exercise a selected compatible integration before building substantial
 code around it. Expand combinations only for a concrete risk or existing gate.
 See [dependency updates](DEPENDENCIES.md#updates-and-verification).
+
+## Cold cartridge boot diagnostic
+
+Run the repository's redistributable libdragon IPL3 through the reference core
+and stop after it requests the SP DMA IMEM clear.
+
+```sh
+cargo run --locked -p pinch64-headless -- cartridge boot \
+  crates/pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64 \
+  --instruction-budget 4000 --stop-at 0xFFFFFFFFA40003D4 --format json
+```
+
+The command starts at the authenticated CIC-6102/7101 IPL2 handoff. It
+reports the normalized cartridge SHA-256, stop reason, final virtual PC,
+retirement count and machine digest. For this fixture the requested stop
+is reached after 2,413 guest instructions in each of the three supported
+dump byte orders. The earlier stop at `0xFFFFFFFFA40003B0` still reaches
+the first busy poll after 2,404. The authored `sp_dma` guest tests separately
+qualify transfer completion and pending-state replay. With `--stop-at`, a
+successful run reaches the requested
+PC within the budget. With the PC omitted, using the full budget is a
+successful bounded run. An unsupported access, another execution fault
+or an IPL3 authentication error exits with status 1. The command records
+the execution prefix for the supplied image and budget. Gameplay
+qualification uses separate full-machine evidence.
+
+The native test `production_ipl3_loads_and_executes_a_big_endian_mips_elf`
+uses the pinned production IPL3 with an authored single-segment ELF.
+The ELF entry differs from both the cartridge header entry and the start
+of the segment. The test checks the loaded bytes and the guest's executed
+RAM store.
+
+```sh
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  production_ipl3_loads_and_executes_a_big_endian_mips_elf
+```
+
+The native test `production_ipl3_guest_uses_the_destination_audio_clock`
+boots the same authored ELF from NTSC and PAL destination headers. The guest
+queues two PCM frames. The test checks each region's first two nominal DAC
+boundaries, the PCM data and replay from the pending buffer.
+
+```sh
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  production_ipl3_guest_uses_the_destination_audio_clock
+```
+
+`production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai`
+also starts from the production IPL3. Its guest loads authored microcode
+into IMEM via SP DMA. The microcode creates both stereo frames in DMEM
+and sends them back to RDRAM through SP DMA. The CPU queues the result
+through AI. The test verifies the RAM transfer, the NTSC DAC boundaries
+at 124 and 247 nominal retirements, and fresh-machine replay from
+snapshots taken after releasing the RSP and after queuing AI.
+
+```sh
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai
+```
+
+The SRAM cold-restart cases boot an authored compatibility payload with
+the declared 32-KiB board, 96-KiB banked board, or 128-KiB contiguous
+board. The guest reads and fills blank SRAM through PI. The banked case
+uses the third window at `0x08080000`. The contiguous case uses
+`0x08010000`. Both addresses map to raw byte offset 65,536 in the
+respective save. A fresh authenticated machine imports the caller's
+committed bytes and reads the record through the same DMA path without
+repeating the write.
+
+```sh
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  authentic_cartridge_guest_reads_committed_sram_after_cold_restart
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  authentic_cartridge_guest_reads_third_sram_bank_after_cold_restart
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  authentic_cartridge_guest_reads_contiguous_sram_after_cold_restart
+```
+
+The native test `production_ipl3_guest_reads_programmed_flashram_after_cold_restart`
+boots the production IPL3 with an authored ELF that programs the declared
+byte-addressed FlashRAM. The guest observes busy and completion status and
+programs only the selected record bytes. A fresh authenticated launch
+imports the caller's committed contents, recovers the record through PI and
+skips programming.
+
+```sh
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  production_ipl3_guest_reads_programmed_flashram_after_cold_restart
+```
+
+The native tests for EEPROM cold restart boot the production IPL3 with
+an authored ELF for each declared capacity, 4 Kibit and 16 Kibit. The
+guest reads and programs the final block through SI/Joybus, checks the
+device ID and polls EEPROM status to completion. A fresh authenticated
+launch imports the caller's committed bytes, reads the record through SI
+and skips programming.
+
+```sh
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  production_ipl3_guest_reads_programmed_eeprom_after_cold_restart
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  production_ipl3_guest_reads_programmed_16_kibit_eeprom_after_cold_restart
+```
 
 ## Performance and automatic quality
 

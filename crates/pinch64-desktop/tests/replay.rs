@@ -3,11 +3,13 @@
 //! M1-05: one recorded input sequence replayed through both PC adapters, the
 //! desktop binary (through SDL's offscreen video and dummy audio drivers) and the
 //! libretro core (through its C entry points, driven here as a frontend would).
+//! The Android adapter's JNI-free [`pinch64_android::Instance`] (M1-04) replays
+//! it too, on this host: this covers its adapter logic, not Android.
 //!
 //! Each adapter writes a trace in `pinch64-host`'s format: per guest field, the
 //! canonical state digest, the new scanout's pixels and the delivered PCM. The
 //! traces must agree field by field, from a fresh load and after restoring state
-//! saved by either adapter into either adapter. The fixture README
+//! saved by any adapter into any other. The fixture README
 //! (cases/m1-input-video-audio/README.md), not a run, gives the images and the
 //! PCM the trace must contain.
 
@@ -311,6 +313,36 @@ fn libretro(script: &script::Script, steps: &[Step]) -> Libretro {
     result
 }
 
+/// Drive the Android adapter's instance with the script's input over fields
+/// `from..to`, after restoring `state` when given (saved before field `from`).
+/// Returns the trace and the state saved before `save_at`, if reached.
+fn android(
+    script: &script::Script,
+    state: Option<&[u8]>,
+    from: u64,
+    to: u64,
+    save_at: Option<u64>,
+) -> (String, Option<Vec<u8>>) {
+    let mut instance = pinch64_android::Instance::load(PROGRAM).unwrap();
+    if let Some(state) = state {
+        instance.restore_state(state).unwrap();
+    }
+    let mut trace = String::new();
+    let mut saved = None;
+    for field in from..to {
+        if save_at == Some(field) {
+            saved = Some(instance.save_state());
+        }
+        assert!(!matches!(
+            instance.run_field(script.state_at(field)),
+            pinch64_android::Field::Halted(_)
+        ));
+        trace.push_str(&instance.trace_line(field));
+        trace.push('\n');
+    }
+    (trace, saved)
+}
+
 /// The README framebuffer with the given top-left frame colour, as presented
 /// XRGB8888 (5-to-8-bit expansion by bit replication).
 fn readme_image(top_left: (u8, u8, u8)) -> String {
@@ -330,9 +362,9 @@ fn readme_image(top_left: (u8, u8, u8)) -> String {
 }
 
 #[test]
-fn a_recorded_sequence_replays_identically_through_both_adapters() {
+fn a_recorded_sequence_replays_identically_through_every_adapter() {
     // Record the fixture's input through the desktop adapter, then replay the
-    // recording (which names the program and a fresh start) through both.
+    // recording (which names the program and a fresh start) through each.
     let hand = scratch("hand.script");
     std::fs::write(&hand, INPUT).unwrap();
     let recorded = scratch("recorded.script");
@@ -365,6 +397,8 @@ fn a_recorded_sequence_replays_identically_through_both_adapters() {
     let script = script::Script::parse(&recording).unwrap();
     let core = libretro(&script, &[Step::Run(FIELDS)]);
     assert_same(&replayed, &core.trace, "desktop vs libretro");
+    let (android_trace, _) = android(&script, None, 0, FIELDS, None);
+    assert_same(&replayed, &android_trace, "desktop vs Android adapter");
 
     // Independent anchors: the presented images are the README's frame-0
     // picture, then its frame-1 picture; the PCM is its square wave in order.
@@ -390,7 +424,7 @@ fn a_recorded_sequence_replays_identically_through_both_adapters() {
 }
 
 #[test]
-fn state_saved_by_either_adapter_continues_identically_in_both() {
+fn state_saved_by_any_adapter_continues_identically_in_every_adapter() {
     let hand = scratch("split.script");
     std::fs::write(&hand, INPUT).unwrap();
     let script = script::Script::parse(INPUT).unwrap();
@@ -427,6 +461,16 @@ fn state_saved_by_either_adapter_continues_identically_in_both() {
             .all(|&b| b == 0)
     );
 
+    // The Android adapter: uninterrupted, and saving the same state.
+    let (android_whole, android_state) = android(&script, None, 0, FIELDS, Some(SPLIT));
+    assert_same(
+        &whole,
+        &android_whole,
+        "desktop vs Android adapter, uninterrupted",
+    );
+    let android_state = android_state.unwrap();
+    assert_eq!(android_state, desktop_state);
+
     let again = libretro(
         &script,
         &[
@@ -451,6 +495,12 @@ fn state_saved_by_either_adapter_continues_identically_in_both() {
             &core.trace,
             &continuation,
             &format!("{from} state in libretro"),
+        );
+        let (resumed, _) = android(&script, Some(state), SPLIT, FIELDS, None);
+        assert_same(
+            &resumed,
+            &continuation,
+            &format!("{from} state in the Android adapter"),
         );
 
         let file = scratch(&format!("{from}-copy.state"));
@@ -483,15 +533,9 @@ fn a_state_save_the_run_does_not_reach_is_an_error() {
     let state = scratch("unreached.state");
     let _ = std::fs::remove_file(&state);
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
-            .env("SDL_VIDEO_DRIVER", "offscreen")
-            .env("SDL_AUDIO_DRIVER", "dummy")
-            .args(["--scale", "1", "--no-pacing", "--state"])
-            .arg(&state)
-            .args(args)
-            .arg(program_path())
-            .output()
-            .unwrap()
+        let mut all = vec!["--state".as_ref(), state.as_os_str()];
+        all.extend(args.iter().map(std::ffi::OsStr::new));
+        run_desktop(&all)
     };
     // Beyond the last field run: the boundary before field 5 is never reached.
     let output = run(&["--frames", "4", "--save-state-at", "5"]);
@@ -536,4 +580,89 @@ fn a_state_save_the_run_does_not_reach_is_an_error() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// Runs the desktop binary on the fixture with SDL's offscreen video and
+/// dummy audio.
+fn run_desktop(args: &[&std::ffi::OsStr]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+        .env("SDL_VIDEO_DRIVER", "offscreen")
+        .env("SDL_AUDIO_DRIVER", "dummy")
+        .args(["--scale", "1", "--no-pacing"])
+        .args(args)
+        .arg(program_path())
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_state_saved_through_a_symlink_replaces_the_file_it_names() {
+    let target = scratch("linked-target.state");
+    let link = scratch("linked.state");
+    let plain = scratch("unlinked.state");
+    let _ = std::fs::remove_file(&link);
+    std::fs::write(&target, b"an older state").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    for state in [&link, &plain] {
+        let output = run_desktop(&[
+            "--frames".as_ref(),
+            "2".as_ref(),
+            "--save-state-at".as_ref(),
+            "2".as_ref(),
+            "--state".as_ref(),
+            state.as_os_str(),
+        ]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    // The same field's state, saved without a link.
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        std::fs::read(&plain).unwrap()
+    );
+    assert!(!target.with_added_extension("partial").exists());
+    assert!(!link.with_added_extension("partial").exists());
+}
+
+#[test]
+fn a_failed_state_write_leaves_no_temporary_file() {
+    // A directory cannot be replaced by the saved file.
+    let state = scratch("directory.state");
+    std::fs::create_dir_all(&state).unwrap();
+    let output = run_desktop(&[
+        "--frames".as_ref(),
+        "1".as_ref(),
+        "--save-state-at".as_ref(),
+        "1".as_ref(),
+        "--state".as_ref(),
+        state.as_os_str(),
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("cannot save state"), "{stderr}");
+    assert!(state.is_dir());
+    assert!(!state.with_added_extension("partial").exists());
+}
+
+#[test]
+fn an_empty_replay_names_the_screenshot_it_did_not_take() {
+    let script = scratch("empty.script");
+    std::fs::write(&script, "end 0\n").unwrap();
+    let shot = scratch("empty.bmp");
+    let _ = std::fs::remove_file(&shot);
+    let output = run_desktop(&[
+        "--input".as_ref(),
+        script.as_os_str(),
+        "--screenshot".as_ref(),
+        shot.as_os_str(),
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("no screenshot was taken"), "{stderr}");
+    assert!(!shot.exists());
 }

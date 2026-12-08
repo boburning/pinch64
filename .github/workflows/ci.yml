@@ -38,6 +38,13 @@ jobs:
         run: git diff-tree --check "$(git hash-object -t tree /dev/null)" HEAD
       - name: Parse dependency configuration
         run: python3 -m json.tool renovate.json > /dev/null
+      - name: Prefer the Ubuntu package archive
+        # Update the existing entry to preserve APT's fallback to other mirrors.
+        shell: bash
+        run: |
+          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
+            sudo sed -Ei 's@^(https://archive\.ubuntu\.com/ubuntu/[[:blank:]]+)priority:[0-9]+([[:blank:]]|$)@\1priority:0\2@' /etc/apt/apt-mirrors.txt
+          fi
       - name: Install a Vulkan loader and Mesa lavapipe for the RDP fixtures
         shell: bash
         run: |
