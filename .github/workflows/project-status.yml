@@ -23,7 +23,7 @@ jobs:
     # A closure can race with a status run that has already read a label the
     # issue no longer has, so even a label-free closure must reconcile.
     if: github.event.action == 'closed' || startsWith(github.event.label.name, 'status:')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     # PROJECT_TOKEN lives in this environment, which only main may use, so
     # workflows on other branches cannot read it.
