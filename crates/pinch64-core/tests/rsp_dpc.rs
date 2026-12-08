@@ -159,8 +159,8 @@ fn the_rsp_submits_an_xbus_list_through_its_dpc_registers() {
     assert_eq!(cpu.register(4), Some(0x110), "CURRENT equals END");
     assert_eq!(
         cpu.register(5),
-        Some(1),
-        "only XBUS remains after SYNC_FULL"
+        Some(0x81),
+        "only CBUF_READY and XBUS remain after SYNC_FULL"
     );
     assert_eq!(cpu.register(6).unwrap() & 1 << 5, 1 << 5, "MI DP");
 }
@@ -171,8 +171,8 @@ fn unsupported_rsp_dpc_moves_stop_before_effects() {
         // DPC_CLOCK and the busy counters need cycle timing.
         vec![mfc0(3, 12)],
         vec![mfc0(3, 15)],
-        // SET_FLUSH has no qualified behavior.
-        set(11, 1 << 5).to_vec(),
+        // What FLUSH does to a transfer is not qualified.
+        [set(11, 1 << 5), set(8, 0x100), set(9, 0x100)].concat(),
         // A transfer ending before its start is undocumented.
         [set(8, 0x108), set(9, 0x100)].concat(),
     ];

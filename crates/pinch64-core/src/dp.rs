@@ -4,22 +4,35 @@
 //!
 //! Register behavior follows N64brew "Reality Display Processor/Interface",
 //! revision 5765 (<https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765>).
-//! Writing DPC_START latches a pending start. Writing DPC_END either extends the
-//! current or last transfer (no start pending), starts the pending transfer (idle),
+//! Writing DPC_START latches a pending start; further writes while it is pending
+//! are ignored. Writing DPC_END either extends the current or last transfer (no
+//! start pending), starts the pending transfer (none running, even under FREEZE),
 //! or marks the end pending behind the running one. DPC_CURRENT follows the fetch
 //! and equals DPC_END once a transfer finishes. FREEZE suspends the DMA without
 //! blocking register writes. Command lengths follow N64brew "Reality Display
 //! Processor/Commands", revision 5947, as in the `pinch64-rdp` fixtures.
 //!
+//! The pinned nemu64-test RDP cases
+//! (<https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rdp/mod.rs>)
+//! fix what the interface page leaves open: a second START while START_VALID is
+//! ignored, END under FREEZE still starts the pending transfer (START_VALID clears,
+//! END_VALID stays clear, CURRENT = START), a started transfer reads CBUF_READY,
+//! PIPE_BUSY and START_GCLK, and SYNC_FULL leaves CBUF_READY alone.
+//!
 //! Timing model: command DMA and execution take no guest time. A transfer runs to
 //! its end within the register write that allows it, and a SYNC_FULL raises the MI
 //! DP interrupt at that same boundary. This is a modeling simplification, not a
-//! hardware timing claim. PIPE_BUSY follows its documented span (from the start of
-//! a transfer, even an empty one, until SYNC_FULL). The per-command and DMA activity bits
-//! (GCLK, TMEM_BUSY, CMD_BUSY, CBUF_READY, DMA_BUSY) read 0 because the modeled
-//! work has already finished. Counter reads, writes to DPC_CURRENT or the counters,
-//! SET_FLUSH, simultaneous set/clear requests, and an END below CURRENT (incremental)
-//! or below START (new transfer) have no qualified behavior and stop as unsupported
+//! hardware timing claim. PIPE_BUSY and START_GCLK span from the start of a
+//! transfer, even an empty one, until SYNC_FULL. CBUF_READY reads 1. The
+//! per-command and DMA activity bits (TMEM_BUSY, CMD_BUSY, DMA_BUSY) read 0 because
+//! the modeled work has already finished. FLUSH is a status flag set and cleared by
+//! its write bits; what it does to a transfer is not qualified, so a write that
+//! would start, extend or leave unfetched a transfer while FLUSH is set stops as
+//! unsupported. Reading DPC_CURRENT or DPC_STATUS while FREEZE holds an unfetched
+//! transfer also stops: hardware may fetch ahead of execution there, and how far
+//! is not qualified. Counter reads, writes to DPC_CURRENT or the counters,
+//! simultaneous set/clear requests, and an END below CURRENT (incremental) or below
+//! START (new transfer) have no qualified behavior and stop as unsupported
 //! accesses. Counter clears are accepted without a visible effect.
 //!
 //! Framed commands are captured for the host renderer, like AI PCM capture. The
@@ -175,6 +188,7 @@ pub(crate) struct Dpc {
     cursor: Cursor,
     xbus: bool,
     freeze: bool,
+    flush: bool,
     pipe_busy: bool,
     interrupt: bool,
     /// Words of a command whose remaining doublewords have not been fetched yet.
@@ -215,20 +229,26 @@ impl Dpc {
 
     pub(crate) fn read(&self, register: u32) -> Option<u32> {
         let cursor = &self.cursor;
+        // FREEZE holds a transfer whose fetch-ahead is not qualified.
+        let held = self.freeze && cursor.current < cursor.run_end;
         match register {
             0x00 => Some(cursor.start),
             0x04 => Some(cursor.end),
-            0x08 => Some(cursor.current),
-            0x0c => Some(self.status()),
+            0x08 if !held => Some(cursor.current),
+            0x0c if !held => Some(self.status()),
             // DPC_CLOCK and the busy counters need cycle timing this model lacks.
             _ => None,
         }
     }
 
     fn status(&self) -> u32 {
+        const CBUF_READY: u32 = 1 << 7;
         u32::from(self.xbus)
             | u32::from(self.freeze) << 1
+            | u32::from(self.flush) << 2
+            | u32::from(self.pipe_busy) << 3 // START_GCLK
             | u32::from(self.pipe_busy) << 5
+            | CBUF_READY
             | u32::from(self.cursor.end_pending) << 9
             | u32::from(self.cursor.start_pending) << 10
     }
@@ -245,15 +265,13 @@ impl Dpc {
         submitter: Submitter,
     ) -> bool {
         let mut cursor = self.cursor;
-        let (mut xbus, mut freeze) = (self.xbus, self.freeze);
+        let (mut xbus, mut freeze, mut flush) = (self.xbus, self.freeze, self.flush);
         match register {
+            // A START written while one is pending is ignored.
+            0x00 if cursor.start_pending => return true,
             0x00 => {
                 cursor.start = value & ADDRESS_MASK;
                 cursor.start_pending = true;
-                // A transfer ending before its start is undocumented.
-                if cursor.end_pending && cursor.end < cursor.start {
-                    return false;
-                }
             }
             0x04 => {
                 cursor.end = value & ADDRESS_MASK;
@@ -265,7 +283,7 @@ impl Dpc {
                     cursor.run_end = cursor.end;
                 } else if cursor.end < cursor.start {
                     return false; // as above, for a new transfer
-                } else if cursor.current < cursor.run_end || freeze {
+                } else if cursor.current < cursor.run_end {
                     cursor.end_pending = true;
                 } else {
                     cursor.current = cursor.start;
@@ -275,13 +293,14 @@ impl Dpc {
                 }
             }
             0x0c => {
-                // Bit 5 sets FLUSH, which has no qualified behavior here. Bits 9..6
-                // clear cycle counters that this model does not keep and whose
-                // reads stop as unsupported, so the clears have no visible effect.
-                if value & 0x20 != 0 {
-                    return false;
-                }
-                for (clear, set, bit) in [(1, 2, &mut xbus), (4, 8, &mut freeze)] {
+                // Bits 9..6 clear cycle counters that this model does not keep and
+                // whose reads stop as unsupported, so the clears have no visible
+                // effect.
+                for (clear, set, bit) in [
+                    (1, 2, &mut xbus),
+                    (4, 8, &mut freeze),
+                    (0x10, 0x20, &mut flush),
+                ] {
                     match (value & clear != 0, value & set != 0) {
                         (true, true) => return false,
                         (true, false) => *bit = false,
@@ -289,7 +308,6 @@ impl Dpc {
                         (false, false) => {}
                     }
                 }
-                // Bit 4 clears FLUSH, which this model never sets.
             }
             _ => return false,
         }
@@ -304,6 +322,13 @@ impl Dpc {
                     None => return false,
                 }
             }
+        }
+        // What FLUSH does to a transfer is not qualified.
+        let starts = self.cursor.start_pending && !cursor.start_pending;
+        if flush
+            && (starts || !data.is_empty() || cursor.current < cursor.run_end || cursor.end_pending)
+        {
+            return false;
         }
         let rdram_access = completes_rdram_access(&self.partial, &data);
         if rdram_access && self.output == RdpOutput::Unavailable {
@@ -320,12 +345,13 @@ impl Dpc {
             };
         }
         // PIPE_BUSY becomes 1 as soon as a transfer starts, including an empty one.
-        if self.cursor.start_pending && !cursor.start_pending {
+        if starts {
             self.pipe_busy = true;
         }
         self.cursor = cursor;
         self.xbus = xbus;
         self.freeze = freeze;
+        self.flush = flush;
         for bytes in data {
             self.receive(bytes);
         }
@@ -398,7 +424,7 @@ impl Dpc {
         let c = &self.cursor;
         let host = self.output == RdpOutput::Host;
         if *c == Cursor::default()
-            && !(self.xbus || self.freeze || self.pipe_busy || self.interrupt || host)
+            && !(self.xbus || self.freeze || self.flush || self.pipe_busy || self.interrupt || host)
             && self.partial.is_empty()
             && self.stage == OutputStage::Idle
         {
@@ -416,6 +442,7 @@ impl Dpc {
             self.pipe_busy,
             self.interrupt,
             host,
+            self.flush,
         ];
         let packed = flags
             .iter()
@@ -449,7 +476,7 @@ impl crate::Machine {
             return false;
         };
         let at_reset = dp.cursor == Cursor::default()
-            && !(dp.xbus || dp.freeze || dp.pipe_busy || dp.interrupt)
+            && !(dp.xbus || dp.freeze || dp.flush || dp.pipe_busy || dp.interrupt)
             && dp.stage == OutputStage::Idle
             && dp.partial.is_empty()
             && dp.capture == RdpCapture::default();
