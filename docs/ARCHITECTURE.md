@@ -275,9 +275,15 @@ errors update Context and XContext with the failed address's page
 fields and preserve the configured PTE bases, including on nested
 entry. These effects follow the [pinned VR4300 probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/address_error_exception/mod.rs)
 and are corroborated by [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp).
-NEC §6.4.7 leaves the Context and EntryHi VPN fields undefined. The
-reference retains EntryHi on address errors pending evidence for the
-physical device and updates it for TLB faults as specified.
+NEC §6.4.7 leaves the Context and EntryHi VPN fields undefined. For an
+address error in 64-bit addressing mode, the reference records the fault
+address's region and VPN2 in EntryHi and preserves ASID. The
+[pinned VR4300 64-bit load probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb64/exceptions.rs)
+checks the tag with ASID zero. The pinned ares comparator above also
+shares address capture across access directions and preserves ASID.
+The reference retains the existing 32-bit address-error behavior until
+there is equivalent VR4300 EntryHi evidence. TLB faults update EntryHi in
+both modes as specified.
 
 ErrorEPC initially reads zero in the direct profiles. MTC0 and DMTC0
 write the full register. MFC0 sign-extends its low word and DMFC0 reads
