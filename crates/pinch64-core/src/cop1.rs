@@ -286,6 +286,56 @@ impl Cop1 {
         false
     }
 
+    /// Compute the guest square root and report an enabled FPE.
+    pub(crate) fn square_root(
+        &mut self,
+        destination: usize,
+        source: usize,
+        full: bool,
+        single: bool,
+    ) -> bool {
+        let format = FloatFormat::for_width(single);
+        let bits = format.bits(self.read_doubleword(source, full));
+        self.fcsr &= !Self::CAUSES;
+        if format.unimplemented_input(bits) {
+            self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
+            return true;
+        }
+        let magnitude = bits & !format.sign;
+        let (result, flags) = if format.is_nan(bits) || bits > format.sign {
+            (format.default_nan(), Self::INVALID)
+        } else if magnitude == 0 || magnitude == format.infinity {
+            (bits, 0)
+        } else {
+            let (fraction, bias) = if single { (23, 127) } else { (52, 1023) };
+            let implicit_bit = 1u64 << fraction;
+            let significand = (bits & (implicit_bit - 1)) | implicit_bit;
+            let exponent = (bits >> fraction) as i32 - bias;
+            // Make the exponent even and scale the significand to the square
+            // of the result's units. Binary64 needs at most 106 bits.
+            let radicand = u128::from(significand) << (fraction + (exponent & 1));
+            let root = radicand.isqrt();
+            let remainder = radicand - root * root;
+            let round_up = match self.rounding_mode() {
+                // The squared midpoint is root² + root + 1/4. An integer
+                // radicand cannot land on it, so root is the last lower case.
+                Round::NearestTiesToEven => remainder > root,
+                Round::TowardPositive => remainder != 0,
+                _ => false,
+            };
+            let exponent_bits = ((exponent.div_euclid(2) + bias) as u64) << fraction;
+            // Adding the fraction also carries a rounded significand of 2.0
+            // into the next exponent. Roots of positive normals stay normal.
+            let result = exponent_bits + (root as u64 - implicit_bit) + u64::from(round_up);
+            (result, u32::from(remainder != 0) * Self::INEXACT)
+        };
+        if self.signal_flags(flags) {
+            return true;
+        }
+        self.registers[destination] = result;
+        false
+    }
+
     /// Convert a floating-point operand to a signed word or long.
     pub(crate) fn convert_to_fixed(
         &mut self,

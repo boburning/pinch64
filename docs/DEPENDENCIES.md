@@ -683,6 +683,24 @@ The VR4300 word extraction, signed long source range, and exception
 behavior remain guest policy. The comparison includes full-width
 integer inputs the guest rejects before calling APFloat.
 
+For SQRT.S/D, evaluate [ieee-apsqrt](https://crates.io/crates/ieee-apsqrt/0.1.1) 0.1.1 alongside the standard-library
+u128::isqrt and the pinned SoftFloat comparator. The exact crate
+SHA-256 is `4328941c554aaeea28ca420cd1f10e932fa38874faf8c75e3ed184c64c5c6cec`. Its only dependency is rustc_apfloat. Its accurate
+path uses widened Newton iteration with a hard iteration cap that
+panics on exhaustion. Both that path and the integer approach matched
+all 53,184 pinned SoftFloat normal-input results and Inexact statuses
+across both widths and all four guest rounding modes. The cases cover
+every normal operand exponent at the significand endpoints and
+neighboring values, plus seeded interior inputs.
+
+The core uses u128::isqrt with exact scaling and remainder. Binary64
+needs at most 106 bits. For floor root q the squared midpoint is
+q² + q + 1/4, so an integer radicand has no rounding tie. The remainder
+determines nearest rounding and Inexact, while the guest class checks
+handle NaNs, negative values and subnormal operands. This uses the
+standard library without a new dependency or an iteration cap in the
+core. SoftFloat and ieee-apsqrt stay outside the runtime graph.
+
 ### IPL2 bootcode checksum
 
 The cartridge inspection path adapts the MIT-licensed

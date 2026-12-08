@@ -1215,3 +1215,136 @@ fn precision_conversion_exceptions_keep_the_destination_and_precise_epc() {
         assert_eq!(cpu.register(9), Some(initial));
     }
 }
+
+#[test]
+fn sqrt_rounds_at_both_precisions_and_preserves_exact_special_values() {
+    // Pinned Nemu SqrtS/SqrtD and pinned SoftFloat neighbor comparisons.
+    for (instruction, input, output, inexact) in [
+        (
+            0x4600_0084,
+            0x4000_0000,
+            [0x3fb5_04f3, 0x3fb5_04f3, 0x3fb5_04f4, 0x3fb5_04f3],
+            true,
+        ),
+        (
+            0x4620_0084,
+            0x4000_0000_0000_0000,
+            [
+                0x3ff6_a09e_667f_3bcd,
+                0x3ff6_a09e_667f_3bcc,
+                0x3ff6_a09e_667f_3bcd,
+                0x3ff6_a09e_667f_3bcc,
+            ],
+            true,
+        ),
+        (
+            0x4600_0084,
+            0x7f7f_ffff,
+            [0x5f7f_ffff, 0x5f7f_ffff, 0x5f80_0000, 0x5f7f_ffff],
+            true,
+        ),
+        (
+            0x4620_0084,
+            0x7fef_ffff_ffff_ffff,
+            [
+                0x5fef_ffff_ffff_ffff,
+                0x5fef_ffff_ffff_ffff,
+                0x5ff0_0000_0000_0000,
+                0x5fef_ffff_ffff_ffff,
+            ],
+            true,
+        ),
+        // Pinned Nemu case where a rounded square equals the source even
+        // though the exact square root is inexact.
+        (
+            0x4620_0084,
+            0x56b0_90d8_7381_1c9b,
+            [
+                0x4b50_47cb_2738_c883,
+                0x4b50_47cb_2738_c883,
+                0x4b50_47cb_2738_c884,
+                0x4b50_47cb_2738_c883,
+            ],
+            true,
+        ),
+        (0x4600_0084, 0x0080_0000, [0x2000_0000; 4], false),
+        (
+            0x4620_0084,
+            0x0010_0000_0000_0000,
+            [0x2000_0000_0000_0000; 4],
+            false,
+        ),
+        (0x4600_0084, 0x8000_0000, [0x8000_0000; 4], false),
+        (
+            0x4620_0084,
+            0x7ff0_0000_0000_0000,
+            [0x7ff0_0000_0000_0000; 4],
+            false,
+        ),
+    ] {
+        for (round, output) in output.into_iter().enumerate() {
+            let machine = run_result(instruction, [input, u64::MAX], 0x0080_4040 | round as u32);
+            let cpu = machine.observe_cpu();
+            assert_eq!(
+                cpu.register(9),
+                Some(output),
+                "word {instruction:08x}, input {input:016x}, mode {round}"
+            );
+            assert_eq!(
+                cpu.register(5),
+                Some(0x0080_0040 | round as u64 | if inexact { 0x1004 } else { 0 })
+            );
+        }
+    }
+}
+
+#[test]
+fn sqrt_invalid_result_and_precise_fpe_depend_on_the_guest_input_class() {
+    // Nemu distinguishes historical guest signaling NaNs from quiet
+    // NaNs. Negative radicands (including negative infinity) raise Invalid.
+    for (instruction, input, nan) in [
+        (0x4600_0084, 0xc080_0000, 0x7fbf_ffff),
+        (0x4620_0084, 0xfff0_0000_0000_0000, 0x7ff7_ffff_ffff_ffff),
+        (0x4600_0084, 0x7fc0_0001, 0x7fbf_ffff),
+        (0x4620_0084, 0x7ff8_0000_0000_0001, 0x7ff7_ffff_ffff_ffff),
+    ] {
+        let machine = run_result(instruction, [input, u64::MAX], 0);
+        assert_eq!(machine.observe_cpu().register(9), Some(nan));
+        assert_eq!(machine.observe_cpu().register(5), Some(0x1_0040));
+    }
+    let old_destination = 0x1122_3344_5566_7788;
+    for (word, input, control, cause) in [
+        (0x4600_0084, 0xc080_0000, 0x800, 0x1_0000), // negative, Invalid enabled
+        (0x4620_0084, 0x4000_0000_0000_0000, 0x80, 0x1000), // sqrt(2), Inexact enabled
+        (0x4600_0084, 1, 0x0100_0000, 0x2_0000),     // subnormal, FS set
+        (0x4620_0084, 0x7ff0_0000_0000_0001, 0, 0x2_0000), // quiet guest NaN
+    ] {
+        let mut words = result_program(word, 0x0080_4040 | control);
+        let slot = words.len() - 3;
+        words.insert(slot, 0x1000_0001); // beq zero, zero, +1
+        let mut machine = load(&words, [input, old_destination]);
+        assert_eq!(
+            run(&mut machine, None, slot as u64 + 1).retired,
+            slot as u64 + 1
+        );
+        let before = machine.observe_cpu();
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::FloatingPointExceptionDelivered,
+                retired: 0
+            }
+        );
+        assert_eq!(machine.observe_cpu().pc, VECTOR);
+        assert_eq!(machine.observe_cpu().time, before.time);
+        assert_eq!(run(&mut machine, None, 4).retired, 4);
+        let cpu = machine.observe_cpu();
+        assert_eq!(
+            cpu.register(5),
+            Some(u64::from(0x0080_0040 | control | cause))
+        );
+        assert_eq!(cpu.register(6), Some(0xffff_ffff_8000_003c));
+        assert_eq!(cpu.register(7), Some(ENTRY + 4 * slot as u64));
+        assert_eq!(cpu.register(9), Some(old_destination));
+    }
+}

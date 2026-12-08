@@ -399,6 +399,16 @@ impl Machine {
                 let displacement = i64::from(instruction as i16);
                 return self.conditional_branch(taken, rt & 2 != 0, displacement, unsupported);
             }
+            _ if matches!(instruction & 0xffff_003f, 0x4600_0004 | 0x4620_0004) => {
+                let fd = ((instruction >> 6) & 31) as usize;
+                let single = instruction & 0x0020_0000 == 0;
+                if self.cop1.square_root(fd, fs, full, single) {
+                    return Ok(InstructionFlow::GeneralException {
+                        code: 15,
+                        exit: ExecutionExit::FloatingPointExceptionDelivered,
+                    });
+                }
+            }
             _ if matches!(instruction & 0xffff_003f, 0x4600_0006 | 0x4620_0006) => {
                 let fd = ((instruction >> 6) & 31) as usize;
                 self.cop1.move_register(fd, fs, full);
