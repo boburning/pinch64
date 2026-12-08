@@ -931,7 +931,7 @@ fn fractional_vector_multiply_rounds_and_restores_all_accumulator_slices() {
                 accumulator.map(|lane| lane as u16),
             ];
             for (vector, lanes) in expected_vectors.into_iter().enumerate() {
-                for (pair, lanes) in lanes.chunks_exact(2).enumerate() {
+                for (pair, lanes) in lanes.as_chunks::<2>().0.iter().enumerate() {
                     let word = (u32::from(lanes[0]) << 16) | u32::from(lanes[1]);
                     assert_eq!(
                         cpu.register(readback_registers[4 * vector + pair]),

@@ -364,7 +364,13 @@ difference for VSUBC. VADD and VSUB consume the incoming low VCO bit
 per lane, write a signed saturated destination, preserve the low 16 bits
 of the unsaturated result in the low accumulator, and clear VCO. CFC2
 and CTC2 access VCO through the control register aliases and ignore the
-element field. Other vector flags and arithmetic remain uncovered.
+element field.
+
+VMULF and VMULU round the signed fractional product into all 48 bits
+of each accumulator lane. VMULF saturates the destination to the signed
+16-bit range. VMULU maps negative results to zero and positive overflow
+past the signed range to 0xffff. Both preserve VCO. Other vector flags
+and arithmetic remain uncovered.
 
 LQV/LRV and SQV/SRV share the DMEM byte port and use a signed
 displacement scaled by 16. The transfers select bytes within one
