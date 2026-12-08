@@ -2075,7 +2075,9 @@ ADDIU, ADDU and SUBU, their doubleword forms, and word and doubleword shifts.
 Checked results go through the common precise overflow path. Doubleword
 shifts use the low six bits of a register count or the immediate count with
 the high bit selected by the extended encoding. Restricted doubleword
-shifts take the reference exception path. The IR folds constant operands
+shifts take the reference exception path. Conditional traps use the same
+signed or unsigned comparisons and precise Cause.Tr entry as reference.
+The IR folds constant operands
 and simplifies logical identities and repeated inputs.
 
 Equality and signed-zero branches, including their covered likely and link

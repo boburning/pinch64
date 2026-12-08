@@ -136,6 +136,11 @@ impl Machine {
             used_ir = true;
             match op.execute(&mut self.cpu.gpr, pc) {
                 IntegerEffect::Sequential => Ok(InstructionFlow::Sequential),
+                IntegerEffect::ConditionalTrap {
+                    condition,
+                    left,
+                    right,
+                } => Ok(Self::conditional_trap(condition, left, right)),
                 IntegerEffect::CheckedArithmetic { output, value } => {
                     Ok(self.write_arithmetic_result(output, value))
                 }
