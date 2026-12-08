@@ -60,7 +60,7 @@ fn other_mi_accesses_stop_before_effects() {
     for (word, offset, access) in [
         (0xad00_0004, 4, Access::Store), // sw zero, 4(t0)
         (0x9502_0004, 4, Access::Load),  // lhu v0, 4(t0)
-        (0x8d02_0000, 0, Access::Load),  // lw v0, 0(t0), uncovered MI_MODE
+        (0x9102_0000, 0, Access::Load),  // lbu v0, 0(t0), nonword MI_MODE
         (0xad00_0008, 8, Access::Store), // sw zero, 8(t0), read-only MI_INTERRUPT
         (0x9502_000c, 12, Access::Load), // lhu v0, 12(t0), nonword MI_MASK
     ] {

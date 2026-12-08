@@ -231,7 +231,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v1\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v31\0"
+            b"pinch64/cartridge-test-state/v32\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v15\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
@@ -295,7 +295,7 @@ impl Machine {
             pi.hash_state(&mut hash);
         }
         if let Some(mi) = &self.mi {
-            hash.update([mi.mask()]);
+            hash.update(mi.state_bytes());
         }
         if let Some(ri) = &self.ri {
             hash.update(ri.state_bytes());

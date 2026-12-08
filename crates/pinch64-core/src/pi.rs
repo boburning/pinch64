@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{CartridgeImage, GuestTime, PhysicalAddress};
+use crate::{CartridgeImage, GuestTime, PhysicalAddress, machine::RDRAM_ROW_BYTES};
 use sha2::{Digest, Sha256};
 
 const DOMAIN_FIELD_MASKS: [u8; 4] = [0xff, 0xff, 0xf, 0x3];
 const BUFFER_BYTES: u32 = 128;
-const RDRAM_ROW_BYTES: u32 = 0x800;
 
 fn bytes_to_row_end(dram: u32) -> u32 {
     RDRAM_ROW_BYTES - (dram & (RDRAM_ROW_BYTES - 1))

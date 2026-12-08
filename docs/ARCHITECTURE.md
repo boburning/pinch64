@@ -659,7 +659,7 @@ The handoff shares the existing cartridge CPU, memory, PI and snapshot
 state. The libdragon fixture reads the cold RI selector, programs AutoCC,
 waits and applies the automatic source through RI_CURRENT_LOAD. Guest
 code enables RX/TX, writes reset and standard mode with its wait loops,
-and stops before the MI_MODE repeat command for RDRAM Delay setup.
+and sets a 16-byte MI repeat. It stops before the RDRAM Delay broadcast.
 The boot protocol's serial PIF/CIC exchanges, analog RDRAM calibration,
 later boot stages and normal frontend launch are separate. See
 [N64brew IPL stages](https://n64brew.dev/wiki/Initial_Program_Load?oldid=5596),
@@ -900,18 +900,33 @@ while masked. When enabled it drives the RCP interrupt in COP0 Cause.IP2
 at the next guest boundary. The same level feeds the CPU exception check
 and Cause reads. A guest clears the PI source with PI_STATUS bit 1,
 including while servicing the interrupt. The MI mask is initialized to
-zero. PI is the only connected source here. MI_MODE, source writes,
-nonword accesses and other source devices remain outside this profile.
+zero. PI is the only connected source here. Writes to the source register
+and nonword MI accesses remain outside this profile.
 See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753),
 the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763),
 NEC U10504EJ7V0UM00 §6.3.6, and
 [ares MI registers](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/io.cpp).
 
+MI_MODE exposes RepeatCount in bits 6:0 and the armed Repeat flag in
+read bit 7. Write bits 7 and 8 clear and set the flag, with set taking
+precedence. A CPU uncached RDRAM store at an eight-byte-aligned physical
+address can publish RepeatCount+1 bytes within one row and clears the
+flag on success. Doublewords supply the full eight-byte pattern.
+Word data is duplicated, while byte and halfword data are left-aligned
+with zero padding before duplication. Other MMIO, including PI domain
+register stores, leaves Repeat armed. The reference stops before
+unsupported RAM reads, nonzero starting lanes, row crossings, merge
+stores, and cached data or cache writeback operations while armed.
+The store uses the existing guest instruction boundary. EBus and Upper
+modes, DP acknowledgment, physical burst timing and RDRAM register
+transactions remain open. See [MI bus modes rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
+and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/bus.hpp).
+
 The in-memory snapshot shares immutable ROM and copies the PI registers,
-pending transfer, MI mask, RI registers, SP local memory, scalar and
+pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, and any pending branch. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v31` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v32` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -927,8 +942,9 @@ cursors (BE u32 each), idle length readback, the completion and error
 flags, and a pending-transfer flag (one byte each). A pending transfer
 appends the remaining requested bytes and the current buffer's fetched
 and published byte counts (BE u32 each), the start retirement coordinate,
-and the cumulative deadline in half CPU ticks (BE u64 each). The MI mask follows
-as one byte. Cause.IP2 is derived from the stored PI flag and MI mask.
+and the cumulative deadline in half CPU ticks (BE u64 each). The MI mask
+and packed Repeat flag and count follow, one byte each. Cause.IP2 is
+derived from the stored PI flag and MI mask.
 The RI registers follow as individual bytes in MODE, CONFIG, SELECT
 order. The final RI byte is the applied current source. Values 0–63
 represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.

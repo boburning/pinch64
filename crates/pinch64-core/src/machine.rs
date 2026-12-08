@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 pub(crate) const PIF_ROM_BYTES: usize = 0x7c0;
+pub(crate) const RDRAM_ROW_BYTES: u32 = 0x800;
 
 /// A VR4300 virtual address in the CPU's 64-bit register representation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
