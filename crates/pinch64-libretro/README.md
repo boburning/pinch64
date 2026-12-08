@@ -27,8 +27,11 @@ the core this way, and it times out if a lock is held.
 points with a recorded input sequence and compares per-field canonical
 observations with the desktop adapter (M1-05). It covers a fresh replay, a state
 reload in place, and state saved by either adapter restored in the other. Its
-frontend accepts dupes, so a field without a new scanout is recorded as such,
-as the desktop trace records it. In
+frontend accepts dupes, so a field without a new scanout would be recorded as
+`-`, as the desktop trace records it. The fixture scans out every field, so the
+replay does not exercise that case; the dupe itself has a unit test here. The
+`-` also covers a scanout outside the diagnostic subset, which the trace does
+not distinguish. In
 RetroArch 1.18.0, state saves and loads need `core_info_savestate_bypass` (or a
 core info file declaring save states, which this crate does not ship). Its
 state files wrap this core's buffer in a `RASTATE` `MEM ` block.

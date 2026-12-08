@@ -354,12 +354,16 @@ fn a_recorded_sequence_replays_identically_through_both_adapters() {
             host::sha256_hex(PROGRAM)
         )
     );
-    // Asked for more fields than were recorded, the replay stops at the end.
+    // Asked for more fields than were recorded, the replay stops at the end,
+    // and still takes the screenshot of its last field.
+    let shot = scratch("replay-end.bmp");
+    let _ = std::fs::remove_file(&shot);
     let replayed = desktop(
         "desktop-replay",
         &["--frames", &(FIELDS + 4).to_string()],
-        &[("--input", &recorded)],
+        &[("--input", &recorded), ("--screenshot", &shot)],
     );
+    assert!(std::fs::metadata(&shot).unwrap().len() > 0);
     assert_same(&first, &replayed, "desktop recording vs its replay");
 
     let script = script::Script::parse(&recording).unwrap();
@@ -509,4 +513,31 @@ fn a_state_save_the_run_does_not_reach_is_an_error() {
             .success()
     );
     assert!(state.exists());
+
+    // A replay whose recording ends before the run's first field is refused.
+    let early = scratch("early-end.script");
+    std::fs::write(&early, "0 0x0 0 0\nend 2\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+        .env("SDL_VIDEO_DRIVER", "offscreen")
+        .env("SDL_AUDIO_DRIVER", "dummy")
+        .args([
+            "--scale",
+            "1",
+            "--no-pacing",
+            "--from-field",
+            "4",
+            "--restore",
+        ])
+        .arg(&state)
+        .arg("--input")
+        .arg(&early)
+        .arg(program_path())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("before this run's first field"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

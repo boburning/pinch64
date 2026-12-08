@@ -52,8 +52,10 @@ libretro state and the same desktop state file match). A replay refuses a script
 whose identity lines name another program or start; hand-written scripts may
 omit them. A recording ends with `end FIELD`, the first field it does not
 cover, and a replay stops there rather than holding the last input into fields
-that were never recorded. A reset or state load from the keyboard ends the
-recording and the trace, because the sequence no longer describes one timeline.
+that were never recorded; `--screenshot` is then of the last field run. A script
+that ends before the run's first field is refused. A reset or state load from the keyboard ends the
+recording, the trace and a pending `--save-state-at`, because the sequence no
+longer describes one timeline.
 
 `--audio-dump FILE` writes exactly the PCM handed to SDL, as interleaved signed
 16-bit little-endian stereo. SDL's own output is resampled: SDL 3 opens

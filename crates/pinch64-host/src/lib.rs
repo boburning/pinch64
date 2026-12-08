@@ -351,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn trace_lines_name_digest_presented_pixels_and_delivered_pcm() {
+    fn trace_lines_name_digest_new_scanout_and_delivered_pcm() {
         let digest = [0xab; 32];
         assert_eq!(
             trace_line(7, &digest, None, &[]),

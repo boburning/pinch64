@@ -50,7 +50,8 @@ struct Options {
     /// Run fields as fast as the host allows instead of at the guest field rate.
     #[arg(long)]
     no_pacing: bool,
-    /// On exit, save the presented window as BMP (use --scale 1 for 1:1 pixels).
+    /// After the last field (--frames, or the end of a replayed recording),
+    /// save the presented window as BMP (use --scale 1 for 1:1 pixels).
     #[arg(long)]
     screenshot: Option<PathBuf>,
     /// File used by F5/F7. Without it, F5/F7 use one in-memory slot.
@@ -66,8 +67,8 @@ struct Options {
     /// little-endian stereo, before SDL converts it for the device.
     #[arg(long, value_name = "FILE")]
     audio_dump: Option<PathBuf>,
-    /// Write one line per field: the canonical state digest, the presented
-    /// pixels and the delivered PCM (pinch64-host's trace format).
+    /// Write one line per field: the canonical state digest, the field's new
+    /// scanout and the delivered PCM (pinch64-host's trace format).
     #[arg(long, value_name = "FILE")]
     trace: Option<PathBuf>,
     /// Save state to the --state file at the boundary before this field.
@@ -127,6 +128,14 @@ fn run(options: &Options) -> Result<(), String> {
                 .map_err(|e| format!("cannot read {}: {e}", path.display()))
                 .and_then(|text| script::Script::parse(&text))?;
             script.check(&program_id, &start)?;
+            if let Some(end) = script.end()
+                && end < start.field()
+            {
+                return Err(format!(
+                    "the input script ends before field {end}, before this run's first field, {}",
+                    start.field()
+                ));
+            }
             Some(script)
         }
         None => None,
@@ -143,6 +152,9 @@ fn run(options: &Options) -> Result<(), String> {
     let mut replayable = true;
     let mut recorded_until = None;
     let mut saved = false;
+    let script_end = script.as_ref().and_then(script::Script::end);
+    // The run stopped where a replayed recording ends.
+    let mut ended = false;
 
     let sdl = sdl3::init().map_err(|e| e.to_string())?;
     let video = sdl.video().map_err(|e| e.to_string())?;
@@ -199,24 +211,29 @@ fn run(options: &Options) -> Result<(), String> {
                     ..
                 } => {
                     let changed = command(key, &mut session, &mut slot, options, &mut sound);
-                    if changed && replayable && (options.record.is_some() || trace.is_some()) {
+                    if changed
+                        && replayable
+                        && (options.record.is_some()
+                            || trace.is_some()
+                            || options.save_state_at.is_some())
+                    {
                         replayable = false;
                         recorded_until = Some(fields);
                         eprintln!(
-                            "reset or state load: the recording and trace stop before field {fields}"
+                            "reset or state load: the recording, trace and scheduled state save stop before field {fields}"
                         );
                     }
                 }
                 _ => {}
             }
         }
-        if let Some(end) = script.as_ref().and_then(script::Script::end)
-            && fields >= end
-        {
-            eprintln!("the input script ends before field {end}");
+        // An empty recording: it ends where this run starts.
+        if script_end.is_some_and(|end| fields >= end) {
+            eprintln!("the input script ends before field {fields}: no field was run");
+            ended = true;
             break;
         }
-        if options.save_state_at == Some(fields) {
+        if replayable && options.save_state_at == Some(fields) {
             save_state(&session, options)?;
             saved = true;
         }
@@ -290,7 +307,14 @@ fn run(options: &Options) -> Result<(), String> {
         }
         fields += 1;
         run += 1;
-        let last = options.frames.is_some_and(|limit| run >= limit);
+        // The run ends after --frames fields, or where a replayed recording
+        // ends; either way the screenshot is of the last field run.
+        let at_end = script_end.is_some_and(|end| fields >= end);
+        if at_end && !options.frames.is_some_and(|limit| run >= limit) {
+            eprintln!("the input script ends before field {fields}");
+        }
+        ended |= at_end;
+        let last = at_end || options.frames.is_some_and(|limit| run >= limit);
         if last && let Some(path) = &options.screenshot {
             let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
             shot.save_bmp(path)
@@ -304,7 +328,7 @@ fn run(options: &Options) -> Result<(), String> {
             pacer.wait();
         }
     }
-    if options.save_state_at == Some(fields) && !saved {
+    if replayable && options.save_state_at == Some(fields) && !saved {
         save_state(&session, options)?;
         saved = true;
     }
@@ -313,20 +337,24 @@ fn run(options: &Options) -> Result<(), String> {
             .flush()
             .map_err(|e| format!("cannot write the trace: {e}"))?;
     }
-    sound.drain_if(options.frames.is_some())?;
+    sound.drain_if(options.frames.is_some() || ended)?;
     if let Some(path) = &options.record {
         std::fs::write(path, recorder.finish(recorded_until.unwrap_or(fields)))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
-    if options.screenshot.is_some() && options.frames.is_none() {
+    if options.screenshot.is_some() && options.frames.is_none() && !ended {
         eprintln!("--screenshot is only taken with --frames");
     }
     if let Some(field) = options.save_state_at
         && !saved
     {
-        return Err(format!(
-            "the run ended before field {field}: no state was saved"
-        ));
+        return Err(if replayable {
+            format!("the run ended before field {field}: no state was saved")
+        } else {
+            format!(
+                "a reset or state load left the timeline before field {field}: no state was saved"
+            )
+        });
     }
     Ok(())
 }
