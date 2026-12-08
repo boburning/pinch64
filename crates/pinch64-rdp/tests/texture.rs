@@ -7,21 +7,34 @@
 //! - N64brew "Reality Display Processor/Commands", revision 5947
 //!   (<https://n64brew.dev/wiki/Reality_Display_Processor/Commands?oldid=5947>):
 //!   Load Tile maps the upper-left texel to the tile's TMEM word address; each row
-//!   occupies the tile's `line` 64-bit TMEM words, padded to a whole word; "odd
-//!   lines must have their 32-bit words swapped when loaded from RDRAM, this is done
-//!   automatically by the loading hardware". Texture Rectangle's lower-right corner
-//!   is inclusive in COPY mode; COPY mode needs `dsdx` = 4.0 because four 16-bit
-//!   texels are written per cycle, and the scissor's upper-left x = 0 and lower-right
-//!   x a multiple of 4 minus 1.
+//!   occupies the tile's `line` 64-bit TMEM words, padded to a whole word. Texture
+//!   Rectangle's lower-right corner is inclusive in COPY mode; COPY mode needs
+//!   `dsdx` = 4.0 because four 16-bit texels are written per cycle, and the
+//!   scissor's upper-left x = 0 and lower-right x a multiple of 4 minus 1. With
+//!   `alpha_compare_en` clear, no texel is withheld for its alpha.
+//! - *Inferred, not stated:* the odd-line swap under Load Tile. The page's Load
+//!   Block section says "for texture sampling reasons odd lines must have their
+//!   32-bit words swapped when loaded from RDRAM, this is done automatically by the
+//!   loading hardware"; its Load Tile section only says Load Tile has "no issues
+//!   with word-swapping". Sampling does not depend on which load filled TMEM, so the
+//!   fixture expects the same swap for Load Tile. No source found addresses Load
+//!   Tile directly.
+//! - N64brew "Reality Display Processor/Pipeline", revision 5674
+//!   (<https://n64brew.dev/wiki/Reality_Display_Processor/Pipeline?oldid=5674>):
+//!   a load followed by a primitive "must be separated by synchronization", hence
+//!   the Sync Load between Load Tile and the rectangle.
 //! - libdragon `98154dafd5ac50e74ee09a5de1035d24a53f54f0` (Unlicense), `rdpq.h`
-//!   lines 550–557 and 636–653: Load Tile and Set Tile Size encode an exclusive
-//!   lower-right API coordinate as `s1 - 4`/`t1 - 4`, so the command's lower-right
-//!   texel is inclusive (the page does not say). `rdpq_rect.h` line 380 encodes
+//!   lines 550–557 and 636–657: Load Tile and Set Tile Size encode their
+//!   lower-right API coordinate as `s1 - 4`/`t1 - 4`; Set Tile Size documents that
+//!   coordinate as exclusive, and `src/rdpq/rdpq_tex.c` `texload_tile`
+//!   (lines 289–304) passes the same `s1` to both. The command's lower-right texel
+//!   is therefore inclusive (the page does not say). `rdpq_rect.h` line 380 encodes
 //!   rectangle s/t as 10.5 (`* 32`) and dsdx/dtdy as 5.10 (`* 1024`), resolving the
 //!   page's conflicting 10.5 note in its COPY text.
 //!
 //! Load Tile padding bytes are not asserted: the page says rows are padded but not
-//! with what.
+//! with what. TMEM outside the load is checked against a snapshot taken after an
+//! earlier full-TMEM pattern load, so stray writes of any value are detected.
 
 mod common;
 
@@ -54,8 +67,31 @@ fn load_tile_places_padded_rows_with_odd_lines_swapped() {
     const TMEM_WORD: u32 = 0x40;
 
     let mut rdp = renderer();
+    // Fill all of TMEM with a nonzero pattern first: 64×32 RGBA16 texels at 16
+    // TMEM words per row is exactly 4 KiB.
+    const FILL_TEX: u32 = TEX + 0x1_0000;
+    let pattern: Vec<u8> = (0..64 * 32u32)
+        .flat_map(|i| (0x0101u16.wrapping_mul(i as u16 % 251 + 1) | 0x8001).to_be_bytes())
+        .collect();
+    rdp.rdram()
+        .unwrap()
+        .write(FILL_TEX as usize, &pattern)
+        .unwrap();
+    submit(
+        &mut rdp,
+        &[
+            set_texture_image(FORMAT_RGBA, SIZE_16, 64, FILL_TEX),
+            set_tile(FORMAT_RGBA, SIZE_16, 16, 0, 1),
+            load_tile(1, 0, 0, px(63), px(31)),
+            sync_load(),
+        ],
+    );
     write_texture(&mut rdp, WIDTH, HEIGHT);
     let before = rdp.tmem().unwrap();
+    assert!(
+        before.iter().all(|&b| b != 0),
+        "pattern load must leave no zero TMEM byte"
+    );
     submit(
         &mut rdp,
         &[

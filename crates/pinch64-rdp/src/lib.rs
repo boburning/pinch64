@@ -314,8 +314,9 @@ impl Rdp {
 
     /// Retires all submitted work and copies TMEM in hardware byte order: index `b`
     /// is TMEM byte address `b`, so 64-bit TMEM word `w` spans `8 * w..8 * w + 8`.
-    /// Loads store odd texture lines with their 32-bit words swapped, as the hardware
-    /// does; this view does not undo that.
+    /// This is the stored layout, not a texel view: for example, 4/8/16-bit tile
+    /// loads leave odd lines with their 32-bit words swapped, and 32-bit and YUV
+    /// loads split texels across the TMEM halves.
     pub fn tmem(&mut self) -> Result<Vec<u8>, RdpError> {
         let mut words = vec![0; TMEM_BYTES];
         // SAFETY: `raw` is live and `words` has exactly the TMEM size.
@@ -378,12 +379,13 @@ pub struct RdramAccess<'a> {
     raw: NonNull<ffi::Rdp>,
 }
 
+// Upstream's buffers hold 32-bit words as the little-endian GPU and host see them;
+// only little-endian hosts are built and verified.
+#[cfg(not(target_endian = "little"))]
+compile_error!("pinch64-rdp supports only little-endian hosts");
+
 const fn host_index(address: usize) -> usize {
-    if cfg!(target_endian = "little") {
-        address ^ 3
-    } else {
-        address
-    }
+    address ^ 3
 }
 
 impl RdramAccess<'_> {

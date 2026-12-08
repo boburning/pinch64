@@ -96,10 +96,6 @@ pub fn sync_load() -> [u32; 2] {
     [op(0x26), 0]
 }
 
-pub fn sync_tile() -> [u32; 2] {
-    [op(0x28), 0]
-}
-
 pub fn sync_pipe() -> [u32; 2] {
     [op(0x27), 0]
 }
