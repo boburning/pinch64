@@ -30,6 +30,15 @@
 
 **Version 1.3 roadmap update:** The user approved the ctrnative-inspired compilation direction on December 7, 2026. D21 records the shared-machine contract; M0-02 defines its invariants, M3-02/M3-03 qualify native execution, M3-08/M3-09 stage optional persistent reuse and known-code preparation, and M6-01/M6-02 retain broader AOT research and native exports as later work. Existing work-package IDs are preserved. These are planned capabilities, not implementation or performance claims.
 
+For the December 2026 ecosystem strategy, use [decompilation-assisted investigation](TESTING.md#decompilation-assisted-diagnostics)
+in M2. D21 compares local history with optional exact-revision hints in M3 after
+safe native execution and the persistent-reuse evaluation. M4 retains automatic
+identity and hardware configuration. M5 qualifies benefits and fallback across
+researched and under-researched workloads. M6 retains broader discovery, profile
+guidance, enhancements and separately evaluated native exports. The [ecosystem
+research](ECOSYSTEM.md) records reuse choices and evidence. Existing work-package
+IDs, renderer ownership and beta gates remain in effect.
+
 ## 1. Product goal
 
 Build an emulator that opens supported N64 game images, configures the emulated hardware automatically, and runs them at the intended guest speed with dependable graphics, audio, controls, saves, and state restoration. Users should not need to select a CPU engine, RSP implementation, graphics plugin, timing mode, or game-specific compatibility settings.
@@ -317,7 +326,7 @@ Distinguish three capabilities:
 | Capability | Input and purpose | Roadmap |
 | --- | --- | --- |
 | Persistent compiled-code cache | Reuse compatible translations of previously observed and qualified blocks across launches. | M3-08 / E12, after M3-03 |
-| Preparation of known code | Compile previously observed or reliably identified blocks before they are needed, without requiring complete static discovery. | M3-09 / E14, after persistent reuse is qualified |
+| Preparation of known code | Compile previously observed or reliably identified blocks before they are needed, without requiring complete static discovery. | M3-09 / E14, after safe lifetime and the persistent-reuse evaluation |
 | Broader static recompilation | Investigate additional code discovery or larger translated regions without first observing every path execute. | M6-01 / E15, after a dependable core and relevant earlier findings |
 
 ROM identity namespaces artifacts; it does not establish execution validity. Validate actual instruction contents visible to the guest, addresses/mappings, relevant CPU mode, code-changing patches, target architecture/features, compiler inputs/version, and Pinch64's execution contract. Cover overlays, CPU/DMA writes, guest cache operations, mapping changes, and direct compiled links according to the guest visibility model. A RAM write must neither leave stale code executable when visibility changes nor prematurely replace instructions the guest still sees through its cache.
@@ -556,6 +565,11 @@ The selected gameplay cases reach declared objectives with input and a valid
 renderer. Exercise the persistence and restore boundaries required by M2-06. Record guest video/audio and the first useful divergence
 when it fails. Use the [compatibility evidence levels](TESTING.md#compatibility-evidence-levels).
 
+Use [local symbols and source-assisted traces](TESTING.md#decompilation-assisted-diagnostics)
+when they shorten a hardware investigation. Pair game evidence with independent
+probes and an ordinary unknown-content path. Keep diagnostic work available while
+native execution and persistent reuse are being evaluated.
+
 M2 is not a demand to finish every obscure timing case before acceleration starts. M3 begins per subsystem once a meaningful reference and comparison fixture exist.
 
 ### M3 — Select and integrate accelerated execution and rendering
@@ -572,7 +586,7 @@ M2 is not a demand to finish every obscure timing case before acceleration start
 | M3-06 | Complete PC Vulkan libretro integration and prepare Android resource rebuilding | M3-05 for the relevant host path | One renderer operates through the PC desktop/libretro paths; covered restore/recreation cases retire or detach obsolete host work. Android preparation uses suitable PC-based checks; AVD execution is optional, with native resource-recreation evidence pending separately. PC acceptance requires neither an AVD renderer pass nor phone testing; full Android product qualification remains M4-05. |
 | M3-07 | Measure and remove dispatch, compilation, upload/readback, and synchronization costs; expose D22 host measurements | PC-qualified behavior from M3-03 and M3-06 | A reproducible end-to-end PC benefit appears without observation mismatches or disproportionate memory/cold-start regressions. Distinguish guest speed, VI, game-produced frames where observable, presented frames, CPU/RSP/GPU work, waits, and cold/recurrent compilation. Apply D23's native-resolution baseline, including first-use and bounded-resource costs when affected. Measurements identify overlap, mode, validity, and missing capabilities without adding frame-path waits; paced/sustained PC qualification follows M4/M5. |
 | M3-08 | Evaluate and qualify persistent reuse of compiled CPU blocks | M3-03, E12 | Reuse actually executed blocks across process launches; reject incompatible/incomplete artifacts and changed guest-visible code. Validate mapping/visibility, compiler/target/contract identity, loading/publication/retirement, and restore with caches absent. Compare cold/warm compilation, frame-time, memory, and disk costs against the qualified demand-JIT baseline. Optional late-M3 work: record adopt, narrow, defer, or reject without blocking M3 or beta. Changing cache capacity or artifact version preserves ordinary saves and compatible snapshots; bound storage and safely evict or rebuild disposable artifacts. |
-| M3-09 | Evaluate optional preparation of known CPU code before execution | M3-08 qualified reuse, E14 | Reuse the same semantic lowering and prepare previously observed or reliably identified blocks with bounded, adjustable resource use. Starting without preparation, new targets, and rejected artifacts continue through qualified ordinary execution. Measure preparation and gameplay costs together; no complete-ROM discovery, manual per-game map, external compiler installation, or technical user choice is required. Optional late-M3 work; deferral does not block M3 or beta. |
+| M3-09 | Evaluate optional preparation of known CPU code before execution | M3-03 qualified lifetime, M3-08 disposition; E14 | Compare bounded preparation from local observations with ordinary demand execution and any qualified reuse. Test exact-revision metadata only for a gap in local coverage, against the same preparation budget. Preserve ordinary execution for unknown, modified and rejected inputs. Include first-use cost, unused work, compile-related frame-time tails and foreground pressure. Record a disposition without gating M3 or beta. |
 
 **Exit:** establish the smallest useful backend combination while retaining the existing production shader pipeline. Supported benchmark workloads demonstrate meaningful performance gains over the reference/IR baseline with actual native/backend execution coverage. Record the runtime GPU capability profile and remaining integration limitations, including D22 eligible controls and E16 live-transition findings. An observation-only policy prototype or startup-only quality selection is sufficient at M3; automatic live control waits for M4 pacing and qualification.
 
@@ -639,7 +653,7 @@ The compilation-related expansion packages are:
 
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
-| M6-01 | Investigate broader static code discovery and AOT acceleration | Dependable core/relevant M5 host qualification; available M3-08/M3-09 findings; E15 | Compare deeper discovery or larger compiled regions with qualified demand compilation and available cache/preparation paths. Exercise overlays/relocation, indirect targets, and modified code; unknown coverage retains ordinary execution. Continue only for measured correctness-preserving benefit that justifies complexity. No universal-ROM conversion or automatic steady-state speedup is claimed. |
+| M6-01 | Investigate broader static code discovery and AOT acceleration | Dependable core/relevant M5 host qualification; available M3-08/M3-09 findings; E15 | Compare deeper discovery or larger compiled regions with qualified demand compilation and available cache/preparation paths. Evaluate local profile guidance, exact and relocation-aware cross-game recognition, and broader discovery separately. Exercise overlays, indirect targets, changed code and a held-out workload; unknown coverage retains ordinary execution. Continue only for measured correctness-preserving benefit that justifies complexity. No universal-ROM conversion or automatic steady-state speedup is claimed. |
 | M6-02 | Evaluate native exports and any alternate native-port runtime separately | Dependable core/relevant M5 host qualification; separate architecture and distribution decision | Record supported content/host scope, runtime ownership, packaging, and ordinary-save compatibility. A runtime replacing guest services or using host threads/call stacks receives its own feature contract; mid-game engine switching, portable snapshots, rewind, deterministic replay, and libretro integration are independently qualified rather than inherited from D21. This is later optional work and does not authorize task-specific graphics/audio replacements in the main machine core. |
 
 ## 8. Parallel work and sequencing
@@ -665,7 +679,12 @@ available host services early and qualifies their integrated behavior before
 M5-05 verifies the package. M5-04 supplies measured qualification before
 M5-05 publishes release claims. Packaging preparation can proceed in parallel.
 
-For D21, follow the relevant reference semantics and snapshots → qualified demand JIT (M3-02) → code lifecycle and safe transitions (M3-03) → optional persistent reuse (M3-08) → optional known-code preparation (M3-09). Broader discovery (M6-01) and native exports (M6-02) remain later work. M0 defines the invariants; it does not implement this chain early. CPU compilation and graphics pipeline preparation remain separate workstreams.
+For D21, qualify reference semantics and state, demand JIT (M3-02), and code
+lifetime and safe transitions (M3-03). Evaluate persistent reuse (M3-08) before
+optional known-code preparation (M3-09). Its disposition determines the available
+baselines. M3-09 can evaluate in-memory preparation if persistent reuse is declined.
+Broader discovery (M6-01) and native exports (M6-02) follow later. CPU and GPU
+pipeline preparation share measurement concerns and use separate artifact owners.
 
 For D22, M0-02 fixes only the guest/host measurement boundary. M3-04/M3-05 identify and qualify renderer controls and transitions; M3-07 exposes costs, and E16 records live versus startup-only findings. M4-04 establishes pacing/audio signals before M4-08 enables the shared controller and its standalone controls. M4-06 and M4-05 then integrate the policy for their own frontend contracts, followed by M5-04 sustained qualification. M4-08 does not wait for completed M4-05/M4-06, M3-08/M3-09, or new M6 enhancements. PC libretro checks remain on the current path; Android preparation and deferred native qualification follow D23's host scope. A missing safe live-resolution path narrows the controls rather than expanding the baseline renderer project.
 
@@ -688,7 +707,7 @@ Each experiment starts with a written question, comparison workload, correctness
 | E11 | Precision/interpolation metadata | Original guest execution/output | Metadata validity can be checked and safely discarded without corrupting guest behavior. |
 | E12 | Persistent compiled-block reuse (M3-08) | Qualified in-memory demand JIT from M3-02/M3-03 | Reduced repeated compilation or gameplay stalls justifies versioning, validation, storage, loading, and lifetime costs. Existing Cranelift facilities are evaluated first; cold/warm results include actual native execution and unchanged guest observations. |
 | E13 | paraLLEl-RSP integration fit | Our reference state, scheduling, and observation contracts | Existing execution can preserve required exits, DMA/status interactions, state, invalidation, and debugging with a practical adaptation. Otherwise retain it as a comparator. |
-| E14 | Optional preparation of known code (M3-09) | Qualified demand JIT with persistent reuse | Preparing known blocks before use improves end-to-end launch or frame-time behavior after preparation, background CPU, memory, and storage costs are included. Missing coverage remains a normal execution path and foreground responsiveness is preserved. |
+| E14 | Optional preparation of known code (M3-09) | Qualified demand JIT with any adopted persistent reuse, then preparation from local observations | Compare first usable output and compile-related stalls with equal budgets. Metadata must add useful prepared coverage beyond local history and repay validation, latency, memory and maintenance costs. Missing coverage and foreground pressure preserve ordinary execution. |
 | E15 | Broader static discovery and AOT regions (M6-01) | Qualified demand JIT and available persistent/preparation paths | Additional discovery or optimization materially helps representative workloads without compromising event, state, visibility, or fallback contracts; maintenance and per-content analysis costs are justified. |
 | E16 | Safe adaptive controls and live scale transitions (M3-04/M3-05, M4-08) | Fixed qualified renderer/settings; paced fixed-quality sessions after M4-04 exists | Native/hidden/TMEM state, pending effects, and visual history survive transitions; change and rollback costs are bounded. Comparable paced trials improve sustained output health or usable quality without guest divergence, latency regression, or oscillation. Record supported controls/hosts and live versus startup-only findings; a defer/reject result does not block baseline rendering or require a replacement. |
 
@@ -909,6 +928,10 @@ Logo/domain work, advanced reducers, a custom agent server, permanent snapshot c
 ## 15. Research basis and primary references
 
 These sources informed the plan. They demonstrate techniques or constraints; the N64 adaptations above are design proposals. Pin exact source revisions when converting them into implementation evidence.
+
+Use the [ecosystem research record](ECOSYSTEM.md#primary-source-comparison)
+for the pinned source evidence on recompilers, decompilations, metadata tools,
+hardware tests, emulator comparators, and enhancements.
 
 ### Execution and compilers
 
