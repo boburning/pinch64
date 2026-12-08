@@ -352,13 +352,12 @@ for elements 8, 9 or 10 and returns zero for the other selectors. These
 instructions do not change vector flags.
 
 VADDC and VSUBC write their wrapping result to the destination and low
-accumulator. VCO records
-carry for VADDC, and borrow and nonzero difference for VSUBC. VADD and
-VSUB consume the incoming low VCO bit per lane, write a signed saturated
-destination, preserve the low 16 bits of the unsaturated result in the
-low accumulator, and clear VCO. CFC2 and CTC2 access VCO through the
-control register aliases. Other vector flags and arithmetic remain
-uncovered.
+accumulator. VCO records carry for VADDC, and borrow and nonzero
+difference for VSUBC. VADD and VSUB consume the incoming low VCO bit
+per lane, write a signed saturated destination, preserve the low 16 bits
+of the unsaturated result in the low accumulator, and clear VCO. CFC2
+and CTC2 access VCO through the control register aliases and ignore the
+element field. Other vector flags and arithmetic remain uncovered.
 
 LQV/LRV and SQV/SRV share the DMEM byte port and use a signed
 displacement scaled by 16. The transfers select bytes within one

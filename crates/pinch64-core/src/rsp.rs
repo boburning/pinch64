@@ -165,10 +165,10 @@ impl Rsp {
                 match rs {
                     0 => self.write_register(rt, self.vector.read_scalar(vector, byte)),
                     4 => self.vector.write_scalar(vector, byte, right),
-                    2 if vector & 3 == 0 && byte == 0 => {
+                    2 if vector & 3 == 0 => {
                         self.write_register(rt, self.vector.read_vco());
                     }
-                    6 if vector & 3 == 0 && byte == 0 => self.vector.write_vco(right),
+                    6 if vector & 3 == 0 => self.vector.write_vco(right),
                     _ => return Err(unsupported),
                 }
             }

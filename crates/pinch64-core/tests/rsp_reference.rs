@@ -728,8 +728,8 @@ fn rsp_quad_transfers_obey_dmem_boundaries_and_vector_element_rules() {
 fn vco_transfers_sign_extend_and_respect_control_register_aliases() {
     let words = [
         0x3401_80ff, // ori r1, zero, $80ff
-        0x48c1_2000, // ctc2 r1, control register 4 (VCO)
-        0x4844_e000, // cfc2 r4, control register 28 (VCO)
+        0x48c1_2780, // ctc2 r1, control register 4 (VCO), ignored element 15
+        0x4844_e080, // cfc2 r4, control register 28 (VCO), ignored element 1
         0xac04_0000, // sw r4, 0(zero)
         0x0000_000d, // break
     ];
