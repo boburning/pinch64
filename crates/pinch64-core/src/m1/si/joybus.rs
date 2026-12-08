@@ -6,9 +6,12 @@ use super::PIF_BYTES;
 
 const CHANNELS: usize = 5;
 pub(super) const EEPROM_CHANNEL: usize = CHANNELS - 1;
+pub(super) const TX_SKIP: u8 = 0x80;
+const TX_RESET: u8 = 0x40;
+const LENGTH: u8 = 0x3f;
 pub(super) type PacketLayout = [Option<Range<usize>>; CHANNELS];
 
-/// Parse standard PIF handshakes. The two top RX bits are reply flags.
+/// Parse PIF handshakes using the low six bits of both packet lengths.
 pub(super) fn packets(frame: &[u8; PIF_BYTES]) -> Option<PacketLayout> {
     let bytes = &frame[..PIF_BYTES - 1];
     let mut channels = [const { None }; CHANNELS];
@@ -17,28 +20,34 @@ pub(super) fn packets(frame: &[u8; PIF_BYTES]) -> Option<PacketLayout> {
         while bytes.get(start) == Some(&0xff) {
             start += 1;
         }
-        let Some(&tx) = bytes.get(start) else { break };
-        match tx {
+        let Some(&tx_header) = bytes.get(start) else {
+            break;
+        };
+        match tx_header {
             0 => {
                 start += 1;
                 continue;
             }
+            0xfd => return None, // Reset escape is outside the supported commands.
             0xfe => break,
             _ => {}
         }
 
-        let rx = *bytes.get(start + 1)? & 0x3f;
-        let command = *bytes.get(start + 2)?;
-        let supported = if channel == EEPROM_CHANNEL {
-            matches!((tx, rx, command), (1, 3, 0 | 0xff) | (2, 8, 4) | (10, 1, 5))
-        } else {
-            matches!((tx, rx, command), (1, 3, 0) | (1, 4, 1))
-        };
-        if !supported {
-            return None;
-        }
+        let tx = tx_header & LENGTH;
+        let rx = *bytes.get(start + 1)? & LENGTH;
         let end = start + 2 + usize::from(tx) + usize::from(rx);
         bytes.get(start..end)?;
+        if tx_header & TX_SKIP == 0 {
+            let command = *bytes.get(start + 2)?;
+            let supported = if channel == EEPROM_CHANNEL {
+                matches!((tx, rx, command), (1, 3, 0 | 0xff) | (2, 8, 4) | (10, 1, 5))
+            } else {
+                matches!((tx, rx, command), (1, 3, 0) | (1, 4, 1))
+            };
+            if !supported || tx_header & TX_RESET != 0 {
+                return None;
+            }
+        }
         *packet = Some(start..end);
         start = end;
     }

@@ -321,6 +321,9 @@ impl Si {
         for (channel, window) in packets.into_iter().enumerate().rev() {
             let Some(window) = window else { continue };
             let packet = &mut frame[window];
+            if packet[0] & joybus::TX_SKIP != 0 {
+                continue;
+            }
             packet[1] &= 0x3f;
             match channel {
                 0 if packet[2] == 1 => {
