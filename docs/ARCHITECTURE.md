@@ -2108,6 +2108,8 @@ inputs. Accepted writes capture the full GPR source in the transfer latch.
 Both execution paths use the same width, privilege and register rules.
 ERET uses the same exception-return effect in both paths, including
 ErrorEPC precedence, live privilege and LLBit clearing.
+TLBR, TLBWI, TLBWR and TLBP use the same live COP0 staging registers,
+current Random index and entry validation in both paths.
 
 COP1 ADD, SUB, MUL and DIV at both precisions use the same arithmetic,
 register views, rounding, FCSR effects and precise floating-point exception

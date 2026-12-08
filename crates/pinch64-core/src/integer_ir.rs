@@ -4,6 +4,7 @@ use crate::{
     Access, VirtualAddress,
     cop0::{Cop0, Cop0Move},
     cop1::{Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1Unary},
+    tlb::TlbOperation,
 };
 
 /// A lowered VR4300 instruction. The machine applies any bus operation.
@@ -58,6 +59,7 @@ enum Action {
         transfer: Cop0Move,
     },
     ExceptionReturn,
+    Tlb(TlbOperation),
     Cop1Binary(Cop1Binary),
     Cop1Unary(Cop1Unary),
     Cop1Condition(Cop1Condition),
@@ -124,6 +126,7 @@ pub(crate) enum IntegerEffect {
         transfer: Cop0Move,
     },
     ExceptionReturn,
+    Tlb(TlbOperation),
     Cop1Binary(Cop1Binary),
     Cop1Unary(Cop1Unary),
     Cop1Condition(Cop1Condition),
@@ -607,8 +610,12 @@ impl IntegerOp {
                 }));
             }
             0x10 if cop0.is_some_and(Cop0::cop0_usable) => {
-                if word & Cop0::CO_FUNCTION_MASK == Cop0::ERET {
+                let operation = word & Cop0::CO_FUNCTION_MASK;
+                if operation == Cop0::ERET {
                     return Some(Self(Action::ExceptionReturn));
+                }
+                if let Some(operation) = TlbOperation::decode(operation) {
+                    return Some(Self(Action::Tlb(operation)));
                 }
                 return Some(Self(Action::MoveCop0 {
                     gpr: rt,
@@ -778,6 +785,7 @@ impl IntegerOp {
             },
             Action::MoveCop0 { gpr, transfer } => IntegerEffect::MoveCop0 { gpr, transfer },
             Action::ExceptionReturn => IntegerEffect::ExceptionReturn,
+            Action::Tlb(operation) => IntegerEffect::Tlb(operation),
             Action::Cop1Binary(operation) => IntegerEffect::Cop1Binary(operation),
             Action::Cop1Unary(operation) => IntegerEffect::Cop1Unary(operation),
             Action::Cop1Condition(operation) => IntegerEffect::Cop1Condition(operation),
