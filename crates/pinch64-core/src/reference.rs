@@ -1140,6 +1140,11 @@ impl Machine {
         {
             return Ok(word);
         }
+        if access == Access::Load
+            && let Some(word) = self.read_empty_pi_save_window(physical)
+        {
+            return Ok(word);
+        }
         if let Some(rom) = &self.pif_rom
             && let Some(offset) = physical.0.checked_sub(0x1fc0_0000)
             && let Some(word) = rom.get(offset as usize..offset as usize + 4)
@@ -1309,6 +1314,18 @@ impl Machine {
         Ok(u64::from_be_bytes(self.read_data(address)?))
     }
 
+    fn read_empty_pi_save_window(&self, physical: PhysicalAddress) -> Option<u32> {
+        if !(0x0800_0000..=0x0fff_ffff).contains(&physical.0)
+            || self.cartridge_save.is_some()
+            || !self.pi.as_ref().is_some_and(crate::pi::Pi::dma_idle)
+        {
+            return None;
+        }
+        // With no selected device the address latch supplies both halfwords.
+        let latched = u32::from(physical.0 as u16);
+        Some((latched << 16) | latched)
+    }
+
     fn write_doubleword(
         &mut self,
         address: VirtualAddress,
@@ -1322,17 +1339,24 @@ impl Machine {
         address: VirtualAddress,
     ) -> Result<[u8; WIDTH], ExecutionExit> {
         let mapped = self.data_address(address, WIDTH, Access::Load)?;
-        if matches!(WIDTH, 1 | 2)
-            && !mapped.cached
-            && let Some(rom) = &self.cartridge
-            && let Some(word) = rom.read_bytes(PhysicalAddress(mapped.physical.0 & !1), 4)
-        {
+        if matches!(WIDTH, 1 | 2) && !mapped.cached {
             // PI starts its two halfwords at the halfword-aligned address.
             // The CPU still extracts a lane using the original address.
-            let lane = (mapped.physical.0 & 3) as usize;
-            return Ok(word[lane..lane + WIDTH]
-                .try_into()
-                .expect("aligned PI lane"));
+            let aligned = PhysicalAddress(mapped.physical.0 & !1);
+            let open_word = self
+                .read_empty_pi_save_window(aligned)
+                .map(u32::to_be_bytes);
+            if let Some(word) = self
+                .cartridge
+                .as_ref()
+                .and_then(|rom| rom.read_bytes(aligned, 4))
+                .or(open_word.as_ref().map(|word| word.as_slice()))
+            {
+                let lane = (mapped.physical.0 & 3) as usize;
+                return Ok(word[lane..lane + WIDTH]
+                    .try_into()
+                    .expect("aligned PI lane"));
+            }
         }
         if matches!(WIDTH, 1 | 2) && !mapped.cached && Si::is_pif_address(mapped.physical) {
             // SI returns an aligned word, including for byte and halfword loads.

@@ -840,6 +840,15 @@ writes, and direct PI latch and physical timing effects remain outside
 this slice. See the [PI external bus mapping](https://n64brew.dev/wiki/Memory_map?oldid=5763)
 and [pinned ares bus comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/bus.hpp).
 
+When the cartridge profile has no parallel save device, CPU loads from
+`0x08000000–0x0fffffff` can observe the PI open bus while DMA is idle.
+The 32-bit response repeats the low halfword of the cartridge bus address.
+Byte and halfword loads use the same PI halfword alignment and CPU lane
+selection as ROM loads. EEPROM uses Joybus independently. This covers the
+data returned by idle CPU I/O. PI address-latch timing and open-bus DMA
+stay outside the profile. See the
+[PI open-bus rule](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761#Open_bus_behavior).
+
 The cartridge direct profile supplies the base console's zeroed 4 MiB of
 RDRAM at physical zero. Both unmapped kernel aliases use that storage.
 The base profile stops outside the installed window. It has its own
