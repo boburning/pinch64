@@ -1419,6 +1419,100 @@ fn packed_vector_transfers_wrap_the_load_window_and_store_elements() {
 }
 
 #[test]
+fn whole_vector_store_rotates_while_the_lwv_encoding_leaves_vector_intact() {
+    // The pinned nemu64-test LWV and SWV cases establish the inert load
+    // encoding and the full-window store rotation, respectively.
+    let mut words = Vec::new();
+    for (address, value) in [
+        (0x020, 0xa0a1_a2a3u32),
+        (0x024, 0xa4a5_a6a7),
+        (0x028, 0xa8a9_aaab),
+        (0x02c, 0xacad_aeaf),
+        (0xff4, 0x1122_3344),
+        (0xffc, 0x4455_6677),
+        (0x000, 0x8899_aabb),
+        (0x008, 0xbbcc_ddee),
+        (0x0fc, 0x8877_6655),
+        (0x110, 0xccbb_aa99),
+    ] {
+        words.extend([
+            0x3c01_0000 | (value >> 16),
+            0x3421_0000 | (value & 0xffff),
+            0xac01_0000 | address,
+        ]);
+    }
+    words.extend([
+        0xc801_2002, // lqv v1, $20(zero)
+        0xc802_2002, // lqv v2, $20(zero)
+        0x3408_100d,
+        0xc901_50ff, // inert LWV encoding with element 1 and -16(r8)
+    ]);
+    let checkpoint = words.len() as u64;
+    words.extend([
+        0xe801_2004, // sqv v1, $40(zero)
+        0x3408_00f5,
+        0xe902_5381, // swv v2[7], +16(r8), window starts at $100
+        0x3408_100d,
+        0xe902_53ff, // swv v2[7], -16(r8), window crosses $fff
+        0x0000_000d,
+    ]);
+    let expected = [
+        (0x040, 0xa0a1_a2a3u32),
+        (0x044, 0xa4a5_a6a7),
+        (0x048, 0xa8a9_aaab),
+        (0x04c, 0xacad_aeaf),
+        (0x0fc, 0x8877_6655),
+        (0x100, 0xa2a3_a4a5),
+        (0x104, 0xa6a7_a8a9),
+        (0x108, 0xaaab_acad),
+        (0x10c, 0xaeaf_a0a1),
+        (0x110, 0xccbb_aa99),
+        (0xff4, 0x1122_3344),
+        (0xff8, 0xa2a3_a4a5),
+        (0xffc, 0xa6a7_a8a9),
+        (0x000, 0xaaab_acad),
+        (0x004, 0xaeaf_a0a1),
+        (0x008, 0xbbcc_ddee),
+    ];
+    let registers: [u8; 16] = std::array::from_fn(|i| 4 + i as u8 + u8::from(i >= 11));
+    let readback: [u32; 16] =
+        std::array::from_fn(|i| 0x8de0_0000 | (u32::from(registers[i]) << 16) | expected[i].0);
+    let mut machine = load_with_readback(&words, &readback);
+    run_upload(&mut machine, words.len());
+    assert_eq!(
+        machine.run_rsp(checkpoint),
+        Some(RspRunReport {
+            exit: RspExit::BudgetExhausted,
+            retired: checkpoint
+        })
+    );
+    let snapshot = machine.snapshot();
+    let remaining = words.len() as u64 - checkpoint;
+    for restored in [false, true] {
+        if restored {
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+        }
+        assert_eq!(
+            machine.run_rsp(remaining),
+            Some(RspRunReport {
+                exit: RspExit::Break,
+                retired: remaining
+            })
+        );
+        run_cpu(&mut machine, ENTRY + 0x50 + 4 * readback.len() as u64);
+        let cpu = machine.observe_cpu();
+        for ((offset, word), register) in expected.into_iter().zip(registers) {
+            assert_eq!(
+                cpu.register(register),
+                Some(word as i32 as i64 as u64),
+                "DMEM offset {offset:#05x}"
+            );
+        }
+    }
+}
+
+#[test]
 fn sized_vector_transfers_wrap_dmem_and_keep_the_load_store_asymmetry() {
     // SGI RSP Programmer's Guide p. 49 gives width/scale. The pinned
     // n64-systemtest vector loads/stores (196f542) cover odd byte selectors,
