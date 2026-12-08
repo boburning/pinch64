@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::m1::Si;
 use crate::machine::{HiLo, PIF_ROM_BYTES};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
@@ -46,6 +47,7 @@ pub struct Snapshot {
     pif_rom: Option<Arc<[u8; PIF_ROM_BYTES]>>,
     rsp: Option<Rsp>,
     pi: Option<Pi>,
+    cartridge_si: Option<Si>,
     mi: Option<MipsInterface>,
     ri: Option<RdramInterface>,
 }
@@ -118,6 +120,22 @@ impl Machine {
             return Err(TestLoadError::InvalidEntry);
         }
         Ok(Self::cartridge_profile(cartridge, entry))
+    }
+
+    /// Start a cartridge test with a 4-Kibit EEPROM restored from caller-owned bytes.
+    pub fn load_cartridge_test_program_with_eeprom(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+        eeprom: [u8; 512],
+    ) -> Result<Self, TestLoadError> {
+        let mut machine = Self::load_cartridge_test_program(cartridge, entry)?;
+        machine.cartridge_si = Some(Si::with_eeprom(eeprom));
+        Ok(machine)
+    }
+
+    /// Observe the complete committed cartridge EEPROM without advancing the guest.
+    pub fn cartridge_eeprom(&self) -> Option<&[u8; 512]> {
+        self.cartridge_si.as_ref()?.eeprom_contents()
     }
 
     pub(crate) fn cartridge_profile(cartridge: CartridgeImage, entry: VirtualAddress) -> Self {
@@ -205,6 +223,7 @@ impl Machine {
             pif_rom: self.pif_rom.clone(),
             rsp: self.rsp.clone(),
             pi: self.pi,
+            cartridge_si: self.cartridge_si.clone(),
             mi: self.mi,
             ri: self.ri,
         }
@@ -224,6 +243,7 @@ impl Machine {
         self.pif_rom.clone_from(&snapshot.pif_rom);
         self.rsp.clone_from(&snapshot.rsp);
         self.pi = snapshot.pi;
+        self.cartridge_si.clone_from(&snapshot.cartridge_si);
         self.mi = snapshot.mi;
         self.ri = snapshot.ri;
     }
@@ -234,7 +254,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v4\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v36\0"
+            b"pinch64/cartridge-test-state/v37\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v18\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
@@ -304,6 +324,14 @@ impl Machine {
         }
         if let Some(ri) = &self.ri {
             hash.update(ri.state_bytes());
+        }
+        if self.cartridge.is_some() {
+            hash.update([u8::from(self.cartridge_si.is_some())]);
+            if let Some(si) = &self.cartridge_si {
+                let mut bytes = Vec::new();
+                si.encode_cartridge(&mut bytes);
+                hash.update(bytes);
+            }
         }
         if let Some(rom) = &self.pif_rom {
             hash.update(rom.as_slice());

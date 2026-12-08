@@ -4,6 +4,7 @@ use crate::cop0::{Cop0, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
+use crate::m1::Si;
 use crate::mi::MipsInterface;
 use crate::tlb::{TranslatedAddress, Translation};
 use crate::{
@@ -111,6 +112,9 @@ impl Machine {
         }
         if let Some(devices) = self.devices.as_mut() {
             devices.advance(time, &mut self.ram);
+        }
+        if let Some(si) = self.cartridge_si.as_mut() {
+            si.advance(time, &mut self.ram);
         }
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref()) {
             pi.advance(time, &mut self.ram, cartridge);
@@ -462,15 +466,22 @@ impl Machine {
     }
 
     fn mi_interrupt_sources(&self) -> u8 {
+        let mut sources = 0;
         if self
             .pi
             .as_ref()
             .is_some_and(crate::pi::Pi::interrupt_pending)
         {
-            MipsInterface::PI_INTERRUPT
-        } else {
-            0
+            sources |= MipsInterface::PI_INTERRUPT;
         }
+        if self
+            .cartridge_si
+            .as_ref()
+            .is_some_and(Si::interrupt_pending)
+        {
+            sources |= MipsInterface::SI_INTERRUPT;
+        }
+        sources
     }
 
     fn rcp_interrupt_requested(&self) -> bool {
@@ -1141,6 +1152,12 @@ impl Machine {
             return Ok(value);
         }
         if access == Access::Load
+            && let (Some(si), Some(register)) = (self.cartridge_si.as_ref(), Si::register(physical))
+            && let Some(value) = si.read(register)
+        {
+            return Ok(value);
+        }
+        if access == Access::Load
             && let Some(value) = self
                 .devices
                 .as_ref()
@@ -1181,6 +1198,11 @@ impl Machine {
         }
         if let Some(ri) = self.ri.as_mut()
             && ri.write_word(physical, value)
+        {
+            return Ok(());
+        }
+        if let (Some(si), Some(register)) = (self.cartridge_si.as_mut(), Si::register(physical))
+            && si.write(register, value, self.cpu.time, &self.ram)
         {
             return Ok(());
         }

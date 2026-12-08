@@ -8,6 +8,7 @@ mod vi;
 pub use ai::AudioBatch;
 pub use codec::SnapshotError;
 pub use si::ControllerState;
+pub(crate) use si::Si;
 pub use vi::{VideoError, VideoFrame};
 
 use crate::{GuestTime, Machine, RunReport, RunRequest};

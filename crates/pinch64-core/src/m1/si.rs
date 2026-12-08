@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::GuestTime;
+mod eeprom;
+
+use crate::{GuestTime, PhysicalAddress};
+use eeprom::Eeprom;
 
 const PIF_RAM_ADDRESS: u32 = 0x1fc0_07c0;
 const PIF_BYTES: usize = 64;
@@ -22,17 +25,45 @@ struct Transfer {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Si {
+pub(crate) struct Si {
     dram: u32,
     pif: Option<[u8; PIF_BYTES]>,
     pending: Option<Transfer>,
     interrupt: bool,
     controller: ControllerState,
     sampled_at: Option<GuestTime>,
+    eeprom: Option<Box<Eeprom>>,
 }
 
 impl Si {
-    pub(super) fn read(&self, register: u32) -> Option<u32> {
+    pub(crate) fn with_eeprom(contents: [u8; 512]) -> Self {
+        Self {
+            eeprom: Some(Box::new(Eeprom::new(contents))),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn eeprom_contents(&self) -> Option<&[u8; 512]> {
+        self.eeprom.as_ref().map(|eeprom| eeprom.contents())
+    }
+
+    pub(crate) fn register(address: PhysicalAddress) -> Option<u32> {
+        (address.0 & 0xfff0_0000 == 0x0480_0000).then_some(address.0 & 0x1f)
+    }
+
+    pub(crate) fn interrupt_pending(&self) -> bool {
+        self.interrupt
+    }
+
+    pub(crate) fn encode_cartridge(&self, output: &mut Vec<u8>) {
+        self.encode(output);
+        self.eeprom
+            .as_ref()
+            .expect("cartridge SI includes EEPROM")
+            .encode(output);
+    }
+
+    pub(crate) fn read(&self, register: u32) -> Option<u32> {
         match register {
             0 => Some(self.dram),
             0x18 => Some((u32::from(self.interrupt) << 12) | u32::from(self.pending.is_some())),
@@ -40,7 +71,7 @@ impl Si {
         }
     }
 
-    pub(super) fn write(&mut self, register: u32, value: u32, time: GuestTime, ram: &[u8]) -> bool {
+    pub(crate) fn write(&mut self, register: u32, value: u32, time: GuestTime, ram: &[u8]) -> bool {
         match register {
             0 if self.pending.is_none() => self.dram = value & 0x00ff_ffff,
             0x04 | 0x10 if value & 0x7fc == PIF_RAM_ADDRESS & 0x7fc => {
@@ -56,8 +87,13 @@ impl Si {
                 };
                 self.pending = if register == 0x10 {
                     let bytes: [u8; PIF_BYTES] = window.try_into().expect("PIF window length");
-                    // One port-1 TX=1/RX=4 read, a terminator, and the configure bit.
-                    if bytes[..3] != [1, 4, 1] || bytes[7] != 0xfe || bytes[63] != 1 {
+                    let valid_packet = if self.eeprom.is_some() {
+                        Eeprom::packet(&bytes).is_some()
+                    } else {
+                        // One port-1 TX=1/RX=4 read and a terminator.
+                        bytes[..3] == [1, 4, 1] && bytes[7] == 0xfe
+                    };
+                    if !valid_packet || bytes[63] != 1 {
                         return false;
                     }
                     Some(Transfer {
@@ -69,14 +105,21 @@ impl Si {
                     let Some(mut bytes) = self.pif else {
                         return false;
                     };
-                    let [hi, lo] = self.controller.buttons.to_be_bytes();
-                    bytes[3..7].copy_from_slice(&[
-                        hi,
-                        lo,
-                        self.controller.x as u8,
-                        self.controller.y as u8,
-                    ]);
-                    self.sampled_at = Some(time);
+                    if let Some(eeprom) = &mut self.eeprom {
+                        let packet = Eeprom::packet(&bytes).expect("prepared EEPROM packet");
+                        if !eeprom.exchange(&mut bytes[packet], time) {
+                            return false;
+                        }
+                    } else {
+                        let [hi, lo] = self.controller.buttons.to_be_bytes();
+                        bytes[3..7].copy_from_slice(&[
+                            hi,
+                            lo,
+                            self.controller.x as u8,
+                            self.controller.y as u8,
+                        ]);
+                        self.sampled_at = Some(time);
+                    }
                     Some(Transfer {
                         due,
                         bytes,
@@ -90,7 +133,10 @@ impl Si {
         true
     }
 
-    pub(super) fn advance(&mut self, time: GuestTime, ram: &mut [u8]) {
+    pub(crate) fn advance(&mut self, time: GuestTime, ram: &mut [u8]) {
+        if let Some(eeprom) = &mut self.eeprom {
+            eeprom.advance(time);
+        }
         if self
             .pending
             .as_ref()
@@ -226,6 +272,7 @@ impl Si {
             interrupt,
             controller,
             sampled_at,
+            eeprom: None,
         })
     }
 }
