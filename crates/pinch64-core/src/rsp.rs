@@ -188,8 +188,20 @@ impl Rsp {
                     self.write_register(31, u32::from(link_pc));
                 }
             }
-            4 | 5 if self.resume_pc.is_none() => {
-                let taken = (left == right) == (opcode == 4);
+            1 | 4..=7 if self.resume_pc.is_none() => {
+                let signed = left as i32;
+                let taken = match (opcode, rt) {
+                    (1, 0 | 16) => signed < 0,
+                    (1, 1 | 17) => signed >= 0,
+                    (4, _) => left == right,
+                    (5, _) => left != right,
+                    (6, 0) => signed <= 0,
+                    (7, 0) => signed > 0,
+                    _ => return Err(unsupported),
+                };
+                if opcode == 1 && rt >= 16 {
+                    self.write_register(31, u32::from(link_pc));
+                }
                 let resume = if taken {
                     slot_pc.wrapping_add((offset * 4) as u16)
                 } else {

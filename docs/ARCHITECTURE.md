@@ -425,8 +425,11 @@ The RSP executes J, JAL, JR and JALR with one delay slot and targets
 within IMEM. JAL and JALR expose the wrapped 12-bit return address in
 their delay slot. Register jumps sample the target before the delay
 slot. The profile covers aligned register targets and distinct source
-and destination registers for JALR. Control transfers inside a pending
-delay slot remain uncovered.
+and destination registers for JALR. BEQ, BNE, BLEZ, BGTZ, BLTZ and BGEZ
+use the same pending-slot state. BLTZAL and BGEZAL sample the sign before
+writing the wrapped return address to r31 on both paths, including when
+r31 is the source. Control transfers inside a pending delay slot remain
+uncovered.
 
 The RSP's covered scalar ALU performs wrapping ADDIU, ADDU and SUBU,
 register and immediate logical and comparison operations, LUI, and the six
