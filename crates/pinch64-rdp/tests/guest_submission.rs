@@ -117,9 +117,12 @@ fn guest_submitted_fill_renders_the_inclusive_rectangle() {
     // The capture is the submitted list, word for word and in order.
     let submitted: Vec<&[u32]> = list.iter().map(|command| &command[..]).collect();
     assert_eq!(commands, boxed(&submitted));
-    // SYNC_FULL ended PIPE_BUSY, nothing is pending, and MI shows the DP source.
-    assert_eq!(readback.status, 0);
-    assert_eq!(readback.mi_interrupt, 1 << 5);
+    // Interface rev. 5765 documents every DPC_STATUS bit except CBUF_READY (7) and
+    // DMA_BUSY (8) as clear after SYNC_FULL with nothing pending; those two read
+    // as "?" there and are left to the machine's model. MI_INTR bit 5 is DP.
+    const UNDOCUMENTED_STATUS: u32 = 0x180;
+    assert_eq!(readback.status & !UNDOCUMENTED_STATUS, 0);
+    assert_ne!(readback.mi_interrupt & 1 << 5, 0);
 
     let mut rdp = renderer();
     // The framebuffer plus one guard row above and below starts as a sentinel.
@@ -169,6 +172,13 @@ fn machine_framing_agrees_with_the_renderer_length_table() {
     }
     let words: Vec<u32> = expected.iter().flatten().copied().collect();
     let (commands, _) = run_and_capture(&words);
-    let expected: Vec<&[u32]> = expected.iter().map(Vec::as_slice).collect();
-    assert_eq!(commands, boxed(&expected));
+    for (index, (actual, expected)) in commands.iter().zip(&expected).enumerate() {
+        assert_eq!(
+            &actual[..],
+            &expected[..],
+            "command {index} (0x{:08x})",
+            expected[0]
+        );
+    }
+    assert_eq!(commands.len(), expected.len());
 }

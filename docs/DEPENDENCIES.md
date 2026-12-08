@@ -449,15 +449,17 @@ repository change.
   failures show that the comparisons detect output differences.
 - Guest-submission fixtures (`tests/guest_submission.rs`, a dev-dependency on
   `pinch64-core`) run a cartridge test program that points DPC_START and
-  DPC_END at a recorded command list. They feed the machine's command capture to
-  the renderer unchanged. They require the capture to equal the submitted
-  words, DPC_CURRENT, DPC_STATUS and MI_INTR to read back as documented, and
-  the FILL rectangle's inclusive edges and alternating halves, with sentinel
-  guard rows, in the renderer's RDRAM. A second fixture frames one command per
-  opcode, with and without bits 63:62 set, padded to `command_doublewords`;
-  the machine's capture must equal those 128 commands word for word. Both tables derive from the same
-  N64brew page, so that check shows agreement between the two framers, not
-  hardware behavior.
+  DPC_END at a recorded command list. They feed the machine's command capture
+  to the renderer unchanged. The capture must equal the submitted words.
+  DPC_CURRENT must equal DPC_END, MI_INTR must show DP, and DPC_STATUS must
+  clear every bit that Interface rev. 5765 documents; CBUF_READY and DMA_BUSY
+  are undocumented and unasserted. The renderer's RDRAM must hold the FILL
+  rectangle's inclusive edges and alternating halves, with sentinel guard rows.
+  A second fixture frames one command per opcode, with and without bits 63:62
+  set, padded to `command_doublewords`; the machine's capture must equal those
+  128 commands word for word. Both tables derive from the same N64brew page,
+  so that check shows agreement between the two framers, not hardware
+  behavior.
 
 **Reused upstream facilities.** Evaluated by building upstream `1cecd04` with its
 own CMake and submodules (Granite `cf71dee71fb00110749a9a3fcbd87b0297e49b6a`,
