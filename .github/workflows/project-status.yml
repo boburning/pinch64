@@ -36,7 +36,6 @@ jobs:
       ISSUE_NUMBER: ${{ github.event.issue.number }}
       ISSUE_NODE_ID: ${{ github.event.issue.node_id }}
       TRIGGER_ACTION: ${{ github.event.action }}
-      TRIGGER_LABEL: ${{ github.event.label.name }}
     steps:
       - name: Report the Project credential's scope and expiry
         # Reads only response headers, never the token, so a too-broad or
@@ -116,10 +115,15 @@ jobs:
             # A command substitution stops the step if any history page fails.
             history="$(GH_TOKEN="${ISSUES_TOKEN}" gh api --paginate "${issue_url}/events?per_page=100" \
               --jq '.[] | select(.event == "labeled") | .label.name | select(startswith("status:"))')"
-            if [[ -n "${TRIGGER_LABEL}" ]] && grep -Fxq -- "${TRIGGER_LABEL}" <<<"${current}" && ! grep -Fxq -- "${TRIGGER_LABEL}" <<<"${history}"; then
-              echo "::error::The label history does not yet include ${TRIGGER_LABEL}; re-run this job."
-              exit 1
-            fi
+            # A label the history does not list yet may be the newest request,
+            # including one whose pending run a reopening replaced. Fail rather
+            # than choose an older label or prune it.
+            while IFS= read -r name; do
+              if [[ -n "${name}" ]] && ! grep -Fxq -- "${name}" <<<"${history}"; then
+                echo "::error::The label history does not yet include ${name}; re-run this job."
+                exit 1
+              fi
+            done <<<"${current}"
             while IFS= read -r name; do
               if [[ -n "${name}" ]] && grep -Fxq -- "${name}" <<<"${current}"; then
                 chosen="${name}"
