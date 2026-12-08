@@ -119,6 +119,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Lint the workspace
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Lint the host renderer integration
+        run: cargo clippy --locked -p pinch64-host --features rdp --all-targets -- -D warnings
       - name: Build the headless executable
         run: cargo build --locked -p pinch64-headless
       - name: Run the workspace tests
@@ -131,6 +133,8 @@ jobs:
         env:
           PARALLEL_RDP_ALLOW_EXTERNAL_HOST: "0"
         run: cargo test --locked -p pinch64-rdp -- --nocapture
+      - name: Run the host cartridge sessions with paraLLEl-RDP
+        run: cargo test --locked -p pinch64-host --features rdp -- --nocapture
       - name: Show the effective SDL configuration
         shell: bash
         run: |
