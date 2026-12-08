@@ -341,6 +341,20 @@ impl Machine {
                 let fd = ((instruction >> 6) & 31) as usize;
                 self.cop1.move_register(fd, fs, full);
             }
+            _ if matches!(instruction & 0xffe0_07f0, 0x4600_0030 | 0x4620_0030) => {
+                let single = instruction & 0x0020_0000 == 0;
+                // The FR-clear odd double-compare operand behavior is
+                // undefined in the manual and has no pinned hardware case.
+                if !single && !full && (fs | rt) & 1 != 0 {
+                    return Err(unsupported);
+                }
+                if self.cop1.compare(fs, rt, full, single, instruction & 15) {
+                    return Ok(InstructionFlow::GeneralException {
+                        code: 15,
+                        exit: ExecutionExit::FloatingPointExceptionDelivered,
+                    });
+                }
+            }
             _ => return Err(unsupported),
         }
         Ok(InstructionFlow::Sequential)

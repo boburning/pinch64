@@ -282,6 +282,24 @@ cover canonical RAM and use the same bounds as LD/SD. See the NEC
 VR4300 memory instruction definitions and the
 [pinned half-mode memory cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs).
 
+The sixteen C.cond predicates for binary32 and binary64 set FCSR.C using
+less, equal or unordered according to the predicate bits. Both signs of
+zero compare equal. Infinities and subnormals follow numeric ordering.
+For NaNs, the VR4300 raises Invalid if the predicate signals or a NaN
+has its leading fraction bit set. Otherwise it tests the unordered bit
+without a new cause. A masked Invalid sets the sticky flag. An enabled
+Invalid delivers FPE with C and the sticky flags preserved. Each compare
+replaces the prior Cause field.
+
+With FR clear a single compare uses the even alias for fs and the named
+raw register for ft. Double compares cover even operand names. Odd
+double operands stop before effects in this mode because the NEC
+manual leaves those encodings undefined. See the
+[pinned VR4300 compare cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/compares.rs)
+and the [single FR-clear cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs).
+Compare uses bit ordering and updates the existing FCSR. Host floating
+rounding and flush settings do not affect it.
+
 Big-endian LWL/LWR, LDL/LDR, SWL/SWR and SDL/SDR merge the selected byte
 lanes of canonical RAM and the register. LWL and complete LWR sign-extend
 the new word. Partial LWR preserves the upper 32 register bits, consistent
