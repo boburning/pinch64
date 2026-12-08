@@ -347,6 +347,13 @@ the corresponding stores update only their selected lanes. Unsupported or
 uncovered instructions stop before effects. DMA, IRQ and RDP command
 delivery remain outside the profile.
 
+The RSP executes J, JAL, JR and JALR with one delay slot and targets
+within IMEM. JAL and JALR expose the wrapped 12-bit return address in
+their delay slot. Register jumps sample the target before the delay
+slot. The profile covers aligned register targets and distinct source
+and destination registers for JALR. Control transfers inside a pending
+delay slot remain uncovered.
+
 The RSP's covered scalar ALU performs wrapping ADDIU, ADDU and SUBU,
 register and immediate logical and comparison operations, LUI, and the six
 word shifts. Variable shifts use the low five count bits. SLTIU compares
