@@ -305,6 +305,7 @@ or an IPL3 authentication error exits with status 1. The command records
 the execution prefix for the supplied image and budget. Gameplay
 qualification uses separate full-machine evidence.
 
+`--expansion-pak` installs the 8 MiB Expansion Pak on the cold launch.
 `--is-viewer` attaches an IS-Viewer 64 board to the cold launch and
 reports the guest's text after the summary (`is_viewer` in JSON). With
 `--until-output TEXT` the command runs in slices of at most 1,000,000
@@ -316,6 +317,9 @@ before the budget or another stop. The board itself is covered by the
 cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \
   --instruction-budget 4000000000 --is-viewer --until-output "Finished in"
 ```
+
+`cartridge run` takes the same `--expansion-pak` and `--is-viewer` launch
+hardware; see [Headless cartridge field runs](#headless-cartridge-field-runs).
 
 The native test `production_ipl3_loads_and_executes_a_big_endian_mips_elf`
 uses the pinned production IPL3 with an authored single-segment ELF.
@@ -427,6 +431,19 @@ to stderr. An error before any field request, such as an unreadable image or
 no usable Vulkan device, also exits 1 but prints no report. `--render` in a
 build without the `rdp` feature is such an error. Usage errors exit 2.
 
+`--expansion-pak` and `--is-viewer` choose the session's launch hardware, as
+for `cartridge boot`; with the Expansion Pak, `--render` copies 8 MiB of RDRAM.
+With `--is-viewer` the report ends with the guest's text (`is_viewer` in
+JSON: `output`, `bytes`, `dropped`). `--until-output TEXT` stops after the
+field request in which the text first appears (`output_found`). Finding it is
+then the success condition: a missing text exits 1, and a halt in the same
+request as the text does not.
+
+```sh
+cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run \
+  --fields 6000 --expansion-pak --is-viewer --render --until-output "Finished in" ROM.z64
+```
+
 The JSON form is `{"format": "pinch64-cartridge-run", "version": 1, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
 `requested_fields`, `fields[]` (`index`, `outcome`, `retired`, `scanout`:
@@ -436,7 +453,7 @@ stopped and `pc` is the CPU's next, unexecuted instruction: the faulting
 instruction for a CPU stop, the exception vector being re-entered for
 `stalled_*`, and the instruction after the last retirement for RSP and render
 halts), `memory[]` (`physical`, `length`, `sha256`), `scanout_written` and
-`state_digest`. Consumers ignore unknown fields; removing or changing one
+`state_digest`, `expansion_pak`, and with `--is-viewer`, `is_viewer`. Consumers ignore unknown fields; removing or changing one
 needs version 2.
 
 The two digests are different kinds of evidence. A guest memory digest, such

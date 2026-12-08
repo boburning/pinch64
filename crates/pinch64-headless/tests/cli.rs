@@ -362,3 +362,65 @@ fn cartridge_boot_with_zero_budget_still_reports_a_stop_at_the_entry() {
     assert_eq!(report["stop_reason"], "reached_pc");
     assert_eq!(report["retired"], 0);
 }
+
+#[test]
+fn cartridge_run_services_a_session_with_launch_hardware() {
+    let payload = [
+        0x0000_000du32, // BREAK if execution starts at the segment base
+        0x3c08_a070,    // lui t0, $a070 (uncached 7 MiB)
+        0x3c09_6869,    // lui t1, "hi"
+        0xad09_0000,    // sw t1, 0(t0)
+        0x8d09_0000,    // lw t1, 0(t0): zero where no device answers
+        0x1120_000a,    // beqz t1, the final loop
+        0,
+        0x3c08_b3ff, // lui t0, $b3ff
+        0xad09_0020, // sw t1, $20(t0)
+        0x3c0b_a460, // lui t3, $a460 (PI)
+        0x8d6a_0010, // lw t2, $10(t3): PI_STATUS
+        0x314a_0003, // andi t2, t2, 3
+        0x1540_fffd, // bnez t2, the PI_STATUS load
+        0,
+        0x240c_0002, // addiu t4, zero, 2
+        0xad0c_0014, // sw t4, $14(t0): send two bytes
+        0x1000_ffff, // b .
+        0,
+    ];
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-run");
+    std::fs::create_dir_all(&dir).unwrap();
+    let image = dir.join("hi.z64");
+    std::fs::write(&image, production_ipl3_rom(&payload)).unwrap();
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", "run"])
+            .arg(&image)
+            .args(["--fields", "8", "--format", "json"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    let found = run(&["--expansion-pak", "--is-viewer", "--until-output", "hi"]);
+    assert!(found.status.success(), "{found:?}");
+    let report: serde_json::Value = serde_json::from_slice(&found.stdout).unwrap();
+    assert_eq!(report["is_viewer"]["output"], "hi");
+    assert_eq!(report["halt"], serde_json::Value::Null);
+    assert_eq!(report["expansion_pak"], true);
+    assert!(report["fields"].as_array().unwrap().len() < 8);
+
+    // On the base console the 7 MiB store is dropped and its readback is
+    // zero, so the guest skips the text and every request runs without it.
+    let base = run(&["--is-viewer", "--until-output", "hi"]);
+    assert_eq!(base.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&base.stdout).unwrap();
+    assert_eq!(report["halt"], serde_json::Value::Null);
+    assert_eq!(report["fields"].as_array().unwrap().len(), 8);
+    assert_eq!(report["is_viewer"]["output"], "");
+    assert_eq!(report["is_viewer"]["output_found"], false);
+    assert!(String::from_utf8_lossy(&base.stderr).contains("did not appear"));
+
+    if !cfg!(feature = "rdp") {
+        let output = run(&["--expansion-pak", "--render"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--features rdp"));
+    }
+}

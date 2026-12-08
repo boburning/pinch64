@@ -10,8 +10,8 @@
 
 use crate::Format;
 use crate::result::{hex32, hex64, lower_hex, stop_reason};
-use pinch64_core::{ControllerState, PhysicalAddress};
-use pinch64_host::{CartridgeField, CartridgeSession, Halt, sha256_hex};
+use pinch64_core::{ControllerState, IsViewerOutput, PhysicalAddress};
+use pinch64_host::{CartridgeField, CartridgeSession, Halt, LaunchHardware, sha256_hex};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -58,6 +58,9 @@ pub struct RunOptions<'a> {
     pub render: bool,
     pub memory: &'a [MemoryRange],
     pub scanout: Option<&'a PathBuf>,
+    pub hardware: LaunchHardware,
+    /// With an IS-Viewer: stop after the request in which this text appears.
+    pub until_output: Option<&'a str>,
     pub format: Format,
 }
 
@@ -90,10 +93,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         "cartridge image",
     )
     .map_err(|error| error.to_string())?;
-    let mut session = CartridgeSession::boot(bytes, None)
+    let mut session = CartridgeSession::boot_with_hardware(bytes, None, options.hardware)
         .map_err(|error| format!("{}: {error}", options.image.display()))?;
     let device = if options.render {
-        Some(attach_renderer(&mut session)?)
+        Some(attach_renderer(
+            &mut session,
+            options.hardware.expansion_pak,
+        )?)
     } else {
         None
     };
@@ -102,8 +108,23 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut halt = None;
     // Each field keeps only its digest; the latest image is kept for --scanout.
     let mut last = None;
+    let mut output = IsViewerOutput::default();
+    let mut found_output = false;
     for _ in 0..options.fields {
         let outcome = session.run_field(ControllerState::default());
+        let drained = session.take_is_viewer_output();
+        if let Some(text) = options.until_output {
+            // Search only where the new bytes can complete a match.
+            let from = output
+                .bytes
+                .len()
+                .saturating_sub(text.len().saturating_sub(1));
+            output.bytes.extend_from_slice(&drained.bytes);
+            found_output = crate::contains_bytes(&output.bytes[from..], text.as_bytes());
+        } else {
+            output.bytes.extend_from_slice(&drained.bytes);
+        }
+        output.dropped += drained.dropped;
         let retired = session.machine().observe_cpu().time.retired();
         let (outcome, digest) = match outcome {
             CartridgeField::Field => {
@@ -129,7 +150,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             retired,
             scanout: digest,
         });
-        if halt.is_some() {
+        if halt.is_some() || found_output {
             break;
         }
     }
@@ -216,9 +237,21 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 );
             }
             println!("State digest {state_digest}");
+            if options.hardware.expansion_pak {
+                println!("Expansion Pak installed");
+            }
+            if options.hardware.is_viewer {
+                println!("IS-Viewer bytes {}", output.bytes.len());
+                println!("IS-Viewer dropped {}", output.dropped);
+                if options.until_output.is_some() {
+                    println!("Output found {found_output}");
+                }
+                println!("--- IS-Viewer output ---");
+                print!("{}", String::from_utf8_lossy(&output.bytes));
+            }
         }
         Format::Json => {
-            let output = serde_json::json!({
+            let mut json = serde_json::json!({
                 "format": "pinch64-cartridge-run",
                 "version": 1,
                 "pinch64_version": env!("CARGO_PKG_VERSION"),
@@ -252,14 +285,33 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 })).collect::<Vec<_>>(),
                 "scanout_written": scanout_written,
                 "state_digest": state_digest,
+                "expansion_pak": options.hardware.expansion_pak,
             });
-            println!("{output}");
+            if options.hardware.is_viewer {
+                json["is_viewer"] = serde_json::json!({
+                    "output": String::from_utf8_lossy(&output.bytes),
+                    "bytes": output.bytes.len(),
+                    "dropped": output.dropped,
+                });
+                if options.until_output.is_some() {
+                    json["is_viewer"]["output_found"] = found_output.into();
+                }
+            }
+            println!("{json}");
         }
+    }
+    if let Some(text) = options.until_output
+        && !found_output
+    {
+        problems.push(format!("--until-output: {text:?} did not appear"));
     }
     for problem in &problems {
         eprintln!("{problem}");
     }
-    Ok(if halt.is_some() || !problems.is_empty() {
+    // With --until-output, finding the text is the success condition, so a
+    // halt after it appeared (in the same request) does not fail the run.
+    let halted = halt.is_some() && options.until_output.is_none();
+    Ok(if halted || !problems.is_empty() {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
@@ -285,9 +337,13 @@ fn describe_halt(halt: &Halt) -> (String, Option<String>) {
 }
 
 #[cfg(feature = "rdp")]
-fn attach_renderer(session: &mut CartridgeSession) -> Result<String, String> {
-    let renderer = pinch64_host::Renderer::new()
-        .map_err(|error| format!("--render: no usable Vulkan device: {error}"))?;
+fn attach_renderer(session: &mut CartridgeSession, expansion_pak: bool) -> Result<String, String> {
+    let renderer = if expansion_pak {
+        pinch64_host::Renderer::with_expansion_pak()
+    } else {
+        pinch64_host::Renderer::new()
+    }
+    .map_err(|error| format!("--render: no usable Vulkan device: {error}"))?;
     let device = renderer.rdp().device().to_string();
     if !session.attach_renderer(renderer) {
         return Err(String::from("--render: the renderer could not be attached"));
@@ -296,7 +352,7 @@ fn attach_renderer(session: &mut CartridgeSession) -> Result<String, String> {
 }
 
 #[cfg(not(feature = "rdp"))]
-fn attach_renderer(_: &mut CartridgeSession) -> Result<String, String> {
+fn attach_renderer(_: &mut CartridgeSession, _: bool) -> Result<String, String> {
     Err(String::from(
         "--render: this build has no renderer; rebuild pinch64-headless with --features rdp",
     ))

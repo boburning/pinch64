@@ -1065,7 +1065,8 @@ Physical PI timing remains outside this profile.
 The cartridge direct test profile supplies the base console's zeroed
 4 MiB of RDRAM at physical zero. Both unmapped kernel aliases use that
 storage. Cold cartridge execution starts with two unselected 2 MiB
-chips. Once the RI bus is active, each enabled chip responds to the
+chips, or four and 8 MiB of RDRAM with the Expansion Pak described
+below. Once the RI bus is active, each enabled chip responds to the
 2 MiB address span selected by DeviceId. Reprogramming an ID changes
 which address selects the chip while retaining its contents. The
 first enabled matching chip supplies the reference selection, as in
@@ -1118,7 +1119,17 @@ remain outside this reference model.
 The base profile stops outside the installed window. It has its own
 cartridge devices, and the M1 loader explicitly attaches its diagnostic
 devices to the same RAM capacity. This test setup assumes RDRAM is
-available and leaves initialization and the Expansion Pak to later slices.
+available and leaves initialization to later slices.
+
+A cold cartridge launch may install the Expansion Pak before the first
+retired instruction. The RI chain then has four 2 MiB devices instead of
+two, all with the same device type, manufacturer and reset state, and RAM
+grows to 8 MiB. Guest boot code discovers, numbers and enables the extra
+devices through the same broadcast and per-device registers; the core does
+not pre-map them. This follows the [pinned ares four-device chain](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/rdram.cpp).
+The production libdragon IPL3 reports 8 MiB at DMEM 0 on this chain.
+Hosts choose it per session (`LaunchHardware` in `pinch64-host`), and a
+renderer must use the matching 8 MiB RDRAM size.
 See [RDRAM revision 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944).
 
 The cartridge profile exposes the digital RDRAM interface controls at
@@ -1162,8 +1173,9 @@ covered sequence. See
 and the [pinned ares register handling](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/rdram.cpp).
 
 After the Delay broadcast, aligned uncached CPU words can configure the
-4 MiB profile's two 2 MiB chips. The broadcast register aperture writes
-DeviceId, digital Mode fields, RefRow and RasInterval to both chips. A directed
+installed 2 MiB chips: two in the base profile, four with the Expansion Pak.
+The broadcast register aperture writes DeviceId, digital Mode fields, RefRow
+and RasInterval to every installed chip. A directed
 register access selects a matching enabled chip or the first disabled
 chip in the SIN/SOUT chain. The 2 MiB geometry ignores the low bit of
 the selected ID. Directed reads expose a responding enabled chip. Mode
@@ -1750,8 +1762,8 @@ pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, execution clock, SP DMA
 cursor, progress and queued state, the DPC registers, partial command,
 host command capture, RDP output mode and submission stage, and cartridge SI, AI, VI and save state when present. The
-fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v50` plus a zero byte. It appends
+fingerprint uses the kernel test field order with the installed RAM (4 MiB,
+or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v50` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1800,10 +1812,13 @@ The shared broadcast Delay follows as a big-endian u32, with zero
 representing the initial unprogrammed phase. If chip registers differ
 from reset, the `RICH` marker and a zero precede the DeviceId, Mode and
 RefRow in chain order as BE u32 values. Nonzero RasInterval state adds
-`RIRA`, a zero byte, and the two BE u32 RasInterval values in chain order.
+`RIRA`, a zero byte, and the BE u32 RasInterval values of the installed
+chips in chain order.
 Nonzero RI_REFRESH adds `RIRF`, a zero byte and the BE u32 register value.
 The cold chip-address map adds `RIDM` and a zero byte. The map derives
-from the saved RI and chip registers.
+from the saved RI and chip registers. An installed Expansion Pak adds
+`RIXP` and a zero byte; its chip fields follow the two base devices in
+chain order, and RAM is 8 MiB.
 If the DPC differs from reset or uses `RdpOutput::Host`, `DPCS` and a zero
 byte precede DPC_START, DPC_END, DPC_CURRENT and the running transfer's end
 (BE u32 each). A flags byte follows with START_PENDING, END_PENDING, XBUS,
@@ -2148,17 +2163,19 @@ without a change; the libretro adapter uses it for the save its frontend loads
 before play. `reset` cold-boots the same image with the committed save and gives
 an attached renderer fresh RDP state and no frame. Without a renderer,
 `snapshot` returns a `CartridgeSnapshot` of the machine tagged with the
-cartridge identity; `restore` refuses another cartridge's snapshot or a session
-with a renderer (`RestoreError`), leaving the session unchanged, and otherwise
+cartridge identity and launch hardware; `restore` refuses another cartridge's
+snapshot, a snapshot taken with other launch hardware, or a session with a
+renderer (`RestoreError`), leaving the session unchanged, and otherwise
 clears any halt.
 
 With the `rdp` feature an attached `Renderer` selects `RdpOutput::Host` before
-the guest first uses the RDP. At each `RdpOutputPending` it copies base RDRAM
+the guest first uses the RDP. At each `RdpOutputPending` it copies the session's RDRAM
 into paraLLEl-RDP, draws the captured commands and completes the submission
 with every changed byte before the guest continues; an incomplete capture or
 renderer error halts. At each field start it copies RDRAM and the 14 VI
 registers and keeps paraLLEl-RDP's scanout as the session frame. Both copies
-move all 4 MiB: simple to verify, not yet measured. Renderer-held state (hidden
+move all of RDRAM (4 MiB, or 8 MiB with the Expansion Pak, whose renderer
+must be created with that size): simple to verify, not yet measured. Renderer-held state (hidden
 RDRAM bits, TMEM, pipeline) is outside machine snapshots, so a session with a
 renderer offers none. Without a renderer, a guest submission that reaches RDRAM
 halts with the core's unsupported-access exit. `cargo test -p pinch64-host
