@@ -355,6 +355,21 @@ impl Machine {
                     });
                 }
             }
+            _ if matches!(
+                instruction & 0xffff_003f,
+                0x4600_0005 | 0x4600_0007 | 0x4620_0005 | 0x4620_0007
+            ) =>
+            {
+                let fd = ((instruction >> 6) & 31) as usize;
+                let single = instruction & 0x0020_0000 == 0;
+                let negate = instruction & 2 != 0;
+                if self.cop1.sign_operation(fd, fs, full, single, negate) {
+                    return Ok(InstructionFlow::GeneralException {
+                        code: 15,
+                        exit: ExecutionExit::FloatingPointExceptionDelivered,
+                    });
+                }
+            }
             _ => return Err(unsupported),
         }
         Ok(InstructionFlow::Sequential)

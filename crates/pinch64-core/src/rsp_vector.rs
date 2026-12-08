@@ -10,26 +10,25 @@ pub(crate) struct VectorUnit {
     accumulator: [[u8; 16]; 3],
     vco: u16,
     vcc: u16,
+    vce: u8,
 }
 
 impl VectorUnit {
-    pub(crate) fn read_control(&self, register: usize) -> Option<u32> {
+    pub(crate) fn read_control(&self, register: usize) -> u32 {
         let flags = match register & 3 {
             0 => self.vco,
             1 => self.vcc,
-            _ => return None,
+            _ => u16::from(self.vce),
         };
-        Some(flags as i16 as i32 as u32)
+        flags as i16 as i32 as u32
     }
 
-    pub(crate) fn write_control(&mut self, register: usize, value: u32) -> Option<()> {
-        let flags = match register & 3 {
-            0 => &mut self.vco,
-            1 => &mut self.vcc,
-            _ => return None,
-        };
-        *flags = value as u16;
-        Some(())
+    pub(crate) fn write_control(&mut self, register: usize, value: u32) {
+        match register & 3 {
+            0 => self.vco = value as u16,
+            1 => self.vcc = value as u16,
+            _ => self.vce = value as u8,
+        }
     }
 
     pub(crate) fn read_scalar(&self, register: usize, byte: usize) -> u32 {
@@ -126,6 +125,8 @@ impl VectorUnit {
                 _ => [0; 16],
             },
             0x20..=0x23 | 0x27 => self.select(function, element, vs, vt),
+            0x24 => self.clip_low(element, vs, vt),
+            0x25 | 0x26 => self.clip_signed(element, vs, vt, function == 0x25),
             0x28..=0x2d => {
                 let left = &self.registers[vs];
                 let right = &self.registers[vt];
@@ -341,6 +342,106 @@ impl VectorUnit {
         result
     }
 
+    fn clip_low(&mut self, element: usize, vs: usize, vt: usize) -> [u8; 16] {
+        let left = &self.registers[vs];
+        let right = &self.registers[vt];
+        let mut condition = self.vcc;
+        let mut result = [0; 16];
+        for lane in 0..8 {
+            let byte = 2 * lane;
+            let selected = 2 * Self::source_lane(element, lane);
+            let a = u16::from_be_bytes([left[byte], left[byte + 1]]);
+            let b = u16::from_be_bytes([right[selected], right[selected + 1]]);
+            let low_bit = 1u16 << lane;
+            let high_bit = low_bit << 8;
+            let opposite_sign = self.vco & low_bit != 0;
+            let (condition_bit, limit) = if opposite_sign {
+                (low_bit, b.wrapping_neg())
+            } else {
+                (high_bit, b)
+            };
+
+            if self.vco & high_bit == 0 {
+                let accept_limit = if opposite_sign {
+                    let (sum, carry) = a.overflowing_add(b);
+                    if self.vce & (1 << lane) != 0 {
+                        sum == 0 || !carry
+                    } else {
+                        sum == 0 && !carry
+                    }
+                } else {
+                    a >= b
+                };
+                if accept_limit {
+                    condition |= condition_bit;
+                } else {
+                    condition &= !condition_bit;
+                }
+            }
+            let selected = if condition & condition_bit != 0 {
+                limit
+            } else {
+                a
+            };
+            result[byte..byte + 2].copy_from_slice(&selected.to_be_bytes());
+        }
+        self.vcc = condition;
+        self.vco = 0;
+        self.vce = 0;
+        self.accumulator[2] = result;
+        result
+    }
+
+    fn clip_signed(
+        &mut self,
+        element: usize,
+        vs: usize,
+        vt: usize,
+        twos_complement: bool,
+    ) -> [u8; 16] {
+        let left = &self.registers[vs];
+        let right = &self.registers[vt];
+        let mut condition = 0;
+        let mut carry = 0;
+        let mut extension = 0;
+        let mut result = [0; 16];
+        for lane in 0..8 {
+            let byte = 2 * lane;
+            let selected = 2 * Self::source_lane(element, lane);
+            let a = i16::from_be_bytes([left[byte], left[byte + 1]]);
+            let b = i16::from_be_bytes([right[selected], right[selected + 1]]);
+            let opposite_sign = (a ^ b) < 0;
+            // A sum of opposite signs and a difference of equal signs fit in i16.
+            let delta = if opposite_sign { a + b } else { a - b };
+            let (high, low, limit) = if opposite_sign {
+                if twos_complement {
+                    (b < 0, delta <= 0, b.wrapping_neg())
+                } else {
+                    (b < 0, delta < 0, !b)
+                }
+            } else {
+                (delta >= 0, b < 0, b)
+            };
+            condition |= u16::from(low) << lane;
+            condition |= u16::from(high) << (lane + 8);
+            if twos_complement {
+                let extended_equal = opposite_sign && delta == -1;
+                extension |= u8::from(extended_equal) << lane;
+                carry |= u16::from(opposite_sign) << lane;
+                carry |= u16::from(delta != 0 && !extended_equal) << (lane + 8);
+            }
+
+            let accept_limit = if opposite_sign { low } else { high };
+            let selected = if accept_limit { limit } else { a };
+            result[byte..byte + 2].copy_from_slice(&selected.to_be_bytes());
+        }
+        self.vcc = condition;
+        self.vco = carry;
+        self.vce = extension;
+        self.accumulator[2] = result;
+        result
+    }
+
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
         for vector in &self.registers {
             hash.update(vector);
@@ -350,5 +451,6 @@ impl VectorUnit {
         }
         hash.update(self.vco.to_be_bytes());
         hash.update(self.vcc.to_be_bytes());
+        hash.update([self.vce]);
     }
 }

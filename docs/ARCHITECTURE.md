@@ -256,9 +256,8 @@ branches. See the NEC VR4300 BC1F/BC1T and likely instruction definitions.
 COP1 opcode dispatch with CU1 clear delivers Cause.CpU and CE=1 through
 the general vector. It follows the existing bounded EPC, BD and EXL
 contract and leaves the operands and retirement coordinate unchanged.
-The handler can enable CU1 and retry with ERET. Floating-point
-arithmetic and pipeline timing remain
-uncovered. See NEC VR4300 U10504EJ7V0UM00 §6.4.12 and §7.2.2 and
+The handler can enable CU1 and retry with ERET. More numerical COP1
+operations and pipeline timing remain uncovered. See NEC VR4300 U10504EJ7V0UM00 §6.4.12 and §7.2.2 and
 the [pinned COP1 register cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs).
 
 CFC1 reads FCR0 as `0x0a00` and CTC1 to it has no effect. CFC1 and CTC1
@@ -299,6 +298,17 @@ manual leaves those encodings undefined. See the
 and the [single FR-clear cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs).
 Compare uses bit ordering and updates the existing FCSR. Host floating
 rounding and flush settings do not affect it.
+
+ABS.S/ABS.D clear the sign bit, and NEG.S/NEG.D toggle it, for
+normal values, zeros and infinities. A single result clears the raw
+destination's high word. With FR clear the source uses the even alias
+and the destination names its own raw register. A subnormal input or a
+NaN with a clear leading fraction bit delivers unimplemented-operation
+FPE. A NaN with that bit set raises Invalid. When masked, Invalid
+produces the positive default NaN (`7fbfffff` or
+`7ff7ffffffffffff`). An exception preserves the destination. These
+instructions replace Cause and retain FCSR.C. See NEC ABS.fmt/NEG.fmt
+and the [pinned sign-operation cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
 
 Big-endian LWL/LWR, LDL/LDR, SWL/SWR and SDL/SDR merge the selected byte
 lanes of canonical RAM and the register. LWL and complete LWR sign-extend
@@ -475,8 +485,9 @@ VLT, VEQ, VNE and VGE take their equal-lane rules from VCO, select one
 source value per lane, and write the condition mask to the low byte of
 VCC. They clear VCO and the high byte of VCC. VMRG uses the low VCC
 byte to select its lanes and clears VCO. All five write the selection to
-the destination and low accumulator. CFC2 and CTC2 access VCO and VCC
-through the control register aliases and ignore the element field.
+the destination and low accumulator. CFC2 and CTC2 access VCO, VCC
+and the eight-bit VCE through their control register aliases. They
+ignore the element field.
 
 VMULF and VMULU round the signed fractional product into all 48 bits
 of each accumulator lane. VMULF saturates the destination to the signed
@@ -494,6 +505,13 @@ slice respectively. VMUDH places the signed product in the high and
 middle slices and saturates the destination. These operations preserve
 the vector flags. VCE and the clip comparisons
 remain uncovered.
+
+VCH writes the high-precision clip conditions to VCC, records sign and
+comparison flags in VCO, and records the opposite-sign sum of minus one
+in VCE. VCL uses those flags to update the relevant VCC half from the
+low-precision operands and clears VCO and VCE. VCR uses one's-complement
+limits, sets both VCC halves, and clears VCO and VCE. All three write
+the selected lane to the destination and the low accumulator.
 
 LBV/LSV/LLV/LDV and SBV/SSV/SLV/SDV move one, two, four or eight
 sequential DMEM bytes. Their signed displacement is scaled by the
@@ -524,14 +542,14 @@ and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
 SP local memory, scalar and vector state, SP status and semaphore, and any
 pending branch. The fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v18` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v19` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
 one-byte pending-slot flag and, if pending, the BE u16 slot resume PC.
 The 32 vector registers and the high, middle and low accumulator slices
 follow, each as sixteen bytes in guest lane order, then VCO and VCC (BE u16
-each).
+each) and VCE (one byte).
 It appends the eight PI values as individual bytes in
 ascending register address order.
 

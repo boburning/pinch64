@@ -238,13 +238,9 @@ impl Rsp {
                     0 => self.write_register(rt, self.vector.read_scalar(vector, byte)),
                     4 => self.vector.write_scalar(vector, byte, right),
                     2 => {
-                        let value = self.vector.read_control(vector).ok_or(unsupported)?;
-                        self.write_register(rt, value);
+                        self.write_register(rt, self.vector.read_control(vector));
                     }
-                    6 => self
-                        .vector
-                        .write_control(vector, right)
-                        .ok_or(unsupported)?,
+                    6 => self.vector.write_control(vector, right),
                     _ => return Err(unsupported),
                 }
             }
