@@ -51,29 +51,47 @@ fn status_ignores_upper_word_and_nonwritable_bit_19_at_both_widths() {
             0x4023_6000, // dmfc0 v1, Status
             0x4024_3800, // dmfc0 a0, unused COP0 selector
         ];
-        let mut machine = load(&program, &[], SOURCE);
-        retire(&mut machine, program.len() as u64);
-        let cpu = machine.observe_cpu();
+        let mut reference = load(&program, &[], SOURCE);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+        let report = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: program.len() as u64,
+            event_at: None,
+        });
+        assert_eq!(report.run, run(&mut reference, program.len() as u64));
+        assert_eq!(report.run.exit, ExecutionExit::BudgetExhausted);
+        assert_eq!(mixed.state_digest(), reference.state_digest());
+        let cpu = mixed.observe_cpu();
         assert_eq!(cpu.register(2), Some(0x2501));
         assert_eq!(cpu.register(3), Some(0x2501));
         assert_eq!(cpu.register(4), Some(SOURCE)); // source still drives transfer latch
+        assert_eq!(report.ir_retired, program.len() as u64);
     }
 
-    let mut rejected = load(
-        &[0x3c08_0800, 0x40a8_6000], // Status.RP remains unqualified
-        &[],
-        0,
-    );
-    retire(&mut rejected, 1);
-    let before = rejected.state_digest();
-    assert_eq!(
-        run(&mut rejected, 1),
-        RunReport {
-            exit: ExecutionExit::UnsupportedInstruction { word: 0x40a8_6000 },
-            retired: 0,
-        }
-    );
-    assert_eq!(rejected.state_digest(), before);
+    for word in [0x4088_6000, 0x40a8_6000, 0x4088_6001] {
+        let mut rejected = load(
+            &[0x3c08_0800, word], // Status.RP and malformed transfers are unsupported.
+            &[],
+            0,
+        );
+        retire(&mut rejected, 1);
+        let before = rejected.state_digest();
+        let report = rejected.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(
+            report.run,
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word },
+                retired: 0,
+            }
+        );
+        assert_eq!(report.ir_retired, 0);
+        assert_eq!(rejected.state_digest(), before);
+    }
 }
 
 #[test]
@@ -198,9 +216,18 @@ fn wide_status_and_cause_route_a_software_interrupt_before_the_next_instruction(
         0x40a0_6800, // dmtc0 zero, Cause (acknowledge)
         0x4200_0018, // eret
     ];
-    let mut machine = load(&program, &handler, 0);
+    let mut reference = load(&program, &handler, 0);
+    let mut machine = Machine::new(VirtualAddress(0));
+    machine.restore(&reference.snapshot());
+    let bounds = RunRequest {
+        stop_at: None,
+        instruction_budget: 5,
+        event_at: None,
+    };
+    let result = machine.run_integer_ir(bounds);
+    assert_eq!(result.run, reference.run(bounds));
     assert_eq!(
-        run(&mut machine, 5),
+        result.run,
         RunReport {
             exit: ExecutionExit::InterruptDelivered,
             retired: 4,
@@ -208,7 +235,19 @@ fn wide_status_and_cause_route_a_software_interrupt_before_the_next_instruction(
     );
     assert_eq!(machine.observe_cpu().pc, GENERAL);
     assert_eq!(machine.observe_cpu().register(2), Some(0));
-    retire(&mut machine, 4);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    let resumed = replay.run_integer_ir(RunRequest {
+        instruction_budget: 4,
+        ..bounds
+    });
+    assert_eq!(resumed.run, run(&mut reference, 4));
+    assert_eq!(resumed.run.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(replay.state_digest(), reference.state_digest());
+    let machine = replay;
     assert_eq!(machine.observe_cpu().register(3), Some(0x100));
     assert_eq!(machine.observe_cpu().register(2), Some(42));
+    assert_eq!(result.ir_retired, 4);
+    assert_eq!(resumed.ir_retired, 3); // ERET still uses reference.
 }

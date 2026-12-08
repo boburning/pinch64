@@ -11,21 +11,25 @@ pub(crate) enum OperatingMode {
     User,
 }
 
-pub(crate) struct Cop0Read {
+pub(crate) struct Cop0Move {
     pub(crate) register: u32,
     pub(crate) doubleword: bool,
+    pub(crate) write: bool,
 }
 
-impl Cop0Read {
+impl Cop0Move {
     pub(crate) fn decode(instruction: u32) -> Option<Self> {
-        let doubleword = match instruction & 0xffe0_07ff {
-            0x4000_0000 => false,
-            0x4020_0000 => true,
+        let (doubleword, write) = match instruction & 0xffe0_07ff {
+            0x4000_0000 => (false, false), // MFC0
+            0x4020_0000 => (true, false),  // DMFC0
+            0x4080_0000 => (false, true),  // MTC0
+            0x40a0_0000 => (true, true),   // DMTC0
             _ => return None,
         };
         Some(Self {
             register: (instruction >> 11) & 31,
             doubleword,
+            write,
         })
     }
 }

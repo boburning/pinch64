@@ -175,7 +175,7 @@ fn doubleword_timer_moves_use_low_word_writes_and_zero_extended_reads() {
     assert_eq!(cpu.register(12), Some(0));
     assert_eq!(cpu.register(13), Some(0));
     let snapshot = ir.snapshot();
-    assert_eq!(mixed_prefix.ir_retired, 7); // The two DMTC0 writes remain reference.
+    assert_eq!(mixed_prefix.ir_retired, 9);
     for _ in 0..2 {
         let bounds = RunRequest {
             instruction_budget: 7,
@@ -199,7 +199,7 @@ fn doubleword_timer_moves_use_low_word_writes_and_zero_extended_reads() {
         assert_eq!(cpu.register(15), Some(0x0000_0000_8000_0000));
         assert_eq!(cpu.register(16), Some(0xffff_ffff_8000_0000));
         assert_eq!(cpu.register(17), Some(0));
-        assert_eq!(mixed.ir_retired, 6); // DMTC0 Compare remains reference.
+        assert_eq!(mixed.ir_retired, 7);
         machine = Machine::new(VirtualAddress(0));
         machine.restore(&snapshot);
     }
