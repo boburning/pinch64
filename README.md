@@ -3,11 +3,18 @@
 A Rust N64 emulator being built around dependable defaults, deterministic guest
 execution, and one shared core for desktop, Android, libretro, and headless tools.
 
-**Status: M0 reference diagnostics.** The shared core can load and step a
-small, direct-load MIPS integer program with repeatable inspection and
-restoration. The headless executable provides help and version. Structured
-diagnostic commands follow in M0-04. `Required` covers repository hygiene and
-Rust checks.
+**Status: M0 complete; M1 in verification; M2 and M3 in progress.** Pinch64
+does not run games yet. The M0 reference diagnostics and M1's PC desktop/libretro
+diagnostic adapters are done. M1-04's ARM64/Android preparation evidence is in
+Verification; native ARM64 and physical Android qualification remain pending.
+M2 work is building the coherent machine: reference CPU and RSP behavior,
+authenticated cold boot through production IPL3, cartridge save hardware, Joybus
+controllers and accessories, device timing, and paraLLEl-RDP/VI integration. M3
+has started on executable CPU IR; the first Cranelift backend is still being
+evaluated and is not merged. The headless executable runs diagnostic case
+manifests and a bounded authenticated IPL3 boot of a raw cartridge image. The
+project board below shows current package status; no compatibility claim is made
+yet.
 
 [Project board](https://github.com/users/boburning/projects/3) ·
 [Implementation issues](https://github.com/boburning/pinch64/issues) ·
@@ -55,7 +62,10 @@ creating new milestone or PC-release requirements.
   It preserves guest timing and correctness, respects manual choices, and uses
   startup-only settings where live transitions are not qualified.
 
-These are approved directions and staged experiments, not implemented features.
+These are approved directions, partly implemented. The machine, reference CPU/RSP
+behavior, executable CPU IR, paraLLEl-RDP, and the thin diagnostic adapters exist
+in early form. Native backends, code reuse, egui, and automatic quality control
+are not implemented yet.
 See the [architecture](docs/ARCHITECTURE.md), [decision register](docs/DECISIONS.md),
 and [full implementation plan](docs/IMPLEMENTATION_PLAN.md) for their boundaries.
 
@@ -80,17 +90,12 @@ the Android release. Current milestones advance on their relevant PC-qualified
 behavior; unverified hosts do not block that path. The [milestone exit criteria](docs/IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
 define the evidence required; merging code alone does not satisfy them.
 
-### First assignment
+### Current focus
 
-Start with M0-01 and continue through the M0 dependencies: establish the small Rust
-workspace, keep reference diagnostics independent of graphics and UI, define the
-implemented machine contracts, and run a tiny redistributable program with
-independently specified expectations and repeatable restore. Produce an explicit
-failure for an intentionally mismatched expectation. Pin actual build inputs and
-add the applicable Cargo checks when the workspace arrives.
-
-The [full assignment](docs/IMPLEMENTATION_PLAN.md#14-first-implementation-assignment)
-keeps M0 bounded. GPU integration, JIT compilation, automatic-quality control, and
+M2 aims at reproducible gameplay through normal boot, with M3-01/M3-02
+lowering covered CPU work into IR, and later native code, under the same
+machine contract. The [first implementation assignment](docs/IMPLEMENTATION_PLAN.md#14-first-implementation-assignment)
+records how M0 was bounded. GPU qualification, automatic-quality control, and
 complete frontend applications follow in their own milestones.
 
 ## Development
