@@ -446,8 +446,10 @@ retirement model.
 
 The test coordinate gives each retired CPU instruction one nominal PClock.
 Count ticks on every second retirement boundary, wraps at 32 bits, and
-can be written without changing the clock phase. The instruction reads
-the counter before retirement. A tick to Compare latches Cause.IP7, and
+can be written without changing the clock phase. MFC0 reads Count and
+Compare with sign extension and DMFC0 zero-extends each 32-bit value.
+MTC0 and DMTC0 write the low word. Count is sampled before the instruction
+retires. A tick to Compare latches Cause.IP7, and
 a Compare write clears the latch. This gives ordered timer observation
 for the test clock. MTC0 Status accepts IE, EXL, ERL and the eight mask
 bits for interrupt controls in this profile. Between instructions, after

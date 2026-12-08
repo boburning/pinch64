@@ -482,7 +482,9 @@ impl Machine {
                 self.write_register(rt, sign_extend_word(value));
             }
             0x4020_0000 => {
-                let value = cop0.read_doubleword(register).ok_or(unsupported)?;
+                let value = cop0
+                    .read_doubleword(register, self.cpu.time)
+                    .ok_or(unsupported)?;
                 self.write_register(rt, value);
             }
             0x4080_0000 => {
@@ -491,7 +493,7 @@ impl Machine {
                 }
             }
             0x40a0_0000 => {
-                if !cop0.write_doubleword(register, self.cpu.gpr[rt]) {
+                if !cop0.write_doubleword(register, self.cpu.gpr[rt], self.cpu.time) {
                     return Err(unsupported);
                 }
             }

@@ -107,11 +107,8 @@ impl Cop0 {
     pub(crate) fn write_word(&mut self, register: u32, source: u64, time: GuestTime) -> bool {
         let value = source as u32;
         match register {
-            4 | 14 | 20 | 28 | 29 | 30 => return self.write_doubleword(register, source),
-            9 => self.count_offset = value.wrapping_sub(Self::count_ticks(time)),
-            11 => {
-                self.compare = value;
-                self.cause &= !Self::TIMER_PENDING;
+            4 | 9 | 11 | 14 | 20 | 28 | 29 | 30 => {
+                return self.write_doubleword(register, source, time);
             }
             12 if value
                 & !(Self::CU0
@@ -183,11 +180,13 @@ impl Cop0 {
             && self.status & self.cause(rcp_interrupt) & Self::INTERRUPT_MASK != 0
     }
 
-    pub(crate) fn read_doubleword(&self, register: u32) -> Option<u64> {
+    pub(crate) fn read_doubleword(&self, register: u32, time: GuestTime) -> Option<u64> {
         match register {
             4 => Some(self.context),
             8 => Some(self.bad_vaddr.0),
+            9 => Some(u64::from(self.count(time))),
             10 => Some(self.tlb.entry_hi()),
+            11 => Some(u64::from(self.compare)),
             14 => Some(self.epc.0),
             17 => Some(u64::from(self.ll_addr)),
             20 => Some(self.xcontext),
@@ -198,13 +197,18 @@ impl Cop0 {
         }
     }
 
-    pub(crate) fn write_doubleword(&mut self, register: u32, source: u64) -> bool {
+    pub(crate) fn write_doubleword(&mut self, register: u32, source: u64, time: GuestTime) -> bool {
         match register {
             4 => {
                 self.context =
                     (self.context & !Self::CONTEXT_PTE_BASE) | (source & Self::CONTEXT_PTE_BASE);
             }
+            9 => self.count_offset = (source as u32).wrapping_sub(Self::count_ticks(time)),
             10 => return self.tlb.write_word(register, source),
+            11 => {
+                self.compare = source as u32;
+                self.cause &= !Self::TIMER_PENDING;
+            }
             14 => self.epc = VirtualAddress(source),
             17 => self.ll_addr = source as u32,
             20 => {
