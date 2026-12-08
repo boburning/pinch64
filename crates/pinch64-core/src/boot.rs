@@ -508,9 +508,9 @@ mod tests {
             run_probe(&mut machine, 2).exit,
             ExecutionExit::BudgetExhausted
         );
-        for access in [LOAD, STORE] {
+        // lb v1, 4(t0) and lwl v1, 4(t0) take the narrow and merge paths.
+        for access in [LOAD, STORE, 0x8103_0004, 0x8903_0004] {
             let mut machine = handoff_with_probe(&[ABSENT, access, RI, CURRENT_LOAD]);
-            let digest = machine.state_digest();
             assert_eq!(
                 run_probe(&mut machine, 4),
                 RunReport {
@@ -518,9 +518,19 @@ mod tests {
                     retired: 3,
                 }
             );
-            // Recording the unanswered access is part of the guest state.
-            assert_ne!(machine.state_digest(), digest);
         }
+        // Recording the unanswered access is part of the guest state. The
+        // same zero load from the absent slot or from zeroed chip 0 differs
+        // only by it once t0 is overwritten.
+        let mut recorded = handoff_with_probe(&[LOAD, ABSENT]);
+        let mut skipped = handoff_with_probe(&[LOAD, ABSENT]);
+        recorded.cpu.gpr[8] = 0xffff_ffff_a040_0000;
+        skipped.cpu.gpr[8] = 0xffff_ffff_a000_0000;
+        for machine in [&mut recorded, &mut skipped] {
+            assert_eq!(run_probe(machine, 2).exit, ExecutionExit::BudgetExhausted);
+        }
+        assert_eq!(recorded.observe_cpu(), skipped.observe_cpu());
+        assert_ne!(recorded.state_digest(), skipped.state_digest());
 
         // MI Repeat and Upper modes do not extend to unanswered space.
         for mode in [0x010f, 0x2000] {
