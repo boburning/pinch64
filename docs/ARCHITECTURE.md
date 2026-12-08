@@ -1758,10 +1758,29 @@ configuration, but it decides whether a later store completes or stops. It
 is therefore carried in the snapshot and fingerprint with the submission's
 progress. Restoring a snapshot restores no renderer state. Until renderer
 state is materialized, a session that adopts `RdpOutput::Host` must report
-any restore as unsupported. Hidden RDRAM (the ninth bit), texture reads at
-their modeled time beyond what the mirror provides, renderer state in
-snapshots are not connected yet. See [RDP interface rev.
+any restore as unsupported. Texture reads at their modeled time beyond
+what the mirror provides and the remaining renderer state (TMEM, pipeline
+state) in snapshots are not connected yet. See [RDP interface rev.
 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+
+Hidden RDRAM is guest state. Each RDRAM byte has a ninth bit that only the
+RDP and VI use, for example for antialiasing coverage
+([RDRAM rev. 5375](https://n64brew.dev/wiki/RDRAM?oldid=5375)). A profile
+with a DPC keeps one value per RAM halfword in paraLLEl-RDP's layout: bit 1
+is the even byte's ninth bit and bit 0 the odd byte's. The values are
+indexed like RAM, so they follow the RI chip map. At power-on every
+value is `0b11`. Hardware leaves the power-on value open; paraLLEl-RDP
+clears its buffer to it and ares uses that buffer as its hidden RDRAM. The
+Expansion Pak adds values at the same power-on state.
+`Machine::read_hidden_rdram_for_rdp` reads them like
+`read_rdram_for_rdp`. Hidden bits read as stored, at any RDRAM current
+setting. `Machine::complete_rdp_with_hidden` applies a submission's hidden
+writes after its data writes. It rejects an odd start or a value above
+`0b11`, and nothing is applied on error. `complete_rdp` leaves hidden RDRAM
+unchanged. CPU stores, cache writebacks and DMA writes do not change hidden
+RDRAM yet, although hardware sets the ninth bits from the written data.
+Until they do, hidden RDRAM can disagree with the data after RDRAM writes
+outside the RDP. Restore brings hidden RDRAM back with the rest of RAM.
 
 #### Direct cartridge snapshot
 
@@ -1771,7 +1790,7 @@ vector state, SP status and semaphore, any pending branch, execution clock, SP D
 cursor, progress and queued state, the DPC registers, partial command,
 host command capture, RDP output mode and submission stage, and cartridge SI, AI, VI and save state when present. The
 fingerprint uses the kernel test field order with the installed RAM (4 MiB,
-or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v50` plus a zero byte. It appends
+or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v51` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1839,6 +1858,8 @@ byte) and its words (BE u32) follow. The host command capture is excluded.
 When a DPC counter origin or accumulated pipe count is nonzero,
 `DPCT` and a zero byte precede the 24-bit clock origin, pipe origin and
 accumulated pipe count (BE u32 each).
+`HRDR` and a zero byte then precede hidden RDRAM, one byte per RAM
+halfword in RAM order.
 The cartridge fingerprint then
 appends the SI, EEPROM and Controller Pak fields described below, followed
 by the cartridge AI fields, the VI fields described under

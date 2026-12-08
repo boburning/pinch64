@@ -21,8 +21,9 @@
 //! writes nothing, so only the interface behavior is under test.
 
 use pinch64_core::{
-    Access, CartridgeImage, ControllerState, ExecutionExit, Machine, PhysicalAddress, RdpCapture,
-    RdpCompletionError, RdpOutput, RdpWrite, RunReport, RunRequest, TestWriteError, VirtualAddress,
+    Access, CartridgeImage, ControllerState, ExecutionExit, HIDDEN_RDRAM_POWER_ON, Machine,
+    PhysicalAddress, RdpCapture, RdpCompletionError, RdpHiddenWrite, RdpOutput, RdpWrite,
+    RunReport, RunRequest, TestWriteError, VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -762,6 +763,150 @@ fn without_a_renderer_an_rdram_command_stops_its_transfer_before_effects() {
     split.store(T1, 0x04, 0x2008);
     split.store(T1, 0x04, 0x2010);
     assert_unsupported_store_on(split.unrendered_machine(), &split, 0xffff_ffff_a410_0004);
+}
+
+#[test]
+fn hidden_rdram_is_guest_state_that_a_renderer_reads_and_completes() {
+    let mut p = Program::new();
+    p.commands(T0, 0x1000, &[SET_FILL_COLOR, FILL_RECTANGLE, SYNC_FULL]);
+    p.store(T1, 0x00, 0x1000);
+    p.store(T1, 0x04, 0x1018);
+    let mut machine = p.machine();
+
+    // Power-on: both ninth bits of every halfword set, as paraLLEl-RDP and ares start.
+    let mut hidden = [0; 4];
+    assert!(machine.read_hidden_rdram_for_rdp(0x2000, &mut hidden));
+    assert_eq!(hidden, [HIDDEN_RDRAM_POWER_ON; 4]);
+    assert_eq!(HIDDEN_RDRAM_POWER_ON, 0b11);
+    assert!(
+        !machine.read_hidden_rdram_for_rdp(0x2001, &mut hidden),
+        "odd"
+    );
+    assert!(
+        !machine.read_hidden_rdram_for_rdp(0x003f_fffc, &mut hidden),
+        "past 4 MiB"
+    );
+    assert!(
+        !Machine::new(VirtualAddress(0)).read_hidden_rdram_for_rdp(0, &mut hidden),
+        "a profile without an RDP has no hidden RDRAM"
+    );
+    assert_eq!(
+        machine.complete_rdp_with_hidden(
+            &[],
+            &[RdpHiddenWrite {
+                address: 0x2000,
+                values: &[0],
+            }],
+        ),
+        Err(RdpCompletionError::NotPending)
+    );
+
+    assert_eq!(
+        run_once(&mut machine, p.words.len()).exit,
+        ExecutionExit::RdpOutputPending
+    );
+    let pending = machine.snapshot();
+    let digest = machine.state_digest();
+    let pixels = [0xab, 0xcd];
+
+    // Invalid hidden writes reject the whole completion, data writes included.
+    for (write, error) in [
+        (
+            RdpHiddenWrite {
+                address: 0x2001,
+                values: &[0],
+            },
+            RdpCompletionError::UnalignedHidden { address: 0x2001 },
+        ),
+        (
+            RdpHiddenWrite {
+                address: 0x2000,
+                values: &[1, 4],
+            },
+            RdpCompletionError::InvalidHidden { address: 0x2002 },
+        ),
+        (
+            RdpHiddenWrite {
+                address: 0x003f_fffe,
+                values: &[0, 0],
+            },
+            RdpCompletionError::Unmapped {
+                address: 0x003f_fffe,
+            },
+        ),
+    ] {
+        assert_eq!(
+            machine.complete_rdp_with_hidden(
+                &[RdpWrite {
+                    address: 0x2000,
+                    bytes: &pixels,
+                }],
+                &[write],
+            ),
+            Err(error)
+        );
+        assert!(machine.rdp_output_pending());
+        assert_eq!(machine.state_digest(), digest, "nothing applied");
+    }
+
+    assert_eq!(
+        machine.complete_rdp_with_hidden(
+            &[RdpWrite {
+                address: 0x2000,
+                bytes: &pixels,
+            }],
+            &[
+                RdpHiddenWrite {
+                    address: 0x2000,
+                    values: &[0, 1, 2],
+                },
+                RdpHiddenWrite {
+                    address: 0x2002,
+                    values: &[3],
+                },
+            ],
+        ),
+        Ok(())
+    );
+    assert!(!machine.rdp_output_pending());
+    assert!(machine.read_hidden_rdram_for_rdp(0x2000, &mut hidden));
+    assert_eq!(hidden, [0, 3, 2, HIDDEN_RDRAM_POWER_ON], "applied in order");
+
+    // Hidden RDRAM alone distinguishes two states, and restore brings it back.
+    let mut other = Machine::new(VirtualAddress(0));
+    other.restore(&pending);
+    other
+        .complete_rdp(&[RdpWrite {
+            address: 0x2000,
+            bytes: &pixels,
+        }])
+        .unwrap();
+    assert!(other.read_hidden_rdram_for_rdp(0x2000, &mut hidden));
+    assert_eq!(hidden, [HIDDEN_RDRAM_POWER_ON; 4], "complete_rdp keeps it");
+    assert_ne!(other.state_digest(), machine.state_digest());
+    other.restore(&machine.snapshot());
+    assert_eq!(other.state_digest(), machine.state_digest());
+    assert!(other.read_hidden_rdram_for_rdp(0x2000, &mut hidden));
+    assert_eq!(hidden, [0, 3, 2, HIDDEN_RDRAM_POWER_ON]);
+    other.restore(&pending);
+    assert_eq!(other.state_digest(), digest);
+    assert!(other.read_hidden_rdram_for_rdp(0x2000, &mut hidden));
+    assert_eq!(hidden, [HIDDEN_RDRAM_POWER_ON; 4]);
+}
+
+#[test]
+fn the_expansion_pak_adds_hidden_rdram_at_its_power_on_value() {
+    let mut machine = Program::new().machine();
+    let base = machine.state_digest();
+    machine.install_expansion_pak().unwrap();
+    assert_ne!(
+        machine.state_digest(),
+        base,
+        "the RAM and hidden RDRAM grow"
+    );
+    let mut hidden = vec![0; 0x20_0000];
+    assert!(machine.read_hidden_rdram_for_rdp(0, &mut hidden));
+    assert!(hidden.iter().all(|&value| value == HIDDEN_RDRAM_POWER_ON));
 }
 
 #[test]

@@ -202,6 +202,29 @@ extern "C" int p64_rdp_read_hidden_rdram(p64_rdp *rdp, uint8_t *out, size_t size
 	}
 }
 
+extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, const uint8_t *in, size_t size)
+{
+	if (!rdp || !in || size != rdp->hidden_rdram_size || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		// The buffer is host-visible (COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT).
+		// After the timeline wait no command reads or writes it; unmapping with write
+		// access flushes the host writes for the next command.
+		rdp->processor->idle();
+		auto *hidden = static_cast<uint8_t *>(rdp->processor->begin_read_hidden_rdram());
+		if (!hidden)
+			return P64_RDP_INTERNAL_ERROR;
+		std::memcpy(hidden, in, size);
+		rdp->processor->end_write_hidden_rdram();
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
 extern "C" int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size)
 {
 	if (!rdp || !out || size != 0x1000 || rdp->host_access)

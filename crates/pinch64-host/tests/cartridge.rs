@@ -126,7 +126,13 @@ impl Guest {
     }
 
     /// Fill the whole framebuffer with red through a guest RDP submission.
-    fn fill_red(mut self) -> Self {
+    fn fill_red(self) -> Self {
+        self.fill(0xf801_f801)
+    }
+
+    /// Fill the whole framebuffer with a pair of RGBA 5/5/5/1 pixels through a
+    /// guest RDP submission.
+    fn fill(mut self, color: u32) -> Self {
         let list = [
             0x3f10_027f, // SET_COLOR_IMAGE RGBA 16-bit, width 640
             FB,
@@ -134,8 +140,8 @@ impl Guest {
             0x009f_c3c0,
             0x2f30_0000, // SET_OTHER_MODES, FILL cycle
             0,
-            0x3700_0000, // SET_FILL_COLOR, RGBA 5/5/5/1 red twice
-            0xf801_f801,
+            0x3700_0000, // SET_FILL_COLOR
+            color,
             0x369f_c3bc, // FILL_RECTANGLE (0, 0) to (639, 239)
             0,
             0x2900_0000, // SYNC_FULL
@@ -764,6 +770,24 @@ mod rendered {
         assert_eq!((frame.width, frame.height), (640, 240));
         let [r, g, b, _] = frame.pixel(320, 120);
         assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0]);
+    }
+
+    #[test]
+    fn the_fill_writes_hidden_rdram_into_the_machine() {
+        // FILL stores each pixel's color LSB as both ninth bits of its halfword
+        // (see pinch64-rdp's guest_submission.rs). Power-on hidden RDRAM has them set.
+        let mut session = Guest::default().video().fill(0xf800_f801).idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        let mut hidden = [0; 4];
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let machine = session.machine();
+        assert!(machine.read_hidden_rdram_for_rdp(FB, &mut hidden));
+        assert_eq!(hidden, [0, 0b11, 0, 0b11]);
+        assert!(machine.read_hidden_rdram_for_rdp(FB - 8, &mut hidden));
+        assert_eq!(hidden, [0b11; 4], "below the framebuffer");
     }
 
     #[test]

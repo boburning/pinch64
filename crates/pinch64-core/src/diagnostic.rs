@@ -95,6 +95,7 @@ pub struct Snapshot {
     vi: Option<crate::vi::Vi>,
     mi: Option<MipsInterface>,
     dp: Option<crate::dp::Dpc>,
+    hidden_rdram: Option<Box<[u8]>>,
     ri: Option<RdramInterface>,
 }
 
@@ -325,6 +326,7 @@ impl Machine {
         machine.pi = Some(Pi::default());
         machine.mi = Some(MipsInterface::default());
         machine.dp = Some(crate::dp::Dpc::default());
+        machine.hidden_rdram = Some(crate::dp::power_on_hidden_rdram(machine.ram.len()));
         machine.ri = Some(RdramInterface::default());
         machine
     }
@@ -429,6 +431,7 @@ impl Machine {
             vi: self.vi.clone(),
             mi: self.mi,
             dp: self.dp.clone(),
+            hidden_rdram: self.hidden_rdram.clone(),
             ri: self.ri,
         }
     }
@@ -463,6 +466,7 @@ impl Machine {
         self.vi.clone_from(&snapshot.vi);
         self.mi = snapshot.mi;
         self.dp.clone_from(&snapshot.dp);
+        self.hidden_rdram.clone_from(&snapshot.hidden_rdram);
         self.ri = snapshot.ri;
     }
 
@@ -472,7 +476,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v5\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v50\0"
+            b"pinch64/cartridge-test-state/v51\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v19\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
@@ -549,6 +553,10 @@ impl Machine {
         }
         if let Some(dp) = &self.dp {
             dp.hash_state(&mut hash);
+        }
+        if let Some(hidden) = &self.hidden_rdram {
+            hash.update(b"HRDR\0");
+            hash.update(hidden.as_ref());
         }
         if self.cartridge.is_some() {
             hash.update([u8::from(self.cartridge_si.is_some())]);

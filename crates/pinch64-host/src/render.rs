@@ -6,11 +6,12 @@
 //! RDRAM as the submitting store left it, draws the captured commands and
 //! returns every changed byte before the guest continues. At each field start it
 //! receives RDRAM and the VI registers and produces paraLLEl-RDP's scanout.
-//! Both directions copy all of base RDRAM: slow but simple to verify. Hidden
-//! RDRAM, TMEM and pipeline state stay inside the renderer and are not part of
-//! machine snapshots yet.
+//! Hidden RDRAM travels with it: the renderer receives the machine's ninth bits
+//! with RDRAM and returns every changed value. Both directions copy all of
+//! RDRAM: slow but simple to verify. TMEM and pipeline state stay inside the
+//! renderer and are not part of machine snapshots yet.
 
-use pinch64_core::{Machine, RdpCompletionError, RdpWrite};
+use pinch64_core::{Machine, RdpCompletionError, RdpHiddenWrite, RdpWrite};
 use pinch64_rdp::{
     CommandError, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp, RdpError, Scanout, ViRegister,
 };
@@ -68,6 +69,7 @@ pub struct Renderer {
     rdp: Rdp,
     before: Vec<u8>,
     after: Vec<u8>,
+    hidden: Vec<u8>,
     frame: Option<Scanout>,
 }
 
@@ -87,6 +89,7 @@ impl Renderer {
             rdp: Rdp::new(bytes)?,
             before: vec![0; bytes],
             after: vec![0; bytes],
+            hidden: vec![0; bytes / 2],
             frame: None,
         })
     }
@@ -120,6 +123,12 @@ impl Renderer {
             .map_err(RenderError::Renderer)?
             .write(0, &self.before)
             .expect("renderer RDRAM has the machine's size");
+        if !machine.read_hidden_rdram_for_rdp(0, &mut self.hidden) {
+            return Err(RenderError::UnmappedRdram);
+        }
+        self.rdp
+            .set_hidden_rdram(&self.hidden)
+            .map_err(RenderError::Renderer)?;
         Ok(())
     }
 
@@ -140,24 +149,26 @@ impl Renderer {
             .map_err(RenderError::Renderer)?
             .read(0, &mut self.after)
             .expect("renderer RDRAM has the machine's size");
-        let mut writes = Vec::new();
-        let mut index = 0;
-        while index < self.after.len() {
-            if self.before[index] == self.after[index] {
-                index += 1;
-                continue;
-            }
-            let start = index;
-            while index < self.after.len() && self.before[index] != self.after[index] {
-                index += 1;
-            }
-            writes.push(RdpWrite {
-                address: start as u32,
-                bytes: &self.after[start..index],
-            });
+        let mut hidden = self.rdp.hidden_rdram().map_err(RenderError::Renderer)?;
+        // A halfword has two ninth bits, so only those are returned. paraLLEl-RDP's
+        // I4 color store writes a whole byte value into the hidden buffer.
+        for value in &mut hidden {
+            *value &= 0b11;
         }
+        let writes = changed_runs(&self.before, &self.after)
+            .map(|range| RdpWrite {
+                address: range.start as u32,
+                bytes: &self.after[range],
+            })
+            .collect::<Vec<_>>();
+        let hidden_writes = changed_runs(&self.hidden, &hidden)
+            .map(|range| RdpHiddenWrite {
+                address: 2 * range.start as u32,
+                values: &hidden[range],
+            })
+            .collect::<Vec<_>>();
         machine
-            .complete_rdp(&writes)
+            .complete_rdp_with_hidden(&writes, &hidden_writes)
             .map_err(RenderError::Completion)
     }
 
@@ -175,4 +186,22 @@ impl Renderer {
         self.frame = Some(self.rdp.scanout().map_err(RenderError::Renderer)?);
         Ok(())
     }
+}
+
+/// The index ranges where `after` differs from `before`, in order.
+fn changed_runs<'a>(
+    before: &'a [u8],
+    after: &'a [u8],
+) -> impl Iterator<Item = std::ops::Range<usize>> + 'a {
+    let mut index = 0;
+    std::iter::from_fn(move || {
+        while index < after.len() && before[index] == after[index] {
+            index += 1;
+        }
+        let start = index;
+        while index < after.len() && before[index] != after[index] {
+            index += 1;
+        }
+        (start < index).then_some(start..index)
+    })
 }
