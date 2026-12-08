@@ -15,8 +15,8 @@
 //! writes nothing, so only the interface behavior is under test.
 
 use pinch64_core::{
-    Access, CartridgeImage, ExecutionExit, Machine, RdpCapture, RdpCompletionError, RdpOutput,
-    RdpWrite, RunReport, RunRequest, VirtualAddress,
+    Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RdpCapture,
+    RdpCompletionError, RdpOutput, RdpWrite, RunReport, RunRequest, TestWriteError, VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -528,6 +528,11 @@ fn a_host_rendered_submission_holds_the_guest_until_its_writes_apply() {
         }
     );
     assert!(machine.rdp_output_pending());
+    assert_eq!(
+        machine.record_test_write(PhysicalAddress(0x3000), 1),
+        Err(TestWriteError::UnfinishedTick),
+        "host input waits for the store's tick to finish"
+    );
     assert!(
         !machine.set_rdp_output(RdpOutput::Unavailable),
         "selected at reset only"
@@ -636,10 +641,12 @@ fn the_dp_interrupt_of_a_pending_submission_waits_for_its_completion() {
 
 #[test]
 fn the_renderer_sees_rdram_as_the_store_left_it_before_same_tick_dma() {
-    // An SP DMA from DMEM to RDRAM writes an 8-byte beat every two retirements.
-    // Across both beat phases, the renderer must read RDRAM as it was before the
-    // store's tick, and the deferred tick must leave RDRAM as an unrendered
-    // submission of the same length would.
+    // The model's SP DMA from DMEM to RDRAM writes an 8-byte beat every second
+    // tick after it starts (sp_dma.rs). With the END store one tick after the
+    // start a beat falls in the store's tick; one nop later it does not. In both
+    // phases the renderer must read RDRAM as it was before the store's tick, and
+    // the deferred rest of the tick must run exactly once, leaving RDRAM as an
+    // unrendered submission of the same length would.
     const SP_REGS: u32 = 13;
     const END_VALUE: u32 = 14;
     const TARGET: u32 = 0x2000;
@@ -653,8 +660,8 @@ fn the_renderer_sees_rdram_as_the_store_left_it_before_same_tick_dma() {
         p.store(SP_REGS, 0x00, 0); // SP_MEM_ADDR
         p.store(SP_REGS, 0x04, TARGET); // SP_DRAM_ADDR
         p.li(END_VALUE, 0x1010);
-        p.words.extend(std::iter::repeat_n(0, pad));
-        p.store(SP_REGS, 0x0c, 63); // SP_WR_LEN: 64 bytes
+        p.store(SP_REGS, 0x0c, 63); // SP_WR_LEN: 64 bytes, starting the DMA
+        p.words.extend(std::iter::repeat_n(0, pad)); // nops select the beat phase
         p.sw(END_VALUE, 0x04, T1); // DPC_END
         p
     };
@@ -663,8 +670,7 @@ fn the_renderer_sees_rdram_as_the_store_left_it_before_same_tick_dma() {
         assert!(machine.read_rdram_for_rdp(TARGET, &mut bytes));
         bytes
     };
-    let mut beat_at_the_store = false;
-    for pad in 0..2 {
+    for (pad, beat_at_the_store) in [(0, true), (1, false)] {
         let rendered = program(FILL_RECTANGLE, pad);
         let mut machine = rendered.machine();
         let before_store = rendered.words.len() - 1;
@@ -695,10 +701,6 @@ fn the_renderer_sees_rdram_as_the_store_left_it_before_same_tick_dma() {
         let mut reference = unrendered.unrendered_machine();
         retire_all(&mut reference, &unrendered);
         assert_eq!(rdram(&machine), rdram(&reference), "pad {pad}");
-        beat_at_the_store |= rdram(&reference) != before;
+        assert_eq!(rdram(&reference) != before, beat_at_the_store, "pad {pad}");
     }
-    assert!(
-        beat_at_the_store,
-        "one phase puts a DMA beat in the store's tick"
-    );
 }

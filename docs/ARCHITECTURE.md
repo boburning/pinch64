@@ -1574,7 +1574,8 @@ before any same-tick DMA. It reads its inputs with
 `Machine::read_rdram_for_rdp`, which has no guest effect and uses the RI
 chip map at the store's access time. Completion validates every write
 against that map before applying any. A pending DP interrupt is therefore
-observable only after completion. A host whose drained capture is
+observable only after completion. Test writes are refused with
+`UnfinishedTick` until the tick finishes. A host whose drained capture is
 `incomplete` cannot produce the writes and must not complete. The output
 mode is session configuration, but it decides whether a later store
 completes or stops. It is therefore carried in the snapshot and fingerprint
@@ -1585,8 +1586,8 @@ snapshots and SP COP0 access to the DPC registers are not connected yet. See [RD
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, execution clock, SP DMA
-cursor, progress and queued state, the DPC registers, partial command and
-host command capture, and cartridge SI, AI and save state when present. The
+cursor, progress and queued state, the DPC registers, partial command,
+host command capture, RDP output mode and submission stage, and cartridge SI, AI and save state when present. The
 fingerprint uses the kernel test field order with 4 MiB
 of RAM and tag `pinch64/cartridge-test-state/v48` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and

@@ -344,6 +344,12 @@ impl Dpc {
         self.stage == OutputStage::Pending
     }
 
+    /// Whether a submission's tick has not finished: its output is pending or
+    /// applied with the rest of the tick still to run.
+    pub(crate) fn tick_unfinished(&self) -> bool {
+        self.stage != OutputStage::Idle
+    }
+
     /// Ends a completed submission; true if the rest of its tick is still owed.
     pub(crate) fn finish_applied_output(&mut self) -> bool {
         let applied = self.stage == OutputStage::Applied;
