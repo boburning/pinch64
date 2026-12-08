@@ -32,7 +32,7 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Update each pinned CI release archive's tag and SHA-256 together.",
+      "description": "Update the pinned actionlint release tag and archive SHA-256 together.",
       "managerFilePatterns": [".github/workflows/ci.yml"],
       "matchStrings": [
         "# renovate: release-asset=(?<depName>[^\\s]+)\\s+[A-Z_]+_VERSION: \"(?<currentValue>[^\\s\"]+)\"\\s+[A-Z_]+_LINUX_X64_SHA256: (?<currentDigest>[a-f0-9]{64})\\b"

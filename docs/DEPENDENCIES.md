@@ -1045,10 +1045,11 @@ the coverage gap and use available CI, dashboard, and upstream advisory evidence
 the paraLLEl-RDP gitlink, the Android Gradle plugin and Maven dependencies in
 Kotlin build files, and the Gradle wrapper. The existing workflow version preset
 tracks the CI Renovate validator. A narrowly scoped regex manager uses Renovate's
-GitHub release attachments datasource to propose actionlint and cargo-deny tags
-with their matching Linux x86-64 archive SHA-256 values. CI still verifies each
-archive before executing it. Confirm coverage and artifact updates in the live
-dashboard and actual diffs when coverage changes.
+GitHub release attachments datasource to propose the actionlint tag and matching
+Linux x86-64 archive SHA-256. Update cargo-deny's version and checksum together
+by hand while Renovate cannot associate its filename-free checksum with the
+release archive. CI verifies both archives before executing them. Confirm coverage
+and artifact updates in the live dashboard and actual diffs when coverage changes.
 
 Group SDL's Rust wrapper and native binding and the AndroidX Lifecycle modules.
 Qualify compatibility sets together when the change requires it, including SDL's
