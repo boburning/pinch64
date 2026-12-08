@@ -39,7 +39,9 @@ impl Default for Cop0 {
 impl Cop0 {
     pub(crate) const GENERAL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0180);
     const REFILL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0000);
+    const IE: u32 = 1;
     const EXL: u32 = 1 << 1;
+    const INTERRUPT_MASK: u32 = 0xff << 8;
     const SOFTWARE_PENDING: u32 = 3 << 8;
     const TIMER_PENDING: u32 = 1 << 15;
     const BD: u32 = 1 << 31;
@@ -81,6 +83,9 @@ impl Cop0 {
                 self.compare = value;
                 self.cause &= !Self::TIMER_PENDING;
             }
+            12 if value & !(Self::IE | Self::EXL | Self::INTERRUPT_MASK) == 0 => {
+                self.status = value;
+            }
             13 => {
                 self.cause =
                     (self.cause & !Self::SOFTWARE_PENDING) | (value & Self::SOFTWARE_PENDING)
@@ -92,6 +97,12 @@ impl Cop0 {
             _ => return self.tlb.write_word(register, source),
         }
         true
+    }
+
+    pub(crate) fn interrupt_ready(&self) -> bool {
+        // The direct test profile holds ERL clear.
+        self.status & (Self::IE | Self::EXL) == Self::IE
+            && self.status & self.cause & Self::INTERRUPT_MASK != 0
     }
 
     pub(crate) fn read_doubleword(&self, register: u32) -> Option<u64> {

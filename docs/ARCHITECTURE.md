@@ -251,8 +251,15 @@ Count ticks on every second retirement boundary, wraps at 32 bits, and
 can be written without changing the clock phase. The instruction reads
 the counter before retirement. A tick to Compare latches Cause.IP7, and
 a Compare write clears the latch. This gives ordered timer observation
-for the test clock. CPU interrupt delivery, hardware pipeline timing,
-bootstrap vectors, caches and privilege changes are outside this profile.
+for the test clock. MTC0 Status accepts IE, EXL and the eight mask bits
+for the interrupt controls in this profile. Between instructions, after
+caller event/PC/budget stops are evaluated, IE with EXL clear and an
+unmasked pending Cause bit delivers `InterruptDelivered` at the general
+vector without attempting the next instruction. A pending delay slot
+records its branch in EPC and sets BD. Entry keeps the pending bits for
+the handler to acknowledge through Cause or Compare. External IRQ
+lines, pipeline timing and simultaneous hardware exceptions, bootstrap
+vectors, caches and privilege changes are outside this profile.
 
 The 32-entry indexed TLB uses the architectural Index, PageMask,
 EntryHi, and EntryLo0/1 fields. TLBWI, TLBR and TLBP operate on guest-installed

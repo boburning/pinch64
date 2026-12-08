@@ -86,6 +86,9 @@ pub enum ExecutionExit {
     /// COP0 recorded an integer overflow and selected the general exception vector.
     /// The faulting instruction did not retire. Resume with a new run request.
     ArithmeticOverflowDelivered,
+    /// A pending enabled interrupt selected the general exception vector.
+    /// No guest instruction was attempted at this boundary.
+    InterruptDelivered,
     /// A syscall, breakpoint or taken conditional trap selected the general vector.
     /// The faulting instruction did not retire. Resume with a new run request.
     SoftwareExceptionDelivered {
