@@ -71,6 +71,12 @@ struct Frontend {
     /// cache (RetroArch clears it on load, unload and reset), and every call
     /// passes a frame with its own geometry, never a dupe whose geometry could
     /// belong to a frame the frontend did not keep.
+    ///
+    /// A kept frame that is `pending` can still be converted into again in
+    /// place, when the next scanout fits its allocation. A redraw then shows
+    /// newer pixels with the kept geometry, which reads only within the
+    /// allocation. RetroArch 1.18 does not redraw it then: each run-ahead
+    /// iteration ends with a call made with video active.
     retired: Vec<Vec<u32>>,
     /// An incomplete guest audio capture was already reported for this content.
     reported_audio_gap: bool,
@@ -481,7 +487,9 @@ pub unsafe extern "C" fn retro_run() {
 
 /// Convert a scanout into `pending`. An allocation too small for it is moved
 /// to `retired` rather than freed (see `Frontend::retired`), and the new one
-/// at least doubles, so retired allocations total less than the largest one.
+/// at least doubles. Followed through swaps, each of the two frame buffers
+/// retires allocations totalling less than its current one, so `retired`
+/// totals less than `pending` and `shown` together.
 fn convert(frame: &VideoFrame, pending: &mut Vec<u32>, retired: &mut Vec<Vec<u32>>) {
     let pixels = frame.rgba5551_be.len() / 2;
     if pixels > pending.capacity() {
@@ -965,6 +973,18 @@ mod tests {
         fields: usize,
         accept: bool,
     ) -> (Vec<(bool, c_uint, usize, c_uint)>, c_uint) {
+        /// Restores the frontend's cache and video state on return or a
+        /// failed assertion, so one failing test does not affect the next.
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                // The frontend drops its cached frame on unload, as RetroArch
+                // does.
+                *CACHED_FRAME.lock().unwrap_or_else(|e| e.into_inner()) = (0, 0, 0);
+                SUSPEND_FROM_CALL.store(usize::MAX, Ordering::SeqCst);
+            }
+        }
+        let _reset = Reset;
         let program: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
         ACCEPT_AV_INFO.store(accept, Ordering::SeqCst);
         REFUSED_AV_INFO.store(0, Ordering::SeqCst);
@@ -996,9 +1016,6 @@ mod tests {
             retro_deinit();
             info.geometry.max_width
         };
-        // The frontend drops its cached frame on unload, as RetroArch does.
-        *CACHED_FRAME.lock().unwrap() = (0, 0, 0);
-        SUSPEND_FROM_CALL.store(usize::MAX, Ordering::SeqCst);
         (PRESENTED.lock().unwrap().clone(), announced)
     }
 
