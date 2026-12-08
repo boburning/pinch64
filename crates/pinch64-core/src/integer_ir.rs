@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{VirtualAddress, cop0::Cop0};
+use crate::{Access, VirtualAddress, cop0::Cop0};
 
 /// A lowered VR4300 instruction. The machine applies any bus operation.
 pub(crate) struct IntegerOp(Action);
@@ -30,6 +30,12 @@ enum Action {
         width: LoadWidth,
         unsigned: bool,
     },
+    Merge {
+        register: usize,
+        base: Operand,
+        displacement: i16,
+        transfer: MergeTransfer,
+    },
 }
 
 pub(crate) enum IntegerEffect {
@@ -49,6 +55,11 @@ pub(crate) enum IntegerEffect {
         address: VirtualAddress,
         width: LoadWidth,
         unsigned: bool,
+    },
+    Merge {
+        register: usize,
+        address: VirtualAddress,
+        transfer: MergeTransfer,
     },
 }
 
@@ -73,6 +84,33 @@ pub(crate) enum LoadWidth {
     Byte,
     Halfword,
     Word,
+}
+
+pub(crate) struct MergeTransfer {
+    pub(crate) access: Access,
+    pub(crate) width: usize,
+    pub(crate) left: bool,
+}
+
+impl MergeTransfer {
+    pub(crate) fn decode(opcode: u32) -> Option<Self> {
+        let (access, width, left) = match opcode {
+            0x1a => (Access::Load, 8, true),
+            0x1b => (Access::Load, 8, false),
+            0x22 => (Access::Load, 4, true),
+            0x26 => (Access::Load, 4, false),
+            0x2a => (Access::Store, 4, true),
+            0x2c => (Access::Store, 8, true),
+            0x2d => (Access::Store, 8, false),
+            0x2e => (Access::Store, 4, false),
+            _ => return None,
+        };
+        Some(Self {
+            access,
+            width,
+            left,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -308,7 +346,21 @@ impl IntegerOp {
                     unsigned: opcode & 4 != 0,
                 }));
             }
-            _ => return None,
+            _ => {
+                let transfer = MergeTransfer::decode(opcode)?;
+                if !has_cop0
+                    || (transfer.width == 8
+                        && cop0.is_some_and(Cop0::restrict_doubleword_operations))
+                {
+                    return None;
+                }
+                return Some(Self(Action::Merge {
+                    register: rt,
+                    base: Operand::register(rs),
+                    displacement: immediate as i16,
+                    transfer,
+                }));
+            }
         };
         Some(Self(Action::Write {
             output,
@@ -359,6 +411,19 @@ impl IntegerOp {
                 ),
                 width,
                 unsigned,
+            },
+            Action::Merge {
+                register,
+                base,
+                displacement,
+                transfer,
+            } => IntegerEffect::Merge {
+                register,
+                address: VirtualAddress(
+                    base.evaluate(registers)
+                        .wrapping_add_signed(i64::from(displacement)),
+                ),
+                transfer,
             },
         }
     }

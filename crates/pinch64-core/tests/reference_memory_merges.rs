@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    Access, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+    Access, ExecutionExit, IntegerIrReport, Machine, PhysicalAddress, RunReport, RunRequest,
+    VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a000_1000);
@@ -80,6 +81,31 @@ fn complete(machine: &mut Machine, retired: u64) {
     );
 }
 
+fn mixed_step(machine: &mut Machine) -> IntegerIrReport {
+    machine.run_integer_ir(RunRequest {
+        instruction_budget: 1,
+        stop_at: None,
+        event_at: None,
+    })
+}
+
+fn check_merge_retirement(reference: &mut Machine) {
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&reference.snapshot());
+    complete(reference, 1);
+    assert_eq!(
+        mixed_step(&mut mixed),
+        IntegerIrReport {
+            run: RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 1
+            },
+            ir_retired: 1,
+        }
+    );
+    assert_eq!(mixed.state_digest(), reference.state_digest());
+}
+
 fn data(machine: &Machine, offset: u32) -> u64 {
     let bytes = machine
         .observe_bytes(PhysicalAddress(DATA.0 + offset), 8)
@@ -133,14 +159,8 @@ fn load_merges_cover_every_lane_and_preserve_unselected_register_bits() {
         for (offset, value) in expected.iter().enumerate() {
             let word = opcode | offset as u32;
             let mut machine = load(&[word]);
-            assert_eq!(
-                run(&mut machine, 4),
-                RunReport {
-                    exit: ExecutionExit::BudgetExhausted,
-                    retired: 4
-                },
-                "word {word:08x}"
-            );
+            complete(&mut machine, 3);
+            check_merge_retirement(&mut machine);
             assert_eq!(
                 machine.observe_cpu().register(2),
                 Some(*value),
@@ -148,7 +168,8 @@ fn load_merges_cover_every_lane_and_preserve_unselected_register_bits() {
             );
             assert_eq!(data(&machine, 0), DATA0);
             let (mut cached, setup) = load_cached(&[word]);
-            complete(&mut cached, setup + 1);
+            complete(&mut cached, setup);
+            check_merge_retirement(&mut cached);
             assert_eq!(
                 cached.observe_cpu().register(2),
                 Some(*value),
@@ -202,14 +223,8 @@ fn store_merges_cover_every_lane_and_preserve_neighbor_bytes() {
         for (offset, value) in expected.iter().enumerate() {
             let word = opcode | offset as u32;
             let mut machine = load(&[word]);
-            assert_eq!(
-                run(&mut machine, 4),
-                RunReport {
-                    exit: ExecutionExit::BudgetExhausted,
-                    retired: 4
-                },
-                "word {word:08x}"
-            );
+            complete(&mut machine, 3);
+            check_merge_retirement(&mut machine);
             assert_eq!(data(&machine, 0), *value, "word {word:08x}");
             assert_eq!(data(&machine, 8), DATA1);
             assert_eq!(machine.observe_cpu().register(2), Some(TARGET));
@@ -221,7 +236,9 @@ fn store_merges_cover_every_lane_and_preserve_neighbor_bytes() {
                 0xdd03_0000, // ld v1, 0(t0) (cached read)
                 0xbd19_0000, // cache Hit_Write_Back_D, 0(t0)
             ]);
-            complete(&mut cached, setup + 2);
+            complete(&mut cached, setup);
+            check_merge_retirement(&mut cached);
+            complete(&mut cached, 1);
             assert_eq!(
                 cached.observe_cpu().register(3),
                 Some(*value),
@@ -248,11 +265,12 @@ fn paired_memory_merges_resume_across_a_snapshot_in_both_orders() {
     ] {
         for words in [pair, [pair[1], pair[0]]] {
             let mut machine = load(&words);
-            complete(&mut machine, 4);
+            complete(&mut machine, 3);
+            check_merge_retirement(&mut machine);
             let snapshot = machine.snapshot();
             let digest = machine.state_digest();
             for _ in 0..2 {
-                complete(&mut machine, 1);
+                check_merge_retirement(&mut machine);
                 assert_eq!(machine.observe_cpu().register(2), Some(expected_gpr));
                 assert_eq!([data(&machine, 0), data(&machine, 8)], expected_memory);
                 machine = Machine::new(VirtualAddress(0));
@@ -279,6 +297,16 @@ fn left_right_accesses_keep_the_unsupported_bus_and_legacy_profile_exits() {
                 retired: 0,
             }
         );
+        let mixed = mixed_step(&mut machine);
+        assert_eq!(mixed.ir_retired, 0);
+        assert_eq!(
+            mixed.run.exit,
+            ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a000_6001),
+                access,
+            }
+        );
+        assert_eq!(mixed.run.retired, 0);
         assert_eq!(machine.state_digest(), before);
         let bytes = image(&[word]);
         for mut legacy in [
@@ -286,13 +314,20 @@ fn left_right_accesses_keep_the_unsupported_bus_and_legacy_profile_exits() {
             Machine::load_m1_program(PhysicalAddress(0), ENTRY, &bytes).unwrap(),
         ] {
             complete(&mut legacy, 3);
+            let before = legacy.state_digest();
+            let expected = RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word },
+                retired: 0,
+            };
+            assert_eq!(run(&mut legacy, 1), expected);
             assert_eq!(
-                run(&mut legacy, 1),
-                RunReport {
-                    exit: ExecutionExit::UnsupportedInstruction { word },
-                    retired: 0,
+                mixed_step(&mut legacy),
+                IntegerIrReport {
+                    run: expected,
+                    ir_retired: 0
                 }
             );
+            assert_eq!(legacy.state_digest(), before);
         }
     }
 }
@@ -310,8 +345,10 @@ fn a_merge_fault_records_the_original_byte_address_before_bus_access() {
         complete(&mut machine, 5);
         let offset = u64::from(word & 7);
         let address = VirtualAddress(0x0040_3000 + offset);
+        let before = machine.snapshot();
+        let result = run(&mut machine, 1);
         assert_eq!(
-            run(&mut machine, 1),
+            result,
             RunReport {
                 exit: ExecutionExit::TlbFaultDelivered {
                     address,
@@ -327,6 +364,16 @@ fn a_merge_fault_records_the_original_byte_address_before_bus_access() {
         );
         assert_eq!(machine.observe_cpu().register(2), Some(TARGET));
         assert_eq!([data(&machine, 0), data(&machine, 8)], [DATA0, DATA1]);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&before);
+        assert_eq!(
+            mixed_step(&mut mixed),
+            IntegerIrReport {
+                run: result,
+                ir_retired: 0
+            }
+        );
+        assert_eq!(mixed.state_digest(), machine.state_digest());
     }
 }
 
@@ -340,11 +387,12 @@ fn cached_merge_pair_replays_two_dirty_lines_before_writeback() {
         0xbd19_0000, // cache Hit_Write_Back_D, 0(t0)
         0xbd19_0010, // cache Hit_Write_Back_D, $10(t0)
     ]);
-    complete(&mut machine, setup + 1);
+    complete(&mut machine, setup);
+    check_merge_retirement(&mut machine);
     let snapshot = machine.snapshot();
     let saved = machine.state_digest();
     for _ in 0..2 {
-        complete(&mut machine, 1);
+        check_merge_retirement(&mut machine);
         assert_eq!([data(&machine, 8), data(&machine, 16)], [DATA1, TARGET]);
         complete(&mut machine, 2);
         assert_eq!(

@@ -1973,7 +1973,9 @@ unsupported nested branches. The path resolves a valid branch before writing
 a link. LB, LBU, LH, LHU, LW and LWU use the common width-specific translated
 reads for cache and device behavior. Reads still reach the bus when their
 destination is zero. Restricted LWU encodings take the existing reference
-exception path before the read.
+exception path before the read. Partial-word and partial-doubleword
+loads and stores use the same translated RAM merge and cache visibility
+rules as the reference path.
 
 Each lowered instruction uses the common fetch, retirement and event
 boundaries. The reference decoder runs uncovered words through the same

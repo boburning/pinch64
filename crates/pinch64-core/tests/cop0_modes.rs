@@ -492,19 +492,31 @@ fn documented_doubleword_restrictions_depend_on_the_effective_address_mode() {
     for word in [
         0x6402_002a, // daddiu v0, zero, 42
         0x9d02_0000, // lwu v0, 0(t0)
+        0x6902_0001, // ldl v0, 1(t0)
+        0x6d02_0001, // ldr v0, 1(t0)
+        0xb102_0001, // sdl v0, 1(t0)
+        0xb502_0001, // sdr v0, 1(t0)
         0xdd02_0000, // ld v0, 0(t0)
         0xfd02_0000, // sd v0, 0(t0)
         0x000a_103c, // dsll32 v0, t2, 0
         0x4422_0000, // dmfc1 v0, f0
     ] {
         let mut machine = load(USER | 0x2000_0000, 0x4000, true, &[word]);
-        assert_eq!(
-            run(&mut machine, 1),
-            RunReport {
-                exit: ExecutionExit::ReservedInstructionDelivered { word },
-                retired: 0,
-            }
-        );
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let expected = RunReport {
+            exit: ExecutionExit::ReservedInstructionDelivered { word },
+            retired: 0,
+        };
+        assert_eq!(run(&mut machine, 1), expected);
+        let report = mixed.run_integer_ir(RunRequest {
+            instruction_budget: 1,
+            stop_at: None,
+            event_at: None,
+        });
+        assert_eq!(report.run, expected);
+        assert_eq!(report.ir_retired, 0);
+        assert_eq!(mixed.state_digest(), machine.state_digest());
     }
     let mut wide = load(USER | 0x20, 0x0000_0001_0000_4000, true, &[0x6402_002a]);
     assert_eq!(run(&mut wide, 1).retired, 1);
