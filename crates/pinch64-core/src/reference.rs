@@ -68,13 +68,19 @@ impl Machine {
             if let Some(exit) = request.boundary(&self.cpu, retired) {
                 break exit;
             }
-            if let Some((rsp, mut dpc)) = self.rsp_with_dpc()
-                && let Err(exit) = rsp.retry_cpu_clock_tick(&mut dpc)
+            if self
+                .rsp
+                .as_ref()
+                .is_some_and(crate::rsp::Rsp::cpu_clock_tick_pending)
+                && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
             {
-                break exit;
-            }
-            if self.rdp_output_pending() {
-                continue;
+                if let Err(exit) = rsp.cpu_clock_tick(&mut dpc) {
+                    break exit;
+                }
+                // The retry may submit RDP work before another CPU instruction.
+                if self.rdp_output_pending() {
+                    continue;
+                }
             }
             if self.cop0.as_ref().is_some_and(Cop0::tlb_shut_down) {
                 break ExecutionExit::TlbShutdown;
@@ -303,10 +309,15 @@ impl Machine {
     /// can submit RDP commands, which the next loop iteration holds for.
     fn advance_rsp_clock(&mut self) -> Result<(), ExecutionExit> {
         let time = self.cpu.time;
-        match self.rsp_with_dpc() {
-            Some((rsp, mut dpc)) => rsp.advance_cpu_clock(time, &mut dpc),
-            None => Ok(()),
+        if self
+            .rsp
+            .as_ref()
+            .is_some_and(|rsp| rsp.cpu_clock_tick_due(time))
+            && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
+        {
+            return rsp.cpu_clock_tick(&mut dpc);
         }
+        Ok(())
     }
 
     /// Advances timers, devices and DMA to `time` after the instruction there.
