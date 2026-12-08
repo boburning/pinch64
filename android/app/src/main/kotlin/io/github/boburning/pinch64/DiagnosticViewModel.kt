@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,8 +56,10 @@ class DiagnosticViewModel(
      * Reads a program document with [read] (at most [MAX_PROGRAM_BYTES], else
      * null) and opens it. The read belongs to this owner, so it survives a
      * configuration change. Choosing another document abandons this one, so the
-     * last choice is the program that opens. Any failure of the read, including
-     * a runtime exception from the document's provider, is reported.
+     * last choice is the program that opens; an abandoned read that is blocked
+     * in its provider keeps its IO thread until the provider returns. Any
+     * failure of the current read, including a runtime exception from the
+     * document's provider, is reported.
      */
     fun openDocument(read: () -> ByteArray?) {
         reading?.cancel()
@@ -66,6 +69,9 @@ class DiagnosticViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // A blocked read cannot be interrupted: one abandoned for a
+                // newer choice can still end with its own failure. Say nothing.
+                ensureActive()
                 status("The program was not read: ${e.message ?: e.javaClass.simpleName}")
                 return@launch
             }

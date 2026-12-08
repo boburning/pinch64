@@ -277,25 +277,37 @@ mod tests {
 
     #[test]
     fn reset_and_restore_resume_a_stopped_guest() {
-        // break; nop: the M1 subset does not execute BREAK, so the guest stops.
-        let program = [0x0000_000D_u32, 0]
+        // addiu $8, $0, 1; break: the M1 subset does not execute BREAK, so the
+        // guest stops there, after the ADDIU changed a register. (BREAK itself
+        // stops before any effect.)
+        let program = [0x2408_0001_u32, 0x0000_000D]
             .iter()
             .flat_map(|word| word.to_be_bytes())
             .collect::<Vec<u8>>();
         let mut instance = Instance::load(&program).unwrap();
+        let fresh = instance.trace_line(0);
         let saved = instance.save_state();
+        assert!(matches!(
+            instance.run_field(ControllerState::default()),
+            Field::Halted(_)
+        ));
+        // Running to the stop changed the machine.
+        let stopped = instance.trace_line(0);
+        assert_ne!(stopped, fresh);
         for restore in [false, true] {
-            assert!(matches!(
-                instance.run_field(ControllerState::default()),
-                Field::Halted(_)
-            ));
-            assert!(instance.halted().is_some());
             if restore {
                 instance.restore_state(&saved).unwrap();
             } else {
                 instance.reset();
             }
             assert_eq!(instance.halted(), None);
+            assert_eq!(instance.trace_line(0), fresh);
+            // The guest runs again from the start and stops in the same place.
+            assert!(matches!(
+                instance.run_field(ControllerState::default()),
+                Field::Halted(_)
+            ));
+            assert_eq!(instance.trace_line(0), stopped);
         }
     }
 

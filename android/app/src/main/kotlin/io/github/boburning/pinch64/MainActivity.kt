@@ -152,8 +152,10 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         surfaceReady = false
     }
 
-    // Keys reach these through Activity.dispatchKeyEvent before focus
-    // navigation; the buttons are not focusable, so no view takes them first.
+    // Keys reach these through Activity.dispatchKeyEvent, after the focused
+    // SurfaceView declines them and before focus navigation or fallback keys
+    // (BUTTON_B as BACK). The SurfaceView declines ENTER and DPAD_CENTER only
+    // because it is not clickable: a click listener on it would take them.
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
         input.key(keyCode, true) || super.onKeyDown(keyCode, event)
 

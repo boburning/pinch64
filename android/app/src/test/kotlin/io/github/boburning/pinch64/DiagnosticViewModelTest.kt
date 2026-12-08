@@ -5,7 +5,10 @@ import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -15,12 +18,20 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 
 /**
  * The lifecycle owner's own rules: which session is live, when it is released,
@@ -214,5 +225,57 @@ class DiagnosticViewModelTest {
         model.openDocument { byteArrayOf(2) }
         advanceUntilIdle()
         assertEquals(listOf(listOf<Byte>(2)), loaded)
+    }
+
+    @Test
+    fun anAbandonedReadThatFailsLateDoesNotReportOverTheNewerDocument() {
+        // Real threads, as on Android: main dispatches, and a blocked read
+        // cannot be interrupted, so it resumes on main after it was cancelled.
+        val mainThread = Executors.newSingleThreadExecutor()
+        val ioThreads = Executors.newFixedThreadPool(2)
+        val main = mainThread.asCoroutineDispatcher()
+        // Each read is one io task, which ends after it has resumed its
+        // caller (a dispatch to main). Count the finished ones.
+        val readsDone = Semaphore(0)
+        val io = Executor { task ->
+            ioThreads.execute {
+                try {
+                    task.run()
+                } finally {
+                    readsDone.release()
+                }
+            }
+        }.asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        try {
+            val model = DiagnosticViewModel(
+                loader, store, fieldPeriodNanos = 16_000_000, native = Dispatchers.Unconfined, io = io,
+            )
+            val firstStarted = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            runBlocking {
+                withContext(main) {
+                    model.openDocument {
+                        firstStarted.countDown()
+                        release.await()
+                        throw IOException("late")
+                    }
+                }
+                firstStarted.await()
+                // Chosen while the first read is still blocked in its provider.
+                withContext(main) { model.openDocument { byteArrayOf(2) } }
+                withTimeout(10_000) { model.screen.first { it.status == "Running" } }
+                release.countDown()
+                // Both reads have ended, so the first one's resumption is
+                // queued on main ahead of the block below.
+                assertTrue(readsDone.tryAcquire(2, 10, TimeUnit.SECONDS))
+                withContext(main) {}
+            }
+            assertEquals(listOf(listOf<Byte>(2)), loaded)
+            assertEquals("Running", model.screen.value.status)
+        } finally {
+            mainThread.shutdown()
+            ioThreads.shutdown()
+        }
     }
 }
