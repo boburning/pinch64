@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+pub(crate) const PIF_ROM_BYTES: usize = 0x7c0;
+
 /// A VR4300 virtual address in the CPU's 64-bit register representation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VirtualAddress(pub u64);
@@ -99,6 +101,7 @@ pub struct Machine {
     pub(crate) icache: Option<Box<crate::icache::InstructionCache>>,
     pub(crate) dcache: Option<Box<crate::dcache::DataCache>>,
     pub(crate) cartridge: Option<std::sync::Arc<crate::CartridgeImage>>,
+    pub(crate) pif_rom: Option<std::sync::Arc<[u8; PIF_ROM_BYTES]>>,
     pub(crate) rsp: Option<crate::rsp::Rsp>,
     pub(crate) pi: Option<crate::pi::Pi>,
     pub(crate) mi: Option<crate::mi::MipsInterface>,
@@ -130,6 +133,7 @@ impl Machine {
             icache: None,
             dcache: None,
             cartridge: None,
+            pif_rom: None,
             rsp: None,
             pi: None,
             mi: None,
