@@ -29,7 +29,8 @@ impl MipsInterface {
 
     pub(crate) fn write_word(&mut self, physical: PhysicalAddress, word: u32) -> bool {
         match physical.0 & 0xfff0_000f {
-            0x0430_0000 if word & 0x0e00 == 0 => {
+            0x0430_0000 if word & 0x0600 == 0 => {
+                // ClearDP has no pending source to clear in this reference.
                 self.repeat_count = word as u8 & 0x7f;
                 if word & 0x100 != 0 {
                     self.repeat = true;
@@ -42,6 +43,7 @@ impl MipsInterface {
                     self.upper = false;
                 }
             }
+            0x0430_0004 | 0x0430_0008 => {} // Read-only version and source registers.
             0x0430_000c => {
                 // Each source has consecutive clear and set command bits.
                 for source in 0..6 {

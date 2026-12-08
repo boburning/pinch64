@@ -56,29 +56,84 @@ fn reads_retail_mi_version_across_mirrors_and_restore() {
 }
 
 #[test]
-fn other_mi_accesses_stop_before_effects() {
-    for (word, offset, access) in [
-        (0xad00_0004, 4, Access::Store),  // sw zero, 4(t0)
-        (0xa500_0006, 6, Access::Store),  // sh zero, 6(t0), low halfword of MI_VERSION
-        (0xdd02_0000, 0, Access::Load),   // ld v0, 0(t0), unqualified width
-        (0xad00_0008, 8, Access::Store),  // sw zero, 8(t0), read-only MI_INTERRUPT
-        (0xa100_000b, 11, Access::Store), // sb zero, 11(t0), low byte of MI_INTERRUPT
-    ] {
-        let mut machine = load(&[0x3c08_a430, word]);
-        assert_eq!(run(&mut machine, 1).retired, 1);
-        let before = machine.state_digest();
+fn mi_reset_writes_preserve_unrelated_sources_mask_and_version() {
+    let program = [
+        0x3c08_a404, // t0 = SP registers
+        0x3c09_a430, // t1 = MI registers
+        0x3c0a_a43f, // t2 = final MI mirror
+        0x354a_fff0,
+        0x240b_0010, // SP_SET_INTR
+        0xad0b_0010,
+        0x240b_0002, // MI_INTR_MASK: unmask SP
+        0xad2b_000c,
+        0x8d30_0008, // s0 observes pending SP
+        0x240b_ffff,
+        0xad4b_0008, // sw t3, mirrored MI_INTERRUPT
+        0xa12b_000b, // sb t3, MI_INTERRUPT low byte
+        0xa54b_000a, // sh t3, mirrored MI_INTERRUPT low halfword
+        0xad4b_0004, // sw t3, mirrored MI_VERSION
+        0xa52b_0006, // sh t3, MI_VERSION low halfword
+        0xfd4b_0008, // sd t3, only the read-only high word reaches MI
+        0x240b_0800, // MI_MODE clear DP
+        0xad4b_0000, // mirrored MI_MODE
+        0x8d37_0000, // s7: write command is not latched
+        0x8d31_0008, // s1 still sees pending SP
+        0x8d32_000c, // s2 still sees only SP unmasked
+        0x8d33_0004, // s3 still sees the retail version
+        0x4014_6800, // s4 still sees Cause.IP2
+        0x240b_0008, // SP_CLR_INTR
+        0xad0b_0010,
+        0x8d35_0008,
+        0x4016_6800,
+    ];
+    let mut machine = load(&program);
+    assert_eq!(run(&mut machine, 10).retired, 10);
+    assert_eq!(machine.observe_cpu().register(16), Some(1));
+    let snapshot = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
         assert_eq!(
-            run(&mut machine, 1),
+            run(&mut machine, 17),
             RunReport {
-                exit: ExecutionExit::UnsupportedAddress {
-                    address: VirtualAddress(MI_BASE + offset),
-                    access,
-                },
-                retired: 0,
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 17,
             }
         );
-        assert_eq!(machine.state_digest(), before);
+        let cpu = machine.observe_cpu();
+        for (register, value) in [
+            (17, 1),
+            (18, 1),
+            (19, 0x0202_0102),
+            (20, 0x400),
+            (21, 0),
+            (22, 0),
+            (23, 0),
+        ] {
+            assert_eq!(cpu.register(register), Some(value), "r{register}");
+        }
+        let end = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(end), end);
+        machine.restore(&snapshot);
     }
+}
+
+#[test]
+fn other_mi_accesses_stop_before_effects() {
+    let mut machine = load(&[0x3c08_a430, 0xdd02_0000]); // ld v0, 0(t0)
+    assert_eq!(run(&mut machine, 1).retired, 1);
+    let before = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(MI_BASE),
+                access: Access::Load,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+
     let mut machine = load(&[
         0x3c08_a430, // lui t0, $a430
         0x3508_0004, // ori t0, t0, 4

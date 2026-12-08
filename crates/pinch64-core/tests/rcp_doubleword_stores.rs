@@ -102,19 +102,13 @@ fn examined_on_chip_register_windows_consume_only_the_high_store_word() {
 }
 
 #[test]
-fn doubleword_register_reads_and_stores_to_read_only_ports_stop_before_effects() {
+fn unsupported_doubleword_register_accesses_stop_before_effects() {
     for (base, word, access, address) in [
         (
             0x3c08_a460,
             0xdd02_0000,
             Access::Load,
             0xffff_ffff_a460_0000,
-        ),
-        (
-            0x3c08_a430,
-            0xfd00_0008,
-            Access::Store,
-            0xffff_ffff_a430_0008,
         ),
         (
             0x3c08_a470,
