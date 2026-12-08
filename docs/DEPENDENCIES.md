@@ -85,7 +85,7 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 
 | Direct dependency | Owner | Purpose | Enabled features | License | Upstream |
 | --- | --- | --- | --- | --- | --- |
-| `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
+| `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity and `cartridge run` field and memory digests; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-headless` | Typed case manifests and results | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |

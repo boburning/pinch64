@@ -283,6 +283,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "pinch64-core",
+ "pinch64-host",
  "serde",
  "serde_json",
  "sha2",

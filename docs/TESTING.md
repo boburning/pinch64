@@ -377,6 +377,53 @@ cargo test --locked -p pinch64-core --test cartridge_ipl3 \
   production_ipl3_guest_reads_programmed_16_kibit_eeprom_after_cold_restart
 ```
 
+## Headless cartridge field runs
+
+`pinch64 cartridge run` boots an image normally through the host
+`CartridgeSession` that the desktop and libretro adapters use. It then makes
+a declared number of VI field requests with no controller buttons held.
+
+```sh
+cargo run --locked -p pinch64-headless --features rdp -- cartridge run \
+  --fields 3 --render --memory 0x100000:307200 --scanout field.ppm \
+  --format json IMAGE.z64
+```
+
+For each request it reports `field`, `no_field` (a blank VI reached the
+session's field budget) or `halted`, and the machine's retirement total.
+With `--render`, paraLLEl-RDP renders guest RDP work and scans out each field
+on the first usable Vulkan device. The report then names that device and
+gives each field's scanout size and the SHA-256 of its row-major RGB8 pixels
+(`rgb_sha256`). `--scanout` writes the last scanned-out field as a binary PPM
+whose pixel bytes are exactly those digest bytes. `--memory PHYSICAL:LENGTH`
+(repeatable) adds the SHA-256 of a guest physical range after the last
+request. The command also prints the machine state digest. A halt exits with
+status 1, and `--render` in a build without the `rdp` feature is an error.
+
+The two digests are different kinds of evidence. A guest memory digest, such
+as the framebuffer the VI reads, can be derived from the program's source.
+The scanout digest is the renderer's VI output on the reported device. It is
+a regression and comparison observation for that device and paraLLEl-RDP
+revision. It is not an expectation derived independently of Pinch64. For a
+5-bit source channel only the upper five bits of each scanout channel are
+specified. The VI's output geometry is not the framebuffer's: on lavapipe the
+authored case below scans out its framebuffer one line lower, with blank
+edge columns and lines. Compare pixels away from those edges.
+
+```sh
+cargo test --locked -p pinch64-headless --test cartridge_run
+cargo test --locked -p pinch64-headless --features rdp --test cartridge_run -- --nocapture
+```
+
+The authored guests boot through libdragon's compatibility IPL3. One fills
+the 640 x 240 framebuffer with green through CPU stores. The other also
+submits a FILL-mode red rectangle through DPC_START and DPC_END. The test
+derives the expected framebuffer digest from those stores and that command
+list. It checks the scanout pixels inside and outside the rectangle. It also
+checks that every field and a second process give the same digests.
+Without a renderer, the RDP guest halts at the DPC_END store and the command
+exits with status 1.
+
 ## Performance and automatic quality
 
 ### Development targets and release qualification

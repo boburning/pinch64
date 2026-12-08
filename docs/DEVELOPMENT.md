@@ -624,10 +624,12 @@ and manual dispatch. In order, it:
    cache (`Swatinem/rust-cache`). The cache holds compiled dependencies, including
    SDL, keyed by `Cargo.lock`, toolchain and Cargo environment. Workspace crates
    always rebuild. Only `main` runs save it; PRs restore it;
-4. runs `cargo fmt --check`, Clippy with `-D warnings` for the workspace and
-   `pinch64-host` with the `rdp` feature, and the headless build;
+4. runs `cargo fmt --check`, Clippy with `-D warnings` for the workspace and for
+   `pinch64-host`, `pinch64-desktop` and `pinch64-headless` with their `rdp`
+   features, and the headless build;
 5. runs the workspace tests, then the `pinch64-rdp` fixtures with imported and with
-   mirrored RDRAM, and the host cartridge sessions with `rdp`. The `test` profile
+   mirrored RDRAM, the host cartridge sessions, the desktop cartridge tests and the
+   headless `cartridge run` tests, each with `rdp`. The `test` profile
    uses `opt-level = 1` in CI
    (`CARGO_PROFILE_TEST_OPT_LEVEL`). Rust debug assertions and overflow checks
    stay on; the C and C++ code built for the tests (SDL, paraLLEl-RDP) is

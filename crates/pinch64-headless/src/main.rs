@@ -2,6 +2,7 @@
 
 mod case;
 mod result;
+mod run;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use pinch64_core::{
@@ -61,6 +62,35 @@ enum CartridgeAction {
         /// Select reference execution or integer IR with reference fallback.
         #[arg(long, value_enum, default_value_t = BootEngine::Reference)]
         engine: BootEngine,
+    },
+    /// Boot normally through the host cartridge session and run VI field requests.
+    ///
+    /// Reports each request's outcome, the retirement total and, with a
+    /// renderer, the SHA-256 of the field's scanout as RGB8. Exits 0 when every
+    /// request ran without halting the session; a halt exits 1.
+    Run {
+        /// A raw z64, v64 or n64 image.
+        image: PathBuf,
+        /// Number of field requests. A request with a blank VI ends at the
+        /// session's field budget and is reported as `no_field`.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        fields: u32,
+        /// Render RDP work and scan out each field with paraLLEl-RDP on the
+        /// first usable Vulkan device (requires the `rdp` build feature).
+        #[arg(long)]
+        render: bool,
+        /// After the last request, report the SHA-256 of this guest physical
+        /// range, written PHYSICAL:LENGTH (hexadecimal with 0x, or decimal).
+        /// Repeatable.
+        #[arg(long, value_name = "PHYSICAL:LENGTH", value_parser = run::parse_memory_range)]
+        memory: Vec<run::MemoryRange>,
+        /// Write the last scanned-out field as a binary PPM (P6) image whose
+        /// pixel bytes are exactly those the field's digest covers.
+        #[arg(long, value_name = "FILE", requires = "render")]
+        scanout: Option<PathBuf>,
+        /// Output encoding.
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
     },
 }
 
@@ -125,6 +155,21 @@ fn main() -> ExitCode {
                     format,
                     engine,
                 } => boot_cartridge(&image, instruction_budget, stop_at, format, engine),
+                CartridgeAction::Run {
+                    image,
+                    fields,
+                    render,
+                    memory,
+                    scanout,
+                    format,
+                } => run::run(&run::RunOptions {
+                    image: &image,
+                    fields,
+                    render,
+                    memory: &memory,
+                    scanout: scanout.as_ref(),
+                    format,
+                }),
             };
             match result {
                 Ok(code) => code,
