@@ -67,9 +67,14 @@ diff conformance/nemu64-test/baseline.json /tmp/nemu64-walk/baseline.json
 The walk also writes the ROM's full text to `output.txt` and the stops found
 so far to `skips.json`. `--resume` starts from that `skips.json`, so an
 interrupted walk can continue, and a finished one can be parsed again in one
-round. When a change moves
-a test out of `blocked` or `fail`, refresh `baseline.json` in the same PR and
-say why in the PR description. A test moving the other way is a regression.
+round.
+
+`baseline.json` is a dated record: it describes the `main` commit named under
+[Current result](#current-result), and `main` can be ahead of it. When a change
+moves a test out of `blocked` or `fail`, refresh `baseline.json` in the same
+PR and say why in the PR description. A test moving the other way is a
+regression. Changes that merged before this baseline existed are picked up by
+the next refresh.
 
 ## Current result
 
