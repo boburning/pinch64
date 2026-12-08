@@ -211,6 +211,110 @@ fn portable_diagnostic_bitrate_keeps_its_precise_value_guard() {
 }
 
 #[test]
+fn ai_samples_before_pi_publication_on_the_shared_retirement() {
+    const BUFFER: u32 = 0x200;
+    const ROM_SOURCE: usize = 0x1800;
+    let original = [[0x1234i16, -3i16], [0x7890, -5]];
+    let replacement = [[0x2345i16, -7i16], [0x4567, -9]];
+    let bytes = |frames: [[i16; 2]; 2]| -> Vec<u8> {
+        frames
+            .into_iter()
+            .flatten()
+            .flat_map(i16::to_be_bytes)
+            .collect()
+    };
+    let replacement_bytes = bytes(replacement);
+    let original_bytes = bytes(original);
+
+    for (pi_lead_ticks, expected_first) in [(0, original[0]), (1, replacement[0])] {
+        let mut words = vec![
+            0x3c08_a450u32, // t0 = AI registers
+            0x3c09_a460,    // t1 = PI registers
+            0x340a_0000 | BUFFER,
+            0xad0a_0000, // AI_DRAM_ADDR
+            0xad2a_0000, // PI_DRAM_ADDR points to the same buffer
+            0x3c0b_1000,
+            0x356b_0000 | ROM_SOURCE as u32,
+            0xad2b_0004, // PI_CART_ADDR
+            0xad20_0014, // Domain 1 LAT = 0
+            0xad20_0018, // Domain 1 PWD = 0
+            0xad20_001c, // Domain 1 PGS = 0 (four-byte pages)
+            0xad20_0020, // Domain 1 RLS = 0
+            0x340a_003f,
+            0xad0a_0010, // AI_DACRATE = 63
+            0x340a_000f,
+            0xad0a_0014, // AI_BITRATE = 15
+            0x340a_0001,
+            0xad0a_0008, // enable AI DMA
+            0x340a_0008,
+            0xad0a_0004, // queue two stereo frames
+        ];
+        let queued_at = words.len() as u64;
+        // NTSC AI deadlines are ceil(n * 64 * 93,750,000 / 48,681,818).
+        let first_sample = queued_at + 124;
+        let second_sample = queued_at + 247;
+        // Two PI pages at 15 RCP clocks and four halfwords at two clocks
+        // give 38 RCP clocks, or 57 CPU ticks from the PI command.
+        let pi_issue = first_sample - pi_lead_ticks - 57;
+        words.push(0x340b_0007); // t3 = eight DMA bytes minus one
+        words.resize(pi_issue as usize, 0);
+        words.push(0xad2b_000c); // PI_WR_LEN
+        words.resize(second_sample as usize, 0);
+        let mut rom = vec![0; ROM_SOURCE + replacement_bytes.len()];
+        rom[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
+        for (slot, word) in rom[0x1000..ROM_SOURCE]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(words)
+        {
+            *slot = word.to_be_bytes();
+        }
+        rom[ROM_SOURCE..].copy_from_slice(&replacement_bytes);
+        let mut machine =
+            Machine::load_cartridge_test_program(CartridgeImage::from_bytes(rom).unwrap(), ENTRY)
+                .unwrap();
+        put_bytes(&mut machine, BUFFER, original_bytes.iter().copied());
+        tick(&mut machine, first_sample - 2);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(BUFFER), 8),
+            Some(original_bytes.as_slice())
+        );
+        assert!(machine.audio_samples().is_none());
+
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+        for candidate in [&mut machine, &mut replay] {
+            tick(candidate, first_sample - 1);
+            assert!(candidate.audio_samples().is_none());
+            let visible = if pi_lead_ticks == 0 {
+                &original_bytes
+            } else {
+                &replacement_bytes
+            };
+            assert_eq!(
+                candidate.observe_bytes(PhysicalAddress(BUFFER), 8),
+                Some(visible.as_slice())
+            );
+            tick(candidate, first_sample);
+            assert_eq!(candidate.audio_samples().unwrap().samples, [expected_first]);
+            assert_eq!(
+                candidate.observe_bytes(PhysicalAddress(BUFFER), 8),
+                Some(replacement_bytes.as_slice())
+            );
+            tick(candidate, second_sample - 1);
+            assert_eq!(candidate.audio_samples().unwrap().samples, [expected_first]);
+            tick(candidate, second_sample);
+            assert_eq!(
+                candidate.audio_samples().unwrap().samples,
+                [expected_first, replacement[1]]
+            );
+        }
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+}
+
+#[test]
 fn cartridge_ai_queues_pcm_and_interrupts_on_each_buffer_start_across_restore() {
     let mut machine = load(0x200, 0x300, 0x300);
     tick(&mut machine, SETUP_WORDS as u64);
