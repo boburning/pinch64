@@ -5,9 +5,27 @@
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Cop1 {
     registers: [u64; 32],
+    fcsr: u32,
 }
 
 impl Cop1 {
+    pub(crate) const IMPLEMENTATION: u32 = 0x0a00;
+    const FCSR_WRITABLE: u32 = 0x0183_ffff;
+    const ENABLE_MASK: u32 = 0x1f;
+    const UNIMPLEMENTED_CAUSE: u32 = 1 << 17;
+
+    pub(crate) fn fcsr(&self) -> u32 {
+        self.fcsr
+    }
+
+    /// Commit a control-register write and report the resulting synchronous FPE.
+    pub(crate) fn write_fcsr(&mut self, value: u32) -> bool {
+        self.fcsr = value & Self::FCSR_WRITABLE;
+        let enables = (self.fcsr >> 7) & Self::ENABLE_MASK;
+        let causes = (self.fcsr >> 12) & Self::ENABLE_MASK;
+        (enables & causes) != 0 || (self.fcsr & Self::UNIMPLEMENTED_CAUSE) != 0
+    }
+
     fn location(register: usize, full: bool) -> (usize, u32) {
         if full {
             (register, 0)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::cop0::Cop0;
+use crate::cop1::Cop1;
 use crate::tlb::Translation;
 use crate::{
     Access, DelaySlot, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
@@ -312,8 +313,25 @@ impl Machine {
         match instruction & 0xffe0_07ff {
             0x4400_0000 => self.write_register(rt, sign_extend_word(self.cop1.read_word(fs, full))),
             0x4420_0000 => self.write_register(rt, self.cop1.read_doubleword(fs, full)),
+            0x4440_0000 => {
+                let value = match fs {
+                    0 => Cop1::IMPLEMENTATION,
+                    31 => self.cop1.fcsr(),
+                    _ => return Err(unsupported),
+                };
+                self.write_register(rt, sign_extend_word(value));
+            }
             0x4480_0000 => self.cop1.write_word(fs, full, value as u32),
             0x44a0_0000 => self.cop1.write_doubleword(fs, full, value),
+            0x44c0_0000 if fs == 0 => {} // FCR0 is read only.
+            0x44c0_0000 if fs == 31 => {
+                if self.cop1.write_fcsr(value as u32) {
+                    return Ok(InstructionFlow::GeneralException {
+                        code: 15,
+                        exit: ExecutionExit::FloatingPointExceptionDelivered,
+                    });
+                }
+            }
             _ => return Err(unsupported),
         }
         Ok(InstructionFlow::Sequential)

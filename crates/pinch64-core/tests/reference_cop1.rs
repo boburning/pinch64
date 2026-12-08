@@ -216,3 +216,120 @@ fn unsupported_cop1_work_leaves_legacy_and_enabled_test_state_intact() {
     );
     assert_eq!(machine.state_digest(), digest);
 }
+
+#[test]
+fn fcr0_is_read_only_and_fcsr_keeps_writable_bits_through_restore() {
+    // NEC §7.2.3–4 and pinned nemu64-test CFC1CTC1_0/CFC1CTC1_31.
+    // The first FCSR write sets flagged and masked causes, but no enables.
+    // The second writes only flags/enables/rounding and must not trap.
+    let program = [
+        0x3c04_2000, // lui a0, $2000
+        0x4084_6000, // mtc0 a0, Status
+        0x4449_0000, // cfc1 t1, FCR0
+        0x44c1_0000, // ctc1 at, FCR0 (ignored)
+        0,
+        0x444a_0000, // cfc1 t2, FCR0
+        0x3c04_fffd, // lui a0, $fffd
+        0x3484_f07f, // ori a0, $f07f
+        0x44c4_f800, // ctc1 a0, FCSR
+        0,
+        0x444b_f800, // cfc1 t3, FCSR
+        0x3404_0fff, // ori a0, zero, $0fff
+        0x44c4_f800, // ctc1 a0, FCSR
+        0,
+        0x444c_f800, // cfc1 t4, FCSR
+        0x444d_0800, // cfc1 t5, FCR1 (reserved)
+    ];
+    let mut machine = load(&program, &[]);
+    let before = (PRELOAD.len() + program.len() - 2) as u64;
+    assert_eq!(
+        run(&mut machine, None, before),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: before
+        }
+    );
+    let snapshot = machine.snapshot();
+    let digest = machine.state_digest();
+    for _ in 0..2 {
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 1
+            }
+        );
+        let cpu = machine.observe_cpu();
+        for (register, value) in [(9, 0x0a00), (10, 0x0a00), (11, 0x0181_f07f), (12, 0x0fff)] {
+            assert_eq!(cpu.register(register), Some(value), "GPR {register}");
+        }
+        let after = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word: 0x444d_0800 },
+                retired: 0
+            }
+        );
+        assert_eq!(machine.state_digest(), after);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        assert_eq!(machine.state_digest(), digest);
+    }
+}
+
+#[test]
+fn ctc1_delivers_fpe_and_commits_fcsr_even_in_a_delay_slot() {
+    // Pinned nemu64-test Fire{,Unimplemented}ExceptionViaCTC1 records
+    // the write's FCSR at exception entry. FCSR.E requires no enable bit.
+    for written in [0x4200u32, 0x0002_0000] {
+        let program = [
+            0x3c04_2000,                      // lui a0, $2000
+            0x4084_6000,                      // mtc0 a0, Status
+            0x3c04_0000 | (written >> 16),    // lui a0, upper
+            0x3484_0000 | (written & 0xffff), // ori a0, a0, lower
+            0x1000_0001,                      // beq zero, zero, +1
+            0x44c4_f800,                      // ctc1 a0, FCSR (delay slot)
+        ];
+        let handler = [
+            0x4449_f800, // cfc1 t1, FCSR
+            0x400a_6800, // mfc0 t2, Cause
+            0x400b_7000, // mfc0 t3, EPC
+            0x400c_6000, // mfc0 t4, Status
+            0x44c0_f800, // ctc1 zero, FCSR
+            0,
+            0x444d_f800, // cfc1 t5, FCSR
+        ];
+        let mut machine = load(&program, &handler);
+        assert_eq!(run(&mut machine, None, 8).retired, 8);
+        let before = machine.observe_cpu();
+        assert_eq!(before.pc.0, ENTRY + 32);
+        assert!(before.delay_slot.is_some());
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::FloatingPointExceptionDelivered,
+                retired: 0
+            }
+        );
+        let during = machine.observe_cpu();
+        assert_eq!(during.pc, VECTOR);
+        assert_eq!(during.time, before.time);
+        assert_eq!(during.delay_slot, None);
+        assert_eq!(during.registers(), before.registers());
+        assert_eq!(
+            run(&mut machine, None, handler.len() as u64).retired,
+            handler.len() as u64
+        );
+        let cpu = machine.observe_cpu();
+        for (register, value) in [
+            (9, u64::from(written)),
+            (10, 0xffff_ffff_8000_003c),
+            (11, ENTRY + 28),
+            (12, 0x2000_0002),
+            (13, 0),
+        ] {
+            assert_eq!(cpu.register(register), Some(value), "GPR {register}");
+        }
+    }
+}
