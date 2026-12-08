@@ -972,9 +972,16 @@ give the selected digital behavior.
 The cartridge profile includes separate 4 KiB SP DMEM and IMEM banks.
 Uncached aligned CPU word fetches, loads and stores use the same local bytes
 through all mirrors in the physical range `0x04000000–0x0403ffff`.
-Bit 12 selects the bank and bits 13–17 select the mirror. CPU local memory
-access requires a halted RSP in this profile. Simultaneous access and
-additional CPU access widths remain outside the covered behavior.
+Bit 12 selects the bank and bits 13–17 select the mirror. Uncached CPU
+byte and halfword reads extract the big-endian lanes of an aligned
+word. Byte and halfword stores replace that word with the low 32 register
+bits shifted into the addressed lane. A doubleword store writes its
+high word and leaves the following word intact. These rules follow the
+[pinned SP memory probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/sp_memory/mod.rs)
+and [N64brew bus rules](https://n64brew.dev/wiki/Memory_Map?oldid=5763#Physical_Memory_Map_accesses).
+CPU local memory access requires a halted RSP in this profile. Cached
+accesses, doubleword reads, CPU merge accesses and simultaneous local
+memory activity remain outside the covered behavior.
 
 The RSP starts halted. CPU word accesses to SP_PC and SP_STATUS
 cover PC replacement while halted, set/clear HALT, clear BROKE, and the

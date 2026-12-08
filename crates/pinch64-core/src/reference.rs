@@ -1242,8 +1242,10 @@ impl Machine {
         Err(ExecutionExit::UnsupportedAddress { address, access })
     }
 
-    fn has_cartridge_register_window(&self, physical: PhysicalAddress) -> bool {
-        self.cartridge.is_some() && matches!(physical.0 >> 20, 0x43 | 0x45..=0x48)
+    fn uses_rcp_word_lanes(&self, physical: PhysicalAddress) -> bool {
+        self.cartridge.is_some()
+            && (crate::sp_memory::SpLocalMemory::in_cpu_aperture(physical)
+                || matches!(physical.0 >> 20, 0x43 | 0x45..=0x48))
     }
 
     fn write_word(&mut self, address: VirtualAddress, value: u32) -> Result<(), ExecutionExit> {
@@ -1409,10 +1411,9 @@ impl Machine {
         }
         if matches!(WIDTH, 1 | 2)
             && !mapped.cached
-            && (Si::is_pif_address(mapped.physical)
-                || self.has_cartridge_register_window(mapped.physical))
+            && (Si::is_pif_address(mapped.physical) || self.uses_rcp_word_lanes(mapped.physical))
         {
-            // SI and on-chip registers return an aligned word.
+            // SI and supported on-chip RCP addresses return an aligned word.
             let aligned = PhysicalAddress(mapped.physical.0 & !3);
             let bytes = self
                 .read_uncached_word(address, aligned, Access::Load)?
@@ -1455,10 +1456,18 @@ impl Machine {
         value: u64,
     ) -> Result<(), ExecutionExit> {
         let mapped = self.data_address(address, WIDTH, Access::Store)?;
+        if WIDTH == 8
+            && !mapped.cached
+            && self.rsp.is_some()
+            && crate::sp_memory::SpLocalMemory::in_cpu_aperture(mapped.physical)
+        {
+            // SP memory accepts the first 32 bits placed on SysAD.
+            return self.write_uncached_word(address, mapped.physical, (value >> 32) as u32);
+        }
         if matches!(WIDTH, 1 | 2)
             && !mapped.cached
             && ((Si::is_pif_address(mapped.physical) && self.cartridge_si.is_some())
-                || self.has_cartridge_register_window(mapped.physical))
+                || self.uses_rcp_word_lanes(mapped.physical))
         {
             let aligned = PhysicalAddress(mapped.physical.0 & !3);
             let lane = (mapped.physical.0 & 3) as usize;
