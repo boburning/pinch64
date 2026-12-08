@@ -5,7 +5,7 @@ use crate::cop0::{Cop0, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
-use crate::integer_ir::{IntegerEffect, IntegerOp, LoadWidth};
+use crate::integer_ir::{CheckedWord, IntegerEffect, IntegerOp, LoadWidth};
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
@@ -50,22 +50,25 @@ impl Machine {
                 .as_mut()
                 .is_some_and(crate::dp::Dpc::finish_applied_output)
             {
-                // The deferred rest of the submitting store's tick.
+                // The deferred rest of the submitting store's tick. Its RSP tick
+                // can submit again, so check for that before anything else.
                 self.advance_tick(self.cpu.time);
-                if let Some(rsp) = self.rsp.as_mut()
-                    && let Err(exit) = rsp.advance_cpu_clock(self.cpu.time)
-                {
+                if let Err(exit) = self.advance_rsp_clock() {
                     break exit;
                 }
+                continue;
             }
             let retired = self.cpu.time.retired() - start;
             if let Some(exit) = request.boundary(&self.cpu, retired) {
                 break exit;
             }
-            if let Some(rsp) = self.rsp.as_mut()
-                && let Err(exit) = rsp.retry_cpu_clock_tick()
+            if let Some((rsp, mut dpc)) = self.rsp_with_dpc()
+                && let Err(exit) = rsp.retry_cpu_clock_tick(&mut dpc)
             {
                 break exit;
+            }
+            if self.rdp_output_pending() {
+                continue;
             }
             if self.cop0.as_ref().is_some_and(Cop0::tlb_shut_down) {
                 break ExecutionExit::TlbShutdown;
@@ -98,9 +101,7 @@ impl Machine {
                 // The tick's tail waits for the host's RDP output.
                 continue;
             }
-            if let Some(rsp) = self.rsp.as_mut()
-                && let Err(exit) = rsp.advance_cpu_clock(self.cpu.time)
-            {
+            if let Err(exit) = self.advance_rsp_clock() {
                 break exit;
             }
         };
@@ -129,14 +130,19 @@ impl Machine {
             used_ir = true;
             match op.execute(&mut self.cpu.gpr) {
                 IntegerEffect::Sequential => Ok(InstructionFlow::Sequential),
+                IntegerEffect::CheckedWord { output, value } => {
+                    Ok(self.write_arithmetic_result(output, value))
+                }
                 IntegerEffect::Branch {
                     taken,
                     likely,
+                    link,
                     displacement,
-                } => self.conditional_branch(
+                } => self.conditional_branch_with_link(
                     taken,
                     likely,
                     i64::from(displacement),
+                    link,
                     ExecutionExit::UnsupportedInstruction { word: instruction },
                 ),
                 IntegerEffect::Load {
@@ -195,6 +201,16 @@ impl Machine {
             self.advance_tick(time);
         }
         Ok(used_ir)
+    }
+
+    /// Clocks a CPU-clocked RSP for the tick at the current time. Its DPC moves
+    /// can submit RDP commands, which the next loop iteration holds for.
+    fn advance_rsp_clock(&mut self) -> Result<(), ExecutionExit> {
+        let time = self.cpu.time;
+        match self.rsp_with_dpc() {
+            Some((rsp, mut dpc)) => rsp.advance_cpu_clock(time, &mut dpc),
+            None => Ok(()),
+        }
     }
 
     /// Advances timers, devices and DMA to `time` after the instruction there.
@@ -277,11 +293,13 @@ impl Machine {
                 if link && rs == 31 && (rt != 0x11 || self.cop0.is_none()) {
                     return Err(unsupported);
                 }
-                let flow = self.conditional_branch(taken, rt & 2 != 0, signed, unsupported)?;
-                if link {
-                    self.write_register(31, self.cpu.pc.0.wrapping_add(8));
-                }
-                return Ok(flow);
+                return self.conditional_branch_with_link(
+                    taken,
+                    rt & 2 != 0,
+                    signed,
+                    link,
+                    unsupported,
+                );
             }
             0x02 | 0x03 => {
                 let pc = self.cpu.pc.0;
@@ -303,9 +321,7 @@ impl Machine {
                 return self.conditional_branch(base as i64 > 0, false, signed, unsupported);
             }
             0x08 if self.cop0.is_some() => {
-                let value = (base as i32)
-                    .checked_add(i32::from(immediate as i16))
-                    .map(|result| result as i64 as u64);
+                let value = CheckedWord::Add.evaluate(base, signed as u64);
                 return Ok(self.write_arithmetic_result(rt, value));
             }
             0x09 if self.cop0.is_some() || word_operand(base).is_some() => {
@@ -940,16 +956,12 @@ impl Machine {
             0x16 if shift == 0 => right >> doubleword_count,
             0x17 if shift == 0 => ((right as i64) >> doubleword_count) as u64,
             0x20 | 0x22 if shift == 0 && self.cop0.is_some() => {
-                let left = left as i32;
-                let right = right as i32;
-                let value = if funct == 0x20 {
-                    left.checked_add(right)
+                let operation = if funct == 0x20 {
+                    CheckedWord::Add
                 } else {
-                    left.checked_sub(right)
+                    CheckedWord::Subtract
                 };
-                return Ok(
-                    self.write_arithmetic_result(rd, value.map(|result| result as i64 as u64))
-                );
+                return Ok(self.write_arithmetic_result(rd, operation.evaluate(left, right)));
             }
             0x21 if shift == 0
                 && (self.cop0.is_some()
@@ -1056,6 +1068,21 @@ impl Machine {
             _ => return Err(unsupported),
         }
         Ok(InstructionFlow::Sequential)
+    }
+
+    fn conditional_branch_with_link(
+        &mut self,
+        taken: bool,
+        likely: bool,
+        offset: i64,
+        link: bool,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let flow = self.conditional_branch(taken, likely, offset, unsupported)?;
+        if link {
+            self.write_register(31, self.cpu.pc.0.wrapping_add(8));
+        }
+        Ok(flow)
     }
 
     fn conditional_branch(
@@ -1440,22 +1467,16 @@ impl Machine {
         {
             let layout = self.rdram_map();
             let (ram, rsp) = (&self.ram, self.rsp.as_ref());
-            let fetch = |address: u32, xbus: bool| -> Option<[u8; 8]> {
-                if xbus {
-                    rsp.map(|rsp| rsp.dmem_doubleword(address))
-                } else {
-                    let range = layout.range(PhysicalAddress(address), 8)?;
-                    let mut bytes = [0; 8];
-                    layout.copy_read(ram, range, &mut bytes);
-                    Some(bytes)
-                }
+            let dmem = rsp.map(crate::rsp::Rsp::local_memory);
+            let fetch = |address: u32, xbus: bool| {
+                crate::dp::fetch_doubleword(address, xbus, dmem, ram, layout)
             };
-            if self
-                .dp
-                .as_mut()
-                .expect("checked")
-                .write(register, value, fetch)
-            {
+            if self.dp.as_mut().expect("checked").write(
+                register,
+                value,
+                fetch,
+                crate::dp::Submitter::Cpu,
+            ) {
                 return Ok(());
             }
         }

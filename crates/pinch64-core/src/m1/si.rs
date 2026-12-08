@@ -42,6 +42,7 @@ struct CartridgeJoybus {
     eeprom: Option<Eeprom>,
     controller_pak: Option<ControllerPak>,
     controller_address_error: bool,
+    controller_origin: [i8; 2],
     written_words: u16,
     layout: Option<joybus::PacketLayout>,
     word_write: Option<WordWrite>,
@@ -182,6 +183,10 @@ impl Si {
         output.push(u8::from(cartridge.controller_pak.is_some()));
         if let Some(pak) = &cartridge.controller_pak {
             pak.encode(output);
+        }
+        if cartridge.controller_origin != [0, 0] {
+            output.extend(b"JORI\0");
+            output.extend(cartridge.controller_origin.map(|axis| axis as u8));
         }
     }
 
@@ -411,8 +416,27 @@ impl Si {
         if cartridge.packet_layout(frame).as_ref() != Some(layout) {
             return false;
         }
-        // EEPROM (channel 4), the only channel that can refuse, runs first so a
-        // refusal comes before any device effect.
+        let mut controller_reply = self.controller.reply();
+        if let Some(window) = &layout[0]
+            && frame[window.start] & joybus::TX_SKIP == 0
+            && frame[window.start + 2] == 1
+        {
+            // An out-of-range axis is unqualified. Check only requested
+            // bytes and stop before this frame executes any other channel.
+            let reply_len = window.len() - 3;
+            for (sample, origin) in controller_reply[2..]
+                .iter_mut()
+                .zip(cartridge.controller_origin)
+                .take(reply_len.saturating_sub(2))
+            {
+                let Some(displacement) = (*sample as i8).checked_sub(origin) else {
+                    return false;
+                };
+                *sample = displacement as u8;
+            }
+        }
+        // Refusals come before any device effect: the axis check above, then
+        // EEPROM (channel 4), the only channel that can refuse, which runs first.
         for (channel, window) in layout.iter().cloned().enumerate().rev() {
             let Some(window) = window else { continue };
             let packet = &mut frame[window];
@@ -423,7 +447,7 @@ impl Si {
             match channel {
                 0 if packet[2] == 1 => {
                     let reply_bytes = packet.len() - 3;
-                    packet[3..].copy_from_slice(&self.controller.reply()[..reply_bytes]);
+                    packet[3..].copy_from_slice(&controller_reply[..reply_bytes]);
                     cartridge.controller_address_error = false;
                     self.sampled_at = Some(time);
                 }
@@ -432,6 +456,9 @@ impl Si {
                         ControllerPak::exchange(cartridge.controller_pak.as_mut(), packet);
                 }
                 0 => {
+                    if packet[2] == joybus::RESET_INFO {
+                        cartridge.controller_origin = [self.controller.x, self.controller.y];
+                    }
                     let status = cartridge
                         .controller_pak
                         .as_mut()

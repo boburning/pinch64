@@ -10,9 +10,17 @@ enum Action {
         output: usize,
         expression: Expression,
     },
+    CheckedWord {
+        output: usize,
+        operation: CheckedWord,
+        left: Operand,
+        right: Operand,
+    },
     Branch {
         condition: Expression,
+        take_when_true: bool,
         likely: bool,
+        link: bool,
         displacement: i16,
     },
     Load {
@@ -26,9 +34,14 @@ enum Action {
 
 pub(crate) enum IntegerEffect {
     Sequential,
+    CheckedWord {
+        output: usize,
+        value: Option<u64>,
+    },
     Branch {
         taken: bool,
         likely: bool,
+        link: bool,
         displacement: i16,
     },
     Load {
@@ -37,6 +50,23 @@ pub(crate) enum IntegerEffect {
         width: LoadWidth,
         unsigned: bool,
     },
+}
+
+pub(crate) enum CheckedWord {
+    Add,
+    Subtract,
+}
+
+impl CheckedWord {
+    pub(crate) fn evaluate(self, left: u64, right: u64) -> Option<u64> {
+        let left = left as i32;
+        let right = right as i32;
+        let result = match self {
+            Self::Add => left.checked_add(right),
+            Self::Subtract => left.checked_sub(right),
+        };
+        result.map(|value| value as i64 as u64)
+    }
 }
 
 pub(crate) enum LoadWidth {
@@ -71,7 +101,6 @@ impl Operand {
 #[derive(Clone, Copy)]
 enum Binary {
     Equal,
-    NotEqual,
     SignedLessThan,
     UnsignedLessThan,
     And,
@@ -89,7 +118,6 @@ impl Binary {
     fn evaluate(self, left: u64, right: u64) -> u64 {
         match self {
             Self::Equal => u64::from(left == right),
-            Self::NotEqual => u64::from(left != right),
             Self::SignedLessThan => u64::from((left as i64) < (right as i64)),
             Self::UnsignedLessThan => u64::from(left < right),
             Self::And => left & right,
@@ -113,7 +141,7 @@ enum Expression {
 
 impl Expression {
     fn simplify(operation: Binary, left: Operand, right: Operand) -> Self {
-        use Binary::{And, Equal, NotEqual, Or, SignedLessThan, UnsignedLessThan, Xor};
+        use Binary::{And, Equal, Or, SignedLessThan, UnsignedLessThan, Xor};
         use Operand::Constant;
         match (operation, left, right) {
             (_, Constant(left), Constant(right)) => {
@@ -123,7 +151,7 @@ impl Expression {
             (Or | Xor, Constant(0), input) | (Or | Xor, input, Constant(0)) => Self::Value(input),
             (And | Or, left, right) if left == right => Self::Value(left),
             (Equal, left, right) if left == right => Self::Value(Constant(1)),
-            (Xor | NotEqual | SignedLessThan | UnsignedLessThan, left, right) if left == right => {
+            (Xor | SignedLessThan | UnsignedLessThan, left, right) if left == right => {
                 Self::Value(Constant(0))
             }
             _ => Self::Binary(operation, left, right),
@@ -171,6 +199,18 @@ impl IntegerOp {
             }
             0 if shift == 0 => {
                 let operation = match function {
+                    0x20 | 0x22 if has_cop0 => {
+                        return Some(Self(Action::CheckedWord {
+                            output: ((word >> 11) & 31) as usize,
+                            operation: if function == 0x20 {
+                                CheckedWord::Add
+                            } else {
+                                CheckedWord::Subtract
+                            },
+                            left: Operand::register(rs),
+                            right: Operand::register(rt),
+                        }));
+                    }
                     0x21 if has_cop0 => Binary::WordAdd,
                     0x23 if has_cop0 => Binary::WordSubtract,
                     0x24 => Binary::And,
@@ -187,20 +227,55 @@ impl IntegerOp {
                     Operand::register(rt),
                 )
             }
-            0x04 | 0x05 | 0x14 | 0x15 => {
-                let comparison = if opcode & 1 == 0 {
-                    Binary::Equal
-                } else {
-                    Binary::NotEqual
-                };
+            0x01 if matches!(rt, 0..=3 | 0x10..=0x13) => {
+                let link = rt & 0x10 != 0;
+                if link && rs == 31 && (rt != 0x11 || !has_cop0) {
+                    return None;
+                }
                 return Some(Self(Action::Branch {
                     condition: Expression::simplify(
-                        comparison,
+                        Binary::SignedLessThan,
+                        Operand::register(rs),
+                        Operand::Constant(0),
+                    ),
+                    take_when_true: rt & 1 == 0,
+                    likely: rt & 2 != 0,
+                    link,
+                    displacement: immediate as i16,
+                }));
+            }
+            0x04 | 0x05 | 0x14 | 0x15 => {
+                return Some(Self(Action::Branch {
+                    condition: Expression::simplify(
+                        Binary::Equal,
                         Operand::register(rs),
                         Operand::register(rt),
                     ),
+                    take_when_true: opcode & 1 == 0,
                     likely: opcode & 0x10 != 0,
+                    link: false,
                     displacement: immediate as i16,
+                }));
+            }
+            0x06 | 0x07 | 0x16 | 0x17 if rt == 0 => {
+                return Some(Self(Action::Branch {
+                    condition: Expression::simplify(
+                        Binary::SignedLessThan,
+                        Operand::Constant(0),
+                        Operand::register(rs),
+                    ),
+                    take_when_true: opcode & 1 != 0,
+                    likely: opcode & 0x10 != 0,
+                    link: false,
+                    displacement: immediate as i16,
+                }));
+            }
+            0x08 if has_cop0 => {
+                return Some(Self(Action::CheckedWord {
+                    output: rt,
+                    operation: CheckedWord::Add,
+                    left: Operand::register(rs),
+                    right: signed,
                 }));
             }
             // The portable profiles retain their reference operand restrictions.
@@ -249,13 +324,25 @@ impl IntegerOp {
                 }
                 IntegerEffect::Sequential
             }
+            Action::CheckedWord {
+                output,
+                operation,
+                left,
+                right,
+            } => IntegerEffect::CheckedWord {
+                output,
+                value: operation.evaluate(left.evaluate(registers), right.evaluate(registers)),
+            },
             Action::Branch {
                 condition,
+                take_when_true,
                 likely,
+                link,
                 displacement,
             } => IntegerEffect::Branch {
-                taken: condition.evaluate(registers) != 0,
+                taken: (condition.evaluate(registers) != 0) == take_when_true,
                 likely,
+                link,
                 displacement,
             },
             Action::Load {

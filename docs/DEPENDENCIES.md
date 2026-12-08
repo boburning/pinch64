@@ -467,6 +467,13 @@ repository change.
   nothing. Both tables derive from the same N64brew page,
   so that check shows agreement between the two framers, not hardware
   behavior.
+- `tests/rsp_submission.rs` has RSP code store a FILL list in DMEM and submit
+  it over XBUS through COP0 $c11, $c8 and $c9, with `RdpOutput::Host`. The
+  DPC_END move must retire and `run_rsp` must stop with
+  `RspExit::RdpOutputPending`. The capture must equal the stored words, and
+  the RSP must reach its break only after completion. CPU loads must then
+  return the filled pair at two opposite corners and the sentinel pair beside
+  and below the rectangle.
 
 **Reused upstream facilities.** Evaluated by building upstream `1cecd04` with its
 own CMake and submodules (Granite `cf71dee71fb00110749a9a3fcbd87b0297e49b6a`,

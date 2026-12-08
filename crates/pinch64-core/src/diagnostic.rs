@@ -338,8 +338,9 @@ impl Machine {
         {
             return None;
         }
-        let rsp = self.rsp.as_mut()?;
-        rsp.manually_clocked().then(|| rsp.run(instruction_budget))
+        let (rsp, mut dpc) = self.rsp_with_dpc()?;
+        rsp.manually_clocked()
+            .then(|| rsp.run(instruction_budget, &mut dpc))
     }
 
     fn load_words(

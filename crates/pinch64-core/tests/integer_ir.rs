@@ -299,6 +299,134 @@ fn runs_full_width_equality_branches_with_both_delay_slot_behaviors() {
 }
 
 #[test]
+fn signed_zero_branches_observe_the_full_sign_and_the_correct_slot() {
+    // NEC Chapter 16. In the kernel profile, the sign is bit 63. Link is
+    // unconditional even when an untaken likely branch annuls its slot.
+    let cases = [
+        (0x0500_0003, [true, false, false], false, false), // bltz t0
+        (0x0501_0003, [false, true, true], false, false),  // bgez t0
+        (0x0502_0003, [true, false, false], true, false),  // bltzl t0
+        (0x0503_0003, [false, true, true], true, false),   // bgezl t0
+        (0x0510_0003, [true, false, false], false, true),  // bltzal t0
+        (0x0511_0003, [false, true, true], false, true),   // bgezal t0
+        (0x0512_0003, [true, false, false], true, true),   // bltzall t0
+        (0x0513_0003, [false, true, true], true, true),    // bgezall t0
+        (0x1900_0003, [true, true, false], false, false),  // blez t0
+        (0x1d00_0003, [false, false, true], false, false), // bgtz t0
+        (0x5900_0003, [true, true, false], true, false),   // blezl t0
+        (0x5d00_0003, [false, false, true], true, false),  // bgtzl t0
+    ];
+    let inputs = [0xffff_ffff_0000_0000u64, 0, 0x8000_0000];
+    let branch_pc = VirtualAddress(ENTRY.0 + 12);
+    for (branch, directions, likely, link) in cases {
+        for (input, taken) in inputs.into_iter().zip(directions) {
+            let words = [
+                0x3c09_a000, // lui t1, $a000
+                0xdd28_1200, // ld t0, $1200(t1)
+                0x341f_6abc, // ori ra, zero, $6abc
+                branch,
+                0x3410_0001, // ori s0, zero, 1 in the slot
+            ];
+            let mut bytes = encode(&words);
+            bytes.resize(0x200, 0);
+            bytes.extend(input.to_be_bytes());
+            let mut reference = Machine::load_kernel_test_program(LOAD, ENTRY, &bytes).unwrap();
+            assert_eq!(reference.run(request(3)).retired, 3);
+            let mut ir = Machine::new(VirtualAddress(0));
+            ir.restore(&reference.snapshot());
+
+            let report = ir.run_integer_ir(request(1));
+            assert_eq!(report.run, reference.run(request(1)));
+            assert_eq!(report.run.exit, ExecutionExit::BudgetExhausted);
+            let target = VirtualAddress(branch_pc.0 + if taken { 16 } else { 8 });
+            let cpu = ir.observe_cpu();
+            assert_eq!(
+                cpu.register(31),
+                Some(if link { branch_pc.0 + 8 } else { 0x6abc })
+            );
+            if likely && !taken {
+                assert_eq!(cpu.delay_slot, None);
+                assert_eq!(cpu.pc, target);
+                assert_eq!(cpu.register(16), Some(0));
+            } else {
+                assert_eq!(cpu.pc, VirtualAddress(branch_pc.0 + 4));
+                assert_eq!(
+                    cpu.delay_slot,
+                    Some(DelaySlot {
+                        branch_pc,
+                        resume_pc: target,
+                    })
+                );
+                assert_eq!(ir.run_integer_ir(request(1)).run, reference.run(request(1)));
+                assert_eq!(ir.observe_cpu().pc, target);
+                assert_eq!(ir.observe_cpu().register(16), Some(1));
+            }
+            assert_eq!(ir.state_digest(), reference.state_digest());
+            assert_eq!(
+                report.ir_retired, 1,
+                "branch {branch:08x}, input {input:016x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn bgezal_with_ra_as_source_samples_before_linking() {
+    // The pinned VR4300 probe observes the old sign and the new slot-visible RA.
+    let words = [
+        0x341f_7000, // ori ra, zero, $7000, positive before linking
+        0x07f1_0003, // bgezal ra, +12
+        0x03e0_8025, // or s0, ra, zero
+    ];
+    let mut reference = Machine::load_kernel_test_program(LOAD, ENTRY, &encode(&words)).unwrap();
+    let mut ir = Machine::new(VirtualAddress(0));
+    ir.restore(&reference.snapshot());
+    let report = ir.run_integer_ir(request(3));
+    assert_eq!(report.run, reference.run(request(3)));
+    assert_eq!(report.run.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(ir.observe_cpu().pc, VirtualAddress(ENTRY.0 + 20));
+    assert_eq!(ir.observe_cpu().register(16), Some(ENTRY.0 + 12));
+    assert_eq!(ir.observe_cpu().register(31), Some(ENTRY.0 + 12));
+    assert_eq!(ir.state_digest(), reference.state_digest());
+    assert_eq!(report.ir_retired, 3);
+
+    let mut portable = Machine::load_test_program(LOAD, ENTRY, &encode(&words)).unwrap();
+    let report = portable.run_integer_ir(request(3));
+    assert_eq!(
+        report.run,
+        RunReport {
+            exit: ExecutionExit::UnsupportedInstruction { word: words[1] },
+            retired: 1,
+        }
+    );
+    assert_eq!(portable.observe_cpu().register(31), Some(0x7000));
+    assert_eq!(portable.observe_cpu().delay_slot, None);
+}
+
+#[test]
+fn signed_link_branch_in_a_live_slot_keeps_the_existing_precise_stop() {
+    let words = [
+        0x341f_7000, // ori ra, zero, $7000
+        0x1000_0003, // beq zero, zero, +12
+        0x0411_0003, // bgezal zero, +12 in the slot
+    ];
+    let mut machine = Machine::load_kernel_test_program(LOAD, ENTRY, &encode(&words)).unwrap();
+    assert_eq!(machine.run_integer_ir(request(2)).ir_retired, 2);
+    let before = machine.state_digest();
+    let result = machine.run_integer_ir(request(1));
+    assert_eq!(
+        result.run,
+        RunReport {
+            exit: ExecutionExit::UnsupportedInstruction { word: words[2] },
+            retired: 0,
+        }
+    );
+    assert_eq!(result.ir_retired, 0);
+    assert_eq!(machine.state_digest(), before);
+    assert_eq!(machine.observe_cpu().register(31), Some(0x7000));
+}
+
+#[test]
 fn backward_branch_preserves_its_pending_slot_on_nested_likely_rejection() {
     let words = [
         0x3408_0001, // ori t0, zero, 1

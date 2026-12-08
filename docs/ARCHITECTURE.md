@@ -1162,8 +1162,12 @@ byte and halfword loads select signed or unsigned register extension, and
 the corresponding stores update only their selected lanes. LW and LWU
 both transfer the full word into the 32-bit register, including wrapped
 DMEM reads as in the [pinned LWU probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_lwu.rs).
-Unsupported or uncovered instructions stop before effects. RSP COP0 access to
-the DPC registers (c8–c15) remains outside the profile.
+Unsupported or uncovered instructions stop before effects. RSP COP0
+registers 8–15 reach DPC_START, DPC_END, DPC_CURRENT, DPC_STATUS and the
+four counters in CPU order, as in [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+MFC0 and MTC0 follow the CPU path's rules, so a DPC access the CPU would
+refuse stops the RSP before effects. Single-stepped access stays outside the
+profile. XBUS transfers read the RSP's own DMEM.
 
 Cold cartridge execution advances the RSP on the second and third CPU
 retirements of each group of three. The ratio follows the [VR4300's 93.75 MHz
@@ -1586,7 +1590,15 @@ finished tick boundaries. Until the tick finishes, test writes are refused
 with `UnfinishedTick`, `run_rsp` offers no RSP entry, and `set_controller`
 changes nothing. A manual RSP step or a test write could otherwise observe
 or change memory ahead of the tick's own SP DMA progress. Save contents read
-in this state predate any PI or SI completion due in the tick. A host whose drained capture is
+in this state predate any PI or SI completion due in the tick. An RSP MTC0
+that completes an RDRAM command under `RdpOutput::Host` retires the same
+way. A manual `run_rsp` then stops with `RspExit::RdpOutputPending`,
+counting the move. On the CPU clock the RSP step is the last work of its
+tick, so `run` stops with `RdpOutputPending` after a finished tick and owes
+no tail. Completion lets the next `run_rsp` or `run` continue, and the
+renderer's reads use the RI map at that finished tick. Until completion, the
+same host inputs are refused as during a CPU hold, because the renderer's
+RDRAM writes are still owed even though the tick has finished. A host whose drained capture is
 `incomplete` cannot produce the writes and must not complete. The output
 mode is session configuration, but it decides whether a later store
 completes or stops. It is therefore carried in the snapshot and fingerprint
@@ -1594,7 +1606,7 @@ with the submission's progress. Restoring a snapshot restores no renderer
 state. Until renderer state is materialized, a session that adopts
 `RdpOutput::Host` must report any restore as unsupported. Hidden RDRAM (the ninth bit), texture reads at
 their modeled time beyond what the mirror provides, renderer state in
-snapshots and SP COP0 access to the DPC registers are not connected yet. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+snapshots are not connected yet. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
@@ -1658,8 +1670,9 @@ If the DPC differs from reset or uses `RdpOutput::Host`, `DPCS` and a zero
 byte precede DPC_START, DPC_END, DPC_CURRENT and the running transfer's end
 (BE u32 each). A flags byte follows with START_PENDING, END_PENDING, XBUS,
 FREEZE, PIPE_BUSY and the DP interrupt in bits 0–5 and host output in bit 6.
-An output-stage byte follows: 0 idle, 1 awaiting the host, or 2 applied with
-the store's tick still to finish. Then the partial command's word count (one
+An output-stage byte follows: 0 idle, 1 awaiting the host after a CPU store,
+2 applied with the store's tick still to finish, or 3 awaiting the host after
+an RSP move. Then the partial command's word count (one
 byte) and its words (BE u32) follow. The host command capture is excluded.
 The cartridge fingerprint then
 appends the SI, EEPROM and Controller Pak fields described below, followed
@@ -1691,16 +1704,23 @@ has no peripheral effects. A direct TX flag edit with the same prepared
 layout takes effect on the next RD64B. See [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
 the [pinned ares PIF execute order](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp).
 
-Controller port 1 returns `05 00 02` on identify without a Controller Pak.
-A poll samples the held buttons and both axes at RD64B issue. It returns
-the requested prefix of the four-byte wire reply for receive lengths
-one through four. The remaining
+Controller port 1 returns `05 00 02` on Info without a Controller Pak.
+Reset/Info (`ff` in the payload) returns the same device status and
+makes the held stick position neutral at RD64B issue. A poll samples the
+held buttons and stick displacement from that origin at RD64B issue.
+It returns the requested prefix of the four-byte wire reply. A requested
+displacement outside the signed wire byte takes a precise unsupported
+exit before executing the frame. A nonzero origin adds `JORI`, a zero
+byte, and the signed X and Y bytes after the Controller Pak fields in
+the cartridge fingerprint. The remaining
 controller channels and a cartridge with no modeled serial peripheral
 set RX bit 7 and retain the prepared response bytes for any well-formed
 handshake that requests a reply. Its command byte does not require a
 modeled device. The controller sample, wire response and DMA progress are
-represented in the cartridge SI state. Controller resets and send-only
-transfers remain outside the covered commands.
+represented in the cartridge SI state. PIF hardware-reset escapes and
+send-only transfers remain outside the covered commands.
+[Nintendo osContReset](https://ultra64.ca/files/documentation/online-manuals/man/n64man/os/osContReset.html) ·
+[N64brew Joybus rev. 5942](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942).
 [Pinned PIF firmware error handler](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L445-L460) ·
 [Pinned PIF execution path](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L125-L179) ·
 [Pinned controller poll](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/controller/gamepad/gamepad.cpp#L188-L202)
@@ -1943,15 +1963,18 @@ Reference execution, executable IR, demand JIT and any future cached/precompiled
 
 The executable CPU IR lowers LUI, logical operations and signed and unsigned
 less-than comparisons. The latter two groups use full-width operands. On
-COP0-enabled profiles it also lowers ADDIU, ADDU, SUBU and word shifts, using
-the qualified VR4300 result width and shift rules. The IR folds constant
+COP0-enabled profiles it also lowers checked ADDI, ADD and SUB, wrapping
+ADDIU, ADDU and SUBU, and the word shifts. Checked results go through the
+common precise overflow path. The IR folds constant
 operands and simplifies logical identities and repeated inputs.
 
-BEQ, BNE, BEQL and BNEL use the common branch path for the target, delay slot,
-annulment, and unsupported nested branch. LW and LWU use the common translated
-word read for cache and device behavior. A word read can have a bus effect
-when its destination is zero. Restricted LWU encodings take the existing
-reference exception path before the read.
+Equality and signed-zero branches, including their covered likely and link
+forms, use the common branch path for targets, delay slots, annulment, and
+unsupported nested branches. The path resolves a valid branch before writing
+a link. LB, LBU, LH, LHU, LW and LWU use the common width-specific translated
+reads for cache and device behavior. Reads still reach the bus when their
+destination is zero. Restricted LWU encodings take the existing reference
+exception path before the read.
 
 Each lowered instruction uses the common fetch, retirement and event
 boundaries. The reference decoder runs uncovered words through the same
