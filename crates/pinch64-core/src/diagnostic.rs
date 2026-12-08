@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::cartridge::SRAM_BYTES;
 use crate::m1::Si;
 use crate::machine::{HiLo, PIF_ROM_BYTES};
 use crate::mi::MipsInterface;
@@ -44,6 +45,7 @@ pub struct Snapshot {
     icache: Option<Box<crate::icache::InstructionCache>>,
     dcache: Option<Box<crate::dcache::DataCache>>,
     cartridge: Option<Arc<CartridgeImage>>,
+    cartridge_sram: Option<Box<[u8; SRAM_BYTES]>>,
     pif_rom: Option<Arc<[u8; PIF_ROM_BYTES]>>,
     rsp: Option<Rsp>,
     pi: Option<Pi>,
@@ -139,6 +141,23 @@ impl Machine {
         self.cartridge_si.as_ref()?.eeprom_contents()
     }
 
+    /// Start a cartridge test with caller-owned contents for a 32-KiB SRAM board.
+    pub fn load_cartridge_test_program_with_sram(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+        sram: Box<[u8; SRAM_BYTES]>,
+    ) -> Result<Self, TestLoadError> {
+        let mut machine = Self::load_cartridge_test_program(cartridge, entry)?;
+        machine.cartridge_si = None;
+        machine.cartridge_sram = Some(sram);
+        Ok(machine)
+    }
+
+    /// Observe the committed 32-KiB SRAM without advancing the guest.
+    pub fn cartridge_sram(&self) -> Option<&[u8; SRAM_BYTES]> {
+        self.cartridge_sram.as_deref()
+    }
+
     pub(crate) fn cartridge_profile(cartridge: CartridgeImage, entry: VirtualAddress) -> Self {
         let mut machine = Self::with_ram(entry, Self::BASE_RDRAM_BYTES);
         machine.cop0 = Some(crate::cop0::Cop0::default());
@@ -224,6 +243,7 @@ impl Machine {
             icache: self.icache.clone(),
             dcache: self.dcache.clone(),
             cartridge: self.cartridge.clone(),
+            cartridge_sram: self.cartridge_sram.clone(),
             pif_rom: self.pif_rom.clone(),
             rsp: self.rsp.clone(),
             pi: self.pi,
@@ -244,6 +264,7 @@ impl Machine {
         self.icache.clone_from(&snapshot.icache);
         self.dcache.clone_from(&snapshot.dcache);
         self.cartridge.clone_from(&snapshot.cartridge);
+        self.cartridge_sram.clone_from(&snapshot.cartridge_sram);
         self.pif_rom.clone_from(&snapshot.pif_rom);
         self.rsp.clone_from(&snapshot.rsp);
         self.pi = snapshot.pi;
@@ -258,7 +279,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v5\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v38\0"
+            b"pinch64/cartridge-test-state/v39\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v19\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
@@ -336,6 +357,10 @@ impl Machine {
                 let mut bytes = Vec::new();
                 si.encode_cartridge(&mut bytes);
                 hash.update(bytes);
+            }
+            hash.update([u8::from(self.cartridge_sram.is_some())]);
+            if let Some(sram) = &self.cartridge_sram {
+                hash.update(sram.as_slice());
             }
         }
         if let Some(rom) = &self.pif_rom {

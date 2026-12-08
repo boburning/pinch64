@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use pinch64_core::{
+    Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
+    VirtualAddress,
+};
+
+const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
+const INPUT: u32 = 0x500;
+const OUTPUT: u32 = 0x700;
+const SRAM_OFFSET: usize = 0x100;
+const LENGTH: usize = 136;
+const REQUEST: u64 = 16;
+const FIRST_VISIBLE: u64 = 525;
+const COMPLETE: u64 = 585;
+const SRAM_BYTES: usize = 32 * 1024;
+
+// Domain 2 uses LAT=5, PWD=2, PGS=5 (128-byte pages), RLS=1. The
+// first 128 bytes cost (20 + 64*5) RCP clocks and the last eight cost
+// (20 + 4*5). The nominal CPU deadline is 3/2 of each accumulated cost.
+const WRITE: [u32; 16] = [
+    0x3c10_a460, // lui s0, $a460
+    0x3c11_0800, // lui s1, $0800
+    0x3631_0100, // ori s1, s1, $100
+    0x3408_0005, // ori t0, zero, 5
+    0xae08_0024, // sw t0, PI_BSD_DOM2_LAT
+    0x3408_0002, // ori t0, zero, 2
+    0xae08_0028, // sw t0, PI_BSD_DOM2_PWD
+    0x3408_0005, // ori t0, zero, 5
+    0xae08_002c, // sw t0, PI_BSD_DOM2_PGS
+    0x3408_0001, // ori t0, zero, 1
+    0xae08_0030, // sw t0, PI_BSD_DOM2_RLS
+    0x3408_0500, // ori t0, zero, $500
+    0xae08_0000, // sw t0, PI_DRAM_ADDR
+    0xae11_0004, // sw s1, PI_CART_ADDR
+    0x3408_0087, // ori t0, zero, 135
+    0xae08_0008, // sw t0, PI_RD_LEN (RDRAM to cartridge)
+];
+
+fn image(words: &[u32]) -> CartridgeImage {
+    let mut bytes = vec![0; 0x1000 + words.len() * 4];
+    bytes[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    for (target, word) in bytes[0x1000..].as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        *target = word.to_be_bytes();
+    }
+    CartridgeImage::from_bytes(bytes).unwrap()
+}
+
+fn request(machine: &mut Machine, instruction_budget: u64) -> RunReport {
+    machine.run(RunRequest {
+        instruction_budget,
+        stop_at: None,
+        event_at: None,
+    })
+}
+
+fn run(machine: &mut Machine, instruction_budget: u64) {
+    assert_eq!(
+        request(machine, instruction_budget),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: instruction_budget,
+        }
+    );
+}
+
+fn fill_input(machine: &mut Machine, bytes: &[u8]) {
+    for (i, value) in bytes.iter().copied().enumerate() {
+        machine
+            .record_test_write(PhysicalAddress(INPUT + i as u32), value)
+            .unwrap();
+    }
+}
+
+fn load_sram(words: &[u32], initial: u8) -> Machine {
+    Machine::load_cartridge_test_program_with_sram(
+        image(words),
+        ENTRY,
+        Box::new([initial; SRAM_BYTES]),
+    )
+    .unwrap()
+}
+
+#[test]
+fn explicit_sram_board_takes_precedence_over_rom_header_configuration() {
+    let mut bytes = image(&[0]).bytes().to_vec();
+    bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, 0x10]);
+    let cartridge = CartridgeImage::from_bytes(bytes).unwrap();
+    let machine = Machine::load_cartridge_test_program_with_sram(
+        cartridge,
+        ENTRY,
+        Box::new([0x42; SRAM_BYTES]),
+    )
+    .unwrap();
+    assert_eq!(machine.cartridge_eeprom(), None);
+    assert_eq!(machine.cartridge_sram(), Some(&[0x42; SRAM_BYTES]));
+}
+
+#[test]
+fn pi_round_trip_exposes_sram_on_each_deadline_and_replays_across_restart() {
+    let mut program = WRITE.to_vec();
+    program.push(0x8e02_0010); // lw v0, PI_STATUS, observes busy early
+    program.resize(COMPLETE as usize, 0);
+    program.extend([
+        0x8e03_0010, // lw v1, PI_STATUS, completion
+        0x3c12_a430, // lui s2, $a430
+        0x8e4a_0008, // lw t2, MI_INTR, PI asserted
+        0x8e04_0000, // lw a0, PI_DRAM_ADDR
+        0x8e05_0004, // lw a1, PI_CART_ADDR
+        0x8e06_0008, // lw a2, PI_RD_LEN
+        0x3408_0002, // ori t0, zero, 2
+        0xae08_0010, // sw t0, PI_STATUS, acknowledge
+        0x8e07_0010, // lw a3, PI_STATUS, interrupt cleared
+        0x8e4b_0008, // lw t3, MI_INTR, PI acknowledged
+        0x3408_0700, // ori t0, zero, $700
+        0xae08_0000, // sw t0, PI_DRAM_ADDR
+        0xae11_0004, // sw s1, PI_CART_ADDR
+        0x3408_0087, // ori t0, zero, 135
+        0xae08_000c, // sw t0, PI_WR_LEN (cartridge to RDRAM)
+    ]);
+    const READ_REQUEST: u64 = COMPLETE + 15;
+    const READ_COMPLETE: u64 = READ_REQUEST - 1 + 570;
+    program.resize(READ_COMPLETE as usize, 0);
+    program.push(0x8e09_0010); // lw t1, PI_STATUS
+    let initial = [0xc5; LENGTH];
+    let payload: [u8; LENGTH] = std::array::from_fn(|i| (i as u8).wrapping_mul(73) ^ 0x4a);
+    let mut machine = load_sram(&program, 0xc5);
+    fill_input(&mut machine, &payload);
+    run(&mut machine, REQUEST + 1);
+    assert_eq!(machine.observe_cpu().register(2), Some(1));
+    let window = SRAM_OFFSET..SRAM_OFFSET + LENGTH;
+    run(&mut machine, FIRST_VISIBLE - (REQUEST + 1) - 1);
+    assert_eq!(machine.cartridge_sram().unwrap()[window.clone()], initial);
+    run(&mut machine, 1);
+    let sram = machine.cartridge_sram().unwrap();
+    assert_eq!(sram[SRAM_OFFSET - 1], 0xc5);
+    assert_eq!(sram[SRAM_OFFSET..SRAM_OFFSET + 128], payload[..128]);
+    assert_eq!(
+        sram[SRAM_OFFSET + 128..],
+        [0xc5; SRAM_BYTES - SRAM_OFFSET - 128]
+    );
+    let pending = machine.snapshot();
+    let before = machine.state_digest();
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&pending);
+    assert_eq!(replay.state_digest(), before);
+    for candidate in [&mut machine, &mut replay] {
+        // A resumed request must never fetch or publish the first buffer again.
+        candidate
+            .record_test_write(PhysicalAddress(INPUT), payload[0] ^ 0xff)
+            .unwrap();
+        run(candidate, COMPLETE - FIRST_VISIBLE - 1);
+        assert_eq!(candidate.cartridge_sram().unwrap()[SRAM_OFFSET + 128], 0xc5);
+        run(candidate, READ_REQUEST - COMPLETE + 1);
+        let cpu = candidate.observe_cpu();
+        assert_eq!(cpu.register(3), Some(8)); // PI completion
+        assert_eq!(cpu.register(4), Some(u64::from(INPUT + LENGTH as u32)));
+        assert_eq!(cpu.register(5), Some(0x0800_0188));
+        assert_eq!(cpu.register(6), Some(0x7f));
+        assert_eq!(cpu.register(7), Some(0)); // acknowledged
+        assert_eq!(cpu.register(10), Some(0x10)); // MI PI source
+        assert_eq!(cpu.register(11), Some(0));
+        assert_eq!(candidate.cartridge_sram().unwrap()[window.clone()], payload);
+
+        run(candidate, READ_COMPLETE - READ_REQUEST - 1);
+        let before_last = candidate
+            .observe_bytes(PhysicalAddress(OUTPUT), LENGTH)
+            .unwrap();
+        assert_eq!(before_last[..128], payload[..128]);
+        assert_eq!(before_last[128..], [0; 8]);
+        run(candidate, 2);
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(OUTPUT), LENGTH),
+            Some(&payload[..])
+        );
+        assert_eq!(candidate.observe_cpu().register(9), Some(8));
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+
+    let saved = Box::new(*machine.cartridge_sram().unwrap());
+    let mut reader = WRITE.to_vec();
+    reader[11] = 0x3408_0700; // use OUTPUT as PI_DRAM_ADDR
+    reader[15] = 0xae08_000c; // PI_WR_LEN reads cartridge data into RDRAM
+    reader.resize(COMPLETE as usize, 0);
+    let mut restarted =
+        Machine::load_cartridge_test_program_with_sram(image(&reader), ENTRY, saved).unwrap();
+    run(&mut restarted, COMPLETE);
+    assert_eq!(
+        restarted.observe_bytes(PhysicalAddress(OUTPUT), LENGTH),
+        Some(&payload[..])
+    );
+}
+
+#[test]
+fn pi_cancel_keeps_visible_sram_and_discarded_cache_data_stays_private() {
+    let cache_store = [
+        0x3c0c_7006, // lui t4, $7006
+        0x358c_e463, // ori t4, t4, $e463
+        0x408c_8000, // mtc0 t4, Config (cached KSEG0)
+        0x3c0d_8000, // lui t5, $8000
+        0x340e_1234, // ori t6, zero, $1234
+        0xadae_0500, // sw t6, $500(t5) remains dirty in cache
+    ];
+    let prefix = cache_store.len() as u64;
+    let mut program = cache_store.to_vec();
+    program.extend(WRITE);
+    program.resize((prefix + FIRST_VISIBLE) as usize, 0);
+    program.extend([
+        0x3408_0001, // ori t0, zero, 1
+        0xae08_0010, // sw t0, PI_STATUS, cancel
+    ]);
+    program.resize((prefix + COMPLETE) as usize, 0);
+    program.push(0x8e02_0010); // lw v0, PI_STATUS
+    let mut machine = load_sram(&program, 0x55);
+    fill_input(&mut machine, &[0xa1; LENGTH]);
+    run(&mut machine, prefix + COMPLETE + 1);
+    assert_eq!(machine.observe_cpu().register(2), Some(0));
+    assert_eq!(
+        machine.observe_word(PhysicalAddress(INPUT)),
+        Some(0xa1a1_a1a1)
+    );
+    let sram = machine.cartridge_sram().unwrap();
+    assert_eq!(sram[SRAM_OFFSET..SRAM_OFFSET + 128], [0xa1; 128]);
+    assert_eq!(sram[SRAM_OFFSET + 128..SRAM_OFFSET + LENGTH], [0x55; 8]);
+}
+
+#[test]
+fn pi_sram_rejects_unqualified_requests_without_starting_dma() {
+    for (dram, cart, count) in [
+        (0x502, 0x100, 135),
+        (0x500, 0x100, 134),
+        (0x500, 0x7f80, 135),
+    ] {
+        let mut words = WRITE;
+        words[2] = 0x3631_0000 | cart;
+        words[11] = 0x3408_0000 | dram;
+        words[14] = 0x3408_0000 | count;
+        let mut machine = load_sram(&words, 0xe7);
+        run(&mut machine, REQUEST - 1);
+        let before = machine.state_digest();
+        assert_eq!(
+            request(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a460_0008),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+}
