@@ -18,10 +18,9 @@
 //! a transfer, even an empty one, until SYNC_FULL). The per-command and DMA activity bits
 //! (GCLK, TMEM_BUSY, CMD_BUSY, CBUF_READY, DMA_BUSY) read 0 because the modeled
 //! work has already finished. Counter reads, writes to DPC_CURRENT or the counters,
-//! SET_FLUSH, simultaneous set/clear requests, a START write while a start is
-//! already pending, and an END below CURRENT (incremental) or below START (new
-//! transfer) have no qualified behavior and stop as unsupported accesses.
-//! Counter clears are accepted without a visible effect.
+//! SET_FLUSH, simultaneous set/clear requests, and an END below CURRENT (incremental)
+//! or below START (new transfer) have no qualified behavior and stop as unsupported
+//! accesses. Counter clears are accepted without a visible effect.
 //!
 //! Framed commands are captured for the host renderer, like AI PCM capture. The
 //! capture never stalls the guest: past its host budget it is marked incomplete.
@@ -248,14 +247,13 @@ impl Dpc {
         let mut cursor = self.cursor;
         let (mut xbus, mut freeze) = (self.xbus, self.freeze);
         match register {
-            // Another START while one is pending has no qualified hardware
-            // behavior. ares (99a40a48, rdp/io.cpp) ignores it; that is an
-            // emulator's choice, not hardware evidence. A pending END implies a
-            // pending START, so this also covers a START after a pending END.
-            0x00 if cursor.start_pending => return false,
             0x00 => {
                 cursor.start = value & ADDRESS_MASK;
                 cursor.start_pending = true;
+                // A transfer ending before its start is undocumented.
+                if cursor.end_pending && cursor.end < cursor.start {
+                    return false;
+                }
             }
             0x04 => {
                 cursor.end = value & ADDRESS_MASK;

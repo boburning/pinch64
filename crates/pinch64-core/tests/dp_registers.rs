@@ -466,23 +466,13 @@ fn ends_before_current_or_start_stop_before_effects() {
     below_start.store(T1, 0x00, 0x1008);
     below_start.store(T1, 0x04, 0x1000);
     assert_unsupported_store(&below_start, 0xffff_ffff_a410_0004);
-}
 
-#[test]
-fn a_second_start_while_one_is_pending_stops_before_effects() {
-    // The interface page describes one pending START; replacing it is not
-    // described, so the module policy stops before any effect.
-    let mut start_only = Program::new();
-    start_only.store(T1, 0x00, 0x1000);
-    start_only.store(T1, 0x00, 0x1008);
-    assert_unsupported_store(&start_only, 0xffff_ffff_a410_0000);
-
-    let mut behind_a_pending_end = Program::new();
-    behind_a_pending_end.store(T1, 0x0c, 1 << 3); // SET_FREEZE
-    behind_a_pending_end.store(T1, 0x00, 0x1000);
-    behind_a_pending_end.store(T1, 0x04, 0x1008);
-    behind_a_pending_end.store(T1, 0x00, 0x1010);
-    assert_unsupported_store(&behind_a_pending_end, 0xffff_ffff_a410_0000);
+    let mut start_after_pending_end = Program::new();
+    start_after_pending_end.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    start_after_pending_end.store(T1, 0x00, 0x1000);
+    start_after_pending_end.store(T1, 0x04, 0x1008);
+    start_after_pending_end.store(T1, 0x00, 0x1010); // START beyond the pending END
+    assert_unsupported_store(&start_after_pending_end, 0xffff_ffff_a410_0000);
 }
 
 #[test]
