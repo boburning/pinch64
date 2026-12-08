@@ -445,6 +445,32 @@ cacheable TLB mappings and physical cache transfer timing remain uncovered.
 See NEC §11.2–5, the CACHE operation table and the
 [pinned D-cache visibility probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/dcache_cache.rs).
 
+LL and LLD on cached KSEG0 RDRAM load through the data cache, latch LLBit,
+and write physical bits 31:4 to LLAddr. LL sign-extends the loaded word.
+SC and SCD return 1 and store through the data cache when LLBit is set.
+They return 0 without accessing cache data or RAM when LLBit is clear.
+The reference translates and checks alignment before testing LLBit,
+as in the NEC SC/SCD operation descriptions. The pinned ares and Gopher64
+interpreters test the bit first. LLAddr is writable diagnostic state
+independent of LLBit. The direct profile starts both fields at zero,
+and ERET clears LLBit while retaining LLAddr.
+
+The pinned Nemu test observes SC succeeding to a different physical
+line from LL. NEC leaves this case undefined. The direct profile
+follows that test's LLBit-only store rule. The reference also retains
+LLBit across guest CACHE invalidation and intervening misses, matching
+the pinned ares and Gopher64 interpreters. NEC mentions a reset on
+cache invalidation without specifying the mechanism and leaves
+success after intervening misses unguaranteed. Reservation behavior
+across those boundaries and external device interactions remains
+unqualified. Cacheable TLB paths and uncached linked accesses are
+unavailable. See NEC §5.4.7 and the LL/LLD, SC/SCD and ERET operation
+descriptions, the
+[pinned LL/SC tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/ll_sc.rs),
+[COP0 LLAddr readback](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs),
+[ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
+and [Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs).
+
 In the BEV-clear profile, a first TLB miss selects the 32-bit refill vector
 at `0xFFFFFFFF80000000`. Invalid and modification faults and a miss under
 EXL select the general vector. All three update BadVAddr, Context,
@@ -459,7 +485,7 @@ their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and
 §6.4.8 and the [pinned exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v11` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v12` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC (u64), Count offset
 (u32), Compare (u32), WatchLo (u32), WatchHi (one byte), HI (u64) and LO
 (u64), all big-endian. The offset is relative to the low
@@ -469,8 +495,8 @@ then the staged entry in EntryHi, EntryLo0, EntryLo1 and PageMask order (BE u64
 and three BE u32s). Each slot in index order has a one-byte presence flag
 and, if present, the entry in the same order. Context and XContext follow
 as two BE u64s, then the 32 raw COP1 registers as BE u64s in index order
-and FCSR (BE u32). Config (BE u32) follows. Each indexed instruction
-cache line contributes a Valid byte. Valid lines also contribute their
+and FCSR (BE u32). Config and LLAddr (BE u32 each) follow, then LLBit
+(one byte). Each indexed instruction cache line contributes a Valid byte. Valid lines also contribute their
 physical tag (BE u32) and 32 guest-order bytes. The data cache follows
 in index order with a Valid byte per line. A valid data line contributes
 a Dirty byte, its physical tag (BE u32), and its 16 guest-order bytes.
@@ -653,7 +679,7 @@ and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
 SP local memory, scalar and vector state, SP status and semaphore, and any
 pending branch. The fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v21` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v22` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a

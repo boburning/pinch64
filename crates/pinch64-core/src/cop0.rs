@@ -12,6 +12,8 @@ pub(crate) struct Cop0 {
     pub(crate) count_offset: u32,
     pub(crate) compare: u32,
     pub(crate) config: u32,
+    pub(crate) ll_addr: u32,
+    pub(crate) ll_bit: bool,
     pub(crate) watch_lo: u32,
     pub(crate) watch_hi: u8,
     pub(crate) tlb: Tlb,
@@ -29,6 +31,8 @@ impl Default for Cop0 {
             count_offset: 0,
             compare: 0,
             config: Self::CONFIG_FIXED | 2,
+            ll_addr: 0,
+            ll_bit: false,
             watch_lo: 0,
             watch_hi: 0,
             tlb: Tlb::default(),
@@ -75,6 +79,7 @@ impl Cop0 {
             13 => Some(self.cause),
             14 => Some(self.epc.0 as u32),
             16 => Some(self.config),
+            17 => Some(self.ll_addr),
             18 => Some(self.watch_lo),
             19 => Some(u32::from(self.watch_hi)),
             20 => Some(self.xcontext as u32),
@@ -106,6 +111,7 @@ impl Cop0 {
             {
                 self.config = Self::CONFIG_FIXED | (value & 15);
             }
+            17 => self.ll_addr = value,
             // Watch match and deferred delivery are not modeled yet.
             18 if value & 3 == 0 => self.watch_lo = value & !7,
             19 => self.watch_hi = value as u8 & 0xf,
@@ -141,6 +147,7 @@ impl Cop0 {
             4 => Some(self.context),
             8 => Some(self.bad_vaddr.0),
             10 => Some(self.tlb.entry_hi()),
+            17 => Some(u64::from(self.ll_addr)),
             20 => Some(self.xcontext),
             _ => None,
         }
@@ -153,6 +160,7 @@ impl Cop0 {
                     (self.context & !Self::CONTEXT_PTE_BASE) | (source & Self::CONTEXT_PTE_BASE);
             }
             10 => return self.tlb.write_word(register, source),
+            17 => self.ll_addr = source as u32,
             20 => {
                 self.xcontext =
                     (self.xcontext & !Self::XCONTEXT_PTE_BASE) | (source & Self::XCONTEXT_PTE_BASE);
@@ -222,6 +230,7 @@ impl Cop0 {
     pub(crate) fn exception_return(&mut self) -> VirtualAddress {
         // The kernel test profile holds ERL clear.
         self.status &= !Self::EXL;
+        self.ll_bit = false;
         self.epc
     }
 }
