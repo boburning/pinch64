@@ -245,8 +245,10 @@ execution.
 | Rust, Cargo, rustfmt, Clippy | `rust-toolchain.toml` (1.100.1, minimal profile) | Rustup, `static.rust-lang.org` | All builds and checks |
 | C linker driver, binutils, C library headers | Host packages (`build-essential` on Debian 13) | OS distribution | Native Linux GNU linking |
 | `aarch64-unknown-linux-musl` target with `rust-lld` | Same Rust release | Rustup | Optional ARM64 cross-link check |
-| GitHub-hosted `ubuntu-24.04` runner, `actions/checkout` | Runner label; action pinned to commit `3d3c42e` (v7.0.1) | GitHub Actions | `Required` CI |
-| Python 3, Git | Runner/host packages | OS distribution | Renovate JSON check; checkout |
+| GitHub-hosted `ubuntu-24.04` runner, `actions/checkout`, `actions/setup-node` | Runner label; actions pinned by full commit SHA (checkout v7.0.1, setup-node v7.2.0 with Node 24) | GitHub Actions | `Required` CI |
+| Git, ShellCheck | Runner packages | Runner image | Checkout; shell checks inside actionlint |
+| actionlint | 1.7.12, CI archive SHA-256 in `ci.yml` | GitHub Releases | Workflow lint in `Required` |
+| Renovate config validator | npm `renovate` version in `ci.yml`, updated by Renovate's `customManagers:githubActionsVersions` at most monthly | npm registry | `renovate-config-validator --strict` in `Required` |
 | CMake, C compiler, X11/Wayland/ALSA/PulseAudio/PipeWire/JACK/sndio/D-Bus/udev headers | Host packages, per SDL's `docs/README-linux.md`; Ubuntu 24.04 list in `ci.yml` | OS distribution | Building SDL for `pinch64-desktop` |
 | `libretro.h` | libretro-common `ae22deb`, SHA-256 `469b0fbe…f9da`, MIT | GitHub (`libretro/libretro-common`) | Source of the committed binding in `pinch64-libretro` (see its README); not needed to build |
 | bindgen-cli with libclang | 0.73.2; libclang 18 | crates.io; OS distribution | Optional regeneration check of the libretro binding |
@@ -259,7 +261,7 @@ execution.
 | Android SDK | Command-line tools 24.0, `platforms;android-37.0`, AGP's default build-tools (36.0.0, which AGP downloaded); NDK r30 `30.0.16248370` (pinned as `ndkVersion`). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries |
 | cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
-| Renovate | Hosted GitHub app | Mend | Update PRs for the `cargo`, `rust-toolchain`, `github-actions` and `git-submodules` managers. The Gradle inputs of `android/` are not covered (the `gradle` and `gradle-wrapper` managers are not enabled) and are updated by hand. The [dashboard](https://github.com/boburning/pinch64/issues/43) confirmed the first three; `git-submodules` (added with `pinch64-rdp`) is unverified until the dashboard lists the paraLLEl-RDP submodule. |
+| Renovate | Hosted GitHub app | Mend | Update PRs for the `cargo`, `rust-toolchain`, `github-actions` and `git-submodules` managers. The Gradle inputs of `android/` are not covered (the `gradle` and `gradle-wrapper` managers are not enabled) and are updated by hand. The [dashboard](https://github.com/boburning/pinch64/issues/43) lists dependencies from all four managers, including the paraLLEl-RDP submodule (checked 2026-12-08). Renovate also reads the repository's Dependabot alerts for vulnerability PRs; Dependabot's own update PRs are off. |
 
 ### Fixtures and diagnostic inputs
 
