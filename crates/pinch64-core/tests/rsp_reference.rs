@@ -406,6 +406,112 @@ fn sp_semaphore_shares_cpu_and_rsp_access_and_restores_while_held() {
 }
 
 #[test]
+fn sp_status_signals_are_shared_and_paired_commands_preserve_bits() {
+    // SGI RSP Programmer's Guide pp. 85–86 and the pinned
+    // nemu64-test SP Set/Clear Signal and RSP status read cases.
+    let words = [
+        0x4004_2000, // mfc0 r4, SP_STATUS
+        0xac04_0000, // sw r4, 0(zero)
+        0x3c01_0121,
+        0x3421_b600, // set 1/7, clear 2/6, both commands for 0/3
+        0x4081_2000, // mtc0 r1, SP_STATUS
+        0x4005_2000, // mfc0 r5, SP_STATUS
+        0xac05_0004,
+        0x0000_000d,
+    ];
+    let cpu_readback = [
+        0x3c0b_0155,
+        0x356b_5400, // set all eight signals
+        0xadab_0010,
+        0x8da6_0010, // read all signals alongside HALT and BROKE
+        0x3c0b_0088,
+        0x356b_8800, // clear odd signals
+        0xadab_0010,
+        0xad80_0000, // reset SP_PC
+        0x3c0b_01ff,
+        0x356b_fe05, // both commands for every signal, clear HALT and BROKE
+        0xadab_0010,
+        0x8da7_0010, // read status while the RSP is released
+        0x8de8_0000, // read RSP status before its write
+        0x8de9_0004, // read RSP status after its write
+        0x8daa_0010, // read final SP_STATUS through CPU MMIO
+    ];
+    let before_final_read = ENTRY + 0x50 + 4 * (cpu_readback.len() as u64 - 3);
+    let mut machine = load_with_readback(&words, &cpu_readback);
+    run_upload(&mut machine, words.len());
+    assert_eq!(
+        machine.run_rsp(8),
+        Some(RspRunReport {
+            exit: RspExit::Break,
+            retired: 8
+        })
+    );
+    run_cpu(&mut machine, before_final_read);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0x4103));
+    assert_eq!(cpu.register(6), Some(0x7f83));
+    assert_eq!(cpu.register(7), Some(0x2a80));
+    assert_eq!(
+        machine.run_rsp(2),
+        Some(RspRunReport {
+            exit: RspExit::BudgetExhausted,
+            retired: 2
+        })
+    );
+    let snapshot = machine.snapshot();
+    for attempt in 0..2 {
+        if attempt == 1 {
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+        }
+        assert_eq!(
+            machine.run_rsp(6),
+            Some(RspRunReport {
+                exit: RspExit::Break,
+                retired: 6
+            })
+        );
+        run_cpu(&mut machine, before_final_read + 12);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(8), Some(0x2a80));
+        assert_eq!(cpu.register(9), Some(0x4980));
+        assert_eq!(cpu.register(10), Some(0x4983));
+    }
+}
+
+#[test]
+fn sp_status_rejects_mixed_unsupported_commands_before_signaling() {
+    let write_status = 0x4081_2000;
+    let words = [
+        0x3401_0410, // signal 0 set and an unmodeled interrupt request
+        0x1000_0001, // branch with the status write in its delay slot
+        write_status,
+        0x0000_000d,
+    ];
+    let mut machine = load(&words);
+    run_upload(&mut machine, words.len());
+    assert_eq!(
+        machine.run_rsp(2),
+        Some(RspRunReport {
+            exit: RspExit::BudgetExhausted,
+            retired: 2,
+        })
+    );
+    let before = machine.state_digest();
+    assert_eq!(
+        machine.run_rsp(1),
+        Some(RspRunReport {
+            exit: RspExit::UnsupportedInstruction {
+                pc: 8,
+                word: write_status
+            },
+            retired: 0,
+        })
+    );
+    assert_eq!(machine.state_digest(), before);
+}
+
+#[test]
 fn scalar_alu_uses_32_bit_registers_and_reads_back_through_the_cpu() {
     // N64brew RSP CPU Core rev. 5539 and MIPS IV rev. 3.2. Check the same
     // words and DMEM data against the pinned paraLLEl-RSP comparator.

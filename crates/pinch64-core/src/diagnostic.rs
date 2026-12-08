@@ -189,7 +189,7 @@ impl Machine {
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         let tag: &[u8] = if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v17\0"
+            b"pinch64/cartridge-test-state/v18\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v9\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
