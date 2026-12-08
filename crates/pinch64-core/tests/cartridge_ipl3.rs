@@ -1071,3 +1071,137 @@ fn declared_destination_selects_the_qualified_ipl3_console_profile() {
         }
     }
 }
+
+#[test]
+fn production_ipl3_dispatches_the_cpu_clocked_rsp_interrupt_and_replays_eret() {
+    const SEGMENT: u64 = 0xffff_ffff_8000_2400;
+    const HANDLER_SOURCE: usize = 0x2700;
+    const VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0180);
+    const WAIT_WORDS: usize = 8;
+    const CAUSE_INTERRUPT_FIELDS: u64 = 0x8000_ff7c; // BD, IP and ExcCode
+    let handler = [
+        0x4010_6800, // mfc0 s0, Cause
+        0x4011_7000, // mfc0 s1, EPC
+        0x4012_6000, // mfc0 s2, Status
+        0x8d93_0008, // lw s3, MI_INTR(t4)
+        0x8db4_0020, // lw s4, DMEM+$20(t5)
+        0x340b_0008, // ori t3, zero, CLR_INTR
+        0xad0b_0010, // sw t3, SP_STATUS(t0)
+        0x4016_6800, // mfc0 s6, Cause after acknowledgment
+        0x4200_0018, // eret
+        0x0000_000d, // must never fall through
+    ];
+    let mut words = vec![
+        0x0000_000d, // trap before the ELF entry
+        0x3c0e_a000, // t6 = uncached handler source
+        0x35ce_0000 | HANDLER_SOURCE as u32,
+        0x3c0a_a000, // t2 = uncached general vector
+        0x354a_0180,
+        0x2409_0000 | handler.len() as u32,
+        0x8dcb_0000, // copy one handler word
+        0xad4b_0000,
+        0x25ce_0004,
+        0x2529_ffff,
+        0x1520_fffb,
+        0x254a_0004, // advance destination in branch slot
+        0x3c0f_8000, // invalidate the two vector I-cache lines
+        0xbdf0_0180,
+        0xbdf0_01a0,
+        0x3c08_a404, // t0 = SP registers
+        0x3c09_a408, // t1 = SP_PC
+        0x3c0c_a430, // t4 = MI registers
+        0x3c0d_a400, // t5 = DMEM and IMEM
+        0xad20_0000, // SP_PC = 0
+        0x3c0b_2401,
+        0x356b_5a5a,
+        0xadab_1000, // RSP addiu r1, zero, $5a5a
+        0x3c0b_ac01,
+        0x356b_0020,
+        0xadab_1004, // RSP sw r1, $20(zero)
+        0x340b_000d,
+        0xadab_1008, // RSP break
+        0x340b_0556, // set SP mask and clear the other MI masks
+        0xad8b_000c,
+        0x4080_5800, // clear pending timer via Compare
+        0x4080_6800, // clear software interrupt requests
+        0x3415_0000, // s5 = CPU wait count
+        0x340b_0401, // enable only IP2 in Status, clear BEV
+        0x408b_6000,
+        0x340b_010d, // CLR_HALT | CLR_BROKE | CLR_INTR | SET_INTR_BREAK
+        0xad0b_0010, // release SP
+    ];
+    let wait = VirtualAddress(SEGMENT + 4 * words.len() as u64);
+    words.extend([0x26b5_0001; WAIT_WORDS]); // addiu s5, s5, 1
+    words.push(0x4017_6000); // mfc0 s7, Status after ERET
+    let finished = VirtualAddress(SEGMENT + 4 * words.len() as u64);
+    words.push(0x0000_000d);
+    words.resize((HANDLER_SOURCE - 0x2400) / 4, 0);
+    words.extend(handler);
+    let mut rom = production_ipl3_rom(&words);
+    rom[0x3e] = b'E';
+    let mut live = Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+    assert_eq!(
+        live.run(RunRequest {
+            stop_at: Some(wait),
+            instruction_budget: 2_000_000,
+            event_at: None,
+        })
+        .exit,
+        ExecutionExit::ReachedPc
+    );
+    let released = live.observe_cpu().time.retired();
+    // The release retirement can issue an RSP instruction. The three RSP
+    // instructions use the second and third retirements of each group of three.
+    let intervening = if released % 3 == 1 { 4 } else { 3 };
+    let completed = GuestTime::from_retired(released + intervening);
+    let restart = VirtualAddress(wait.0 + 4 * intervening);
+    let to_completion = RunRequest {
+        stop_at: None,
+        instruction_budget: intervening + 1,
+        event_at: Some(completed),
+    };
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&live.snapshot());
+    for machine in [&mut live, &mut replay] {
+        let report = machine.run(to_completion);
+        assert_eq!(report.exit, ExecutionExit::EventDue { at: completed });
+        assert_eq!(report.retired, intervening);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, restart);
+        assert_eq!(cpu.register(21), Some(intervening));
+    }
+    assert_eq!(live.state_digest(), replay.state_digest());
+    replay = Machine::new(VirtualAddress(0));
+    replay.restore(&live.snapshot());
+    for machine in [&mut live, &mut replay] {
+        let report = machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::InterruptDelivered);
+        assert_eq!(report.retired, 0);
+        assert_eq!(machine.observe_cpu().pc, VECTOR);
+        assert_eq!(machine.observe_cpu().time, completed);
+        let report = machine.run(RunRequest {
+            stop_at: Some(finished),
+            instruction_budget: (handler.len() + WAIT_WORDS) as u64,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc);
+        assert_eq!(
+            report.retired,
+            (handler.len() + WAIT_WORDS) as u64 - intervening
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(16).unwrap() & CAUSE_INTERRUPT_FIELDS, 0x400);
+        assert_eq!(cpu.register(17), Some(restart.0));
+        assert_eq!(cpu.register(18), Some(0x403)); // IM2 | EXL | IE
+        assert_eq!(cpu.register(19).unwrap() & 1, 1); // SP was pending
+        assert_eq!(cpu.register(20), Some(0x5a5a)); // task output published before IRQ
+        assert_eq!(cpu.register(21), Some(WAIT_WORDS as u64)); // ERET resumes once
+        assert_eq!(cpu.register(22).unwrap() & CAUSE_INTERRUPT_FIELDS, 0);
+        assert_eq!(cpu.register(23), Some(0x401)); // ERET cleared EXL
+    }
+    assert_eq!(live.state_digest(), replay.state_digest());
+}
