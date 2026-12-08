@@ -90,7 +90,7 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-headless` | Typed case manifests and results | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
-| `serde_json` | `pinch64-headless` | `pinch64-case` and `pinch64-result` JSON | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
+| `serde_json` | `pinch64-headless` | `pinch64-case`, `pinch64-result` and `pinch64-cartridge-run` JSON | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
 | `sdl3` 0.23.0 (exact) | `pinch64-desktop` | Window, renderer, keyboard and audio stream of the desktop adapter (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-desktop` | Feature selection only: leaves unused SDL subsystems out of the native build | `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-hidapi`, `-joystick`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
 | `jni` 0.22.4 | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
@@ -175,11 +175,11 @@ This section adds what they do not record. It was assessed on the M0-04 graph
     [paraLLEl-RDP integration](#parallel-rdp-integration).
 - **Graphics boundary.** `pinch64-rdp` is a workspace member outside
   `default-members`. Only `pinch64-host`'s optional `rdp` feature depends on
-  it, which `pinch64-desktop`'s optional `rdp` feature forwards; no workspace
-  crate enables either by default. Plain `cargo build` and `cargo test`
-  therefore need no paraLLEl-RDP submodule, C++ compiler or Vulkan;
-  `--workspace`, `-p pinch64-rdp` and `--features rdp` on either crate include
-  it.
+  it, which the optional `rdp` features of `pinch64-desktop` and
+  `pinch64-headless` forward; no workspace crate enables any of them by
+  default. Plain `cargo build` and `cargo test` therefore need no paraLLEl-RDP
+  submodule, C++ compiler or Vulkan; `--workspace`, `-p pinch64-rdp` and
+  `--features rdp` on any of these crates include it.
 - **Licenses.** Every package is `MIT OR Apache-2.0`, except `memchr`
   (`Unlicense OR MIT`), `zmij` (`MIT`), `unicode-ident` (adds `Unicode-3.0`),
   `sdl3` (`MIT`), `sdl3-sys` and `sdl3-src` (`Zlib`), `rpkg-config` (adds

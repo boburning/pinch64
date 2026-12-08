@@ -309,15 +309,17 @@ git submodule update --init third_party/parallel-rdp-standalone
 cargo test --locked -p pinch64-rdp -- --nocapture
 cargo test --locked -p pinch64-host --features rdp -- --nocapture
 cargo test --locked -p pinch64-desktop --features rdp --test cartridge -- --nocapture
+cargo test --locked -p pinch64-headless --features rdp --test cartridge_run -- --nocapture
 ```
 
 `crates/pinch64-rdp` builds the pinned paraLLEl-RDP export with the host C++17
 compiler and loads Vulkan at run time. It is outside the workspace's default
 members and only `pinch64-host`'s optional `rdp` feature depends on it (the
-desktop's `rdp` feature forwards to it), so plain `cargo build`/`cargo test`
-need no submodule or Vulkan; `--workspace`, `-p pinch64-rdp` and
-`--features rdp` on the host or desktop crate include it. The host feature's
-cartridge sessions render authored guest submissions the same way. The fixtures
+desktop's and headless executable's `rdp` features forward to it), so plain
+`cargo build`/`cargo test` need no submodule or Vulkan; `--workspace`,
+`-p pinch64-rdp` and `--features rdp` on the host, desktop or headless crate
+include it. The host feature's cartridge sessions render authored guest
+submissions the same way. The fixtures
 need a real Vulkan device and fail when none is available. On Debian/Ubuntu,
 `libvulkan1` and `mesa-vulkan-drivers` supply the loader and Mesa lavapipe, a
 CPU implementation; a GPU driver serves the same purpose. Each fixture prints
@@ -616,9 +618,10 @@ workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
 commands, inputs and check selection. `Required` runs on a standard hosted runner
 for PRs, `main` pushes, weekly advisory rechecks, and manual dispatch. It checks
 repository and workflow hygiene, Rust formatting, workspace and renderer-enabled
-lint, headless build, workspace tests, Vulkan RDP fixtures with default selection
-and forced mirroring, renderer-enabled host and desktop cartridge execution, SDL
-configuration, and Cargo dependency policy. Use the reported RDRAM mode to
+lint (including headless with only `pinch64-host/rdp`, since Cargo unifies
+features), headless build, workspace tests, Vulkan RDP fixtures with default
+selection and forced mirroring, renderer-enabled host, desktop and headless
+cartridge execution, SDL configuration, and Cargo dependency policy. Use the reported RDRAM mode to
 substantiate imported-memory coverage, since default selection can use mirroring.
 The optimized CI test profile retains Rust debug assertions and overflow checks.
 It optimizes the native SDL and paraLLEl-RDP test builds as well, with SDL's C
