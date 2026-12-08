@@ -1554,7 +1554,7 @@ impl Machine {
         let TranslatedAddress { physical, cached } = mapped;
         let layout = self.rdram_map();
         if cached || layout.range(physical, 4).is_some() || layout.unanswered(physical, 4) {
-            return self.write_ram_bytes(address, mapped, &value.to_be_bytes());
+            return self.write_scalar_ram::<4>(address, mapped, u64::from(value));
         }
         self.write_uncached_word(address, physical, value)
     }
@@ -1900,7 +1900,42 @@ impl Machine {
             let word = (value as u32) << (8 * (4 - WIDTH - lane));
             return self.write_uncached_word(address, aligned, word);
         }
-        self.write_ram_bytes(address, mapped, &value.to_be_bytes()[8 - WIDTH..])
+        self.write_scalar_ram::<WIDTH>(address, mapped, value)
+    }
+
+    fn write_scalar_ram<const WIDTH: usize>(
+        &mut self,
+        address: VirtualAddress,
+        mapped: TranslatedAddress,
+        value: u64,
+    ) -> Result<(), ExecutionExit> {
+        if mapped.cached || !self.mi_repeat_active() || self.mi_upper_active() {
+            return self.write_ram_bytes(address, mapped, &value.to_be_bytes()[8 - WIDTH..]);
+        }
+        let physical = mapped.physical;
+        let pattern = if WIDTH == 8 {
+            value.to_be_bytes()
+        } else {
+            // Like other narrow SysAD stores, Repeat sees the full low GPR
+            // word shifted into its lane. The DBus repeats that word twice.
+            let lane = (physical.0 & 3) as usize;
+            let word = u64::from((value as u32) << (8 * (4 - WIDTH - lane)));
+            ((word << 32) | word).to_be_bytes()
+        };
+        let layout = self.rdram_map();
+        if self.mi.as_mut().expect("MI Repeat active").write_repeat(
+            physical,
+            pattern,
+            &mut self.ram,
+            layout,
+        ) {
+            Ok(())
+        } else {
+            Err(ExecutionExit::UnsupportedAddress {
+                address,
+                access: Access::Store,
+            })
+        }
     }
 
     fn write_ram_bytes(
@@ -1914,18 +1949,8 @@ impl Machine {
         if cached {
             self.cached_data_line(address, physical, access)?
                 .write(physical, bytes);
-        } else if self.mi_upper_active() {
+        } else if self.mi_upper_active() || self.mi_repeat_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
-        } else if self.mi_repeat_active() {
-            let layout = self.rdram_map();
-            if !self.mi.as_mut().expect("MI Repeat active").write_repeat(
-                physical,
-                bytes,
-                &mut self.ram,
-                layout,
-            ) {
-                return Err(ExecutionExit::UnsupportedAddress { address, access });
-            }
         } else {
             let layout = self.rdram_map();
             if let Some(range) = layout.range(physical, bytes.len()) {
