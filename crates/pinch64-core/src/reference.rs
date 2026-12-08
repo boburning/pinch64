@@ -24,6 +24,17 @@ impl Machine {
             if let Some(exit) = request.boundary(&self.cpu, retired) {
                 return RunReport { exit, retired };
             }
+            if let Some(cop0) = self.cop0.as_mut()
+                && cop0.interrupt_ready()
+            {
+                cop0.enter_general_exception(&self.cpu, 0);
+                self.cpu.pc = Cop0::GENERAL_VECTOR;
+                self.cpu.delay_slot = None;
+                return RunReport {
+                    exit: ExecutionExit::InterruptDelivered,
+                    retired,
+                };
+            }
             if let Err(exit) = self.step() {
                 let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
                     (exit, self.cop0.as_mut())
