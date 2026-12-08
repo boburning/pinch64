@@ -2,7 +2,7 @@
 
 use crate::{
     Access, VirtualAddress,
-    cop0::{Cop0, Cop0Read},
+    cop0::{Cop0, Cop0Move},
 };
 
 /// A lowered VR4300 instruction. The machine applies any bus operation.
@@ -47,9 +47,9 @@ enum Action {
         displacement: i16,
         width: DataWidth,
     },
-    ReadCop0 {
-        output: usize,
-        read: Cop0Read,
+    MoveCop0 {
+        gpr: usize,
+        transfer: Cop0Move,
     },
     Merge {
         register: usize,
@@ -86,9 +86,9 @@ pub(crate) enum IntegerEffect {
         address: VirtualAddress,
         width: DataWidth,
     },
-    ReadCop0 {
-        output: usize,
-        read: Cop0Read,
+    MoveCop0 {
+        gpr: usize,
+        transfer: Cop0Move,
     },
     Merge {
         register: usize,
@@ -406,9 +406,9 @@ impl IntegerOp {
                 }));
             }
             0x10 if cop0.is_some_and(Cop0::cop0_usable) => {
-                return Some(Self(Action::ReadCop0 {
-                    output: rt,
-                    read: Cop0Read::decode(word)?,
+                return Some(Self(Action::MoveCop0 {
+                    gpr: rt,
+                    transfer: Cop0Move::decode(word)?,
                 }));
             }
             0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37
@@ -525,7 +525,7 @@ impl IntegerOp {
                 ),
                 width,
             },
-            Action::ReadCop0 { output, read } => IntegerEffect::ReadCop0 { output, read },
+            Action::MoveCop0 { gpr, transfer } => IntegerEffect::MoveCop0 { gpr, transfer },
             Action::Merge {
                 register,
                 base,
