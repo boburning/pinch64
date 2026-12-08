@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+    ExecutionExit, IntegerIrReport, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
 };
 
 const ENTRY: u64 = 0xffff_ffff_a000_1000;
@@ -39,6 +39,14 @@ fn load(operations: &[u32], operands: [u64; 2]) -> Machine {
 
 fn stop(machine: &mut Machine, offset: u64, budget: u64) -> RunReport {
     machine.run(RunRequest {
+        stop_at: Some(VirtualAddress(ENTRY + offset)),
+        instruction_budget: budget,
+        event_at: None,
+    })
+}
+
+fn stop_ir(machine: &mut Machine, offset: u64, budget: u64) -> IntegerIrReport {
+    machine.run_integer_ir(RunRequest {
         stop_at: Some(VirtualAddress(ENTRY + offset)),
         instruction_budget: budget,
         event_at: None,
@@ -97,33 +105,34 @@ fn multiplication_preserves_both_product_halves_across_restore() {
         (0x0022_001c, 0x8000_0000_0000_0000, 2, u64::MAX, 0),
         (0x0022_001d, u64::MAX, u64::MAX, u64::MAX - 1, 1),
     ] {
-        let mut machine = load(&[instruction, MFHI_R3, MFLO_R4], [left, right]);
+        let mut reference = load(&[instruction, MFHI_R3, MFLO_R4], [left, right]);
+        let mut machine = Machine::new(VirtualAddress(0));
+        machine.restore(&reference.snapshot());
+        let prefix = stop_ir(&mut machine, 16, 4);
+        assert_eq!(prefix.run, stop(&mut reference, 16, 4));
         assert_eq!(
-            stop(&mut machine, 16, 4),
+            prefix.run,
             RunReport {
                 exit: ExecutionExit::ReachedPc,
-                retired: 4
-            },
-            "word {instruction:08x}, inputs {left:016x} and {right:016x}"
+                retired: 4,
+            }
         );
+        assert_eq!(machine.state_digest(), reference.state_digest());
         let snapshot = machine.snapshot();
-        let mut completed = None;
+        let expected = stop(&mut reference, 24, 2);
         for _ in 0..2 {
-            assert_eq!(
-                stop(&mut machine, 24, 2),
-                RunReport {
-                    exit: ExecutionExit::ReachedPc,
-                    retired: 2
-                }
-            );
-            let cpu = machine.observe_cpu();
-            assert_eq!(cpu.register(3), Some(hi));
-            assert_eq!(cpu.register(4), Some(lo));
-            let digest = machine.state_digest();
-            assert_eq!(*completed.get_or_insert(digest), digest);
-            machine = Machine::new(VirtualAddress(0));
-            machine.restore(&snapshot);
+            let mut restored = Machine::new(VirtualAddress(0));
+            restored.restore(&snapshot);
+            let result = stop_ir(&mut restored, 24, 2);
+            assert_eq!(result.run, expected);
+            assert_eq!(result.run.exit, ExecutionExit::ReachedPc);
+            let cpu = restored.observe_cpu();
+            assert_eq!(cpu.register(3), Some(hi), "word {instruction:08x}: HI");
+            assert_eq!(cpu.register(4), Some(lo), "word {instruction:08x}: LO");
+            assert_eq!(restored.state_digest(), reference.state_digest());
+            assert_eq!(result.ir_retired, 2);
         }
+        assert_eq!(prefix.ir_retired, 4);
     }
 }
 
@@ -141,17 +150,23 @@ fn hi_lo_transfers_preserve_full_width_and_suppress_zero_writes() {
         ],
         [hi, lo],
     );
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&machine.snapshot());
+    let result = stop_ir(&mut mixed, 32, 8);
+    assert_eq!(result.run, stop(&mut machine, 32, 8));
     assert_eq!(
-        stop(&mut machine, 32, 8),
+        result.run,
         RunReport {
             exit: ExecutionExit::ReachedPc,
             retired: 8
         }
     );
-    let cpu = machine.observe_cpu();
+    assert_eq!(mixed.state_digest(), machine.state_digest());
+    let cpu = mixed.observe_cpu();
     assert_eq!(cpu.register(0), Some(0));
     assert_eq!(cpu.register(3), Some(hi));
     assert_eq!(cpu.register(4), Some(lo));
+    assert_eq!(result.ir_retired, 8);
 }
 
 #[test]
@@ -163,13 +178,15 @@ fn reserved_encodings_and_legacy_profiles_exit_before_multiplication() {
         let mut machine = load(&[word], inputs);
         assert_eq!(stop(&mut machine, 12, 3).exit, ExecutionExit::ReachedPc);
         let before = machine.state_digest();
+        let report = stop_ir(&mut machine, 16, 1);
         assert_eq!(
-            stop(&mut machine, 16, 1),
+            report.run,
             RunReport {
                 exit: ExecutionExit::UnsupportedInstruction { word },
                 retired: 0
             }
         );
+        assert_eq!(report.ir_retired, 0);
         assert_eq!(machine.state_digest(), before);
     }
 
@@ -182,7 +199,7 @@ fn reserved_encodings_and_legacy_profiles_exit_before_multiplication() {
                 .unwrap(),
         ] {
             assert_eq!(
-                stop(&mut legacy, 16, 4),
+                stop_ir(&mut legacy, 16, 4).run,
                 RunReport {
                     exit: ExecutionExit::UnsupportedInstruction { word },
                     retired: 3,
@@ -256,32 +273,34 @@ fn division_preserves_quotient_and_remainder_across_restore() {
         (DIV, WORD_MIN, u64::MAX, 0, WORD_MIN),
         (DDIV, DOUBLE_MIN, u64::MAX, 0, DOUBLE_MIN),
     ] {
-        let mut machine = load(&[word, MFHI_R3, MFLO_R4], [dividend, divisor]);
+        let mut reference = load(&[word, MFHI_R3, MFLO_R4], [dividend, divisor]);
+        let mut machine = Machine::new(VirtualAddress(0));
+        machine.restore(&reference.snapshot());
+        let prefix = stop_ir(&mut machine, 16, 4);
+        assert_eq!(prefix.run, stop(&mut reference, 16, 4));
         assert_eq!(
-            stop(&mut machine, 16, 4),
+            prefix.run,
             RunReport {
                 exit: ExecutionExit::ReachedPc,
-                retired: 4
-            },
-            "word {word:08x}, dividend {dividend:016x}, divisor {divisor:016x}"
+                retired: 4,
+            }
         );
+        assert_eq!(machine.state_digest(), reference.state_digest());
         let snapshot = machine.snapshot();
-        let digest = machine.state_digest();
+        let expected = stop(&mut reference, 24, 2);
         for _ in 0..2 {
-            assert_eq!(
-                stop(&mut machine, 24, 2),
-                RunReport {
-                    exit: ExecutionExit::ReachedPc,
-                    retired: 2
-                }
-            );
-            let cpu = machine.observe_cpu();
+            let mut restored = Machine::new(VirtualAddress(0));
+            restored.restore(&snapshot);
+            let result = stop_ir(&mut restored, 24, 2);
+            assert_eq!(result.run, expected);
+            assert_eq!(result.run.exit, ExecutionExit::ReachedPc);
+            let cpu = restored.observe_cpu();
             assert_eq!(cpu.register(3), Some(hi), "word {word:08x}: HI");
             assert_eq!(cpu.register(4), Some(lo), "word {word:08x}: LO");
-            machine = Machine::new(VirtualAddress(0));
-            machine.restore(&snapshot);
-            assert_eq!(machine.state_digest(), digest);
+            assert_eq!(restored.state_digest(), reference.state_digest());
+            assert_eq!(result.ir_retired, 2);
         }
+        assert_eq!(prefix.ir_retired, 4);
     }
 }
 
@@ -298,13 +317,15 @@ fn uncovered_division_inputs_exit_without_touching_hi_lo() {
         let mut machine = load(&[0x0020_0011, 0x0040_0013, word], inputs);
         assert_eq!(stop(&mut machine, 20, 5).exit, ExecutionExit::ReachedPc);
         let before = machine.state_digest();
+        let report = stop_ir(&mut machine, 24, 1);
         assert_eq!(
-            stop(&mut machine, 24, 1),
+            report.run,
             RunReport {
                 exit: ExecutionExit::UnsupportedInstruction { word },
                 retired: 0
             }
         );
+        assert_eq!(report.ir_retired, 0);
         assert_eq!(machine.state_digest(), before);
     }
     for word in [DIV, DIVU, DDIV, DDIVU] {

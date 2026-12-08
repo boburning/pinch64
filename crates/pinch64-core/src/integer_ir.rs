@@ -51,6 +51,12 @@ enum Action {
         gpr: usize,
         transfer: Cop0Move,
     },
+    HiLo {
+        operation: HiLoOperation,
+        destination: usize,
+        left: Operand,
+        right: Operand,
+    },
     Merge {
         register: usize,
         base: Operand,
@@ -95,6 +101,12 @@ pub(crate) enum IntegerEffect {
         gpr: usize,
         transfer: Cop0Move,
     },
+    HiLo {
+        operation: HiLoOperation,
+        destination: usize,
+        left: u64,
+        right: u64,
+    },
     Merge {
         register: usize,
         address: VirtualAddress,
@@ -120,6 +132,39 @@ impl CheckedWord {
             Self::Subtract => left.checked_sub(right),
         };
         result.map(|value| value as i64 as u64)
+    }
+}
+
+pub(crate) enum HiLoOperation {
+    ReadHi,
+    ReadLo,
+    WriteHi,
+    WriteLo,
+    MultiplyWord { signed: bool },
+    MultiplyDoubleword { signed: bool },
+    Divide { word: bool, signed: bool },
+}
+
+impl HiLoOperation {
+    pub(crate) fn decode(instruction: u32) -> Option<Self> {
+        let function = instruction & 63;
+        match function {
+            0x10 if instruction & 0x03ff_07c0 == 0 => Some(Self::ReadHi),
+            0x12 if instruction & 0x03ff_07c0 == 0 => Some(Self::ReadLo),
+            0x11 if instruction & 0x001f_ffc0 == 0 => Some(Self::WriteHi),
+            0x13 if instruction & 0x001f_ffc0 == 0 => Some(Self::WriteLo),
+            0x18 | 0x19 if instruction & 0x0000_ffc0 == 0 => Some(Self::MultiplyWord {
+                signed: function == 0x18,
+            }),
+            0x1c | 0x1d if instruction & 0x0000_ffc0 == 0 => Some(Self::MultiplyDoubleword {
+                signed: function == 0x1c,
+            }),
+            0x1a | 0x1b | 0x1e | 0x1f if instruction & 0x0000_ffc0 == 0 => Some(Self::Divide {
+                word: matches!(function, 0x1a | 0x1b),
+                signed: function & 1 == 0,
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -317,6 +362,17 @@ impl IntegerOp {
                 return Some(Self(Action::RegisterJump {
                     source: Operand::register(rs),
                     link: Some(destination),
+                }));
+            }
+            0 if has_cop0
+                && matches!(function, 0x10..=0x13 | 0x18..=0x1f)
+                && (function < 0x1c || !cop0.is_some_and(Cop0::restrict_doubleword_operations)) =>
+            {
+                return Some(Self(Action::HiLo {
+                    operation: HiLoOperation::decode(word)?,
+                    destination: ((word >> 11) & 31) as usize,
+                    left: Operand::register(rs),
+                    right: Operand::register(rt),
                 }));
             }
             0 if shift == 0 => {
@@ -549,6 +605,17 @@ impl IntegerOp {
                 width,
             },
             Action::MoveCop0 { gpr, transfer } => IntegerEffect::MoveCop0 { gpr, transfer },
+            Action::HiLo {
+                operation,
+                destination,
+                left,
+                right,
+            } => IntegerEffect::HiLo {
+                operation,
+                destination,
+                left: left.evaluate(registers),
+                right: right.evaluate(registers),
+            },
             Action::Merge {
                 register,
                 base,
