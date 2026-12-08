@@ -1571,3 +1571,135 @@ fn production_ipl3_holds_after_a_cpu_clocked_rsp_submission_without_a_tail() {
     assert_eq!(held.retired + rest.retired, straight.retired);
     assert_eq!(rendered.state_digest(), reference.state_digest());
 }
+
+#[test]
+fn production_ipl3_reads_a_cold_controller_pak_and_cartridge_save_together() {
+    const SEGMENT: u64 = 0xffff_ffff_8000_2400;
+    const EXCHANGE: u32 = 0x2500;
+    const IDENTIFY: u32 = 0x2600;
+    const READ: u32 = 0x2640;
+    const REPLY: u32 = 0x3000;
+    const JAL_EXCHANGE: u32 = 0x0c00_0000 | (EXCHANGE >> 2);
+    let mut payload = vec![
+        0x0000_000d, // trap if entered before the ELF entry
+        JAL_EXCHANGE,
+        0x3404_0000 | IDENTIFY,
+        JAL_EXCHANGE,
+        0x3404_0000 | READ,
+        0,
+    ];
+    let read_call = VirtualAddress(SEGMENT + 12);
+    let end = VirtualAddress(SEGMENT + 20);
+    payload.resize(((EXCHANGE - 0x2400) / 4) as usize, 0);
+    payload.extend([
+        0x3c08_a480, // t0 = uncached SI registers
+        0xad04_0000, // SI_DRAM_ADDR selects the request
+        0x3c0a_1fc0,
+        0x354a_07c0, // t2 = physical PIF RAM
+        0xad0a_0010, // SI_PIF_ADDR_WR64B
+        0,           // complete the two nominal SI ticks
+        0xad00_0018, // acknowledge the write interrupt
+        0x3409_0000 | REPLY,
+        0xad09_0000, // SI_DRAM_ADDR selects the response buffer
+        0xad0a_0004, // SI_PIF_ADDR_RD64B, exchange with both devices
+        0,           // publish the pending reply
+        0xad00_0018,
+        0x03e0_0008, // jr ra
+        0,
+    ]);
+    let reply_pending = VirtualAddress(0xffff_ffff_8000_0000 + u64::from(EXCHANGE + 40));
+    let mut identify = [0; 64];
+    identify[..3].copy_from_slice(&[1, 3, 0]); // port 1 Info
+    identify[9..12].copy_from_slice(&[1, 3, 0]); // cartridge EEPROM Info
+    identify[15] = 0xfe;
+    identify[63] = 1;
+    let mut read = [0; 64];
+    read[..5].copy_from_slice(&[3, 33, 2, 0, 0]); // Pak block zero, address CRC zero
+    read[41..45].copy_from_slice(&[2, 8, 4, 0]); // EEPROM block zero
+    read[53] = 0xfe;
+    read[63] = 1;
+    for (address, frame) in [(IDENTIFY, identify), (READ, read)] {
+        payload.resize(((address - 0x2400) / 4) as usize, 0);
+        payload.extend(
+            frame
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(u32::from_be_bytes),
+        );
+    }
+    let mut rom = production_ipl3_rom(&payload);
+    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x10]);
+    let cartridge = CartridgeImage::from_bytes(rom).unwrap();
+    let record = [0x81, 0x29, 0xa3, 0x46, 0xac, 0xe0, 0x7b, 0x12];
+    let mut save = vec![0xff; 512];
+    save[..8].copy_from_slice(&record);
+    let block: [u8; 32] = std::array::from_fn(|index| index as u8);
+    let mut pak = Box::new([0; 32 * 1024]);
+    pak[..32].copy_from_slice(&block);
+    let mut machine = Machine::start_cartridge_ipl3_with_controller_pak(
+        cartridge,
+        Some(save.into_boxed_slice()),
+        pak,
+    )
+    .unwrap();
+    let run = |machine: &mut Machine, pc, budget| {
+        machine.run(RunRequest {
+            stop_at: Some(pc),
+            instruction_budget: budget,
+            event_at: None,
+        })
+    };
+    assert_eq!(
+        run(&mut machine, read_call, 2_000_000).exit,
+        ExecutionExit::ReachedPc
+    );
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY + 3), 3),
+        Some(&[5, 0, 3][..]) // Info reports a newly inserted Controller Pak
+    );
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY + 12), 3),
+        Some(&[0, 0x80, 0][..]) // 4 Kibit EEPROM
+    );
+    assert_eq!(
+        run(&mut machine, reply_pending, 32).exit,
+        ExecutionExit::ReachedPc
+    );
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    assert_eq!(run(&mut machine, end, 8).exit, ExecutionExit::ReachedPc);
+    let replay_report = replay.run_integer_ir(RunRequest {
+        stop_at: Some(end),
+        instruction_budget: 8,
+        event_at: None,
+    });
+    assert_eq!(replay_report.run.exit, ExecutionExit::ReachedPc);
+    assert!(replay_report.ir_retired != 0);
+    for candidate in [&machine, &replay] {
+        // N64brew Joybus rev. 5942 and pinned libdragon CRC both give
+        // 0x33 for the ascending bytes 0 through 31.
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY + 5), 32),
+            Some(block.as_slice())
+        );
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY + 37), 1),
+            Some(&[0x33][..])
+        );
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY + 45), 8),
+            Some(record.as_slice())
+        );
+        assert_eq!(
+            candidate.cartridge_controller_pak().map(|p| &p[..32]),
+            Some(block.as_slice())
+        );
+        assert_eq!(
+            candidate.cartridge_eeprom().map(|s| &s[..8]),
+            Some(record.as_slice())
+        );
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}

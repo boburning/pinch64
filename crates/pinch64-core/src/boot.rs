@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{CartridgeImage, Machine, PhysicalAddress, VirtualAddress};
+use crate::{CartridgeImage, Machine, PhysicalAddress, VirtualAddress, m1::CONTROLLER_PAK_BYTES};
 use std::fmt;
 
 const CIC_6102_7101_SEED: u8 = 0x3f;
@@ -62,6 +62,24 @@ impl Machine {
         contents: Box<[u8]>,
     ) -> Result<Self, Ipl3BootError> {
         Self::start_configured_ipl3(cartridge, Some(contents))
+    }
+
+    /// Authenticate a cold IPL3 launch with a Controller Pak in port 1.
+    ///
+    /// The optional cartridge save follows the normal cold-import rules.
+    /// The initialized Pak reports its insertion on the first Info request.
+    pub fn start_cartridge_ipl3_with_controller_pak(
+        cartridge: CartridgeImage,
+        save_contents: Option<Box<[u8]>>,
+        controller_pak: Box<[u8; CONTROLLER_PAK_BYTES]>,
+    ) -> Result<Self, Ipl3BootError> {
+        let mut machine = Self::start_configured_ipl3(cartridge, save_contents)?;
+        machine
+            .cartridge_si
+            .as_mut()
+            .expect("cartridge SI")
+            .attach_controller_pak(controller_pak);
+        Ok(machine)
     }
 
     fn start_configured_ipl3(
