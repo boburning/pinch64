@@ -73,6 +73,15 @@ pub fn run(options: &Options) -> Result<(), String> {
         persisted: existing.or_else(|| session.save().map(<[u8]>::to_vec)),
         unsaved_reported: false,
     };
+    if let Some(path) = &options.save
+        && session.save().is_none()
+    {
+        eprintln!(
+            "{} declares no save board; {} is not used",
+            options.program.display(),
+            path.display()
+        );
+    }
     #[cfg(feature = "rdp")]
     match pinch64_host::Renderer::new() {
         Ok(renderer) => {
@@ -208,9 +217,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             // Guest time, not a nominal rate: each request lasts as long as
             // the nominal ticks it retired, so PAL, NTSC and blank requests
             // all pace correctly.
-            pacer.wait_for(Duration::from_secs_f64(
-                elapsed as f64 / GUEST_TICKS_PER_SECOND as f64,
-            ));
+            pacer.wait_for(pace_for(elapsed));
         }
     }
     save.sync(&session)?;
@@ -219,6 +226,16 @@ pub fn run(options: &Options) -> Result<(), String> {
         eprintln!("no screenshot was taken: the run ended before --frames fields");
     }
     Ok(())
+}
+
+/// Host wait for a request that retired `elapsed` guest ticks. A halted
+/// session retires nothing; it still waits one nominal 60 Hz period, so the
+/// window stays responsive without spinning a host core.
+fn pace_for(elapsed: u64) -> Duration {
+    if elapsed == 0 {
+        return Duration::from_secs(1) / 60;
+    }
+    Duration::from_secs_f64(elapsed as f64 / GUEST_TICKS_PER_SECOND as f64)
 }
 
 /// A field image: its size and its RGBA8 pixels, top row first.
@@ -268,5 +285,23 @@ fn command(
             None => false,
         },
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_lasts_its_guest_time() {
+        // One NTSC field is about 1.56 million ticks of 93.75 MHz: 16.7 ms.
+        let field = pace_for(1_562_500);
+        assert!((field.as_secs_f64() - 1.0 / 60.0).abs() < 1e-9, "{field:?}");
+        assert_eq!(pace_for(93_750_000), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_halted_request_still_waits() {
+        assert_eq!(pace_for(0), Duration::from_secs(1) / 60);
     }
 }
