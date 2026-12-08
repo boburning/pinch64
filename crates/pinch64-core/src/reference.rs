@@ -1205,10 +1205,11 @@ impl Machine {
             return Ok(word);
         }
         if access == Access::Load
-            && self.pi.as_ref().is_some_and(crate::pi::Pi::dma_idle)
+            && let Some(pi) = self.pi.as_mut().filter(|pi| pi.dma_idle())
             && let Some(ParallelSave::Flash(flash)) = self.cartridge_save.as_ref()
             && let Some(word) = flash.read_word(physical)
         {
+            pi.advance_pio_cursor(physical);
             return Ok(word);
         }
         if access == Access::Load
@@ -1336,10 +1337,11 @@ impl Machine {
         {
             return Ok(());
         }
-        if self.pi.as_ref().is_some_and(crate::pi::Pi::dma_idle)
+        if let Some(pi) = self.pi.as_mut().filter(|pi| pi.dma_idle())
             && let Some(ParallelSave::Flash(flash)) = self.cartridge_save.as_mut()
             && flash.write_word(physical, value, self.cpu.time)
         {
+            pi.advance_pio_cursor(physical);
             return Ok(());
         }
         if let Some(mi) = self.mi.as_mut()
