@@ -175,8 +175,8 @@ This section adds what they do not record. It was assessed on the M0-04 graph
     [paraLLEl-RDP integration](#parallel-rdp-integration).
 - **Graphics boundary.** `pinch64-rdp` is a workspace member outside
   `default-members`. Only `pinch64-host`'s optional `rdp` feature depends on
-  it, which the optional `rdp` features of `pinch64-desktop` and
-  `pinch64-headless` forward; no workspace crate enables any of them by
+  it, which the optional `rdp` features of `pinch64-desktop`,
+  `pinch64-headless` and `pinch64-libretro` forward; no workspace crate enables any of them by
   default. Plain `cargo build` and `cargo test` therefore need no paraLLEl-RDP
   submodule, C++ compiler or Vulkan; `--workspace`, `-p pinch64-rdp` and
   `--features rdp` on any of these crates include it.

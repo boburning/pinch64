@@ -86,11 +86,14 @@ struct Cartridge {
 // paraLLEl-RDP `Renderer`, whose Vulkan state is not `Send`; that is its only
 // part that is not. Vulkan objects need only external synchronization, which
 // the frontend lock provides: the renderer is reached only through
-// `FRONTEND`, never concurrently. It is created in `retro_load_game` and used
-// in later entry points, which libretro calls from one thread (module
-// contract), so paraLLEl's thread-local thread index, registered on the
-// creating thread, stays the one in use. The rest of a `Cartridge` is `Send`
-// (`SaveMemory` states why).
+// `FRONTEND`, never concurrently. paraLLEl's only per-thread state is its
+// thread index: the device uses one index, every thread that registers takes
+// index 0, and an unregistered thread falls back to 0 with a log line, so use
+// from another thread stays memory-safe. Libretro calls entry points from one
+// thread (module contract), so no such log is expected. `Renderer::reset`
+// creates a new device on the thread that runs it, and dropping the renderer
+// idles and joins its own threads from any thread. The rest of a `Cartridge`
+// is `Send` (`SaveMemory` states why).
 unsafe impl Send for Cartridge {}
 
 impl Cartridge {
@@ -699,14 +702,16 @@ fn cartridge_frame(
 /// a report when there is none, so a guest that draws will stop.
 #[cfg(feature = "rdp")]
 fn attach_renderer(session: &mut CartridgeSession) -> Option<String> {
-    match host::Renderer::new() {
-        Ok(renderer) => {
-            assert!(
-                session.attach_renderer(renderer),
-                "a fresh session has not used the RDP"
-            );
-            None
-        }
+    let renderer = if session.hardware().expansion_pak {
+        host::Renderer::with_expansion_pak()
+    } else {
+        host::Renderer::new()
+    };
+    match renderer {
+        Ok(renderer) => (!session.attach_renderer(renderer)).then(|| {
+            "Pinch64: the session refused the RDP renderer; a guest that draws will stop\n"
+                .to_owned()
+        }),
         Err(error) => Some(format!(
             "Pinch64: no RDP renderer ({error}); a guest that draws will stop\n"
         )),
