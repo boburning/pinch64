@@ -462,6 +462,12 @@ writes a dirty line to the RAM address reconstructed from its own tag and
 page offset. Hit Write Back writes a dirty line and keeps it valid and
 clean. Hit Invalidate discards it. Hit Write Back Invalidate writes a
 dirty line and invalidates it. All three leave a missed line alone.
+Index Write Back Invalidate instead selects the line by virtual index.
+It writes back a dirty valid line to its stored physical address and
+invalidates either a dirty or clean valid line. A direct uncached
+operand also selects the index. The pinned Nemu index probe shows
+that a clean line leaves a newer RAM value intact, even though the
+NEC CACHE table describes a writeback for every valid line.
 Uncached access and physical inspection see RAM, including writes from
 eviction or cache maintenance. Two virtual indices can cache independent
 copies of one physical line. Their writebacks still use the same physical
