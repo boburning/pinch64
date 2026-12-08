@@ -86,10 +86,11 @@ pub enum Halt {
 
 /// In-memory state of one cartridge session, taken at a finished tick
 /// between field requests. It restores only into a session of the same
-/// cartridge.
+/// cartridge and launch hardware.
 #[derive(Clone)]
 pub struct CartridgeSnapshot {
     cartridge_sha256: [u8; 32],
+    hardware: LaunchHardware,
     machine: Snapshot,
 }
 
@@ -98,6 +99,8 @@ pub struct CartridgeSnapshot {
 pub enum RestoreError {
     /// The snapshot belongs to another cartridge image.
     OtherCartridge,
+    /// The snapshot was taken with other launch hardware.
+    OtherHardware,
     /// A renderer is attached; its RDP state is not part of snapshots.
     RendererAttached,
 }
@@ -116,6 +119,7 @@ impl std::fmt::Display for RestoreError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::OtherCartridge => "the state belongs to another cartridge",
+            Self::OtherHardware => "the state was saved with other console hardware",
             Self::RendererAttached => "states are unavailable while a renderer is attached",
         })
     }
@@ -356,18 +360,22 @@ impl CartridgeSession {
     pub fn snapshot(&self) -> Option<CartridgeSnapshot> {
         (!self.renderer_attached()).then(|| CartridgeSnapshot {
             cartridge_sha256: self.cartridge_sha256,
+            hardware: self.hardware,
             machine: self.machine.snapshot(),
         })
     }
 
-    /// Restore a [`Self::snapshot`] of a session of the same cartridge,
-    /// clearing a halt.
+    /// Restore a [`Self::snapshot`] of a session of the same cartridge and
+    /// launch hardware, clearing a halt.
     pub fn restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
         if self.renderer_attached() {
             return Err(RestoreError::RendererAttached);
         }
         if snapshot.cartridge_sha256 != self.cartridge_sha256 {
             return Err(RestoreError::OtherCartridge);
+        }
+        if snapshot.hardware != self.hardware {
+            return Err(RestoreError::OtherHardware);
         }
         self.machine.restore(&snapshot.machine);
         self.halted = None;

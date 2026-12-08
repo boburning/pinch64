@@ -637,6 +637,41 @@ fn launch_hardware_adds_rdram_and_the_viewer_and_survives_reset() {
     assert!(base.take_is_viewer_output().bytes.is_empty());
 }
 
+#[test]
+fn snapshots_restore_only_with_the_same_launch_hardware() {
+    let image = expansion_and_viewer_guest().image();
+    let expanded = LaunchHardware {
+        expansion_pak: true,
+        is_viewer: true,
+    };
+    let mut session = CartridgeSession::boot_with_hardware(image.clone(), None, expanded).unwrap();
+    let start = session.snapshot().unwrap();
+    for _ in 0..3 {
+        session.run_field(ControllerState::default());
+    }
+    let digest = session.machine().state_digest();
+    session.restore(&start).unwrap();
+    for _ in 0..3 {
+        session.run_field(ControllerState::default());
+    }
+    assert_eq!(session.machine().state_digest(), digest);
+
+    let snapshot = session.snapshot().unwrap();
+    let mut base = CartridgeSession::boot(image.clone(), None).unwrap();
+    assert_eq!(base.restore(&snapshot), Err(RestoreError::OtherHardware));
+    let viewer_only = LaunchHardware {
+        expansion_pak: false,
+        is_viewer: true,
+    };
+    let mut other = CartridgeSession::boot_with_hardware(image, None, viewer_only).unwrap();
+    assert_eq!(
+        session.restore(&other.snapshot().unwrap()),
+        Err(RestoreError::OtherHardware)
+    );
+    assert_eq!(other.restore(&snapshot), Err(RestoreError::OtherHardware));
+    assert_eq!(session.machine().state_digest(), digest);
+}
+
 #[cfg(feature = "rdp")]
 mod rendered {
     use super::*;

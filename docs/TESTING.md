@@ -305,6 +305,7 @@ or an IPL3 authentication error exits with status 1. The command records
 the execution prefix for the supplied image and budget. Gameplay
 qualification uses separate full-machine evidence.
 
+`--expansion-pak` installs the 8 MiB Expansion Pak on the cold launch.
 `--is-viewer` attaches an IS-Viewer 64 board to the cold launch and
 reports the guest's text after the summary (`is_viewer` in JSON). With
 `--until-output TEXT` the command runs in slices of at most 1,000,000

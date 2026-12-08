@@ -411,7 +411,7 @@ fn cartridge_run_services_a_session_with_launch_hardware() {
         report["halt"]
             .as_str()
             .unwrap()
-            .contains("UnsupportedAddress")
+            .starts_with("machine unsupported_address: Store at 0xFFFFFFFFA0700000")
     );
     assert_eq!(report["is_viewer"]["output"], "");
 

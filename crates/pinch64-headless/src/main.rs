@@ -442,7 +442,7 @@ fn run_cartridge(args: RunArgs) -> Result<ExitCode, String> {
             CartridgeField::Field => fields += 1,
             CartridgeField::NoField => {}
             CartridgeField::Halted(reason) => {
-                halt = Some(format!("{reason:?}"));
+                halt = Some(describe_halt(&reason));
                 break;
             }
         }
@@ -508,6 +508,22 @@ fn run_cartridge(args: RunArgs) -> Result<ExitCode, String> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+/// The halt as `kind stop_reason` plus the stop detail, in the
+/// `cartridge boot` vocabulary.
+fn describe_halt(halt: &pinch64_host::Halt) -> String {
+    let (kind, exit) = match halt {
+        pinch64_host::Halt::Machine(exit) => ("machine", *exit),
+        pinch64_host::Halt::Stalled(exit) => ("stalled", *exit),
+        #[cfg(feature = "rdp")]
+        pinch64_host::Halt::Render(error) => return format!("render {error}"),
+    };
+    let (reason, detail) = result::stop_reason(exit);
+    match detail {
+        Some(detail) => format!("{kind} {reason}: {detail}"),
+        None => format!("{kind} {reason}"),
+    }
 }
 
 #[cfg(feature = "rdp")]
