@@ -54,6 +54,46 @@ fn multiplication_preserves_both_product_halves_across_restore() {
         (0x0022_0018, 0xffff_ffff_8000_0000, 2, u64::MAX, 0),
         (0x0022_0018, 0x7fff_ffff, 2, 0, 0xffff_ffff_ffff_fffe),
         (0x0022_0019, u64::MAX, u64::MAX, 0xffff_ffff_ffff_fffe, 1),
+        // Pinned Nemu VR4300 MULT cases. Swapping the operands changes
+        // HI because RT supplies the signed 35-bit multiplier.
+        (
+            0x0022_0018,
+            0x0000_00ee_ffff_ffff,
+            0x10,
+            0x0eef,
+            0xffff_ffff_ffff_fff0,
+        ),
+        (
+            0x0022_0018,
+            0x10,
+            0x0000_00ee_ffff_ffff,
+            0xffff_ffff_ffff_ffef,
+            0xffff_ffff_ffff_fff0,
+        ),
+        (0x0022_0018, 1, 0x0000_0002_0000_0000, 2, 0),
+        (
+            0x0022_0018,
+            1,
+            0x0000_0004_0000_0000,
+            0xffff_ffff_ffff_fffc,
+            0,
+        ),
+        (0x0022_0018, 1, 0x0000_0008_0000_0000, 0, 0),
+        // MULTU takes both low words and still sign-extends the LO word.
+        (
+            0x0022_0019,
+            0x0000_00ee_ffff_ffff,
+            0x10,
+            0xf,
+            0xffff_ffff_ffff_fff0,
+        ),
+        (
+            0x0022_0019,
+            0x10,
+            0x0000_00ee_ffff_ffff,
+            0xf,
+            0xffff_ffff_ffff_fff0,
+        ),
         (0x0022_001c, 0x8000_0000_0000_0000, 2, u64::MAX, 0),
         (0x0022_001d, u64::MAX, u64::MAX, u64::MAX - 1, 1),
     ] {
@@ -63,9 +103,11 @@ fn multiplication_preserves_both_product_halves_across_restore() {
             RunReport {
                 exit: ExecutionExit::ReachedPc,
                 retired: 4
-            }
+            },
+            "word {instruction:08x}, inputs {left:016x} and {right:016x}"
         );
         let snapshot = machine.snapshot();
+        let mut completed = None;
         for _ in 0..2 {
             assert_eq!(
                 stop(&mut machine, 24, 2),
@@ -77,6 +119,8 @@ fn multiplication_preserves_both_product_halves_across_restore() {
             let cpu = machine.observe_cpu();
             assert_eq!(cpu.register(3), Some(hi));
             assert_eq!(cpu.register(4), Some(lo));
+            let digest = machine.state_digest();
+            assert_eq!(*completed.get_or_insert(digest), digest);
             machine = Machine::new(VirtualAddress(0));
             machine.restore(&snapshot);
         }
@@ -111,9 +155,9 @@ fn hi_lo_transfers_preserve_full_width_and_suppress_zero_writes() {
 }
 
 #[test]
-fn uncovered_word_inputs_and_legacy_profile_exit_before_multiplication() {
+fn reserved_encodings_and_legacy_profiles_exit_before_multiplication() {
     for (word, inputs) in [
-        (0x0022_0018, [0x0000_0001_8000_0000, 2]), // nonword MULT operand
+        (0x0022_0058, [0x0000_0001_8000_0000, 2]), // reserved MULT shift
         (0x0022_0819, [2, 2]),                     // reserved MULTU rd
     ] {
         let mut machine = load(&[word], inputs);
@@ -129,16 +173,23 @@ fn uncovered_word_inputs_and_legacy_profile_exit_before_multiplication() {
         assert_eq!(machine.state_digest(), before);
     }
 
-    let base = program(&[0x0022_0018], [2, 3]);
-    let mut legacy =
-        Machine::load_test_program(PhysicalAddress(0x1000), VirtualAddress(ENTRY), &base).unwrap();
-    assert_eq!(
-        stop(&mut legacy, 16, 4),
-        RunReport {
-            exit: ExecutionExit::UnsupportedInstruction { word: 0x0022_0018 },
-            retired: 3,
+    for word in [0x0022_0018, 0x0022_0019] {
+        let base = program(&[word], [2, 3]);
+        for mut legacy in [
+            Machine::load_test_program(PhysicalAddress(0x1000), VirtualAddress(ENTRY), &base)
+                .unwrap(),
+            Machine::load_m1_program(PhysicalAddress(0x1000), VirtualAddress(ENTRY), &base)
+                .unwrap(),
+        ] {
+            assert_eq!(
+                stop(&mut legacy, 16, 4),
+                RunReport {
+                    exit: ExecutionExit::UnsupportedInstruction { word },
+                    retired: 3,
+                }
+            );
         }
-    );
+    }
 }
 
 const DIV: u32 = 0x0022_001a;

@@ -955,12 +955,12 @@ impl Machine {
             0x11 if instruction & 0x001f_ffc0 == 0 => self.hi_lo.hi = left,
             0x13 if instruction & 0x001f_ffc0 == 0 => self.hi_lo.lo = left,
             0x18 | 0x19 if instruction & 0x0000_ffc0 == 0 => {
-                let left = word_operand(left).ok_or(unsupported)?;
-                let right = word_operand(right).ok_or(unsupported)?;
                 let product = if funct == 0x18 {
-                    (i64::from(left as i32) * i64::from(right as i32)) as u64
+                    // The VR4300 uses full RS and a signed 35-bit RT.
+                    let multiplier = ((right << 29) as i64) >> 29;
+                    (left as i64).wrapping_mul(multiplier) as u64
                 } else {
-                    u64::from(left) * u64::from(right)
+                    u64::from(left as u32) * u64::from(right as u32)
                 };
                 self.hi_lo.hi = sign_extend_word((product >> 32) as u32);
                 self.hi_lo.lo = sign_extend_word(product as u32);
