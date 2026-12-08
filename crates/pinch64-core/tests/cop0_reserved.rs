@@ -134,6 +134,62 @@ fn cop0_co_no_ops_preserve_tlb_state_and_eret_ignores_operand_bits() {
 }
 
 #[test]
+fn word_cop0_control_transfers_retire_without_register_or_latch_effects() {
+    let program = [
+        0x2408_001b, // addiu t0, zero, 27
+        0x4088_0000, // mtc0 t0, Index, seeds the write latch
+        0x2402_0040, // addiu v0, zero, 64
+        0x4042_6000, // cfc0 v0, Status
+        0x40c2_6000, // ctc0 v0, Status
+        0x4006_6000, // mfc0 a2, Status
+        0x4027_3800, // dmfc0 a3, unused register 7 (write latch)
+    ];
+    let mut machine = load(&program, &[]);
+    assert_eq!(
+        run(&mut machine, program.len() as u64),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: program.len() as u64
+        },
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(64));
+    assert_eq!(cpu.register(6), Some(0));
+    assert_eq!(cpu.register(7), Some(27));
+}
+
+#[test]
+fn cop0_branch_selectors_retire_without_creating_a_delay_slot() {
+    // A normal branch would create a delay slot or annul the syscall.
+    for selector in 0..4 {
+        let word = 0x4100_0003 | (selector << 16);
+        let mut machine = load(&[word, 0x0000_000c], &READ_COP0);
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 1
+            }
+        );
+        let next = machine.observe_cpu();
+        assert_eq!(next.pc, VirtualAddress(ENTRY + 4));
+        assert_eq!(next.delay_slot, None);
+
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+        for candidate in [&mut machine, &mut replay] {
+            assert_eq!(run(candidate, 1).retired, 0);
+            assert_eq!(candidate.observe_cpu().pc, VECTOR);
+            assert_eq!(run(candidate, 3).retired, 3);
+            let handler = candidate.observe_cpu();
+            assert_eq!(handler.register(3), Some(8 << 2));
+            assert_eq!(handler.register(4), Some(ENTRY + 4));
+        }
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+}
+
+#[test]
 fn legacy_diagnostics_and_unmodeled_valid_instructions_keep_their_existing_exits() {
     let word = 0x7000_0000_u32;
     let mut legacy = Machine::load_test_program(

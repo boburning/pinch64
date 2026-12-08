@@ -532,8 +532,11 @@ impl Machine {
                 _ => Ok(InstructionFlow::Sequential),
             };
         }
-        if matches!((instruction >> 21) & 31, 3 | 7 | 9..=15) {
-            return Ok(Self::reserved_instruction(instruction));
+        match (instruction >> 21) & 31 {
+            2 | 6 if instruction & 0x7ff == 0 => return Ok(InstructionFlow::Sequential), // CFC0/CTC0
+            8 if rt <= 3 => return Ok(InstructionFlow::Sequential), // BC0 selector family
+            3 | 7 | 9..=15 => return Ok(Self::reserved_instruction(instruction)),
+            _ => {}
         }
         let register = (instruction >> 11) & 31;
         let operation = instruction & 0xffe0_07ff;
