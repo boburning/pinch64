@@ -234,7 +234,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v2\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v33\0"
+            b"pinch64/cartridge-test-state/v34\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v16\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {

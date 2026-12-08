@@ -152,3 +152,75 @@ fn uncovered_current_load_readback_and_narrow_ri_reads_exit_before_effects() {
         assert_eq!(machine.state_digest(), before);
     }
 }
+
+const DELAY_SETUP: [u32; 14] = [
+    0x3c08_a470, // lui t0, $a470, RI
+    0x3c09_a430, // lui t1, $a430, MI
+    0x3c0a_a3f8, // lui t2, $a3f8, broadcast
+    0x340b_0040, // configure AutoCC
+    0xad0b_0004,
+    0xad00_0008, // strobe RI_CURRENT_LOAD
+    0x340b_0014, // select the documented receive/transmit modes
+    0xad0b_000c,
+    0x340b_000e, // select standard mode
+    0xad0b_0000,
+    0x340b_010f, // arm 16-byte MI Repeat
+    0xad2b_0000,
+    0x3c0c_1808, // half-rotated Delay word at the VR4300 bus boundary
+    0x358c_2838,
+];
+
+#[test]
+fn delay_broadcast_programs_the_cold_bus_and_consumes_repeat_after_restore() {
+    let mut machine = load(
+        &[
+            DELAY_SETUP.as_slice(),
+            &[
+                0xad4c_0488, // broadcast Delay in a register mirror
+                0x8d22_0000, // read MI_MODE after the broadcast
+                0x3c0c_2838, // unrotated write once WriteDelay is one cycle
+                0x358c_1808,
+                0xad4c_0008,
+            ],
+        ]
+        .concat(),
+    );
+    assert_eq!(run(&mut machine, 14).retired, 14);
+    let before = machine.snapshot();
+    let mut after = None;
+    for _ in 0..2 {
+        assert_eq!(run(&mut machine, 5).retired, 5);
+        assert_eq!(machine.observe_cpu().register(2), Some(0x0f));
+        let digest = machine.state_digest();
+        assert_eq!(*after.get_or_insert(digest), digest);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&before);
+    }
+}
+
+#[test]
+fn uncovered_delay_writes_preserve_repeat_and_the_bus_state() {
+    for (setup_index, replacement, store, address) in [
+        (10, 0x340b_010e, 0xad4c_0008, 0xffff_ffff_a3f8_0008), // repeat too short
+        (5, 0, 0xad4c_0008, 0xffff_ffff_a3f8_0008),            // current unloaded
+        (2, 0x3c0a_a3f0, 0xad4c_0008, 0xffff_ffff_a3f0_0008),  // unicast
+        (2, DELAY_SETUP[2], 0xad4c_0208, 0xffff_ffff_a3f8_0208), // row space
+    ] {
+        let mut setup = DELAY_SETUP;
+        setup[setup_index] = replacement;
+        let mut machine = load(&[setup.as_slice(), &[store]].concat());
+        assert_eq!(run(&mut machine, 14).retired, 14);
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(address),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+}

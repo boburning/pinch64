@@ -40,7 +40,8 @@ fn verified_cartridge_enters_and_executes_the_guest_ipl3_from_dmem() {
         for _ in 0..2 {
             // The pinned libdragon cold trace applies AutoCC, enables
             // RX/TX and enters standard mode after two more wait loops.
-            // It sets MI Repeat and stops before broadcasting RDRAM Delay.
+            // It broadcasts RDRAM Delay in repeat mode and proceeds to the
+            // callback's first SP DMA busy poll.
             assert_eq!(
                 machine.run(RunRequest {
                     stop_at: None,
@@ -49,15 +50,15 @@ fn verified_cartridge_enters_and_executes_the_guest_ipl3_from_dmem() {
                 }),
                 RunReport {
                     exit: pinch64_core::ExecutionExit::UnsupportedAddress {
-                        address: VirtualAddress(0xffff_ffff_a3f8_0008),
-                        access: Access::Store,
+                        address: VirtualAddress(0xffff_ffff_a404_0018),
+                        access: Access::Load,
                     },
-                    retired: 2395,
+                    retired: 2404,
                 }
             );
             assert_eq!(
                 machine.observe_cpu().pc,
-                VirtualAddress(0xffff_ffff_a400_0660)
+                VirtualAddress(0xffff_ffff_a400_03b0)
             );
             let digest = machine.state_digest();
             assert_eq!(*completed.get_or_insert(digest), digest);

@@ -670,7 +670,9 @@ The handoff shares the existing cartridge CPU, memory, PI and snapshot
 state. The libdragon fixture reads the cold RI selector, programs AutoCC,
 waits and applies the automatic source through RI_CURRENT_LOAD. Guest
 code enables RX/TX, writes reset and standard mode with its wait loops,
-and sets a 16-byte MI repeat. It stops before the RDRAM Delay broadcast.
+and broadcasts RDRAM Delay using a 16-byte MI repeat. The reference
+continues to the first SP DMA busy poll in the RDRAM initialization
+callback.
 The boot protocol's serial PIF/CIC exchanges, analog RDRAM calibration,
 later boot stages and normal frontend launch are separate. See
 [N64brew IPL stages](https://n64brew.dev/wiki/Initial_Program_Load?oldid=5596),
@@ -712,12 +714,27 @@ A word store to RI_CURRENT_LOAD applies the manual six-bit CONFIG
 input or selects the automatic source, regardless of the store data.
 The applied source is separate from later writes to CONFIG. The
 reference records the digital selector without simulating an analog
-current value. RI_CURRENT_LOAD readback, RDRAM register transactions
-and analog timing remain outside this slice. See
+current value. RI_CURRENT_LOAD readback and analog timing remain outside
+this slice. See
 [RDRAM Interface revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302),
 [Memory Map revision 5763](https://n64brew.dev/wiki/Memory_map?oldid=5763),
 the [libdragon cold path](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/ipl3.c),
 and [ares RI power-on](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ri/ri.cpp).
+
+The first uncached RDRAM Delay broadcast uses the register window at
+`0x03F80000–0x03FFFFFF`. It requires the applied current source, the
+qualified RX/TX selection and standard mode. Register offset 0x08
+mirrors every 0x40 bytes below the separate Row region. In the reset
+write phase, the chips sample across the words of a repeat burst.
+A sufficiently long repeat maps the CPU word 0x18082838 to the
+sampled value 0x28381808. The reference retains the shared writable
+Delay fields and consumes Repeat only on success. With WriteDelay
+set to one, a later broadcast samples the original guest word.
+Other device register accesses and resetting the devices after the
+broadcast remain outside the covered sequence. See
+[RDRAM Delay rev. 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944#Reset_Complications),
+[RI register addressing rev. 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302#Memory_addressing)
+and the [pinned ares register handling](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/rdram.cpp).
 
 The cartridge profile includes separate 4 KiB SP DMEM and IMEM banks.
 Uncached aligned CPU word fetches, loads and stores use the same local bytes
@@ -929,7 +946,7 @@ register stores, leaves Repeat armed. The reference stops before
 unsupported RAM reads, nonzero starting lanes, row crossings, merge
 stores, and cached data or cache writeback operations while armed.
 The store uses the existing guest instruction boundary. EBus and Upper
-modes, DP acknowledgment, physical burst timing and RDRAM register
+modes, DP acknowledgment, physical burst timing and other RDRAM register
 transactions remain open. See [MI bus modes rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
 and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/bus.hpp).
 
@@ -937,7 +954,7 @@ The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, and any pending branch. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v33` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v34` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -957,8 +974,10 @@ and the cumulative deadline in half CPU ticks (BE u64 each). The MI mask
 and packed Repeat flag and count follow, one byte each. Cause.IP2 is
 derived from the stored PI flag and MI mask.
 The RI registers follow as individual bytes in MODE, CONFIG, SELECT
-order. The final RI byte is the applied current source. Values 0–63
+order. The next RI byte is the applied current source. Values 0–63
 represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.
+The shared broadcast Delay follows as a big-endian u32, with zero
+representing the initial unprogrammed phase.
 
 ### M1 direct-load diagnostic
 
