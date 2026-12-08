@@ -293,8 +293,17 @@ impl Machine {
     }
 
     /// Run the cartridge test's RSP for at most this many retirements.
-    /// Other profiles do not expose an RSP test execution entry point.
+    /// Other profiles do not expose an RSP test execution entry point, and none
+    /// is available inside a tick whose host-rendered RDP submission has not
+    /// finished, since that tick's SP DMA progress is still to run.
     pub fn run_rsp(&mut self, instruction_budget: u64) -> Option<RspRunReport> {
+        if self
+            .dp
+            .as_ref()
+            .is_some_and(crate::dp::Dpc::tick_unfinished)
+        {
+            return None;
+        }
         let rsp = self.rsp.as_mut()?;
         rsp.manually_clocked().then(|| rsp.run(instruction_budget))
     }

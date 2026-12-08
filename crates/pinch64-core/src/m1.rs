@@ -110,7 +110,17 @@ impl Machine {
     }
 
     /// Set the input held at controller port 1. It is sampled at a Joybus read request.
+    /// Returns `false`, changing nothing, without a controller port or inside a
+    /// tick whose host-rendered RDP submission has not finished, since that
+    /// tick's SI progress, which can sample the controller, is still to run.
     pub fn set_controller(&mut self, state: ControllerState) -> bool {
+        if self
+            .dp
+            .as_ref()
+            .is_some_and(crate::dp::Dpc::tick_unfinished)
+        {
+            return false;
+        }
         let si = self
             .devices
             .as_mut()

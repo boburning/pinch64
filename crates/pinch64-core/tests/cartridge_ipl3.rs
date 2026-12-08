@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    CartridgeImage, ExecutionExit, GuestTime, Ipl3BootError, Machine, PhysicalAddress, RunReport,
-    RunRequest, VirtualAddress,
+    CartridgeImage, ExecutionExit, GuestTime, Ipl3BootError, Machine, PhysicalAddress, RdpOutput,
+    RunReport, RunRequest, VirtualAddress,
 };
 
 const LIBDRAGON: &[u8; 4096] = include_bytes!("fixtures/libdragon-ipl3-compat.z64");
@@ -1324,4 +1324,92 @@ fn production_ipl3_dispatches_the_cpu_clocked_rsp_interrupt_and_replays_eret() {
         assert_eq!(cpu.register(23), Some(0x401)); // ERET cleared EXL
     }
     assert_eq!(live.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn production_ipl3_defers_the_whole_store_tick_behind_a_host_rendered_submission() {
+    // A CPU-clocked RSP runs zeroed IMEM (NOPs) while the guest submits two RDP
+    // commands that the host seeded at the payload's entry. The rendered list
+    // ends with FILL_RECTANGLE, which waits for the host; the reference list ends
+    // with SET_FILL_COLOR, which does not. The program then clears the list, so
+    // after completion the machines differ only if the deferred rest of the
+    // store's tick (timers, devices, DMA and the RSP clock) ran differently.
+    // Padding puts the END store in each of the RSP's three clock phases.
+    const SEGMENT: u64 = 0xffff_ffff_8000_2400;
+    const LIST: u32 = 0x0010_0000;
+    let program = |last: [u32; 2], pad: usize| {
+        let mut words = vec![
+            0x0000_000d, // trap before the ELF entry
+            0x3c08_a404, // t0 = SP registers
+            0x3c09_a408, // t1 = SP_PC
+            0x3c0d_a400, // t5 = DMEM and IMEM
+            0x240b_0040, // t3 = 64 IMEM words
+            0xada0_1000, // sw zero, IMEM(t5)
+            0x25ad_0004,
+            0x256b_ffff,
+            0x1560_fffc, // loop while t3 != 0
+            0x0000_0000,
+            0xad20_0000, // SP_PC = 0
+            0x3c0e_a010, // t6 = the list, uncached
+            0x3c0f_a410, // t7 = DPC registers
+            0x3c0b_0010,
+            0xadeb_0000, // DPC_START = LIST
+            0x356b_0010, // t3 = LIST + 16
+            0x340a_0005, // CLR_HALT | CLR_BROKE
+            0xad0a_0010, // release the RSP
+        ];
+        words.extend(std::iter::repeat_n(0, pad));
+        words.extend([
+            0xadeb_0004, // DPC_END
+            0xadc0_0000, // clear the list
+            0xadc0_0004,
+            0xadc0_0008,
+            0xadc0_000c,
+        ]);
+        let finished = VirtualAddress(SEGMENT + 4 * words.len() as u64);
+        words.push(0x0000_000d);
+        let mut rom = production_ipl3_rom(&words);
+        rom[0x3e] = b'E';
+        let mut machine =
+            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+        assert!(machine.set_rdp_output(RdpOutput::Host));
+        let entry = machine.run(RunRequest {
+            stop_at: Some(VirtualAddress(SEGMENT + 4)),
+            instruction_budget: 2_000_000,
+            event_at: None,
+        });
+        assert_eq!(entry.exit, ExecutionExit::ReachedPc);
+        let list = [0x3700_0000, 0x1234_5678, last[0], last[1]];
+        for (index, byte) in list.iter().flat_map(|word| word.to_be_bytes()).enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(LIST + index as u32), byte)
+                .unwrap();
+        }
+        (machine, finished)
+    };
+    let run = |machine: &mut Machine, finished| {
+        machine.run(RunRequest {
+            stop_at: Some(finished),
+            instruction_budget: 2_000_000,
+            event_at: None,
+        })
+    };
+    for pad in 0..3 {
+        let (mut rendered, finished) = program([0x3605_0028, 0], pad);
+        let held = run(&mut rendered, finished);
+        assert_eq!(held.exit, ExecutionExit::RdpOutputPending, "pad {pad}");
+        rendered.complete_rdp(&[]).unwrap();
+        let rest = run(&mut rendered, finished);
+        assert_eq!(rest.exit, ExecutionExit::ReachedPc, "pad {pad}");
+
+        let (mut reference, _) = program([0x3700_0000, 0], pad);
+        let straight = run(&mut reference, finished);
+        assert_eq!(straight.exit, ExecutionExit::ReachedPc, "pad {pad}");
+        assert_eq!(held.retired + rest.retired, straight.retired, "pad {pad}");
+        assert_eq!(
+            rendered.state_digest(),
+            reference.state_digest(),
+            "pad {pad}"
+        );
+    }
 }

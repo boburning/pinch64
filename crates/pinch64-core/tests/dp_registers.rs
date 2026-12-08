@@ -15,7 +15,7 @@
 //! writes nothing, so only the interface behavior is under test.
 
 use pinch64_core::{
-    Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RdpCapture,
+    Access, CartridgeImage, ControllerState, ExecutionExit, Machine, PhysicalAddress, RdpCapture,
     RdpCompletionError, RdpOutput, RdpWrite, RunReport, RunRequest, TestWriteError, VirtualAddress,
 };
 
@@ -620,6 +620,14 @@ fn the_dp_interrupt_of_a_pending_submission_waits_for_its_completion() {
     p.words.push(0); // nop, never reached before the interrupt
 
     let mut machine = p.machine();
+    let mut unrendered = p.unrendered_machine();
+    assert_ne!(
+        machine.state_digest(),
+        unrendered.state_digest(),
+        "the output mode is fingerprinted at reset"
+    );
+    assert!(unrendered.set_rdp_output(RdpOutput::Host));
+    assert_eq!(machine.state_digest(), unrendered.state_digest());
     for retired in [submitted, 0] {
         assert_eq!(
             run_once(&mut machine, p.words.len()),
@@ -629,7 +637,17 @@ fn the_dp_interrupt_of_a_pending_submission_waits_for_its_completion() {
             }
         );
     }
+    let held = ControllerState {
+        buttons: 0x8000,
+        x: 0,
+        y: 0,
+    };
+    assert!(!machine.set_controller(held), "SI progress is still to run");
+    let pending = machine.state_digest();
     machine.complete_rdp(&[]).unwrap();
+    let applied = machine.state_digest();
+    assert_ne!(applied, pending, "the applied stage is fingerprinted");
+    assert!(!machine.set_controller(held));
     assert_eq!(
         run_once(&mut machine, p.words.len()),
         RunReport {
@@ -646,8 +664,10 @@ fn the_renderer_sees_rdram_as_the_store_left_it_before_same_tick_dma() {
     // start a beat falls in the store's tick; one nop later it does not. In both
     // phases the renderer must read RDRAM as it was before the store's tick, and
     // the deferred rest of the tick must run exactly once, leaving RDRAM as an
-    // unrendered submission of the same length would.
+    // unrendered submission of the same length would, at the store's tick and
+    // while the DMA continues under later instructions.
     const SP_REGS: u32 = 13;
+    const TRAILING_NOPS: usize = 6;
     const END_VALUE: u32 = 14;
     const TARGET: u32 = 0x2000;
     let program = |fill: [u32; 2], pad: usize| {
@@ -663,6 +683,7 @@ fn the_renderer_sees_rdram_as_the_store_left_it_before_same_tick_dma() {
         p.store(SP_REGS, 0x0c, 63); // SP_WR_LEN: 64 bytes, starting the DMA
         p.words.extend(std::iter::repeat_n(0, pad)); // nops select the beat phase
         p.sw(END_VALUE, 0x04, T1); // DPC_END
+        p.words.extend([0; TRAILING_NOPS]);
         p
     };
     let rdram = |machine: &Machine| {
@@ -673,7 +694,7 @@ fn the_renderer_sees_rdram_as_the_store_left_it_before_same_tick_dma() {
     for (pad, beat_at_the_store) in [(0, true), (1, false)] {
         let rendered = program(FILL_RECTANGLE, pad);
         let mut machine = rendered.machine();
-        let before_store = rendered.words.len() - 1;
+        let before_store = rendered.words.len() - 1 - TRAILING_NOPS;
         assert_eq!(
             run_once(&mut machine, before_store).retired,
             before_store as u64
@@ -687,7 +708,9 @@ fn the_renderer_sees_rdram_as_the_store_left_it_before_same_tick_dma() {
             }
         );
         assert_eq!(rdram(&machine), before, "pad {pad}");
+        assert_eq!(machine.run_rsp(0), None, "no RSP entry inside the tick");
         machine.complete_rdp(&[]).unwrap();
+        assert_eq!(machine.run_rsp(0), None, "the tick is still unfinished");
         assert_eq!(
             run_once(&mut machine, 0),
             RunReport {
@@ -695,12 +718,69 @@ fn the_renderer_sees_rdram_as_the_store_left_it_before_same_tick_dma() {
                 retired: 0,
             }
         );
+        assert!(machine.run_rsp(0).is_some(), "the tick has finished");
 
         // SET_FILL_COLOR accesses no RDRAM, so this submission runs straight on.
         let unrendered = program(SET_FILL_COLOR, pad);
         let mut reference = unrendered.unrendered_machine();
-        retire_all(&mut reference, &unrendered);
+        retire_all_but_last(&mut reference, before_store + 1);
         assert_eq!(rdram(&machine), rdram(&reference), "pad {pad}");
         assert_eq!(rdram(&reference) != before, beat_at_the_store, "pad {pad}");
+        for machine in [&mut machine, &mut reference] {
+            retire_all_but_last(machine, TRAILING_NOPS);
+        }
+        assert_eq!(rdram(&machine), rdram(&reference), "pad {pad} later");
+    }
+}
+
+/// One command of `opcode` with zero operands, `doublewords` long.
+fn padded(opcode: u32, doublewords: usize) -> Vec<[u32; 2]> {
+    let mut command = vec![[0, 0]; doublewords];
+    command[0][0] = opcode << 24;
+    command
+}
+
+#[test]
+fn every_command_class_that_accesses_rdram_needs_a_renderer() {
+    // Commands rev. 5947: the eight triangle forms (4 doublewords for the edges,
+    // 8 for shade, 8 for texture and 2 for depth coefficients), the texture
+    // rectangles, the TLUT, block and tile loads, and the fill rectangle read or
+    // write RDRAM. Syncs, tile and image setup only change RDP state.
+    let triangle = |opcode: u32| {
+        let shade = if opcode & 4 != 0 { 8 } else { 0 };
+        let texture = if opcode & 2 != 0 { 8 } else { 0 };
+        let depth = if opcode & 1 != 0 { 2 } else { 0 };
+        (opcode, 4 + shade + texture + depth, true)
+    };
+    let mut cases: Vec<(u32, usize, bool)> = (0x08..=0x0f).map(triangle).collect();
+    cases.extend([
+        (0x24, 2, true),  // Texture Rectangle
+        (0x25, 2, true),  // Texture Rectangle Flip
+        (0x30, 1, true),  // Load TLUT
+        (0x33, 1, true),  // Load Block
+        (0x34, 1, true),  // Load Tile
+        (0x36, 1, true),  // Fill Rectangle
+        (0x27, 1, false), // Sync Pipe
+        (0x32, 1, false), // Set Tile Size
+        (0x35, 1, false), // Set Tile
+        (0x3d, 1, false), // Set Texture Image
+        (0x3f, 1, false), // Set Color Image
+    ]);
+    for (opcode, doublewords, accesses_rdram) in cases {
+        let mut p = Program::new();
+        p.commands(T0, 0x1000, &padded(opcode, doublewords));
+        p.store(T1, 0x00, 0x1000);
+        p.store(T1, 0x04, 0x1000 + 8 * doublewords as u32);
+        if accesses_rdram {
+            assert_unsupported_store_on(p.unrendered_machine(), &p, 0xffff_ffff_a410_0004);
+        } else {
+            let mut machine = p.unrendered_machine();
+            retire_all(&mut machine, &p);
+            assert_eq!(
+                machine.take_rdp_commands().unwrap().commands.len(),
+                1,
+                "opcode {opcode:#x}"
+            );
+        }
     }
 }

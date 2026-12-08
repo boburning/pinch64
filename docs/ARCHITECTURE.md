@@ -1571,20 +1571,25 @@ transfer would complete such a command stops as unsupported before any
 effect. A host that renders selects `RdpOutput::Host` with
 `Machine::set_rdp_output` while the DPC is at reset. The store then retires
 and `run` returns `RdpOutputPending`, and does so at every later call, until
-`Machine::complete_rdp` applies the renderer's RDRAM writes. The rest of
+`Machine::complete_rdp` applies the renderer's RDRAM writes. Because the
+hold comes before interrupt delivery, a DP interrupt raised by the
+submission is observable only after completion. The rest of
 the store's tick (COP0 timers, device, SI, AI, PI and SP DMA progress, and
 the RSP clock) is deferred until the next `run` after completion. The
 renderer therefore reads and writes RDRAM exactly as the store left it,
 before any same-tick DMA. It reads its inputs with
 `Machine::read_rdram_for_rdp`, which has no guest effect and uses the RI
 chip map at the store's access time. Completion validates every write
-against that map before applying any. A pending DP interrupt is therefore
-observable only after completion. Test writes are refused with
-`UnfinishedTick` until the tick finishes. A host whose drained capture is
+against that map before applying any. Until the tick finishes, test writes
+are refused with `UnfinishedTick`, `run_rsp` offers no RSP entry, and
+`set_controller` changes nothing, because the deferred SI and SP DMA progress
+could observe them. A host whose drained capture is
 `incomplete` cannot produce the writes and must not complete. The output
 mode is session configuration, but it decides whether a later store
 completes or stops. It is therefore carried in the snapshot and fingerprint
-with the submission's progress. Hidden RDRAM (the ninth bit), texture reads at
+with the submission's progress. Restoring a snapshot restores no renderer
+state. Before any session adopts `RdpOutput::Host`, it must report a restore
+that needs TMEM, tile or mode state as unsupported. Hidden RDRAM (the ninth bit), texture reads at
 their modeled time beyond what the mirror provides, renderer state in
 snapshots and SP COP0 access to the DPC registers are not connected yet. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
