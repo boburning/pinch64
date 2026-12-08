@@ -954,7 +954,7 @@ and the [pinned ares register handling](https://github.com/ares-emulator/ares/bl
 
 After the Delay broadcast, aligned uncached CPU words can configure the
 4 MiB profile's two 2 MiB chips. The broadcast register aperture writes
-DeviceId, digital Mode fields and RefRow to both chips. A directed
+DeviceId, digital Mode fields, RefRow and RasInterval to both chips. A directed
 register access selects a matching enabled chip or the first disabled
 chip in the SIN/SOUT chain. The 2 MiB geometry ignores the low bit of
 the selected ID. Directed reads expose a responding enabled chip. Mode
@@ -964,17 +964,28 @@ no effect and an absent or disabled chip supplies zeros on these reads.
 The first unicast write can remap the first disabled chip, and enabling
 that chip exposes the next disabled chip to directed programming.
 
-These three chip registers occupy odd words. MI_MODE command bits 12
+An enabled chip exposes the modeled NEC 2 MiB DeviceType as
+`0xb4190010` and DeviceManufacturer as `0x00000500` in bus byte order.
+Both words are read-only. Software can program RasInterval per chip or
+through the broadcast window. Each of its four fields retains five bits
+in the documented order. DeviceType and RasInterval occupy even words.
+DeviceId, Mode, RefRow and DeviceManufacturer occupy odd words. See the
+[pinned Nemu register readback](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rdram/rdram_regs.rs)
+and [RDRAM RasInterval fields](https://n64brew.dev/wiki/RDRAM?oldid=5944#0x06_-_RasInterval).
+
+MI_MODE command bits 12
 and 13 clear and set Upper, with set taking precedence. MI_MODE read
 bit 9 reports the flag. Without Upper an odd chip word read supplies
 zero. The odd-word stores reach the selected chip without setting Upper,
 as used in pinned libdragon and implemented in pinned ares. The RDRAM
 hardware description warns about odd-word lane loss and about readback
-before calibration. Early digital readback follows the boot program and
-comparator behavior. Uncached ordinary RAM accesses with Upper, other
-device register operations, combining MI Repeat with these chip registers, per-chip
-current programming, live addressing changes for RDRAM data, physical
-refresh and analog calibration remain outside the covered slice. The
+before calibration. The boot program reads Mode before calibration and
+reads the description after calibration. The digital reference uses the
+comparator's description and RAS register readback once the chip is enabled. Uncached ordinary RAM accesses with Upper, other
+device register operations, combining MI Repeat with these chip registers,
+per-chip current programming, live addressing changes for RDRAM data,
+physical RAS/refresh timing and analog calibration remain outside the
+covered slice. The
 [pinned libdragon sequence](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/rdram.c#L328-L388),
 [chip registers and chain selection](https://n64brew.dev/wiki/RDRAM?oldid=5944),
 [RI address mapping](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302),
@@ -1395,7 +1406,9 @@ represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.
 The shared broadcast Delay follows as a big-endian u32, with zero
 representing the initial unprogrammed phase. If chip registers differ
 from reset, the `RICH` marker and a zero precede the DeviceId, Mode and
-RefRow in chain order as BE u32 values. The cartridge fingerprint then
+RefRow in chain order as BE u32 values. Nonzero RasInterval state adds
+`RIRA`, a zero byte, and the two BE u32 RasInterval values in chain order.
+The cartridge fingerprint then
 appends the SI, EEPROM and Controller Pak fields described below, followed
 by the cartridge AI fields and then the parallel save
 board type (0 absent, 1 single-window SRAM, 2 FlashRAM, 3 banked SRAM,

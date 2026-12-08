@@ -351,3 +351,87 @@ fn unqualified_chip_traffic_stops_before_changing_state() {
         assert_eq!(machine.state_digest(), digest);
     }
 }
+
+#[test]
+fn device_description_and_per_chip_ras_register_follow_address_and_lane_selection() {
+    // N64brew RDRAM rev. 5944 makes DeviceType and DeviceManufacturer
+    // read-only and gives RAS four reversed five-bit fields. The pinned
+    // Nemu and ares observations ground the NEC profile values.
+    let setup = [
+        0xad4c_0008, // qualify physical chip-register communication with Delay
+        0x3c0e_a3f0,
+        0x3c0f_a3f7,
+        0x35ef_fc00, // highest device select (511)
+        0x8dd0_0000, // reset chip is disabled
+        0x3c0d_fc80,
+        0x35ad_0300,
+        0xad4d_0004, // assign 511 to both chips
+        0xade0_0004, // claim first chip as device 0
+        0x3c0d_4600,
+        0xadcd_000c, // enable first chip
+        0x3c0d_0800,
+        0xaded_0004, // claim next chip as device 2
+        0x3c0d_4600,
+        0xadcd_080c, // enable second chip
+        0x240d_0102,
+        0xad4d_0018, // broadcast a distinct RAS value to both devices
+        0x3c0d_f0fc,
+        0x35ad_aac4,
+        0xadcd_0018, // first device retains the four five-bit fields only
+        0xadcd_0000, // type write ignored
+        0xad4d_0024, // manufacturer broadcast write ignored
+    ];
+    let readback = [
+        0x8dd1_0400, // DeviceType of 0 through odd select 1, even lane
+        0x8dd2_0c40, // DeviceType of 2 through select 3 and word mirror
+        0x8dd3_0000, // first device type unaffected by the store
+        0x8dd4_0018, // RAS on device 0
+        0x8dd5_0818, // RAS on device 2
+        0x8dd6_0024, // DeviceManufacturer is on the odd 32-bit lane
+        0x240d_2000,
+        0xad2d_0000, // MI Upper exposes odd chip registers
+        0x8dd7_0024,
+        0x8dd8_0824,
+        0x8dd9_1000, // absent device type
+        0x8dda_1024, // absent device manufacturer
+    ];
+    let mut machine = load(&[DELAY_SETUP.as_slice(), &setup, &readback].concat());
+    let initial = (DELAY_SETUP.len() + setup.len()) as u64;
+    assert_eq!(
+        run(&mut machine, initial),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: initial
+        }
+    );
+    assert_eq!(machine.observe_cpu().register(16), Some(0));
+    let snapshot = machine.snapshot();
+    let before = machine.state_digest();
+    let mut terminal = None;
+    for _ in 0..2 {
+        assert_eq!(
+            run(&mut machine, readback.len() as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let cpu = machine.observe_cpu();
+        for (reg, value) in [
+            (17, 0xffff_ffff_b419_0010),
+            (18, 0xffff_ffff_b419_0010),
+            (19, 0xffff_ffff_b419_0010),
+            (20, 0x101c_0a04),
+            (21, 0x0102),
+            (22, 0),
+            (23, 0x0500),
+            (24, 0x0500),
+            (25, 0),
+            (26, 0),
+        ] {
+            assert_eq!(cpu.register(reg), Some(value), "r{reg}");
+        }
+        let end = machine.state_digest();
+        assert_eq!(*terminal.get_or_insert(end), end);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        assert_eq!(machine.state_digest(), before);
+    }
+}
