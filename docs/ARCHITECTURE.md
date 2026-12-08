@@ -1149,7 +1149,15 @@ See [SP_STATUS rev. 5376](https://n64brew.dev/wiki/Reality_Signal_Processor/Inte
 [MI registers rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753),
 [pinned ares status commands](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/io.cpp#L120-L135)
 and [BREAK behavior](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/interpreter-ipu.cpp#L54-L58).
-Single-step and physical instruction timing remain outside the profile.
+SP_STATUS exposes SSTEP and accepts its separate clear and set commands.
+A successful instruction in single-step mode advances the SP PC and halts
+without setting BROKE or interrupting unless the instruction is BREAK.
+Stepped MFC0 for the covered SP registers returns the sequential IMEM word
+index, with the anomalous readback at `0xffc` still uncovered. Stepped
+MTC0 discards the register write. Conditional branches stop before effects
+in this mode because the documented hardware can choose the wrong path. SP_STATUS, the snapshot and the fingerprint retain
+the flag. See [SP_STATUS SSTEP rev. 5376](https://n64brew.dev/wiki/Reality_Signal_Processor/Interface?oldid=5376#SP_STATUS).
+Physical instruction timing remains outside the profile.
 
 Aligned uncached CPU words and RSP COP0 registers 0–6 access the same SP
 DMA registers. RDLEN starts RDRAM-to-SP and WRLEN starts SP-to-RDRAM. The

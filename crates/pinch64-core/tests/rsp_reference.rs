@@ -634,7 +634,8 @@ fn sp_status_signals_are_shared_and_paired_commands_preserve_bits() {
 fn sp_status_rejects_mixed_unsupported_commands_before_signaling() {
     let write_status = 0x4081_2000;
     let words = [
-        0x3401_0440, // signal 0 set and an unmodeled single-step command
+        0x3c01_0200, // bit 25 remains unmodeled
+        0x3421_0400, // combine it with SET_SIG0
         0x1000_0001, // branch with the status write in its delay slot
         write_status,
         0x0000_000d,
@@ -642,10 +643,10 @@ fn sp_status_rejects_mixed_unsupported_commands_before_signaling() {
     let mut machine = load(&words);
     run_upload(&mut machine, words.len());
     assert_eq!(
-        machine.run_rsp(2),
+        machine.run_rsp(3),
         Some(RspRunReport {
             exit: RspExit::BudgetExhausted,
-            retired: 2,
+            retired: 3,
         })
     );
     let before = machine.state_digest();
@@ -653,7 +654,7 @@ fn sp_status_rejects_mixed_unsupported_commands_before_signaling() {
         machine.run_rsp(1),
         Some(RspRunReport {
             exit: RspExit::UnsupportedInstruction {
-                pc: 8,
+                pc: 12,
                 word: write_status
             },
             retired: 0,

@@ -44,6 +44,7 @@ pub(crate) struct Rsp {
     halted: bool,
     broke: bool,
     interrupt_on_break: bool,
+    single_step: bool,
     interrupt_pending: bool,
     signals: u8,
     semaphore: bool,
@@ -62,6 +63,7 @@ impl Default for Rsp {
             halted: true,
             broke: false,
             interrupt_on_break: false,
+            single_step: false,
             interrupt_pending: false,
             signals: 0,
             semaphore: false,
@@ -74,7 +76,9 @@ impl Rsp {
     // Eight clear/set pairs in SP_STATUS writes, starting with signal 0.
     const SIGNAL_COMMANDS: u32 = 0xffff << 9;
     const IRQ_COMMANDS: u32 = 0x198;
-    const STATUS_COMMANDS: u32 = Self::SIGNAL_COMMANDS | Self::IRQ_COMMANDS | 7;
+    const STEP_COMMANDS: u32 = 0x60;
+    const STATUS_COMMANDS: u32 =
+        Self::SIGNAL_COMMANDS | Self::IRQ_COMMANDS | Self::STEP_COMMANDS | 7;
     const SP_REGISTER_BASE: u32 = 0x0404_0000;
     const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
     const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
@@ -94,6 +98,7 @@ impl Rsp {
         u16::from(self.halted)
             | (u16::from(self.broke) << 1)
             | self.dma.status()
+            | (u16::from(self.single_step) << 5)
             | (u16::from(self.interrupt_on_break) << 6)
             | (u16::from(self.signals) << 7)
     }
@@ -117,6 +122,11 @@ impl Rsp {
         match commands & 0x18 {
             0x08 => self.interrupt_pending = false,
             0x10 => self.interrupt_pending = true,
+            _ => {}
+        }
+        match commands & Self::STEP_COMMANDS {
+            0x20 => self.single_step = false,
+            0x40 => self.single_step = true,
             _ => {}
         }
         match commands & 0x180 {
@@ -268,6 +278,10 @@ impl Rsp {
         let word = self.memory.instruction(pc);
         let unsupported = UnsupportedInstruction { pc, word };
         let opcode = word >> 26;
+        if self.single_step && matches!(opcode, 1 | 4..=7) {
+            // Conditional branches can choose the wrong path in hardware SSTEP.
+            return Err(unsupported);
+        }
         let rs = ((word >> 21) & 31) as usize;
         let rt = ((word >> 16) & 31) as usize;
         let left = self.registers[rs];
@@ -333,6 +347,16 @@ impl Rsp {
             0x0e => self.write_register(rt, left ^ immediate),
             0x0f if rs == 0 => self.write_register(rt, immediate << 16),
             0x10 if word & 0x7ff == 0 => match ((word >> 11) & 31, rs) {
+                // In SSTEP the delayed COP0 writeback is lost. MFC0 observes
+                // the sequential IMEM word index instead of the register.
+                (0..=7, 0) if self.single_step => {
+                    // The anomalous readback is unqualified at the IMEM wrap.
+                    if pc == Self::PC_MASK {
+                        return Err(unsupported);
+                    }
+                    self.write_register(rt, u32::from(slot_pc) / 4);
+                }
+                (0..=7, 4) if self.single_step => {}
                 (register @ 0..=7, 0) => {
                     let address = PhysicalAddress(Self::SP_REGISTER_BASE + 4 * register);
                     let value = self.read_reg(address).expect("covered RSP COP0 read");
@@ -453,8 +477,8 @@ impl Rsp {
 
         self.pc = self.resume_pc.unwrap_or(slot_pc);
         self.resume_pc = next_slot;
+        self.halted |= self.single_step || broke;
         if broke {
-            self.halted = true;
             self.broke = true;
             self.interrupt_pending |= self.interrupt_on_break;
         }
