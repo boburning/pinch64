@@ -718,8 +718,11 @@ impl crate::Machine {
         for (write, range) in writes.iter().zip(ranges) {
             self.ram[range].copy_from_slice(write.bytes);
         }
-        if let Some(stored) = self.hidden_rdram.as_deref_mut() {
-            // Every profile with a DPC, and so every pending submission, has it.
+        if !hidden.is_empty() {
+            let stored = self
+                .hidden_rdram
+                .as_deref_mut()
+                .expect("every profile with a DPC has hidden RDRAM");
             for (write, range) in hidden.iter().zip(hidden_ranges) {
                 stored[range].copy_from_slice(write.values);
             }

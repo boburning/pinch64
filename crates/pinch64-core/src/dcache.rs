@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{PhysicalAddress, VirtualAddress, ri::RdramMap};
+use crate::{PhysicalAddress, VirtualAddress, hidden_rdram::Rdram, ri::RdramMap};
 use sha2::{Digest, Sha256};
 
 pub(crate) const LINE_BYTES: usize = 16;
@@ -27,13 +27,14 @@ impl DataLine {
 
     /// Write a dirty line to its backing chip. Returns whether the writeback
     /// reached the chip bus where no device answers it, so it was discarded.
-    fn write_back(&self, index: usize, ram: &mut [u8], layout: RdramMap) -> bool {
+    fn write_back(&self, index: usize, ram: &mut Rdram<'_>, layout: RdramMap) -> bool {
         if !self.valid || !self.dirty {
             return false;
         }
         let backing = backing_address(index, self.tag);
         if let Some(range) = layout.range(backing, LINE_BYTES) {
-            ram[range].copy_from_slice(&self.data);
+            ram.data[range.clone()].copy_from_slice(&self.data);
+            crate::hidden_rdram::transfer(ram.hidden.as_deref_mut(), ram.data, range);
             return false;
         }
         layout.unanswered(backing, LINE_BYTES)
@@ -83,7 +84,7 @@ impl DataCache {
         &mut self,
         address: VirtualAddress,
         physical: PhysicalAddress,
-        ram: &mut [u8],
+        ram: &mut Rdram<'_>,
         layout: RdramMap,
     ) -> Option<(&mut DataLine, bool)> {
         let index = Self::index(address);
@@ -99,7 +100,7 @@ impl DataCache {
             unanswered = line.write_back(index, ram, layout) | fill_range.is_none();
             let mut data = [0; LINE_BYTES];
             if let Some(fill_range) = fill_range {
-                layout.copy_read(ram, fill_range, &mut data);
+                layout.copy_read(ram.data, fill_range, &mut data);
             }
             *line = DataLine {
                 valid: true,
@@ -115,7 +116,7 @@ impl DataCache {
         &mut self,
         address: VirtualAddress,
         physical: PhysicalAddress,
-        ram: &mut [u8],
+        ram: &mut Rdram<'_>,
         layout: RdramMap,
     ) -> bool {
         let index = Self::index(address);
@@ -134,7 +135,7 @@ impl DataCache {
         &mut self,
         address: VirtualAddress,
         physical: PhysicalAddress,
-        ram: &mut [u8],
+        ram: &mut Rdram<'_>,
         layout: RdramMap,
     ) -> bool {
         let index = Self::index(address);
@@ -154,7 +155,7 @@ impl DataCache {
         physical: PhysicalAddress,
         write_back: bool,
         invalidate: bool,
-        ram: &mut [u8],
+        ram: &mut Rdram<'_>,
         layout: RdramMap,
     ) -> bool {
         let index = Self::index(address);

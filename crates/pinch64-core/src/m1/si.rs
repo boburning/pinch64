@@ -354,7 +354,13 @@ impl Si {
         true
     }
 
-    pub(crate) fn advance(&mut self, time: GuestTime, ram: &mut [u8], layout: RdramMap) {
+    pub(crate) fn advance(
+        &mut self,
+        time: GuestTime,
+        ram: &mut [u8],
+        mut hidden: Option<&mut [u8]>,
+        layout: RdramMap,
+    ) {
         if let Joybus::Cartridge(cartridge) = &mut self.joybus {
             if let Some(eeprom) = &mut cartridge.eeprom {
                 eeprom.advance(time);
@@ -375,7 +381,8 @@ impl Si {
                 for (index, beat) in beats.iter().enumerate() {
                     let address = PhysicalAddress((start + index * RDRAM_BEAT_BYTES) as u32);
                     if let Some(range) = layout.range(address, RDRAM_BEAT_BYTES) {
-                        ram[range].copy_from_slice(beat);
+                        ram[range.clone()].copy_from_slice(beat);
+                        crate::hidden_rdram::transfer(hidden.as_deref_mut(), ram, range);
                     }
                 }
                 self.dram = (start + PIF_BYTES - 4) as u32;
@@ -618,7 +625,7 @@ mod tests {
         ram[63] = 1;
         let mut si = Si::default();
         assert!(si.write(0x10, 0x7c0, GuestTime::from_retired(0), &ram, layout));
-        si.advance(GuestTime::from_retired(2), &mut ram, layout);
+        si.advance(GuestTime::from_retired(2), &mut ram, None, layout);
         assert!(si.write(0, 64, GuestTime::from_retired(3), &ram, layout));
         assert!(si.write(0x04, 0x7c0, GuestTime::from_retired(4), &ram, layout));
         let time = GuestTime::from_retired(5);

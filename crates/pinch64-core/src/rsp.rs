@@ -205,8 +205,13 @@ impl Rsp {
         true
     }
 
-    pub(crate) fn advance_dma(&mut self, dram: &mut [u8], layout: crate::ri::RdramMap) {
-        self.dma.advance(&mut self.memory, dram, layout);
+    pub(crate) fn advance_dma(
+        &mut self,
+        dram: &mut [u8],
+        hidden: Option<&mut [u8]>,
+        layout: crate::ri::RdramMap,
+    ) {
+        self.dma.advance(&mut self.memory, dram, hidden, layout);
     }
 
     pub(crate) fn enable_cpu_clock(&mut self) {

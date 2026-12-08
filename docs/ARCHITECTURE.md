@@ -1799,10 +1799,26 @@ Expansion Pak adds values at the same power-on state.
 setting. `Machine::complete_rdp_with_hidden` applies a submission's hidden
 writes after its data writes. It rejects an odd start or a value above
 `0b11`, and nothing is applied on error. `complete_rdp` leaves hidden RDRAM
-unchanged. CPU stores, cache writebacks and DMA writes do not change hidden
-RDRAM yet, although hardware sets the ninth bits from the written data.
-Until they do, hidden RDRAM can disagree with the data after RDRAM writes
-outside the RDP. Restore brings hidden RDRAM back with the rest of RAM.
+unchanged. Restore brings hidden RDRAM back with the rest of RAM.
+
+Other RDRAM writes set the ninth bits from the written data, following ares
+`n64/rdram/hidden.hpp`. A transfer whose byte mask covers both bytes of a
+halfword sets both bits to the odd byte's LSB. A masked byte alone sets bit 0
+to its LSB if it is the odd byte, or clears bit 1 if it is the even byte.
+HailToDodongo's repeater64 "RDRAM 9th Bit" demo relies on the uncached
+halfword and odd-byte cases on hardware
+([HiddenBits.cpp](https://github.com/HailToDodongo/repeater64/blob/main/src/demos/HiddenBits.cpp),
+MIT); the other cases are comparator evidence. Uncached CPU stores are one
+transfer each, so partial stores (SWL, SWR, SDL, SDR) apply their byte mask,
+while ares splits them into byte and halfword writes. Data and instruction
+cache writebacks write their whole line, at writeback and not at the cached
+store. SP and SI DMA write whole beats. An MI repeat write is one transfer per
+doubleword, the last possibly partial. PI DMA writes one byte at a time, as
+ares does, so a halfword it writes keeps bit 1 clear and bit 0 at its odd
+byte's LSB. Test writes (`record_test_write`) and direct program loads are
+host input and leave hidden RDRAM unchanged. MI EBUS test mode reads and
+writes the ninth bits directly; MI_MODE writes with an EBUS bit still stop
+as unsupported.
 
 #### Direct cartridge snapshot
 

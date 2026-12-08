@@ -16,6 +16,7 @@ mod diagnostic;
 mod dp;
 mod execution;
 mod flash;
+mod hidden_rdram;
 mod icache;
 mod integer_ir;
 mod ipl2_checksum;
