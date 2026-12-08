@@ -11,6 +11,12 @@ pub(crate) const EEPROM_4K_BYTES: usize = 512;
 pub(crate) const EEPROM_16K_BYTES: usize = 2048;
 pub(crate) const SRAM_BYTES: usize = 32 * 1024;
 
+#[derive(Clone)]
+pub(crate) enum ParallelSave {
+    Sram(Box<[u8; SRAM_BYTES]>),
+    Flash(Box<crate::flash::Flash>),
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CartridgeImageError {
     TruncatedBootArea,

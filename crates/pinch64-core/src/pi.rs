@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{
-    CartridgeImage, GuestTime, PhysicalAddress, cartridge::SRAM_BYTES, machine::RDRAM_ROW_BYTES,
+    CartridgeImage, GuestTime, PhysicalAddress,
+    cartridge::{ParallelSave, SRAM_BYTES},
+    flash::Flash,
+    machine::RDRAM_ROW_BYTES,
 };
 use sha2::{Digest, Sha256};
 use std::ops::Range;
@@ -78,6 +81,8 @@ enum DmaKind {
     RomToRdram = 0,
     SramToRdram = 1,
     RdramToSram = 2,
+    FlashToRdram = 3,
+    RdramToFlash = 4,
 }
 
 #[derive(Clone, Copy)]
@@ -156,6 +161,10 @@ impl Pi {
         self.interrupt
     }
 
+    pub(crate) fn dma_idle(&self) -> bool {
+        self.pending.is_none()
+    }
+
     fn offset(physical: PhysicalAddress) -> Option<u32> {
         let address = physical.0;
         if !(0x0460_0000..=0x046f_ffff).contains(&address) || !address.is_multiple_of(4) {
@@ -188,14 +197,14 @@ impl Pi {
         time: GuestTime,
         ram_bytes: usize,
         cartridge: &CartridgeImage,
-        has_sram: bool,
+        save: Option<&ParallelSave>,
     ) -> bool {
         let Some(offset @ (0x00 | 0x04 | 0x08 | 0x0c | 0x10 | 0x14..=0x30)) =
             Self::offset(physical)
         else {
             return false;
         };
-        if offset == 0x08 && !has_sram {
+        if offset == 0x08 && save.is_none() {
             return false;
         }
         if self.pending.is_some() && offset != 0x10 {
@@ -208,26 +217,39 @@ impl Pi {
             0x08 | 0x0c => {
                 let length = (word & 0x00ff_ffff) + 1;
                 let buffer = DmaBuffer::plan(length, self.dram, BUFFER_BYTES, true);
-                let kind = if offset == 0x08 {
-                    DmaKind::RdramToSram
-                } else if has_sram && sram_range(self.cart, 2).is_some() {
-                    DmaKind::SramToRdram
-                } else {
-                    DmaKind::RomToRdram
+                let kind = match (offset, save) {
+                    (0x08, Some(ParallelSave::Sram(_))) => DmaKind::RdramToSram,
+                    (0x08, Some(ParallelSave::Flash(_))) => DmaKind::RdramToFlash,
+                    (_, Some(ParallelSave::Sram(_))) if sram_range(self.cart, 2).is_some() => {
+                        DmaKind::SramToRdram
+                    }
+                    (_, Some(ParallelSave::Flash(_))) if Flash::offset(self.cart).is_some() => {
+                        DmaKind::FlashToRdram
+                    }
+                    _ => DmaKind::RomToRdram,
                 };
-                let valid_cartridge_range = if kind == DmaKind::RomToRdram {
-                    cartridge
+                let valid_cartridge_range = match (kind, save) {
+                    (DmaKind::RomToRdram, _) => cartridge
                         .read_bytes(
                             PhysicalAddress(self.cart),
                             length.next_multiple_of(2) as usize,
                         )
-                        .is_some()
-                } else {
-                    self.dram.is_multiple_of(8)
-                        && length.is_multiple_of(2)
-                        && sram_range(self.cart, length as usize).is_some()
+                        .is_some(),
+                    (DmaKind::SramToRdram | DmaKind::RdramToSram, _) => {
+                        sram_range(self.cart, length as usize).is_some()
+                    }
+                    (DmaKind::FlashToRdram, Some(ParallelSave::Flash(flash))) => {
+                        let page_bytes = 1 << (self.domains[6] + 2);
+                        flash.can_read_dma(self.cart, length as usize, page_bytes)
+                    }
+                    (DmaKind::RdramToFlash, Some(ParallelSave::Flash(flash))) => {
+                        flash.can_write_dma(self.cart, length as usize)
+                    }
+                    _ => unreachable!("PI selected a flash transfer without FlashRAM"),
                 };
-                if self.dram as usize >= ram_bytes
+                let aligned_save = self.dram.is_multiple_of(8) && length.is_multiple_of(2);
+                if (kind != DmaKind::RomToRdram && !aligned_save)
+                    || self.dram as usize >= ram_bytes
                     || buffer.destination_end(self.dram, length) as usize > ram_bytes
                     || !valid_cartridge_range
                 {
@@ -265,8 +287,11 @@ impl Pi {
         time: GuestTime,
         ram: &mut [u8],
         cartridge: &CartridgeImage,
-        sram: Option<&mut [u8; SRAM_BYTES]>,
+        mut save: Option<&mut ParallelSave>,
     ) {
+        if let Some(ParallelSave::Flash(flash)) = save.as_deref_mut() {
+            flash.advance(time);
+        }
         let Some(mut transfer) = self.pending else {
             return;
         };
@@ -277,15 +302,14 @@ impl Pi {
         let start = self.dram as usize;
         let length = transfer.buffer.published as usize;
         let ram_bytes = &mut ram[start..start + length];
-        match transfer.kind {
-            DmaKind::RomToRdram => {
+        match (transfer.kind, save) {
+            (DmaKind::RomToRdram, _) => {
                 let bytes = cartridge
                     .read_bytes(PhysicalAddress(self.cart), transfer.buffer.fetched as usize)
                     .expect("validated PI ROM source");
                 ram_bytes.copy_from_slice(&bytes[..length]);
             }
-            DmaKind::SramToRdram | DmaKind::RdramToSram => {
-                let sram = sram.expect("validated PI SRAM device");
+            (DmaKind::SramToRdram | DmaKind::RdramToSram, Some(ParallelSave::Sram(sram))) => {
                 let window = sram_range(self.cart, length).expect("validated PI SRAM range");
                 if transfer.kind == DmaKind::SramToRdram {
                     ram_bytes.copy_from_slice(&sram[window]);
@@ -293,6 +317,13 @@ impl Pi {
                     sram[window].copy_from_slice(ram_bytes);
                 }
             }
+            (DmaKind::FlashToRdram, Some(ParallelSave::Flash(flash))) => {
+                ram_bytes.copy_from_slice(flash.read_dma(self.cart, length));
+            }
+            (DmaKind::RdramToFlash, Some(ParallelSave::Flash(flash))) => {
+                flash.write_dma(self.cart, ram_bytes);
+            }
+            _ => unreachable!("pending PI transfer retains its selected cartridge device"),
         }
         let capacity = next_buffer_capacity(self.dram);
         let misalignment = self.dram & 7;
@@ -300,7 +331,7 @@ impl Pi {
         self.cart += transfer.buffer.fetched;
         transfer.remaining = transfer.remaining.saturating_sub(transfer.buffer.fetched);
         if transfer.remaining == 0 {
-            if transfer.kind != DmaKind::RdramToSram {
+            if !matches!(transfer.kind, DmaKind::RdramToSram | DmaKind::RdramToFlash) {
                 self.write_length = if transfer.buffer.fetched <= 8 {
                     0x7f - misalignment as u8
                 } else {

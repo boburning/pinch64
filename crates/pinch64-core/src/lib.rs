@@ -14,6 +14,7 @@ mod cop1;
 mod dcache;
 mod diagnostic;
 mod execution;
+mod flash;
 mod icache;
 mod ipl2_checksum;
 mod m1;
