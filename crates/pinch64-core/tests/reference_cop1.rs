@@ -343,7 +343,7 @@ fn disabled_cop1_move_is_precise_in_a_delay_slot_and_retries_after_eret() {
     });
     assert_eq!(resumed.run.exit, ExecutionExit::ReachedPc);
     assert_eq!(resumed.run.retired, 11);
-    assert_eq!(resumed.ir_retired, 10); // ERET remains reference.
+    assert_eq!(resumed.ir_retired, 11);
     assert_eq!(mixed.state_digest(), machine.state_digest());
     let cpu = mixed.observe_cpu();
     assert_eq!(cpu.register(9), Some(0xffff_ffff_9000_002c)); // BD, CE=1, CpU=11

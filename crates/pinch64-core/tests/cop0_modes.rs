@@ -496,6 +496,56 @@ fn cp0_gate_checks_cu0_before_operands_and_wide_moves() {
 }
 
 #[test]
+fn eret_preserves_the_live_cop0_usability_check() {
+    const CU0: u32 = 1 << 28;
+    for word in [0x4200_0018, 0x43ff_ffd8] {
+        let pc = 0x4000;
+        let mut reference = load(USER, pc, true, &[word]);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+        let result = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(result.run, run(&mut reference, 1));
+        assert_eq!(
+            result.run,
+            RunReport {
+                exit: ExecutionExit::Cop0UnusableDelivered,
+                retired: 0,
+            }
+        );
+        assert_eq!(result.ir_retired, 0);
+        assert_eq!(mixed.state_digest(), reference.state_digest());
+        assert_eq!(mixed.observe_cpu().pc, GENERAL);
+        assert_eq!(run(&mut mixed, 3).retired, 3);
+        assert_eq!(mixed.observe_cpu().register(3), Some(0x2c));
+        assert_eq!(mixed.observe_cpu().register(4), Some(pc));
+        assert_eq!(mixed.observe_cpu().register(5), Some(u64::from(USER | 2)));
+
+        // EPC was set to the user entry by setup. Explicitly usable COP0
+        // redirects there in one retirement and never fetches its successor.
+        let mut enabled = load(USER | CU0, pc, true, &[word, 0xffff_ffff]);
+        let result = enabled.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(
+            result.run,
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 1
+            }
+        );
+        assert_eq!(result.ir_retired, 1);
+        assert_eq!(enabled.observe_cpu().pc, VirtualAddress(pc));
+        assert_eq!(enabled.observe_cpu().delay_slot, None);
+    }
+}
+
+#[test]
 fn exception_handler_can_update_epc_and_eret_restores_user_mode() {
     let mut machine = load(USER, 0x4000, true, &[0x0000_000c, 0x4002_6000]);
     for (offset, word) in [

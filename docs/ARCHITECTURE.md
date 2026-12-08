@@ -2062,6 +2062,8 @@ COP0 moves through MFC0, DMFC0, MTC0 and DMTC0 use the current register
 state and guest clock before retirement. Cause reads include live interrupt
 inputs. Accepted writes capture the full GPR source in the transfer latch.
 Both execution paths use the same width, privilege and register rules.
+ERET uses the same exception-return effect in both paths, including
+ErrorEPC precedence, live privilege and LLBit clearing.
 
 COP1 ADD, SUB, MUL and DIV at both precisions use the same arithmetic,
 register views, rounding, FCSR effects and precise floating-point exception
