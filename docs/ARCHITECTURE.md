@@ -278,10 +278,22 @@ translation maps a valid page into the same physical bus used by KSEG0 and
 KSEG1, with stores requiring D. Direct aliases retain priority. Valid
 cached mappings, multiple matches, unsupported masks, and indexed
 reads of uninitialized entries stop at the unsupported boundary. Hardware
-reset contents, Random, Wired, TLBWR and 64-bit virtual addressing remain
-outside this profile.
+reset entry contents and 64-bit virtual addressing remain outside this
+profile.
 See NEC VR4300 U10504EJ7V0UM00 §5.3–5.4 and the
 [pinned VR4300 TLB tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/mod.rs).
+
+Random starts at 31 and descends by one per retirement, wrapping to 31
+after it equals Wired, with six-bit arithmetic. Writes to Random are
+ignored. Wired starts at zero and retains six bits. A Wired write takes
+effect for Random after the following retirement, resetting the counter
+to 31. This nominal reference behavior follows the
+[pinned VR4300 Random cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs).
+TLBWR uses the pre-instruction Random position and the TLBWI installation
+rules. Random positions above 31 stop before TLBWR has any effect.
+The manual and existing interpreter differ on bit 5 of the selection
+when Wired exceeds 31. There is no qualification for this case or for
+cycle-level TLB hazards.
 
 In the BEV-clear profile, a first TLB miss selects the 32-bit refill vector
 at `0xFFFFFFFF80000000`. Invalid and modification faults and a miss under
@@ -297,12 +309,13 @@ their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and
 §6.4.8 and the [pinned exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v6` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v7` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC (u64), Count offset
 (u32), Compare (u32), WatchLo (u32), WatchHi (one byte), HI (u64) and LO
 (u64), all big-endian. The offset is relative to the low
-32 bits of floor(retired / 2). The TLB follows with Index (u32), then the
-staged entry in EntryHi, EntryLo0, EntryLo1 and PageMask order (BE u64
+32 bits of floor(retired / 2). The TLB follows with Index (u32), Random,
+Wired and any pending Wired value (one byte each, pending absent as ff),
+then the staged entry in EntryHi, EntryLo0, EntryLo1 and PageMask order (BE u64
 and three BE u32s). Each slot in index order has a one-byte presence flag
 and, if present, the entry in the same order. Context and XContext follow
 as two BE u64s.
@@ -400,7 +413,7 @@ and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
 SP local memory, scalar and vector state, and any pending branch. The fingerprint
 uses the kernel test field order with 4 MiB of RAM and tag
-`pinch64/cartridge-test-state/v12` plus a zero byte. It appends the
+`pinch64/cartridge-test-state/v13` plus a zero byte. It appends the
 canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM
 and IMEM in guest byte order, RSP PC (BE u16), SP_STATUS (one byte), the 32
 scalar registers (BE u32s), a one-byte pending-slot flag and, if pending, the

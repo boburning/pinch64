@@ -42,16 +42,47 @@ impl Entry {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(crate) struct Tlb {
     index: u32,
+    random: u8,
+    wired: u8,
+    pending_wired: Option<u8>,
+    // A write during the current instruction becomes pending at retirement.
+    current_wired_write: Option<u8>,
     staging: Entry,
     // Hardware reset entry contents are undefined. Track entries installed by
     // the guest in the direct profile without assigning artificial VPNs.
     entries: [Option<Entry>; 32],
 }
 
+impl Default for Tlb {
+    fn default() -> Self {
+        Self {
+            index: 0,
+            random: 31,
+            wired: 0,
+            pending_wired: None,
+            current_wired_write: None,
+            staging: Entry::default(),
+            entries: [None; 32],
+        }
+    }
+}
+
 impl Tlb {
+    pub(crate) fn advance(&mut self) {
+        if let Some(wired) = self.pending_wired.take() {
+            self.wired = wired;
+            self.random = 31;
+        } else if self.random == self.wired {
+            self.random = 31;
+        } else {
+            self.random = self.random.wrapping_sub(1) & 63;
+        }
+        self.pending_wired = self.current_wired_write.take();
+    }
+
     pub(crate) fn entry_hi(&self) -> u64 {
         self.staging.hi
     }
@@ -63,9 +94,11 @@ impl Tlb {
     pub(crate) fn read_word(&self, register: u32) -> Option<u32> {
         match register {
             0 => Some(self.index),
+            1 => Some(u32::from(self.random)),
             2 => Some(self.staging.lo[0]),
             3 => Some(self.staging.lo[1]),
             5 => Some(self.staging.page_mask),
+            6 => Some(u32::from(self.wired)),
             10 => Some(self.staging.hi as u32),
             _ => None,
         }
@@ -75,9 +108,11 @@ impl Tlb {
         let word = source as u32;
         match register {
             0 => self.index = word & INDEX,
+            1 => {} // Random is read only.
             2 => self.staging.lo[0] = word & STAGED_ENTRY_LO,
             3 => self.staging.lo[1] = word & STAGED_ENTRY_LO,
             5 => self.staging.page_mask = word & PAGE_MASK,
+            6 => self.current_wired_write = Some(word as u8 & 63),
             // EntryHi takes the register's region and VPN bits even on MTC0.
             10 => self.staging.hi = source & (ENTRY_HI_VPN | ASID),
             _ => return false,
@@ -94,7 +129,18 @@ impl Tlb {
                 };
                 self.staging = entry;
             }
-            0x4200_0002 => {
+            0x4200_0002 | 0x4200_0006 => {
+                let index = if instruction == 0x4200_0006 {
+                    // Register behavior above 31 is documented separately
+                    // from selection of an installed entry in that case.
+                    let random = usize::from(self.random);
+                    if random >= self.entries.len() {
+                        return false;
+                    }
+                    random
+                } else {
+                    index
+                };
                 let mut entry = self.staging;
                 if !matches!(
                     entry.page_mask,
@@ -168,6 +214,9 @@ impl Tlb {
 
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
         hash.update(self.index.to_be_bytes());
+        // The current instruction's write has advanced into pending_wired at
+        // every externally observable boundary. An absent pending write is ff.
+        hash.update([self.random, self.wired, self.pending_wired.unwrap_or(0xff)]);
         self.staging.hash(hash);
         for entry in self.entries {
             match entry {

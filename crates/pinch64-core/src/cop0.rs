@@ -132,6 +132,7 @@ impl Cop0 {
     }
 
     pub(crate) fn advance(&mut self, time: GuestTime) {
+        self.tlb.advance();
         if time.retired().is_multiple_of(2) && self.count(time) == self.compare {
             self.cause |= Self::TIMER_PENDING;
         }
