@@ -21,7 +21,7 @@
   "json",
   "--render"
  ],
- "summary": "Finished in 3.22s. Base: Failed 14 of 4601 tests (99% success rate)",
+ "summary": "Finished in 3.21s. Base: Failed 0 of 4607 tests (100% success rate)",
  "tests": [
   {
    "name": "StartupTest",
@@ -1658,8 +1658,7 @@
   },
   {
    "name": "cache: Read cached vs uncached",
-   "status": "blocked",
-   "stop": "unsupported_address: Store at 0xFFFFFFFFA021F784 (PC 0xFFFFFFFF80105994)"
+   "status": "pass"
   },
   {
    "name": "data cache: Write back (Using LB 8kb+15 later)",
@@ -1765,7 +1764,7 @@
   {
    "name": "cache: Cache write unused bits",
    "status": "blocked",
-   "stop": "unsupported_instruction: word 0xBC490000 (PC 0xFFFFFFFF80119A08)"
+   "stop": "unsupported_instruction: word 0xBC490000 (PC 0xFFFFFFFF801199E0)"
   },
   {
    "name": "cache: IndexStoreTag-dirty line is not written back",
@@ -2526,8 +2525,7 @@
   },
   {
    "name": "RE user mode LL/LLD/SC/SCD: swap + link (LLAddr ignored)",
-   "status": "blocked",
-   "stop": "unsupported_address: Load at 0x0000000000023200 (PC 0x0000000000020008)"
+   "status": "pass"
   },
   {
    "name": "RE dcache single-pass: fill(RE=1) then writeback(RE=0)",
@@ -2649,7 +2647,7 @@
   {
    "name": "BEQ: Within delay slot of J, but not taken",
    "status": "blocked",
-   "stop": "unsupported_instruction: word 0x10800008 (PC 0xFFFFFFFF801B4014)"
+   "stop": "unsupported_instruction: word 0x10800008 (PC 0xFFFFFFFF801B400C)"
   },
   {
    "name": "BGEZAL: Not taken",
@@ -2674,7 +2672,7 @@
   {
    "name": "BGEZAL: Within delay slot of J, but not taken",
    "status": "blocked",
-   "stop": "unsupported_instruction: word 0x04910008 (PC 0xFFFFFFFF801B12B0)"
+   "stop": "unsupported_instruction: word 0x04910008 (PC 0xFFFFFFFF801B12E0)"
   },
   {
    "name": "J: Within delay slot of another J",
@@ -3968,13 +3966,11 @@
   },
   {
    "name": "PageMask after TLBWI/TLBR",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0x42000002 (PC 0xFFFFFFFF801917F8)"
+   "status": "pass"
   },
   {
    "name": "EntryLo0/1/Hi after TLBWI/TLBR",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0x42000002 (PC 0xFFFFFFFF8019501C)"
+   "status": "pass"
   },
   {
    "name": "TLB: Use and test, match via global (0)",
@@ -4124,13 +4120,11 @@
   },
   {
    "name": "Loads from 32 bit address uncached (0xA0xxxxxxxx) while using 64 bit addressing mode",
-   "status": "blocked",
-   "stop": "unsupported_address: Load at 0xFFFFFFFFA020C850 (PC 0xFFFFFFFF801089D4)"
+   "status": "pass"
   },
   {
    "name": "Loads from 64 bit address (0x90xxxxxx_xxxxxxxx) while using 64 bit addressing mode",
-   "status": "blocked",
-   "stop": "unsupported_address: Load at 0x900000000020C850 (PC 0xFFFFFFFF8010B9EC)"
+   "status": "pass"
   },
   {
    "name": "Loads from 64 bit address (0x98xxxxxx_xxxxxxxx) while using 64 bit addressing mode",
@@ -4159,65 +4153,7 @@
   },
   {
    "name": "LW TLB Miss or Address Exception (64 bit addressing mode)",
-   "status": "fail",
-   "failures": [
-    {
-     "input": "(false, fffffffffb)",
-     "message": "a == b expected, but a=0x0 b=0xffffffe000. EntryHi"
-    },
-    {
-     "input": "(false, 1000020fff4)",
-     "message": "a == b expected, but a=0x0 b=0x20e000. EntryHi"
-    },
-    {
-     "input": "(false, 1000020fff5)",
-     "message": "a == b expected, but a=0x0 b=0x20e000. EntryHi"
-    },
-    {
-     "input": "(false, 4000000000000001)",
-     "message": "a == b expected, but a=0x0 b=0x4000000000000000. EntryHi"
-    },
-    {
-     "input": "(false, 400000fffffffffb)",
-     "message": "a == b expected, but a=0x0 b=0x400000ffffffe000. EntryHi"
-    },
-    {
-     "input": "(false, 400001000020fff4)",
-     "message": "a == b expected, but a=0x0 b=0x400000000020e000. EntryHi"
-    },
-    {
-     "input": "(false, c000000000000001)",
-     "message": "a == b expected, but a=0x0 b=0xc000000000000000. EntryHi"
-    },
-    {
-     "input": "(false, c00000ff7ffffffb)",
-     "message": "a == b expected, but a=0x0 b=0xc00000ff7fffe000. EntryHi"
-    },
-    {
-     "input": "(false, c00000ff80000000)",
-     "message": "a == b expected, but a=0x0 b=0xc00000ff80000000. EntryHi"
-    },
-    {
-     "input": "(false, c00000fff0000000)",
-     "message": "a == b expected, but a=0x0 b=0xc00000fff0000000. EntryHi"
-    },
-    {
-     "input": "(false, c00000fff0000004)",
-     "message": "a == b expected, but a=0x0 b=0xc00000fff0000000. EntryHi"
-    },
-    {
-     "input": "(false, c00000fff0000005)",
-     "message": "a == b expected, but a=0x0 b=0xc00000fff0000000. EntryHi"
-    },
-    {
-     "input": "(false, c00000fffffffff4)",
-     "message": "a == b expected, but a=0x0 b=0xc00000ffffffe000. EntryHi"
-    },
-    {
-     "input": "(false, c00001000020fff4)",
-     "message": "a == b expected, but a=0x0 b=0xc00000000020e000. EntryHi"
-    }
-   ]
+   "status": "pass"
   },
   {
    "name": "TLB: Expect TLB miss on R mismatch (64 bit addressing mode)",

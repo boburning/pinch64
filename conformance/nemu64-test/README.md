@@ -4,8 +4,9 @@
 hardware test ROM for the CPU, COP0/COP1, TLB, caches, RSP, RDP and the
 memory-mapped interfaces. Pinch64 runs the whole ROM as one headless session,
 and [`baseline.json`](baseline.json) records the per-test result. Every test
-the ROM starts or skips has its own entry, in ROM order. A mechanism Pinch64 does not model yet shows up as a
-`blocked` test or a `fail`, so gaps are visible.
+the ROM starts or skips has its own entry, in ROM order. A mechanism Pinch64
+does not model yet shows up as a `blocked` test or a `fail`, so gaps are
+visible.
 
 ## What is tracked
 
@@ -20,8 +21,8 @@ Some names belong to more than one test, so a repeated name also carries
 `occurrence` (2 for the second test with that name).
 
 - `pass`: the test ran and reported no failure.
-- `fail`: the test ran and reported a failure. `failures[]` lists the input and the ROM's message for each failure, and `kind` when the failure was an exception.
-- `blocked`: Pinch64 stopped inside the test, with an unsupported exit or no summary within the field budget. `stop` gives the halt kind, detail and guest PC. The ROM never ran the test to completion, so the result says nothing about its expectations.
+- `fail`: the test ran and reported a failure. `failures[]` lists the input and the ROM's message for each failure, including any continuation lines, and `kind` when the failure was an exception.
+- `blocked`: the test was skipped because Pinch64 stopped inside a test with this name, with an unsupported exit or no summary within the field budget. `stop` gives the halt kind, detail and guest PC. The ROM never ran the test to completion, so the result says nothing about its expectations. When two tests share a name, both are skipped and both carry the stop, although only one of them caused it.
 
 The ROM's summary counts its own checks (parameterized inputs count
 separately). It does not count blocked tests, because they were skipped. The
@@ -52,7 +53,7 @@ Requirements: the nemu64-test toolchain (the nightly pinned in its
 `rust-toolchain.toml`, with `rust-src`), and `nust64` 0.4.1 on `PATH`
 (`cargo +stable install nust64 --version 0.4.1 --locked`). You also need a
 Vulkan device; lavapipe works. Each round takes about 30 seconds on a cloud
-container, and the walk on 1c4d55e took 36 rounds.
+container, and the walk on 67ca77b took 30 rounds.
 
 ```sh
 git clone https://github.com/thelemmy/nemu64-test /tmp/nemu64-test
@@ -63,16 +64,19 @@ python3 -I conformance/nemu64-test/walk.py /tmp/nemu64-test target/release/pinch
 diff conformance/nemu64-test/baseline.json /tmp/nemu64-walk/baseline.json
 ```
 
-The walk also writes the ROM's full text to `output.txt`. When a change moves
+The walk also writes the ROM's full text to `output.txt` and the stops found
+so far to `skips.json`. `--resume` starts from that `skips.json`, so an
+interrupted walk can continue, and a finished one can be parsed again in one
+round. When a change moves
 a test out of `blocked` or `fail`, refresh `baseline.json` in the same PR and
 say why in the PR description. A test moving the other way is a regression.
 
 ## Current result
 
-The walk ran on `main` at `1c4d55e`:
+The walk ran on `main` at `67ca77b`:
 
-- 1,004 tests pass, 1 fails, and 35 are blocked: 1,040 entries, in which seven names appear twice.
-- The ROM reports `Failed 14 of 4601 tests`. All 14 failed checks are inputs of `LW TLB Miss or Address Exception (64 bit addressing mode)`. Their EntryHi reads 0 where the ROM expects the faulting VPN2.
+- 1,011 tests pass, none fail, and 29 are blocked. That is 1,040 entries, in which seven names appear twice.
+- The ROM reports `Failed 0 of 4607 tests`. Every test that runs passes, so the gaps are all in the blocked list.
 
 The blocked tests, grouped by the stop:
 
@@ -83,11 +87,8 @@ The blocked tests, grouped by the stop:
 | MI Repeat mode stores | `MI Repeat: SB`, `SH`, `SW`, `Wrap2KiB` |
 | PIF RAM CPU loads at 0x1FC007C0 | `pifram: SW`, `LB`, `LH` |
 | RDRAM register aperture loads at 0x03F00000 | `rdram-regs: Read 0x00`, `Read more` |
-| `TLBWI` (0x42000002) in these tests | `PageMask after TLBWI/TLBR`, `EntryLo0/1/Hi after TLBWI/TLBR` |
-| 64-bit addressing-mode loads through 0xA0... and 0x9000... | 3 `Loads from ...` tests: 32-bit uncached and 64-bit XKPHYS in 64-bit mode, and the XKPHYS limits |
-| Uncached KSEG1 store at 0xA021F784 in the cache test | `cache: Read cached vs uncached` |
+| XKPHYS load at the top of the 32-bit physical range (0x900000007FFFFFF8) | `Loads from 64 bit address (0x90xxxxxx_xxxxxxxx) (limits)` |
 | CPU store to the PIF boot ROM at 0x1FC00000 | `cart-writing: Write32 (outside of ROM), Read32` |
-| User-mode reverse-endian LL/SC | `RE user mode LL/LLD/SC/SCD: swap + link (LLAddr ignored)` |
 
 `baseline.json` gives each stop's exact detail and PC.
 

@@ -61,7 +61,9 @@ def describe(report, fields):
 
 
 # What follows `Test 'NAME'` in the ROM's three failure reports
-# (src/tests/mod.rs): optional arguments, then the kind of failure.
+# (src/tests/mod.rs): optional arguments, then the kind of failure. The
+# arguments are matched greedily, so a message containing `' failed: ` would
+# be split at the wrong place; no message in the pinned source does that.
 FAILURE = re.compile(
     r"(?: with '(?P<input>.*)'| with unknown arguments)?"
     r" failed(?: with (?P<exception>(?:unknown )?exception))?: (?P<message>.*)"
@@ -78,7 +80,15 @@ def results(output, skips):
     """
     tests, current, failed = [], None, 0
     seen = {}
+    # The message of the report being read. The ROM ends each report with a
+    # blank line, so lines before it continue a multi-line message.
+    message = None
     for line in output.splitlines():
+        if message is not None:
+            if line:
+                message["message"] += "\n" + line
+                continue
+            message = None
         started = re.fullmatch(r"(Running|Skipping) (.*)\.\.\.", line)
         if started:
             name = started[2]
@@ -102,9 +112,12 @@ def results(output, skips):
             if match["exception"]:
                 failure["kind"] = match["exception"]
             current.setdefault("failures", []).append(failure)
+            message = failure
             failed += 1
-    summary = re.search(r"Failed (\d+) of", output)
-    if failed != (int(summary[1]) if summary else 0):
+    # One `Failed N of M` per enabled category, all on the summary line.
+    summary = re.search(r"^Finished in .*$", output, re.M)
+    reported = sum(int(n) for n in re.findall(r"Failed (\d+) of", summary[0])) if summary else 0
+    if failed != reported:
         sys.exit(f"parsed {failed} failure reports, but the ROM's summary disagrees")
     return tests
 
@@ -116,6 +129,10 @@ def main():
     parser.add_argument("out_dir")
     parser.add_argument("--fields", type=int, default=6000)
     parser.add_argument("--no-render", dest="render", action="store_false")
+    parser.add_argument(
+        "--resume", action="store_true",
+        help="start from the skips recorded in OUT_DIR/skips.json",
+    )
     args = parser.parse_args()
 
     revision = subprocess.run(
@@ -125,7 +142,12 @@ def main():
     if revision != REVISION:
         sys.exit(f"{args.nemu_dir} is at {revision}, not the pinned {REVISION}")
 
+    os.makedirs(args.out_dir, exist_ok=True)
+    skips_path = os.path.join(args.out_dir, "skips.json")
     skips = {}
+    if args.resume:
+        with open(skips_path) as file:
+            skips = json.load(file)
     while True:
         command, report = run_rom(args, skips)
         output = report["is_viewer"]["output"]
@@ -142,7 +164,12 @@ def main():
         if not started or started[-1][0] != "Running":
             sys.exit("the stop cannot be attributed to a test")
         skips[started[-1][1]] = describe(report, args.fields)
+        with open(skips_path, "w") as file:
+            json.dump(skips, file, indent=1)
 
+    # Keep the evidence even if parsing it stops the walk.
+    with open(os.path.join(args.out_dir, "output.txt"), "w") as file:
+        file.write(output)
     summary = re.search(r"^Finished in .*$", output, re.M)[0]
     patch = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skip.patch")
     baseline = {
@@ -159,12 +186,9 @@ def main():
         "summary": summary,
         "tests": results(output, skips),
     }
-    os.makedirs(args.out_dir, exist_ok=True)
     with open(os.path.join(args.out_dir, "baseline.json"), "w") as file:
         json.dump(baseline, file, indent=1)
         file.write("\n")
-    with open(os.path.join(args.out_dir, "output.txt"), "w") as file:
-        file.write(output)
     counts = {}
     for test in baseline["tests"]:
         counts[test["status"]] = counts.get(test["status"], 0) + 1
