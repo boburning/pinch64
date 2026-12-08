@@ -988,6 +988,18 @@ ROM store retains its cursor across a read of these open-bus windows.
 Byte and halfword loads use the same PI halfword alignment and CPU lane
 selection as ROM loads. EEPROM uses Joybus independently.
 
+The same idle PIO read rule applies when both halfwords of a CPU data
+access are beyond the mounted ROM image in Domain 1, outside the
+IS-Viewer window. This models the image's decoded bytes and unpopulated
+space. Physical cartridge mirroring remains unqualified. The upper
+PI aperture `0x1fd00000–0x1fffffff` also uses the same data-port open
+bus. A CPU store there drives the PI write latch and then expires without
+a device effect, or a covered PIO read consumes the latch first. This
+lets guest software probe for absent flashcarts. PIF addresses, ROM
+fetch, partial ROM words and DMA coverage use their existing rules.
+See [N64brew Memory Map rev. 5763](https://n64brew.dev/wiki/Memory_map?oldid=5763)
+and [libdragon flashcart detection](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/usb.c#L480-L547).
+
 A launch may attach an IS-Viewer 64 development board before the first
 retired instruction when the ROM ends at or before `0x13FF0000`. The board
 answers the PI window `0x13FF0000–0x13FFFFFF` with 64 KiB of RAM, using
