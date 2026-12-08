@@ -299,6 +299,11 @@ VR4300 U10504EJ7V0UM00 §6.4.10–11 and §6.4.14.
 Reserved primary, SPECIAL, REGIMM and COP0 selectors in the COP0-enabled
 profiles deliver Cause.RI at the general vector. The exit includes the
 attempted word and preserves the existing EPC, BD and EXL behavior.
+Ordinary RI, syscall, breakpoint, trap and overflow entries clear
+Cause.CE. The [pinned CPU exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/mod.rs),
+[trap probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/traps/mod.rs#L181)
+and [overflow probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/overflow_exception/mod.rs)
+observe CE=0 after an earlier COP2 unusable exception set CE=2.
 In COP0's CO space, function 0x10 (obsolete RFE) delivers RI. The other
 unallocated CO functions retire without changing the TLB. CO operands
 in bits 24:6 are ignored. Covered TLB commands still enforce their
@@ -521,8 +526,12 @@ bits for interrupt controls in this profile. Between instructions, after
 caller event/PC/budget stops are evaluated, IE with both EXL and ERL clear
 and an unmasked pending Cause bit delivers `InterruptDelivered` at the general
 vector without attempting the next instruction. A pending delay slot
-records its branch in EPC and sets BD. Entry keeps the pending bits for
-the handler to acknowledge through Cause or Compare. Executable bootstrap
+records its branch in EPC and sets BD. Delivery clears Cause.CE and
+keeps the pending bits for the handler to acknowledge through Cause or
+Compare. An interrupt level alone preserves CE. This follows the
+[pinned software interrupt cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/mod.rs#L345)
+and [Compare signaling probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/compare.rs#L35-L61).
+Executable bootstrap
 vectors require the supplied diagnostic ROM described below. Pipeline
 timing and simultaneous hardware exceptions remain outside this profile.
 
