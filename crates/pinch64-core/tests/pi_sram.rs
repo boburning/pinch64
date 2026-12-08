@@ -14,6 +14,7 @@ const REQUEST: u64 = 16;
 const FIRST_VISIBLE: u64 = 525;
 const COMPLETE: u64 = 585;
 const SRAM_BYTES: usize = 32 * 1024;
+const BANKED_SRAM_BYTES: usize = 3 * SRAM_BYTES;
 
 // Domain 2 uses LAT=5, PWD=2, PGS=5 (128-byte pages), RLS=1. The
 // first 128 bytes cost (20 + 64*5) RCP clocks and the last eight cost
@@ -81,6 +82,125 @@ fn load_sram(words: &[u32], initial: u8) -> Machine {
     .unwrap()
 }
 
+fn banked_rom(words: &[u32]) -> Vec<u8> {
+    let mut bytes = image(words).bytes().to_vec();
+    bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x40]);
+    bytes
+}
+
+#[test]
+fn banked_sram_dma_keeps_independent_windows_and_replays_a_pending_write() {
+    // Pinned ares and SummerCart64 select banks at physical 08000000,
+    // 08040000 and 08080000. Each bank has the established 32 KiB aperture.
+    let mut program = Vec::new();
+    let mut pending_at = 0;
+    for bank in 0..3 {
+        let mut write = WRITE;
+        write[1] = 0x3c11_0800 | ((bank as u32) << 2); // lui s1, selected PI bank
+        write[11] = 0x3408_0000 | (0x500 + ((bank as u32) << 9)); // ori t0, source $500/$700/$900
+        let start = program.len();
+        program.extend(write);
+        if bank == 1 {
+            pending_at = program.len() as u64;
+        }
+        program.resize(start + COMPLETE as usize, 0);
+        program.extend([
+            0x3408_0002,                        // ori t0, zero, 2
+            0xae08_0010,                        // sw t0, PI_STATUS, acknowledge
+            0x3408_1000 | ((bank as u32) << 9), // ori t0, destination at $1000 + bank*$200
+            0xae08_0000,                        // sw t0, PI_DRAM_ADDR
+            0xae11_0004,                        // sw s1, PI_CART_ADDR
+            0x3408_0087,                        // ori t0, zero, 135
+            0xae08_000c,                        // sw t0, PI_WR_LEN (cartridge to RDRAM)
+        ]);
+        let deadline = program.len() as u64 - REQUEST + COMPLETE;
+        program.resize(deadline as usize, 0);
+    }
+    let finish = program.len() as u64;
+    let mut image_bytes = banked_rom(&program);
+    for chunk in image_bytes.as_chunks_mut::<4>().0 {
+        chunk.reverse();
+    }
+    let image = CartridgeImage::from_bytes(image_bytes).unwrap();
+    let mut machine = Machine::load_cartridge_test_program(image, ENTRY).unwrap();
+    assert!(machine.cartridge_sram().is_none());
+    let initial = machine.cartridge_sram_bytes().unwrap();
+    assert_eq!(initial.len(), BANKED_SRAM_BYTES);
+    assert!(initial.iter().all(|&byte| byte == 0xff));
+    for (bank, address) in [0x500, 0x700, 0x900].into_iter().enumerate() {
+        for offset in 0..LENGTH {
+            machine
+                .record_test_write(PhysicalAddress(address + offset as u32), 0xa1 + bank as u8)
+                .unwrap();
+        }
+    }
+    run(&mut machine, pending_at);
+    let mid = machine.cartridge_sram_bytes().unwrap();
+    assert_eq!(&mid[SRAM_OFFSET..SRAM_OFFSET + LENGTH], &[0xa1; LENGTH]);
+    assert!(mid[SRAM_BYTES..].iter().all(|&value| value == 0xff));
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        run(candidate, finish - pending_at);
+        for bank in 0..3 {
+            assert_eq!(
+                candidate.observe_bytes(PhysicalAddress(0x1000 + bank * 0x200), LENGTH),
+                Some(&[0xa1 + bank as u8; LENGTH][..]),
+            );
+        }
+        let committed = candidate.cartridge_sram_bytes().unwrap();
+        for (bank, bytes) in committed.as_chunks::<SRAM_BYTES>().0.iter().enumerate() {
+            assert_eq!(
+                &bytes[SRAM_OFFSET..SRAM_OFFSET + LENGTH],
+                &[0xa1 + bank as u8; LENGTH]
+            );
+            assert_eq!(bytes[SRAM_OFFSET - 1], 0xff);
+            assert_eq!(bytes[SRAM_OFFSET + LENGTH], 0xff);
+        }
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+
+    let mut cold_rom = include_bytes!("fixtures/libdragon-ipl3-compat.z64").to_vec();
+    cold_rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'P', 0x40]);
+    let commit = machine.cartridge_sram_bytes().unwrap();
+    let restarted = Machine::start_cartridge_ipl3_with_save(
+        CartridgeImage::from_bytes(cold_rom).unwrap(),
+        commit.into(),
+    )
+    .unwrap();
+    assert_eq!(restarted.cartridge_sram_bytes(), Some(commit));
+    assert_eq!(restarted.observe_cpu().register(20), Some(0)); // PAL handoff
+}
+
+#[test]
+fn banked_sram_rejects_holes_a_fourth_bank_and_cross_bank_programming() {
+    for (upper, lower) in [(0x0800, 0x8000), (0x080c, 0), (0x0808, 0x7f80)] {
+        for length_store_offset in [8, 12] {
+            let mut program = WRITE;
+            program[1] = 0x3c11_0000 | upper;
+            program[2] = 0x3631_0000 | lower;
+            program[15] = 0xae08_0000 | length_store_offset;
+            let image = CartridgeImage::from_bytes(banked_rom(&program)).unwrap();
+            let mut machine = Machine::load_cartridge_test_program(image, ENTRY).unwrap();
+            run(&mut machine, REQUEST - 1);
+            let before = machine.state_digest();
+            assert_eq!(
+                request(&mut machine, 1),
+                RunReport {
+                    exit: ExecutionExit::UnsupportedAddress {
+                        address: VirtualAddress(
+                            0xffff_ffff_a460_0000 + u64::from(length_store_offset)
+                        ),
+                        access: Access::Store,
+                    },
+                    retired: 0,
+                },
+            );
+            assert_eq!(machine.state_digest(), before);
+        }
+    }
+}
+
 #[test]
 fn homebrew_sram_declaration_enables_the_pi_device_in_each_image_byte_order() {
     let mut program = WRITE.to_vec();
@@ -123,17 +243,12 @@ fn homebrew_sram_declaration_enables_the_pi_device_in_each_image_byte_order() {
     }
 
     let mut bytes = base.bytes().to_vec();
-    for (id, code) in [
-        (*b"SM", 0x30),
-        (*b"ED", 0x40),
-        (*b"ED", 0x50),
-        (*b"ED", 0x60),
-    ] {
+    for (id, code) in [(*b"SM", 0x30), (*b"ED", 0x50), (*b"ED", 0x60)] {
         bytes[0x3c..0x3e].copy_from_slice(&id);
         bytes[0x3f] = code;
         let cartridge = CartridgeImage::from_bytes(bytes.clone()).unwrap();
         let machine = Machine::load_cartridge_test_program(cartridge, ENTRY).unwrap();
-        assert!(machine.cartridge_sram().is_none());
+        assert!(machine.cartridge_sram_bytes().is_none());
         assert_eq!(machine.cartridge_eeprom_bytes(), None);
     }
 }

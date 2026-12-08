@@ -221,6 +221,11 @@ impl Machine {
 
     /// Observe the committed 32-KiB SRAM without advancing the guest.
     pub fn cartridge_sram(&self) -> Option<&[u8; SRAM_BYTES]> {
+        self.cartridge_sram_bytes()?.try_into().ok()
+    }
+
+    /// Observe committed SRAM bytes in physical bank order for a later launch.
+    pub fn cartridge_sram_bytes(&self) -> Option<&[u8]> {
         match self.cartridge_save.as_ref()? {
             ParallelSave::Sram(bytes) => Some(bytes),
             ParallelSave::Flash(_) => None,
@@ -261,9 +266,8 @@ impl Machine {
                 save_contents.unwrap_or_else(|| vec![0xff; save.byte_count()].into_boxed_slice());
             match save {
                 DeclaredSave::Eeprom(_) => eeprom = Some(contents),
-                DeclaredSave::Sram => {
-                    let data = contents.try_into().expect("validated SRAM capacity");
-                    machine.cartridge_save = Some(ParallelSave::Sram(data));
+                DeclaredSave::Sram(_) => {
+                    machine.cartridge_save = Some(ParallelSave::Sram(contents));
                 }
                 DeclaredSave::Flash => {
                     let data = contents.try_into().expect("validated FlashRAM capacity");
@@ -478,8 +482,8 @@ impl Machine {
             match &self.cartridge_save {
                 None => hash.update([0]),
                 Some(ParallelSave::Sram(sram)) => {
-                    hash.update([1]);
-                    hash.update(sram.as_slice());
+                    hash.update([if sram.len() == SRAM_BYTES { 1 } else { 3 }]);
+                    hash.update(sram.as_ref());
                 }
                 Some(ParallelSave::Flash(flash)) => {
                     hash.update([2]);

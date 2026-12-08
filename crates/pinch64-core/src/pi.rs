@@ -12,11 +12,17 @@ use std::ops::Range;
 const DOMAIN_FIELD_MASKS: [u8; 4] = [0xff, 0xff, 0xf, 0x3];
 const BUFFER_BYTES: u32 = 128;
 const SRAM_BASE: u32 = 0x0800_0000;
+const SRAM_BANK_STRIDE: usize = 0x40000;
 
-fn sram_range(cart: u32, length: usize) -> Option<Range<usize>> {
-    let start = usize::try_from(cart.checked_sub(SRAM_BASE)?).ok()?;
-    let end = start.checked_add(length)?;
-    (end <= SRAM_BYTES).then_some(start..end)
+fn sram_range(cart: u32, length: usize, capacity: usize) -> Option<Range<usize>> {
+    let offset = usize::try_from(cart.checked_sub(SRAM_BASE)?).ok()?;
+    let bank_start = (offset / SRAM_BANK_STRIDE) * SRAM_BYTES;
+    let start_in_bank = offset % SRAM_BANK_STRIDE;
+    let end_in_bank = start_in_bank.checked_add(length)?;
+    if end_in_bank > SRAM_BYTES || bank_start + end_in_bank > capacity {
+        return None;
+    }
+    Some(bank_start + start_in_bank..bank_start + end_in_bank)
 }
 
 fn bytes_to_row_end(dram: u32) -> u32 {
@@ -220,7 +226,9 @@ impl Pi {
                 let kind = match (offset, save) {
                     (0x08, Some(ParallelSave::Sram(_))) => DmaKind::RdramToSram,
                     (0x08, Some(ParallelSave::Flash(_))) => DmaKind::RdramToFlash,
-                    (_, Some(ParallelSave::Sram(_))) if sram_range(self.cart, 2).is_some() => {
+                    (_, Some(ParallelSave::Sram(sram)))
+                        if sram_range(self.cart, 2, sram.len()).is_some() =>
+                    {
                         DmaKind::SramToRdram
                     }
                     (_, Some(ParallelSave::Flash(_))) if Flash::offset(self.cart).is_some() => {
@@ -235,9 +243,10 @@ impl Pi {
                             length.next_multiple_of(2) as usize,
                         )
                         .is_some(),
-                    (DmaKind::SramToRdram | DmaKind::RdramToSram, _) => {
-                        sram_range(self.cart, length as usize).is_some()
-                    }
+                    (
+                        DmaKind::SramToRdram | DmaKind::RdramToSram,
+                        Some(ParallelSave::Sram(sram)),
+                    ) => sram_range(self.cart, length as usize, sram.len()).is_some(),
                     (DmaKind::FlashToRdram, Some(ParallelSave::Flash(flash))) => {
                         let page_bytes = 1 << (self.domains[6] + 2);
                         flash.can_read_dma(self.cart, length as usize, page_bytes)
@@ -245,7 +254,7 @@ impl Pi {
                     (DmaKind::RdramToFlash, Some(ParallelSave::Flash(flash))) => {
                         flash.can_write_dma(self.cart, length as usize)
                     }
-                    _ => unreachable!("PI selected a flash transfer without FlashRAM"),
+                    _ => unreachable!("PI transfer retains its selected save device"),
                 };
                 let aligned_save = self.dram.is_multiple_of(8) && length.is_multiple_of(2);
                 if (kind != DmaKind::RomToRdram && !aligned_save)
@@ -310,7 +319,8 @@ impl Pi {
                 ram_bytes.copy_from_slice(&bytes[..length]);
             }
             (DmaKind::SramToRdram | DmaKind::RdramToSram, Some(ParallelSave::Sram(sram))) => {
-                let window = sram_range(self.cart, length).expect("validated PI SRAM range");
+                let window =
+                    sram_range(self.cart, length, sram.len()).expect("validated PI SRAM range");
                 if transfer.kind == DmaKind::SramToRdram {
                     ram_bytes.copy_from_slice(&sram[window]);
                 } else {
