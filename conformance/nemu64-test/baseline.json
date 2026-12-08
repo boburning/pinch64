@@ -1,0 +1,4223 @@
+{
+ "format": "pinch64-nemu64-baseline",
+ "version": 1,
+ "nemu64_test": {
+  "repository": "https://github.com/thelemmy/nemu64-test",
+  "revision": "9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c",
+  "skip_patch_sha256": "f3d05d51554e3682bfd5bf5854035ca951ca26d84b7aee2577e1a1857705ae04"
+ },
+ "command": [
+  "pinch64",
+  "cartridge",
+  "run",
+  "ROM.z64",
+  "--fields",
+  "6000",
+  "--expansion-pak",
+  "--is-viewer",
+  "--until-output",
+  "Finished in",
+  "--format",
+  "json",
+  "--render"
+ ],
+ "summary": "Finished in 3.21s. Base: Failed 0 of 4607 tests (100% success rate)",
+ "tests": [
+  {
+   "name": "StartupTest",
+   "status": "pass"
+  },
+  {
+   "name": "Unaligned LW exception",
+   "status": "pass"
+  },
+  {
+   "name": "Unaligned LW exception (with high bits of context set)",
+   "status": "pass"
+  },
+  {
+   "name": "Unaligned LWC1 exception (with high bits of context set)",
+   "status": "pass"
+  },
+  {
+   "name": "Unaligned LW exception (delay slot)",
+   "status": "pass"
+  },
+  {
+   "name": "Unaligned SW exception",
+   "status": "pass"
+  },
+  {
+   "name": "Unaligned CACHE (data) address",
+   "status": "pass"
+  },
+  {
+   "name": "Unaligned CACHE (instruction) address",
+   "status": "pass"
+  },
+  {
+   "name": "Unaligned jump exception",
+   "status": "pass"
+  },
+  {
+   "name": "Unaligned jump exception with delay slot",
+   "status": "pass"
+  },
+  {
+   "name": "LW with address not sign extended",
+   "status": "pass"
+  },
+  {
+   "name": "SW with address not sign extended",
+   "status": "pass"
+  },
+  {
+   "name": "LUIOpcodeTest1",
+   "status": "pass"
+  },
+  {
+   "name": "LUIOpcodeTest2",
+   "status": "pass"
+  },
+  {
+   "name": "LUIOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIOpcodeTestWithNegativeImmediate",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIOpcodeTestLargeNegative1",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIOpcodeTestLargeNegative2",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIOpcodeTestWithR0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIOpcodeTestWithOffsetZero",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIOpcodeTestWithOffsetZeroAndR0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIOpcodeTestIntoR0WithOffset0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIUOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIUOpcodeTestWithNegativeImmediate",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIUOpcodeTestLargeNegative1",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIUOpcodeTestLargeNegative2",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIUOpcodeTestWithR0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIUOpcodeTestWithOffsetZero",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIUOpcodeTestWithOffsetZeroAndR0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIUOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIUOpcodeTestNoOverflowPositive",
+   "status": "pass"
+  },
+  {
+   "name": "DADDIUOpcodeTestNoOverflowNegative",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIOpcodeTestWithNegativeImmediate",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIOpcodeTestLower12Bit",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIOpcodeTestUpper4Bit",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIOpcodeTestLower12BitNegative",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIOpcodeTestUpper4BitNegative",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIOpcodeTestLargeNegative1",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIOpcodeTestLargeNegative2",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIOpcodeTestWithR0",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIOpcodeTestWithOffsetZero",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIOpcodeTestWithOffsetZeroAndR0",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIOpcodeTestIntoR0WithOffset0",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIUOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIUOpcodeTestWithNegativeImmediate",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIUOpcodeTestLower12Bit",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIUOpcodeTestUpper4Bit",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIUOpcodeTestLower12BitNegative",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIUOpcodeTestUpper4BitNegative",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIUOpcodeTestLargeNegative1",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIUOpcodeTestLargeNegative2",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIUOpcodeTestWithR0",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIUOpcodeTestWithOffsetZero",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIUOpcodeTestWithOffsetZeroAndR0",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIUOpcodeTestWithOffsetZeroIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "ADDIUOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIOpcodeTest1",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIOpcodeTest2",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIOpcodeTest3",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIOpcodeTest4",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIOpcodeTest5",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIOpcodeTest6",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIOpcodeTestEqual",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIOpcodeTestWithR0",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIOpcodeTestWithR0_1",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIOpcodeTestPositiveAgainst0",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIOpcodeTestNegativeAgainst0",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIOpcodeTestR0Against0",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIUOpcodeTest1",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIUOpcodeTest2",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIUOpcodeTest3",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIUOpcodeTest4",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIUOpcodeTestEqual",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIUOpcodeTestWithR0",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIUOpcodeTestWithR0_1",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIUOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIUOpcodeTestPositiveAgainst0",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIUOpcodeTestNegativeAgainst0",
+   "status": "pass"
+  },
+  {
+   "name": "SLTIUOpcodeTestR0Against0",
+   "status": "pass"
+  },
+  {
+   "name": "OROpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "OROpcodeTestRTIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "OROpcodeTestRSIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "OROpcodeTestBothAreR0",
+   "status": "pass"
+  },
+  {
+   "name": "OROpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "OROpcodeTestWithItself",
+   "status": "pass"
+  },
+  {
+   "name": "OROpcodeTestInputOutput1",
+   "status": "pass"
+  },
+  {
+   "name": "OROpcodeTestInputOutput2",
+   "status": "pass"
+  },
+  {
+   "name": "OROpcodeTestInputOutput3",
+   "status": "pass"
+  },
+  {
+   "name": "ANDOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "ANDOpcodeTestRTIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "ANDOpcodeTestRSIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "ANDOpcodeTestBothAreR0",
+   "status": "pass"
+  },
+  {
+   "name": "ANDOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "ANDOpcodeTestWithItself",
+   "status": "pass"
+  },
+  {
+   "name": "ANDOpcodeTestInputOutput1",
+   "status": "pass"
+  },
+  {
+   "name": "ANDOpcodeTestInputOutput2",
+   "status": "pass"
+  },
+  {
+   "name": "ANDOpcodeTestInputOutput3",
+   "status": "pass"
+  },
+  {
+   "name": "XOROpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "XOROpcodeTestRTIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "XOROpcodeTestRSIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "XOROpcodeTestBothAreR0",
+   "status": "pass"
+  },
+  {
+   "name": "XOROpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "XOROpcodeTestWithItself",
+   "status": "pass"
+  },
+  {
+   "name": "XOROpcodeTestInputOutput1",
+   "status": "pass"
+  },
+  {
+   "name": "XOROpcodeTestInputOutput2",
+   "status": "pass"
+  },
+  {
+   "name": "XOROpcodeTestInputOutput3",
+   "status": "pass"
+  },
+  {
+   "name": "NOROpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "NOROpcodeTestRTIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "NOROpcodeTestRSIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "NOROpcodeTestBothAreR0",
+   "status": "pass"
+  },
+  {
+   "name": "NOROpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "NOROpcodeTestWithItself",
+   "status": "pass"
+  },
+  {
+   "name": "NOROpcodeTestInputOutput1",
+   "status": "pass"
+  },
+  {
+   "name": "NOROpcodeTestInputOutput2",
+   "status": "pass"
+  },
+  {
+   "name": "NOROpcodeTestInputOutput3",
+   "status": "pass"
+  },
+  {
+   "name": "SLTOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "SLTOpcodeTest2",
+   "status": "pass"
+  },
+  {
+   "name": "SLTOpcodeTest3",
+   "status": "pass"
+  },
+  {
+   "name": "SLTOpcodeTest4",
+   "status": "pass"
+  },
+  {
+   "name": "SLTOpcodeTest5",
+   "status": "pass"
+  },
+  {
+   "name": "SLTOpcodeTest6",
+   "status": "pass"
+  },
+  {
+   "name": "SLTOpcodeTest7",
+   "status": "pass"
+  },
+  {
+   "name": "SLTOpcodeTest8",
+   "status": "pass"
+  },
+  {
+   "name": "SLTOpcodeTestWithSelf",
+   "status": "pass"
+  },
+  {
+   "name": "SLTOpcodeTestWithR0Pos",
+   "status": "pass"
+  },
+  {
+   "name": "SLTOpcodeTestWithR0Neg",
+   "status": "pass"
+  },
+  {
+   "name": "SLTOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "SLTUOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "SLTUOpcodeTest2",
+   "status": "pass"
+  },
+  {
+   "name": "SLTUOpcodeTest3",
+   "status": "pass"
+  },
+  {
+   "name": "SLTUOpcodeTest4",
+   "status": "pass"
+  },
+  {
+   "name": "SLTUOpcodeTest5",
+   "status": "pass"
+  },
+  {
+   "name": "SLTUOpcodeTest6",
+   "status": "pass"
+  },
+  {
+   "name": "SLTUOpcodeTest7",
+   "status": "pass"
+  },
+  {
+   "name": "SLTUOpcodeTest8",
+   "status": "pass"
+  },
+  {
+   "name": "SLTUOpcodeTestWithSelf",
+   "status": "pass"
+  },
+  {
+   "name": "SLTUOpcodeTestWithR0Pos",
+   "status": "pass"
+  },
+  {
+   "name": "SLTUOpcodeTestWithR0Neg",
+   "status": "pass"
+  },
+  {
+   "name": "SLTUOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "ORIOpcodeTest1",
+   "status": "pass"
+  },
+  {
+   "name": "ORIOpcodeTest2",
+   "status": "pass"
+  },
+  {
+   "name": "ORIOpcodeTest3",
+   "status": "pass"
+  },
+  {
+   "name": "ORIOpcodeTest4",
+   "status": "pass"
+  },
+  {
+   "name": "ORIOpcodeTestWithR0",
+   "status": "pass"
+  },
+  {
+   "name": "ORIOpcodeTestWithOffsetZero",
+   "status": "pass"
+  },
+  {
+   "name": "ORIOpcodeTestWithOffsetZeroAndR0",
+   "status": "pass"
+  },
+  {
+   "name": "ORIOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "ANDIOpcodeTest1",
+   "status": "pass"
+  },
+  {
+   "name": "ANDIOpcodeTest2",
+   "status": "pass"
+  },
+  {
+   "name": "ANDIOpcodeTest3",
+   "status": "pass"
+  },
+  {
+   "name": "ANDIOpcodeTest4",
+   "status": "pass"
+  },
+  {
+   "name": "ANDIOpcodeTest5",
+   "status": "pass"
+  },
+  {
+   "name": "ANDIOpcodeTestWithR0",
+   "status": "pass"
+  },
+  {
+   "name": "ANDIOpcodeTestWithOffsetZero",
+   "status": "pass"
+  },
+  {
+   "name": "ANDIOpcodeTestWithOffsetZeroAndR0",
+   "status": "pass"
+  },
+  {
+   "name": "ANDIOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "XORIOpcodeTest1",
+   "status": "pass"
+  },
+  {
+   "name": "XORIOpcodeTest2",
+   "status": "pass"
+  },
+  {
+   "name": "XORIOpcodeTest3",
+   "status": "pass"
+  },
+  {
+   "name": "XORIOpcodeTest4",
+   "status": "pass"
+  },
+  {
+   "name": "XORIOpcodeTest5",
+   "status": "pass"
+  },
+  {
+   "name": "XORIOpcodeTestWithR0",
+   "status": "pass"
+  },
+  {
+   "name": "XORIOpcodeTestWithOffsetZero",
+   "status": "pass"
+  },
+  {
+   "name": "XORIOpcodeTestWithOffsetZeroAndR0",
+   "status": "pass"
+  },
+  {
+   "name": "XORIOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "ADDOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "ADDOpcodeTestInputOutput1",
+   "status": "pass"
+  },
+  {
+   "name": "ADDOpcodeTestInputOutput2",
+   "status": "pass"
+  },
+  {
+   "name": "ADDOpcodeTestInputOutput3",
+   "status": "pass"
+  },
+  {
+   "name": "ADDOpcodeTestRTIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "ADDOpcodeTestRSIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "ADDOpcodeTestBothAreR0",
+   "status": "pass"
+  },
+  {
+   "name": "ADDOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "ADDOpcodeTestWithItself",
+   "status": "pass"
+  },
+  {
+   "name": "ADDUOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "ADDUOpcodeTestInputOutput1",
+   "status": "pass"
+  },
+  {
+   "name": "ADDUOpcodeTestInputOutput2",
+   "status": "pass"
+  },
+  {
+   "name": "ADDUOpcodeTestInputOutput3",
+   "status": "pass"
+  },
+  {
+   "name": "ADDUOpcodeTestRTIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "ADDUOpcodeTestRSIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "ADDUOpcodeTestBothAreR0",
+   "status": "pass"
+  },
+  {
+   "name": "ADDUOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "ADDUOpcodeTestWithItself",
+   "status": "pass"
+  },
+  {
+   "name": "DADDOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "DADDOpcodeTestInputOutput1",
+   "status": "pass"
+  },
+  {
+   "name": "DADDOpcodeTestInputOutput2",
+   "status": "pass"
+  },
+  {
+   "name": "DADDOpcodeTestInputOutput3",
+   "status": "pass"
+  },
+  {
+   "name": "DADDOpcodeTestRTIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDOpcodeTestRSIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDOpcodeTestBothAreR0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDOpcodeTestWithItself",
+   "status": "pass"
+  },
+  {
+   "name": "DADDUOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "DADDUOpcodeTestInputOutput1",
+   "status": "pass"
+  },
+  {
+   "name": "DADDUOpcodeTestInputOutput2",
+   "status": "pass"
+  },
+  {
+   "name": "DADDUOpcodeTestInputOutput3",
+   "status": "pass"
+  },
+  {
+   "name": "DADDUOpcodeTestRTIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDUOpcodeTestRSIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDUOpcodeTestBothAreR0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDUOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "DADDUOpcodeTestWithItself",
+   "status": "pass"
+  },
+  {
+   "name": "SUBOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "SUBOpcodeTestInputOutput1",
+   "status": "pass"
+  },
+  {
+   "name": "SUBOpcodeTestInputOutput2",
+   "status": "pass"
+  },
+  {
+   "name": "SUBOpcodeTestInputOutput3",
+   "status": "pass"
+  },
+  {
+   "name": "SUBOpcodeTestRTIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "SUBOpcodeTestRSIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "SUBOpcodeTestBothAreR0",
+   "status": "pass"
+  },
+  {
+   "name": "SUBOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "SUBOpcodeTestWithItself",
+   "status": "pass"
+  },
+  {
+   "name": "SUBUOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "SUBUOpcodeTestInputOutput1",
+   "status": "pass"
+  },
+  {
+   "name": "SUBUOpcodeTestInputOutput2",
+   "status": "pass"
+  },
+  {
+   "name": "SUBUOpcodeTestInputOutput3",
+   "status": "pass"
+  },
+  {
+   "name": "SUBUOpcodeTestRTIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "SUBUOpcodeTestRSIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "SUBUOpcodeTestBothAreR0",
+   "status": "pass"
+  },
+  {
+   "name": "SUBUOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "SUBUOpcodeTestWithItself",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBOpcodeTestInputOutput1",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBOpcodeTestInputOutput2",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBOpcodeTestInputOutput3",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBOpcodeTestRTIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBOpcodeTestRSIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBOpcodeTestBothAreR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBOpcodeTestWithItself",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBUOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBUOpcodeTestInputOutput1",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBUOpcodeTestInputOutput2",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBUOpcodeTestInputOutput3",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBUOpcodeTestRTIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBUOpcodeTestRSIsR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBUOpcodeTestBothAreR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBUOpcodeTestIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBUOpcodeTestWithItself",
+   "status": "pass"
+  },
+  {
+   "name": "DSUBUOpcodeTestNoOverflowNegativeMinusPositive",
+   "status": "pass"
+  },
+  {
+   "name": "SLLOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "SLLOpcodeTestShift0",
+   "status": "pass"
+  },
+  {
+   "name": "SLLOpcodeTestSignExtension",
+   "status": "pass"
+  },
+  {
+   "name": "SLLOpcodeTestIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "SLLOpcodeTestIntoItself0",
+   "status": "pass"
+  },
+  {
+   "name": "SLLOpcodeTestIntoR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "SLLOpcodeTestFromR0",
+   "status": "pass"
+  },
+  {
+   "name": "SLLOpcodeTestFromR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "SLLVOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "SLLVOpcodeTestShift0",
+   "status": "pass"
+  },
+  {
+   "name": "SLLVOpcodeTestShiftTargetAndSourceSame1",
+   "status": "pass"
+  },
+  {
+   "name": "SLLVOpcodeTestShiftTargetAndSourceSame2",
+   "status": "pass"
+  },
+  {
+   "name": "SLLVOpcodeTestShiftTargetAndSourceSame3",
+   "status": "pass"
+  },
+  {
+   "name": "SLLVOpcodeTestShiftTooLarge",
+   "status": "pass"
+  },
+  {
+   "name": "SLLVOpcodeTestSignExtension",
+   "status": "pass"
+  },
+  {
+   "name": "SLLVOpcodeTestIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "SLLVOpcodeTestIntoItself0",
+   "status": "pass"
+  },
+  {
+   "name": "SLLVOpcodeTestIntoR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "SLLVOpcodeTestFromR0",
+   "status": "pass"
+  },
+  {
+   "name": "SLLVOpcodeTestFromR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSLL32OpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "DSLL32OpcodeTestShift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSLL32OpcodeTestIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "DSLL32OpcodeTestIntoItself0",
+   "status": "pass"
+  },
+  {
+   "name": "DSLL32OpcodeTestIntoR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSLL32OpcodeTestFromR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSLL32OpcodeTestFromR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLOpcodeTestShift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLOpcodeTestIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLOpcodeTestIntoItself0",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLOpcodeTestIntoR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLOpcodeTestFromR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLOpcodeTestFromR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLVOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLVOpcodeTestShift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLVOpcodeTestShift1",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLVOpcodeTestShiftTargetAndSourceSame1",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLVOpcodeTestShiftTargetAndSourceSame2",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLVOpcodeTestShiftTargetAndSourceSame3",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLVOpcodeTestShiftTooLarge",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLVOpcodeTestIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLVOpcodeTestIntoItself0",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLVOpcodeTestIntoR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLVOpcodeTestFromR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSLLVOpcodeTestFromR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "SRLOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "SRLOpcodeTestShift0",
+   "status": "pass"
+  },
+  {
+   "name": "SRLOpcodeTestIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "SRLOpcodeTestIntoItself0",
+   "status": "pass"
+  },
+  {
+   "name": "SRLOpcodeTestIntoR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "SRLOpcodeTestFromR0",
+   "status": "pass"
+  },
+  {
+   "name": "SRLOpcodeTestFromR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "SRLVOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "SRLVOpcodeTestShift0",
+   "status": "pass"
+  },
+  {
+   "name": "SRLVOpcodeTestShiftTargetAndSourceSame1",
+   "status": "pass"
+  },
+  {
+   "name": "SRLVOpcodeTestShiftTargetAndSourceSame2",
+   "status": "pass"
+  },
+  {
+   "name": "SRLVOpcodeTestShiftTargetAndSourceSame3",
+   "status": "pass"
+  },
+  {
+   "name": "SRLVOpcodeTestShiftTargetAndSourceSame4",
+   "status": "pass"
+  },
+  {
+   "name": "SRLVOpcodeTestShiftTooLarge",
+   "status": "pass"
+  },
+  {
+   "name": "SRLVOpcodeTestIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "SRLVOpcodeTestIntoItself0",
+   "status": "pass"
+  },
+  {
+   "name": "SRLVOpcodeTestIntoR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "SRLVOpcodeTestFromR0",
+   "status": "pass"
+  },
+  {
+   "name": "SRLVOpcodeTestFromR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRL32OpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "DSRL32OpcodeTestShift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRL32OpcodeTestIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "DSRL32OpcodeTestIntoItself0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRL32OpcodeTestIntoR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRL32OpcodeTestFromR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRL32OpcodeTestFromR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLOpcodeTestShift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLOpcodeTestIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLOpcodeTestIntoItself0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLOpcodeTestIntoR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLOpcodeTestFromR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLOpcodeTestFromR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLVOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLVOpcodeTestShift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLVOpcodeTestShift1",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLVOpcodeTestShiftTargetAndSourceSame1",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLVOpcodeTestShiftTargetAndSourceSame2",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLVOpcodeTestShiftTargetAndSourceSame3",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLVOpcodeTestShiftTargetAndSourceSame4",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLVOpcodeTestShiftTooLarge",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLVOpcodeTestIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLVOpcodeTestIntoItself0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLVOpcodeTestIntoR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLVOpcodeTestFromR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRLVOpcodeTestFromR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "SRAOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "SRAOpcodeTest2",
+   "status": "pass"
+  },
+  {
+   "name": "SRAOpcodeTestShift0",
+   "status": "pass"
+  },
+  {
+   "name": "SRAOpcodeTestIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "SRAOpcodeTestIntoItself0",
+   "status": "pass"
+  },
+  {
+   "name": "SRAOpcodeTestIntoR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "SRAOpcodeTestFromR0",
+   "status": "pass"
+  },
+  {
+   "name": "SRAOpcodeTestFromR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "SRAVOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "SRAVOpcodeTest2",
+   "status": "pass"
+  },
+  {
+   "name": "SRAVOpcodeTestShift0",
+   "status": "pass"
+  },
+  {
+   "name": "SRAVOpcodeTestShiftTargetAndSourceSame1",
+   "status": "pass"
+  },
+  {
+   "name": "SRAVOpcodeTestShiftTargetAndSourceSame2",
+   "status": "pass"
+  },
+  {
+   "name": "SRAVOpcodeTestShiftTargetAndSourceSame3",
+   "status": "pass"
+  },
+  {
+   "name": "SRAVOpcodeTestShiftTargetAndSourceSame4",
+   "status": "pass"
+  },
+  {
+   "name": "SRAVOpcodeTestShiftTooLarge",
+   "status": "pass"
+  },
+  {
+   "name": "SRAVOpcodeTestIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "SRAVOpcodeTestIntoItself0",
+   "status": "pass"
+  },
+  {
+   "name": "SRAVOpcodeTestIntoR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "SRAVOpcodeTestFromR0",
+   "status": "pass"
+  },
+  {
+   "name": "SRAVOpcodeTestFromR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRA32OpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "DSRA32OpcodeTestShift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRA32OpcodeTestIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "DSRA32OpcodeTestIntoItself0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRA32OpcodeTestIntoR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRA32OpcodeTestFromR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRA32OpcodeTestFromR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAOpcodeTestShift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAOpcodeTestIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAOpcodeTestIntoItself0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAOpcodeTestIntoR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAOpcodeTestFromR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAOpcodeTestFromR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAVOpcodeTest",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAVOpcodeTestShift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAVOpcodeTestShift1",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAVOpcodeTestShiftTargetAndSourceSame1",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAVOpcodeTestShiftTargetAndSourceSame2",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAVOpcodeTestShiftTargetAndSourceSame3",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAVOpcodeTestShiftTargetAndSourceSame4",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAVOpcodeTestShiftTooLarge",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAVOpcodeTestIntoItself",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAVOpcodeTestIntoItself0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAVOpcodeTestIntoR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAVOpcodeTestFromR0",
+   "status": "pass"
+  },
+  {
+   "name": "DSRAVOpcodeTestFromR0Shift0",
+   "status": "pass"
+  },
+  {
+   "name": "SRA",
+   "status": "pass"
+  },
+  {
+   "name": "SRL",
+   "status": "pass"
+  },
+  {
+   "name": "SLL",
+   "status": "pass"
+  },
+  {
+   "name": "DSRA32",
+   "status": "pass"
+  },
+  {
+   "name": "DSRL32",
+   "status": "pass"
+  },
+  {
+   "name": "DSRL32",
+   "occurrence": 2,
+   "status": "pass"
+  },
+  {
+   "name": "ShiftsIntoR0",
+   "status": "pass"
+  },
+  {
+   "name": "DIV",
+   "status": "pass"
+  },
+  {
+   "name": "DIVU",
+   "status": "pass"
+  },
+  {
+   "name": "DDIV",
+   "status": "pass"
+  },
+  {
+   "name": "DDIVU",
+   "status": "pass"
+  },
+  {
+   "name": "MULT",
+   "status": "pass"
+  },
+  {
+   "name": "MULT (randomized)",
+   "status": "pass"
+  },
+  {
+   "name": "MULTU",
+   "status": "pass"
+  },
+  {
+   "name": "DMULT",
+   "status": "pass"
+  },
+  {
+   "name": "DMULTU",
+   "status": "pass"
+  },
+  {
+   "name": "HI/LO: MFLO/MFHI right after mult/div",
+   "status": "pass"
+  },
+  {
+   "name": "HI/LO: mult/div right after MFLO/MFHI",
+   "status": "pass"
+  },
+  {
+   "name": "LL (sign extension + LLAddr)",
+   "status": "pass"
+  },
+  {
+   "name": "SC (successful store conditional)",
+   "status": "pass"
+  },
+  {
+   "name": "LLD (load linked doubleword)",
+   "status": "pass"
+  },
+  {
+   "name": "SCD (successful store conditional doubleword)",
+   "status": "pass"
+  },
+  {
+   "name": "LL/SC: LLAddr is observational; SC gates on LLBit only",
+   "status": "pass"
+  },
+  {
+   "name": "SC after ERET fails and keeps LLAddr",
+   "status": "pass"
+  },
+  {
+   "name": "SCD after ERET fails and keeps LLAddr",
+   "status": "pass"
+  },
+  {
+   "name": "cache: Read cached vs uncached",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Write back (Using LB 8kb+15 later)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Write back (Using LBU 8kb+15 later)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Write back (Using LH 8kb+14 later)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Write back (Using LW 8kb+14 later)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Write back (Using LW 8kb+12 later)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Write back (Using LWU 8kb+12 later)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Write back (Using LD 8kb+8 later)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Write back (Using SB 8kb+15 later)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Write back (Using SH 8kb+14 later)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Write back (Using SW 8kb+12 later)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Write back (Using SD 8kb+8 later)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Write back (Using CACHE with Data-Index Write Back Invalidate)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Write back (Using CACHE with Data-Index Write Back Invalidate with uncached address)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Write back (Using CACHE with Data-Index Write Back Invalidate)",
+   "occurrence": 2,
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Cache Index Load Tag",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Cache Hit Write Back Invalidate)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Cache Hit Write Back)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Cache Hit Invalidate)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Index Write Back Invalidate)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Create Dirty Exclusive)",
+   "status": "pass"
+  },
+  {
+   "name": "cache: Write cache line manually (invalid)",
+   "status": "pass"
+  },
+  {
+   "name": "cache: Write cache line manually (clean)",
+   "status": "pass"
+  },
+  {
+   "name": "cache: Write cache line manually (dirty)",
+   "status": "pass"
+  },
+  {
+   "name": "cache: Write cache line manually (illegal value 0b01)",
+   "status": "pass"
+  },
+  {
+   "name": "cache: Move cache line",
+   "status": "pass"
+  },
+  {
+   "name": "cache: Cache write unused bits",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0xBC490000 (PC 0xFFFFFFFF801199E0)"
+  },
+  {
+   "name": "cache: IndexStoreTag-dirty line is not written back",
+   "status": "pass"
+  },
+  {
+   "name": "cache: Hit Invalidate keeps dirty flag",
+   "status": "pass"
+  },
+  {
+   "name": "cache: Hit Write Back Invalidate keeps dirty flag",
+   "status": "pass"
+  },
+  {
+   "name": "cache: Index Write Back Invalidate keeps dirty flag",
+   "status": "pass"
+  },
+  {
+   "name": "cache: Conflicting CacheLineIndex vs Ptag",
+   "status": "pass"
+  },
+  {
+   "name": "icache: Modify cached",
+   "status": "pass"
+  },
+  {
+   "name": "icache: Modify cached (second instruction)",
+   "status": "pass"
+  },
+  {
+   "name": "icache: Self-modifying code within basic block (single write)",
+   "status": "pass"
+  },
+  {
+   "name": "icache: Modify target of branch",
+   "status": "pass"
+  },
+  {
+   "name": "icache: Modify target of branch (from within delay slot)",
+   "status": "pass"
+  },
+  {
+   "name": "icache: Self-modifying code within basic block (with explicit dcache HitWriteBack)",
+   "status": "pass"
+  },
+  {
+   "name": "icache: Self-modifying code within basic block (with implicit dcache write back (LW))",
+   "status": "pass"
+  },
+  {
+   "name": "icache: Self-modifying code within basic block (with implicit dcache write back (SW))",
+   "status": "pass"
+  },
+  {
+   "name": "icache: Self-modifying code within basic block (with implicit dcache write back (SWL))",
+   "status": "pass"
+  },
+  {
+   "name": "icache: Self-modifying code within basic block (with i-cache invalidation)",
+   "status": "pass"
+  },
+  {
+   "name": "icache: Cache(IndexInvalidate)",
+   "status": "pass"
+  },
+  {
+   "name": "icache: Cache(HitInvalidate)",
+   "status": "pass"
+  },
+  {
+   "name": "icache: Cache(Fill)",
+   "status": "pass"
+  },
+  {
+   "name": "icache: Cache(IndexStoreTag)",
+   "status": "pass"
+  },
+  {
+   "name": "icache: Cache(HitWriteBack)",
+   "status": "pass"
+  },
+  {
+   "name": "cart: Read32",
+   "status": "pass"
+  },
+  {
+   "name": "cart: Read16",
+   "status": "pass"
+  },
+  {
+   "name": "cart: Read8",
+   "status": "pass"
+  },
+  {
+   "name": "cart-writing: Write32, Read32 (same location)",
+   "status": "pass"
+  },
+  {
+   "name": "cart-writing: Write32, Read32 (different location, nearby)",
+   "status": "pass"
+  },
+  {
+   "name": "cart-writing: Write32, Read32 (beginning of rom)",
+   "status": "pass"
+  },
+  {
+   "name": "cart-writing: Write32, Read32 (end of rom)",
+   "status": "pass"
+  },
+  {
+   "name": "cart-writing: Write32 (outside of ROM), Read32",
+   "status": "blocked",
+   "stop": "unsupported_address: Store at 0xFFFFFFFFBFC00000 (PC 0xFFFFFFFF8005A9E8)"
+  },
+  {
+   "name": "cart-writing: Temp value  decay",
+   "status": "pass"
+  },
+  {
+   "name": "cart-writing: Write32, Read8",
+   "status": "pass"
+  },
+  {
+   "name": "cart-writing: Write32, Read16",
+   "status": "pass"
+  },
+  {
+   "name": "cart-writing: Write8, Read32",
+   "status": "pass"
+  },
+  {
+   "name": "cart-writing: Write8 (with offset), Read32",
+   "status": "pass"
+  },
+  {
+   "name": "cart-writing: Write16, Read32",
+   "status": "pass"
+  },
+  {
+   "name": "cart-writing: Write64, Read32",
+   "status": "pass"
+  },
+  {
+   "name": "cart-writing: Write32, check PI.STATUS IOBUSY",
+   "status": "pass"
+  },
+  {
+   "name": "cart_memory: cart address (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "cart_memory: DMA CART -> DMEM",
+   "status": "pass"
+  },
+  {
+   "name": "cart_memory: DMA CART -> RDRAM (small sizes)",
+   "status": "pass"
+  },
+  {
+   "name": "cart_memory: DMA CART -> RDRAM (misaligned)",
+   "status": "pass"
+  },
+  {
+   "name": "cart_memory: DMA CART -> RDRAM (misaligned, cross page)",
+   "status": "pass"
+  },
+  {
+   "name": "cart_memory: DMA CART -> RDRAM (misaligned, end of page)",
+   "status": "pass"
+  },
+  {
+   "name": "Index (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "Context (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "Wired (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "Context (sign extension)",
+   "status": "pass"
+  },
+  {
+   "name": "XContext (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "XContext (masking, mixed)",
+   "status": "pass"
+  },
+  {
+   "name": "BadVAddr (readonly)",
+   "status": "pass"
+  },
+  {
+   "name": "ExceptPC (no masking)",
+   "status": "pass"
+  },
+  {
+   "name": "ErrorEPC (no masking)",
+   "status": "pass"
+  },
+  {
+   "name": "LLAddr (32 bit)",
+   "status": "pass"
+  },
+  {
+   "name": "Status (upper 32 bit ignored)",
+   "status": "pass"
+  },
+  {
+   "name": "Status (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "Config (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "ProcessorRevisionID (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "TagLo (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "TagHi (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "CacheErr (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "PErr (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "Unused COP0 Registers (with extra mtc0)",
+   "status": "pass"
+  },
+  {
+   "name": "Unused COP0 Registers (with extra unrelated instructions)",
+   "status": "pass"
+  },
+  {
+   "name": "Unused COP0 Registers (write/read)",
+   "status": "pass"
+  },
+  {
+   "name": "Count",
+   "status": "pass"
+  },
+  {
+   "name": "Compare (signalling)",
+   "status": "pass"
+  },
+  {
+   "name": "Compare (past)",
+   "status": "pass"
+  },
+  {
+   "name": "CACHE icache store tag then load tag (TagLo)",
+   "status": "pass"
+  },
+  {
+   "name": "CACHE icache index invalidate clears valid (TagLo via load tag)",
+   "status": "pass"
+  },
+  {
+   "name": "CACHE icache hit invalidate clears valid when line hits",
+   "status": "pass"
+  },
+  {
+   "name": "ICACHE: fetch matches instruction words in RAM",
+   "status": "pass"
+  },
+  {
+   "name": "ICACHE: uncached patch does not affect fetched line until invalidate",
+   "status": "pass"
+  },
+  {
+   "name": "CACHE icache fill (0x14) loads line from memory",
+   "status": "pass"
+  },
+  {
+   "name": "CACHE icache hit writeback (0x18) pushes line to RAM",
+   "status": "pass"
+  },
+  {
+   "name": "DCACHE: cached LW observes word written uncached",
+   "status": "pass"
+  },
+  {
+   "name": "DCACHE: cached LW stale after uncached SW until invalidate",
+   "status": "pass"
+  },
+  {
+   "name": "DCACHE: hit writeback pushes dirty line to RAM",
+   "status": "pass"
+  },
+  {
+   "name": "CACHE dcache store tag then load tag (TagLo)",
+   "status": "pass"
+  },
+  {
+   "name": "CACHE dcache index writeback invalidate clears valid (TagLo via load tag)",
+   "status": "pass"
+  },
+  {
+   "name": "CACHE dcache create dirty exclusive (0x0D) then store/writeback",
+   "status": "pass"
+  },
+  {
+   "name": "CACHE dcache hit writeback invalidate (0x15)",
+   "status": "pass"
+  },
+  {
+   "name": "CFC1 / CTC1 (index 0)",
+   "status": "pass"
+  },
+  {
+   "name": "CFC1 / CTC1 FCSR",
+   "status": "pass"
+  },
+  {
+   "name": "Move To/From in Full Mode",
+   "status": "pass"
+  },
+  {
+   "name": "Move To/From in Half Mode",
+   "status": "pass"
+  },
+  {
+   "name": "Move To/From in Mixed Mode",
+   "status": "pass"
+  },
+  {
+   "name": "Upper bits of 32 bit operation (full mode)",
+   "status": "pass"
+  },
+  {
+   "name": "Upper bits of 32 bit operation (half mode)",
+   "status": "pass"
+  },
+  {
+   "name": "Upper bits of 32 bit conversions (half mode)",
+   "status": "pass"
+  },
+  {
+   "name": "64 bit with odd indices (half mode)",
+   "status": "pass"
+  },
+  {
+   "name": "64 bit with odd indices conversions (half mode)",
+   "status": "pass"
+  },
+  {
+   "name": "Comparisons in half mode with odd register indices",
+   "status": "pass"
+  },
+  {
+   "name": "LWC1 with odd index in 32 bit mode",
+   "status": "pass"
+  },
+  {
+   "name": "LDC1 with odd index in 32 bit mode",
+   "status": "pass"
+  },
+  {
+   "name": "SWC1 with odd index in 32 bit mode",
+   "status": "pass"
+  },
+  {
+   "name": "SDC1 with odd index in 32 bit mode",
+   "status": "pass"
+  },
+  {
+   "name": "MTC1 with odd index in 32 bit mode",
+   "status": "pass"
+  },
+  {
+   "name": "DMTC1 with odd index in 32 bit mode",
+   "status": "pass"
+  },
+  {
+   "name": "MFC1 with odd index in 32 bit mode",
+   "status": "pass"
+  },
+  {
+   "name": "DMFC1 with odd index in 32 bit mode",
+   "status": "pass"
+  },
+  {
+   "name": "Fire exception through CTC1",
+   "status": "pass"
+  },
+  {
+   "name": "Fire unimplemented exception through CTC1",
+   "status": "pass"
+  },
+  {
+   "name": "Fire exception through CTC1 (delay)",
+   "status": "pass"
+  },
+  {
+   "name": "LWC1 preserving FCSR",
+   "status": "pass"
+  },
+  {
+   "name": "SWC1 preserving FCSR",
+   "status": "pass"
+  },
+  {
+   "name": "LDC1 preserving FCSR",
+   "status": "pass"
+  },
+  {
+   "name": "SDC1 preserving FCSR",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: ADD.S",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: ADD.D",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: SUB.S",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: SUB.D",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: MUL.S",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: MUL.D",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: DIV.S",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: DIV.D",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: ABS.S",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: ABS.D",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: Neg.S",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: NEG.D",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: MOV.S",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: MOV.D",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: SQRT.S",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: SQRT.D",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: CVT.S.fmt",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: CVT.D.fmt",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: CVT.W, ROUND.W, TRUNC.W, FLOOR.W, CEIL.W",
+   "status": "pass"
+  },
+  {
+   "name": "COP1: CVT.L, ROUND.L, TRUNC.L, FLOOR.L, CEIL.L",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.F",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.UN",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.EQ",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.UEQ",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.OLT",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.ULT",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.OLE",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.ULE",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.SF",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.NGLE",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.SEQ",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.NGL",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.LT",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.NGE",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.LE",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 C.NGT",
+   "status": "pass"
+  },
+  {
+   "name": "ADD.S (randomized - quick)",
+   "status": "pass"
+  },
+  {
+   "name": "ADD.D (randomized - quick)",
+   "status": "pass"
+  },
+  {
+   "name": "SUB.S (randomized - quick)",
+   "status": "pass"
+  },
+  {
+   "name": "SUB.D (randomized - quick)",
+   "status": "pass"
+  },
+  {
+   "name": "MUL.S (randomized - quick)",
+   "status": "pass"
+  },
+  {
+   "name": "MUL.D (randomized - quick)",
+   "status": "pass"
+  },
+  {
+   "name": "DIV.S (randomized - quick)",
+   "status": "pass"
+  },
+  {
+   "name": "DIV.D (randomized - quick)",
+   "status": "pass"
+  },
+  {
+   "name": "SQRT.S (randomized - quick)",
+   "status": "pass"
+  },
+  {
+   "name": "SQRT.D (randomized - quick)",
+   "status": "pass"
+  },
+  {
+   "name": "CVT.S.W (randomized - quick)",
+   "status": "pass"
+  },
+  {
+   "name": "CVT.W.S (randomized - quick)",
+   "status": "pass"
+  },
+  {
+   "name": "COP3Usable (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "COP2Usable (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "COP1Usable (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "COP0Usable (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "COP1Usable (LWC1)",
+   "status": "pass"
+  },
+  {
+   "name": "COP1Usable (LDC1)",
+   "status": "pass"
+  },
+  {
+   "name": "COP1Usable (SWC1)",
+   "status": "pass"
+  },
+  {
+   "name": "COP1Usable (SDC1)",
+   "status": "pass"
+  },
+  {
+   "name": "COP1Usable (MFC1)",
+   "status": "pass"
+  },
+  {
+   "name": "COP1Usable (MTC1)",
+   "status": "pass"
+  },
+  {
+   "name": "COP1Usable (DMFC1)",
+   "status": "pass"
+  },
+  {
+   "name": "COP1Usable (DMTC1)",
+   "status": "pass"
+  },
+  {
+   "name": "COP1Usable (CFC1)",
+   "status": "pass"
+  },
+  {
+   "name": "COP1Usable (CTC1)",
+   "status": "pass"
+  },
+  {
+   "name": "COP1Usable (DCFC1)",
+   "status": "pass"
+  },
+  {
+   "name": "COP1Usable (DCTC1)",
+   "status": "pass"
+  },
+  {
+   "name": "COP2Usable (MFC2)",
+   "status": "pass"
+  },
+  {
+   "name": "COP2Usable (MTC2)",
+   "status": "pass"
+  },
+  {
+   "name": "COP2Usable (DMFC2)",
+   "status": "pass"
+  },
+  {
+   "name": "COP2Usable (DMTC2)",
+   "status": "pass"
+  },
+  {
+   "name": "COP2Usable (CFC2)",
+   "status": "pass"
+  },
+  {
+   "name": "COP2Usable (CTC2)",
+   "status": "pass"
+  },
+  {
+   "name": "COP2Usable (DCFC2)",
+   "status": "pass"
+  },
+  {
+   "name": "COP2Usable (DCTC2)",
+   "status": "pass"
+  },
+  {
+   "name": "COP3Usable (MFC3)",
+   "status": "pass"
+  },
+  {
+   "name": "MFC2/MTC2/DMFC2/DMTC2",
+   "status": "pass"
+  },
+  {
+   "name": "Privilege: kernel->user via ERET and trap return",
+   "status": "pass"
+  },
+  {
+   "name": "Privilege: kernel->supervisor via ERET and trap return",
+   "status": "pass"
+  },
+  {
+   "name": "Privilege: COP0 unusable in user mode",
+   "status": "pass"
+  },
+  {
+   "name": "Privilege: COP0 unusable in supervisor mode",
+   "status": "pass"
+  },
+  {
+   "name": "Privilege: memory accesses",
+   "status": "pass"
+  },
+  {
+   "name": "Privilege: 64-bit instructions reserved in non-kernel mode",
+   "status": "pass"
+  },
+  {
+   "name": "RE user mode execute from uncached and cached code pages",
+   "status": "pass"
+  },
+  {
+   "name": "RE user mode loads: cached/uncached + COP1",
+   "status": "pass"
+  },
+  {
+   "name": "RE user mode stores: cached/uncached + COP1",
+   "status": "pass"
+  },
+  {
+   "name": "RE user mode LL/LLD/SC/SCD: swap + link (LLAddr ignored)",
+   "status": "pass"
+  },
+  {
+   "name": "RE dcache single-pass: fill(RE=1) then writeback(RE=0)",
+   "status": "pass"
+  },
+  {
+   "name": "RE icache single-pass: fill(RE=1) then writeback(RE=0)",
+   "status": "pass"
+  },
+  {
+   "name": "RE unmapped access keeps raw BadVAddr (no xor tweak)",
+   "status": "pass"
+  },
+  {
+   "name": "RE user mode partial loads matrix (all offsets)",
+   "status": "pass"
+  },
+  {
+   "name": "RE user mode partial stores matrix (all offsets)",
+   "status": "pass"
+  },
+  {
+   "name": "Break",
+   "status": "pass"
+  },
+  {
+   "name": "Break (delay slot)",
+   "status": "pass"
+  },
+  {
+   "name": "Syscall",
+   "status": "pass"
+  },
+  {
+   "name": "Syscall (delay slot)",
+   "status": "pass"
+  },
+  {
+   "name": "Reserved (31)",
+   "status": "pass"
+  },
+  {
+   "name": "Reserved (31) (delay slot)",
+   "status": "pass"
+  },
+  {
+   "name": "Reserved COP0 (CO=1) function codes are no-ops",
+   "status": "pass"
+  },
+  {
+   "name": "Reserved integer/COP0 encodings raise RI",
+   "status": "pass"
+  },
+  {
+   "name": "COP0 CFC0/CTC0/BC0 are recognised (no RI)",
+   "status": "pass"
+  },
+  {
+   "name": "Reserved COP1 encodings raise FPE (unimplemented)",
+   "status": "pass"
+  },
+  {
+   "name": "COP1 unusable beats reserved-decode (CopUnusable)",
+   "status": "pass"
+  },
+  {
+   "name": "CO operand bits: TLBR executes regardless",
+   "status": "pass"
+  },
+  {
+   "name": "CO operand bits: TLBP executes regardless",
+   "status": "pass"
+  },
+  {
+   "name": "CO operand bits: ERET executes regardless",
+   "status": "pass"
+  },
+  {
+   "name": "CO operand bits: funct 0x10 raises RI regardless",
+   "status": "pass"
+  },
+  {
+   "name": "CO operand bits: reserved functs stay no-ops",
+   "status": "pass"
+  },
+  {
+   "name": "SoftwareInterrupt1 (enabled)",
+   "status": "pass"
+  },
+  {
+   "name": "SoftwareInterrupt1 (masked)",
+   "status": "pass"
+  },
+  {
+   "name": "SoftwareInterrupt1 (interrupts disabled)",
+   "status": "pass"
+  },
+  {
+   "name": "SoftwareInterrupt2 (enabled)",
+   "status": "pass"
+  },
+  {
+   "name": "SoftwareInterrupt2 (masked)",
+   "status": "pass"
+  },
+  {
+   "name": "SoftwareInterrupt2 (interrupts disabled)",
+   "status": "pass"
+  },
+  {
+   "name": "SoftwareInterrupt12 (enabled)",
+   "status": "pass"
+  },
+  {
+   "name": "SoftwareInterrupt12 (enabled)",
+   "occurrence": 2,
+   "status": "pass"
+  },
+  {
+   "name": "BEQ: Within delay slot of J, but not taken",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0x10800008 (PC 0xFFFFFFFF801B400C)"
+  },
+  {
+   "name": "BGEZAL: Not taken",
+   "status": "pass"
+  },
+  {
+   "name": "BGEZAL: Taken",
+   "status": "pass"
+  },
+  {
+   "name": "BGEZAL: Changes its own condition",
+   "status": "pass"
+  },
+  {
+   "name": "BGEZALL: Not taken",
+   "status": "pass"
+  },
+  {
+   "name": "BGEZALL: Taken",
+   "status": "pass"
+  },
+  {
+   "name": "BGEZAL: Within delay slot of J, but not taken",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0x04910008 (PC 0xFFFFFFFF801B12E0)"
+  },
+  {
+   "name": "J: Within delay slot of another J",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0x080372AC (PC 0xFFFFFFFF800DCA9C)"
+  },
+  {
+   "name": "JAL: Within delay slot of J",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0x0C03CAAC (PC 0xFFFFFFFF800F2A84)"
+  },
+  {
+   "name": "JAL: Read RA within delay slot",
+   "status": "pass"
+  },
+  {
+   "name": "JAL: Within delay slot of JALR",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0x0C038536 (PC 0xFFFFFFFF800E14B0)"
+  },
+  {
+   "name": "JR: Simple",
+   "status": "pass"
+  },
+  {
+   "name": "JALR: Simple",
+   "status": "pass"
+  },
+  {
+   "name": "JALR: With same register",
+   "status": "pass"
+  },
+  {
+   "name": "JALR: Read RA within delay slot",
+   "status": "pass"
+  },
+  {
+   "name": "JR: Register change in delay slot",
+   "status": "pass"
+  },
+  {
+   "name": "JALR: With register change in delay slot",
+   "status": "pass"
+  },
+  {
+   "name": "JR: Within delay slot of JALR",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0x02C00008 (PC 0xFFFFFFFF800AAA18)"
+  },
+  {
+   "name": "JALR: Within delay slot of JALR",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0x02C02809 (PC 0xFFFFFFFF800AF8F4)"
+  },
+  {
+   "name": "ADD (overflow, positive)",
+   "status": "pass"
+  },
+  {
+   "name": "ADD (overflow, negative)",
+   "status": "pass"
+  },
+  {
+   "name": "ADD (overflow, into R0)",
+   "status": "pass"
+  },
+  {
+   "name": "ADD (overflow in delay, not taken)",
+   "status": "pass"
+  },
+  {
+   "name": "ADD (overflow in delay, taken)",
+   "status": "pass"
+  },
+  {
+   "name": "DADD (overflow)",
+   "status": "pass"
+  },
+  {
+   "name": "DADD (overflow, into R0)",
+   "status": "pass"
+  },
+  {
+   "name": "SUB (overflow)",
+   "status": "pass"
+  },
+  {
+   "name": "SUB (overflow, into R0)",
+   "status": "pass"
+  },
+  {
+   "name": "DSUB (overflow)",
+   "status": "pass"
+  },
+  {
+   "name": "DSUB (overflow, into R0)",
+   "status": "pass"
+  },
+  {
+   "name": "ADDI (overflow)",
+   "status": "pass"
+  },
+  {
+   "name": "ADDI (overflow, into R0)",
+   "status": "pass"
+  },
+  {
+   "name": "DADDI (overflow)",
+   "status": "pass"
+  },
+  {
+   "name": "DADDI (overflow, into R0)",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: SB",
+   "status": "blocked",
+   "stop": "unsupported_address: Store at 0xFFFFFFFFA021A201 (PC 0xFFFFFFFF80148C44)"
+  },
+  {
+   "name": "MI Repeat: SH",
+   "status": "blocked",
+   "stop": "unsupported_address: Store at 0xFFFFFFFFA021A202 (PC 0xFFFFFFFF8015A2C4)"
+  },
+  {
+   "name": "MI Repeat: SW",
+   "status": "blocked",
+   "stop": "unsupported_address: Store at 0xFFFFFFFFA021A204 (PC 0xFFFFFFFF8014E284)"
+  },
+  {
+   "name": "MI Repeat: SD",
+   "status": "pass"
+  },
+  {
+   "name": "MI Repeat: Wrap2KiB",
+   "status": "blocked",
+   "stop": "unsupported_address: Store at 0xFFFFFFFFA021AFF8 (PC 0xFFFFFFFF80150E04)"
+  },
+  {
+   "name": "pifram: SW",
+   "status": "blocked",
+   "stop": "unsupported_address: Load at 0xFFFFFFFFBFC007C0 (PC 0xFFFFFFFF801034B4)"
+  },
+  {
+   "name": "pifram: SH (offset 0)",
+   "status": "pass"
+  },
+  {
+   "name": "pifram: SH (offset 2)",
+   "status": "pass"
+  },
+  {
+   "name": "pifram: SB (offset 0)",
+   "status": "pass"
+  },
+  {
+   "name": "pifram: SB (offset 1)",
+   "status": "pass"
+  },
+  {
+   "name": "pifram: SB (offset 2)",
+   "status": "pass"
+  },
+  {
+   "name": "pifram: SB (offset 3)",
+   "status": "pass"
+  },
+  {
+   "name": "pifram: LB",
+   "status": "blocked",
+   "stop": "unsupported_address: Load at 0xFFFFFFFFBFC007C0 (PC 0xFFFFFFFF80111DE8)"
+  },
+  {
+   "name": "pifram: LH",
+   "status": "blocked",
+   "stop": "unsupported_address: Load at 0xFFFFFFFFBFC007C0 (PC 0xFFFFFFFF80112F80)"
+  },
+  {
+   "name": "RDP START & END REG (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP STATUS: start-valid",
+   "status": "pass"
+  },
+  {
+   "name": "RDP STATUS: Flags during a run",
+   "status": "pass"
+  },
+  {
+   "name": "RDP STATUS: Run from DMEM (xbus)",
+   "status": "pass"
+  },
+  {
+   "name": "RDP STATUS: Run from DMEM (xbus) (end of dmem)",
+   "status": "pass"
+  },
+  {
+   "name": "RDP STATUS: Run from DMEM (xbus) (overflowing dmem)",
+   "status": "pass"
+  },
+  {
+   "name": "rdram: LWL",
+   "status": "pass"
+  },
+  {
+   "name": "rdram: LWR",
+   "status": "pass"
+  },
+  {
+   "name": "rdram: LDL",
+   "status": "pass"
+  },
+  {
+   "name": "rdram: LDR",
+   "status": "pass"
+  },
+  {
+   "name": "rdram: SWL",
+   "status": "pass"
+  },
+  {
+   "name": "rdram: SWR",
+   "status": "pass"
+  },
+  {
+   "name": "rdram: SDL",
+   "status": "pass"
+  },
+  {
+   "name": "rdram: SDR",
+   "status": "pass"
+  },
+  {
+   "name": "rdram-regs: Read 0x00",
+   "status": "blocked",
+   "stop": "unsupported_address: Load at 0xFFFFFFFF83F00000 (PC 0xFFFFFFFF80107684)"
+  },
+  {
+   "name": "rdram-regs: Read more",
+   "status": "blocked",
+   "stop": "unsupported_address: Load at 0xFFFFFFFFA3F00008 (PC 0xFFFFFFFF80115A30)"
+  },
+  {
+   "name": "RSP PC REG",
+   "status": "pass"
+  },
+  {
+   "name": "RSP BREAK",
+   "status": "pass"
+  },
+  {
+   "name": "RSP BREAK (within delay slot)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP BREAK (within delay slot of a branch that wasn't taken)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP Wrap around",
+   "status": "pass"
+  },
+  {
+   "name": "RSP running in parallel to the CPU",
+   "status": "pass"
+  },
+  {
+   "name": "RSP ADD",
+   "status": "pass"
+  },
+  {
+   "name": "RSP ADDU",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SUB",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SUBU",
+   "status": "pass"
+  },
+  {
+   "name": "RSP ADDI",
+   "status": "pass"
+  },
+  {
+   "name": "RSP ADDIU",
+   "status": "pass"
+  },
+  {
+   "name": "RSP ANDI",
+   "status": "pass"
+  },
+  {
+   "name": "RSP ORI",
+   "status": "pass"
+  },
+  {
+   "name": "RSP XORI",
+   "status": "pass"
+  },
+  {
+   "name": "RSP AND",
+   "status": "pass"
+  },
+  {
+   "name": "RSP OR",
+   "status": "pass"
+  },
+  {
+   "name": "RSP NOR",
+   "status": "pass"
+  },
+  {
+   "name": "RSP XOR",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SLT",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SLT",
+   "occurrence": 2,
+   "status": "pass"
+  },
+  {
+   "name": "RSP SLTI",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SLTIU",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LB",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LH",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LW",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LBU",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LHU",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LWU",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SB",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SH (aligned)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SH (unaligned)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SW (aligned)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SW (unaligned)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP J",
+   "status": "pass"
+  },
+  {
+   "name": "RSP JAL",
+   "status": "pass"
+  },
+  {
+   "name": "RSP JR: Simple",
+   "status": "pass"
+  },
+  {
+   "name": "RSP JR: Register change in delay slot",
+   "status": "pass"
+  },
+  {
+   "name": "RSP JALR: Simple",
+   "status": "pass"
+  },
+  {
+   "name": "RSP JALR: Register change in delay slot",
+   "status": "pass"
+  },
+  {
+   "name": "RSP JALR: Return address in delay slot",
+   "status": "pass"
+  },
+  {
+   "name": "RSP JALR: Return register is equal to target register",
+   "status": "pass"
+  },
+  {
+   "name": "RSP BEQ",
+   "status": "pass"
+  },
+  {
+   "name": "RSP BNE",
+   "status": "pass"
+  },
+  {
+   "name": "RSP BLEZ",
+   "status": "pass"
+  },
+  {
+   "name": "RSP BGTZ",
+   "status": "pass"
+  },
+  {
+   "name": "RSP BLTZ",
+   "status": "pass"
+  },
+  {
+   "name": "RSP BGEZ",
+   "status": "pass"
+  },
+  {
+   "name": "RSP BLTZAL",
+   "status": "pass"
+  },
+  {
+   "name": "RSP BLTZAL (test RA)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP BGEZAL",
+   "status": "pass"
+  },
+  {
+   "name": "RSP BGEZAL (test RA)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SLL",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SRL",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SRA",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SLLV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SLLV (where target=shift amount)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SRLV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SRLV (where target=shift amount)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SRAV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SRAV (where target=shift amount)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SBV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SSV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SLV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SDV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SQV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SRV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SPV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SUV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SHV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SFV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SWV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP STV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP CTC2/CFC2",
+   "status": "pass"
+  },
+  {
+   "name": "RSP CFC2 (index higher than three)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP CTC2 (index higher than three)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP MTC2",
+   "status": "pass"
+  },
+  {
+   "name": "RSP MFC2",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LBV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LSV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LSV (overflow)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LLV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LLV (overflow)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LDV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LDV (overflow)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LQV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LQV (end of DMEM)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LRV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LRV (start of DMEM)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LPV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LPV (end of DMEM)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LUV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LUV (end of DMEM)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LHV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LHV (end of DMEM)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LFV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LFV Zero Extended",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LWV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP LTV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VADD",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VSUB",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VSUT",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VABS",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VADDC",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VSUBC",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VADDB",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VSUBB",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VACCB",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VSUCB",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VSAD",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VSAC",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VSUM",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VLT",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VEQ",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VNE",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VGE",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMRG",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VAND",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VNAND",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VOR",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VNOR",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VXOR",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VNXOR",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VNOP",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VEXTT",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VEXTQ",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VEXTN",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VINST",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VINSQ",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VINSN",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VNULL",
+   "status": "pass"
+  },
+  {
+   "name": "RSP V30",
+   "status": "pass"
+  },
+  {
+   "name": "RSP V31",
+   "status": "pass"
+  },
+  {
+   "name": "RSP V46",
+   "status": "pass"
+  },
+  {
+   "name": "RSP V47",
+   "status": "pass"
+  },
+  {
+   "name": "RSP V59",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VCL",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VCH",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VCR",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VSAR",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMACF",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMACF (e=H0)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMACF (e=_5)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMACF (accumulator itself overflowed)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMACQ",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMACU",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMACU (e=H0)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMACU (e=_0)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMACU (accumulator itself overflowed)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADL",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADL (e=_4)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADL (accumulator itself overflowed)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADM",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADM (e=_4)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADM (accumulator itself overflowed)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADN",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADN (e=H1)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADN (e=H3)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADN (e=_6)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADN (accumulator itself overflowed)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADH",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADH (e=Q1)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADH (e=H1)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADH (e=_7)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMADH (accumulator itself overflowed)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMUDH",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMUDH (e=H0)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMUDH (e=Q1)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMUDH (e=_7)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMUDL",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMUDL (H1)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMUDL (e=_5)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMUDM",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMUDM (H1)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMUDM (e=_7)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMUDN",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMUDN (e=H2)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMUDN (e=_7)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMULF",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMULF (e={1})",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMULF (e=H0)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMULF (e=H1)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMULU",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMULU (e=H1)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMULQ",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMULQ (e=H1)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VMOV",
+   "status": "pass"
+  },
+  {
+   "name": "RSP RCP (verify table)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP RSQ (verify table)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRCP (register and element combinations)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRCPH (register and element combinations)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRCPL (register and element combinations)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRSQ (register and element combinations)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRSQL (register and element combinations)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRSQH (register and element combinations)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRCP (all 16 bit values)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRSQ (all 16 bit values)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRCPH/VRCPL (32 bit)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRSQH/VRSQL (32 bit)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRCPH/VRSQH (read high VRCP) )",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRCPH/VRSQH (read high VRCPL) )",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRCPH/VRSQH (read high VRSQL) )",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRCPH/VRSQH (read high VRSQ) )",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRCPH/VRSQH (read high VRSQL) )",
+   "occurrence": 2,
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRCPH sets input for VRCPL",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRCPH sets input for VRSQL",
+   "status": "pass"
+  },
+  {
+   "name": "RSP hidden flag register",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRNDP (even vs)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRNDP (odd vs)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRNDP (overwrite itself with element specifier)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRNDP (accumulator itself overflowed)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRNDP (Negative accumulator is clamped before writing the result)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRNDN (even vs)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRNDN (odd vs)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRNDN (overwrite itself with element specifier)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRNDN (accumulator itself overflowed)",
+   "status": "pass"
+  },
+  {
+   "name": "RSP VRNDN (Negative accumulator is clamped before writing the result)",
+   "status": "pass"
+  },
+  {
+   "name": "SP Set/Clear Interrupt",
+   "status": "pass"
+  },
+  {
+   "name": "SP Set/Clear Halt",
+   "status": "pass"
+  },
+  {
+   "name": "SP Set/Clear Signal",
+   "status": "pass"
+  },
+  {
+   "name": "SP Set/Clear Interrupt on Break",
+   "status": "pass"
+  },
+  {
+   "name": "SP Register Read Access From RSP",
+   "status": "pass"
+  },
+  {
+   "name": "SP Semaphore Register (CPU only)",
+   "status": "pass"
+  },
+  {
+   "name": "SP Semaphore Register (RSP only)",
+   "status": "pass"
+  },
+  {
+   "name": "SP Semaphore Register (CPU and RSP)",
+   "status": "pass"
+  },
+  {
+   "name": "SP Semaphore Register (CPU and RSP)",
+   "occurrence": 2,
+   "status": "pass"
+  },
+  {
+   "name": "SP halt itself through Status.halt",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: SW",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: SW (out of bounds)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: SH",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: SB",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: SD",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: LB",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: LH",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA RDRAM -> DMEM (all aligned)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA RDRAM -> DMEM (SP offset unaligned)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA RDRAM -> IMEM (SP offset unaligned)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA RDRAM -> DMEM (RAM offset unaligned)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA RDRAM -> DMEM (length = 11)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA RDRAM -> IMEM (length = 11)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA RDRAM -> DMEM (until the end)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA RDRAM -> DMEM (overflow)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA RDRAM -> IMEM (until the end)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA RDRAM -> IMEM (overflow)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA RDRAM <- DMEM (overflow)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA (nowhere) -> IMEM (overflow stays in IMEM)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA RDRAM <- DMEM (overflow with count != 1)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA RDRAM <- IMEM (overflow with count != 1)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA RDRAM <-> DMEM (multi-row overflow roundtrip)",
+   "status": "pass"
+  },
+  {
+   "name": "spmem: DMA RDRAM <-> IMEM (multi-row overflow roundtrip)",
+   "status": "pass"
+  },
+  {
+   "name": "Wired/Random",
+   "status": "pass"
+  },
+  {
+   "name": "Wired OOB/Random",
+   "status": "pass"
+  },
+  {
+   "name": "Write Random expect ignored",
+   "status": "pass"
+  },
+  {
+   "name": "Index (masking)",
+   "occurrence": 2,
+   "status": "pass"
+  },
+  {
+   "name": "EntryLo0 (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "EntryLo0 (masking 64bit)",
+   "status": "pass"
+  },
+  {
+   "name": "EntryLo1 (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "EntryLo1 (masking 64bit)",
+   "status": "pass"
+  },
+  {
+   "name": "EntryHi (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "PageMask (masking)",
+   "status": "pass"
+  },
+  {
+   "name": "Config",
+   "status": "pass"
+  },
+  {
+   "name": "PageMask after TLBWI/TLBR",
+   "status": "pass"
+  },
+  {
+   "name": "EntryLo0/1/Hi after TLBWI/TLBR",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Use and test, match via global (0)",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Use and test reading, match via global (1)",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Use and test reading, match via ASID",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Use and match via TLBP",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Read after 4k page, expect TLBL",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Read after 16k page, expect TLBL",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Read after 64k page, expect TLBL",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Read after 256k page, expect TLBL",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Read after 1M page, expect TLBL",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Read after 4M page, expect TLBL",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Read after 16M page, expect TLBL",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Store after 4k page, expect TLBS",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Store misaligned after 4k page, expect TLBS",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Execute code mapped in 4k page",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: linear icache across split 4K PFN (32-bit VA)",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A370)"
+  },
+  {
+   "name": "TLB: linear icache across split 4K PFN (64-bit VA)",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A350)"
+  },
+  {
+   "name": "TLB: BEQ last in 4K, delay on next PFN (32-bit VA)",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A370)"
+  },
+  {
+   "name": "TLB: BEQ last in 4K, delay on next PFN (64-bit VA)",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A350)"
+  },
+  {
+   "name": "TLB: JR last in 4K, delay on next PFN (32-bit VA)",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A370)"
+  },
+  {
+   "name": "TLB: JR last in 4K, delay on next PFN (64-bit VA)",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A350)"
+  },
+  {
+   "name": "TLB: branch in branch, inner in outer delay (32-bit VA)",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A370)"
+  },
+  {
+   "name": "TLB: branch in branch, inner in outer delay (64-bit VA)",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A350)"
+  },
+  {
+   "name": "TLB: branch in branch, inner BEQ on next PFN (32-bit VA)",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A370)"
+  },
+  {
+   "name": "TLB: branch in branch, inner BEQ on next PFN (64-bit VA)",
+   "status": "blocked",
+   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A350)"
+  },
+  {
+   "name": "TLB: Execute code that is not currently tlb mapped",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Execute mapped branch with has a non-mapped delay slot",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: TLBL on first fetch after ERET (ExceptPC is EPC)",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Read inside 4k page which isn't valid, expect TLBL",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Read inside 4k page which isn't valid from a delay slot, expect TLBL",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Store inside 4k page which isn't valid, expect TLBS",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Store inside 4k page which isn't dirty, expect Mod",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Store inside 4k page which isn't dirty and not valid. TLBS wins over Mod",
+   "status": "pass"
+  },
+  {
+   "name": "LW tlb miss test (32 bit)",
+   "status": "pass"
+  },
+  {
+   "name": "Loads from 32 bit address (0x80xxxxxxxx) while using 64 bit addressing mode",
+   "status": "pass"
+  },
+  {
+   "name": "Loads from 32 bit address uncached (0xA0xxxxxxxx) while using 64 bit addressing mode",
+   "status": "pass"
+  },
+  {
+   "name": "Loads from 64 bit address (0x90xxxxxx_xxxxxxxx) while using 64 bit addressing mode",
+   "status": "pass"
+  },
+  {
+   "name": "Loads from 64 bit address (0x98xxxxxx_xxxxxxxx) while using 64 bit addressing mode",
+   "status": "pass"
+  },
+  {
+   "name": "Loads from 64 bit address (0x90xxxxxx_xxxxxxxx) (limits)",
+   "status": "blocked",
+   "stop": "unsupported_address: Load at 0x900000007FFFFFF8 (PC 0xFFFFFFFF8010F3A4)"
+  },
+  {
+   "name": "TLB: Use TLB for reading (64 bit addressing mode)",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Execute code from a tlb mapped 64 bit location",
+   "status": "pass"
+  },
+  {
+   "name": "LW with address not sign extended (64 bit)",
+   "status": "pass"
+  },
+  {
+   "name": "SW with address not sign extended (64 bit)",
+   "status": "pass"
+  },
+  {
+   "name": "LW TLB Miss or Address Exception (64 bit addressing mode)",
+   "status": "pass"
+  },
+  {
+   "name": "TLB: Expect TLB miss on R mismatch (64 bit addressing mode)",
+   "status": "pass"
+  },
+  {
+   "name": "TLT",
+   "status": "pass"
+  },
+  {
+   "name": "TLTU",
+   "status": "pass"
+  },
+  {
+   "name": "TGE",
+   "status": "pass"
+  },
+  {
+   "name": "TGEU",
+   "status": "pass"
+  },
+  {
+   "name": "TEQ",
+   "status": "pass"
+  },
+  {
+   "name": "TNE",
+   "status": "pass"
+  },
+  {
+   "name": "TEQI",
+   "status": "pass"
+  },
+  {
+   "name": "TNEI",
+   "status": "pass"
+  },
+  {
+   "name": "TGEI",
+   "status": "pass"
+  },
+  {
+   "name": "TGEIU",
+   "status": "pass"
+  },
+  {
+   "name": "TLTI",
+   "status": "pass"
+  },
+  {
+   "name": "TLTIU",
+   "status": "pass"
+  },
+  {
+   "name": "TNE (taken in delay slot of not taken branch)",
+   "status": "pass"
+  },
+  {
+   "name": "TNE (taken in delay slot of taken branch)",
+   "status": "pass"
+  },
+  {
+   "name": "TearDownTest",
+   "status": "pass"
+  }
+ ]
+}

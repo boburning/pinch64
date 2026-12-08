@@ -275,6 +275,7 @@ execution.
 | Android SDK | Command-line tools 24.0, `platforms;android-37.0`, AGP's default build-tools (36.0.0, which AGP downloaded); NDK r30 `30.0.16248370` (pinned as `ndkVersion`). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries |
 | cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
+| nemu64-test source, its nightly toolchain, nust64 | nemu64-test `9a8b9f7` (MIT) with `conformance/nemu64-test/skip.patch`; the nightly in its `rust-toolchain.toml` (`nightly-2026-07-16` with `rust-src`); nust64 0.4.1 (`cargo +stable install --locked`) | github.com; Rustup; crates.io | Building the ROM for the optional [nemu64-test baseline](../conformance/nemu64-test/README.md); not needed to build or test Pinch64 |
 | Renovate | Hosted GitHub app | Mend | Sole dependency-update PR provider. See [automation coverage](#automation-coverage) and the [Dependency Dashboard](https://github.com/boburning/pinch64/issues/43). |
 
 ### Fixtures and diagnostic inputs
@@ -299,6 +300,10 @@ execution.
   Shrinkler ELFs include the matching MIPS decoders and a Pinch64-authored payload.
   Checked-in fixtures require only the repository's Rust toolchain at build
   and test time. [Provenance and regeneration](../crates/pinch64-core/tests/fixtures/README.md)
+- [`conformance/nemu64-test`](../conformance/nemu64-test/README.md) commits
+  no ROM. It holds an original runner, a narrow MIT patch to the pinned
+  nemu64-test source and the per-test results the ROM printed. The README
+  records the patch's reason, owner and removal condition.
 - The repository contains no proprietary ROMs, Nintendo IPL/BIOS, SDK,
   or game-derived content.
 
@@ -622,7 +627,7 @@ and keep untested host claims pending without blocking unrelated work.
 | SDL3 and egui | D13; desktop services and initial/developer UI | Reuse SDL services before another platform stack. A minimal SDL diagnostic can precede UI. When UI is needed, qualify the native SDL/binding/event-adapter/egui/renderer combination and GPU ownership together. |
 | Kotlin and Android native tooling | D13; thin Android shell | Select a supported AGP/Kotlin/Gradle/JDK/NDK set at its first use. Reuse supported Kotlin/build integration and evaluate JNI/cargo-ndk before custom glue. Preserve suitable build/model checks; [Android Studio/AVD execution](TESTING.md#optional-android-development-on-the-pc) is an optional route for loading, storage, surfaces, lifecycle and page-size checks, with no current setup or success gate. Physical-device qualification remains separately scoped evidence. |
 | [Libretro headers/interfaces](https://github.com/libretro/libretro-common/blob/master/include/libretro.h) | D14; frontend adapter | Pin canonical interfaces actually used and verify wrapper/generated-binding coverage. Qualify ABI, callback/resource ownership, and Vulkan negotiation against a real frontend. |
-| [nemu64-test](https://github.com/thelemmy/nemu64-test), [libdragon](https://github.com/n64brew/libdragon) | Diagnostic/evidence candidates | Pin redistributable fixtures and their build inputs separately from the emulator toolchain. Reuse suitable diagnostic output and tests as behavior becomes implemented. |
+| [nemu64-test](https://github.com/thelemmy/nemu64-test), [libdragon](https://github.com/n64brew/libdragon) | Diagnostic/evidence candidates; nemu64-test `9a8b9f7` is adopted for the [tracked baseline](../conformance/nemu64-test/README.md) | Pin redistributable fixtures and their build inputs separately from the emulator toolchain. Reuse suitable diagnostic output and tests as behavior becomes implemented. |
 
 ## Candidates at their first use
 

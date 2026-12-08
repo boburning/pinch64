@@ -1,0 +1,29 @@
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index fb58fdd..841c6b0 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -708,10 +708,24 @@ pub fn run() {
+             Level::_COUNT => panic!("Don't use _COUNT as Level"),
+         };
+ 
++        // Pinch64 conformance runner: a test named on its own line of the
++        // build-time NEMU64_SKIP_TESTS variable is reported and not run.
++        let skipped = option_env!("NEMU64_SKIP_TESTS")
++            .is_some_and(|list| list.split('\n').any(|name| name == test.name()));
++        if execute_test && skipped {
++            text_out("Skipping ");
++            text_out(test.name());
++            text_out("...\n");
++        }
++        let execute_test = execute_test && !skipped;
++
+         if execute_test {
+             text_out("Running ");
+             text_out(test.name());
+             text_out("...\n");
++            // Pinch64 conformance runner: let the name reach the host before
++            // the test runs, so a stop inside the test is attributed to it.
++            while crate::pi::Pi::status().io_busy() {}
+ 
+             // Show the currently running test on screen before we run it, so a hang or panic
+             // leaves its name visible instead of a black screen. Off by default: rendering
