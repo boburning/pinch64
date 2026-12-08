@@ -193,7 +193,8 @@ impl Si {
                     return None;
                 }
                 let start = dram as usize;
-                if !start.is_multiple_of(8) || start > crate::Machine::M1_RAM_BYTES - PIF_BYTES {
+                if !start.is_multiple_of(8) || start > crate::Machine::BASE_RDRAM_BYTES - PIF_BYTES
+                {
                     return None;
                 }
                 let rdram_destination = if tag == 2 {

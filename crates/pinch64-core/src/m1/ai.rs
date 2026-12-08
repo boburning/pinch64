@@ -165,7 +165,7 @@ impl Ai {
             if !enabled
                 || start_tick > tick
                 || next_address >= end
-                || end > crate::Machine::M1_RAM_BYTES
+                || end > crate::Machine::BASE_RDRAM_BYTES
                 || !end.is_multiple_of(8)
                 || prior_bytes > next_address
                 || !(next_address - prior_bytes).is_multiple_of(8)
