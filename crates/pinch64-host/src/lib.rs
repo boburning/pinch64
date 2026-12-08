@@ -12,6 +12,16 @@
 
 #![forbid(unsafe_code)]
 
+mod cartridge;
+#[cfg(feature = "rdp")]
+mod render;
+
+pub use cartridge::{
+    CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession, Halt,
+};
+#[cfg(feature = "rdp")]
+pub use render::{RenderError, Renderer};
+
 use pinch64_core::{
     AudioBatch, ControllerState, ExecutionExit, Machine, PhysicalAddress, RunReport, SnapshotError,
     TestLoadError, VideoError, VideoFrame, VirtualAddress,

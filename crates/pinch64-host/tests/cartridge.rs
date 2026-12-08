@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Cartridge sessions boot authored guests through the core's production path,
+//! libdragon's compatibility IPL3 (`pinch64-core/tests/fixtures`), and run them
+//! one VI field at a time. The guests are hand-assembled MIPS; their Joybus
+//! frames follow N64brew "Joybus Protocol" rev. 5942 and their VI values are
+//! libdragon's `vi_ntsc_p` preset (`src/vi.h` at e356bf3f).
+
+use pinch64_core::{
+    Access, CartridgeImageError, ControllerState, ExecutionExit, Ipl3BootError, PhysicalAddress,
+    VirtualAddress,
+};
+use pinch64_host::{
+    CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession, Halt,
+};
+
+const COMPAT_IPL3: &[u8; 4096] =
+    include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+/// The compatibility IPL3 copies the payload here and jumps to its start.
+const SEGMENT: u32 = 0x400;
+const EXCHANGE: u32 = 0x800;
+const POLL_FRAME: u32 = 0xa00;
+const REPLY: u32 = 0xa40;
+const BUTTONS: u32 = 0xa80;
+const RDP_LIST: u32 = 0xb00;
+const SRAM_RECORD: u32 = 0xc00;
+const PAYLOAD_END: u32 = 0xd00;
+const FB: u32 = 0x0010_0000;
+const SRAM_32K: u8 = 0x30;
+
+/// A guest program: code from `SEGMENT`, then data at fixed physical addresses.
+#[derive(Default)]
+struct Guest {
+    code: Vec<u32>,
+    data: Vec<(u32, Vec<u32>)>,
+    save_code: Option<u8>,
+}
+
+fn kseg0(physical: u32) -> u32 {
+    0x8000_0000 | physical
+}
+
+/// `lui`/`ori` of `value` into t1, then `sw t1, offset(t0)`.
+fn store(offset: u32, value: u32) -> [u32; 3] {
+    [
+        0x3c09_0000 | value >> 16,
+        0x3529_0000 | value & 0xffff,
+        0xad09_0000 | offset,
+    ]
+}
+
+impl Guest {
+    /// Program the VI for a 640-pixel 16-bit NTSC progressive image at `FB`.
+    fn video(mut self) -> Self {
+        self.code.push(0x3c08_a440); // lui t0, VI
+        for (offset, value) in [
+            (0x04, FB),
+            (0x08, 640),
+            (0x14, 0x03e5_2239),
+            (0x18, 0x0000_020d),
+            (0x1c, 0x0000_0c15),
+            (0x20, 0x0c15_0c15),
+            (0x24, 0x006c_02ec),
+            (0x28, 0x0025_01ff),
+            (0x2c, 0x000e_0204),
+            (0x30, 0x400),
+            (0x34, 0x400),
+            // Pixel advance 3, antialiasing off (replicate), 16-bit type.
+            (0x00, 0x3302),
+        ] {
+            self.code.extend(store(offset, value));
+        }
+        self
+    }
+
+    /// Fill the whole framebuffer with red through a guest RDP submission.
+    fn fill_red(mut self) -> Self {
+        let list = [
+            0x3f10_027f, // SET_COLOR_IMAGE RGBA 16-bit, width 640
+            FB,
+            0x2d00_0000, // SET_SCISSOR (0, 0) to (639.0, 240.0)
+            0x009f_c3c0,
+            0x2f30_0000, // SET_OTHER_MODES, FILL cycle
+            0,
+            0x3700_0000, // SET_FILL_COLOR, RGBA 5/5/5/1 red twice
+            0xf801_f801,
+            0x369f_c3bc, // FILL_RECTANGLE (0, 0) to (639, 239)
+            0,
+            0x2900_0000, // SYNC_FULL
+            0,
+        ];
+        self.code.push(0x3c08_a410); // lui t0, DPC
+        self.code.extend(store(0x00, RDP_LIST)); // DPC_START
+        self.code
+            .extend(store(0x04, RDP_LIST + 4 * list.len() as u32)); // DPC_END
+        self.data.push((RDP_LIST, list.to_vec()));
+        self
+    }
+
+    /// Copy an eight-byte record to the first SRAM bytes with PI DMA.
+    fn write_sram(mut self) -> Self {
+        self.save_code = Some(SRAM_32K);
+        self.code.extend([
+            0x3c08_a460,               // lui t0, PI
+            0x3c09_0800,               // t1 = SRAM, PI address 0x0800_0000
+            0x340a_0000 | SRAM_RECORD, // t2 = RDRAM record
+            0xad0a_0000,               // PI_DRAM_ADDR
+            0xad09_0004,               // PI_CART_ADDR
+            0x340b_0007,               // eight bytes minus one
+            0xad0b_0008,               // PI_RD_LEN copies RDRAM to SRAM
+            0x8d0c_0010,               // poll PI_STATUS.DMA_BUSY
+            0x318c_0001,
+            0x1580_fffd,
+            0,
+            0x340c_0002,
+            0xad0c_0010, // clear the PI interrupt
+        ]);
+        self.data
+            .push((SRAM_RECORD, vec![0x1023_4567, 0x89ab_cdef]));
+        self
+    }
+
+    /// Loop forever, reading controller 1 through the PIF and storing the
+    /// four reply bytes at `BUTTONS`.
+    fn poll_controller(mut self) -> Self {
+        let jal = 0x0c00_0000 | kseg0(EXCHANGE) >> 2 & 0x03ff_ffff;
+        let top = self.code.len();
+        self.code.extend([
+            0x3c0d_a000, // t5 = uncached RDRAM
+            jal,
+            0x3404_0000 | POLL_FRAME,  // a0 = frame
+            0x89ae_0000 | (REPLY + 3), // lwl t6, reply byte 3
+            0x99ae_0000 | (REPLY + 6), // lwr t6, reply byte 6
+            0xadae_0000 | BUTTONS,     // sw t6, BUTTONS
+        ]);
+        let back = top as i32 - self.code.len() as i32 - 1;
+        self.code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+        self.data.push((
+            EXCHANGE,
+            vec![
+                0x3c08_a480, // t0 = SI
+                0xad04_0000, // SI_DRAM_ADDR = a0
+                0x3c0a_1fc0,
+                0x354a_07c0, // t2 = PIF RAM
+                0xad0a_0010, // SI_PIF_ADDR_WR64B
+                0x8d09_0018, // poll SI busy bits
+                0x3129_0003,
+                0x1520_fffd,
+                0,
+                0xad00_0018,         // acknowledge SI
+                0x3409_0000 | REPLY, // t1 = reply buffer
+                0xad09_0000,         // SI_DRAM_ADDR
+                0xad0a_0004,         // SI_PIF_ADDR_RD64B
+                0x8d09_0018,         // poll SI busy bits
+                0x3129_0003,
+                0x1520_fffd,
+                0,
+                0xad00_0018, // acknowledge SI
+                0x03e0_0008, // jr ra
+                0,
+            ],
+        ));
+        // Channel 0: send one byte, receive four, command 0x01 (read
+        // buttons), then the end marker and the PIF configure bit.
+        let mut frame = vec![0x0104_0100, 0x0000_00fe];
+        frame.resize(15, 0);
+        frame.push(1);
+        self.data.push((POLL_FRAME, frame));
+        self
+    }
+
+    fn idle(mut self) -> Self {
+        self.code.extend([0x1000_ffff, 0]); // beq zero, zero, self
+        self
+    }
+
+    fn image(&self) -> Vec<u8> {
+        let mut payload = self.code.clone();
+        assert!(SEGMENT + 4 * payload.len() as u32 <= EXCHANGE);
+        for (address, words) in &self.data {
+            let start = ((address - SEGMENT) / 4) as usize;
+            assert!(payload.len() <= start, "data at {address:#x} overlaps");
+            payload.resize(start, 0);
+            payload.extend(words);
+        }
+        payload.resize(((PAYLOAD_END - SEGMENT) / 4) as usize, 0);
+        let mut rom = COMPAT_IPL3.to_vec();
+        rom[0x10..0x14].copy_from_slice(&(4 * payload.len() as u32).to_be_bytes());
+        if let Some(code) = self.save_code {
+            rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', code]);
+        }
+        rom.extend(payload.into_iter().flat_map(u32::to_be_bytes));
+        rom
+    }
+
+    fn boot(&self) -> CartridgeSession {
+        CartridgeSession::boot(self.image(), None).unwrap()
+    }
+}
+
+fn retired(session: &CartridgeSession) -> u64 {
+    session.machine().observe_cpu().time.retired()
+}
+
+#[test]
+fn boot_rejects_images_and_saves_the_core_rejects() {
+    let image = Guest::default().idle().image();
+    assert!(matches!(
+        CartridgeSession::boot(image[..0x800].to_vec(), None),
+        Err(CartridgeLoadError::Image(
+            CartridgeImageError::TruncatedBootArea
+        ))
+    ));
+    let mut modified = image.clone();
+    modified[0x40] ^= 1;
+    assert!(matches!(
+        CartridgeSession::boot(modified, None),
+        Err(CartridgeLoadError::Boot(
+            Ipl3BootError::ChecksumMismatch { .. }
+        ))
+    ));
+    assert!(matches!(
+        CartridgeSession::boot(image, Some(vec![0; 32].into())),
+        Err(CartridgeLoadError::Boot(Ipl3BootError::SaveNotDeclared))
+    ));
+    let saving = Guest::default().write_sram().idle().image();
+    assert!(matches!(
+        CartridgeSession::boot(saving, Some(vec![0; 16 * 1024].into())),
+        Err(CartridgeLoadError::Boot(Ipl3BootError::SaveSizeMismatch {
+            expected: 32768,
+            actual: 16384
+        }))
+    ));
+}
+
+#[test]
+fn byte_swapped_dump_has_the_same_identity() {
+    let image = Guest::default().idle().image();
+    let swapped: Vec<u8> = image
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .flat_map(|&[high, low]| [low, high])
+        .collect();
+    let session = CartridgeSession::boot(image, None).unwrap();
+    let from_swapped = CartridgeSession::boot(swapped, None).unwrap();
+    assert_eq!(session.cartridge_sha256(), from_swapped.cartridge_sha256());
+}
+
+#[test]
+fn fields_follow_the_ntsc_video_clock() {
+    // Ceiling conversion from 48,681,818 Hz video clocks to 93.75 MHz ticks.
+    let ticks = |clocks: u64| (clocks * 93_750_000).div_ceil(48_681_818);
+    // The blank VI checks its control register every 0x800 clocks, so line 1
+    // starts at such a check. Line 1 lasts H_SYNC_LEAP's 0xc15 clocks, later
+    // lines H_SYNC + 1; V_VIDEO starts at half-line 37, so line 18 begins the
+    // image, and a progressive field is 263 lines.
+    const TO_IMAGE: u64 = 3093 + 16 * 3094;
+    const FIELD: u64 = 3093 + 262 * 3094;
+    let mut session = Guest::default().video().idle().boot();
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    let first = retired(&session);
+    let start = (1..)
+        .map(|check| check * 0x800 + TO_IMAGE)
+        .find(|&clocks| ticks(clocks) >= first)
+        .unwrap();
+    assert_eq!(ticks(start), first);
+    for field in 1..4 {
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        assert_eq!(retired(&session), ticks(start + field * FIELD));
+        // VI_V_CURRENT reports the half-line of the image's first line.
+        assert_eq!(session.machine().video_registers().unwrap()[4], 36);
+    }
+}
+
+#[test]
+fn blank_video_ends_each_request_at_the_budget() {
+    let mut session = Guest::default().idle().boot();
+    for request in 1..3 {
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::NoField
+        );
+        assert_eq!(retired(&session), request * CARTRIDGE_FIELD_BUDGET);
+    }
+}
+
+#[test]
+fn guest_reads_the_input_held_for_each_field() {
+    let mut session = Guest::default().video().poll_controller().boot();
+    for input in [
+        ControllerState {
+            buttons: 0x8129,
+            x: -93,
+            y: 70,
+        },
+        ControllerState {
+            buttons: 0x0410,
+            x: 127,
+            y: -128,
+        },
+    ] {
+        let requested = retired(&session);
+        assert_eq!(session.run_field(input), CartridgeField::Field);
+        let sample = session.machine().last_controller_sample().unwrap();
+        assert!(sample.retired() >= requested);
+        let [high, low] = input.buttons.to_be_bytes();
+        assert_eq!(
+            session.machine().observe_bytes(PhysicalAddress(BUTTONS), 4),
+            Some([high, low, input.x as u8, input.y as u8].as_slice())
+        );
+    }
+}
+
+#[test]
+fn reset_and_reboot_keep_the_committed_save() {
+    let guest = Guest::default().write_sram().video().idle();
+    let mut session = guest.boot();
+    let blank = session.save().unwrap().to_vec();
+    assert_eq!(blank.len(), 32 * 1024);
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    let committed = session.save().unwrap().to_vec();
+    let record = [0x10, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+    assert_eq!(committed[..8], record);
+    assert!(committed[8..].iter().all(|&byte| byte == blank[8]));
+
+    session.reset();
+    assert_eq!(retired(&session), 0);
+    assert_eq!(session.save(), Some(committed.as_slice()));
+    let rebooted = CartridgeSession::boot(guest.image(), Some(committed.clone().into())).unwrap();
+    assert_eq!(rebooted.save(), Some(committed.as_slice()));
+    assert_eq!(
+        rebooted.machine().state_digest(),
+        session.machine().state_digest()
+    );
+}
+
+#[test]
+fn restoring_a_snapshot_replays_the_same_fields() {
+    let mut session = Guest::default().video().poll_controller().boot();
+    let input = ControllerState {
+        buttons: 0x1000,
+        x: 5,
+        y: -5,
+    };
+    assert_eq!(session.run_field(input), CartridgeField::Field);
+    let snapshot = session.snapshot().unwrap();
+    let digests: Vec<_> = (0..2)
+        .map(|_| {
+            assert_eq!(session.run_field(input), CartridgeField::Field);
+            session.machine().state_digest()
+        })
+        .collect();
+    session.restore(&snapshot);
+    for digest in digests {
+        assert_eq!(session.run_field(input), CartridgeField::Field);
+        assert_eq!(session.machine().state_digest(), digest);
+    }
+}
+
+#[test]
+fn drawing_without_a_renderer_halts_until_reset() {
+    let mut session = Guest::default().video().fill_red().idle().boot();
+    let unsupported = |field: &CartridgeField| {
+        matches!(
+            field,
+            CartridgeField::Halted(Halt::Machine(ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a410_0004),
+                access: Access::Store,
+            }))
+        )
+    };
+    let halted = session.run_field(ControllerState::default());
+    assert!(unsupported(&halted), "{halted:?}");
+    let at = retired(&session);
+    let again = session.run_field(ControllerState::default());
+    assert_eq!(again, halted);
+    assert_eq!(retired(&session), at);
+    session.reset();
+    assert_eq!(retired(&session), 0);
+    assert_eq!(session.run_field(ControllerState::default()), halted);
+    assert_eq!(retired(&session), at);
+}
+
+#[cfg(feature = "rdp")]
+mod rendered {
+    use super::*;
+    use pinch64_host::Renderer;
+
+    #[test]
+    fn guest_fill_reaches_ram_and_the_scanned_field() {
+        let mut session = Guest::default().video().fill_red().idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert!(!session.attach_renderer(Renderer::new().unwrap()));
+        assert!(session.snapshot().is_none());
+        assert!(session.frame().is_none());
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        // Even and odd pixels hold the fill color halves.
+        for pixel in [0, 1, 640 * 240 - 1] {
+            assert_eq!(
+                session
+                    .machine()
+                    .observe_bytes(PhysicalAddress(FB + 2 * pixel), 2),
+                Some([0xf8, 0x01].as_slice())
+            );
+        }
+        let frame = session.frame().unwrap();
+        // Upstream's NTSC progressive canvas; only the upper five bits of
+        // each channel are specified for 5-bit sources.
+        assert_eq!((frame.width, frame.height), (640, 240));
+        let [r, g, b, _] = frame.pixel(320, 120);
+        assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0]);
+    }
+
+    #[test]
+    fn reset_keeps_the_renderer_attached() {
+        let mut session = Guest::default().video().fill_red().idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let first = session.machine().state_digest();
+        session.reset();
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        assert_eq!(session.machine().state_digest(), first);
+    }
+}
