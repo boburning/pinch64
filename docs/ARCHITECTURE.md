@@ -700,6 +700,9 @@ the [pinned mapped-alias probe](https://github.com/thelemmy/nemu64-test/blob/9a8
 [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
 and [Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs).
 
+Covered CACHE operations use the canonical translation and cache effects,
+including the current aliases and before-effect device and address checks.
+
 LL and LLD on cacheable RDRAM load through the data cache, latch LLBit,
 and write physical bits 31:4 to LLAddr. LL sign-extends the loaded word.
 SC and SCD return 1 and store through the data cache when LLBit is set.
