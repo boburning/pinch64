@@ -305,6 +305,16 @@ existing sign-extended operand guard for these right shifts.
 [Pinned VR4300 cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/shifts.rs#L59-L129) ·
 [Pinned ares shift operations](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L860-L874)
 
+DIVU divides the low unsigned word of each source and sign-extends the
+32-bit quotient and remainder into LO and HI. NEC U10504EJ7V0UM00 p. 418
+defines the operand and result widths. A zero low-word divisor produces
+an all-ones LO and a sign-extended dividend in HI, including when the
+divisor's upper word is nonzero. The pinned VR4300 probes measure division
+by zero, and pinned ares corroborates the case where only the low word
+of the divisor is zero. Signed DIV retains its existing operand boundary.
+[Pinned VR4300 division cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/div.rs#L143-L179) ·
+[Pinned ares division](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L304-L326)
+
 SYSCALL, BREAK and taken integer conditional traps deliver Cause.Sys,
 Cause.Bp or Cause.Tr through the same general vector. False trap
 conditions retire normally, including comparisons that use a

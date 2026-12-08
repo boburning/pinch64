@@ -210,6 +210,37 @@ fn division_preserves_quotient_and_remainder_across_restore() {
         (DIVU, u64::MAX, 2, 1, 0x7fff_ffff),
         (DIVU, u64::MAX, 1, 0, u64::MAX),
         (DIVU, u64::MAX - 1, u64::MAX, u64::MAX - 1, 0),
+        // NEC p. 418 uses both low words for DIVU. The HI and LO outputs
+        // are each sign-extended, even though the operands are unsigned.
+        (
+            DIVU,
+            0x0123_4567_ffff_ffff,
+            0x89ab_cdef_0000_0002,
+            1,
+            0x7fff_ffff,
+        ),
+        (
+            DIVU,
+            0x0000_0000_8000_0000,
+            0x0000_0001_0000_0001,
+            0,
+            WORD_MIN,
+        ),
+        (
+            DIVU,
+            0x1111_2222_f123_4567,
+            0x3333_4444_ffff_ffff,
+            0xffff_ffff_f123_4567,
+            0,
+        ),
+        // Pinned ares tests the low-word divisor for zero.
+        (
+            DIVU,
+            0x1111_2222_f123_4567,
+            0x3333_4444_0000_0000,
+            0xffff_ffff_f123_4567,
+            u64::MAX,
+        ),
         (DDIV, -17i64 as u64, 5, -2i64 as u64, -3i64 as u64),
         (DDIV, 0x1_0000_0001, 256, 1, 0x0100_0000),
         (DDIVU, u64::MAX, 2, 1, 0x7fff_ffff_ffff_ffff),
@@ -258,7 +289,7 @@ fn division_preserves_quotient_and_remainder_across_restore() {
 fn uncovered_division_inputs_exit_without_touching_hi_lo() {
     for (word, inputs) in [
         (DIV, [0x8000_0000, 0]),
-        (DIVU, [3, 0x1_0000_0000]),
+        (DIV, [3, 0x1_0000_0000]),
         (DIV | 0x40, [2, 2]),
         (DIVU | 0x0800, [2, 2]),
         (DDIV | 0x40, [2, 2]),

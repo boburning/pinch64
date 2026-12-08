@@ -977,16 +977,14 @@ impl Machine {
             0x1a | 0x1b | 0x1e | 0x1f if instruction & 0x0000_ffc0 == 0 => {
                 let word = matches!(funct, 0x1a | 0x1b);
                 let signed = matches!(funct, 0x1a | 0x1e);
-                let (dividend, divisor) = if word {
-                    let dividend = word_operand(left).ok_or(unsupported)?;
-                    let divisor = word_operand(right).ok_or(unsupported)?;
-                    if signed {
+                let (dividend, divisor) = match funct {
+                    0x1a => {
+                        let dividend = word_operand(left).ok_or(unsupported)?;
+                        let divisor = word_operand(right).ok_or(unsupported)?;
                         (sign_extend_word(dividend), sign_extend_word(divisor))
-                    } else {
-                        (u64::from(dividend), u64::from(divisor))
                     }
-                } else {
-                    (left, right)
+                    0x1b => (u64::from(left as u32), u64::from(right as u32)),
+                    _ => (left, right),
                 };
                 let (quotient, remainder) = divide(dividend, divisor, signed);
                 if word {
