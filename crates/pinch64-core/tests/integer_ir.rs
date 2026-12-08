@@ -108,7 +108,7 @@ fn runs_register_logic_and_comparisons_with_full_width_inputs_and_aliases() {
     let result = ir.run_integer_ir(bounds);
     assert_eq!(result.run, reference.run(bounds));
     assert_eq!(result.run.exit, ExecutionExit::BudgetExhausted);
-    assert_eq!(result.ir_retired, words.len() as u64 - 2); // the two loads fall back
+    assert_eq!(result.ir_retired, words.len() as u64);
     let cpu = ir.observe_cpu();
     assert_eq!(cpu.register(0), Some(0));
     assert_eq!(cpu.register(4), Some(0));
@@ -190,7 +190,7 @@ fn runs_word_shifts_with_full_width_sources_and_masked_counts() {
         ]
     );
     assert_eq!(ir.state_digest(), reference.state_digest());
-    assert_eq!(result.ir_retired, words.len() as u64 - 4);
+    assert_eq!(result.ir_retired, words.len() as u64);
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn word_shift_lowering_preserves_reserved_fields_and_portable_restrictions() {
                 retired: 3,
             }
         );
-        assert_eq!(result.ir_retired, 2);
+        assert_eq!(result.ir_retired, 3);
         assert_eq!(ir.state_digest(), reference.state_digest());
     }
 }
@@ -295,6 +295,123 @@ fn runs_full_width_equality_branches_with_both_delay_slot_behaviors() {
         assert_eq!(&restored.observe_cpu().registers()[16..18], &expected);
         assert_eq!(restored.state_digest(), reference.state_digest());
         assert_eq!(branch.ir_retired, 1, "opcode {opcode:#x}");
+    }
+}
+
+#[test]
+fn direct_jumps_select_the_delay_slot_region_before_a_fetch_fault() {
+    // VR4300 Chapter 16: J and JAL supply bits 27:2. The region is
+    // selected from PC+4, even when the slot itself cannot be fetched.
+    let jump = VirtualAddress(0x0fff_fffc);
+    let unfetched_slot = VirtualAddress(0x1000_0000);
+    for (word, link) in [(0x0800_048d_u32, 0), (0x0c00_048d, 0x1000_0004)] {
+        let setup = [
+            0x3c08_0fff,
+            0x3508_e000,
+            0x4088_5000, // mtc0 t0, EntryHi, maps the last odd 4 KiB
+            0x3409_0001,
+            0x4089_1000, // mtc0 t1, EntryLo0, invalid global even half
+            0x3409_0097,
+            0x4089_1800, // mtc0 t1, EntryLo1, valid uncached global PA $2000
+            0x4080_0000, // mtc0 zero, Index
+            0x4200_0002, // tlbwi
+            0x3c0a_0fff,
+            0x354a_fffc,
+            0x0140_0008, // jr t2, last word of the old jump region
+            0,
+        ];
+        let mut reference =
+            Machine::load_kernel_test_program(LOAD, ENTRY, &encode(&setup)).unwrap();
+        for (i, byte) in word.to_be_bytes().into_iter().enumerate() {
+            reference
+                .record_test_write(PhysicalAddress(0x2ffc + i as u32), byte)
+                .unwrap();
+        }
+        let handler = [0x401a_7000, 0x401b_6800]; // mfc0 k0, EPC; mfc0 k1, Cause
+        for (i, byte) in encode(&handler).into_iter().enumerate() {
+            reference
+                .record_test_write(PhysicalAddress(i as u32), byte)
+                .unwrap();
+        }
+        let setup_report = reference.run(RunRequest {
+            stop_at: Some(jump),
+            instruction_budget: setup.len() as u64,
+            event_at: None,
+        });
+        assert_eq!(setup_report.exit, ExecutionExit::ReachedPc);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+
+        let report = mixed.run_integer_ir(request(1));
+        assert_eq!(report.run, reference.run(request(1)));
+        let cpu = mixed.observe_cpu();
+        assert_eq!(cpu.pc, unfetched_slot);
+        assert_eq!(
+            cpu.delay_slot,
+            Some(DelaySlot {
+                branch_pc: jump,
+                resume_pc: VirtualAddress(0x1000_1234)
+            })
+        );
+        assert_eq!(cpu.register(31), Some(link));
+        assert_eq!(mixed.state_digest(), reference.state_digest());
+        assert_eq!(report.ir_retired, 1);
+
+        let fault = mixed.run_integer_ir(request(1));
+        assert_eq!(fault.run, reference.run(request(1)));
+        assert_eq!(
+            fault.run,
+            RunReport {
+                exit: ExecutionExit::TlbFaultDelivered {
+                    address: unfetched_slot,
+                    access: pinch64_core::Access::Fetch,
+                    fault: pinch64_core::TlbFault::Miss,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(mixed.state_digest(), reference.state_digest());
+        assert_eq!(fault.ir_retired, 0);
+        assert_eq!(
+            mixed.observe_cpu().pc,
+            VirtualAddress(0xffff_ffff_8000_0000)
+        );
+        assert_eq!(
+            mixed.run_integer_ir(request(2)).run,
+            reference.run(request(2))
+        );
+        assert_eq!(mixed.observe_cpu().register(26), Some(jump.0));
+        assert_eq!(
+            mixed.observe_cpu().register(27),
+            Some(0xffff_ffff_8000_0008)
+        );
+        assert_eq!(mixed.state_digest(), reference.state_digest());
+    }
+}
+
+#[test]
+fn jump_link_in_a_live_slot_leaves_the_pending_branch_and_link_intact() {
+    for word in [0x0c00_0408, 0x0000_f809] {
+        // jal or jalr ra, zero
+        let words = [
+            0x341f_7000, // ori ra, zero, $7000
+            0x1000_0003, // beq zero, zero, +12
+            word,
+        ];
+        let mut machine = Machine::load_kernel_test_program(LOAD, ENTRY, &encode(&words)).unwrap();
+        assert_eq!(machine.run_integer_ir(request(2)).ir_retired, 2);
+        let digest = machine.state_digest();
+        let result = machine.run_integer_ir(request(1));
+        assert_eq!(
+            result.run,
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word },
+                retired: 0,
+            }
+        );
+        assert_eq!(result.ir_retired, 0);
+        assert_eq!(machine.observe_cpu().register(31), Some(0x7000));
+        assert_eq!(machine.state_digest(), digest);
     }
 }
 
@@ -461,7 +578,7 @@ fn backward_branch_preserves_its_pending_slot_on_nested_likely_rejection() {
 }
 
 #[test]
-fn compares_execution_across_a_pending_branch_and_a_reference_store() {
+fn compares_execution_across_a_pending_branch_and_an_aligned_store() {
     let words = [
         0x3c08_a000, // lui t0, $a000
         0x1000_0002, // beq zero, zero, +2
@@ -504,7 +621,7 @@ fn compares_execution_across_a_pending_branch_and_a_reference_store() {
     assert_eq!(resumed.run, reference.run(bounds));
     assert_eq!(resumed.run.exit, ExecutionExit::ReachedPc);
     assert_eq!(resumed.run.retired, 2);
-    assert_eq!(resumed.ir_retired, 1);
+    assert_eq!(resumed.ir_retired, 2);
     assert_eq!(machine.observe_word(PhysicalAddress(0x2000)), Some(0x7f));
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
@@ -613,7 +730,7 @@ fn runs_wrapping_word_arithmetic_with_full_width_sources() {
         ]
     );
     assert_eq!(ir.state_digest(), reference.state_digest());
-    assert_eq!(result.ir_retired, words.len() as u64 - 4);
+    assert_eq!(result.ir_retired, words.len() as u64);
 }
 
 #[test]
@@ -665,7 +782,7 @@ fn wrapping_word_arithmetic_preserves_portable_and_exception_fallback() {
                 retired: 4
             }
         );
-        assert_eq!(result.ir_retired, 3);
+        assert_eq!(result.ir_retired, 4);
         assert_eq!(ir.observe_cpu().register(16), Some(0));
         assert_eq!(ir.state_digest(), reference.state_digest());
     }

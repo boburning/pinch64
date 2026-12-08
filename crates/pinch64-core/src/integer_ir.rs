@@ -16,6 +16,14 @@ enum Action {
         left: Operand,
         right: Operand,
     },
+    DirectJump {
+        index: u32,
+        link: bool,
+    },
+    RegisterJump {
+        source: Operand,
+        link: Option<usize>,
+    },
     Branch {
         condition: Expression,
         take_when_true: bool,
@@ -27,8 +35,14 @@ enum Action {
         output: usize,
         base: Operand,
         displacement: i16,
-        width: LoadWidth,
+        width: DataWidth,
         unsigned: bool,
+    },
+    Store {
+        source: Operand,
+        base: Operand,
+        displacement: i16,
+        width: DataWidth,
     },
     Merge {
         register: usize,
@@ -44,6 +58,10 @@ pub(crate) enum IntegerEffect {
         output: usize,
         value: Option<u64>,
     },
+    Jump {
+        target: VirtualAddress,
+        link: Option<usize>,
+    },
     Branch {
         taken: bool,
         likely: bool,
@@ -53,8 +71,13 @@ pub(crate) enum IntegerEffect {
     Load {
         output: usize,
         address: VirtualAddress,
-        width: LoadWidth,
+        width: DataWidth,
         unsigned: bool,
+    },
+    Store {
+        value: u64,
+        address: VirtualAddress,
+        width: DataWidth,
     },
     Merge {
         register: usize,
@@ -80,10 +103,23 @@ impl CheckedWord {
     }
 }
 
-pub(crate) enum LoadWidth {
+pub(crate) enum DataWidth {
     Byte,
     Halfword,
     Word,
+    Doubleword,
+}
+
+impl DataWidth {
+    pub(crate) fn store(opcode: u32) -> Option<Self> {
+        match opcode {
+            0x28 => Some(Self::Byte),
+            0x29 => Some(Self::Halfword),
+            0x2b => Some(Self::Word),
+            0x3f => Some(Self::Doubleword),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) struct MergeTransfer {
@@ -206,6 +242,11 @@ impl Expression {
     }
 }
 
+pub(crate) fn direct_jump_target(pc: VirtualAddress, index: u32) -> VirtualAddress {
+    // J and JAL select the high bits from the address of the delay slot.
+    VirtualAddress((pc.0.wrapping_add(4) & !0x0fff_ffff) | (u64::from(index) << 2))
+}
+
 impl IntegerOp {
     pub(crate) fn lower(word: u32, cop0: Option<&Cop0>) -> Option<Self> {
         let has_cop0 = cop0.is_some();
@@ -233,6 +274,22 @@ impl IntegerOp {
                 return Some(Self(Action::Write {
                     output: ((word >> 11) & 31) as usize,
                     expression: Expression::simplify(operation, Operand::register(rt), count),
+                }));
+            }
+            0 if function == 0x08 && word & 0x001f_ffc0 == 0 => {
+                return Some(Self(Action::RegisterJump {
+                    source: Operand::register(rs),
+                    link: None,
+                }));
+            }
+            0 if function == 0x09 && word & 0x001f_07c0 == 0 => {
+                let destination = ((word >> 11) & 31) as usize;
+                if rs == destination && !has_cop0 {
+                    return None;
+                }
+                return Some(Self(Action::RegisterJump {
+                    source: Operand::register(rs),
+                    link: Some(destination),
                 }));
             }
             0 if shift == 0 => {
@@ -280,6 +337,12 @@ impl IntegerOp {
                     likely: rt & 2 != 0,
                     link,
                     displacement: immediate as i16,
+                }));
+            }
+            0x02 | 0x03 => {
+                return Some(Self(Action::DirectJump {
+                    index: word & 0x03ff_ffff,
+                    link: opcode == 0x03,
                 }));
             }
             0x04 | 0x05 | 0x14 | 0x15 => {
@@ -331,19 +394,31 @@ impl IntegerOp {
                     )),
                 }));
             }
-            0x20 | 0x21 | 0x23..=0x25 | 0x27
-                if opcode != 0x27 || !cop0.is_some_and(Cop0::restrict_doubleword_operations) =>
+            0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37
+                if !matches!(opcode, 0x27 | 0x37)
+                    || !cop0.is_some_and(Cop0::restrict_doubleword_operations) =>
             {
                 return Some(Self(Action::Load {
                     output: rt,
                     base: Operand::register(rs),
                     displacement: immediate as i16,
-                    width: match opcode & 3 {
-                        0 => LoadWidth::Byte,
-                        1 => LoadWidth::Halfword,
-                        _ => LoadWidth::Word,
+                    width: match opcode {
+                        0x20 | 0x24 => DataWidth::Byte,
+                        0x21 | 0x25 => DataWidth::Halfword,
+                        0x37 => DataWidth::Doubleword,
+                        _ => DataWidth::Word,
                     },
-                    unsigned: opcode & 4 != 0,
+                    unsigned: matches!(opcode, 0x24 | 0x25 | 0x27),
+                }));
+            }
+            0x28 | 0x29 | 0x2b | 0x3f
+                if opcode != 0x3f || !cop0.is_some_and(Cop0::restrict_doubleword_operations) =>
+            {
+                return Some(Self(Action::Store {
+                    source: Operand::register(rt),
+                    base: Operand::register(rs),
+                    displacement: immediate as i16,
+                    width: DataWidth::store(opcode).expect("decoded store"),
                 }));
             }
             _ => {
@@ -368,7 +443,7 @@ impl IntegerOp {
         }))
     }
 
-    pub(crate) fn execute(self, registers: &mut [u64; 32]) -> IntegerEffect {
+    pub(crate) fn execute(self, registers: &mut [u64; 32], pc: VirtualAddress) -> IntegerEffect {
         match self.0 {
             Action::Write { output, expression } => {
                 if output != 0 {
@@ -384,6 +459,14 @@ impl IntegerOp {
             } => IntegerEffect::CheckedWord {
                 output,
                 value: operation.evaluate(left.evaluate(registers), right.evaluate(registers)),
+            },
+            Action::DirectJump { index, link } => IntegerEffect::Jump {
+                target: direct_jump_target(pc, index),
+                link: link.then_some(31),
+            },
+            Action::RegisterJump { source, link } => IntegerEffect::Jump {
+                target: VirtualAddress(source.evaluate(registers)),
+                link,
             },
             Action::Branch {
                 condition,
@@ -411,6 +494,19 @@ impl IntegerOp {
                 ),
                 width,
                 unsigned,
+            },
+            Action::Store {
+                source,
+                base,
+                displacement,
+                width,
+            } => IntegerEffect::Store {
+                value: source.evaluate(registers),
+                address: VirtualAddress(
+                    base.evaluate(registers)
+                        .wrapping_add_signed(i64::from(displacement)),
+                ),
+                width,
             },
             Action::Merge {
                 register,

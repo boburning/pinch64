@@ -182,6 +182,8 @@ impl fmt::Display for CaseError {
     }
 }
 
+impl std::error::Error for CaseError {}
+
 fn invalid(message: impl Into<String>) -> CaseError {
     CaseError(message.into())
 }
@@ -189,11 +191,11 @@ fn invalid(message: impl Into<String>) -> CaseError {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "required by the manifest format, never read")]
     format: String,
     version: u64,
     id: String,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "required by the manifest format, never read")]
     description: String,
     origin: Origin,
     content: Content,
@@ -250,11 +252,11 @@ struct AudioV2 {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Origin {
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "required by the manifest format, never read")]
     source: String,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "required by the manifest format, never read")]
     license: String,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "required by the manifest format, never read")]
     provenance: String,
     expectation_basis: ExpectationBasis,
 }
@@ -592,6 +594,7 @@ fn validate(manifest: &Path, m: Manifest) -> Result<Case, CaseError> {
         (2, Some(portable)) if m.initial_state.environment == Environment::M1DirectTestLoad => {
             validate_media(portable, &mut expected)?
         }
+        (2, None) => return Err(invalid("version 2 requires the m1 record")),
         _ => {
             return Err(invalid(
                 "m1 device declarations require version 2 and m1-direct-test-load",

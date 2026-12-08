@@ -17,13 +17,14 @@ use crate::{GuestTime, Machine, RunReport, RunRequest, ri::RdramMap};
 // The direct diagnostic treats one retirement as one nominal VR4300 tick.
 // Device progress is deterministic. The CPU pipeline is outside this clock model.
 const CPU_HZ: u128 = 93_750_000;
-const NTSC_VIDEO_HZ: u128 = 48_681_818;
+pub(crate) const NTSC_VIDEO_HZ: u128 = 48_681_818;
+pub(crate) const PAL_VIDEO_HZ: u32 = 49_656_530;
 
 fn cpu_ticks(video_clocks: u128) -> u128 {
     cpu_ticks_at(video_clocks, NTSC_VIDEO_HZ)
 }
 
-fn cpu_ticks_at(video_clocks: u128, clock_hz: u128) -> u128 {
+pub(crate) fn cpu_ticks_at(video_clocks: u128, clock_hz: u128) -> u128 {
     (video_clocks * CPU_HZ).div_ceil(clock_hz)
 }
 
@@ -92,10 +93,19 @@ impl Machine {
         (NTSC_VIDEO_HZ as u32, vi::CLOCKS_PER_FIELD as u32)
     }
 
-    /// Run at most `instruction_budget` retirements to the next nominal NTSC field.
-    /// `EventDue` is the field boundary. A budget stop or CPU fault can occur first.
-    /// Returns `None` for the M0 environment.
+    /// Run at most `instruction_budget` retirements to the next video field.
+    ///
+    /// The M1 profile stops at its nominal NTSC field boundary. The cartridge
+    /// profile stops after the tick whose VI line starts the active image
+    /// (`VI_V_VIDEO` start), with RDRAM and `video_registers` as the scanout
+    /// would see them. `EventDue` marks the field. A budget stop, interrupt
+    /// delivery, RDP output or CPU fault can occur first; calling again
+    /// continues without changing guest behavior. Returns `None` for profiles
+    /// without a video interface.
     pub fn run_to_field(&mut self, instruction_budget: u64) -> Option<RunReport> {
+        if self.devices.is_none() {
+            return self.run_to_vi_field(instruction_budget);
+        }
         let at = self.devices.as_ref()?.vi.next_field();
         Some(self.run(RunRequest {
             stop_at: None,

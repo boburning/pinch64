@@ -17,11 +17,25 @@ pub struct VideoFrame {
     pub rgba5551_be: Vec<u8>,
 }
 
+/// Why the VI produced no frame for a field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VideoError {
+    /// The VI registers select a mode outside the modeled subset.
     UnsupportedMode,
+    /// The framebuffer extends past the end of RDRAM.
     OutsideRam,
 }
+
+impl std::fmt::Display for VideoError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::UnsupportedMode => "the VI mode is outside the modeled subset",
+            Self::OutsideRam => "the framebuffer extends past the end of RDRAM",
+        })
+    }
+}
+
+impl std::error::Error for VideoError {}
 
 #[derive(Clone)]
 pub(super) struct Vi {

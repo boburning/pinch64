@@ -148,10 +148,11 @@ impl Script {
 
     /// Refuse to replay a sequence declared for another program or start.
     pub fn check(&self, program: &str, start: &Start) -> Result<(), String> {
-        if self.program.as_deref().is_some_and(|id| id != program) {
+        if let Some(id) = self.program.as_deref()
+            && id != program
+        {
             return Err(format!(
-                "the input script is for program {}, not the loaded {program}",
-                self.program.as_deref().unwrap_or_default()
+                "the input script is for program {id}, not the loaded {program}"
             ));
         }
         match &self.start {

@@ -5,7 +5,9 @@ use crate::cop0::{Cop0, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
-use crate::integer_ir::{CheckedWord, IntegerEffect, IntegerOp, LoadWidth, MergeTransfer};
+use crate::integer_ir::{
+    CheckedWord, DataWidth, IntegerEffect, IntegerOp, MergeTransfer, direct_jump_target,
+};
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
@@ -128,11 +130,16 @@ impl Machine {
         let flow = if INTEGER_IR && let Some(op) = IntegerOp::lower(instruction, self.cop0.as_ref())
         {
             used_ir = true;
-            match op.execute(&mut self.cpu.gpr) {
+            match op.execute(&mut self.cpu.gpr, pc) {
                 IntegerEffect::Sequential => Ok(InstructionFlow::Sequential),
                 IntegerEffect::CheckedWord { output, value } => {
                     Ok(self.write_arithmetic_result(output, value))
                 }
+                IntegerEffect::Jump { target, link } => self.jump(
+                    target,
+                    link,
+                    ExecutionExit::UnsupportedInstruction { word: instruction },
+                ),
                 IntegerEffect::Branch {
                     taken,
                     likely,
@@ -156,6 +163,13 @@ impl Machine {
                         self.write_register(output, value);
                         InstructionFlow::Sequential
                     }),
+                IntegerEffect::Store {
+                    value,
+                    address,
+                    width,
+                } => self
+                    .store_integer_value(address, width, value)
+                    .map(|()| InstructionFlow::Sequential),
                 IntegerEffect::Merge {
                     register,
                     address,
@@ -233,6 +247,9 @@ impl Machine {
         if let Some(ai) = self.cartridge_ai.as_mut() {
             ai.advance(time.retired(), &self.ram, layout);
         }
+        if let Some(vi) = self.vi.as_mut() {
+            vi.advance(time.retired());
+        }
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref()) {
             pi.advance(
                 time,
@@ -307,15 +324,8 @@ impl Machine {
                 );
             }
             0x02 | 0x03 => {
-                let pc = self.cpu.pc.0;
-                // The region bits come from the delay slot's PC.
-                let target = (pc.wrapping_add(4) & !0x0fff_ffff)
-                    | (u64::from(instruction & 0x03ff_ffff) << 2);
-                let delay = self.delay_slot(target, unsupported)?;
-                if opcode == 0x03 {
-                    self.write_register(31, pc.wrapping_add(8));
-                }
-                return Ok(InstructionFlow::Delayed(delay));
+                let target = direct_jump_target(self.cpu.pc, instruction & 0x03ff_ffff);
+                return self.jump(target, (opcode == 0x03).then_some(31), unsupported);
             }
             0x04 => return self.conditional_branch(base == target, false, signed, unsupported),
             0x05 => return self.conditional_branch(base != target, false, signed, unsupported),
@@ -382,19 +392,13 @@ impl Machine {
                 let transfer = MergeTransfer::decode(opcode).expect("decoded merge instruction");
                 return self.execute_merge(address, rt, transfer);
             }
-            0x20 | 0x24 => self.load_integer_value(address, LoadWidth::Byte, opcode == 0x24)?,
-            0x21 | 0x25 => self.load_integer_value(address, LoadWidth::Halfword, opcode == 0x25)?,
-            0x23 | 0x27 => self.load_integer_value(address, LoadWidth::Word, opcode == 0x27)?,
-            0x28 => {
-                self.write_data::<1>(address, target)?;
-                return Ok(InstructionFlow::Sequential);
-            }
-            0x29 => {
-                self.write_data::<2>(address, target)?;
-                return Ok(InstructionFlow::Sequential);
-            }
-            0x2b => {
-                self.write_word(address, target as u32)?;
+            0x20 | 0x24 => self.load_integer_value(address, DataWidth::Byte, opcode == 0x24)?,
+            0x21 | 0x25 => self.load_integer_value(address, DataWidth::Halfword, opcode == 0x25)?,
+            0x23 | 0x27 => self.load_integer_value(address, DataWidth::Word, opcode == 0x27)?,
+            0x37 => self.load_integer_value(address, DataWidth::Doubleword, false)?,
+            0x28 | 0x29 | 0x2b | 0x3f => {
+                let width = DataWidth::store(opcode).expect("decoded store");
+                self.store_integer_value(address, width, target)?;
                 return Ok(InstructionFlow::Sequential);
             }
             0x2f if self.cop0.is_some()
@@ -534,7 +538,6 @@ impl Machine {
                 cop0.ll_bit = true;
                 value
             }
-            0x37 => self.read_doubleword(address)?,
             0x38 | 0x3c if self.cop0.is_some() => {
                 let access = Access::Store;
                 let width = if opcode == 0x38 { 4 } else { 8 };
@@ -549,10 +552,6 @@ impl Machine {
                     line.write(physical, &target.to_be_bytes()[8 - width..]);
                 }
                 u64::from(linked)
-            }
-            0x3f => {
-                self.write_doubleword(address, target)?;
-                return Ok(InstructionFlow::Sequential);
             }
             0x13 | 0x1c..=0x1f | 0x33 | 0x3b if self.cop0.is_some() => {
                 return Ok(Self::reserved_instruction(instruction));
@@ -592,6 +591,13 @@ impl Machine {
             .is_some_and(Ai::interrupt_pending)
         {
             sources |= MipsInterface::AI_INTERRUPT;
+        }
+        if self
+            .vi
+            .as_ref()
+            .is_some_and(crate::vi::Vi::interrupt_pending)
+        {
+            sources |= MipsInterface::VI_INTERRUPT;
         }
         if self
             .dp
@@ -917,14 +923,10 @@ impl Machine {
             0x06 if shift == 0 => sign_extend_word((right as u32) >> word_count),
             0x07 if shift == 0 => sign_extend_word(((right as i64) >> word_count) as u32),
             0x08 if instruction & 0x001f_ffc0 == 0 => {
-                return self
-                    .delay_slot(left, unsupported)
-                    .map(InstructionFlow::Delayed);
+                return self.jump(VirtualAddress(left), None, unsupported);
             }
             0x09 if instruction & 0x001f_07c0 == 0 && (rs != rd || self.cop0.is_some()) => {
-                let delay = self.delay_slot(left, unsupported)?;
-                self.write_register(rd, self.cpu.pc.0.wrapping_add(8));
-                return Ok(InstructionFlow::Delayed(delay));
+                return self.jump(VirtualAddress(left), Some(rd), unsupported);
             }
             0x0c if self.cop0.is_some() => {
                 return Ok(Self::software_exception(SoftwareException::Syscall));
@@ -1094,6 +1096,19 @@ impl Machine {
         }
     }
 
+    fn jump(
+        &mut self,
+        target: VirtualAddress,
+        link: Option<usize>,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let slot = self.delay_slot(target.0, unsupported)?;
+        if let Some(register) = link {
+            self.write_register(register, self.cpu.pc.0.wrapping_add(8));
+        }
+        Ok(InstructionFlow::Delayed(slot))
+    }
+
     fn delay_slot(
         &self,
         resume_pc: u64,
@@ -1111,11 +1126,11 @@ impl Machine {
     fn load_integer_value(
         &mut self,
         address: VirtualAddress,
-        width: LoadWidth,
+        width: DataWidth,
         unsigned: bool,
     ) -> Result<u64, ExecutionExit> {
         Ok(match width {
-            LoadWidth::Byte => {
+            DataWidth::Byte => {
                 let [byte] = self.read_data(address)?;
                 if unsigned {
                     u64::from(byte)
@@ -1123,7 +1138,7 @@ impl Machine {
                     byte as i8 as i64 as u64
                 }
             }
-            LoadWidth::Halfword => {
+            DataWidth::Halfword => {
                 let halfword = u16::from_be_bytes(self.read_data(address)?);
                 if unsigned {
                     u64::from(halfword)
@@ -1131,7 +1146,7 @@ impl Machine {
                     halfword as i16 as i64 as u64
                 }
             }
-            LoadWidth::Word => {
+            DataWidth::Word => {
                 let word = self.read_word(address)?;
                 if unsigned {
                     u64::from(word)
@@ -1139,7 +1154,22 @@ impl Machine {
                     sign_extend_word(word)
                 }
             }
+            DataWidth::Doubleword => self.read_doubleword(address)?,
         })
+    }
+
+    fn store_integer_value(
+        &mut self,
+        address: VirtualAddress,
+        width: DataWidth,
+        value: u64,
+    ) -> Result<(), ExecutionExit> {
+        match width {
+            DataWidth::Byte => self.write_data::<1>(address, value),
+            DataWidth::Halfword => self.write_data::<2>(address, value),
+            DataWidth::Word => self.write_word(address, value as u32),
+            DataWidth::Doubleword => self.write_doubleword(address, value),
+        }
     }
 
     fn write_register(&mut self, index: usize, value: u64) {
@@ -1361,6 +1391,12 @@ impl Machine {
             return Ok(value);
         }
         if access == Access::Load
+            && let Some(vi) = self.vi.as_ref()
+            && let Some(register) = crate::vi::Vi::register(physical)
+        {
+            return Ok(vi.read(register));
+        }
+        if access == Access::Load
             && let Some(si) = self.cartridge_si.as_ref()
             && let Some(value) = Si::register(physical)
                 .and_then(|register| si.read(register))
@@ -1476,6 +1512,12 @@ impl Machine {
             && let Some(register) = Ai::register(physical)
             && ai.write(register, value, self.cpu.time.retired(), layout)
         {
+            return Ok(());
+        }
+        if let Some(vi) = self.vi.as_mut()
+            && let Some(register) = crate::vi::Vi::register(physical)
+        {
+            vi.write(register, value);
             return Ok(());
         }
         if let Some(si) = self.cartridge_si.as_mut() {

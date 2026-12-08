@@ -902,6 +902,37 @@ any of those files. Keep the Windows mmap shim's separate notice when
 that path is evaluated. Pinch64 adds none of these inputs to its build
 through this evaluation.
 
+#### Later guest comparisons
+
+Later guest comparisons used the same archive and the first CMake
+configuration above on Linux x86-64. They used CMake 4.2.3, G++ 15.2.0,
+GNU binutils 2.46 and glibc 2.43. The probes linked `libparallel-rsp.a`
+and the bundled `liblightning.a`. They checked named DMEM words, the final
+PC and the HALT and BROKE bits. Expected values came from the programmer's
+guide, the pinned [n64-systemtest cases](https://github.com/lemmy-64/n64-systemtest/tree/196f5421173220eb2f63a7a99c64795dc0ea0698/src/tests/rsp), and the pinned
+[nemu64-test cases](https://github.com/thelemmy/nemu64-test/tree/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp). The nemu64-test codeload archive SHA-256 is
+`1e2b25b6ddbc223231ca8da2e5f1769b3e518cf9cff02657443a9b93ce9b3e7c`.
+
+The [divider comparison](https://github.com/boburning/pinch64/pull/127)
+matched 23 readback words, PC and status. The generated Rust tables matched
+all 1,024 entries in the pinned paraLLEl-RSP reciprocal table
+(`rsp_reciprocal_rom`). A native Rust sweep also matched the
+pinned nemu64-test arithmetic for every signed 16-bit input and 32 selected
+32-bit inputs for each of reciprocal and reciprocal square root. The guest
+fixture checks restoration with the high input or output still live.
+
+| Case | Comparator limit or result |
+| --- | --- |
+| [SP semaphore](https://github.com/boburning/pinch64/pull/107) | After clearing the semaphore and reading it twice, pinned Lightning returns 0 twice. Its RSP read path leaves the semaphore clear. The hardware test expects the first read to return 0 and the second read to return 1. |
+| [LFV element 1](https://github.com/boburning/pinch64/pull/131) | Pinned Lightning subtracts the selector for the first temporary lane. The pinned hardware-test model adds it, but its fixture bytes equal their DMEM index, so both rules store the same bit and the hardware run does not decide between them. With the earlier #131 fixture, the discriminator read `0xa0005880` from Lightning and `0xa0805880` from Pinch64. The #131 candidate now uses odd source bytes, so both rules produce `0xa0805880` and its assertion does not choose between them. |
+| Byte stores at the end of DMEM | The pinned SLV, SHV, SFV, STV and SWV helpers omit the 12-bit DMEM address mask (`& 0xfff`) on some byte addresses. The native probes keep those stores inside DMEM. Separate Pinch64 fixtures exercise bank crossing through canonical byte access for [SLV](https://github.com/boburning/pinch64/pull/102), [SHV](https://github.com/boburning/pinch64/pull/128) and [STV](https://github.com/boburning/pinch64/pull/129). The [SWV candidate](https://github.com/boburning/pinch64/pull/133) also tests the crossing. |
+| [LWV instruction encoding](https://github.com/boburning/pinch64/pull/133) | The Lightning decoder skips the operation and the pinned hardware test expects an unchanged vector. The unused upstream `RSP_LWV` helper performs a strided load. |
+
+The probes cover instruction results and selected exits. Separate native
+Pinch64 cases cover snapshot replay. Physical N64 execution, RSP scheduling,
+SP DMA timing, and command delivery still need evidence. The existing decision to use
+paraLLEl-RSP as an external comparator applies to this revision.
+
 ## Versions, provenance, and patches
 
 Choose supported, appropriately patched inputs that work together. Update coupled

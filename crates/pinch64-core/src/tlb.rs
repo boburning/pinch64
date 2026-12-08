@@ -110,6 +110,7 @@ impl Tlb {
         }
     }
 
+    #[must_use = "false means the operation is unsupported and must stop before any effect"]
     pub(crate) fn write_word(&mut self, register: u32, source: u64) -> bool {
         let word = source as u32;
         match register {
@@ -126,6 +127,7 @@ impl Tlb {
         true
     }
 
+    #[must_use = "false means the operation is unsupported and must stop before any effect"]
     pub(crate) fn execute(&mut self, instruction: u32) -> bool {
         let index = (self.index & 31) as usize;
         match instruction {
