@@ -27,14 +27,20 @@ the core this way, and it times out if a lock is held.
 points with a recorded input sequence and compares per-field canonical
 observations with the desktop adapter (M1-05). It covers a fresh replay, a state
 reload in place, and state saved by either adapter restored in the other. The
-core passes a frame every run, so for a field without a new scanout, or with
-one larger than the frontend accepted, the libretro side records the previous
-frame where the desktop trace records `-` or the new scanout; the comparison
-would report that field as a mismatch. The fixture scans out every field at
-320×240, so the replay does not meet either case. The desktop's `-` also
+core passes a frame every run. For a field without a usable new scanout (none,
+one outside the diagnostic subset, one without a whole frame of pixels, or one
+larger than the frontend accepted), the libretro side records the previous
+frame, or black of the nominal size before the first, where the desktop trace
+records `-` or the new scanout; the comparison reports that field as a
+mismatch. The fixture scans out every field at 320×240, so the replay meets
+none of these cases. Conversely, a repeated frame identical to the new
+scanout cannot be told apart from it: the fixture's picture is the same from
+field 1 on, so the replay does not check that libretro replaces its frame after
+field 1. The core's own tests cover frame replacement. The desktop's `-` also
 covers a scanout outside the diagnostic subset, which the trace does not
-distinguish. In
-RetroArch 1.18.0, state saves and loads need `core_info_savestate_bypass` (or a
+distinguish.
+
+In RetroArch 1.18.0, state saves and loads need `core_info_savestate_bypass` (or a
 core info file declaring save states, which this crate does not ship). Its
 state files wrap this core's buffer in a `RASTATE` `MEM ` block.
 

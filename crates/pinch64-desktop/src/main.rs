@@ -155,6 +155,7 @@ fn run(options: &Options) -> Result<(), String> {
     let script_end = script.as_ref().and_then(script::Script::end);
     // The run stopped where a replayed recording ends.
     let mut ended = false;
+    let mut screenshot_taken = false;
 
     let sdl = sdl3::init().map_err(|e| e.to_string())?;
     let video = sdl.video().map_err(|e| e.to_string())?;
@@ -221,8 +222,14 @@ fn run(options: &Options) -> Result<(), String> {
                     {
                         replayable = false;
                         recorded_until = Some(fields);
+                        let pending_save = options.save_state_at.is_some() && !saved;
                         eprintln!(
-                            "reset or state load: the recording, trace and scheduled state save stop before field {fields}"
+                            "reset or state load: the recording{} stop before field {fields}",
+                            if pending_save {
+                                ", trace and scheduled state save"
+                            } else {
+                                " and trace"
+                            }
                         );
                     }
                 }
@@ -321,6 +328,7 @@ fn run(options: &Options) -> Result<(), String> {
             let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
             shot.save_bmp(path)
                 .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+            screenshot_taken = true;
         }
         canvas.present();
         if last {
@@ -344,8 +352,13 @@ fn run(options: &Options) -> Result<(), String> {
         std::fs::write(path, recorder.finish(recorded_until.unwrap_or(fields)))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
-    if options.screenshot.is_some() && options.frames.is_none() && !ended {
-        eprintln!("--screenshot is only taken with --frames");
+    if options.screenshot.is_some() && !screenshot_taken {
+        let note = if run == 0 {
+            "no field was run: no screenshot was taken"
+        } else {
+            "--screenshot is only taken after --frames fields or at the end of a replayed recording"
+        };
+        eprintln!("{note}");
     }
     if let Some(field) = options.save_state_at
         && !saved
@@ -430,11 +443,29 @@ struct Reported {
 }
 
 /// Write a state file through a temporary file and a rename, so a failed
-/// write leaves the previous state in place.
+/// write leaves the previous state in place. The data is flushed to disk
+/// before the rename, and on Unix the rename itself after it. A symlinked
+/// path keeps its link: the file it names is replaced.
 fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = match std::fs::canonicalize(path) {
+        Ok(target) => target,
+        // A new file, or a dangling link, is written at the path given.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.to_owned(),
+        Err(e) => return Err(e),
+    };
     let partial = path.with_added_extension("partial");
-    std::fs::write(&partial, bytes)?;
-    std::fs::rename(&partial, path)
+    let mut file = std::fs::File::create(&partial)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&partial, &path)?;
+    #[cfg(unix)]
+    {
+        let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        std::fs::File::open(dir.unwrap_or(Path::new(".")))?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Host audio output. Opened when the guest first produces PCM, at the guest's
