@@ -5,6 +5,8 @@
 pub struct VirtualAddress(pub u64);
 
 impl VirtualAddress {
+    const KSEG0_START: u64 = 0xffff_ffff_8000_0000;
+
     /// Translate a sign-extended 32-bit KSEG1 address in kernel mode.
     pub fn kseg1_physical(self) -> Option<PhysicalAddress> {
         const KSEG1_START: u64 = 0xffff_ffff_a000_0000;
@@ -17,11 +19,13 @@ impl VirtualAddress {
             .map(PhysicalAddress)
     }
 
+    pub(crate) fn is_kseg0(self) -> bool {
+        (Self::KSEG0_START..=0xffff_ffff_9fff_ffff).contains(&self.0)
+    }
+
     pub(crate) fn direct_physical(self, kseg0_enabled: bool) -> Option<PhysicalAddress> {
-        const KSEG0_START: u64 = 0xffff_ffff_8000_0000;
-        const KSEG0_END: u64 = 0xffff_ffff_9fff_ffff;
-        if kseg0_enabled && (KSEG0_START..=KSEG0_END).contains(&self.0) {
-            Some(PhysicalAddress((self.0 - KSEG0_START) as u32))
+        if kseg0_enabled && self.is_kseg0() {
+            Some(PhysicalAddress((self.0 - Self::KSEG0_START) as u32))
         } else {
             self.kseg1_physical()
         }
@@ -92,6 +96,7 @@ pub struct Machine {
     pub(crate) ram: Box<[u8]>,
     pub(crate) devices: Option<crate::m1::Devices>,
     pub(crate) cop0: Option<crate::cop0::Cop0>,
+    pub(crate) icache: Option<Box<crate::icache::InstructionCache>>,
     pub(crate) cartridge: Option<std::sync::Arc<crate::CartridgeImage>>,
     pub(crate) rsp: Option<crate::rsp::Rsp>,
     pub(crate) pi_domains: Option<crate::pi::PiDomains>,
@@ -119,6 +124,7 @@ impl Machine {
             ram: vec![0; ram_bytes].into_boxed_slice(),
             devices: None,
             cop0: None,
+            icache: None,
             cartridge: None,
             rsp: None,
             pi_domains: None,

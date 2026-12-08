@@ -2,6 +2,7 @@
 
 use crate::cop0::Cop0;
 use crate::cop1::{BinaryOperation, Cop1};
+use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
 use crate::tlb::Translation;
 use crate::{
     Access, DelaySlot, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
@@ -60,10 +61,23 @@ impl Machine {
             .checked_next()
             .ok_or(ExecutionExit::RetirementExhausted)?;
         let pc = self.cpu.pc;
-        let instruction = self.read_word(pc, Access::Fetch)?;
+        let (instruction, replaced_line) = self.fetch_instruction(pc)?;
         let prior_slot = self.cpu.delay_slot;
         let next_pc = VirtualAddress(pc.0.wrapping_add(4));
-        let (pc, delay_slot) = match self.execute(instruction)? {
+        let flow = self.execute(instruction);
+        if let Some(line) = replaced_line
+            && matches!(
+                flow,
+                Err(ExecutionExit::UnsupportedInstruction { .. }
+                    | ExecutionExit::UnsupportedAddress { .. })
+            )
+        {
+            self.icache
+                .as_mut()
+                .expect("cache filled at fetch")
+                .restore_line(pc, line);
+        }
+        let (pc, delay_slot) = match flow? {
             InstructionFlow::Sequential => {
                 (prior_slot.map_or(next_pc, |slot| slot.resume_pc), None)
             }
@@ -254,6 +268,15 @@ impl Machine {
                 self.write_word(address, target as u32)?;
                 return Ok(InstructionFlow::Sequential);
             }
+            0x2f if self.cached_kseg0(address) && matches!(rt, 0 | 0x10) => {
+                let physical = address.direct_physical(true).expect("cached direct alias");
+                self.icache.as_mut().expect("cache configured").invalidate(
+                    address,
+                    physical,
+                    rt == 0,
+                );
+                return Ok(InstructionFlow::Sequential);
+            }
             0x37 => self.read_doubleword(address)?,
             0x3f => {
                 self.write_doubleword(address, target)?;
@@ -285,6 +308,9 @@ impl Machine {
             0x4080_0000 => {
                 if !cop0.write_word(register, self.cpu.gpr[rt], self.cpu.time) {
                     return Err(unsupported);
+                }
+                if register == 16 && cop0.cached_kseg0() && self.icache.is_none() {
+                    self.icache = Some(Box::default());
                 }
             }
             0x40a0_0000 => {
@@ -672,6 +698,39 @@ impl Machine {
         }
     }
 
+    fn cached_kseg0(&self, address: VirtualAddress) -> bool {
+        address.is_kseg0() && self.cop0.as_ref().is_some_and(Cop0::cached_kseg0)
+    }
+
+    fn fetch_instruction(
+        &mut self,
+        address: VirtualAddress,
+    ) -> Result<(u32, Option<InstructionLine>), ExecutionExit> {
+        if !self.cached_kseg0(address) {
+            return self
+                .read_word(address, Access::Fetch)
+                .map(|word| (word, None));
+        }
+        let physical = self.access_address(address, 4, Access::Fetch)?;
+        let cache = self.icache.as_mut().expect("cache configured");
+        if let Some(word) = cache.read(address, physical) {
+            return Ok((word, None));
+        }
+        let start = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
+        let range = Self::ram_range(self.ram.len(), start, LINE_BYTES).ok_or(
+            ExecutionExit::UnsupportedAddress {
+                address,
+                access: Access::Fetch,
+            },
+        )?;
+        let data = self.ram[range]
+            .try_into()
+            .expect("checked cache line range");
+        let word = InstructionCache::instruction(&data, physical);
+        let previous = cache.fill(address, physical, data);
+        Ok((word, Some(previous)))
+    }
+
     fn read_word(&mut self, address: VirtualAddress, access: Access) -> Result<u32, ExecutionExit> {
         let physical = self.access_address(address, 4, access)?;
         if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
@@ -811,10 +870,13 @@ impl Machine {
         if !address.0.is_multiple_of(width as u64) {
             return Err(ExecutionExit::AddressError { address, access });
         }
+        let unsupported = ExecutionExit::UnsupportedAddress { address, access };
+        if access != Access::Fetch && self.cached_kseg0(address) {
+            return Err(unsupported);
+        }
         if let Some(physical) = address.direct_physical(self.cop0.is_some()) {
             return Ok(physical);
         }
-        let unsupported = ExecutionExit::UnsupportedAddress { address, access };
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
         match cop0.tlb.translate(address, access) {
             Translation::Mapped(physical) => Ok(physical),
