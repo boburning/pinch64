@@ -454,10 +454,72 @@ fn invalid_icache_payloads_are_distinct_when_tag_store_can_expose_them() {
     assert_ne!(digests[0], digests[1]);
 }
 
+fn check_icache_tag_state(raw_state: u32, readback: u64, instruction_result: u64) {
+    // Pinned Nemu InstructionCacheIndexStoreTag writes all four PState
+    // encodings and reads the tag back. Keep the original payload in cache
+    // while patching RAM so the two validity outcomes also affect execution.
+    let program = [
+        SETUP.as_slice(),
+        &[
+            0xbd14_0000,                    // cache Fill_I, 0(t0)
+            0x3c0a_3402,                    // lui t2, $3402
+            0x354a_2222,                    // ori t2, t2, $2222
+            0xad2a_0000,                    // sw t2, 0(t1), patch uncached backing
+            0x340a_0300 | (raw_state << 6), // ori t2, zero, PFN 3 and supplied state
+            0x408a_e000,                    // mtc0 t2, TagLo
+            0xbd08_0000,                    // cache Index_Store_Tag_I, 0(t0)
+            0xbd04_0000,                    // cache Index_Load_Tag_I, 0(t0)
+            0x4004_e000,                    // mfc0 a0, TagLo
+            0x340a_0200 | (raw_state << 6), // ori t2, zero, matching PFN and supplied state
+            0x408a_e000,                    // mtc0 t2, TagLo
+            0xbd08_0000,                    // cache Index_Store_Tag_I, 0(t0)
+        ],
+        &CALL,
+    ]
+    .concat();
+    let mut machine = load(&program, 0x3402_1111);
+    let before_call = (program.len() - CALL.len()) as u64;
+    assert_eq!(
+        run(&mut machine, None, before_call),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: before_call
+        },
+    );
+    assert_eq!(machine.observe_cpu().register(4), Some(0x300 | readback));
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    let finish = VirtualAddress(ENTRY + 4 * program.len() as u64);
+    for candidate in [&mut machine, &mut replay] {
+        assert_eq!(
+            run(candidate, Some(finish), 16).exit,
+            ExecutionExit::ReachedPc
+        );
+        assert_eq!(
+            candidate.observe_cpu().register(2),
+            Some(instruction_result)
+        );
+        assert_eq!(
+            candidate.observe_word(PhysicalAddress(0x2000)),
+            Some(0x3402_2222)
+        );
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn icache_tag_store_state_01_decodes_as_invalid() {
+    check_icache_tag_state(1, 0, 0x2222);
+}
+
+#[test]
+fn icache_tag_store_state_11_decodes_as_valid() {
+    check_icache_tag_state(3, 0x80, 0x1111);
+}
+
 #[test]
 fn unsupported_icache_tag_operations_preserve_guest_state() {
     for instruction in [
-        0xbd08_0000, // cache Index_Store_Tag_I, 0(t0), unsupported PState 01
         0xbd24_0000, // cache Index_Load_Tag_I, 0(t1), uncached address
         0xbd28_0000, // cache Index_Store_Tag_I, 0(t1), uncached address
     ] {

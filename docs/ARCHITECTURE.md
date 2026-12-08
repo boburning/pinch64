@@ -557,15 +557,18 @@ retain all 32 low bits of TagLo, following the pinned VR4300 readback test.
 TagHi reads zero and ignores writes. The direct profiles initialize TagLo
 to zero. Instruction-cache Index Load Tag packs the indexed physical
 tag into bits 27:8 and puts validity in bit 7. Index Store Tag sets the
-indexed tag and accepts PState 00 (invalid) or 10 (valid). It retains the
-indexed instruction bytes and ignores reserved fields. Index Invalidate
+indexed tag and uses the high PState bit as validity. PState 00 and 01
+read back as 00, and 10 and 11 read back as 10. It retains the indexed
+instruction bytes and ignores reserved fields. Index Invalidate
 and Hit Invalidate retain the tag and bytes while clearing validity.
 Index tag operations translate as loads, select the virtual index
-without comparing physical tags, and accept cacheable operands.
-Other instruction-cache PState values remain uncovered. See NEC §5.4.8
+without comparing physical tags, and accept cacheable operands. The
+behavior of 01 and 11 follows the pinned directed expectations for the
+encodings NEC leaves undefined on the instruction cache. See NEC §5.4.8
 and CACHE instructions, the
 [pinned COP0 tag probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs)
-and the [pinned I-cache tag probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/icache_cache.rs).
+[I-cache tag probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/icache_cache.rs),
+and the [four-state Index Store Tag case](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L1369).
 
 Aligned integer and COP1 data transfers through cacheable RDRAM use the
 separate 8 KiB write-back, write-allocate data cache. Its 16-byte
