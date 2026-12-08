@@ -8,10 +8,11 @@
 
 use pinch64_core::{
     Access, CartridgeImageError, ControllerState, ExecutionExit, Ipl3BootError, PhysicalAddress,
-    VirtualAddress,
+    SoftwareException, VirtualAddress,
 };
 use pinch64_host::{
     CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession, Halt,
+    RestoreError,
 };
 
 const COMPAT_IPL3: &[u8; 4096] =
@@ -24,6 +25,9 @@ const REPLY: u32 = 0xa40;
 const BUTTONS: u32 = 0xa80;
 const RDP_LIST: u32 = 0xb00;
 const SRAM_RECORD: u32 = 0xc00;
+/// Incremented by the syscall handler.
+const SYSCALLS: u32 = 0xa90;
+const SYSCALL: u32 = 0x0000_000c;
 const PAYLOAD_END: u32 = 0xd00;
 const FB: u32 = 0x0010_0000;
 const SRAM_32K: u8 = 0x30;
@@ -169,6 +173,47 @@ impl Guest {
         self
     }
 
+    /// Store `handler` at the general exception vector through uncached
+    /// RDRAM, before the guest takes an exception.
+    fn handler(mut self, handler: &[u32]) -> Self {
+        self.code.push(0x3c08_a000); // lui t0, uncached RDRAM
+        for (index, &word) in handler.iter().enumerate() {
+            self.code.extend(store(0x180 + 4 * index as u32, word));
+        }
+        self
+    }
+
+    /// A handler that counts syscalls at `SYSCALLS` and returns after one.
+    fn counting_handler(self) -> Self {
+        self.handler(&[
+            0x401a_7000,            // mfc0 k0, EPC
+            0x275a_0004,            // addiu k0, k0, 4
+            0x409a_7000,            // mtc0 k0, EPC
+            0x3c1b_a000,            // lui k1, uncached RDRAM
+            0x8f6f_0000 | SYSCALLS, // lw t7, count
+            0x25ef_0001,            // addiu t7, t7, 1
+            0xaf6f_0000 | SYSCALLS, // sw t7, count
+            0x4200_0018,            // eret
+        ])
+    }
+
+    /// Fill the whole framebuffer at `FB` with green through CPU stores.
+    #[cfg(feature = "rdp")]
+    fn cpu_fill_green(mut self) -> Self {
+        self.code.extend([
+            0x3c09_a010, // t1 = uncached FB
+            0x3c0a_a014, // t2 = FB + 640 x 240 x 2 bytes
+            0x354a_b000, //    = 0xa014_b000
+            0x3c0b_07c1, // t3 = two green RGBA 5/5/5/1 pixels
+            0x356b_07c1,
+            0xad2b_0000, // loop: sw t3, 0(t1)
+            0x2529_0004, // addiu t1, t1, 4
+            0x152a_fffd, // bne t1, t2, loop
+            0,
+        ]);
+        self
+    }
+
     fn idle(mut self) -> Self {
         self.code.extend([0x1000_ffff, 0]); // beq zero, zero, self
         self
@@ -191,6 +236,12 @@ impl Guest {
         }
         rom.extend(payload.into_iter().flat_map(u32::to_be_bytes));
         rom
+    }
+
+    /// Append raw code words.
+    fn tap(mut self, append: impl FnOnce(&mut Vec<u32>)) -> Self {
+        append(&mut self.code);
+        self
     }
 
     fn boot(&self) -> CartridgeSession {
@@ -360,7 +411,7 @@ fn restoring_a_snapshot_replays_the_same_fields() {
             session.machine().state_digest()
         })
         .collect();
-    session.restore(&snapshot);
+    session.restore(&snapshot).unwrap();
     for digest in digests {
         assert_eq!(session.run_field(input), CartridgeField::Field);
         assert_eq!(session.machine().state_digest(), digest);
@@ -391,6 +442,92 @@ fn drawing_without_a_renderer_halts_until_reset() {
     assert_eq!(retired(&session), at);
 }
 
+#[test]
+fn guest_exception_handlers_run_inside_the_request() {
+    let mut session = Guest::default()
+        .video()
+        .counting_handler()
+        .tap(|code| code.extend([SYSCALL, SYSCALL]))
+        .idle()
+        .boot();
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    assert_eq!(
+        session.machine().observe_word(PhysicalAddress(SYSCALLS)),
+        Some(2)
+    );
+}
+
+#[test]
+fn exceptions_count_against_a_blank_request() {
+    // A loop that takes a syscall every iteration, with the VI blank.
+    let mut session = Guest::default()
+        .counting_handler()
+        .tap(|code| code.extend([SYSCALL, 0x1000_fffe, 0]))
+        .boot();
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::NoField
+    );
+    assert_eq!(retired(&session), CARTRIDGE_FIELD_BUDGET);
+    // Each iteration retires eleven instructions, so at most one delivery
+    // per eleven ticks; well over ten thousand ran inside the one request.
+    let syscalls = session
+        .machine()
+        .observe_word(PhysicalAddress(SYSCALLS))
+        .unwrap();
+    assert!(
+        (10_000..=CARTRIDGE_FIELD_BUDGET / 11).contains(&u64::from(syscalls)),
+        "{syscalls}"
+    );
+}
+
+#[test]
+fn an_exception_that_never_retires_halts_the_session() {
+    // The handler is itself a syscall, so each delivery re-enters it with
+    // nothing retired and the machine state unchanged.
+    let mut session = Guest::default()
+        .video()
+        .handler(&[SYSCALL])
+        .tap(|code| code.push(SYSCALL))
+        .idle()
+        .boot();
+    let stalled =
+        CartridgeField::Halted(Halt::Stalled(ExecutionExit::SoftwareExceptionDelivered {
+            exception: SoftwareException::Syscall,
+        }));
+    assert_eq!(session.run_field(ControllerState::default()), stalled);
+    let at = retired(&session);
+    assert_eq!(session.run_field(ControllerState::default()), stalled);
+    assert_eq!(retired(&session), at);
+}
+
+#[test]
+fn restore_clears_a_halt_and_refuses_another_cartridge() {
+    let mut session = Guest::default().video().fill_red().idle().boot();
+    let boot = session.snapshot().unwrap();
+    let halted = session.run_field(ControllerState::default());
+    assert!(matches!(halted, CartridgeField::Halted(_)));
+    let at = retired(&session);
+
+    let other = Guest::default().video().idle().boot();
+    let digest = session.machine().state_digest();
+    assert_eq!(
+        session.restore(&other.snapshot().unwrap()),
+        Err(RestoreError::OtherCartridge)
+    );
+    assert_eq!(session.machine().state_digest(), digest);
+
+    // The restored boot runs again to the same stop instead of reporting
+    // the earlier halt without running.
+    session.restore(&boot).unwrap();
+    assert_eq!(retired(&session), 0);
+    assert_eq!(session.run_field(ControllerState::default()), halted);
+    assert_eq!(retired(&session), at);
+}
+
 #[cfg(feature = "rdp")]
 mod rendered {
     use super::*;
@@ -408,7 +545,9 @@ mod rendered {
             CartridgeField::Field
         );
         // Even and odd pixels hold the fill color halves.
-        for pixel in [0, 1, 640 * 240 - 1] {
+        // Away from the scissor's right and lower bounds, whose inclusion
+        // N64brew rev. 5947 leaves ambiguous (see pinch64-rdp's fill.rs).
+        for pixel in [0, 1, 640 * 238 + 637] {
             assert_eq!(
                 session
                     .machine()
@@ -425,6 +564,33 @@ mod rendered {
     }
 
     #[test]
+    fn the_scanout_reads_what_the_cpu_wrote() {
+        // No RDP work: the renderer sees the framebuffer only through the
+        // field-start copy of RDRAM.
+        let mut session = Guest::default().cpu_fill_green().video().idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let [r, g, b, _] = session.frame().unwrap().pixel(320, 120);
+        assert_eq!([r >> 3, g >> 3, b >> 3], [0, 31, 0]);
+    }
+
+    #[test]
+    fn a_renderer_session_has_no_states() {
+        let guest = Guest::default().video().idle();
+        let snapshot = guest.boot().snapshot().unwrap();
+        let mut session = guest.boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert!(session.snapshot().is_none());
+        assert_eq!(
+            session.restore(&snapshot),
+            Err(RestoreError::RendererAttached)
+        );
+    }
+
+    #[test]
     fn reset_keeps_the_renderer_attached() {
         let mut session = Guest::default().video().fill_red().idle().boot();
         assert!(session.attach_renderer(Renderer::new().unwrap()));
@@ -433,7 +599,10 @@ mod rendered {
             CartridgeField::Field
         );
         let first = session.machine().state_digest();
+        assert!(session.frame().is_some());
         session.reset();
+        // Fresh RDP state: no frame until the next field start.
+        assert!(session.frame().is_none());
         assert_eq!(
             session.run_field(ControllerState::default()),
             CartridgeField::Field

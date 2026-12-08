@@ -57,10 +57,43 @@ pub enum Halt {
     /// The machine stopped at something the guest cannot handle, such as an
     /// unsupported instruction or device access.
     Machine(ExecutionExit),
+    /// The guest took this exception again without retiring an instruction,
+    /// leaving the machine state unchanged. The core charges no time for
+    /// exception entry, so it can never progress.
+    Stalled(ExecutionExit),
     /// The renderer could not produce a submission's effects or a field's image.
     #[cfg(feature = "rdp")]
     Render(RenderError),
 }
+
+/// In-memory state of one cartridge session, taken at a finished tick
+/// between field requests. It restores only into a session of the same
+/// cartridge.
+#[derive(Clone)]
+pub struct CartridgeSnapshot {
+    cartridge_sha256: [u8; 32],
+    machine: Snapshot,
+}
+
+/// Why a snapshot was not restored. The session is unchanged.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RestoreError {
+    /// The snapshot belongs to another cartridge image.
+    OtherCartridge,
+    /// A renderer is attached; its RDP state is not part of snapshots.
+    RendererAttached,
+}
+
+impl std::fmt::Display for RestoreError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::OtherCartridge => "the state belongs to another cartridge",
+            Self::RendererAttached => "states are unavailable while a renderer is attached",
+        })
+    }
+}
+
+impl std::error::Error for RestoreError {}
 
 /// One booted cartridge and its instance-owned machine.
 pub struct CartridgeSession {
@@ -103,7 +136,9 @@ impl CartridgeSession {
     }
 
     /// Cold-boot the same image again, keeping the committed save bytes, as a
-    /// console reset keeps the cartridge's save. A renderer stays attached.
+    /// console reset keeps the cartridge's save. An attached renderer stays
+    /// attached with fresh RDP state and no frame; if that state cannot be
+    /// created, the session halts with the error until the next reset.
     pub fn reset(&mut self) {
         let save = self.save().map(Box::from);
         // The image booted once with this save layout, so it boots again.
@@ -111,8 +146,11 @@ impl CartridgeSession {
         self.machine = Self::start(cartridge, save).expect("a booted image boots again");
         self.halted = None;
         #[cfg(feature = "rdp")]
-        if self.renderer.is_some() {
+        if let Some(renderer) = self.renderer.as_mut() {
             assert!(self.machine.set_rdp_output(pinch64_core::RdpOutput::Host));
+            if let Err(error) = renderer.reset() {
+                self.halted = Some(Halt::Render(error));
+            }
         }
     }
 
@@ -132,12 +170,22 @@ impl CartridgeSession {
         // Every request ends at a finished tick, where input is accepted.
         assert!(self.machine.set_controller(input));
         let mut remaining = CARTRIDGE_FIELD_BUDGET;
+        // Consecutive deliveries that retired nothing, and the state the
+        // latest of them left once there were two.
+        let mut unretired = 0u32;
+        let mut stalled_at = None;
         loop {
             let report = self
                 .machine
                 .run_to_field(remaining)
                 .expect("the cartridge profile has a VI");
-            remaining -= report.retired;
+            // A delivery that retires nothing still counts against the
+            // request, so the request ends even if the guest never retires.
+            remaining = remaining.saturating_sub(report.retired.max(1));
+            if report.retired > 0 {
+                unretired = 0;
+                stalled_at = None;
+            }
             match report.exit {
                 ExecutionExit::EventDue { .. } => return self.present(),
                 // The guest's own exception handler runs next.
@@ -151,7 +199,23 @@ impl CartridgeSession {
                 | ExecutionExit::FloatingPointExceptionDelivered
                 | ExecutionExit::SoftwareExceptionDelivered { .. }
                 | ExecutionExit::ReservedInstructionDelivered { .. }
-                | ExecutionExit::TlbFaultDelivered { .. } => continue,
+                | ExecutionExit::TlbFaultDelivered { .. } => {
+                    if report.retired > 0 {
+                        continue;
+                    }
+                    // An interrupt at the start of a request, or a fault on a
+                    // handler's first instruction, is ordinary. Only from the
+                    // second in a row is the state compared: an unchanged
+                    // state at unchanged time repeats forever.
+                    unretired += 1;
+                    if unretired >= 2 {
+                        let digest = self.machine.state_digest();
+                        if stalled_at == Some(digest) {
+                            return self.halt(Halt::Stalled(report.exit));
+                        }
+                        stalled_at = Some(digest);
+                    }
+                }
                 ExecutionExit::BudgetExhausted => return CartridgeField::NoField,
                 #[cfg(feature = "rdp")]
                 ExecutionExit::RdpOutputPending => {
@@ -202,25 +266,38 @@ impl CartridgeSession {
         &self.machine
     }
 
-    /// In-memory state for this session. `None` while a renderer is attached:
-    /// renderer-held RDP state is not part of the machine snapshot yet.
-    pub fn snapshot(&self) -> Option<Snapshot> {
+    fn renderer_attached(&self) -> bool {
         #[cfg(feature = "rdp")]
-        if self.renderer.is_some() {
-            return None;
+        {
+            self.renderer.is_some()
         }
-        Some(self.machine.snapshot())
+        #[cfg(not(feature = "rdp"))]
+        {
+            false
+        }
     }
 
-    /// Restore a [`Self::snapshot`] of this session, clearing a halt.
-    pub fn restore(&mut self, snapshot: &Snapshot) {
-        #[cfg(feature = "rdp")]
-        assert!(
-            self.renderer.is_none(),
-            "a session with a renderer has no snapshots"
-        );
-        self.machine.restore(snapshot);
+    /// In-memory state for this session. `None` while a renderer is attached:
+    /// renderer-held RDP state is not part of the machine snapshot yet.
+    pub fn snapshot(&self) -> Option<CartridgeSnapshot> {
+        (!self.renderer_attached()).then(|| CartridgeSnapshot {
+            cartridge_sha256: self.cartridge_sha256,
+            machine: self.machine.snapshot(),
+        })
+    }
+
+    /// Restore a [`Self::snapshot`] of a session of the same cartridge,
+    /// clearing a halt.
+    pub fn restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
+        if self.renderer_attached() {
+            return Err(RestoreError::RendererAttached);
+        }
+        if snapshot.cartridge_sha256 != self.cartridge_sha256 {
+            return Err(RestoreError::OtherCartridge);
+        }
+        self.machine.restore(&snapshot.machine);
         self.halted = None;
+        Ok(())
     }
 }
 

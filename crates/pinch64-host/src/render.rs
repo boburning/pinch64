@@ -80,6 +80,14 @@ impl Renderer {
         })
     }
 
+    /// Replace the RDP state with a fresh instance and forget the frame, for a
+    /// cold boot of the machine it serves.
+    pub(crate) fn reset(&mut self) -> Result<(), RenderError> {
+        self.frame = None;
+        self.rdp = Rdp::new(RDRAM_BASE_BYTES).map_err(RenderError::Renderer)?;
+        Ok(())
+    }
+
     pub fn rdp(&self) -> &Rdp {
         &self.rdp
     }

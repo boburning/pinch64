@@ -314,12 +314,12 @@ compiler and loads Vulkan at run time. It is outside the workspace's default
 members and only `pinch64-host`'s optional `rdp` feature depends on it, so plain
 `cargo build`/`cargo test` need no submodule or Vulkan; `--workspace`,
 `-p pinch64-rdp` and `-p pinch64-host --features rdp` include it. The host
-feature's cartridge sessions render authored guest submissions the same way. The fixtures
-need a real Vulkan device and fail when none is available. On Debian/Ubuntu,
-`libvulkan1` and `mesa-vulkan-drivers` supply the loader and Mesa lavapipe, a
-CPU implementation; a GPU driver serves the same purpose. Each fixture prints
-the executing device and driver. Lavapipe results are real Vulkan execution of
-the upstream shaders, not GPU qualification.
+feature's cartridge sessions render authored guest submissions the same way. The
+fixtures need a real Vulkan device and fail when none is available. On
+Debian/Ubuntu, `libvulkan1` and `mesa-vulkan-drivers` supply the loader and Mesa
+lavapipe, a CPU implementation; a GPU driver serves the same purpose. Each
+fixture prints the executing device and driver. Lavapipe results are real Vulkan
+execution of the upstream shaders, not GPU qualification.
 
 The fixtures in `crates/pinch64-rdp/tests/` derive their expectations from the
 N64brew and libdragon revisions cited in each file, not from renderer output. The
