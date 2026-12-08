@@ -1672,8 +1672,8 @@ Uncached AI words use the `0x04500000–0x045fffff` register region with
 18-bit length field. The DRAM address uses bits 23:3. A second length
 write queues the programmed address and length. While full, writes to
 the address and length registers are ignored. AI_STATUS reports FULL
-in bits 31 and 0, BUSY in bit 30, and DMA enable in bit 25. Reading
-AI_LEN and its covered mirrors reports the active remaining bytes rounded
+in bits 31 and 0, BUSY in bit 30, and DMA enable in bit 25. The
+cartridge register always reads one at bits 24 and 20. Reading AI_LEN and its covered mirrors reports the active remaining bytes rounded
 up to eight, consistent with the nominal 64-bit transfer view. A length write
 to an empty queue and promotion of a queued buffer assert the MI AI source
 in bit 2, as in the pinned ares comparator. A buffer submitted while DMA is

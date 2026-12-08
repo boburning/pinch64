@@ -80,11 +80,20 @@ impl Ai {
                     .as_ref()
                     .map_or(0, |dma| (dma.end - dma.next_address).div_ceil(8) as u32 * 8),
             ),
-            0x0c => Some(
-                (u32::from(self.transfer.is_some()) << 30)
-                    | (u32::from(self.enabled) << 25)
-                    | if self.full() { 0x8000_0001 } else { 0 },
-            ),
+            0x0c => {
+                // Cartridge AI_STATUS reads one at bits 24 and 20.
+                let fixed = if self.cartridge.is_some() {
+                    0x0110_0000
+                } else {
+                    0
+                };
+                Some(
+                    fixed
+                        | (u32::from(self.transfer.is_some()) << 30)
+                        | (u32::from(self.enabled) << 25)
+                        | if self.full() { 0x8000_0001 } else { 0 },
+                )
+            }
             _ => None,
         }
     }

@@ -6,8 +6,8 @@ use pinch64_core::{
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
 const VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0180);
-const FIRST_STARTED: u64 = 14;
-const SETUP_WORDS: usize = 31;
+const FIRST_STARTED: u64 = 15;
+const SETUP_WORDS: usize = 32;
 // DACRATE=1103. Ceil(n * 1104 * 93,750,000 / 48,681,818).
 const SAMPLE_TICKS: [u64; 4] = [2127, 4253, 6379, 8505];
 const FRAMES: [[i16; 2]; 4] = [[0x1234, -1], [i16::MIN, i16::MAX], [258, -1024], [-2, 1]];
@@ -15,6 +15,7 @@ const FRAMES: [[i16; 2]; 4] = [[0x1234, -1], [i16::MIN, i16::MAX], [258, -1024],
 fn program(first: u16, second: u16) -> [u32; SETUP_WORDS] {
     [
         0x3c08_a450, // lui t0, $a450 (AI)
+        0x8d0f_002c, // lw t7, mirrored AI_STATUS before programming
         0x3c09_a430, // lui t1, $a430 (MI)
         0x340a_044f, // ori t2, zero, 1103
         0xad0a_0010, // sw t2, AI_DACRATE
@@ -67,14 +68,19 @@ fn load(first: u16, second: u16, second_physical: u32) -> Machine {
     {
         *dst = word.to_be_bytes();
     }
-    let cartridge = CartridgeImage::from_bytes(rom).unwrap();
-    let mut machine = Machine::load_cartridge_test_program(cartridge, ENTRY).unwrap();
     let handler = [
         0x4015_6800u32, // mfc0 s5, Cause
         0x8d36_0008,    // lw s6, MI_INTERRUPT
         0xad00_000c,    // sw zero, AI_STATUS
         0x4200_0018,    // eret
     ];
+    // At the final sample boundary, four earlier retirements belong to
+    // the interrupt handler instead of the linear ROM instruction stream.
+    let after_last_sample = FIRST_STARTED + SAMPLE_TICKS[3] - handler.len() as u64;
+    let at = 0x1000 + 4 * after_last_sample as usize;
+    rom[at..at + 4].copy_from_slice(&0x8d10_002cu32.to_be_bytes()); // lw s0, mirrored AI_STATUS
+    let cartridge = CartridgeImage::from_bytes(rom).unwrap();
+    let mut machine = Machine::load_cartridge_test_program(cartridge, ENTRY).unwrap();
     put_bytes(
         &mut machine,
         0x180,
@@ -136,6 +142,7 @@ fn finish(machine: &mut Machine) {
     tick(machine, FIRST_STARTED + SAMPLE_TICKS[2]);
     assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..3]);
     tick(machine, FIRST_STARTED + SAMPLE_TICKS[3] + 1);
+    assert_eq!(machine.observe_cpu().register(16), Some(0x0310_0000));
     let audio = machine.audio_samples().unwrap();
     assert_eq!(
         (audio.clock_hz, audio.clocks_per_sample),
@@ -150,11 +157,12 @@ fn cartridge_ai_queues_pcm_and_interrupts_on_each_buffer_start_across_restore() 
     let mut machine = load(0x200, 0x300, 0x300);
     tick(&mut machine, SETUP_WORDS as u64);
     let cpu = machine.observe_cpu();
+    let status_bits = 0xc310_0001;
+    assert_eq!(cpu.register(15).unwrap() as u32 & status_bits, 0x0110_0000);
     assert_eq!(cpu.register(16), Some(4));
-    let status_bits = 0xc200_0001;
-    assert_eq!(cpu.register(17).unwrap() as u32 & status_bits, 0x4200_0000);
-    assert_eq!(cpu.register(18).unwrap() as u32 & status_bits, 0xc200_0001);
-    assert_eq!(cpu.register(23).unwrap() as u32 & status_bits, 0x4000_0000);
+    assert_eq!(cpu.register(17).unwrap() as u32 & status_bits, 0x4310_0000);
+    assert_eq!(cpu.register(18).unwrap() as u32 & status_bits, 0xc310_0001);
+    assert_eq!(cpu.register(23).unwrap() as u32 & status_bits, 0x4110_0000);
     assert_eq!(cpu.register(19), Some(8));
     assert_eq!(cpu.register(20), Some(0));
     let mut replay = Machine::new(VirtualAddress(0));
