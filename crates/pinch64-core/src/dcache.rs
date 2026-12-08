@@ -126,18 +126,29 @@ impl DataCache {
         }
     }
 
+    pub(crate) fn read_indexed_tag(&self, address: VirtualAddress) -> u32 {
+        let line = &self.lines[Self::index(address)];
+        (line.tag << 8) | if line.valid { 0xc0 } else { 0 }
+    }
+
+    pub(crate) fn write_invalid_indexed_tag(&mut self, address: VirtualAddress, tag: u32) {
+        let line = &mut self.lines[Self::index(address)];
+        line.tag = tag;
+        line.valid = false;
+    }
+
     pub(crate) fn hash_state(cache: Option<&Self>, hash: &mut Sha256) {
         if let Some(cache) = cache {
             for line in &cache.lines {
                 hash.update([u8::from(line.valid)]);
+                hash.update(line.tag.to_be_bytes());
                 if line.valid {
                     hash.update([u8::from(line.dirty)]);
-                    hash.update(line.tag.to_be_bytes());
                     hash.update(line.data);
                 }
             }
         } else {
-            hash.update([0; LINE_COUNT]);
+            hash.update([0; LINE_COUNT * (1 + size_of::<u32>())]);
         }
     }
 }

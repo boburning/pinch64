@@ -246,3 +246,108 @@ fn index_writeback_invalidates_without_matching_tag_and_writes_only_dirty_data()
     assert_eq!(cpu.register(6), Some(0));
     assert_eq!(machine.observe_word(PhysicalAddress(0x2020)), Some(0x5678));
 }
+
+#[test]
+fn dcache_index_tags_report_validity_and_initialize_without_a_writeback() {
+    // NEC §5.4.8 and the pinned DcacheStoreTagThenLoadTag probe report
+    // PState 11 for any valid D-cache line. The aliases differ by 8 KiB
+    // and select the same index even though their physical tags differ.
+    let before = [
+        0x8d02_0000, // lw v0, 0(t0), install a clean line
+        0xbd45_0003, // cache Index_Load_Tag_D, 3(t2), same virtual index
+        0,
+        0x4004_e000, // mfc0 a0, TagLo, valid PFN 2
+        0x340b_7788, // ori t3, zero, $7788
+        0xad0b_0000, // sw t3, 0(t0), dirty line
+        0xbd45_0000, // cache Index_Load_Tag_D, 0(t2)
+        0,
+        0x4005_e000, // mfc0 a1, TagLo, same valid state
+        0x3c0b_f000, // lui t3, $f000
+        0x356b_033f, // ori t3, t3, $33f, invalid PFN 3 and reserved bits
+        0x408b_e000, // mtc0 t3, TagLo
+        0,
+        0xbd49_0000, // cache Index_Store_Tag_D, 0(t2), invalid without writeback
+    ];
+    let after = [
+        0xbd05_0000, // cache Index_Load_Tag_D, 0(t0), inspect invalid PFN 3
+        0,
+        0x4006_e000, // mfc0 a2, TagLo
+        0x8d23_0000, // lw v1, 0(t1), uncached RAM
+        0x8d07_0000, // lw a3, 0(t0), refill from RAM
+    ];
+    let mut machine = load(&[before.as_slice(), &after].concat());
+    assert_eq!(
+        run(&mut machine, (SETUP.len() + before.len()) as u64).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    assert_eq!(machine.observe_cpu().register(4), Some(0x2c0));
+    assert_eq!(machine.observe_cpu().register(5), Some(0x2c0));
+    assert_eq!(machine.observe_word(DATA), Some(0x1122_3344));
+    let snapshot = machine.snapshot();
+    let digest = machine.state_digest();
+    for _ in 0..2 {
+        assert_eq!(
+            run(&mut machine, after.len() as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(6), Some(0x300));
+        assert_eq!(cpu.register(3), Some(0x1122_3344));
+        assert_eq!(cpu.register(7), Some(0x1122_3344));
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        assert_eq!(machine.state_digest(), digest);
+    }
+}
+
+#[test]
+fn invalid_dcache_tags_remain_in_the_fingerprint_after_resetting_taglo() {
+    let digests = [0x100, 0x300].map(|tag| {
+        let program = [
+            0x3403_0000 | tag, // ori v1, zero, tag
+            0x4083_e000,       // mtc0 v1, TagLo
+            0,
+            0xbd09_0000, // cache Index_Store_Tag_D, 0(t0), invalid
+            0x4080_e000, // mtc0 zero, TagLo
+            0x3403_0000, // ori v1, zero, 0
+            0x3c0b_a000, // lui t3, $a000
+            0xad60_1028, // sw zero, $1028(t3), normalize the first test opcode
+        ];
+        let mut machine = load(&program);
+        assert_eq!(
+            run(&mut machine, (SETUP.len() + program.len()) as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        assert_eq!(machine.observe_word(PhysicalAddress(0x1028)), Some(0));
+        machine.state_digest()
+    });
+    assert_ne!(digests[0], digests[1]);
+}
+
+#[test]
+fn unsupported_dcache_tag_stores_restart_before_effects() {
+    for state in [0x40, 0x80, 0xc0] {
+        let instruction = 0xbd09_0000; // cache Index_Store_Tag_D, 0(t0)
+        let program = [
+            0x8d02_0000,         // lw v0, 0(t0), a valid line
+            0x3403_0300 | state, // ori v1, zero, PFN 3 with uncovered PState
+            0x4083_e000,         // mtc0 v1, TagLo
+            0,
+            instruction,
+        ];
+        let mut machine = load(&program);
+        assert_eq!(
+            run(&mut machine, (SETUP.len() + program.len() - 1) as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let digest = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word: instruction },
+                retired: 0
+            }
+        );
+        assert_eq!(machine.state_digest(), digest);
+    }
+}
