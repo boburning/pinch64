@@ -18,7 +18,11 @@ enum InstructionFlow {
     Sequential,
     Delayed(DelaySlot),
     Redirect(VirtualAddress),
-    GeneralException { code: u32, exit: ExecutionExit },
+    GeneralException {
+        code: u32,
+        coprocessor_error: u32,
+        exit: ExecutionExit,
+    },
 }
 
 impl Machine {
@@ -40,6 +44,7 @@ impl Machine {
             if let Some(cop0) = self.cop0.as_mut()
                 && cop0.interrupt_ready(rcp_interrupt)
             {
+                cop0.set_coprocessor_error(0);
                 cop0.enter_general_exception(&self.cpu, 0);
                 self.cpu.pc = cop0.general_vector();
                 self.cpu.delay_slot = None;
@@ -94,20 +99,16 @@ impl Machine {
             }
             InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
             InstructionFlow::Redirect(target) => (target, None),
-            InstructionFlow::GeneralException { code, exit } => {
+            InstructionFlow::GeneralException {
+                code,
+                coprocessor_error,
+                exit,
+            } => {
                 let cop0 = self
                     .cop0
                     .as_mut()
                     .expect("exception instructions require COP0");
-                match exit {
-                    ExecutionExit::Cop0UnusableDelivered
-                    | ExecutionExit::FloatingPointExceptionDelivered => {
-                        cop0.set_coprocessor_error(0)
-                    }
-                    ExecutionExit::Cop1UnusableDelivered => cop0.set_coprocessor_error(1),
-                    ExecutionExit::Cop2UnusableDelivered => cop0.set_coprocessor_error(2),
-                    _ => {}
-                }
+                cop0.set_coprocessor_error(coprocessor_error);
                 cop0.enter_general_exception(&self.cpu, code);
                 self.cpu.pc = cop0.general_vector();
                 self.cpu.delay_slot = None;
@@ -152,6 +153,7 @@ impl Machine {
             if matches!(opcode, 0x10 | 0x2f) && !cop0.cop0_usable() {
                 return Ok(InstructionFlow::GeneralException {
                     code: 11,
+                    coprocessor_error: 0,
                     exit: ExecutionExit::Cop0UnusableDelivered,
                 });
             }
@@ -232,6 +234,7 @@ impl Machine {
                 if !cop0.cop1_usable() {
                     return Ok(InstructionFlow::GeneralException {
                         code: 11,
+                        coprocessor_error: 1,
                         exit: ExecutionExit::Cop1UnusableDelivered,
                     });
                 }
@@ -582,10 +585,11 @@ impl Machine {
         rt: usize,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
+        let cop0 = self.cop0.as_ref().ok_or(unsupported)?;
         if !cop0.cop2_usable() {
             return Ok(InstructionFlow::GeneralException {
                 code: 11,
+                coprocessor_error: 2,
                 exit: ExecutionExit::Cop2UnusableDelivered,
             });
         }
@@ -601,8 +605,11 @@ impl Machine {
             0x4820_0000 => self.write_register(rt, self.cop2_latch),
             0x4880_0000 | 0x48a0_0000 | 0x48c0_0000 => self.cop2_latch = self.cpu.gpr[rt],
             0x4860_0000 | 0x48e0_0000 => {
-                cop0.set_coprocessor_error(2);
-                return Ok(Self::reserved_instruction(instruction));
+                return Ok(InstructionFlow::GeneralException {
+                    code: 10,
+                    coprocessor_error: 2,
+                    exit: ExecutionExit::ReservedInstructionDelivered { word: instruction },
+                });
             }
             _ => return Err(unsupported),
         }
@@ -634,10 +641,7 @@ impl Machine {
             0x44c0_0000 if fs == 0 => {} // FCR0 is read only.
             0x44c0_0000 if fs == 31 => {
                 if self.cop1.write_fcsr(value as u32) {
-                    return Ok(InstructionFlow::GeneralException {
-                        code: 15,
-                        exit: ExecutionExit::FloatingPointExceptionDelivered,
-                    });
+                    return Ok(Self::floating_point_exception());
                 }
             }
             _ if instruction & 0xfffc_0000 == 0x4500_0000 => {
@@ -649,10 +653,7 @@ impl Machine {
                 let fd = ((instruction >> 6) & 31) as usize;
                 let single = instruction & 0x0020_0000 == 0;
                 if self.cop1.square_root(fd, fs, full, single) {
-                    return Ok(InstructionFlow::GeneralException {
-                        code: 15,
-                        exit: ExecutionExit::FloatingPointExceptionDelivered,
-                    });
+                    return Ok(Self::floating_point_exception());
                 }
             }
             _ if matches!(instruction & 0xffff_003f, 0x4600_0006 | 0x4620_0006) => {
@@ -667,10 +668,7 @@ impl Machine {
                     return Err(unsupported);
                 }
                 if self.cop1.compare(fs, rt, full, single, instruction & 15) {
-                    return Ok(InstructionFlow::GeneralException {
-                        code: 15,
-                        exit: ExecutionExit::FloatingPointExceptionDelivered,
-                    });
+                    return Ok(Self::floating_point_exception());
                 }
             }
             _ if matches!(
@@ -682,10 +680,7 @@ impl Machine {
                 let single = instruction & 0x0020_0000 == 0;
                 let negate = instruction & 2 != 0;
                 if self.cop1.sign_operation(fd, fs, full, single, negate) {
-                    return Ok(InstructionFlow::GeneralException {
-                        code: 15,
-                        exit: ExecutionExit::FloatingPointExceptionDelivered,
-                    });
+                    return Ok(Self::floating_point_exception());
                 }
             }
             _ if matches!(
@@ -699,10 +694,7 @@ impl Machine {
                     .cop1
                     .convert_to_fixed(fd, fs, full, single, instruction & 63)
                 {
-                    return Ok(InstructionFlow::GeneralException {
-                        code: 15,
-                        exit: ExecutionExit::FloatingPointExceptionDelivered,
-                    });
+                    return Ok(Self::floating_point_exception());
                 }
             }
             _ if instruction & 0xffdf_003e == 0x4680_0020 => {
@@ -710,10 +702,7 @@ impl Machine {
                 let long = instruction & 0x0020_0000 != 0;
                 let single = instruction & 1 == 0;
                 if self.cop1.convert_from_fixed(fd, fs, full, long, single) {
-                    return Ok(InstructionFlow::GeneralException {
-                        code: 15,
-                        exit: ExecutionExit::FloatingPointExceptionDelivered,
-                    });
+                    return Ok(Self::floating_point_exception());
                 }
             }
             _ if instruction & 0xffdf_003e == 0x4600_0020 => {
@@ -724,10 +713,7 @@ impl Machine {
                     .cop1
                     .convert_precision(fd, fs, full, source_single, destination_single)
                 {
-                    return Ok(InstructionFlow::GeneralException {
-                        code: 15,
-                        exit: ExecutionExit::FloatingPointExceptionDelivered,
-                    });
+                    return Ok(Self::floating_point_exception());
                 }
             }
             _ if matches!(instruction & 0xffe0_003c, 0x4600_0000 | 0x4620_0000) => {
@@ -743,10 +729,7 @@ impl Machine {
                     .cop1
                     .binary_operation(fd, fs, rt, full, single, operation)
                 {
-                    return Ok(InstructionFlow::GeneralException {
-                        code: 15,
-                        exit: ExecutionExit::FloatingPointExceptionDelivered,
-                    });
+                    return Ok(Self::floating_point_exception());
                 }
             }
             _ => {
@@ -765,10 +748,7 @@ impl Machine {
                     return Err(unsupported);
                 }
                 self.cop1.signal_unimplemented();
-                return Ok(InstructionFlow::GeneralException {
-                    code: 15,
-                    exit: ExecutionExit::FloatingPointExceptionDelivered,
-                });
+                return Ok(Self::floating_point_exception());
             }
         }
         Ok(InstructionFlow::Sequential)
@@ -1030,6 +1010,14 @@ impl Machine {
         }
     }
 
+    fn floating_point_exception() -> InstructionFlow {
+        InstructionFlow::GeneralException {
+            code: 15,
+            coprocessor_error: 0,
+            exit: ExecutionExit::FloatingPointExceptionDelivered,
+        }
+    }
+
     fn write_arithmetic_result(&mut self, index: usize, value: Option<u64>) -> InstructionFlow {
         if let Some(value) = value {
             self.write_register(index, value);
@@ -1037,6 +1025,7 @@ impl Machine {
         } else {
             InstructionFlow::GeneralException {
                 code: 12,
+                coprocessor_error: 0,
                 exit: ExecutionExit::ArithmeticOverflowDelivered,
             }
         }
@@ -1067,6 +1056,7 @@ impl Machine {
         };
         InstructionFlow::GeneralException {
             code,
+            coprocessor_error: 0,
             exit: ExecutionExit::SoftwareExceptionDelivered { exception },
         }
     }
@@ -1074,6 +1064,7 @@ impl Machine {
     fn reserved_instruction(word: u32) -> InstructionFlow {
         InstructionFlow::GeneralException {
             code: 10,
+            coprocessor_error: 0,
             exit: ExecutionExit::ReservedInstructionDelivered { word },
         }
     }
