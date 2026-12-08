@@ -8,7 +8,7 @@ const ENTRY: u64 = 0xffff_ffff_a000_1000;
 const VARIABLE: u32 = 0x0041_1800; // rd=r3, rt=r1, rs=r2
 const IMMEDIATE: u32 = 0x0001_1800; // rd=r3, rt=r1
 
-fn run(instruction: u32, value: u64, count: u64, kernel: bool) -> (Machine, RunReport) {
+fn load_shift(instruction: u32, value: u64, count: u64, kernel: bool) -> Machine {
     let words = [
         0x3c08_a000, // lui r8, $a000
         0xdd01_1010, // ld r1, $1010(r8)
@@ -25,7 +25,11 @@ fn run(instruction: u32, value: u64, count: u64, kernel: bool) -> (Machine, RunR
     } else {
         Machine::load_test_program
     };
-    let mut machine = load(PhysicalAddress(0x1000), VirtualAddress(ENTRY), &bytes).unwrap();
+    load(PhysicalAddress(0x1000), VirtualAddress(ENTRY), &bytes).unwrap()
+}
+
+fn run(instruction: u32, value: u64, count: u64, kernel: bool) -> (Machine, RunReport) {
+    let mut machine = load_shift(instruction, value, count, kernel);
     let result = machine.run(RunRequest {
         stop_at: Some(VirtualAddress(ENTRY + 16)),
         instruction_budget: 4,
@@ -158,5 +162,137 @@ fn unsupported_word_inputs_and_reserved_fields_preserve_destination() {
         );
         assert_eq!(machine.observe_cpu().register(3), Some(0));
         assert_eq!(machine.observe_cpu().pc, VirtualAddress(ENTRY + 12));
+    }
+}
+
+#[test]
+fn mixed_doubleword_shifts_use_the_full_source_and_exact_count_after_restore() {
+    // Pinned nemu64-test arithmetic/shifts.rs has the extended-immediate
+    // literals. NEC DSLLV/DSRLV/DSRAV select RS bits 5:0.
+    for (instruction, source, count, expected) in [
+        (
+            IMMEDIATE | 0x38 | (31 << 6),
+            0x0000_0001_0000_0001,
+            0,
+            0x8000_0000_8000_0000,
+        ),
+        (
+            IMMEDIATE | 0x3a | (31 << 6),
+            0x8000_0000_0000_0001,
+            0,
+            0x0000_0001_0000_0000,
+        ),
+        (
+            IMMEDIATE | 0x3b | (31 << 6),
+            0x8000_0000_0000_0001,
+            0,
+            0xffff_ffff_0000_0000,
+        ),
+        (
+            IMMEDIATE | 0x3c | (31 << 6),
+            0x8234_5678_8234_5679,
+            0,
+            0x8000_0000_0000_0000,
+        ),
+        (
+            IMMEDIATE | 0x3e,
+            0x8234_5678_1234_5678,
+            0,
+            0x0000_0000_8234_5678,
+        ),
+        (
+            IMMEDIATE | 0x3f | (4 << 6),
+            0x8234_5678_1234_5678,
+            0,
+            0xffff_ffff_f823_4567,
+        ),
+        (
+            VARIABLE | 0x14,
+            0x0000_0000_0000_0003,
+            u64::MAX,
+            0x8000_0000_0000_0000,
+        ),
+        (VARIABLE | 0x16, 0x8000_0000_0000_0007, u64::MAX, 1),
+        (VARIABLE | 0x17, 0x8000_0000_0000_0007, u64::MAX, u64::MAX),
+        (
+            VARIABLE | 0x16,
+            0x8000_0000_0000_0007,
+            0x1234_5678_0000_0040,
+            0x8000_0000_0000_0007,
+        ),
+    ] {
+        for kernel in [false, true] {
+            let mut reference = load_shift(instruction, source, count, kernel);
+            assert_eq!(
+                reference.run(RunRequest {
+                    stop_at: Some(VirtualAddress(ENTRY + 12)),
+                    instruction_budget: 3,
+                    event_at: None,
+                }),
+                RunReport {
+                    exit: ExecutionExit::ReachedPc,
+                    retired: 3
+                }
+            );
+            let mut mixed = Machine::new(VirtualAddress(0));
+            mixed.restore(&reference.snapshot());
+            let request = RunRequest {
+                stop_at: Some(VirtualAddress(ENTRY + 16)),
+                instruction_budget: 1,
+                event_at: None,
+            };
+            let report = mixed.run_integer_ir(request);
+            assert_eq!(report.run, reference.run(request));
+            assert_eq!(
+                report.run,
+                RunReport {
+                    exit: ExecutionExit::ReachedPc,
+                    retired: 1
+                }
+            );
+            assert_eq!(
+                mixed.observe_cpu().register(3),
+                Some(expected),
+                "word {instruction:#010x}"
+            );
+            assert_eq!(mixed.state_digest(), reference.state_digest());
+            assert_eq!(
+                report.ir_retired,
+                u64::from(kernel),
+                "word {instruction:#010x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mixed_doubleword_shifts_preserve_malformed_field_stops() {
+    for instruction in [IMMEDIATE | (2 << 21) | 0x3a, VARIABLE | (1 << 6) | 0x14] {
+        let mut machine = load_shift(instruction, u64::MAX, 63, true);
+        assert_eq!(
+            machine
+                .run(RunRequest {
+                    stop_at: None,
+                    instruction_budget: 3,
+                    event_at: None
+                })
+                .retired,
+            3
+        );
+        let before = machine.state_digest();
+        let result = machine.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(
+            result.run,
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word: instruction },
+                retired: 0
+            }
+        );
+        assert_eq!(result.ir_retired, 0);
+        assert_eq!(machine.state_digest(), before);
     }
 }

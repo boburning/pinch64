@@ -7,8 +7,8 @@ use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
 use crate::integer_ir::HiLoOperation;
 use crate::integer_ir::{
-    CheckedArithmetic, DataWidth, IntegerEffect, IntegerOp, MergeTransfer, direct_jump_target,
-    supported_cache_op,
+    CheckedArithmetic, DataWidth, DoublewordShift, IntegerEffect, IntegerOp, MergeTransfer,
+    direct_jump_target, supported_cache_op,
 };
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
@@ -813,7 +813,6 @@ impl Machine {
         let shift = (instruction >> 6) & 31;
         let funct = instruction & 63;
         let word_count = (left & 31) as u32;
-        let doubleword_count = (left & 63) as u32;
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
         if matches!(
             funct,
@@ -856,9 +855,6 @@ impl Machine {
                 let operation = HiLoOperation::decode(instruction).ok_or(unsupported)?;
                 return self.execute_hi_lo(operation, rd, left, right, unsupported);
             }
-            0x14 if shift == 0 => right << doubleword_count,
-            0x16 if shift == 0 => right >> doubleword_count,
-            0x17 if shift == 0 => ((right as i64) >> doubleword_count) as u64,
             0x20 | 0x22 | 0x2c | 0x2e if shift == 0 && self.cop0.is_some() => {
                 let operation =
                     CheckedArithmetic::decode_special(funct).expect("decoded checked arithmetic");
@@ -884,12 +880,11 @@ impl Machine {
             0x30..=0x34 | 0x36 if self.cop0.is_some() => {
                 return Ok(Self::conditional_trap((funct & 7) as usize, left, right));
             }
-            0x38 if rs == 0 => right << shift,
-            0x3a if rs == 0 => right >> shift,
-            0x3b if rs == 0 => ((right as i64) >> shift) as u64,
-            0x3c if rs == 0 => right << (shift + 32),
-            0x3e if rs == 0 => right >> (shift + 32),
-            0x3f if rs == 0 => ((right as i64) >> (shift + 32)) as u64,
+            0x14 | 0x16 | 0x17 | 0x38 | 0x3a | 0x3b | 0x3c | 0x3e | 0x3f => {
+                DoublewordShift::decode(instruction)
+                    .ok_or(unsupported)?
+                    .evaluate(right, &self.cpu.gpr)
+            }
             1 | 5 | 0x0a | 0x0b | 0x0e | 0x15 | 0x28 | 0x29 | 0x35 | 0x37 | 0x39 | 0x3d
                 if self.cop0.is_some() =>
             {

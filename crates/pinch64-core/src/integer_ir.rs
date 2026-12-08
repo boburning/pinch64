@@ -275,6 +275,9 @@ enum Binary {
     WordShiftLeft,
     WordShiftRightLogical,
     WordShiftRightArithmetic,
+    DoublewordShiftLeft,
+    DoublewordShiftRightLogical,
+    DoublewordShiftRightArithmetic,
 }
 
 impl Binary {
@@ -295,7 +298,40 @@ impl Binary {
             Self::WordShiftRightLogical => ((left as u32) >> (right & 31)) as i32 as i64 as u64,
             // VR4300 SRA takes bits above bit 31 before sign-extending the result.
             Self::WordShiftRightArithmetic => ((left as i64) >> (right & 31)) as i32 as i64 as u64,
+            Self::DoublewordShiftLeft => left << (right & 63),
+            Self::DoublewordShiftRightLogical => left >> (right & 63),
+            Self::DoublewordShiftRightArithmetic => ((left as i64) >> (right & 63)) as u64,
         }
+    }
+}
+
+pub(crate) struct DoublewordShift {
+    operation: Binary,
+    count: Operand,
+}
+
+impl DoublewordShift {
+    pub(crate) fn decode(word: u32) -> Option<Self> {
+        let rs = ((word >> 21) & 31) as usize;
+        let shift = u64::from((word >> 6) & 31);
+        let function = word & 63;
+        let count = match function {
+            0x14 | 0x16 | 0x17 if shift == 0 => Operand::register(rs),
+            0x38 | 0x3a | 0x3b if rs == 0 => Operand::Constant(shift),
+            0x3c | 0x3e | 0x3f if rs == 0 => Operand::Constant(shift + 32),
+            _ => return None,
+        };
+        let operation = match function & 3 {
+            0 => Binary::DoublewordShiftLeft,
+            2 => Binary::DoublewordShiftRightLogical,
+            _ => Binary::DoublewordShiftRightArithmetic,
+        };
+        Some(Self { operation, count })
+    }
+
+    pub(crate) fn evaluate(self, value: u64, registers: &[u64; 32]) -> u64 {
+        self.operation
+            .evaluate(value, self.count.evaluate(registers))
     }
 }
 
@@ -399,6 +435,21 @@ impl IntegerOp {
                     destination: ((word >> 11) & 31) as usize,
                     left: Operand::register(rs),
                     right: Operand::register(rt),
+                }));
+            }
+            0 if matches!(
+                function,
+                0x14 | 0x16 | 0x17 | 0x38 | 0x3a | 0x3b | 0x3c | 0x3e | 0x3f
+            ) && cop0.is_some_and(|cop0| !cop0.restrict_doubleword_operations()) =>
+            {
+                let shift = DoublewordShift::decode(word)?;
+                return Some(Self(Action::Write {
+                    output: ((word >> 11) & 31) as usize,
+                    expression: Expression::simplify(
+                        shift.operation,
+                        Operand::register(rt),
+                        shift.count,
+                    ),
                 }));
             }
             0 if shift == 0 => {
