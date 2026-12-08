@@ -3,17 +3,18 @@
 A Rust N64 emulator being built around dependable defaults, deterministic guest
 execution, and one shared core for desktop, Android, libretro, and headless tools.
 
-**Status: M0 and M1 complete; M2 and M3 in progress.** Pinch64 does not run
-games yet. The M0 reference diagnostics and the M1 PC desktop/libretro
-diagnostic adapters are done; M1-04's native ARM64/Android qualification is
-still in verification. M2 work is building the coherent machine: reference CPU
-and RSP behavior, authenticated cold boot through production IPL3, cartridge
-save hardware, Joybus controllers and accessories, device timing, and
-paraLLEl-RDP/VI integration. M3 has started on executable CPU IR and the first
-Cranelift backend. The headless executable runs diagnostic case manifests and
-can inspect or boot-trace a raw cartridge image. The
-[Project board](https://github.com/users/boburning/projects/3) shows current
-package status; no compatibility claim is made yet.
+**Status: M0 complete; M1 in verification; M2 and M3 in progress.** Pinch64
+does not run games yet. The M0 reference diagnostics and M1's PC desktop/libretro
+diagnostic adapters are done. M1-04's ARM64/Android preparation evidence is in
+Verification; native ARM64 and physical Android qualification remain pending.
+M2 work is building the coherent machine: reference CPU and RSP behavior,
+authenticated cold boot through production IPL3, cartridge save hardware, Joybus
+controllers and accessories, device timing, and paraLLEl-RDP/VI integration. M3
+has started on executable CPU IR; the first Cranelift backend is still being
+evaluated and is not merged. The headless executable runs diagnostic case
+manifests and a bounded authenticated IPL3 boot of a raw cartridge image. The
+project board below shows current package status; no compatibility claim is made
+yet.
 
 [Project board](https://github.com/users/boburning/projects/3) ·
 [Implementation issues](https://github.com/boburning/pinch64/issues) ·
@@ -61,7 +62,8 @@ creating new milestone or PC-release requirements.
   It preserves guest timing and correctness, respects manual choices, and uses
   startup-only settings where live transitions are not qualified.
 
-These are approved directions and staged experiments, not implemented features.
+These are approved directions and staged experiments. Early paraLLEl-RDP
+integration and executable CPU IR exist; the rest is not yet implemented.
 See the [architecture](docs/ARCHITECTURE.md), [decision register](docs/DECISIONS.md),
 and [full implementation plan](docs/IMPLEMENTATION_PLAN.md) for their boundaries.
 
@@ -89,8 +91,8 @@ define the evidence required; merging code alone does not satisfy them.
 ### Current focus
 
 M2 aims at reproducible gameplay through normal boot, with M3-01/M3-02
-lowering covered CPU work into IR and native code under the same machine
-contract. The [first implementation assignment](docs/IMPLEMENTATION_PLAN.md#14-first-implementation-assignment)
+lowering covered CPU work into IR, and later native code, under the same
+machine contract. The [first implementation assignment](docs/IMPLEMENTATION_PLAN.md#14-first-implementation-assignment)
 records how M0 was bounded. GPU qualification, automatic-quality control, and
 complete frontend applications follow in their own milestones.
 
