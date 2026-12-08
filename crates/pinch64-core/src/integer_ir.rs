@@ -10,6 +10,12 @@ enum Action {
         output: usize,
         expression: Expression,
     },
+    CheckedWord {
+        output: usize,
+        operation: CheckedWord,
+        left: Operand,
+        right: Operand,
+    },
     Branch {
         condition: Expression,
         take_when_true: bool,
@@ -28,6 +34,10 @@ enum Action {
 
 pub(crate) enum IntegerEffect {
     Sequential,
+    CheckedWord {
+        output: usize,
+        value: Option<u64>,
+    },
     Branch {
         taken: bool,
         likely: bool,
@@ -40,6 +50,23 @@ pub(crate) enum IntegerEffect {
         width: LoadWidth,
         unsigned: bool,
     },
+}
+
+pub(crate) enum CheckedWord {
+    Add,
+    Subtract,
+}
+
+impl CheckedWord {
+    pub(crate) fn evaluate(self, left: u64, right: u64) -> Option<u64> {
+        let left = left as i32;
+        let right = right as i32;
+        let result = match self {
+            Self::Add => left.checked_add(right),
+            Self::Subtract => left.checked_sub(right),
+        };
+        result.map(|value| value as i64 as u64)
+    }
 }
 
 pub(crate) enum LoadWidth {
@@ -172,6 +199,18 @@ impl IntegerOp {
             }
             0 if shift == 0 => {
                 let operation = match function {
+                    0x20 | 0x22 if has_cop0 => {
+                        return Some(Self(Action::CheckedWord {
+                            output: ((word >> 11) & 31) as usize,
+                            operation: if function == 0x20 {
+                                CheckedWord::Add
+                            } else {
+                                CheckedWord::Subtract
+                            },
+                            left: Operand::register(rs),
+                            right: Operand::register(rt),
+                        }));
+                    }
                     0x21 if has_cop0 => Binary::WordAdd,
                     0x23 if has_cop0 => Binary::WordSubtract,
                     0x24 => Binary::And,
@@ -231,6 +270,14 @@ impl IntegerOp {
                     displacement: immediate as i16,
                 }));
             }
+            0x08 if has_cop0 => {
+                return Some(Self(Action::CheckedWord {
+                    output: rt,
+                    operation: CheckedWord::Add,
+                    left: Operand::register(rs),
+                    right: signed,
+                }));
+            }
             // The portable profiles retain their reference operand restrictions.
             0x09 if has_cop0 => (rt, Binary::WordAdd, signed),
             0x0a => (rt, Binary::SignedLessThan, signed),
@@ -277,6 +324,15 @@ impl IntegerOp {
                 }
                 IntegerEffect::Sequential
             }
+            Action::CheckedWord {
+                output,
+                operation,
+                left,
+                right,
+            } => IntegerEffect::CheckedWord {
+                output,
+                value: operation.evaluate(left.evaluate(registers), right.evaluate(registers)),
+            },
             Action::Branch {
                 condition,
                 take_when_true,
