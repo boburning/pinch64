@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+    Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
+    VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -261,6 +262,85 @@ fn cartridge_ai_preserves_the_sample_clock_across_dma_pause_and_restore() {
         assert_eq!(machine.audio_samples().unwrap().samples, FRAMES);
         let end = machine.state_digest();
         assert_eq!(*digest.get_or_insert(end), end);
+    }
+}
+
+#[test]
+fn repeated_dacrate_writes_keep_gated_and_running_dma_on_its_original_phase() {
+    for last_write in [0xad0b_0010, 0xad0e_0010] {
+        // DACRATE 7 gives deadlines at 27 and 42 from the enable boundary at 11.
+        let mut code = [0u32; 42];
+        code[..17].copy_from_slice(&[
+            0x3c08_a450, // t0 = AI registers
+            0x2409_0007,
+            0xad09_0010, // AI_DACRATE = 7
+            0x240a_0200,
+            0xad0a_0000, // AI_DRAM_ADDR
+            0x240a_0008,
+            0xad0a_0004, // queue two frames while gated
+            0x340b_c007, // same rate with unimplemented bits set
+            0xad0b_0010, // repeated AI_DACRATE write while gated
+            0x240c_0001,
+            0xad0c_0008, // AI_CONTROL releases the DMA at tick 11
+            0xad00_000c, // acknowledge the IRQ from submission
+            0xad0b_0010, // repeated AI_DACRATE write while running
+            0x3c0d_a430,
+            0x8db0_0008, // s0 = MI interrupt state
+            0x8d11_0004, // s1 = remaining bytes
+            0x240e_0008, // different rate for the negative case
+        ]);
+        code[30] = last_write;
+        let mut rom = vec![0; 0x1000];
+        rom[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
+        rom.extend(code.into_iter().flat_map(u32::to_be_bytes));
+        let mut machine =
+            Machine::load_cartridge_test_program(CartridgeImage::from_bytes(rom).unwrap(), ENTRY)
+                .unwrap();
+        put_bytes(
+            &mut machine,
+            0x200,
+            FRAMES[..2]
+                .iter()
+                .flatten()
+                .flat_map(|sample| sample.to_be_bytes()),
+        );
+        tick(&mut machine, 26);
+        assert!(machine.audio_samples().is_none());
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(16), Some(0));
+        assert_eq!(cpu.register(17), Some(8));
+        tick(&mut machine, 27);
+        assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
+        let in_flight = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            machine.restore(&in_flight);
+            tick(&mut machine, 30);
+            if last_write == 0xad0e_0010 {
+                let before = machine.state_digest();
+                assert_eq!(
+                    run(&mut machine, 1),
+                    RunReport {
+                        exit: ExecutionExit::UnsupportedAddress {
+                            address: VirtualAddress(0xffff_ffff_a450_0010),
+                            access: Access::Store,
+                        },
+                        retired: 0,
+                    }
+                );
+                assert_eq!(machine.state_digest(), before);
+            } else {
+                tick(&mut machine, 41);
+                assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
+                tick(&mut machine, 42);
+                let audio = machine.audio_samples().unwrap();
+                assert_eq!(audio.clocks_per_sample, 8);
+                assert_eq!(audio.samples, FRAMES[..2]);
+                assert!(!audio.incomplete);
+            }
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+        }
     }
 }
 
