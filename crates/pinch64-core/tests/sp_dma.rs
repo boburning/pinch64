@@ -124,7 +124,7 @@ fn snapshots_preserve_a_queued_write_until_active_read_completes() {
         0x8d0b_0014, // FULL reads 1 while first DMA runs
         0x8d0c_0010, // HALT | DMA_BUSY | DMA_FULL
         0x8d2d_0400, // output still absent
-        0,
+        0x0000_000f, // SYNC orders CPU memory without draining SP DMA
         0,
         0,
         0,
@@ -143,6 +143,25 @@ fn snapshots_preserve_a_queued_write_until_active_read_completes() {
     let queued = machine.snapshot();
     assert_eq!(machine.observe_cpu().register(11), Some(1));
     assert_eq!(machine.observe_cpu().register(12), Some(13));
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&queued);
+    let sync = mixed.run_integer_ir(RunRequest {
+        stop_at: None,
+        instruction_budget: 2,
+        event_at: None,
+    });
+    assert_eq!(
+        sync.run,
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 2
+        }
+    );
+    assert_eq!(sync.ir_retired, 2);
+    assert_eq!(mixed.observe_word(PhysicalAddress(0x400)), Some(0));
+    run(&mut machine, 2);
+    assert_eq!(mixed.state_digest(), machine.state_digest());
+    machine.restore(&queued);
     let mut ended = None;
     for _ in 0..2 {
         run(&mut machine, (words.len() - 16) as u64);
@@ -163,6 +182,21 @@ fn snapshots_preserve_a_queued_write_until_active_read_completes() {
         assert_eq!(*ended.get_or_insert(result), result);
         machine.restore(&queued);
     }
+    let remaining = (words.len() - 18) as u64;
+    let rest = mixed.run_integer_ir(RunRequest {
+        stop_at: None,
+        instruction_budget: remaining,
+        event_at: None,
+    });
+    assert_eq!(
+        rest.run,
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: remaining
+        }
+    );
+    assert_eq!(rest.ir_retired, remaining);
+    assert_eq!(mixed.state_digest(), ended.unwrap());
 }
 
 #[test]
