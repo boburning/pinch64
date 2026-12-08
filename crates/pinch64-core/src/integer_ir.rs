@@ -82,6 +82,10 @@ enum Action {
         transfer: MergeTransfer,
     },
     Cop1Transfer(Cop1Transfer),
+    Cop2Transfer {
+        register: usize,
+        transfer: Cop2Transfer,
+    },
     Cop1Memory {
         operation: Cop1MemoryOp,
         register: usize,
@@ -153,6 +157,10 @@ pub(crate) enum IntegerEffect {
         transfer: MergeTransfer,
     },
     Cop1Transfer(Cop1Transfer),
+    Cop2Transfer {
+        register: usize,
+        transfer: Cop2Transfer,
+    },
     Cop1Memory {
         operation: Cop1MemoryOp,
         register: usize,
@@ -249,6 +257,31 @@ impl DataWidth {
             0x3f => Some(Self::Doubleword),
             _ => None,
         }
+    }
+}
+
+pub(crate) enum Cop2Transfer {
+    ReadWord,
+    ReadDoubleword,
+    WriteWord,
+    WriteDoubleword,
+}
+
+impl Cop2Transfer {
+    pub(crate) const FIXED_FIELDS: u32 = 0xffe0_07ff;
+
+    pub(crate) fn decode(word: u32) -> Option<Self> {
+        match word & Self::FIXED_FIELDS {
+            0x4800_0000 | 0x4840_0000 => Some(Self::ReadWord),
+            0x4820_0000 => Some(Self::ReadDoubleword),
+            0x4880_0000 | 0x48c0_0000 => Some(Self::WriteWord),
+            0x48a0_0000 => Some(Self::WriteDoubleword),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn doubleword(&self) -> bool {
+        matches!(self, Self::ReadDoubleword | Self::WriteDoubleword)
     }
 }
 
@@ -683,6 +716,12 @@ impl IntegerOp {
                 }
                 return Some(Self(Action::Cop1Unary(Cop1Unary::decode(word)?)));
             }
+            0x12 if cop0.is_some_and(Cop0::cop2_usable) => {
+                return Some(Self(Action::Cop2Transfer {
+                    register: rt,
+                    transfer: Cop2Transfer::decode(word)?,
+                }));
+            }
             0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37
                 if !matches!(opcode, 0x27 | 0x37)
                     || !cop0.is_some_and(Cop0::restrict_doubleword_operations) =>
@@ -877,6 +916,9 @@ impl IntegerOp {
                 transfer,
             },
             Action::Cop1Transfer(transfer) => IntegerEffect::Cop1Transfer(transfer),
+            Action::Cop2Transfer { register, transfer } => {
+                IntegerEffect::Cop2Transfer { register, transfer }
+            }
             Action::Cop1Memory {
                 operation,
                 register,

@@ -28,12 +28,16 @@ fn load(program: &[u32]) -> Machine {
     Machine::load_kernel_test_program(PhysicalAddress(0), ENTRY, &image).unwrap()
 }
 
-fn run(machine: &mut Machine, budget: u64) -> RunReport {
-    machine.run(RunRequest {
+fn request(budget: u64) -> RunRequest {
+    RunRequest {
         instruction_budget: budget,
         stop_at: None,
         event_at: None,
-    })
+    }
+}
+
+fn run(machine: &mut Machine, budget: u64) -> RunReport {
+    machine.run(request(budget))
 }
 
 #[test]
@@ -98,20 +102,29 @@ fn word_and_doubleword_moves_share_the_full_latch_across_register_numbers() {
         0x48a9_1800, // dmtc2 t1, $3
         0x4825_0000, // dmfc2 a1, $0
     ]);
-    assert_eq!(run(&mut machine, 5).retired, 5);
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&machine.snapshot());
+    let prefix = run(&mut machine, 5);
+    assert_eq!(prefix.retired, 5);
+    let mixed_prefix = mixed.run_integer_ir(request(5));
+    assert_eq!(mixed_prefix.run, prefix);
+    assert_eq!(mixed.state_digest(), machine.state_digest());
     let snapshot = machine.snapshot();
-    let initial = machine.state_digest();
-    for _ in 0..2 {
-        assert_eq!(run(&mut machine, 6).retired, 6);
-        let cpu = machine.observe_cpu();
-        assert_eq!(cpu.register(2), Some(0xffff_ffff_89ab_cdef));
-        assert_eq!(cpu.register(3), Some(VALUE));
-        assert_eq!(cpu.register(4), Some(0));
-        assert_eq!(cpu.register(5), Some(VALUE));
-        machine = Machine::new(VirtualAddress(0));
-        machine.restore(&snapshot);
-        assert_eq!(machine.state_digest(), initial);
-    }
+    let expected = run(&mut machine, 6);
+    assert_eq!(expected.retired, 6);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0xffff_ffff_89ab_cdef));
+    assert_eq!(cpu.register(3), Some(VALUE));
+    assert_eq!(cpu.register(4), Some(0));
+    assert_eq!(cpu.register(5), Some(VALUE));
+
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&snapshot);
+    let execution = restored.run_integer_ir(request(6));
+    assert_eq!(execution.run, expected);
+    assert_eq!(restored.state_digest(), machine.state_digest());
+    assert_eq!(execution.ir_retired, execution.run.retired);
+    assert_eq!(mixed_prefix.ir_retired, mixed_prefix.run.retired);
 }
 
 #[test]
@@ -130,17 +143,28 @@ fn word_control_moves_share_the_data_latch_and_keep_the_full_source() {
         0x4880_0800, // mtc2 zero, $1
         0x4844_f000, // cfc2 a0, $30
     ]);
-    assert_eq!(run(&mut machine, 5).exit, ExecutionExit::BudgetExhausted);
-    let mut replay = Machine::new(VirtualAddress(0));
-    replay.restore(&machine.snapshot());
-    for candidate in [&mut machine, &mut replay] {
-        assert_eq!(run(candidate, 4).exit, ExecutionExit::BudgetExhausted);
-        let cpu = candidate.observe_cpu();
-        assert_eq!(cpu.register(2), Some(0xffff_ffff_89ab_cdef));
-        assert_eq!(cpu.register(3), Some(VALUE));
-        assert_eq!(cpu.register(4), Some(0));
-    }
-    assert_eq!(machine.state_digest(), replay.state_digest());
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&machine.snapshot());
+    let reference = run(&mut machine, 5);
+    assert_eq!(reference.exit, ExecutionExit::BudgetExhausted);
+    let prefix = mixed.run_integer_ir(request(5));
+    assert_eq!(prefix.run, reference);
+    assert_eq!(mixed.state_digest(), machine.state_digest());
+    let snapshot = machine.snapshot();
+    let expected = run(&mut machine, 4);
+    assert_eq!(expected.exit, ExecutionExit::BudgetExhausted);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0xffff_ffff_89ab_cdef));
+    assert_eq!(cpu.register(3), Some(VALUE));
+    assert_eq!(cpu.register(4), Some(0));
+
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&snapshot);
+    let execution = restored.run_integer_ir(request(4));
+    assert_eq!(execution.run, expected);
+    assert_eq!(restored.state_digest(), machine.state_digest());
+    assert_eq!(execution.ir_retired, execution.run.retired);
+    assert_eq!(prefix.ir_retired, prefix.run.retired);
 }
 
 #[test]
@@ -149,8 +173,10 @@ fn unsupported_doubleword_control_moves_raise_ri_with_ce2_when_usable() {
         // DCFC2 and DCTC2
         let mut machine = load(&[ENABLE[0], ENABLE[1], word]);
         assert_eq!(run(&mut machine, 2).retired, 2);
+        let snapshot = machine.snapshot();
+        let expected = run(&mut machine, 1);
         assert_eq!(
-            run(&mut machine, 1),
+            expected,
             RunReport {
                 exit: ExecutionExit::ReservedInstructionDelivered { word },
                 retired: 0,
@@ -161,22 +187,34 @@ fn unsupported_doubleword_control_moves_raise_ri_with_ce2_when_usable() {
         let handler = machine.observe_cpu();
         assert_eq!(handler.register(5), Some(0x2000_0028));
         assert_eq!(handler.register(6), Some(ENTRY.0 + 8));
+        let mut restored = Machine::new(VirtualAddress(0));
+        restored.restore(&snapshot);
+        assert_eq!(restored.run_integer_ir(request(1)).run, expected);
+        assert_eq!(restored.run_integer_ir(request(3)).run.retired, 3);
+        assert_eq!(restored.state_digest(), machine.state_digest());
     }
 }
 
 #[test]
-fn enabled_memory_moves_remain_explicitly_unsupported_before_effects() {
-    for word in [0xc809_0200, 0xf809_0200] {
+fn uncovered_enabled_encodings_remain_unsupported_before_effects() {
+    for word in [
+        0xc809_0200, // lwc2 $9, $200(zero)
+        0xf809_0200, // sdc2 $9, $200(zero)
+        0x4802_3001, // mfc2 lookalike with an unsupported low field
+        0x48c2_3008, // ctc2 lookalike with an unsupported low field
+    ] {
         let mut machine = load(&[ENABLE[0], ENABLE[1], word]);
         assert_eq!(run(&mut machine, 2).retired, 2);
         let before = machine.state_digest();
-        assert_eq!(
-            run(&mut machine, 1),
-            RunReport {
-                exit: ExecutionExit::UnsupportedInstruction { word },
-                retired: 0,
-            }
-        );
+        let expected = RunReport {
+            exit: ExecutionExit::UnsupportedInstruction { word },
+            retired: 0,
+        };
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        assert_eq!(run(&mut machine, 1), expected);
+        assert_eq!(mixed.run_integer_ir(request(1)).run, expected);
         assert_eq!(machine.state_digest(), before);
+        assert_eq!(mixed.state_digest(), before);
     }
 }

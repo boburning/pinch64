@@ -355,7 +355,8 @@ With Status.CU2 clear, the COP2 primary opcode and its load and store
 opcodes deliver Cause.CpU with CE=2 before checking a data address.
 With CU2 set, MFC2, CFC2 and DMFC2 read the same CPU latch regardless of
 register number. MFC2 and CFC2 sign-extend its low word and DMFC2 reads all
-64 bits. MTC2, CTC2 and DMTC2 replace all 64 bits. The pinned VR4300 tests
+64 bits. MTC2, CTC2 and DMTC2 replace all 64 bits. Reference and integer IR
+share the live width checks and latch effects. The pinned VR4300 tests
 exercise control move usability. Control move values follow pinned ares.
 The DCFC2 and DCTC2 encodings deliver RI with CE=2. Other enabled COP2 operations
 remain unsupported, including the uncertain memory transfers. See
