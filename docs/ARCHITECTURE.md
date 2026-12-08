@@ -1690,16 +1690,23 @@ has no peripheral effects. A direct TX flag edit with the same prepared
 layout takes effect on the next RD64B. See [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
 the [pinned ares PIF execute order](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp).
 
-Controller port 1 returns `05 00 02` on identify without a Controller Pak.
-A poll samples the held buttons and both axes at RD64B issue. It returns
-the requested prefix of the four-byte wire reply for receive lengths
-one through four. The remaining
+Controller port 1 returns `05 00 02` on Info without a Controller Pak.
+Reset/Info (`ff` in the payload) returns the same device status and
+makes the held stick position neutral at RD64B issue. A poll samples the
+held buttons and stick displacement from that origin at RD64B issue.
+It returns the requested prefix of the four-byte wire reply. A requested
+displacement outside the signed wire byte takes a precise unsupported
+exit before executing the frame. A nonzero origin adds `JORI`, a zero
+byte, and the signed X and Y bytes after the Controller Pak fields in
+the cartridge fingerprint. The remaining
 controller channels and a cartridge with no modeled serial peripheral
 set RX bit 7 and retain the prepared response bytes for any well-formed
 handshake that requests a reply. Its command byte does not require a
 modeled device. The controller sample, wire response and DMA progress are
-represented in the cartridge SI state. Controller resets and send-only
-transfers remain outside the covered commands.
+represented in the cartridge SI state. PIF hardware-reset escapes and
+send-only transfers remain outside the covered commands.
+[Nintendo osContReset](https://ultra64.ca/files/documentation/online-manuals/man/n64man/os/osContReset.html) ·
+[N64brew Joybus rev. 5942](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942).
 [Pinned PIF firmware error handler](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L445-L460) ·
 [Pinned PIF execution path](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L125-L179) ·
 [Pinned controller poll](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/controller/gamepad/gamepad.cpp#L188-L202)

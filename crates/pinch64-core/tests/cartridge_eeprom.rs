@@ -243,6 +243,155 @@ fn cartridge_can_discover_controller_ports_and_eeprom_in_one_frame() {
 }
 
 #[test]
+fn controller_reset_info_latches_origin_at_read_issue_and_restores_it() {
+    // The pinned libdragon boot uses these four consecutive Reset/Info
+    // commands. Nintendo osContReset makes the current stick position neutral.
+    let program = TRANSFER.repeat(2);
+    let mut machine = Machine::load_cartridge_test_program(cartridge(&program), ENTRY).unwrap();
+    let mut reset = [0; 64];
+    for packet in reset[..24].as_chunks_mut::<6>().0 {
+        *packet = [1, 3, 0xff, 0, 0, 0];
+    }
+    reset[24] = 0xfe;
+    reset[63] = 1;
+    write_frame(&mut machine, reset);
+    assert!(machine.set_controller(ControllerState {
+        buttons: 0,
+        x: -9,
+        y: 7
+    }));
+    run(&mut machine, 11);
+    let before_read = machine.snapshot();
+
+    assert!(machine.set_controller(ControllerState {
+        buttons: 0,
+        x: 30,
+        y: -25
+    }));
+    run(&mut machine, 1);
+    assert_eq!(machine.last_controller_sample(), None);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY), 64),
+        Some(&[0; 64][..])
+    );
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+
+    let mut alternate = Machine::new(VirtualAddress(0));
+    alternate.restore(&before_read);
+    assert!(alternate.set_controller(ControllerState {
+        buttons: 0,
+        x: 26,
+        y: -21
+    }));
+    run(&mut alternate, 1);
+
+    let mut expected = reset;
+    expected[3..6].copy_from_slice(&[5, 0, 2]);
+    for index in [7, 13, 19] {
+        expected[index] = 0x83;
+    }
+    expected[63] = 0;
+    let sample = ControllerState {
+        buttons: 0x8511,
+        x: 36,
+        y: -11,
+    };
+    for candidate in [&mut machine, &mut replay, &mut alternate] {
+        assert!(candidate.set_controller(sample));
+        run(candidate, 1);
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY), 64),
+            Some(expected.as_slice())
+        );
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+    assert_ne!(machine.state_digest(), alternate.state_digest());
+
+    let mut poll = [0; 64];
+    poll[..3].copy_from_slice(&[1, 4, 1]);
+    poll[7] = 0xfe;
+    poll[63] = 1;
+    for (candidate, expected_axes) in [
+        (&mut machine, [6, 14]),
+        (&mut replay, [6, 14]),
+        (&mut alternate, [10, 10]),
+    ] {
+        write_frame(candidate, poll);
+        run(candidate, TRANSFER.len() as u64);
+        let reply = candidate
+            .observe_bytes(PhysicalAddress(REPLY + 3), 4)
+            .unwrap();
+        assert_eq!(&reply[..2], &[0x85, 0x11]);
+        assert_eq!(&reply[2..], &expected_axes);
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn controller_displacement_outside_the_wire_byte_stops_before_the_poll() {
+    let program = TRANSFER.repeat(3);
+    let mut machine = Machine::load_cartridge_test_program(cartridge(&program), ENTRY).unwrap();
+    let mut request = [0; 64];
+    request[..3].copy_from_slice(&[1, 3, 0xff]);
+    request[6] = 0xfe;
+    request[63] = 1;
+    write_frame(&mut machine, request);
+    assert!(machine.set_controller(ControllerState {
+        buttons: 0,
+        x: -120,
+        y: 0
+    }));
+    run(&mut machine, TRANSFER.len() as u64);
+
+    request[..3].copy_from_slice(&[1, 2, 1]);
+    request[5] = 0xfe;
+    request[6] = 0;
+    write_frame(&mut machine, request);
+    assert!(machine.set_controller(ControllerState {
+        buttons: 0x8511,
+        x: 120,
+        y: 0
+    }));
+    run(&mut machine, TRANSFER.len() as u64);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY + 3), 2),
+        Some(&[0x85, 0x11][..])
+    );
+    let previous_sample = machine.last_controller_sample();
+    assert!(previous_sample.is_some());
+
+    request[..3].copy_from_slice(&[1, 4, 1]);
+    request[5] = 0;
+    request[7] = 0xfe;
+    write_frame(&mut machine, request);
+    assert!(machine.set_controller(ControllerState {
+        buttons: 0,
+        x: 120,
+        y: 0
+    }));
+    run(&mut machine, 11);
+    let before = machine.state_digest();
+    let report = machine.run(RunRequest {
+        instruction_budget: 1,
+        stop_at: None,
+        event_at: None,
+    });
+    assert_eq!(
+        report,
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a480_0004),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+    assert_eq!(machine.last_controller_sample(), previous_sample);
+}
+
+#[test]
 fn cartridge_controller_poll_samples_at_read_issue_and_restores_the_reply() {
     for receive_bytes in 1..=4 {
         check_controller_poll_reply(receive_bytes);
