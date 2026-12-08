@@ -645,11 +645,12 @@ zero initial values in this profile. DMEM below offset 0x40 and the
 initial IMEM contents are zero in the reference handoff.
 
 The handoff shares the existing cartridge CPU, memory, PI and snapshot
-state. The libdragon fixture reads the cold RI selector, programs
-AutoCC and executes its guest wait loop. It stops before the first
-RI_CURRENT_LOAD command, ahead of analog current application. The boot protocol's
-serial PIF/CIC exchanges, analog RDRAM calibration, later boot stages
-and normal frontend launch are separate. See
+state. The libdragon fixture reads the cold RI selector, programs AutoCC,
+waits and applies the automatic source through RI_CURRENT_LOAD. Guest
+code enables RX/TX, writes reset and standard mode with its wait loops,
+and stops before the MI_MODE repeat command for RDRAM Delay setup.
+The boot protocol's serial PIF/CIC exchanges, analog RDRAM calibration,
+later boot stages and normal frontend launch are separate. See
 [N64brew IPL stages](https://n64brew.dev/wiki/Initial_Program_Load?oldid=5596),
 [PIF boot and CIC data](https://n64brew.dev/wiki/PIF-NUS?oldid=5759),
 [ares PIF version handling](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp),
@@ -685,8 +686,12 @@ RI_SELECT bits 7:0. RI_MODE starts with both STOP gates set. RI_CONFIG
 and RI_SELECT start at zero. The zero selector follows the libdragon
 cold-start gate and the ares power-on state. The model latches the
 programmed fields and observes the same values through all mirrors.
-RI_CURRENT_LOAD calibration, RDRAM register transactions and timing
-effects are outside this slice. See
+A word store to RI_CURRENT_LOAD applies the manual six-bit CONFIG
+input or selects the automatic source, regardless of the store data.
+The applied source is separate from later writes to CONFIG. The
+reference records the digital selector without simulating an analog
+current value. RI_CURRENT_LOAD readback, RDRAM register transactions
+and analog timing remain outside this slice. See
 [RDRAM Interface revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302),
 [Memory Map revision 5763](https://n64brew.dev/wiki/Memory_map?oldid=5763),
 the [libdragon cold path](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/ipl3.c),
@@ -895,7 +900,7 @@ The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, and any pending branch. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v30` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v31` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -913,8 +918,9 @@ appends the remaining requested bytes and the current buffer's fetched
 and published byte counts (BE u32 each), the start retirement coordinate,
 and the cumulative deadline in half CPU ticks (BE u64 each). The MI mask follows
 as one byte. Cause.IP2 is derived from the stored PI flag and MI mask.
-The RI registers follow as three individual bytes in MODE, CONFIG,
-SELECT order.
+The RI registers follow as individual bytes in MODE, CONFIG, SELECT
+order. The final RI byte is the applied current source. Values 0–63
+represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.
 
 ### M1 direct-load diagnostic
 
