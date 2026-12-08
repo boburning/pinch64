@@ -55,6 +55,41 @@ impl Cop1Binary {
     }
 }
 
+pub(crate) enum Cop1TransferKind {
+    ReadWord,
+    ReadDoubleword,
+    ReadControl,
+    WriteWord,
+    WriteDoubleword,
+    WriteControl,
+}
+
+pub(crate) struct Cop1Transfer {
+    pub(crate) kind: Cop1TransferKind,
+    pub(crate) gpr: usize,
+    pub(crate) register: usize,
+}
+
+impl Cop1Transfer {
+    pub(crate) fn decode(instruction: u32) -> Option<Self> {
+        let register = ((instruction >> 11) & 31) as usize;
+        let kind = match instruction & 0xffe0_07ff {
+            0x4400_0000 => Cop1TransferKind::ReadWord,
+            0x4420_0000 => Cop1TransferKind::ReadDoubleword,
+            0x4440_0000 if matches!(register, 0 | 31) => Cop1TransferKind::ReadControl,
+            0x4480_0000 => Cop1TransferKind::WriteWord,
+            0x44a0_0000 => Cop1TransferKind::WriteDoubleword,
+            0x44c0_0000 if matches!(register, 0 | 31) => Cop1TransferKind::WriteControl,
+            _ => return None,
+        };
+        Some(Self {
+            kind,
+            gpr: ((instruction >> 16) & 31) as usize,
+            register,
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 enum BinaryOperation {
     Add,

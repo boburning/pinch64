@@ -227,20 +227,21 @@ fn transfers_preserve_raw_halves_and_fr_changes_only_the_view() {
     );
     let snapshot = machine.snapshot();
     let digest = machine.state_digest();
+    let last = VirtualAddress(ENTRY + 4 * (before + verify.len() as u64));
+    let expected = run(&mut machine, Some(last), verify.len() as u64);
     for _ in 0..2 {
-        let last = ENTRY + 4 * (before + verify.len() as u64);
-        assert_eq!(
-            run(
-                &mut machine,
-                Some(VirtualAddress(last)),
-                verify.len() as u64
-            ),
-            RunReport {
-                exit: ExecutionExit::ReachedPc,
-                retired: verify.len() as u64
-            }
-        );
-        let cpu = machine.observe_cpu();
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&snapshot);
+        assert_eq!(replay.state_digest(), digest);
+        let result = replay.run_integer_ir(RunRequest {
+            stop_at: Some(last),
+            instruction_budget: verify.len() as u64,
+            event_at: None,
+        });
+        assert_eq!(result.run, expected);
+        assert_eq!(result.run.exit, ExecutionExit::ReachedPc);
+        assert_eq!(replay.state_digest(), machine.state_digest());
+        let cpu = replay.observe_cpu();
         for (register, value) in [
             (0, 0),
             (10, 0xffff_ffff_8765_4321),
@@ -254,9 +255,7 @@ fn transfers_preserve_raw_halves_and_fr_changes_only_the_view() {
         ] {
             assert_eq!(cpu.register(register), Some(value), "GPR {register}");
         }
-        machine = Machine::new(VirtualAddress(0));
-        machine.restore(&snapshot);
-        assert_eq!(machine.state_digest(), digest);
+        assert_eq!(result.ir_retired, verify.len() as u64);
     }
 }
 
@@ -287,7 +286,17 @@ fn disabled_cop1_move_is_precise_in_a_delay_slot_and_retries_after_eret() {
     let before = machine.observe_cpu();
     assert_eq!(before.pc.0, ENTRY + 32);
     assert!(before.delay_slot.is_some());
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&machine.snapshot());
+    let mixed_fault = mixed.run_integer_ir(RunRequest {
+        stop_at: None,
+        instruction_budget: 1,
+        event_at: None,
+    });
     let result = run(&mut machine, None, 1);
+    assert_eq!(mixed_fault.run, result);
+    assert_eq!(mixed_fault.ir_retired, 0);
+    assert_eq!(mixed.state_digest(), machine.state_digest());
     assert_eq!(
         result,
         RunReport {
@@ -309,7 +318,16 @@ fn disabled_cop1_move_is_precise_in_a_delay_slot_and_retries_after_eret() {
             retired: 11
         }
     );
-    let cpu = machine.observe_cpu();
+    let resumed = mixed.run_integer_ir(RunRequest {
+        stop_at: Some(stop),
+        instruction_budget: 11,
+        event_at: None,
+    });
+    assert_eq!(resumed.run.exit, ExecutionExit::ReachedPc);
+    assert_eq!(resumed.run.retired, 11);
+    assert_eq!(resumed.ir_retired, 10); // ERET remains reference.
+    assert_eq!(mixed.state_digest(), machine.state_digest());
+    let cpu = mixed.observe_cpu();
     assert_eq!(cpu.register(9), Some(0xffff_ffff_9000_002c)); // BD, CE=1, CpU=11
     assert_eq!(cpu.register(10), Some(ENTRY + 28)); // Branch, not slot address.
     assert_eq!(cpu.register(11), Some(2)); // EXL set, CU1 clear.
@@ -395,8 +413,14 @@ fn fcr0_is_read_only_and_fcsr_keeps_writable_bits_through_restore() {
     let snapshot = machine.snapshot();
     let digest = machine.state_digest();
     for _ in 0..2 {
+        let request = RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        };
+        let result = machine.run_integer_ir(request);
         assert_eq!(
-            run(&mut machine, None, 1),
+            result.run,
             RunReport {
                 exit: ExecutionExit::BudgetExhausted,
                 retired: 1
@@ -408,13 +432,14 @@ fn fcr0_is_read_only_and_fcsr_keeps_writable_bits_through_restore() {
         }
         let after = machine.state_digest();
         assert_eq!(
-            run(&mut machine, None, 1),
+            machine.run_integer_ir(request).run,
             RunReport {
                 exit: ExecutionExit::UnsupportedInstruction { word: 0x444d_0800 },
                 retired: 0
             }
         );
         assert_eq!(machine.state_digest(), after);
+        assert_eq!(result.ir_retired, 1);
         machine = Machine::new(VirtualAddress(0));
         machine.restore(&snapshot);
         assert_eq!(machine.state_digest(), digest);
@@ -448,14 +473,24 @@ fn ctc1_delivers_fpe_and_commits_fcsr_even_in_a_delay_slot() {
         let before = machine.observe_cpu();
         assert_eq!(before.pc.0, ENTRY + 32);
         assert!(before.delay_slot.is_some());
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let result = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(result.run, run(&mut machine, None, 1));
         assert_eq!(
-            run(&mut machine, None, 1),
+            result.run,
             RunReport {
                 exit: ExecutionExit::FloatingPointExceptionDelivered,
                 retired: 0
             }
         );
-        let during = machine.observe_cpu();
+        assert_eq!(result.ir_retired, 0);
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        let during = mixed.observe_cpu();
         assert_eq!(during.pc, VECTOR);
         assert_eq!(during.time, before.time);
         assert_eq!(during.delay_slot, None);
@@ -464,7 +499,14 @@ fn ctc1_delivers_fpe_and_commits_fcsr_even_in_a_delay_slot() {
             run(&mut machine, None, handler.len() as u64).retired,
             handler.len() as u64
         );
-        let cpu = machine.observe_cpu();
+        let continued = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: handler.len() as u64,
+            event_at: None,
+        });
+        assert_eq!(continued.run.retired, handler.len() as u64);
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        let cpu = mixed.observe_cpu();
         for (register, value) in [
             (9, u64::from(written)),
             (10, 0xffff_ffff_8000_003c),

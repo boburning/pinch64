@@ -2046,6 +2046,10 @@ existing reference exception path before the access. Partial-word and partial-do
 loads and stores use the same translated RAM merge and cache visibility
 rules as the reference path.
 
+CPU IR COP1 transfers share the canonical FPR and FCR accesses and their
+effective width and usability checks. An accepted CTC1 write commits
+FCSR before any resulting floating-point exception.
+
 COP0 moves through MFC0, DMFC0, MTC0 and DMTC0 use the current register
 state and guest clock before retirement. Cause reads include live interrupt
 inputs. Accepted writes capture the full GPR source in the transfer latch.
