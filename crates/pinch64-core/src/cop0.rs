@@ -208,6 +208,14 @@ impl Cop0 {
         self.status & Self::EXL != 0
     }
 
+    pub(crate) fn tlb_shut_down(&self) -> bool {
+        self.status & Self::TLB_SHUTDOWN != 0
+    }
+
+    pub(crate) fn shut_down_tlb(&mut self) {
+        self.status |= Self::TLB_SHUTDOWN;
+    }
+
     pub(crate) fn watch_matches(&self, physical: PhysicalAddress, access: Access) -> bool {
         let enable = match access {
             Access::Store => 1,

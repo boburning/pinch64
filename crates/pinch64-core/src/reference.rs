@@ -29,6 +29,12 @@ impl Machine {
             if let Some(exit) = request.boundary(&self.cpu, retired) {
                 return RunReport { exit, retired };
             }
+            if self.cop0.as_ref().is_some_and(Cop0::tlb_shut_down) {
+                return RunReport {
+                    exit: ExecutionExit::TlbShutdown,
+                    retired,
+                };
+            }
             let rcp_interrupt = self.rcp_interrupt_requested();
             if let Some(cop0) = self.cop0.as_mut()
                 && cop0.interrupt_ready(rcp_interrupt)
@@ -1499,7 +1505,10 @@ impl Machine {
         }
         match cop0.tlb.translate(address, access) {
             Translation::Mapped(mapped) => Ok(mapped),
-            Translation::Uncovered => Err(unsupported),
+            Translation::MultipleMatches => {
+                cop0.shut_down_tlb();
+                Err(ExecutionExit::TlbShutdown)
+            }
             Translation::Fault(fault) => {
                 self.cpu.pc = cop0.enter_tlb_fault(&self.cpu, address, access, fault);
                 self.cpu.delay_slot = None;

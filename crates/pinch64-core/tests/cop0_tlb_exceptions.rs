@@ -57,6 +57,131 @@ fn observe_handler(machine: &mut Machine) -> [u64; 7] {
     std::array::from_fn(|i| machine.observe_cpu().register(8 + i as u8).unwrap())
 }
 
+fn overlapping_entries(program: &mut Vec<u32>, second_asid: u32) {
+    mtc0(program, 10, 0x0020_0009);
+    mtc0(program, 2, 0x96); // physical page 2, uncached, valid, dirty
+    mtc0(program, 3, 0xd6); // physical page 3, uncached, valid, dirty
+    program.extend([0, 0, 0x4200_0002, 0, 0]); // TLBWI at Index 0
+    mtc0(program, 0, 1);
+    mtc0(program, 10, 0x0020_0000 | second_asid);
+    mtc0(program, 3, 0x114); // physical page 4, uncached, invalid, dirty
+    program.extend([0, 0, 0x4200_0002, 0, 0]); // TLBWI at Index 1
+    mtc0(program, 10, 0x0020_0009);
+    program.extend([
+        0x3c04_0020, // lui a0, $0020
+        0x3484_1234, // ori a0, a0, $1234, in the odd half
+        0x2402_002a, // addiu v0, zero, 42, load destination
+    ]);
+}
+
+fn expect_shutdown(machine: &mut Machine, fault_pc: u64, budget: u64) {
+    assert_eq!(
+        run(machine, None, budget),
+        RunReport {
+            exit: ExecutionExit::TlbShutdown,
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.observe_cpu().pc, VirtualAddress(fault_pc));
+    assert_eq!(machine.observe_cpu().register(2), Some(42));
+}
+
+#[test]
+fn multiple_translation_matches_include_invalid_halves_and_respect_asid() {
+    // NEC U10504EJ7V0UM00 §5.1, §6.3.5 Figure 6-6. An invalid half
+    // still contributes to a duplicate match, but a different ASID does not.
+    for second_asid in [9, 10] {
+        let mut program = Vec::new();
+        overlapping_entries(&mut program, second_asid);
+        let fault_pc = ENTRY + program.len() as u64 * 4;
+        program.push(0x8c82_0000); // lw v0, 0(a0)
+        let mut machine = load(&program, &[], &READ_COP0);
+        assert_eq!(
+            run(&mut machine, Some(fault_pc), 64).exit,
+            ExecutionExit::ReachedPc
+        );
+        if second_asid == 10 {
+            assert_eq!(run(&mut machine, Some(fault_pc + 4), 1).retired, 1);
+            assert_eq!(
+                machine.observe_cpu().register(2),
+                Some(0xffff_ffff_8142_5364)
+            );
+            continue;
+        }
+        let before = machine.snapshot();
+        let before_digest = machine.state_digest();
+        expect_shutdown(&mut machine, fault_pc, 1);
+        let halted_digest = machine.state_digest();
+        assert_ne!(halted_digest, before_digest); // Status.TS is now latched.
+        let halted = machine.snapshot();
+        for snapshot in [&before, &halted] {
+            let mut replay = Machine::new(VirtualAddress(0));
+            replay.restore(snapshot);
+            expect_shutdown(&mut replay, fault_pc, 32);
+            assert_eq!(replay.state_digest(), halted_digest);
+        }
+    }
+}
+
+#[test]
+fn bootstrap_nmi_recovers_from_a_shutdown_and_retries_the_translation() {
+    const RESET: u64 = 0xffff_ffff_bfc0_0000;
+    let mut main = vec![
+        0x4008_6000, // mfc0 t0, Status
+        0x3c09_0010, // lui t1, $10 (SR)
+        0x0109_5024, // and t2, t0, t1
+        0x1540_003c, // bnez t2, reset handler at ROM offset $100
+        0,           // nop
+    ];
+    mtc0(&mut main, 12, 0x0040_0000); // BEV set, ERL clear
+    overlapping_entries(&mut main, 9);
+    let fault_pc = RESET + main.len() as u64 * 4;
+    main.push(0x8c82_0000); // lw v0, 0(a0)
+
+    let mut recovery = vec![
+        0x4029_f000, // dmfc0 t1, ErrorEPC
+        0x400a_6000, // mfc0 t2, Status
+    ];
+    mtc0(&mut recovery, 10, 0x0040_0009); // move duplicate away
+    recovery.extend([0, 0, 0x4200_0002, 0, 0, 0x4200_0018]); // TLBWI, then ERET
+    let mut rom = vec![0; 0x7c0];
+    for (offset, setup) in [(0, main), (0x100, recovery)] {
+        let region = &mut rom[offset..offset + setup.len() * 4];
+        for (word, bytes) in setup.iter().zip(region.as_chunks_mut::<4>().0) {
+            *bytes = word.to_be_bytes();
+        }
+    }
+    let mut machine = Machine::load_bootstrap_test_program(&rom).unwrap();
+    for (i, byte) in [0x81, 0x42, 0x53, 0x64].into_iter().enumerate() {
+        machine
+            .record_test_write(PhysicalAddress(0x3234 + i as u32), byte)
+            .unwrap();
+    }
+    assert_eq!(
+        run(&mut machine, Some(fault_pc), 64).exit,
+        ExecutionExit::ReachedPc
+    );
+    let before = machine.state_digest();
+    expect_shutdown(&mut machine, fault_pc, 1);
+    assert_ne!(machine.state_digest(), before);
+    let at_shutdown = machine.snapshot();
+    for _ in 0..2 {
+        let time = machine.observe_cpu().time;
+        assert!(machine.deliver_bootstrap_nmi());
+        assert_eq!(machine.observe_cpu().time, time);
+        assert_eq!(machine.observe_cpu().pc, VirtualAddress(RESET));
+        assert_eq!(
+            run(&mut machine, Some(fault_pc + 4), 24).exit,
+            ExecutionExit::ReachedPc
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(2), Some(0xffff_ffff_8142_5364));
+        assert_eq!(cpu.register(9), Some(fault_pc));
+        assert_eq!(cpu.register(10), Some(0x0050_0004)); // BEV, SR and ERL; TS is clear
+        machine.restore(&at_shutdown);
+    }
+}
+
 fn delivered(address: u64, access: Access, fault: TlbFault, retired: u64) -> RunReport {
     RunReport {
         exit: ExecutionExit::TlbFaultDelivered {
