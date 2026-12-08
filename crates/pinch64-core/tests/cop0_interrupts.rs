@@ -213,7 +213,7 @@ fn disabled_or_exl_masked_lines_do_not_interrupt_guest_work() {
 
 #[test]
 fn unsupported_status_mode_changes_stop_before_effects() {
-    for value in [0x18, 0x0200_0000] {
+    for value in [0x18, 0x0800_0000] {
         let word = 0x4088_6000; // mtc0 t0, Status
         let mut machine = load(
             &[
