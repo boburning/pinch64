@@ -151,42 +151,55 @@ fn doubleword_timer_moves_use_low_word_writes_and_zero_extended_reads() {
     let mut machine =
         Machine::load_kernel_test_program(PhysicalAddress(0x1000), VirtualAddress(ENTRY), &program)
             .unwrap();
+    let mut ir = Machine::new(VirtualAddress(0));
+    ir.restore(&machine.snapshot());
     let at = GuestTime::from_retired(9);
     let prefix = RunRequest {
         instruction_budget: 9,
         stop_at: None,
         event_at: Some(at),
     };
+    let mixed_prefix = ir.run_integer_ir(prefix);
+    assert_eq!(mixed_prefix.run, machine.run(prefix));
     assert_eq!(
-        machine.run(prefix),
+        mixed_prefix.run,
         RunReport {
             exit: ExecutionExit::EventDue { at },
             retired: 9,
         }
     );
-    let cpu = machine.observe_cpu();
+    assert_eq!(ir.state_digest(), machine.state_digest());
+    let cpu = ir.observe_cpu();
     assert_eq!(cpu.register(10), Some(0x0000_0000_ffff_fffd));
     assert_eq!(cpu.register(11), Some(0xffff_ffff_ffff_fffd));
     assert_eq!(cpu.register(12), Some(0));
     assert_eq!(cpu.register(13), Some(0));
-    let snapshot = machine.snapshot();
+    let snapshot = ir.snapshot();
+    assert_eq!(mixed_prefix.ir_retired, 7); // The two DMTC0 writes remain reference.
     for _ in 0..2 {
+        let bounds = RunRequest {
+            instruction_budget: 7,
+            stop_at: None,
+            event_at: None,
+        };
+        let mut resumed = Machine::new(VirtualAddress(0));
+        resumed.restore(&snapshot);
+        let mixed = resumed.run_integer_ir(bounds);
+        assert_eq!(mixed.run, machine.run(bounds));
         assert_eq!(
-            machine.run(RunRequest {
-                instruction_budget: 7,
-                stop_at: None,
-                event_at: None,
-            }),
+            mixed.run,
             RunReport {
                 exit: ExecutionExit::BudgetExhausted,
                 retired: 7,
             }
         );
-        let cpu = machine.observe_cpu();
+        assert_eq!(resumed.state_digest(), machine.state_digest());
+        let cpu = resumed.observe_cpu();
         assert_eq!(cpu.register(14), Some(0x8000));
         assert_eq!(cpu.register(15), Some(0x0000_0000_8000_0000));
         assert_eq!(cpu.register(16), Some(0xffff_ffff_8000_0000));
         assert_eq!(cpu.register(17), Some(0));
+        assert_eq!(mixed.ir_retired, 6); // DMTC0 Compare remains reference.
         machine = Machine::new(VirtualAddress(0));
         machine.restore(&snapshot);
     }
