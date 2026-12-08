@@ -535,6 +535,18 @@ Executable bootstrap
 vectors require the supplied diagnostic ROM described below. Pipeline
 timing and simultaneous hardware exceptions remain outside this profile.
 
+The VR4300 reference accepts JALR when the source and link register
+are the same, and BGEZAL when it uses RA as the condition source. JALR
+latches the old target and BGEZAL samples the old source sign. The slot
+observes the ordinary PC+8 link. An unaligned JALR target raises AdEL
+on the subsequent fetch after the slot retires. MIPS IV restricts these
+aliases because a branch retried after an exception may observe the new
+register value. The [pinned JALR probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/jr_and_jalr.rs#L148-L216)
+and [BGEZAL probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/conditionals.rs#L98-L146)
+anchor the VR4300-specific behavior. The [pinned ares interpreter](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
+agrees on source ordering for these two forms. The other REGIMM
+link-source aliases and branch-in-slot cases remain uncovered.
+
 The 32-entry indexed TLB uses the architectural Index, PageMask,
 EntryHi, and EntryLo0/1 fields. TLBWI, TLBR and TLBP operate on guest-installed
 paired-page entries, including all standard masks from 4 KiB through 16 MiB.
