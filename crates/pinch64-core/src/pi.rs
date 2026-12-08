@@ -217,8 +217,8 @@ impl Pi {
         None
     }
 
-    pub(crate) fn advance_rom_pio_cursor(&mut self, address: PhysicalAddress) {
-        if self.dma_idle() {
+    pub(crate) fn advance_pio_cursor(&mut self, address: PhysicalAddress) {
+        if self.dma_idle() && self.pio_write.is_none() {
             self.cart = (address.0 + 4) & !1;
         }
     }
@@ -263,7 +263,7 @@ impl Pi {
                 return false;
             }
             if self.pio_write.is_none() {
-                self.advance_rom_pio_cursor(physical);
+                self.advance_pio_cursor(physical);
                 self.pio_write = Some(PioWrite {
                     word,
                     start: time,

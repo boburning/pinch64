@@ -1412,13 +1412,10 @@ impl Machine {
         Ok(u64::from_be_bytes(self.read_data(address)?))
     }
 
-    fn read_pi_open_bus(&self, physical: PhysicalAddress) -> Option<u32> {
-        if !self.pi.as_ref().is_some_and(crate::pi::Pi::dma_idle)
-            || crate::pi::Pi::open_bus_window_end(physical.0, self.cartridge_save.is_some())
-                .is_none()
-        {
-            return None;
-        }
+    fn read_pi_open_bus(&mut self, physical: PhysicalAddress) -> Option<u32> {
+        let pi = self.pi.as_mut().filter(|pi| pi.dma_idle())?;
+        crate::pi::Pi::open_bus_window_end(physical.0, self.cartridge_save.is_some())?;
+        pi.advance_pio_cursor(physical);
         // With no selected device the address latch supplies both halfwords.
         let latched = u32::from(physical.0 as u16);
         Some((latched << 16) | latched)
@@ -1442,7 +1439,7 @@ impl Machine {
         }
         let word = self.cartridge.as_ref()?.read_word(address)?;
         if let Some(pi) = self.pi.as_mut() {
-            pi.advance_rom_pio_cursor(address);
+            pi.advance_pio_cursor(address);
         }
         Some(word)
     }
