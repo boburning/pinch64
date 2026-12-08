@@ -3,7 +3,7 @@
 use crate::{
     Access, VirtualAddress,
     cop0::{Cop0, Cop0Move},
-    cop1::{Cop1Binary, Cop1Condition, Cop1Transfer},
+    cop1::{Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer},
 };
 
 /// A lowered VR4300 instruction. The machine applies any bus operation.
@@ -67,6 +67,12 @@ enum Action {
         transfer: MergeTransfer,
     },
     Cop1Transfer(Cop1Transfer),
+    Cop1Memory {
+        operation: Cop1MemoryOp,
+        register: usize,
+        base: Operand,
+        displacement: i16,
+    },
     Cache {
         base: Operand,
         displacement: i16,
@@ -119,6 +125,11 @@ pub(crate) enum IntegerEffect {
         transfer: MergeTransfer,
     },
     Cop1Transfer(Cop1Transfer),
+    Cop1Memory {
+        operation: Cop1MemoryOp,
+        register: usize,
+        address: VirtualAddress,
+    },
     Cache {
         address: VirtualAddress,
         operation: usize,
@@ -610,6 +621,14 @@ impl IntegerOp {
                     unsigned: matches!(opcode, 0x24 | 0x25 | 0x27),
                 }));
             }
+            0x31 | 0x35 | 0x39 | 0x3d if cop0.is_some_and(Cop0::cop1_usable) => {
+                return Some(Self(Action::Cop1Memory {
+                    operation: Cop1MemoryOp::decode(opcode)?,
+                    register: rt,
+                    base: Operand::register(rs),
+                    displacement: immediate as i16,
+                }));
+            }
             0x2f if cop0.is_some_and(Cop0::cop0_usable) && supported_cache_op(rt) => {
                 return Some(Self(Action::Cache {
                     base: Operand::register(rs),
@@ -742,6 +761,19 @@ impl IntegerOp {
                 transfer,
             },
             Action::Cop1Transfer(transfer) => IntegerEffect::Cop1Transfer(transfer),
+            Action::Cop1Memory {
+                operation,
+                register,
+                base,
+                displacement,
+            } => IntegerEffect::Cop1Memory {
+                operation,
+                register,
+                address: VirtualAddress(
+                    base.evaluate(registers)
+                        .wrapping_add_signed(i64::from(displacement)),
+                ),
+            },
             Action::Cache {
                 base,
                 displacement,
