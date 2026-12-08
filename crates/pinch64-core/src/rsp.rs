@@ -128,6 +128,7 @@ impl Rsp {
         let offset = i32::from(word as i16);
         let address = left.wrapping_add_signed(offset);
         let slot_pc = pc.wrapping_add(4) & Self::PC_MASK;
+        let link_pc = slot_pc.wrapping_add(4) & Self::PC_MASK;
         let mut next_slot = None;
         let mut broke = false;
 
@@ -135,15 +136,39 @@ impl Rsp {
             0 if word & 63 == 0x0d => broke = true,
             0 => {
                 let rd = ((word >> 11) & 31) as usize;
-                let value = Self::scalar_alu(word, left, right).ok_or(unsupported)?;
-                self.write_register(rd, value);
+                match word & 63 {
+                    0x08 if self.resume_pc.is_none()
+                        && word & 0x001f_ffc0 == 0
+                        && left & 3 == 0 =>
+                    {
+                        next_slot = Some(left as u16 & Self::PC_MASK);
+                    }
+                    0x09 if self.resume_pc.is_none()
+                        && word & 0x001f_07c0 == 0
+                        && rd != rs
+                        && left & 3 == 0 =>
+                    {
+                        next_slot = Some(left as u16 & Self::PC_MASK);
+                        self.write_register(rd, u32::from(link_pc));
+                    }
+                    _ => {
+                        let value = Self::scalar_alu(word, left, right).ok_or(unsupported)?;
+                        self.write_register(rd, value);
+                    }
+                }
+            }
+            2 | 3 if self.resume_pc.is_none() => {
+                next_slot = Some((word << 2) as u16 & Self::PC_MASK);
+                if opcode == 3 {
+                    self.write_register(31, u32::from(link_pc));
+                }
             }
             4 | 5 if self.resume_pc.is_none() => {
                 let taken = (left == right) == (opcode == 4);
                 let resume = if taken {
                     slot_pc.wrapping_add((offset * 4) as u16)
                 } else {
-                    slot_pc.wrapping_add(4)
+                    link_pc
                 };
                 next_slot = Some(resume & Self::PC_MASK);
             }

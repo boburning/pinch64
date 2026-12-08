@@ -221,6 +221,118 @@ fn rsp_bne_executes_its_nop_slot_on_both_paths() {
 }
 
 #[test]
+fn rsp_calls_latch_jump_targets_and_expose_links_in_delay_slots() {
+    // SGI RSP Programmer's Guide pp. 173–176. Both register jumps
+    // use the target sampled before the instruction in the delay slot.
+    let words = [
+        0x0c12_3408, // 00: jal $20 (upper target bits are outside IMEM)
+        0xac1f_0000, // 04: sw ra, 0(zero), observing link $08
+        0x3401_502c, // 08: ori r1, zero, $502c
+        0x0020_2809, // 0c: jalr r5, r1
+        0x34a1_0000, // 10: ori r1, r5, 0, reads the link and overwrites the target
+        0x0800_000e, // 14: j $38
+        0xac01_0004, // 18: sw r1, 4(zero), observing link $14
+        0x0000_000d,
+        0x03e0_0008, // 20: jr ra
+        0x341f_0040, // 24: ori ra, zero, $40, changes the source after JR
+        0x0000_000d,
+        0x00a0_0008, // 2c: jr r5
+        0,
+        0x0000_000d,
+        0x0000_000d, // 38: intended BREAK
+    ];
+    let mut machine = load(&words);
+    run_upload(&mut machine, words.len());
+    assert_eq!(
+        machine.run_rsp(6),
+        Some(RspRunReport {
+            exit: RspExit::BudgetExhausted,
+            retired: 6,
+        })
+    );
+    let snapshot = machine.snapshot();
+    for attempt in 0..2 {
+        if attempt == 1 {
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+        }
+        assert_eq!(
+            machine.run_rsp(6),
+            Some(RspRunReport {
+                exit: RspExit::Break,
+                retired: 6,
+            })
+        );
+        run_cpu(&mut machine, DONE);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(2), Some(3)); // HALT | BROKE
+        assert_eq!(cpu.register(3), Some(0x3c));
+        assert_eq!(cpu.register(4), Some(8));
+        assert_eq!(cpu.register(5), Some(0x14));
+    }
+}
+
+#[test]
+fn rsp_jump_and_link_wraps_the_return_address_at_the_end_of_imem() {
+    let mut words = [0; 1024];
+    words[..5].copy_from_slice(&[
+        0x341f_4321, // ori ra, zero, $4321
+        0x0800_03fe, // j $ff8
+        0xac1f_0004, // sw ra, 4(zero), seeds the final slot's destination
+        0xac1f_0000, // sw ra, 0(zero)
+        0x0000_000d, // break
+    ]);
+    words[1022] = 0x0c00_0003; // jal $c, link wraps to 0
+    words[1023] = 0xac1f_0004; // sw ra, 4(zero) in final IMEM slot
+    let mut machine = load(&words);
+    run_upload(&mut machine, words.len());
+    assert_eq!(
+        machine.run_rsp(7),
+        Some(RspRunReport {
+            exit: RspExit::Break,
+            retired: 7,
+        })
+    );
+    run_cpu(&mut machine, DONE);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(3), Some(0x14));
+    assert_eq!(cpu.register(4), Some(0));
+    assert_eq!(cpu.register(5), Some(0));
+}
+
+#[test]
+fn rsp_nested_jump_stops_before_linking_or_consuming_the_slot() {
+    let nested_jal = 0x0c00_0004;
+    let words = [
+        0x0800_0003, // j $c
+        nested_jal,  // the jump's pending delay slot
+        0,
+        0x0000_000d,
+    ];
+    let mut machine = load(&words);
+    run_upload(&mut machine, words.len());
+    assert_eq!(
+        machine.run_rsp(1),
+        Some(RspRunReport {
+            exit: RspExit::BudgetExhausted,
+            retired: 1,
+        })
+    );
+    let pending = machine.state_digest();
+    assert_eq!(
+        machine.run_rsp(1),
+        Some(RspRunReport {
+            exit: RspExit::UnsupportedInstruction {
+                pc: 4,
+                word: nested_jal
+            },
+            retired: 0,
+        })
+    );
+    assert_eq!(machine.state_digest(), pending);
+}
+
+#[test]
 fn scalar_alu_uses_32_bit_registers_and_reads_back_through_the_cpu() {
     // N64brew RSP CPU Core rev. 5539 and MIPS IV rev. 3.2. Check the same
     // words and DMEM data against the pinned paraLLEl-RSP comparator.
