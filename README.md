@@ -62,8 +62,10 @@ creating new milestone or PC-release requirements.
   It preserves guest timing and correctness, respects manual choices, and uses
   startup-only settings where live transitions are not qualified.
 
-These are approved directions and staged experiments. Early paraLLEl-RDP
-integration and executable CPU IR exist; the rest is not yet implemented.
+These are approved directions, partly implemented. The machine, reference CPU/RSP
+behavior, executable CPU IR, paraLLEl-RDP, and the thin diagnostic adapters exist
+in early form. Native backends, code reuse, egui, and automatic quality control
+are not implemented yet.
 See the [architecture](docs/ARCHITECTURE.md), [decision register](docs/DECISIONS.md),
 and [full implementation plan](docs/IMPLEMENTATION_PLAN.md) for their boundaries.
 
