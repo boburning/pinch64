@@ -306,19 +306,21 @@ expected values; never regenerate them from Pinch64 output.
 git submodule update --init third_party/parallel-rdp-standalone
 cargo test --locked -p pinch64-rdp -- --nocapture
 cargo test --locked -p pinch64-host --features rdp -- --nocapture
+cargo test --locked -p pinch64-desktop --features rdp --test cartridge -- --nocapture
 ```
 
 `crates/pinch64-rdp` builds the pinned paraLLEl-RDP export with the host C++17
 compiler and loads Vulkan at run time. It is outside the workspace's default
-members and only `pinch64-host`'s optional `rdp` feature depends on it, so plain
-`cargo build`/`cargo test` need no submodule or Vulkan; `--workspace`,
-`-p pinch64-rdp` and `-p pinch64-host --features rdp` include it. The host
-feature's cartridge sessions render authored guest submissions the same way. The
-fixtures need a real Vulkan device and fail when none is available. On
-Debian/Ubuntu, `libvulkan1` and `mesa-vulkan-drivers` supply the loader and Mesa
-lavapipe, a CPU implementation; a GPU driver serves the same purpose. Each
-fixture prints the executing device and driver. Lavapipe results are real Vulkan
-execution of the upstream shaders, not GPU qualification.
+members and only `pinch64-host`'s optional `rdp` feature depends on it (the
+desktop's `rdp` feature forwards to it), so plain `cargo build`/`cargo test`
+need no submodule or Vulkan; `--workspace`, `-p pinch64-rdp` and
+`--features rdp` on the host or desktop crate include it. The host feature's
+cartridge sessions render authored guest submissions the same way. The fixtures
+need a real Vulkan device and fail when none is available. On Debian/Ubuntu,
+`libvulkan1` and `mesa-vulkan-drivers` supply the loader and Mesa lavapipe, a
+CPU implementation; a GPU driver serves the same purpose. Each fixture prints
+the executing device and driver. Lavapipe results are real Vulkan execution of
+the upstream shaders, not GPU qualification.
 
 The fixtures in `crates/pinch64-rdp/tests/` derive their expectations from the
 N64brew and libdragon revisions cited in each file, not from renderer output. The

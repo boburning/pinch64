@@ -3,7 +3,8 @@
 Thin SDL3 desktop adapter for the M1 direct-load diagnostic
 ([M1-03](https://github.com/boburning/pinch64/issues/23)). It runs one program,
 such as [`cases/m1-input-video-audio`](../../cases/m1-input-video-audio/README.md),
-in a window.
+in a window. With `--cartridge` it boots a cartridge image instead; see
+[Cartridges](#cartridges).
 
 The guest machine, guest time and snapshot contents belong to `pinch64-core`.
 The session around them (load, reset, one field per request, snapshot and
@@ -20,8 +21,8 @@ crate owns only the desktop host side:
 | Input | Keyboard (below), or a per-field script with `--input`. |
 | State | F5 saves `pinch64-host`'s state envelope (the loaded program's SHA-256 and the core snapshot), F7 restores it. It goes to the `--state` file, written through a temporary `.partial` file and a rename so that a failed write keeps the previous state, or to one in-memory slot without it. The temporary file is flushed to disk before the rename (and, on Unix, the rename after it; if only that last step fails, the save is reported as done but not synced), and a symlinked `--state` keeps its link: the file it names is replaced, and the temporary `.partial` file is written next to that file, in its directory. A dangling link is replaced by the new file. State saved from another program, or damaged, is rejected and leaves the running session unchanged. The libretro adapter's serialized state is the same envelope, zero-padded. |
 
-Not provided: gamepads, configurable keys, save RAM, cartridge loading, UI, and
-audio/video synchronisation beyond host-clock pacing.
+Not provided: gamepads, configurable keys, UI, and audio/video synchronisation
+beyond host-clock pacing.
 
 ## Keys
 
@@ -76,6 +77,27 @@ where `fixture.script` holds the fixture's two controller states:
 0 0x8800 32 -16
 1 0x4021 0 127
 ```
+
+## Cartridges
+
+`--cartridge IMAGE` boots a cartridge image (any of the three dump byte orders)
+through `pinch64-host`'s cartridge session: the core authenticates the image
+and runs the guest's own IPL3, and each loop iteration runs to the next VI
+field start ([#31](https://github.com/boburning/pinch64/issues/31)).
+
+| Concern | Behaviour |
+| --- | --- |
+| Save | `--save FILE` is the cartridge's save file, and this adapter is its only writer. An existing file is the committed save at boot; its size must match the board the image declares, or boot is refused and the file kept. The file is replaced, through the same `.partial` write and rename as state files, at the end of every field whose committed EEPROM, SRAM or FlashRAM bytes differ from the file, and at exit. A save the guest never changes is not written. Without `--save`, a changed save is reported once and lost at exit. |
+| Video | Built with `--features rdp`, a paraLLEl-RDP renderer draws guest RDP work and scans out each field start, presented like the diagnostic's image. Without the feature, or when no Vulkan device is usable (reported at start), a guest that draws stops with the core's unsupported-access report. |
+| Pacing | Guest time: each request is paced to the nominal 93.75 MHz ticks it retired, so the field rate follows the guest's own VI timing (PAL or NTSC). A blank VI ends each request after `pinch64-host`'s field budget. |
+| Keys | As above. F1 cold-boots the same image with the current committed save. F5/F7 save and load one in-memory state, which includes the save board; they are unavailable while the renderer is attached. |
+
+`--state`, `--restore`, `--save-state-at`, `--input`, `--record` and `--trace`
+do not apply to cartridges yet. `tests/cartridge.rs` runs the binary through
+SDL's offscreen video with authored images booted by libdragon's compatibility
+IPL3: the save file across three boots, a refused save size, an unchanged save
+that is never written, and a drawing guest that is rendered (`--features rdp`,
+checked on lavapipe) or stops with a report.
 
 ## Replay and restore (M1-05)
 

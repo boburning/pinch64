@@ -20,7 +20,7 @@ mod render;
 
 pub use cartridge::{
     CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession,
-    CartridgeSnapshot, Halt, RestoreError,
+    CartridgeSnapshot, GUEST_TICKS_PER_SECOND, Halt, RestoreError,
 };
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};

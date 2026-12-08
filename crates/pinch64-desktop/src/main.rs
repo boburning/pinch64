@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Thin SDL3 desktop adapter for the M1 direct-load diagnostic.
+//! Thin SDL3 desktop adapter for the M1 direct-load diagnostic and for
+//! cartridge images (`--cartridge`).
 //!
 //! The guest machine, guest time and snapshots belong to `pinch64-core`, and
 //! the session around them to `pinch64-host`. This binary owns only the host
 //! side: window and presentation, keyboard input, audio output, host-clock
 //! pacing and state files.
 
+mod cartridge;
 mod input;
 mod script;
 
@@ -33,14 +35,23 @@ const VIEW: (u32, u32) = (320, 240);
 #[command(
     name = "pinch64-desktop",
     version,
-    about = "Run an M1 direct-load diagnostic program in a desktop window",
+    about = "Run an M1 direct-load diagnostic program or a cartridge image in a desktop window",
     after_help = "Keys: arrows stick; X A, C B, Z Z, Enter Start; T/G/F/H D-pad; A L, S R; \
                   I/K/J/L C-buttons; F1 reset, F5 save state, F7 load state, Esc quit."
 )]
 struct Options {
     /// Raw program loaded at RDRAM 0x1000 and entered at 0xFFFFFFFFA0001000
-    /// (the M1 direct test loader, not cartridge boot).
+    /// (the M1 direct test loader), or with --cartridge a cartridge image.
     program: PathBuf,
+    /// Boot PROGRAM as a cartridge image (.z64, .v64 or .n64 byte order)
+    /// through its own IPL3.
+    #[arg(long, conflicts_with_all = ["state", "input", "record", "trace", "save_state_at", "restore"])]
+    cartridge: bool,
+    /// The cartridge's save file: read at boot if it exists, and replaced
+    /// whenever the guest's committed save changes. Without it a changed save
+    /// is not kept.
+    #[arg(long, value_name = "FILE", requires = "cartridge")]
+    save: Option<PathBuf>,
     /// Window size as a multiple of 320x240.
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=8))]
     scale: u32,
@@ -85,7 +96,12 @@ struct Options {
 
 fn main() -> ExitCode {
     let options = Options::parse();
-    match run(&options) {
+    let result = if options.cartridge {
+        cartridge::run(&options)
+    } else {
+        run(&options)
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("pinch64-desktop: {message}");
@@ -615,6 +631,12 @@ impl Pacer {
     }
 
     fn wait(&mut self) {
+        self.wait_for(self.period);
+    }
+
+    /// Wait until `period` after the previous deadline.
+    fn wait_for(&mut self, period: Duration) {
+        self.period = period;
         self.next += self.period;
         let now = Instant::now();
         if now > self.next + self.period * Self::MAX_LAG {

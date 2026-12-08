@@ -17,6 +17,10 @@ use pinch64_core::{
 #[cfg(feature = "rdp")]
 use crate::render::{RenderError, Renderer};
 
+/// Nominal guest ticks per second: the core retires one instruction per tick
+/// of the nominal 93.75 MHz CPU clock. Adapters pace host output by it.
+pub const GUEST_TICKS_PER_SECOND: u64 = 93_750_000;
+
 /// Retirement limit for one field request. It exceeds the longest standard
 /// field (PAL, about 1.89 million nominal ticks), so an active VI always
 /// reaches its next field first. A blank VI ends the request here instead.
