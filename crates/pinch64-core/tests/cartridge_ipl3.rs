@@ -1461,11 +1461,13 @@ fn production_ipl3_finishes_a_held_store_tick_exactly_as_an_unheld_one() {
 #[test]
 fn production_ipl3_holds_after_a_cpu_clocked_rsp_submission_without_a_tail() {
     // The CPU copies a host-seeded two-command list into DMEM and releases an
-    // RSP that submits it over XBUS through COP0 $c8–$c11 and breaks. The
-    // rendered list ends with FILL_RECTANGLE and waits for the host; the
-    // reference ends with SET_FILL_COLOR. The RSP's move is the last work of its
-    // tick, so after completion nothing is owed: once the CPU clears the list,
-    // both machines must match exactly.
+    // RSP that submits it over XBUS through COP0 $c8–$c11 and then counts in
+    // a loop until the run stops. The rendered list ends with FILL_RECTANGLE
+    // and waits for the host; the reference ends with SET_FILL_COLOR. The RSP's
+    // move is the last work of its tick, so after completion nothing is owed:
+    // once the CPU clears the list, both machines must match exactly. The
+    // counter and the loop's PC parity expose any RSP step lost or repeated
+    // around the hold.
     const SEGMENT: u64 = 0xffff_ffff_8000_2400;
     const LIST: u32 = 0x0010_0000;
     let rsp = [
@@ -1475,7 +1477,8 @@ fn production_ipl3_holds_after_a_cpu_clocked_rsp_submission_without_a_tail() {
         0x4081_4000, // mtc0 r1, DPC_START
         0x3401_0110, // ori r1, zero, $110
         0x4081_4800, // mtc0 r1, DPC_END
-        0x0000_000d, // break
+        0x1000_ffff, // b . (to itself)
+        0x2442_0001, // addiu r2, r2, 1 (delay slot)
     ];
     let mut words = vec![
         0x0000_000d, // trap before the ELF entry
@@ -1504,6 +1507,10 @@ fn production_ipl3_holds_after_a_cpu_clocked_rsp_submission_without_a_tail() {
         0xad0a_0010, // release the RSP
     ]);
     words.extend([0; 24]); // the RSP submits while the CPU runs these
+    words.extend([
+        0x340a_0002, // SET_HALT
+        0xad0a_0010, // stop the counting RSP before touching DMEM
+    ]);
     for offset in (0..16).step_by(4) {
         words.push(0xada0_0100 | offset); // clear the DMEM list
     }

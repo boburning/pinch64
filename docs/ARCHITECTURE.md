@@ -1595,7 +1595,9 @@ way. A manual `run_rsp` then stops with `RspExit::RdpOutputPending`,
 counting the move. On the CPU clock the RSP step is the last work of its
 tick, so `run` stops with `RdpOutputPending` after a finished tick and owes
 no tail. Completion lets the next `run_rsp` or `run` continue, and the
-renderer's reads use the RI map at that finished tick. A host whose drained capture is
+renderer's reads use the RI map at that finished tick. Until completion, the
+same host inputs are refused as during a CPU hold, because the renderer's
+RDRAM writes are still owed even though the tick has finished. A host whose drained capture is
 `incomplete` cannot produce the writes and must not complete. The output
 mode is session configuration, but it decides whether a later store
 completes or stops. It is therefore carried in the snapshot and fingerprint
