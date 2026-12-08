@@ -111,8 +111,12 @@ impl Ai {
                     fifo.interrupt = false;
                 }
             }
-            0x10 if self.transfer.is_none() => {
-                self.dac_rate = (value & 0x3fff) as u16;
+            0x10 => {
+                let rate = (value & 0x3fff) as u16;
+                if self.transfer.is_some() && (self.cartridge.is_none() || rate != self.dac_rate) {
+                    return false;
+                }
+                self.dac_rate = rate;
             }
             0x14 if value == 15 => (),
             _ => return false,
