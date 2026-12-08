@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    Access, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+    Access, ExecutionExit, IntegerIrReport, Machine, PhysicalAddress, RunReport, RunRequest,
+    VirtualAddress,
 };
 
 const ENTRY: u64 = 0xffff_ffff_a000_1000;
@@ -11,6 +12,9 @@ const VECTOR: u64 = 0xffff_ffff_8000_0180;
 const ADD: u32 = 0x012a_1020; // add v0, t1, t2
 const ADDI: u32 = 0x2122_0001; // addi v0, t1, 1
 const SUB: u32 = 0x012a_1022; // sub v0, t1, t2
+const ADDU: u32 = 0x012a_1021; // addu v0, t1, t2
+const ADDIU: u32 = 0x2522_0001; // addiu v0, t1, 1
+const SUBU: u32 = 0x012a_1023; // subu v0, t1, t2
 const DADD: u32 = 0x012a_102c; // dadd v0, t1, t2
 const DADDI: u32 = 0x6122_ffff; // daddi v0, t1, -1
 const DSUB: u32 = 0x012a_102e; // dsub v0, t1, t2
@@ -57,6 +61,14 @@ fn run(machine: &mut Machine, instruction_budget: u64) -> RunReport {
     })
 }
 
+fn run_ir(machine: &mut Machine, instruction_budget: u64) -> IntegerIrReport {
+    machine.run_integer_ir(RunRequest {
+        instruction_budget,
+        stop_at: None,
+        event_at: None,
+    })
+}
+
 fn assert_registers(machine: &Machine, expected: [u64; 5]) {
     assert_eq!(
         std::array::from_fn(|i| machine.observe_cpu().register(i as u8 + 2).unwrap()),
@@ -70,6 +82,10 @@ fn signed_arithmetic_overflow_preserves_destination_and_does_not_retire() {
         (ADD, WORD_MAX, 1),
         (ADDI, WORD_MAX, 0),
         (SUB, WORD_MIN, 1),
+        // Pinned ares checks overflow at bit 31, independent of the upper word.
+        (ADD, 0xffff_ffff_7fff_ffff, 0x1234_4321_0000_0001),
+        (ADDI, 0xffff_ffff_7fff_ffff, 0),
+        (SUB, 0x0000_0000_8000_0000, 0x1234_4321_0000_0001),
         (DADD, DOUBLE_MAX, 1),
         (DADDI, DOUBLE_MIN, 0),
         (DSUB, DOUBLE_MIN, 1),
@@ -78,14 +94,22 @@ fn signed_arithmetic_overflow_preserves_destination_and_does_not_retire() {
         let mut machine = load(&program, &READ_COP0, left, right);
         assert_eq!(run(&mut machine, 4).retired, 4);
         let before = machine.observe_cpu();
+        let mut ir = Machine::new(VirtualAddress(0));
+        ir.restore(&machine.snapshot());
+        let expected = RunReport {
+            exit: ExecutionExit::ArithmeticOverflowDelivered,
+            retired: 0,
+        };
+        assert_eq!(run(&mut machine, 16), expected, "word {word:08x}");
         assert_eq!(
-            run(&mut machine, 16),
-            RunReport {
-                exit: ExecutionExit::ArithmeticOverflowDelivered,
-                retired: 0,
+            run_ir(&mut ir, 16),
+            IntegerIrReport {
+                run: expected,
+                ir_retired: 0
             },
             "word {word:08x}"
         );
+        assert_eq!(ir.state_digest(), machine.state_digest());
         let vector = machine.observe_cpu();
         assert_eq!(vector.pc, VirtualAddress(VECTOR), "word {word:08x}");
         assert_eq!(vector.time, before.time);
@@ -192,44 +216,111 @@ fn overflow_in_a_delay_slot_records_the_branch_and_eret_resumes_as_directed() {
     let mut machine = load(&program, &handler, WORD_MAX, 1);
     assert_eq!(run(&mut machine, 5).retired, 5);
     let slot = machine.snapshot();
+    let mut mixed = Machine::new(VirtualAddress(0));
     for _ in 0..2 {
+        mixed.restore(&slot);
+        let fault = RunReport {
+            exit: ExecutionExit::ArithmeticOverflowDelivered,
+            retired: 0,
+        };
+        assert_eq!(run(&mut machine, 16), fault);
         assert_eq!(
-            run(&mut machine, 16),
-            RunReport {
-                exit: ExecutionExit::ArithmeticOverflowDelivered,
-                retired: 0
+            run_ir(&mut mixed, 16),
+            IntegerIrReport {
+                run: fault,
+                ir_retired: 0
             }
         );
+        assert_eq!(mixed.state_digest(), machine.state_digest());
         assert_eq!(machine.observe_cpu().delay_slot, None);
+
         assert_eq!(run(&mut machine, 9).retired, 9);
-        assert_registers(&machine, [42, 0xffff_ffff_8000_0030, ENTRY + 16, 2, 0]);
-        assert_eq!(machine.observe_cpu().pc, VirtualAddress(ENTRY + 24));
-        assert_eq!(machine.observe_cpu().register(7), Some(0));
+        assert_eq!(run_ir(&mut mixed, 9).run.retired, 9);
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        assert_registers(&mixed, [42, 0xffff_ffff_8000_0030, ENTRY + 16, 2, 0]);
+        assert_eq!(mixed.observe_cpu().pc, VirtualAddress(ENTRY + 24));
+        assert_eq!(mixed.observe_cpu().register(7), Some(0));
         assert_eq!(run(&mut machine, 1).retired, 1);
-        assert_eq!(machine.observe_cpu().register(7), Some(42));
+        assert_eq!(run_ir(&mut mixed, 1).run.retired, 1);
+        assert_eq!(mixed.observe_cpu().register(7), Some(42));
+        assert_eq!(mixed.state_digest(), machine.state_digest());
         machine.restore(&slot);
     }
 }
 
 #[test]
-fn noncanonical_word_operands_and_legacy_profiles_keep_the_before_effect_exit() {
-    let program = [SET_UP.as_slice(), &[ADD]].concat();
-    let bytes = image(&program, &READ_COP0, WORD_MAX, 1);
-    let entry = VirtualAddress(ENTRY);
-    for mut machine in [
-        load(&program, &READ_COP0, 0x0000_0000_8000_0000, 1),
-        Machine::load_test_program(PhysicalAddress(0), entry, &bytes).unwrap(),
-        Machine::load_m1_program(PhysicalAddress(0), entry, &bytes).unwrap(),
+fn noncanonical_word_inputs_use_the_low_words_of_both_operands() {
+    // Pinned Nemu hardware operands for ADD/ADDU, ADDI/ADDIU, SUB and SUBU.
+    let negative = 0x1234_5678_9876_0110;
+    let positive = 0x4321_4321_4321_4321;
+    for (word, left, right, expected) in [
+        (ADD, positive, negative, 0xffff_ffff_db97_4431),
+        (ADDU, positive, negative, 0xffff_ffff_db97_4431),
+        (0x2122_1234, negative, 0, 0xffff_ffff_9876_1344), // ADDI
+        (0x2522_1234, negative, 0, 0xffff_ffff_9876_1344), // ADDIU
+        (0x2122_f234, negative, 0, 0xffff_ffff_9875_f344), // ADDI, negative immediate
+        (0x2522_f234, negative, 0, 0xffff_ffff_9875_f344), // ADDIU, negative immediate
+        (SUB, positive, 0x1234_5678_1876_0110, 0x2aab_4211),
+        (SUBU, positive, negative, 0xffff_ffff_aaab_4211),
+        // The wrapping forms retire with the same low words that trap above.
+        (ADDU, 0xffff_ffff_7fff_ffff, 0x1234_4321_0000_0001, WORD_MIN),
+        (ADDIU, 0xffff_ffff_7fff_ffff, 0, WORD_MIN),
+        (SUBU, 0x0000_0000_8000_0000, 0x1234_4321_0000_0001, WORD_MAX),
     ] {
+        let program = [SET_UP.as_slice(), &[word]].concat();
+        let mut machine = load(&program, &READ_COP0, left, right);
         assert_eq!(run(&mut machine, 4).retired, 4);
-        let digest = machine.state_digest();
-        assert_eq!(
-            run(&mut machine, 1),
-            RunReport {
-                exit: ExecutionExit::UnsupportedInstruction { word: ADD },
-                retired: 0,
-            }
-        );
-        assert_eq!(machine.state_digest(), digest);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let expected_run = RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 1,
+        };
+        assert_eq!(run(&mut machine, 1), expected_run, "word {word:08x}");
+        let accelerated = run_ir(&mut mixed, 1);
+        assert_eq!(accelerated.run, expected_run, "word {word:08x}");
+        assert_eq!(mixed.observe_cpu().register(2), Some(expected));
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        assert_eq!(accelerated.ir_retired, 1, "word {word:08x}");
+    }
+}
+
+#[test]
+fn legacy_arithmetic_keeps_the_before_effect_exit() {
+    let entry = VirtualAddress(ENTRY);
+    for (word, left) in [
+        (ADD, WORD_MAX),
+        (ADDI, WORD_MAX),
+        (SUB, WORD_MIN),
+        (ADDIU, 0x0000_0000_8000_0000),
+        (ADDU, 0x0000_0000_8000_0000),
+    ] {
+        let program = [SET_UP.as_slice(), &[word]].concat();
+        let bytes = image(&program, &READ_COP0, left, 1);
+        for mut machine in [
+            Machine::load_test_program(PhysicalAddress(0), entry, &bytes).unwrap(),
+            Machine::load_m1_program(PhysicalAddress(0), entry, &bytes).unwrap(),
+        ] {
+            assert_eq!(run(&mut machine, 4).retired, 4);
+            let digest = machine.state_digest();
+            assert_eq!(
+                run(&mut machine, 1),
+                RunReport {
+                    exit: ExecutionExit::UnsupportedInstruction { word },
+                    retired: 0,
+                }
+            );
+            assert_eq!(
+                run_ir(&mut machine, 1),
+                IntegerIrReport {
+                    run: RunReport {
+                        exit: ExecutionExit::UnsupportedInstruction { word },
+                        retired: 0,
+                    },
+                    ir_retired: 0,
+                }
+            );
+            assert_eq!(machine.state_digest(), digest);
+        }
     }
 }

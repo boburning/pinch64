@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+plugins {
+    id("com.android.application")
+}
+
+/// The ABIs cargo-ndk builds: 64-bit ARM devices and the x86_64 emulator.
+val abis = listOf("arm64-v8a", "x86_64")
+val minSdkVersion = 26
+val repositoryRoot = rootDir.parentFile
+val nativeLibraries = layout.buildDirectory.dir("cargo-ndk/jniLibs")
+
+android {
+    namespace = "io.github.boburning.pinch64"
+    compileSdk = 37
+    // The NDK cargo-ndk links with; also used by AGP to strip the libraries.
+    ndkVersion = "30.0.16248370"
+
+    defaultConfig {
+        applicationId = "io.github.boburning.pinch64"
+        minSdk = minSdkVersion
+        targetSdk = 37
+        versionCode = 1
+        versionName = "0.1.0"
+        ndk { abiFilters += abis }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    sourceSets.getByName("main").jniLibs.directories.add(nativeLibraries.get().asFile.path)
+
+    testOptions.unitTests.all { test ->
+        // The JVM test of the native methods loads the host build of the
+        // library; without this property it is skipped (and reported so).
+        providers.gradleProperty("pinch64.hostLibrary").orNull?.let {
+            test.systemProperty("pinch64.hostLibrary", it)
+        }
+        test.systemProperty(
+            "pinch64.program",
+            File(repositoryRoot, "cases/m1-input-video-audio/program.bin").path,
+        )
+    }
+}
+
+/// Build libpinch64_android.so for each ABI with cargo-ndk, from the
+/// repository's Cargo workspace and lockfile.
+val cargoNdk = tasks.register<Exec>("cargoNdk") {
+    workingDir = repositoryRoot
+    val ndk = androidComponents.sdkComponents.ndkDirectory
+    doFirst { environment("ANDROID_NDK_HOME", ndk.get().asFile.path) }
+    commandLine(
+        listOf("cargo", "ndk") + abis.flatMap { listOf("-t", it) } +
+            listOf(
+                "-P", minSdkVersion.toString(),
+                "-o", nativeLibraries.get().asFile.path,
+                "build", "--locked", "--release", "-p", "pinch64-android",
+            ),
+    )
+    outputs.dir(nativeLibraries)
+    outputs.upToDateWhen { false }
+}
+tasks.named("preBuild") { dependsOn(cargoNdk) }
+
+dependencies {
+    implementation("androidx.activity:activity-ktx:1.13.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
+    testImplementation("junit:junit:4.13.2")
+    // The coroutines version the AndroidX libraries bring, so the JVM tests
+    // run the coroutines runtime the APK ships.
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+}

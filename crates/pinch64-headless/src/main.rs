@@ -4,7 +4,9 @@ mod case;
 mod result;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
-use pinch64_core::{CARTRIDGE_ROM_MAX_BYTES, CartridgeImage};
+use pinch64_core::{
+    CARTRIDGE_ROM_MAX_BYTES, CartridgeImage, ExecutionExit, Machine, RunRequest, VirtualAddress,
+};
 use result::Budgets;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -40,6 +42,26 @@ enum CartridgeAction {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
     },
+    /// Authenticate and execute a bounded cold IPL3 diagnostic.
+    ///
+    /// With a stop PC, exit 0 only when that PC is reached. Without a stop
+    /// PC, exit 0 after running the requested budget. Other stops exit 1.
+    Boot {
+        /// A raw z64, v64 or n64 image.
+        image: PathBuf,
+        /// Maximum retired instructions, starting at the IPL2 handoff.
+        #[arg(long, value_name = "N")]
+        instruction_budget: u64,
+        /// Stop before executing this 0x-prefixed virtual address.
+        #[arg(long, value_name = "PC", value_parser = parse_boot_pc)]
+        stop_at: Option<VirtualAddress>,
+        /// Output encoding.
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+        /// Select reference execution or integer IR with reference fallback.
+        #[arg(long, value_enum, default_value_t = BootEngine::Reference)]
+        engine: BootEngine,
+    },
 }
 
 #[derive(Subcommand)]
@@ -73,6 +95,12 @@ enum Format {
     Json,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum BootEngine {
+    Reference,
+    IntegerIr,
+}
+
 fn main() -> ExitCode {
     match Cli::parse().command {
         Some(Command::Case {
@@ -85,15 +113,27 @@ fn main() -> ExitCode {
                     skip,
                 },
         }) => run_cases(manifests, format, instruction_budget, trace_budget, skip),
-        Some(Command::Cartridge {
-            action: CartridgeAction::Inspect { image },
-        }) => match inspect_cartridge(&image) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("{error}");
-                ExitCode::FAILURE
+        Some(Command::Cartridge { action }) => {
+            let result = match action {
+                CartridgeAction::Inspect { image } => {
+                    inspect_cartridge(&image).map(|()| ExitCode::SUCCESS)
+                }
+                CartridgeAction::Boot {
+                    image,
+                    instruction_budget,
+                    stop_at,
+                    format,
+                    engine,
+                } => boot_cartridge(&image, instruction_budget, stop_at, format, engine),
+            };
+            match result {
+                Ok(code) => code,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
         None => {
             let _ = Cli::command().print_help();
             ExitCode::SUCCESS
@@ -101,11 +141,15 @@ fn main() -> ExitCode {
     }
 }
 
-fn inspect_cartridge(path: &Path) -> Result<(), String> {
+fn read_cartridge(path: &Path) -> Result<CartridgeImage, String> {
     let bytes = case::read_bounded(path, CARTRIDGE_ROM_MAX_BYTES as u64, "cartridge image")
         .map_err(|error| error.to_string())?;
-    let image = CartridgeImage::from_bytes(bytes)
-        .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    CartridgeImage::from_bytes(bytes)
+        .map_err(|error| format!("cartridge image {}: {error}", path.display()))
+}
+
+fn inspect_cartridge(path: &Path) -> Result<(), String> {
+    let image = read_cartridge(path)?;
     let header = image.header();
     println!("Bytes {}", image.bytes().len());
     println!("SHA-256 {}", result::lower_hex(&image.sha256()));
@@ -123,6 +167,85 @@ fn inspect_cartridge(path: &Path) -> Result<(), String> {
         result::lower_hex(&checksum)
     );
     Ok(())
+}
+
+fn parse_boot_pc(text: &str) -> Result<VirtualAddress, String> {
+    case::parse_hex(text, 16)
+        .map(VirtualAddress)
+        .ok_or_else(|| String::from("expected a 0x-prefixed 64-bit virtual address"))
+}
+
+fn boot_cartridge(
+    path: &Path,
+    instruction_budget: u64,
+    stop_at: Option<VirtualAddress>,
+    format: Format,
+    engine: BootEngine,
+) -> Result<ExitCode, String> {
+    let image = read_cartridge(path)?;
+    let cartridge_sha256 = result::lower_hex(&image.sha256());
+    let mut machine = Machine::start_cartridge_ipl3(image)
+        .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    let request = RunRequest {
+        stop_at,
+        instruction_budget,
+        event_at: None,
+    };
+    let (report, ir_retired) = match engine {
+        BootEngine::Reference => (machine.run(request), None),
+        BootEngine::IntegerIr => {
+            let execution = machine.run_integer_ir(request);
+            (execution.run, Some(execution.ir_retired))
+        }
+    };
+    let pc = result::hex64(machine.observe_cpu().pc.0);
+    let state_digest = result::lower_hex(&machine.state_digest());
+    let (stop_reason, stop_detail) = result::stop_reason(report.exit);
+    match format {
+        Format::Text => {
+            println!("Cartridge SHA-256 {cartridge_sha256}");
+            println!("PC {pc}");
+            println!("Retired {}", report.retired);
+            println!("Stop {stop_reason}");
+            if let Some(detail) = stop_detail {
+                println!("{detail}");
+            }
+            println!("State digest {state_digest}");
+            if let Some(ir_retired) = ir_retired {
+                println!("Engine integer-ir");
+                println!("IR retired {ir_retired}");
+                println!("Reference fallback retired {}", report.retired - ir_retired);
+            }
+        }
+        Format::Json => {
+            let mut output = serde_json::json!({
+                "cartridge_sha256": cartridge_sha256,
+                "pc": pc,
+                "retired": report.retired,
+                "stop_reason": stop_reason,
+                "stop_detail": stop_detail,
+                "state_digest": state_digest,
+            });
+            if let Some(ir_retired) = ir_retired {
+                output["execution"] = serde_json::json!({
+                    "engine": "integer-ir",
+                    "ir_retired": ir_retired,
+                    "reference_retired": report.retired - ir_retired,
+                });
+            }
+            println!("{output}");
+        }
+    }
+    let completed = match report.exit {
+        ExecutionExit::ReachedPc => true,
+        ExecutionExit::BudgetExhausted => stop_at.is_none(),
+        _ => false,
+    };
+    Ok(if completed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn run_cases(

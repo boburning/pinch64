@@ -1195,6 +1195,99 @@ mod tests {
         );
     }
 
+    /// The RetroPad buttons held (bit `1 << id`).
+    static HELD: Mutex<u16> = Mutex::new(0);
+    /// Per video call: whether the frame was null, its size, and its top-left
+    /// pixel's RGB.
+    static TOP_LEFT: Mutex<Vec<(bool, c_uint, c_uint, u32)>> = Mutex::new(Vec::new());
+
+    unsafe extern "C" fn held_input(
+        _port: c_uint,
+        device: c_uint,
+        _index: c_uint,
+        id: c_uint,
+    ) -> i16 {
+        let buttons = *HELD.lock().unwrap();
+        i16::from(device == sys::RETRO_DEVICE_JOYPAD && buttons & (1 << id) != 0)
+    }
+
+    /// Takes the audio without counting it: `AUDIO_FRAMES` belongs to the test
+    /// that checks it.
+    unsafe extern "C" fn discarded_audio(_data: *const i16, frames: usize) -> usize {
+        frames
+    }
+
+    unsafe extern "C" fn top_left_video(
+        data: *const c_void,
+        width: c_uint,
+        height: c_uint,
+        _pitch: usize,
+    ) {
+        // Recorded rather than asserted: a panic here would abort the binary.
+        let pixel = if data.is_null() {
+            0
+        } else {
+            // SAFETY: a non-null XRGB8888 frame holds at least one pixel.
+            unsafe { data.cast::<u32>().read_unaligned() }
+        };
+        TOP_LEFT
+            .lock()
+            .unwrap()
+            .push((data.is_null(), width, height, pixel & 0x00FF_FFFF));
+    }
+
+    #[test]
+    fn a_new_scanout_of_the_same_size_replaces_the_presented_frame() {
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        TOP_LEFT.lock().unwrap().clear();
+        let bit = |id: c_uint| 1_u16 << id;
+        let run = |held: u16, fields: usize| {
+            *HELD.lock().unwrap() = held;
+            for _ in 0..fields {
+                // SAFETY: test frontend, content loaded.
+                unsafe { retro_run() };
+            }
+            *TOP_LEFT.lock().unwrap().last().unwrap()
+        };
+        // SAFETY: a single-threaded test frontend calling the entry points in
+        // the documented order with valid arguments.
+        unsafe {
+            retro_set_environment(Some(plain_environment));
+            retro_set_video_refresh(Some(top_left_video));
+            retro_set_audio_sample_batch(Some(discarded_audio));
+            retro_set_input_poll(Some(poll));
+            retro_set_input_state(Some(held_input));
+            retro_init();
+            let game = sys::retro_game_info {
+                path: core::ptr::null(),
+                data: FIXTURE.as_ptr().cast(),
+                size: FIXTURE.len(),
+                meta: core::ptr::null(),
+            };
+            assert!(retro_load_game(&raw const game));
+        }
+        // The fixture's README: the top-left quadrant shows the buttons | 1 as
+        // RGBA5551. RetroPad B and Up are N64 A and D-Up: 0x8801, (140, 0, 0).
+        let first = run(
+            bit(sys::RETRO_DEVICE_ID_JOYPAD_B) | bit(sys::RETRO_DEVICE_ID_JOYPAD_UP),
+            8,
+        );
+        assert_eq!(first, (false, 320, 240, 0x8C_00_00));
+        // RetroPad Y and L are N64 B and L: 0x4020 | 1 = 0x4021, (66, 0, 132).
+        // Same size, new pixels. (Bit 0, C-Right, is always set by the `| 1`,
+        // so it is not observable here.)
+        let second = run(
+            bit(sys::RETRO_DEVICE_ID_JOYPAD_Y) | bit(sys::RETRO_DEVICE_ID_JOYPAD_L),
+            8,
+        );
+        assert_eq!(second, (false, 320, 240, 0x42_00_84));
+        // SAFETY: as above.
+        unsafe {
+            retro_unload_game();
+            retro_deinit();
+        }
+    }
+
     /// Per run: a hash of the presented pixels and of the PCM delivered.
     static OBSERVED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
     static RUN_PCM: Mutex<Vec<i16>> = Mutex::new(Vec::new());
@@ -1301,6 +1394,11 @@ mod tests {
     #[test]
     fn frontend_callbacks_may_reenter_the_core() {
         let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        // This test's own counts, whatever ran before it.
+        for counter in [&SERIALIZE_SIZE, &VIDEO_FRAMES, &AUDIO_FRAMES] {
+            counter.store(0, Ordering::SeqCst);
+        }
+        ANNOUNCED_SAMPLE_RATE.store(0, Ordering::SeqCst);
         let (done, finished) = mpsc::channel();
         std::thread::spawn(move || {
             // SAFETY: a single-threaded test frontend calling the entry points

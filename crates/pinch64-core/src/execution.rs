@@ -68,6 +68,12 @@ pub enum ExecutionExit {
     UnsupportedInstruction {
         word: u32,
     },
+    /// The RSP could not execute its next instruction at a scheduled tick.
+    /// The CPU retirement which made the tick due is already committed.
+    RspUnsupportedInstruction {
+        pc: u16,
+        word: u32,
+    },
     UnsupportedAddress {
         address: VirtualAddress,
         access: Access,
@@ -83,15 +89,26 @@ pub enum ExecutionExit {
         address: VirtualAddress,
         access: Access,
     },
+    /// A data watch selected the general exception vector before the access.
+    WatchpointDelivered {
+        address: VirtualAddress,
+        access: Access,
+    },
     /// COP0 recorded an integer overflow and selected the general exception vector.
     /// The faulting instruction did not retire. Resume with a new run request.
     ArithmeticOverflowDelivered,
     /// A pending enabled interrupt selected the general exception vector.
     /// No guest instruction was attempted at this boundary.
     InterruptDelivered,
+    /// A CP0 operation with CU0 clear outside kernel mode selected the general vector.
+    /// The core recorded Cause.CpU and CE=0 before an operand access.
+    Cop0UnusableDelivered,
     /// A COP1 instruction with CU1 clear selected the general vector.
     /// The core recorded Cause.CpU and CE=1 without retiring the instruction.
     Cop1UnusableDelivered,
+    /// A COP2 instruction with CU2 clear selected the general vector.
+    /// The core recorded Cause.CpU and CE=2 before an operand access.
+    Cop2UnusableDelivered,
     /// COP1 committed its control state and delivered a floating-point exception.
     /// The instruction did not retire.
     FloatingPointExceptionDelivered,
@@ -100,6 +117,10 @@ pub enum ExecutionExit {
     SoftwareExceptionDelivered {
         exception: SoftwareException,
     },
+    /// A reserved encoding selected the general vector without retiring.
+    ReservedInstructionDelivered {
+        word: u32,
+    },
     /// COP0 recorded the translation fault and selected its exception vector.
     /// The faulting instruction did not retire. Resume with a new run request.
     TlbFaultDelivered {
@@ -107,6 +128,13 @@ pub enum ExecutionExit {
         access: Access,
         fault: TlbFault,
     },
+    /// Multiple TLB matches halted the CPU without retiring the instruction.
+    /// A reset event such as the supplied-ROM NMI or restoration of a running
+    /// snapshot releases the halt.
+    TlbShutdown,
+    /// A store submitted RDP commands whose RDRAM effects the host must apply with
+    /// `Machine::complete_rdp` before the next instruction. The store has retired.
+    RdpOutputPending,
     /// Optimized coverage was unavailable at the canonical PC.
     UnknownTarget,
     /// A backend rejected an assumption before any effect of the next instruction.
@@ -118,4 +146,11 @@ pub struct RunReport {
     pub exit: ExecutionExit,
     /// Work retired during this request, excluding instructions that could not retire.
     pub retired: u64,
+}
+
+/// Retirement attributable to the executable integer IR in one request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IntegerIrReport {
+    pub run: RunReport,
+    pub ir_retired: u64,
 }

@@ -17,11 +17,13 @@ impl Default for SpLocalMemory {
 impl SpLocalMemory {
     // N64brew Memory map rev. 5763: bits 13–17 mirror both banks
     // within the CPU aperture. Bit 12 selects DMEM or IMEM.
+    pub(crate) fn in_cpu_aperture(physical: PhysicalAddress) -> bool {
+        (0x0400_0000..=0x0403_ffff).contains(&physical.0)
+    }
+
     fn offset(physical: PhysicalAddress) -> Option<usize> {
-        const BASE: u32 = 0x0400_0000;
-        const END: u32 = 0x0403_ffff;
         let address = physical.0;
-        if !(BASE..=END).contains(&address) || !address.is_multiple_of(4) {
+        if !Self::in_cpu_aperture(physical) || !address.is_multiple_of(4) {
             return None;
         }
         Some((address as usize) & (2 * BANK_BYTES - 1))
@@ -63,6 +65,11 @@ impl SpLocalMemory {
         for (offset, byte) in bytes.iter().enumerate() {
             self.0[(start + offset) & (BANK_BYTES - 1)] = *byte;
         }
+    }
+
+    pub(crate) fn dma_beat(&mut self, address: u16) -> &mut [u8] {
+        let offset = usize::from(address);
+        &mut self.0[offset..offset + 8]
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {

@@ -37,9 +37,17 @@ impl InstructionCache {
     }
 
     pub(crate) fn read(&self, address: VirtualAddress, physical: PhysicalAddress) -> Option<u32> {
+        self.line_bytes(address, physical)
+            .map(|data| Self::instruction(data, physical))
+    }
+
+    pub(crate) fn line_bytes(
+        &self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+    ) -> Option<&[u8; LINE_BYTES]> {
         let line = &self.lines[Self::index(address)];
-        (line.valid && line.tag == Self::tag(physical))
-            .then(|| Self::instruction(&line.data, physical))
+        (line.valid && line.tag == Self::tag(physical)).then_some(&line.data)
     }
 
     pub(crate) fn instruction(data: &[u8; LINE_BYTES], physical: PhysicalAddress) -> u32 {
@@ -70,29 +78,35 @@ impl InstructionCache {
         self.lines[Self::index(address)] = line;
     }
 
-    pub(crate) fn invalidate(
-        &mut self,
-        address: VirtualAddress,
-        physical: PhysicalAddress,
-        index_only: bool,
-    ) {
+    pub(crate) fn hit_invalidate(&mut self, address: VirtualAddress, physical: PhysicalAddress) {
         let line = &mut self.lines[Self::index(address)];
-        if index_only || line.tag == Self::tag(physical) {
+        if line.tag == Self::tag(physical) {
             line.valid = false;
         }
+    }
+
+    pub(crate) fn read_indexed_tag(&self, address: VirtualAddress) -> u32 {
+        let line = &self.lines[Self::index(address)];
+        (line.tag << 8) | (u32::from(line.valid) << 7)
+    }
+
+    pub(crate) fn write_indexed_tag(&mut self, address: VirtualAddress, tag: u32, valid: bool) {
+        let line = &mut self.lines[Self::index(address)];
+        line.tag = tag;
+        line.valid = valid;
     }
 
     pub(crate) fn hash_state(cache: Option<&Self>, hash: &mut Sha256) {
         if let Some(cache) = cache {
             for line in &cache.lines {
                 hash.update([u8::from(line.valid)]);
-                if line.valid {
-                    hash.update(line.tag.to_be_bytes());
-                    hash.update(line.data);
-                }
+                // Index Tag reads see invalid tags, and stores may expose
+                // the retained bytes by making an invalid line valid again.
+                hash.update(line.tag.to_be_bytes());
+                hash.update(line.data);
             }
         } else {
-            hash.update([0; LINE_COUNT]);
+            hash.update([0; LINE_COUNT * (1 + size_of::<u32>() + LINE_BYTES)]);
         }
     }
 }
