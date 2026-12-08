@@ -117,7 +117,12 @@ impl Machine {
             si.advance(time, &mut self.ram);
         }
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref()) {
-            pi.advance(time, &mut self.ram, cartridge);
+            pi.advance(
+                time,
+                &mut self.ram,
+                cartridge,
+                self.cartridge_sram.as_deref_mut(),
+            );
         }
         Ok(())
     }
@@ -1189,7 +1194,14 @@ impl Machine {
             return Ok(());
         }
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
-            && pi.write_word(physical, value, self.cpu.time, self.ram.len(), cartridge)
+            && pi.write_word(
+                physical,
+                value,
+                self.cpu.time,
+                self.ram.len(),
+                cartridge,
+                self.cartridge_sram.is_some(),
+            )
         {
             return Ok(());
         }

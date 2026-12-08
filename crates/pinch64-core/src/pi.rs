@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{CartridgeImage, GuestTime, PhysicalAddress, machine::RDRAM_ROW_BYTES};
+use crate::{
+    CartridgeImage, GuestTime, PhysicalAddress, cartridge::SRAM_BYTES, machine::RDRAM_ROW_BYTES,
+};
 use sha2::{Digest, Sha256};
+use std::ops::Range;
 
 const DOMAIN_FIELD_MASKS: [u8; 4] = [0xff, 0xff, 0xf, 0x3];
 const BUFFER_BYTES: u32 = 128;
+const SRAM_BASE: u32 = 0x0800_0000;
+
+fn sram_range(cart: u32, length: usize) -> Option<Range<usize>> {
+    let start = usize::try_from(cart.checked_sub(SRAM_BASE)?).ok()?;
+    let end = start.checked_add(length)?;
+    (end <= SRAM_BYTES).then_some(start..end)
+}
 
 fn bytes_to_row_end(dram: u32) -> u32 {
     RDRAM_ROW_BYTES - (dram & (RDRAM_ROW_BYTES - 1))
@@ -62,17 +72,33 @@ impl DmaBuffer {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+#[repr(u8)]
+enum DmaKind {
+    RomToRdram = 0,
+    SramToRdram = 1,
+    RdramToSram = 2,
+}
+
 #[derive(Clone, Copy)]
-struct WriteDma {
+struct Dma {
+    kind: DmaKind,
     remaining: u32,
     buffer: DmaBuffer,
     start: GuestTime,
     half_ticks: u64,
 }
 
-impl WriteDma {
+impl Dma {
     fn schedule_buffer(&mut self, cart: u32, domain: &[u8; 8], first: bool) {
-        let [lat, pwd, pgs, rls, ..] = *domain;
+        let domain_start = if self.kind == DmaKind::RomToRdram {
+            0
+        } else {
+            4
+        };
+        let [lat, pwd, pgs, rls]: [u8; 4] = domain[domain_start..domain_start + 4]
+            .try_into()
+            .expect("four PI timing registers per domain");
         let page_shift = u32::from(pgs) + 2;
         let page_start = cart.is_multiple_of(1 << page_shift);
         let end = cart + self.buffer.fetched - 2;
@@ -85,7 +111,7 @@ impl WriteDma {
     }
 }
 
-/// Cartridge PI registers and pending ROM-to-RDRAM transfers.
+/// Cartridge PI registers and pending transfers.
 #[derive(Clone, Copy)]
 pub(crate) struct Pi {
     domains: [u8; 8],
@@ -94,7 +120,7 @@ pub(crate) struct Pi {
     write_length: u8,
     interrupt: bool,
     error: bool,
-    pending: Option<WriteDma>,
+    pending: Option<Dma>,
 }
 
 impl Default for Pi {
@@ -143,6 +169,7 @@ impl Pi {
         match Self::offset(physical)? {
             0x00 if self.pending.is_none() => Some(self.dram),
             0x04 if self.pending.is_none() => Some(self.cart),
+            0x08 if self.pending.is_none() => Some(0x7f),
             0x0c if self.pending.is_none() => Some(u32::from(self.write_length)),
             0x10 => Some(
                 u32::from(self.pending.is_some())
@@ -161,11 +188,16 @@ impl Pi {
         time: GuestTime,
         ram_bytes: usize,
         cartridge: &CartridgeImage,
+        has_sram: bool,
     ) -> bool {
-        let Some(offset @ (0x00 | 0x04 | 0x0c | 0x10 | 0x14..=0x30)) = Self::offset(physical)
+        let Some(offset @ (0x00 | 0x04 | 0x08 | 0x0c | 0x10 | 0x14..=0x30)) =
+            Self::offset(physical)
         else {
             return false;
         };
+        if offset == 0x08 && !has_sram {
+            return false;
+        }
         if self.pending.is_some() && offset != 0x10 {
             self.error = true;
             return true;
@@ -173,21 +205,36 @@ impl Pi {
         match offset {
             0x00 => self.dram = word & 0x00ff_fffe,
             0x04 => self.cart = word & !1,
-            0x0c => {
+            0x08 | 0x0c => {
                 let length = (word & 0x00ff_ffff) + 1;
                 let buffer = DmaBuffer::plan(length, self.dram, BUFFER_BYTES, true);
-                if self.dram as usize >= ram_bytes
-                    || buffer.destination_end(self.dram, length) as usize > ram_bytes
-                    || cartridge
+                let kind = if offset == 0x08 {
+                    DmaKind::RdramToSram
+                } else if has_sram && sram_range(self.cart, 2).is_some() {
+                    DmaKind::SramToRdram
+                } else {
+                    DmaKind::RomToRdram
+                };
+                let valid_cartridge_range = if kind == DmaKind::RomToRdram {
+                    cartridge
                         .read_bytes(
                             PhysicalAddress(self.cart),
                             length.next_multiple_of(2) as usize,
                         )
-                        .is_none()
+                        .is_some()
+                } else {
+                    self.dram.is_multiple_of(8)
+                        && length.is_multiple_of(2)
+                        && sram_range(self.cart, length as usize).is_some()
+                };
+                if self.dram as usize >= ram_bytes
+                    || buffer.destination_end(self.dram, length) as usize > ram_bytes
+                    || !valid_cartridge_range
                 {
                     return false;
                 }
-                let mut transfer = WriteDma {
+                let mut transfer = Dma {
+                    kind,
                     remaining: length,
                     buffer,
                     start: time,
@@ -213,7 +260,13 @@ impl Pi {
         true
     }
 
-    pub(crate) fn advance(&mut self, time: GuestTime, ram: &mut [u8], cartridge: &CartridgeImage) {
+    pub(crate) fn advance(
+        &mut self,
+        time: GuestTime,
+        ram: &mut [u8],
+        cartridge: &CartridgeImage,
+        sram: Option<&mut [u8; SRAM_BYTES]>,
+    ) {
         let Some(mut transfer) = self.pending else {
             return;
         };
@@ -223,21 +276,37 @@ impl Pi {
 
         let start = self.dram as usize;
         let length = transfer.buffer.published as usize;
-        let bytes = cartridge
-            .read_bytes(PhysicalAddress(self.cart), transfer.buffer.fetched as usize)
-            .expect("validated PI DMA source");
-        ram[start..start + length].copy_from_slice(&bytes[..length]);
+        let ram_bytes = &mut ram[start..start + length];
+        match transfer.kind {
+            DmaKind::RomToRdram => {
+                let bytes = cartridge
+                    .read_bytes(PhysicalAddress(self.cart), transfer.buffer.fetched as usize)
+                    .expect("validated PI ROM source");
+                ram_bytes.copy_from_slice(&bytes[..length]);
+            }
+            DmaKind::SramToRdram | DmaKind::RdramToSram => {
+                let sram = sram.expect("validated PI SRAM device");
+                let window = sram_range(self.cart, length).expect("validated PI SRAM range");
+                if transfer.kind == DmaKind::SramToRdram {
+                    ram_bytes.copy_from_slice(&sram[window]);
+                } else {
+                    sram[window].copy_from_slice(ram_bytes);
+                }
+            }
+        }
         let capacity = next_buffer_capacity(self.dram);
         let misalignment = self.dram & 7;
         self.dram = transfer.buffer.next_dram(self.dram);
         self.cart += transfer.buffer.fetched;
         transfer.remaining = transfer.remaining.saturating_sub(transfer.buffer.fetched);
         if transfer.remaining == 0 {
-            self.write_length = if transfer.buffer.fetched <= 8 {
-                0x7f - misalignment as u8
-            } else {
-                0x7f
-            };
+            if transfer.kind != DmaKind::RdramToSram {
+                self.write_length = if transfer.buffer.fetched <= 8 {
+                    0x7f - misalignment as u8
+                } else {
+                    0x7f
+                };
+            }
             self.interrupt = true;
             self.pending = None;
         } else {
@@ -258,7 +327,7 @@ impl Pi {
         ]);
         match self.pending {
             Some(transfer) => {
-                hash.update([1]);
+                hash.update([1, transfer.kind as u8]);
                 hash.update(transfer.remaining.to_be_bytes());
                 hash.update(transfer.buffer.fetched.to_be_bytes());
                 hash.update(transfer.buffer.published.to_be_bytes());

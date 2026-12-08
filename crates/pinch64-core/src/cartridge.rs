@@ -7,6 +7,7 @@ use std::fmt;
 pub const CARTRIDGE_ROM_MAX_BYTES: usize = 0x0fc0_0000;
 const CARTRIDGE_ROM_BASE: u32 = 0x1000_0000;
 const HEADER_AND_IPL3_BYTES: usize = 0x1000;
+pub(crate) const SRAM_BYTES: usize = 32 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CartridgeImageError {

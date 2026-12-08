@@ -940,11 +940,10 @@ to an eight-byte boundary, while the cartridge advances by all its
 fetched bytes. When the first buffer has fewer than eight bytes to the
 RDRAM row boundary, the next buffer also uses the reduced capacity.
 This can leave a gap even in the following aligned row. The complete
-source and all RDRAM effects are checked before arming. Reverse
-transfers, non-ROM sources, and in-flight address or length reads
-remain outside the covered register operations.
+source and all RDRAM effects are checked before arming. In-flight address
+and length reads remain outside the covered register operations.
 
-The PI commits each buffer to physical RDRAM at its modeled completion
+The PI commits each buffer to its physical destination at its modeled completion
 boundary. A buffer is bounded by 128 bytes and the current 2 KiB RDRAM row.
 CPU cache contents are independent of these writes. The nominal bus cost
 uses one address setup of `14 + LAT + 1` RCP clocks at the first address and
@@ -968,6 +967,26 @@ this slice. The local completion flag drives the MI PI interrupt source. See
 [hardware transfer captures](https://github.com/rasky/n64_pi_dma_test/tree/fea460b063f6f3069c67ff8c6c200455f2224db0)
 and the [ares scheduling comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp).
 
+`load_cartridge_test_program_with_sram` supplies a 32-KiB cartridge SRAM
+board with caller-owned initial contents. PI_RD_LEN sends bytes from
+physical RDRAM to SRAM and PI_WR_LEN receives bytes in the other
+direction. Both use PI Domain 2 registers and the nominal deadlines
+above. The test profile covers even lengths, eight-byte-aligned RDRAM
+and the physical window `0x08000000–0x08007FFF`. These requests are
+validated through the end of both windows when issued. Each buffer reads
+physical bytes and commits at its scheduled boundary. Dirty CPU cache
+lines remain separate from physical RAM. Resetting the PI preserves the
+committed buffers and prevents later buffers from committing.
+Idle PI_RD_LEN reads `0x7f`, and reverse DMA advances both address
+cursors as in the pinned Mupen64Plus comparator. The pinned ares model
+retains its reverse starting cursors and handles odd lengths differently.
+`cartridge_sram` exposes committed bytes for restart. Direct CPU bus
+accesses and SRAM banking or aliasing remain outside this profile. See
+the [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763),
+[libdragon DMA directions](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/dma.c),
+[ares SRAM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp),
+and [Mupen64Plus PI](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/rcp/pi/pi_controller.c).
+
 Aligned CPU word loads of MI_VERSION return the common console revision value
 `0x02020102` at physical `0x04300004`. MI_INTERRUPT at `0x04300008`
 reports the PI completion source in bit 4. MI_MASK at `0x0430000c`
@@ -979,7 +998,7 @@ while masked. When enabled it drives the RCP interrupt in COP0 Cause.IP2
 at the next guest boundary. The same level feeds the CPU exception check
 and Cause reads. A guest clears the PI source with PI_STATUS bit 1,
 including while servicing the interrupt. The MI mask is initialized to
-zero. PI is the only connected source here. Writes to the source register
+zero. The EEPROM profile also connects SI. Writes to the source register
 and nonword MI accesses remain outside this profile.
 See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753),
 the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763),
@@ -1003,10 +1022,10 @@ and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
-vector state, SP status and semaphore, any pending branch, and cartridge SI
-and EEPROM state when present. The
+vector state, SP status and semaphore, any pending branch, and cartridge
+SI, EEPROM or SRAM state when present. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v38` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v39` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1020,7 +1039,8 @@ It appends the eight PI domain values as individual bytes in ascending
 register address order, followed by the DRAM and cartridge address
 cursors (BE u32 each), idle length readback, the completion and error
 flags, and a pending-transfer flag (one byte each). A pending transfer
-appends the remaining requested bytes and the current buffer's fetched
+appends its direction (one byte, ROM to RDRAM = 0, SRAM to RDRAM = 1,
+RDRAM to SRAM = 2), remaining requested bytes and current buffer's fetched
 and published byte counts (BE u32 each), the start retirement coordinate,
 and the cumulative deadline in half CPU ticks (BE u64 each). The MI mask
 and packed Repeat flag and count follow, one byte each. Cause.IP2 is
@@ -1029,7 +1049,9 @@ The RI registers follow as individual bytes in MODE, CONFIG, SELECT
 order. The next RI byte is the applied current source. Values 0–63
 represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.
 The shared broadcast Delay follows as a big-endian u32, with zero
-representing the initial unprogrammed phase.
+representing the initial unprogrammed phase. The cartridge fingerprint
+appends the SI and EEPROM fields described below, then an SRAM presence
+byte followed by all 32 KiB in guest address order when present.
 
 ### Cartridge EEPROM test
 
