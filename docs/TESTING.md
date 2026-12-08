@@ -347,15 +347,18 @@ cargo test --locked -p pinch64-core --test cartridge_ipl3 \
   production_ipl3_guest_reads_programmed_flashram_after_cold_restart
 ```
 
-The native test `production_ipl3_guest_reads_programmed_eeprom_after_cold_restart`
-boots the production IPL3 with an authored ELF for a declared 4-Kibit EEPROM.
-The guest reads the final block through SI/Joybus, programs an erased block,
-and polls EEPROM status to completion. A fresh authenticated launch imports
-the caller's committed bytes, reads the record through SI and skips programming.
+The native tests for EEPROM cold restart boot the production IPL3 with
+an authored ELF for each declared capacity, 4 Kibit and 16 Kibit. The
+guest reads and programs the final block through SI/Joybus, checks the
+device ID and polls EEPROM status to completion. A fresh authenticated
+launch imports the caller's committed bytes, reads the record through SI
+and skips programming.
 
 ```sh
 cargo test --locked -p pinch64-core --test cartridge_ipl3 \
   production_ipl3_guest_reads_programmed_eeprom_after_cold_restart
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  production_ipl3_guest_reads_programmed_16_kibit_eeprom_after_cold_restart
 ```
 
 ## Performance and automatic quality
