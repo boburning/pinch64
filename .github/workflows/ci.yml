@@ -17,7 +17,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 # Keep Required present on every PR; do not path-filter the entire workflow.
-# Use standard public-repository runners. No caches or artifact uploads are needed.
+# Use standard public-repository runners. Only main saves the dependency cache; no
+# artifacts are uploaded.
+# The checks and their order are described in docs/DEVELOPMENT.md#ci-and-merge-contract.
 jobs:
   required:
     name: Required
@@ -25,19 +27,62 @@ jobs:
     # The desktop adapter builds SDL 3 from source with CMake, and pinch64-rdp
     # builds the pinned paraLLEl-RDP export with the C++ compiler.
     timeout-minutes: 20
+    env:
+      # The emulator tests run for minutes unoptimized. Level 1 keeps debug
+      # assertions and overflow checks and costs less to compile than it saves.
+      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
     steps:
       - name: Check out the tested source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 1
+          # A PR checkout is a merge commit; its first parent is the base.
+          fetch-depth: 2
           # The pinned paraLLEl-RDP export (third_party/parallel-rdp-standalone).
           submodules: true
       - name: Check repository whitespace
         shell: bash
         run: git diff-tree --check "$(git hash-object -t tree /dev/null)" HEAD
-      - name: Parse dependency configuration
-        run: python3 -m json.tool renovate.json > /dev/null
+      - name: Lint the GitHub Actions workflows
+        shell: bash
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_LINUX_X64_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          # actionlint skips its shell checks when ShellCheck is missing.
+          command -v shellcheck
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --silent --show-error --location --retry 2 \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            --output "$archive"
+          printf '%s  %s\n' "$ACTIONLINT_LINUX_X64_SHA256" "$archive" | sha256sum --check --status
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+      - name: Select the Renovate validation
+        id: renovate
+        shell: bash
+        # Only a PR that changes these files validates; a diff that fails also
+        # validates. The validator is npm code with unlocked transitive
+        # dependencies, so it never runs in the main runs that save the cache.
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == pull_request ]] &&
+            ! git diff --quiet HEAD^1 HEAD -- renovate.json .github/workflows/ci.yml; then
+            echo "validate=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install Node for the Renovate validator
+        if: steps.renovate.outputs.validate == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Validate the Renovate configuration
+        if: steps.renovate.outputs.validate == 'true'
+        env:
+          # renovate: datasource=npm depName=renovate
+          RENOVATE_VERSION: "45.15.6"
+          # Skip package install scripts, such as the native re2 build.
+          npm_config_ignore_scripts: "true"
+        # --no-global validates it as repository, not self-hosted, configuration.
+        run: npx --yes --package "renovate@${RENOVATE_VERSION}" -- renovate-config-validator --strict --no-global renovate.json
       - name: Prefer the Ubuntu package archive
         # Update the existing entry to preserve APT's fallback to other mirrors.
         shell: bash
@@ -45,23 +90,15 @@ jobs:
           if [[ -f /etc/apt/apt-mirrors.txt ]]; then
             sudo sed -Ei 's@^(https://archive\.ubuntu\.com/ubuntu/[[:blank:]]+)priority:[0-9]+([[:blank:]]|$)@\1priority:0\2@' /etc/apt/apt-mirrors.txt
           fi
-      - name: Install a Vulkan loader and Mesa lavapipe for the RDP fixtures
-        shell: bash
+      - name: Install native build and Vulkan runtime packages
+        # pinch64-desktop builds SDL 3.4.22 from source (no Ubuntu 24.04 SDL3
+        # package): CMake and the development headers of its tested Ubuntu 24.04
+        # build; SDL loads the libraries at run time. The Vulkan loader and Mesa
+        # lavapipe run the paraLLEl-RDP fixtures.
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libvulkan1 mesa-vulkan-drivers
-          dpkg-query -W libvulkan1 mesa-vulkan-drivers
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install --no-self-update
-      - name: Check Rust formatting
-        run: cargo fmt --all -- --check
-      - name: Install SDL build inputs
-        # pinch64-desktop builds SDL 3.4.22 from source (no Ubuntu 24.04 SDL3
-        # package). These are the build tools and development headers used for
-        # its tested Ubuntu 24.04 build; SDL loads the libraries at run time.
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends \
+          sudo apt-get install --yes -q --no-install-recommends \
+            libvulkan1 mesa-vulkan-drivers \
             cmake pkg-config \
             libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
@@ -69,6 +106,17 @@ jobs:
             libwayland-dev wayland-protocols libdecor-0-dev \
             libdrm-dev libgbm-dev libgl-dev libegl-dev \
             libdbus-1-dev libibus-1.0-dev libudev-dev
+          dpkg-query -W libvulkan1 mesa-vulkan-drivers
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Restore the Cargo dependency cache
+        # Dependencies only (including SDL's CMake build); workspace crates always
+        # rebuild. PRs restore main's cache and never save their own.
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
       - name: Lint the workspace
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build the headless executable
@@ -86,10 +134,9 @@ jobs:
       - name: Show the effective SDL configuration
         shell: bash
         run: |
-          shopt -s nullglob
-          outputs=(target/debug/build/sdl3-sys/*/run/stdout)
-          (( ${#outputs[@]} > 0 ))
-          newest=$(ls -t "${outputs[@]}" | head -n 1)
+          newest="$(find target/debug/build/sdl3-sys -path '*/run/stdout' -printf '%T@ %p\n' |
+            sort -n | tail -n 1 | cut -d ' ' -f 2-)"
+          [[ -n "${newest}" ]]
           sed -n '/SDL3 was configured/,/Camera drivers/p' "$newest" | grep .
       - name: Check Cargo dependency policy
         shell: bash

@@ -2,7 +2,7 @@
 
 use crate::{
     Access, VirtualAddress,
-    cop0::{Cop0, Cop0Read},
+    cop0::{Cop0, Cop0Move},
 };
 
 /// A lowered VR4300 instruction. The machine applies any bus operation.
@@ -13,9 +13,9 @@ enum Action {
         output: usize,
         expression: Expression,
     },
-    CheckedWord {
+    CheckedArithmetic {
         output: usize,
-        operation: CheckedWord,
+        operation: CheckedArithmetic,
         left: Operand,
         right: Operand,
     },
@@ -47,9 +47,15 @@ enum Action {
         displacement: i16,
         width: DataWidth,
     },
-    ReadCop0 {
-        output: usize,
-        read: Cop0Read,
+    MoveCop0 {
+        gpr: usize,
+        transfer: Cop0Move,
+    },
+    HiLo {
+        operation: HiLoOperation,
+        destination: usize,
+        left: Operand,
+        right: Operand,
     },
     Merge {
         register: usize,
@@ -57,11 +63,16 @@ enum Action {
         displacement: i16,
         transfer: MergeTransfer,
     },
+    Cache {
+        base: Operand,
+        displacement: i16,
+        operation: usize,
+    },
 }
 
 pub(crate) enum IntegerEffect {
     Sequential,
-    CheckedWord {
+    CheckedArithmetic {
         output: usize,
         value: Option<u64>,
     },
@@ -86,31 +97,93 @@ pub(crate) enum IntegerEffect {
         address: VirtualAddress,
         width: DataWidth,
     },
-    ReadCop0 {
-        output: usize,
-        read: Cop0Read,
+    MoveCop0 {
+        gpr: usize,
+        transfer: Cop0Move,
+    },
+    HiLo {
+        operation: HiLoOperation,
+        destination: usize,
+        left: u64,
+        right: u64,
     },
     Merge {
         register: usize,
         address: VirtualAddress,
         transfer: MergeTransfer,
     },
+    Cache {
+        address: VirtualAddress,
+        operation: usize,
+    },
 }
 
-pub(crate) enum CheckedWord {
-    Add,
-    Subtract,
+pub(crate) enum CheckedArithmetic {
+    WordAdd,
+    WordSubtract,
+    DoublewordAdd,
+    DoublewordSubtract,
 }
 
-impl CheckedWord {
+impl CheckedArithmetic {
+    pub(crate) fn decode_special(function: u32) -> Option<Self> {
+        match function {
+            0x20 => Some(Self::WordAdd),
+            0x22 => Some(Self::WordSubtract),
+            0x2c => Some(Self::DoublewordAdd),
+            0x2e => Some(Self::DoublewordSubtract),
+            _ => None,
+        }
+    }
+
     pub(crate) fn evaluate(self, left: u64, right: u64) -> Option<u64> {
-        let left = left as i32;
-        let right = right as i32;
-        let result = match self {
-            Self::Add => left.checked_add(right),
-            Self::Subtract => left.checked_sub(right),
-        };
-        result.map(|value| value as i64 as u64)
+        match self {
+            Self::WordAdd => (left as i32)
+                .checked_add(right as i32)
+                .map(|value| value as i64 as u64),
+            Self::WordSubtract => (left as i32)
+                .checked_sub(right as i32)
+                .map(|value| value as i64 as u64),
+            Self::DoublewordAdd => (left as i64)
+                .checked_add(right as i64)
+                .map(|value| value as u64),
+            Self::DoublewordSubtract => (left as i64)
+                .checked_sub(right as i64)
+                .map(|value| value as u64),
+        }
+    }
+}
+
+pub(crate) enum HiLoOperation {
+    ReadHi,
+    ReadLo,
+    WriteHi,
+    WriteLo,
+    MultiplyWord { signed: bool },
+    MultiplyDoubleword { signed: bool },
+    Divide { word: bool, signed: bool },
+}
+
+impl HiLoOperation {
+    pub(crate) fn decode(instruction: u32) -> Option<Self> {
+        let function = instruction & 63;
+        match function {
+            0x10 if instruction & 0x03ff_07c0 == 0 => Some(Self::ReadHi),
+            0x12 if instruction & 0x03ff_07c0 == 0 => Some(Self::ReadLo),
+            0x11 if instruction & 0x001f_ffc0 == 0 => Some(Self::WriteHi),
+            0x13 if instruction & 0x001f_ffc0 == 0 => Some(Self::WriteLo),
+            0x18 | 0x19 if instruction & 0x0000_ffc0 == 0 => Some(Self::MultiplyWord {
+                signed: function == 0x18,
+            }),
+            0x1c | 0x1d if instruction & 0x0000_ffc0 == 0 => Some(Self::MultiplyDoubleword {
+                signed: function == 0x1c,
+            }),
+            0x1a | 0x1b | 0x1e | 0x1f if instruction & 0x0000_ffc0 == 0 => Some(Self::Divide {
+                word: matches!(function, 0x1a | 0x1b),
+                signed: function & 1 == 0,
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -194,6 +267,8 @@ enum Binary {
     Nor,
     WordAdd,
     WordSubtract,
+    DoublewordAdd,
+    DoublewordSubtract,
     WordShiftLeft,
     WordShiftRightLogical,
     WordShiftRightArithmetic,
@@ -211,6 +286,8 @@ impl Binary {
             Self::Nor => !(left | right),
             Self::WordAdd => (left as i32).wrapping_add(right as i32) as i64 as u64,
             Self::WordSubtract => (left as i32).wrapping_sub(right as i32) as i64 as u64,
+            Self::DoublewordAdd => left.wrapping_add(right),
+            Self::DoublewordSubtract => left.wrapping_sub(right),
             Self::WordShiftLeft => ((left as u32) << (right & 31)) as i32 as i64 as u64,
             Self::WordShiftRightLogical => ((left as u32) >> (right & 31)) as i32 as i64 as u64,
             // VR4300 SRA takes bits above bit 31 before sign-extending the result.
@@ -258,6 +335,13 @@ pub(crate) fn direct_jump_target(pc: VirtualAddress, index: u32) -> VirtualAddre
     VirtualAddress((pc.0.wrapping_add(4) & !0x0fff_ffff) | (u64::from(index) << 2))
 }
 
+pub(crate) fn supported_cache_op(operation: usize) -> bool {
+    matches!(
+        operation,
+        0 | 1 | 4 | 5 | 8 | 9 | 0x0d | 0x10 | 0x11 | 0x14 | 0x15 | 0x18 | 0x19
+    )
+}
+
 impl IntegerOp {
     pub(crate) fn lower(word: u32, cop0: Option<&Cop0>) -> Option<Self> {
         let has_cop0 = cop0.is_some();
@@ -303,16 +387,27 @@ impl IntegerOp {
                     link: Some(destination),
                 }));
             }
+            0 if has_cop0
+                && matches!(function, 0x10..=0x13 | 0x18..=0x1f)
+                && (function < 0x1c || !cop0.is_some_and(Cop0::restrict_doubleword_operations)) =>
+            {
+                return Some(Self(Action::HiLo {
+                    operation: HiLoOperation::decode(word)?,
+                    destination: ((word >> 11) & 31) as usize,
+                    left: Operand::register(rs),
+                    right: Operand::register(rt),
+                }));
+            }
             0 if shift == 0 => {
                 let operation = match function {
-                    0x20 | 0x22 if has_cop0 => {
-                        return Some(Self(Action::CheckedWord {
+                    0x20 | 0x22 | 0x2c | 0x2e
+                        if has_cop0
+                            && (function < 0x2c
+                                || !cop0.is_some_and(Cop0::restrict_doubleword_operations)) =>
+                    {
+                        return Some(Self(Action::CheckedArithmetic {
                             output: ((word >> 11) & 31) as usize,
-                            operation: if function == 0x20 {
-                                CheckedWord::Add
-                            } else {
-                                CheckedWord::Subtract
-                            },
+                            operation: CheckedArithmetic::decode_special(function)?,
                             left: Operand::register(rs),
                             right: Operand::register(rt),
                         }));
@@ -325,6 +420,15 @@ impl IntegerOp {
                     0x27 => Binary::Nor,
                     0x2a => Binary::SignedLessThan,
                     0x2b => Binary::UnsignedLessThan,
+                    0x2d | 0x2f
+                        if has_cop0 && !cop0.is_some_and(Cop0::restrict_doubleword_operations) =>
+                    {
+                        if function == 0x2d {
+                            Binary::DoublewordAdd
+                        } else {
+                            Binary::DoublewordSubtract
+                        }
+                    }
                     _ => return None,
                 };
                 (
@@ -383,9 +487,9 @@ impl IntegerOp {
                 }));
             }
             0x08 if has_cop0 => {
-                return Some(Self(Action::CheckedWord {
+                return Some(Self(Action::CheckedArithmetic {
                     output: rt,
-                    operation: CheckedWord::Add,
+                    operation: CheckedArithmetic::WordAdd,
                     left: Operand::register(rs),
                     right: signed,
                 }));
@@ -406,10 +510,21 @@ impl IntegerOp {
                 }));
             }
             0x10 if cop0.is_some_and(Cop0::cop0_usable) => {
-                return Some(Self(Action::ReadCop0 {
-                    output: rt,
-                    read: Cop0Read::decode(word)?,
+                return Some(Self(Action::MoveCop0 {
+                    gpr: rt,
+                    transfer: Cop0Move::decode(word)?,
                 }));
+            }
+            0x18 if has_cop0 && !cop0.is_some_and(Cop0::restrict_doubleword_operations) => {
+                return Some(Self(Action::CheckedArithmetic {
+                    output: rt,
+                    operation: CheckedArithmetic::DoublewordAdd,
+                    left: Operand::register(rs),
+                    right: signed,
+                }));
+            }
+            0x19 if has_cop0 && !cop0.is_some_and(Cop0::restrict_doubleword_operations) => {
+                (rt, Binary::DoublewordAdd, signed)
             }
             0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37
                 if !matches!(opcode, 0x27 | 0x37)
@@ -426,6 +541,13 @@ impl IntegerOp {
                         _ => DataWidth::Word,
                     },
                     unsigned: matches!(opcode, 0x24 | 0x25 | 0x27),
+                }));
+            }
+            0x2f if cop0.is_some_and(Cop0::cop0_usable) && supported_cache_op(rt) => {
+                return Some(Self(Action::Cache {
+                    base: Operand::register(rs),
+                    displacement: immediate as i16,
+                    operation: rt,
                 }));
             }
             0x28 | 0x29 | 0x2b | 0x3f
@@ -468,12 +590,12 @@ impl IntegerOp {
                 }
                 IntegerEffect::Sequential
             }
-            Action::CheckedWord {
+            Action::CheckedArithmetic {
                 output,
                 operation,
                 left,
                 right,
-            } => IntegerEffect::CheckedWord {
+            } => IntegerEffect::CheckedArithmetic {
                 output,
                 value: operation.evaluate(left.evaluate(registers), right.evaluate(registers)),
             },
@@ -525,7 +647,18 @@ impl IntegerOp {
                 ),
                 width,
             },
-            Action::ReadCop0 { output, read } => IntegerEffect::ReadCop0 { output, read },
+            Action::MoveCop0 { gpr, transfer } => IntegerEffect::MoveCop0 { gpr, transfer },
+            Action::HiLo {
+                operation,
+                destination,
+                left,
+                right,
+            } => IntegerEffect::HiLo {
+                operation,
+                destination,
+                left: left.evaluate(registers),
+                right: right.evaluate(registers),
+            },
             Action::Merge {
                 register,
                 base,
@@ -538,6 +671,17 @@ impl IntegerOp {
                         .wrapping_add_signed(i64::from(displacement)),
                 ),
                 transfer,
+            },
+            Action::Cache {
+                base,
+                displacement,
+                operation,
+            } => IntegerEffect::Cache {
+                address: VirtualAddress(
+                    base.evaluate(registers)
+                        .wrapping_add_signed(i64::from(displacement)),
+                ),
+                operation,
             },
         }
     }

@@ -140,24 +140,30 @@ fn cached_fetch_keeps_the_old_instruction_until_the_correct_line_is_invalidated(
     );
     let snapshot = machine.snapshot();
     let saved = machine.state_digest();
+    let expected = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: after.len() as u64 + 9,
+    };
+    assert_eq!(run(&mut machine, Some(finish), 64), expected);
     for _ in 0..2 {
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&snapshot);
+        assert_eq!(mixed.state_digest(), saved);
         assert_eq!(
-            run(&mut machine, Some(finish), 64),
-            RunReport {
-                exit: ExecutionExit::ReachedPc,
-                retired: after.len() as u64 + 9
-            }
-        );
-        assert_eq!(machine.observe_cpu().register(7), Some(0x1111));
-        assert_eq!(machine.observe_cpu().register(5), Some(0x2222));
-        assert_eq!(machine.observe_cpu().register(6), Some(0x3333));
-        machine = Machine::new(VirtualAddress(0));
-        machine.restore(&snapshot);
-        assert_eq!(machine.state_digest(), saved);
-        assert_eq!(
-            machine.observe_word(PhysicalAddress(0x2000)),
+            mixed.observe_word(PhysicalAddress(0x2000)),
             Some(0x3402_2222)
         );
+        let report = mixed.run_integer_ir(RunRequest {
+            stop_at: Some(finish),
+            instruction_budget: 64,
+            event_at: None,
+        });
+        assert_eq!(report.run, expected);
+        assert_eq!(mixed.observe_cpu().register(7), Some(0x1111));
+        assert_eq!(mixed.observe_cpu().register(5), Some(0x2222));
+        assert_eq!(mixed.observe_cpu().register(6), Some(0x3333));
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        assert_eq!(report.ir_retired, expected.retired);
     }
 }
 

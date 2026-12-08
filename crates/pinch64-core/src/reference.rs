@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::cartridge::{CartridgeImage, ParallelSave};
-use crate::cop0::{Cop0, Cop0Read, OperatingMode};
+use crate::cop0::{Cop0, Cop0Move, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
+use crate::integer_ir::HiLoOperation;
 use crate::integer_ir::{
-    CheckedWord, DataWidth, IntegerEffect, IntegerOp, MergeTransfer, direct_jump_target,
+    CheckedArithmetic, DataWidth, IntegerEffect, IntegerOp, MergeTransfer, direct_jump_target,
+    supported_cache_op,
 };
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
@@ -132,7 +134,7 @@ impl Machine {
             used_ir = true;
             match op.execute(&mut self.cpu.gpr, pc) {
                 IntegerEffect::Sequential => Ok(InstructionFlow::Sequential),
-                IntegerEffect::CheckedWord { output, value } => {
+                IntegerEffect::CheckedArithmetic { output, value } => {
                     Ok(self.write_arithmetic_result(output, value))
                 }
                 IntegerEffect::Jump { target, link } => self.jump(
@@ -170,14 +172,31 @@ impl Machine {
                 } => self
                     .store_integer_value(address, width, value)
                     .map(|()| InstructionFlow::Sequential),
-                IntegerEffect::ReadCop0 { output, read } => {
-                    self.execute_cop0_read(instruction, output, read)
+                IntegerEffect::MoveCop0 { gpr, transfer } => {
+                    self.execute_cop0_move(instruction, gpr, transfer)
                 }
+                IntegerEffect::HiLo {
+                    operation,
+                    destination,
+                    left,
+                    right,
+                } => self.execute_hi_lo(
+                    operation,
+                    destination,
+                    left,
+                    right,
+                    ExecutionExit::UnsupportedInstruction { word: instruction },
+                ),
                 IntegerEffect::Merge {
                     register,
                     address,
                     transfer,
                 } => self.execute_merge(address, register, transfer),
+                IntegerEffect::Cache { address, operation } => self.execute_cache(
+                    address,
+                    operation,
+                    ExecutionExit::UnsupportedInstruction { word: instruction },
+                ),
             }
         } else {
             self.execute(instruction)
@@ -339,7 +358,7 @@ impl Machine {
                 return self.conditional_branch(base as i64 > 0, false, signed, unsupported);
             }
             0x08 if self.cop0.is_some() => {
-                let value = CheckedWord::Add.evaluate(base, signed as u64);
+                let value = CheckedArithmetic::WordAdd.evaluate(base, signed as u64);
                 return Ok(self.write_arithmetic_result(rt, value));
             }
             0x09 if self.cop0.is_some() || word_operand(base).is_some() => {
@@ -385,9 +404,7 @@ impl Machine {
                 return self.conditional_branch(base as i64 > 0, true, signed, unsupported);
             }
             0x18 if self.cop0.is_some() => {
-                let value = (base as i64)
-                    .checked_add(signed)
-                    .map(|result| result as u64);
+                let value = CheckedArithmetic::DoublewordAdd.evaluate(base, signed as u64);
                 return Ok(self.write_arithmetic_result(rt, value));
             }
             0x19 if self.cop0.is_some() => base.wrapping_add_signed(signed),
@@ -404,124 +421,8 @@ impl Machine {
                 self.store_integer_value(address, width, target)?;
                 return Ok(InstructionFlow::Sequential);
             }
-            0x2f if self.cop0.is_some()
-                && matches!(
-                    rt,
-                    0 | 1 | 4 | 5 | 8 | 9 | 0x0d | 0x10 | 0x11 | 0x14 | 0x15 | 0x18 | 0x19
-                ) =>
-            {
-                let TranslatedAddress { physical, cached } =
-                    self.access_address(address, 4, Access::Load)?;
-                if self.mi_repeat_active() && matches!(rt, 1 | 0x0d | 0x14 | 0x15 | 0x18 | 0x19) {
-                    return Err(unsupported);
-                }
-                // The covered direct uncached aliases also select a D-cache index.
-                let direct_index =
-                    rt == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
-                let kseg1_instruction_cache =
-                    matches!(rt, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
-                if !cached && !direct_index && !kseg1_instruction_cache {
-                    return Err(unsupported);
-                }
-                let layout = self.rdram_map();
-                match rt {
-                    0 => {
-                        self.icache
-                            .get_or_insert_with(Box::default)
-                            .write_indexed_tag(address, physical.0 >> 12, false);
-                    }
-                    0x10 => {
-                        if let Some(cache) = &mut self.icache {
-                            cache.hit_invalidate(address, physical);
-                        }
-                    }
-                    1 => {
-                        if let Some(cache) = &mut self.dcache {
-                            cache.index_write_back_invalidate(
-                                address,
-                                physical,
-                                &mut self.ram,
-                                layout,
-                            );
-                        }
-                    }
-                    4 | 5 => {
-                        let tag_lo = if rt == 4 {
-                            self.icache
-                                .as_ref()
-                                .map_or(0, |cache| cache.read_indexed_tag(address))
-                        } else {
-                            self.dcache
-                                .as_ref()
-                                .map_or(0, |cache| cache.read_indexed_tag(address))
-                        };
-                        self.cop0
-                            .as_mut()
-                            .expect("cache operation requires COP0")
-                            .tag_lo = tag_lo;
-                    }
-                    8 | 9 => {
-                        let tag_lo = self
-                            .cop0
-                            .as_ref()
-                            .expect("cache operation requires COP0")
-                            .tag_lo;
-                        // Index Store Tag uses PState bit 1 as validity on both caches.
-                        let valid = tag_lo & 0x80 != 0;
-                        let tag = (tag_lo >> 8) & 0x000f_ffff;
-                        if rt == 8 {
-                            self.icache
-                                .get_or_insert_with(Box::default)
-                                .write_indexed_tag(address, tag, valid);
-                        } else {
-                            let backing = dcache::DataCache::indexed_backing_address(address, tag);
-                            if valid && layout.range(backing, dcache::LINE_BYTES).is_none() {
-                                return Err(unsupported);
-                            }
-                            self.dcache
-                                .get_or_insert_with(Box::default)
-                                .write_indexed_tag(address, tag, valid);
-                        }
-                    }
-                    0x0d => {
-                        self.data_line_range(address, physical, Access::Store)?;
-                        self.dcache
-                            .get_or_insert_with(Box::default)
-                            .create_dirty_exclusive(address, physical, &mut self.ram, layout);
-                    }
-                    0x14 => {
-                        let range = self.instruction_line_range(address, physical, Access::Load)?;
-                        let mut data = [0; LINE_BYTES];
-                        layout.copy_read(&self.ram, range, &mut data);
-                        self.icache
-                            .get_or_insert_with(Box::default)
-                            .fill(address, physical, data);
-                    }
-                    0x18 => {
-                        if let Some(data) = self
-                            .icache
-                            .as_ref()
-                            .and_then(|cache| cache.line_bytes(address, physical))
-                        {
-                            let range =
-                                self.instruction_line_range(address, physical, Access::Store)?;
-                            self.ram[range].copy_from_slice(data);
-                        }
-                    }
-                    _ => {
-                        if let Some(cache) = &mut self.dcache {
-                            cache.hit_operation(
-                                address,
-                                physical,
-                                rt != 0x11,
-                                rt != 0x19,
-                                &mut self.ram,
-                                layout,
-                            );
-                        }
-                    }
-                }
-                return Ok(InstructionFlow::Sequential);
+            0x2f if self.cop0.is_some() && supported_cache_op(rt) => {
+                return self.execute_cache(address, rt, unsupported);
             }
             0x30 | 0x34 if self.cop0.is_some() => {
                 let access = Access::Load;
@@ -626,27 +527,40 @@ impl Machine {
         self.mi.as_ref().is_some_and(MipsInterface::upper)
     }
 
-    fn execute_cop0_read(
+    fn execute_cop0_move(
         &mut self,
         instruction: u32,
-        output: usize,
-        read: Cop0Read,
+        gpr: usize,
+        transfer: Cop0Move,
     ) -> Result<InstructionFlow, ExecutionExit> {
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
-        let cop0 = self.cop0.as_ref().ok_or(unsupported)?;
-        let rcp_interrupt = self.rcp_interrupt_requested();
+        let rcp_interrupt = !transfer.write && self.rcp_interrupt_requested();
+        let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
         let time = self.cpu.time;
-        let value = if read.doubleword {
-            if cop0.restrict_doubleword_operations() {
-                return Ok(Self::reserved_instruction(instruction));
-            }
-            cop0.read_doubleword(read.register, time, rcp_interrupt)
-        } else {
-            cop0.read_word(read.register, time, rcp_interrupt)
-                .map(sign_extend_word)
+        if transfer.doubleword && cop0.restrict_doubleword_operations() {
+            return Ok(Self::reserved_instruction(instruction));
         }
-        .ok_or(unsupported)?;
-        self.write_register(output, value);
+        if transfer.write {
+            let source = self.cpu.gpr[gpr];
+            let accepted = if transfer.doubleword {
+                cop0.write_doubleword(transfer.register, source, time)
+            } else {
+                cop0.write_word(transfer.register, source, time)
+            };
+            if !accepted {
+                return Err(unsupported);
+            }
+            cop0.write_latch = source;
+        } else {
+            let value = if transfer.doubleword {
+                cop0.read_doubleword(transfer.register, time, rcp_interrupt)
+            } else {
+                cop0.read_word(transfer.register, time, rcp_interrupt)
+                    .map(sign_extend_word)
+            }
+            .ok_or(unsupported)?;
+            self.write_register(gpr, value);
+        }
         Ok(InstructionFlow::Sequential)
     }
 
@@ -656,8 +570,8 @@ impl Machine {
         rt: usize,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        if let Some(read) = Cop0Read::decode(instruction) {
-            return self.execute_cop0_read(instruction, rt, read);
+        if let Some(transfer) = Cop0Move::decode(instruction) {
+            return self.execute_cop0_move(instruction, rt, transfer);
         }
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
         if instruction & 0x0200_0000 != 0 {
@@ -683,27 +597,7 @@ impl Machine {
             3 | 7 | 9..=15 => return Ok(Self::reserved_instruction(instruction)),
             _ => {}
         }
-        let register = (instruction >> 11) & 31;
-        let operation = instruction & 0xffe0_07ff;
-        if operation == 0x40a0_0000 && cop0.restrict_doubleword_operations() {
-            return Ok(Self::reserved_instruction(instruction));
-        }
-        match operation {
-            0x4080_0000 | 0x40a0_0000 => {
-                let source = self.cpu.gpr[rt];
-                let accepted = if operation == 0x4080_0000 {
-                    cop0.write_word(register, source, self.cpu.time)
-                } else {
-                    cop0.write_doubleword(register, source, self.cpu.time)
-                };
-                if !accepted {
-                    return Err(unsupported);
-                }
-                cop0.write_latch = source;
-            }
-            _ => return Err(unsupported),
-        }
-        Ok(InstructionFlow::Sequential)
+        Err(unsupported)
     }
 
     fn cop2_instruction(
@@ -956,17 +850,15 @@ impl Machine {
                 return Ok(InstructionFlow::Sequential);
             }
             0x10..=0x13 | 0x18..=0x1f if self.cop0.is_some() => {
-                return self.hi_lo_instruction(instruction, rd, left, right, unsupported);
+                let operation = HiLoOperation::decode(instruction).ok_or(unsupported)?;
+                return self.execute_hi_lo(operation, rd, left, right, unsupported);
             }
             0x14 if shift == 0 => right << doubleword_count,
             0x16 if shift == 0 => right >> doubleword_count,
             0x17 if shift == 0 => ((right as i64) >> doubleword_count) as u64,
-            0x20 | 0x22 if shift == 0 && self.cop0.is_some() => {
-                let operation = if funct == 0x20 {
-                    CheckedWord::Add
-                } else {
-                    CheckedWord::Subtract
-                };
+            0x20 | 0x22 | 0x2c | 0x2e if shift == 0 && self.cop0.is_some() => {
+                let operation =
+                    CheckedArithmetic::decode_special(funct).expect("decoded checked arithmetic");
                 return Ok(self.write_arithmetic_result(rd, operation.evaluate(left, right)));
             }
             0x21 if shift == 0
@@ -984,16 +876,6 @@ impl Machine {
             0x27 if shift == 0 => !(left | right),
             0x2a if shift == 0 => u64::from((left as i64) < (right as i64)),
             0x2b if shift == 0 => u64::from(left < right),
-            0x2c | 0x2e if shift == 0 && self.cop0.is_some() => {
-                let left = left as i64;
-                let right = right as i64;
-                let value = if funct == 0x2c {
-                    left.checked_add(right)
-                } else {
-                    left.checked_sub(right)
-                };
-                return Ok(self.write_arithmetic_result(rd, value.map(|result| result as u64)));
-            }
             0x2d if shift == 0 && self.cop0.is_some() => left.wrapping_add(right),
             0x2f if shift == 0 && self.cop0.is_some() => left.wrapping_sub(right),
             0x30..=0x34 | 0x36 if self.cop0.is_some() => {
@@ -1016,22 +898,21 @@ impl Machine {
         Ok(InstructionFlow::Sequential)
     }
 
-    fn hi_lo_instruction(
+    fn execute_hi_lo(
         &mut self,
-        instruction: u32,
+        operation: HiLoOperation,
         rd: usize,
         left: u64,
         right: u64,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        let funct = instruction & 63;
-        match funct {
-            0x10 if instruction & 0x03ff_07c0 == 0 => self.write_register(rd, self.hi_lo.hi),
-            0x12 if instruction & 0x03ff_07c0 == 0 => self.write_register(rd, self.hi_lo.lo),
-            0x11 if instruction & 0x001f_ffc0 == 0 => self.hi_lo.hi = left,
-            0x13 if instruction & 0x001f_ffc0 == 0 => self.hi_lo.lo = left,
-            0x18 | 0x19 if instruction & 0x0000_ffc0 == 0 => {
-                let product = if funct == 0x18 {
+        match operation {
+            HiLoOperation::ReadHi => self.write_register(rd, self.hi_lo.hi),
+            HiLoOperation::ReadLo => self.write_register(rd, self.hi_lo.lo),
+            HiLoOperation::WriteHi => self.hi_lo.hi = left,
+            HiLoOperation::WriteLo => self.hi_lo.lo = left,
+            HiLoOperation::MultiplyWord { signed } => {
+                let product = if signed {
                     // The VR4300 uses full RS and a signed 35-bit RT.
                     let multiplier = ((right << 29) as i64) >> 29;
                     (left as i64).wrapping_mul(multiplier) as u64
@@ -1041,8 +922,8 @@ impl Machine {
                 self.hi_lo.hi = sign_extend_word((product >> 32) as u32);
                 self.hi_lo.lo = sign_extend_word(product as u32);
             }
-            0x1c | 0x1d if instruction & 0x0000_ffc0 == 0 => {
-                let product = if funct == 0x1c {
+            HiLoOperation::MultiplyDoubleword { signed } => {
+                let product = if signed {
                     (i128::from(left as i64) * i128::from(right as i64)) as u128
                 } else {
                     u128::from(left) * u128::from(right)
@@ -1050,16 +931,14 @@ impl Machine {
                 self.hi_lo.hi = (product >> 64) as u64;
                 self.hi_lo.lo = product as u64;
             }
-            0x1a | 0x1b | 0x1e | 0x1f if instruction & 0x0000_ffc0 == 0 => {
-                let word = matches!(funct, 0x1a | 0x1b);
-                let signed = matches!(funct, 0x1a | 0x1e);
-                let (dividend, divisor) = match funct {
-                    0x1a => {
+            HiLoOperation::Divide { word, signed } => {
+                let (dividend, divisor) = match (word, signed) {
+                    (true, true) => {
                         let dividend = word_operand(left).ok_or(unsupported)?;
                         let divisor = word_operand(right).ok_or(unsupported)?;
                         (sign_extend_word(dividend), sign_extend_word(divisor))
                     }
-                    0x1b => (u64::from(left as u32), u64::from(right as u32)),
+                    (true, false) => (u64::from(left as u32), u64::from(right as u32)),
                     _ => (left, right),
                 };
                 let (quotient, remainder) = divide(dividend, divisor, signed);
@@ -1071,7 +950,6 @@ impl Machine {
                     self.hi_lo.hi = remainder;
                 }
             }
-            _ => return Err(unsupported),
         }
         Ok(InstructionFlow::Sequential)
     }
@@ -1252,6 +1130,120 @@ impl Machine {
             coprocessor_error: 0,
             exit: ExecutionExit::ReservedInstructionDelivered { word },
         }
+    }
+
+    fn execute_cache(
+        &mut self,
+        address: VirtualAddress,
+        operation: usize,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let TranslatedAddress { physical, cached } =
+            self.access_address(address, 4, Access::Load)?;
+        if self.mi_repeat_active() && matches!(operation, 1 | 0x0d | 0x14 | 0x15 | 0x18 | 0x19) {
+            return Err(unsupported);
+        }
+        // The covered direct uncached aliases also select a D-cache index.
+        let direct_index =
+            operation == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
+        let kseg1_instruction_cache =
+            matches!(operation, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
+        if !cached && !direct_index && !kseg1_instruction_cache {
+            return Err(unsupported);
+        }
+        let layout = self.rdram_map();
+        match operation {
+            0 => {
+                self.icache
+                    .get_or_insert_with(Box::default)
+                    .write_indexed_tag(address, physical.0 >> 12, false);
+            }
+            0x10 => {
+                if let Some(cache) = &mut self.icache {
+                    cache.hit_invalidate(address, physical);
+                }
+            }
+            1 => {
+                if let Some(cache) = &mut self.dcache {
+                    cache.index_write_back_invalidate(address, physical, &mut self.ram, layout);
+                }
+            }
+            4 | 5 => {
+                let tag_lo = if operation == 4 {
+                    self.icache
+                        .as_ref()
+                        .map_or(0, |cache| cache.read_indexed_tag(address))
+                } else {
+                    self.dcache
+                        .as_ref()
+                        .map_or(0, |cache| cache.read_indexed_tag(address))
+                };
+                self.cop0
+                    .as_mut()
+                    .expect("cache operation requires COP0")
+                    .tag_lo = tag_lo;
+            }
+            8 | 9 => {
+                let tag_lo = self
+                    .cop0
+                    .as_ref()
+                    .expect("cache operation requires COP0")
+                    .tag_lo;
+                // Index Store Tag uses PState bit 1 as validity on both caches.
+                let valid = tag_lo & 0x80 != 0;
+                let tag = (tag_lo >> 8) & 0x000f_ffff;
+                if operation == 8 {
+                    self.icache
+                        .get_or_insert_with(Box::default)
+                        .write_indexed_tag(address, tag, valid);
+                } else {
+                    let backing = dcache::DataCache::indexed_backing_address(address, tag);
+                    if valid && layout.range(backing, dcache::LINE_BYTES).is_none() {
+                        return Err(unsupported);
+                    }
+                    self.dcache
+                        .get_or_insert_with(Box::default)
+                        .write_indexed_tag(address, tag, valid);
+                }
+            }
+            0x0d => {
+                self.data_line_range(address, physical, Access::Store)?;
+                self.dcache
+                    .get_or_insert_with(Box::default)
+                    .create_dirty_exclusive(address, physical, &mut self.ram, layout);
+            }
+            0x14 => {
+                let range = self.instruction_line_range(address, physical, Access::Load)?;
+                let mut data = [0; LINE_BYTES];
+                layout.copy_read(&self.ram, range, &mut data);
+                self.icache
+                    .get_or_insert_with(Box::default)
+                    .fill(address, physical, data);
+            }
+            0x18 => {
+                if let Some(data) = self
+                    .icache
+                    .as_ref()
+                    .and_then(|cache| cache.line_bytes(address, physical))
+                {
+                    let range = self.instruction_line_range(address, physical, Access::Store)?;
+                    self.ram[range].copy_from_slice(data);
+                }
+            }
+            _ => {
+                if let Some(cache) = &mut self.dcache {
+                    cache.hit_operation(
+                        address,
+                        physical,
+                        operation != 0x11,
+                        operation != 0x19,
+                        &mut self.ram,
+                        layout,
+                    );
+                }
+            }
+        }
+        Ok(InstructionFlow::Sequential)
     }
 
     fn cached_kseg0(&self, address: VirtualAddress) -> bool {

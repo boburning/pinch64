@@ -700,6 +700,9 @@ the [pinned mapped-alias probe](https://github.com/thelemmy/nemu64-test/blob/9a8
 [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
 and [Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs).
 
+Covered CACHE operations use the canonical translation and cache effects,
+including the current aliases and before-effect device and address checks.
+
 LL and LLD on cacheable RDRAM load through the data cache, latch LLBit,
 and write physical bits 31:4 to LLAddr. LL sign-extends the loaded word.
 SC and SCD return 1 and store through the data cache when LLBit is set.
@@ -2027,8 +2030,8 @@ Reference execution, executable IR, demand JIT and any future cached/precompiled
 The executable CPU IR lowers LUI, logical operations and signed and unsigned
 less-than comparisons. The latter two groups use full-width operands. On
 COP0-enabled profiles it also lowers checked ADDI, ADD and SUB, wrapping
-ADDIU, ADDU and SUBU, and the word shifts. Checked results go through the
-common precise overflow path. The IR folds constant
+ADDIU, ADDU and SUBU, their doubleword forms, and the word shifts.
+Checked results go through the common precise overflow path. The IR folds constant
 operands and simplifies logical identities and repeated inputs.
 
 Equality and signed-zero branches, including their covered likely and link
@@ -2042,9 +2045,10 @@ existing reference exception path before the access. Partial-word and partial-do
 loads and stores use the same translated RAM merge and cache visibility
 rules as the reference path.
 
-COP0 reads through MFC0 and DMFC0 sample the current register state before
-retirement. Cause includes the live interrupt inputs. Both execution paths
-use the same width and privilege rules and accept the same register selectors.
+COP0 moves through MFC0, DMFC0, MTC0 and DMTC0 use the current register
+state and guest clock before retirement. Cause reads include live interrupt
+inputs. Accepted writes capture the full GPR source in the transfer latch.
+Both execution paths use the same width, privilege and register rules.
 
 Each lowered instruction uses the common fetch, retirement and event
 boundaries. The reference decoder runs uncovered words through the same

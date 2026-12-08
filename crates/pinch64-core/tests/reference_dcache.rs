@@ -169,11 +169,25 @@ fn hit_writeback_and_invalidation_distinguish_dirty_clean_and_mismatched_lines()
         0xad20_0000, // sw zero, 0(t1) (uncached patch)
         0x8d0c_0000, // lw t4, 0(t0) (invalid line refills)
     ];
-    let mut machine = load(&program);
+    let mut reference = load(&program);
+    let before_invalidate = (SETUP.len() + 13) as u64;
     assert_eq!(
-        run(&mut machine, (SETUP.len() + program.len()) as u64).exit,
+        run(&mut reference, before_invalidate).exit,
         ExecutionExit::BudgetExhausted
     );
+    assert_eq!(reference.observe_word(DATA), Some(0xccdd));
+    let saved = reference.snapshot();
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&saved);
+    let bounds = RunRequest {
+        stop_at: None,
+        instruction_budget: (SETUP.len() + program.len()) as u64 - before_invalidate,
+        event_at: None,
+    };
+    let report = mixed.run_integer_ir(bounds);
+    assert_eq!(report.run, reference.run(bounds));
+    assert_eq!(report.run.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(mixed.state_digest(), reference.state_digest());
     for (register, value) in [
         (2, 0x1122_3344),
         (3, 0xaabb),
@@ -183,7 +197,58 @@ fn hit_writeback_and_invalidation_distinguish_dirty_clean_and_mismatched_lines()
         (7, 0xeeff),
         (12, 0),
     ] {
-        assert_eq!(machine.observe_cpu().register(register), Some(value));
+        assert_eq!(mixed.observe_cpu().register(register), Some(value));
+    }
+    // The suffix includes both the discard and the writeback/invalidate.
+    assert_eq!(report.ir_retired, bounds.instruction_budget);
+}
+
+#[test]
+fn cache_alignment_checks_apply_only_to_covered_operations() {
+    const ADDRESS: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2011);
+    for (word, exit) in [
+        (
+            0xbd11_0001, // cache Hit_Invalidate_D, 1(t0)
+            ExecutionExit::AddressErrorDelivered {
+                address: ADDRESS,
+                access: Access::Load,
+            },
+        ),
+        (
+            0xbd12_0001, // unsupported secondary cache selector
+            ExecutionExit::UnsupportedInstruction { word: 0xbd12_0001 },
+        ),
+    ] {
+        let mut reference = load(&[
+            0x1000_0001, // beq zero, zero, +1
+            word,
+        ]);
+        assert_eq!(
+            run(&mut reference, SETUP.len() as u64 + 1).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let before = reference.state_digest();
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+        let report = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(report.run, run(&mut reference, 1));
+        assert_eq!(report.run, RunReport { exit, retired: 0 });
+        assert_eq!(report.ir_retired, 0);
+        assert_eq!(mixed.observe_word(DATA), Some(0x1122_3344));
+        assert_eq!(mixed.state_digest(), reference.state_digest());
+        if matches!(exit, ExecutionExit::UnsupportedInstruction { .. }) {
+            assert_eq!(mixed.state_digest(), before);
+        } else {
+            assert_eq!(
+                mixed.observe_cpu().pc,
+                VirtualAddress(0xffff_ffff_8000_0180)
+            );
+            assert_eq!(mixed.observe_cpu().delay_slot, None);
+        }
     }
 }
 
