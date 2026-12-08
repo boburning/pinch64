@@ -725,6 +725,34 @@ sequence. This was a harness smoke run. The full sweep and upstream
 assembly tests were left unexecuted. The assembly test build names the
 `mipsel-linux-gnu` GCC, assembler, linker and objcopy.
 
+Later guest comparisons used the same archive and the first CMake
+configuration above on Linux x86-64. They used CMake 4.2.3, G++ 15.2.0,
+GNU binutils 2.46 and glibc 2.43. The probes linked `libparallel-rsp.a`
+and the bundled `liblightning.a`. They checked named DMEM words, the final
+PC and the HALT and BROKE bits. Expected values came from the programmer's
+guide and the pinned [nemu64-test cases](https://github.com/thelemmy/nemu64-test/tree/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp).
+Its codeload archive SHA-256 is
+`1e2b25b6ddbc223231ca8da2e5f1769b3e518cf9cff02657443a9b93ce9b3e7c`.
+
+The [divider comparison](https://github.com/boburning/pinch64/pull/127)
+matched 23 readback words, PC and status. The generated Rust tables matched
+all 1,024 entries in the pinned ROM. A native Rust sweep also matched the
+pinned nemu64-test arithmetic for every signed 16-bit input and 32 selected
+32-bit inputs for each of reciprocal and reciprocal square root. The guest
+fixture checks restoration with the high input or output still live.
+
+| Case | Comparator limit or result |
+| --- | --- |
+| [SP semaphore](https://github.com/boburning/pinch64/pull/107) | After clearing the semaphore and reading it twice, pinned Lightning returns 0 twice. Its RSP read path leaves the semaphore clear. The hardware test expects the first read to set the semaphore and the second read to return 1. |
+| [LFV element 1](https://github.com/boburning/pinch64/pull/131) | Pinned Lightning subtracts the selector for the first temporary lane. The pinned hardware test adds it. The discriminator reads `0xa0005880` from Lightning and `0xa0805880` from Pinch64. |
+| Byte stores at the end of DMEM | The pinned SLV, SHV, STV and SWV helpers omit byte masking for some addresses. The native probes keep those stores inside DMEM. Pinch64 fixtures exercise the bank crossing through the canonical byte access. |
+| LWV instruction encoding | The Lightning decoder skips the operation and the pinned hardware test expects an unchanged vector. The unused upstream `RSP_LWV` helper performs a strided load. |
+
+The probes cover instruction results and selected exits. Separate native
+Pinch64 cases cover snapshot replay. Physical N64 execution, RSP scheduling,
+SP DMA timing, and command delivery still need evidence. The existing decision to use
+paraLLEl-RSP as an external comparator applies to this revision.
+
 | Boundary | Evaluated behavior and remaining integration |
 | --- | --- |
 | Scheduling and exits | `JIT::CPU::run()` exposes `MODE_BREAK`, `MODE_DMA_READ` and `MODE_CHECK_FLAGS`, with no event/retirement budget argument. A two-word `08000000 00000000` loop did not yield within a one-second external timeout (124). Host timeouts are useful for probes. Guest scheduling needs a bounded retirement or cycle contract. |
