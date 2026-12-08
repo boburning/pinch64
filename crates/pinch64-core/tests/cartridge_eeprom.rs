@@ -64,6 +64,65 @@ const TRANSFER: [u32; 13] = [
 ];
 
 #[test]
+fn homebrew_header_selects_4_kibit_eeprom_for_guest_si() {
+    // ed64romconfig writes ED at 0x3c and 4-Kibit EEPROM in the high
+    // nibble of byte 0x3f. Region-free and expansion flags are separate.
+    let mut bytes = cartridge(&TRANSFER).bytes().to_vec();
+    bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, 0x1a]);
+    let mut auto = Machine::load_cartridge_test_program(
+        CartridgeImage::from_bytes(bytes.clone()).unwrap(),
+        ENTRY,
+    )
+    .unwrap();
+    assert_eq!(auto.cartridge_eeprom(), Some(&[0xff; 512]));
+    frame(&mut auto, &[0xff, 1, 3, 0, 0xff, 0xff, 0xff]);
+    run(&mut auto, 13);
+    assert_eq!(
+        auto.observe_bytes(PhysicalAddress(REPLY + 8), 3),
+        Some(&[0, 0x80, 0][..])
+    );
+
+    let manual = Machine::load_cartridge_test_program_with_eeprom(
+        CartridgeImage::from_bytes(bytes.clone()).unwrap(),
+        ENTRY,
+        [0x42; 512],
+    )
+    .unwrap();
+    assert_eq!(manual.cartridge_eeprom(), Some(&[0x42; 512]));
+
+    for (id, save) in [
+        (*b"SM", 0x10),
+        (*b"ED", 0),
+        (*b"ED", 0x20),
+        (*b"ED", 0x50),
+        (*b"ED", 0xf0),
+    ] {
+        bytes[0x3c..0x3e].copy_from_slice(&id);
+        bytes[0x3f] = save;
+        let mut other = Machine::load_cartridge_test_program(
+            CartridgeImage::from_bytes(bytes.clone()).unwrap(),
+            ENTRY,
+        )
+        .unwrap();
+        assert_eq!(other.cartridge_eeprom(), None);
+        assert_eq!(
+            other.run(RunRequest {
+                instruction_budget: 3,
+                stop_at: None,
+                event_at: None,
+            }),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a480_0000),
+                    access: Access::Store,
+                },
+                retired: 2,
+            }
+        );
+    }
+}
+
+#[test]
 fn guest_identifies_4_kibit_cartridge_on_joybus_channel_four() {
     let mut program = TRANSFER.to_vec();
     program.extend([

@@ -97,6 +97,10 @@ impl CartridgeImage {
         self.sha256
     }
 
+    pub(crate) fn declares_eeprom_4k(&self) -> bool {
+        self.bytes[0x3c..0x3e] == *b"ED" && self.bytes[0x3f] >> 4 == 1
+    }
+
     /// The six-byte checksum IPL2 computes over the canonical IPL3 bootcode
     /// using the CIC's IPL2 seed.
     pub fn ipl2_checksum(&self, seed: u8) -> [u8; 6] {

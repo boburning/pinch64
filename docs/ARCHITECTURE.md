@@ -1033,8 +1033,14 @@ representing the initial unprogrammed phase.
 
 ### Cartridge EEPROM test
 
-`load_cartridge_test_program_with_eeprom` starts the cartridge test with
-caller-supplied 512-byte save contents. Uncached SI word accesses use the
+The cartridge profile selects 4-Kibit EEPROM when the normalized homebrew
+header has `ED` at ROM offsets `0x3C–0x3D` and the high nibble at `0x3F`
+is 1. This applies to direct entry and the authenticated NTSC/PAL IPL3
+handoffs in any supported byte order. New storage begins with 512 bytes
+of `ff`. Other save declarations and ordinary headers keep the generic
+cartridge path. `load_cartridge_test_program_with_eeprom` starts the
+explicit cartridge test with caller-supplied 512-byte save contents.
+Uncached SI word accesses use the
 existing diagnostic SI model. The 64-byte SI write DMA prepares the Joybus
 packet. The read DMA executes it at issue and writes its reply to RDRAM
 at the existing two-tick deadline. Each DMA asserts SI's MI source when
@@ -1056,8 +1062,11 @@ presence byte after RI. With SI present, the existing diagnostic SI
 encoding is followed by the complete 512-byte EEPROM, a pending-write
 flag, and, when pending, the deadline (BE u64), block index (one byte)
 and eight bytes of latched data. The M1 snapshot uses its existing format.
-Physical serial timing, live PIF/CIC, automatic save selection and host
+Physical serial timing, live PIF/CIC, retail save selection and host
 save-file policy are outside this test. See the
+[homebrew header](https://n64brew.dev/wiki/ROM_Header?oldid=5943),
+[libdragon header writer](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/tools/ed64romconfig.c),
+[Mupen64Plus blank EEPROM](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/cart/eeprom.c),
 [Joybus commands](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942),
 [PIF phase ordering](https://n64brew.dev/wiki/PIF-NUS?oldid=5759),
 [SI registers](https://n64brew.dev/wiki/Serial_Interface?oldid=5663) and

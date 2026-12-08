@@ -9,6 +9,38 @@ const LIBDRAGON: &[u8; 4096] = include_bytes!("fixtures/libdragon-ipl3-compat.z6
 const IPL3_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_0040);
 
 #[test]
+fn authenticated_ipl3_profiles_pick_up_eeprom_from_each_image_byte_order() {
+    for (start, tv) in [
+        (
+            Machine::start_ntsc_6102_ipl3 as fn(CartridgeImage) -> Result<Machine, Ipl3BootError>,
+            1,
+        ),
+        (Machine::start_pal_7101_ipl3, 0),
+    ] {
+        for unit in [1, 2, 4] {
+            let mut bytes = LIBDRAGON.to_vec();
+            // The known IPL3 payload remains identical after writing the
+            // ED marker and save declaration before the authenticated area.
+            bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, 0x10]);
+            for chunk in bytes.chunks_exact_mut(unit) {
+                chunk.reverse();
+            }
+            let image = CartridgeImage::from_bytes(bytes).unwrap();
+            let mut machine = start(image).unwrap();
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.pc, IPL3_ENTRY);
+            assert_eq!(cpu.time.retired(), 0);
+            assert_eq!(cpu.register(20), Some(tv));
+            assert_eq!(machine.cartridge_eeprom(), Some(&[0xff; 512]));
+            let snapshot = machine.snapshot();
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.cartridge_eeprom(), Some(&[0xff; 512]));
+        }
+    }
+}
+
+#[test]
 fn verified_cartridge_enters_and_executes_the_guest_ipl3_from_dmem() {
     // N64brew IPL and PIF, revs. 5596 and 5759. The authenticated payload
     // starts at ROM + 0x40, enters DMEM at +0x40, with cold NTSC boot flags.
@@ -72,6 +104,7 @@ fn verified_cartridge_enters_and_executes_the_guest_ipl3_from_dmem() {
 #[test]
 fn a_modified_ipl3_is_rejected_even_when_the_cartridge_header_is_valid() {
     let mut bytes = LIBDRAGON.to_vec();
+    bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, 0x10]);
     bytes[0x140] ^= 0x80;
     let cartridge = CartridgeImage::from_bytes(bytes.clone()).unwrap();
     assert_eq!(cartridge.header().entry_word, 0x8000_0400);
@@ -93,6 +126,7 @@ fn a_modified_ipl3_is_rejected_even_when_the_cartridge_header_is_valid() {
     .unwrap();
     assert_eq!(direct.observe_cpu().register(22), Some(0));
     assert_eq!(direct.observe_word(PhysicalAddress(0)), Some(0));
+    assert_eq!(direct.cartridge_eeprom(), Some(&[0xff; 512]));
 }
 
 #[test]

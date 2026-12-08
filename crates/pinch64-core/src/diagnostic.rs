@@ -109,6 +109,7 @@ impl Machine {
 
     /// Start an uncached kernel test directly in an attached cartridge image.
     /// The entry must select an aligned word in the ROM via KSEG0 or KSEG1.
+    /// An explicit 4-Kibit homebrew save declaration enables blank EEPROM.
     pub fn load_cartridge_test_program(
         cartridge: CartridgeImage,
         entry: VirtualAddress,
@@ -141,6 +142,9 @@ impl Machine {
     pub(crate) fn cartridge_profile(cartridge: CartridgeImage, entry: VirtualAddress) -> Self {
         let mut machine = Self::with_ram(entry, Self::BASE_RDRAM_BYTES);
         machine.cop0 = Some(crate::cop0::Cop0::default());
+        machine.cartridge_si = cartridge
+            .declares_eeprom_4k()
+            .then(|| Si::with_eeprom([0xff; 512]));
         machine.cartridge = Some(Arc::new(cartridge));
         machine.rsp = Some(Rsp::default());
         machine.pi = Some(Pi::default());
