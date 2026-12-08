@@ -21,7 +21,7 @@
   "json",
   "--render"
  ],
- "summary": "Finished in 3.16s. Base: Failed 14 of 4598 tests (99% success rate)",
+ "summary": "Finished in 3.22s. Base: Failed 14 of 4601 tests (99% success rate)",
  "tests": [
   {
    "name": "StartupTest",
@@ -1576,6 +1576,11 @@
    "status": "pass"
   },
   {
+   "name": "DSRL32",
+   "occurrence": 2,
+   "status": "pass"
+  },
+  {
    "name": "ShiftsIntoR0",
    "status": "pass"
   },
@@ -1706,6 +1711,11 @@
   },
   {
    "name": "data cache: Write back (Using CACHE with Data-Index Write Back Invalidate with uncached address)",
+   "status": "pass"
+  },
+  {
+   "name": "data cache: Write back (Using CACHE with Data-Index Write Back Invalidate)",
+   "occurrence": 2,
    "status": "pass"
   },
   {
@@ -2632,6 +2642,11 @@
    "status": "pass"
   },
   {
+   "name": "SoftwareInterrupt12 (enabled)",
+   "occurrence": 2,
+   "status": "pass"
+  },
+  {
    "name": "BEQ: Within delay slot of J, but not taken",
    "status": "blocked",
    "stop": "unsupported_instruction: word 0x10800008 (PC 0xFFFFFFFF801B4014)"
@@ -2981,6 +2996,11 @@
   },
   {
    "name": "RSP SLT",
+   "status": "pass"
+  },
+  {
+   "name": "RSP SLT",
+   "occurrence": 2,
    "status": "pass"
   },
   {
@@ -3345,8 +3365,7 @@
   },
   {
    "name": "RSP VSUM",
-   "status": "blocked",
-   "stop": "rsp_unsupported_instruction: RSP PC 0x03C, word 0x4A04289C (PC 0xFFFFFFFF8006B6F0)"
+   "status": "pass"
   },
   {
    "name": "RSP VLT",
@@ -3426,13 +3445,11 @@
   },
   {
    "name": "RSP V30",
-   "status": "blocked",
-   "stop": "rsp_unsupported_instruction: RSP PC 0x03C, word 0x4A04289E (PC 0xFFFFFFFF8006B6F0)"
+   "status": "pass"
   },
   {
    "name": "RSP V31",
-   "status": "blocked",
-   "stop": "rsp_unsupported_instruction: RSP PC 0x03C, word 0x4A04289F (PC 0xFFFFFFFF8006B6F0)"
+   "status": "pass"
   },
   {
    "name": "RSP V46",
@@ -3715,6 +3732,11 @@
    "status": "pass"
   },
   {
+   "name": "RSP VRCPH/VRSQH (read high VRSQL) )",
+   "occurrence": 2,
+   "status": "pass"
+  },
+  {
    "name": "RSP VRCPH sets input for VRCPL",
    "status": "pass"
   },
@@ -3796,6 +3818,11 @@
   },
   {
    "name": "SP Semaphore Register (CPU and RSP)",
+   "status": "pass"
+  },
+  {
+   "name": "SP Semaphore Register (CPU and RSP)",
+   "occurrence": 2,
    "status": "pass"
   },
   {
@@ -3904,6 +3931,11 @@
   },
   {
    "name": "Write Random expect ignored",
+   "status": "pass"
+  },
+  {
+   "name": "Index (masking)",
+   "occurrence": 2,
    "status": "pass"
   },
   {

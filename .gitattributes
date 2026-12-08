@@ -4,4 +4,4 @@
 crates/pinch64-rdp/generated/slangmosh.hpp linguist-generated=true -diff
 android/gradlew.bat text eol=crlf
 *.jar binary
-*.patch whitespace=-blank-at-eol
+conformance/**/*.patch whitespace=-blank-at-eol

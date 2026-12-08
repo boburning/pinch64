@@ -30,10 +30,12 @@ ROM = "target/mips-nintendo64-none/release/n64-systemtest.z64"
 
 def run_rom(args, skips):
     env = dict(os.environ, NEMU64_SKIP_TESTS="\n".join(skips))
-    subprocess.run(
+    build = subprocess.run(
         ["cargo", "run", "--release", "-q"],
-        cwd=args.nemu_dir, env=env, check=True, capture_output=True,
+        cwd=args.nemu_dir, env=env, capture_output=True, text=True,
     )
+    if build.returncode != 0:
+        sys.exit(f"building the ROM failed:\n{build.stderr}")
     command = [
         args.pinch64, "cartridge", "run", os.path.join(args.nemu_dir, ROM),
         "--fields", str(args.fields), "--expansion-pak", "--is-viewer",
@@ -44,7 +46,10 @@ def run_rom(args, skips):
     process = subprocess.run(command, capture_output=True, text=True)
     if not process.stdout.strip():
         sys.exit(f"pinch64 printed no report: {process.stderr.strip()}")
-    return command[1:], json.loads(process.stdout)
+    report = json.loads(process.stdout)
+    if report["is_viewer"]["dropped"]:
+        sys.exit(f"the IS-Viewer dropped {report['is_viewer']['dropped']} bytes")
+    return command[1:], report
 
 
 def describe(report, fields):
@@ -55,26 +60,53 @@ def describe(report, fields):
     return f"{halt['kind']}{detail} (PC {halt['pc']})"
 
 
+# What follows `Test 'NAME'` in the ROM's three failure reports
+# (src/tests/mod.rs): optional arguments, then the kind of failure.
+FAILURE = re.compile(
+    r"(?: with '(?P<input>.*)'| with unknown arguments)?"
+    r" failed(?: with (?P<exception>(?:unknown )?exception))?: (?P<message>.*)"
+)
+
+
 def results(output, skips):
-    """Per-test status in ROM order, with failure messages."""
-    tests, failures = {}, {}
+    """One entry per test the ROM ran or skipped, in ROM order.
+
+    A failure report belongs to the test that is running: the ROM prints it
+    after the test body and before the next test starts. Names are not
+    unique, so entries are not keyed by name. A name in the skip list skips
+    every test with that name.
+    """
+    tests, current, failed = [], None, 0
+    seen = {}
     for line in output.splitlines():
-        if match := re.fullmatch(r"Running (.*)\.\.\.", line):
-            tests.setdefault(match[1], {"status": "pass"})
-        elif match := re.fullmatch(r"Skipping (.*)\.\.\.", line):
-            tests[match[1]] = {"status": "blocked", "stop": skips[match[1]]}
-        elif match := re.match(r"Test '(.*?)'( with '(.*?)')? failed: (.*)", line):
-            tests.setdefault(match[1], {"status": "pass"})
-            tests[match[1]]["status"] = "fail"
-            failures.setdefault(match[1], []).append(
-                {"input": match[3], "message": match[4]}
-            )
-    listed = []
-    for name, entry in tests.items():
-        if name in failures:
-            entry["failures"] = failures[name]
-        listed.append({"name": name, **entry})
-    return listed
+        started = re.fullmatch(r"(Running|Skipping) (.*)\.\.\.", line)
+        if started:
+            name = started[2]
+            seen[name] = seen.get(name, 0) + 1
+            entry = {"name": name}
+            if seen[name] > 1:
+                entry["occurrence"] = seen[name]
+            if started[1] == "Running":
+                entry["status"] = "pass"
+            else:
+                entry.update(status="blocked", stop=skips[name])
+            tests.append(entry)
+            current = entry if started[1] == "Running" else None
+        elif line.startswith("Test '"):
+            prefix = f"Test '{current['name']}'" if current else None
+            match = prefix and line.startswith(prefix) and FAILURE.fullmatch(line[len(prefix):])
+            if not match:
+                sys.exit(f"a failure report does not belong to the running test: {line}")
+            current["status"] = "fail"
+            failure = {"input": match["input"], "message": match["message"]}
+            if match["exception"]:
+                failure["kind"] = match["exception"]
+            current.setdefault("failures", []).append(failure)
+            failed += 1
+    summary = re.search(r"Failed (\d+) of", output)
+    if failed != (int(summary[1]) if summary else 0):
+        sys.exit(f"parsed {failed} failure reports, but the ROM's summary disagrees")
+    return tests
 
 
 def main():
@@ -97,17 +129,19 @@ def main():
     while True:
         command, report = run_rom(args, skips)
         output = report["is_viewer"]["output"]
-        running = re.findall(r"^Running (.*)\.\.\.$", output, re.M)
+        started = re.findall(r"^(Running|Skipping) (.*)\.\.\.$", output, re.M)
         print(
             f"round {len(skips) + 1}: {len(report['fields'])} requests, "
-            f"{len(running)} tests run, halt {report['halt']}",
+            f"{len(started)} tests started or skipped, halt {report['halt']}",
             flush=True,
         )
         if report["is_viewer"]["output_found"]:
             break
-        if not running or running[-1] in skips:
+        # A stop after a skipped test, or before any test, is outside every
+        # test, so charging it to an earlier test would be wrong.
+        if not started or started[-1][0] != "Running":
             sys.exit("the stop cannot be attributed to a test")
-        skips[running[-1]] = describe(report, args.fields)
+        skips[started[-1][1]] = describe(report, args.fields)
 
     summary = re.search(r"^Finished in .*$", output, re.M)[0]
     patch = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skip.patch")
