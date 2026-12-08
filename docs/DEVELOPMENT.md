@@ -353,11 +353,10 @@ mutation alone does not block independent implementation; preserve an observable
 claim and check for overlapping work through available issue/PR state. Never
 evade a denied action or claim an unfinished update succeeded.
 
-Independent high-effort review, required CI, and guarded merge still apply. A
-runner unable to obtain the required reviewer prepares the exact candidate for a
-capable review session and leaves merge pending; self-review and CI are not
-substitutes. Record requested and reported settings under the existing review
-policy. Use the existing coordination and cleanup rules across local/cloud work.
+The [review](#independent-review), [CI and merge](#ci-and-merge-contract), and
+[runner lifecycle](#continuous-runner-lifecycle) rules apply across local and
+cloud work. A runner without the required review capability prepares the exact
+candidate for a capable session and leaves merge pending.
 
 ## Work tracking and integration
 
@@ -529,71 +528,75 @@ the existing independent review route; explain their effect and preserve the
 
 ## Independent review
 
-Every substantive PR authored or materially modified by an agent must receive
-review from a **fresh, independent, non-writing subagent at high reasoning effort
-before merge**. The reviewer must not have helped design or implement the
-candidate. The implementation owner retains integration, CI waits, issue updates,
-and delivery; the reviewer reports findings and ends.
+Substantive changes require independent, non-writing technical review before
+merge. Choose a competent reviewer who took no part in design or implementation.
+For agent-authored or materially agent-modified PRs, use a fresh reviewer session.
+The reviewer reports the assessment. The implementation owner handles repairs,
+integration, CI, issue status, delivery, and cleanup.
 
-**Scope.** Consequences determine whether review is required. Machine behavior,
-state ownership, unsafe/FFI code, executable memory, persistence, permissions,
-source/save preservation, native integration, normative policy, and validation or
-merge authority require independent review. Only clearly inert prose corrections
-or mechanical formatting with no material behavior/trust/policy consequence may
-use delivering-agent review plus applicable CI; explain that exception in the PR.
-Consequential human-authored changes also need independent technical review.
+The implementation owner chooses review depth from the actual consequences and
+uncertainty. File paths, diff size, and change categories alone do not decide it.
+Favor deeper review when uncertainty is material. Reviewers must flag unexpected
+risk and escalate to the required depth before the affected change can pass review.
 
-**Native effort setting.** Choose an available coding/review model within existing
-account/provider/spending limits. Explicitly select `high` through the client's
-native reasoning/effort setting, such as a subagent launch parameter
-`effort: high`; that native setting is the selected effort. Inherited effort
-qualifies only when the client reports it as high; a model name or a prompt to
-think harder is insufficient. Record requested model/effort and reported effective
-settings. If the client accepts the request without reporting effective settings,
-record them as unreported. When `high` was explicitly selected natively, record an
-effort value on a scale the client does not map to its named levels (for example
-a numeric `reasoning_effort` seen in the reviewer's context) verbatim, marked
-"scale not mapped". It neither establishes nor disproves the effective level, is
-not a lower selected effort, and does not block review; it never qualifies
-inherited or unselected effort. A named level below `high`, reported by the client
-or seen in the reviewer's context, blocks review; relaunch at high. If delegation
-or required effort is unavailable, finish useful work and checks, record the
-review blocker, and keep the PR unmerged until a supported review session
-supplies it. Do not silently substitute self-review/lower effort.
+- **Low risk.** Delivering-agent review and applicable CI suffice for demonstrably
+  inert changes such as typo fixes and mechanical formatting. Explain why the
+  change has no material behavioral, contract, or policy consequence in the PR.
+- **Moderate risk.** Independent medium-effort review suffices when the impact and
+  uncertainty are limited, as with routine frontend work, isolated tools,
+  straightforward refactors, or low-risk dependency updates.
+- **High risk.** Independent high-effort review is the default for consequential
+  guest behavior, CPU/RSP execution, timing, memory, graphics correctness, JIT,
+  serialization, save states, unsafe Rust, FFI, security, validation integrity,
+  architectural contracts, normative policy, and review or merge authority.
+- **Exceptional risk.** Consider additional independent or specialist review when complexity,
+  conflicting evidence, architectural consequences, or remaining uncertainty
+  warrant it.
 
-**Packet.** Supply the owning issue/acceptance criteria, exact candidate commit,
-target base, complete diff, relevant contracts, consequential decisions, checks
-actually run/results, and known limitations or skipped checks. Let the reviewer
-inspect additional source. The reviewer identifies examined scope, concrete
-findings with paths or reproductions, unresolved acceptance questions, and an
-outcome. A missing or empty review is not a pass.
+Choose reviewers by competence, availability, risk, and cost within existing
+account and spending limits. A different model or provider can add value for
+difficult hardware behavior, architectural decisions, conflicting evidence,
+or suspected correlated errors.
 
-**Evidence inspection.** Review the actual diff and relevant sources/results, not
-only the author's summary or another agent's approval. Check the provenance of
-consequential expectations and inspect changes to assertions, fixtures, comparison
-tolerances, check selection, error handling, and fallback paths. Look for a concrete
-counterexample to the claimed contract. Reuse applicable evidence; request focused
-reproduction when a material claim cannot be substantiated. Reviewer agreement is
-not a substitute for missing hardware or runtime evidence.
+**Native effort.** Select the appropriate native setting or launch parameter when
+available. Inherited effort qualifies only when the client reports a level that
+meets the requirement. A model name or a prompt to think harder cannot establish
+effort. If the effective setting is unavailable, record it as unreported. If the
+client exposes a value on an unmapped scale, record it verbatim as “scale not
+mapped” without inferring a level. A confirmed appropriate native selection can
+qualify with either reporting gap. A known effective level below the requirement
+blocks merge, including a reported value the client maps to a lower level. If the
+required reviewer or effort is unavailable, finish useful work and checks, record
+the blocker, and keep merge pending until a qualifying review is available.
 
-**Repair and reassessment.** Repair confirmed correctness, safety, data-loss,
-compatibility, and acceptance defects, or supply evidence refuting them. Return
-the repair delta and affected interactions to the same reviewer where practical,
-retaining high effort; otherwise provide a fresh reviewer the updated packet.
-Resolve material acceptance questions before merge. Cosmetic preferences and
-unrelated improvements are advisory. No reviewer-count, score, or review-round
-quota applies; continue only while findings or changed boundaries need assessment.
+**Technical assessment.** Give the reviewer the owning issue or acceptance
+criteria, exact candidate and base, diff, relevant contracts and decisions,
+available checks and their results, and known gaps. Keep the packet proportional
+and let the reviewer inspect further source. Examine the actual changes and
+evidence. Look for concrete defects, counterexamples, and unsupported assumptions,
+and independently derive consequential expected results. Inspect changes
+to assertions, fixtures, comparison tolerances, check selection, error handling,
+and fallback paths. Reuse applicable evidence and request focused reproduction
+where a material claim lacks support. The review states the scope examined,
+findings with paths or reproductions, unresolved acceptance questions, and the
+outcome. Reasoning effort guides the depth. A review qualifies through substantive
+assessment, and required hardware or runtime evidence must stand on its own.
 
-**PR record.** Record reviewer identity/model, requested high effort (the native
-setting or launch parameter), effective settings verbatim or unreported, exact
-reviewed commit, findings/repairs, and final outcome. Confirm the reviewer did
-not change the candidate head/worktree. Material later changes need reassessment of the delta and interactions on the new head. Identify
-harmless amendments and explain why prior review still applies. Keep the final
-head steady during checks and merge against its exact SHA.
+**Repair and reassessment.** Resolve material correctness, safety, compatibility,
+data-loss, architectural, acceptance, and maintainability findings before merge,
+by repair or evidence that addresses the concern. Preferences, cosmetic changes,
+speculative enhancements, and unrelated opportunities are advisory. Reassess the
+repair delta and affected interactions on the new candidate at the required effort,
+with the same reviewer where practical. Broaden reassessment when a change
+invalidates earlier findings or assumptions. Preserve valid review for
+demonstrably harmless amendments and record why it still applies. Continue review
+while material questions or changed boundaries need assessment.
 
-This is a contributor requirement. GitHub's `Required` check does not attest that
-independent review occurred or which reasoning setting ran. Do not add a
-self-approval quota, general receipt framework, or separate paid review service.
+**PR record.** Record the accepted policy base, exact reviewed candidate and
+target base, reviewer identity/model, requested native effort, reported effective
+settings, findings and repairs, and outcome. Confirm the reviewer left the
+candidate head and worktree unchanged. The PR record supplies the independent
+review evidence. GitHub's `Required` check supplies CI evidence.
 
 ## CI and merge contract
 
@@ -619,10 +622,11 @@ and manual dispatch. In order, it:
    cache (`Swatinem/rust-cache`). The cache holds compiled dependencies, including
    SDL, keyed by `Cargo.lock`, toolchain and Cargo environment. Workspace crates
    always rebuild. Only `main` runs save it; PRs restore it;
-4. runs `cargo fmt --check`, workspace Clippy with `-D warnings`, and the headless
-   build;
+4. runs `cargo fmt --check`, Clippy with `-D warnings` for the workspace and
+   `pinch64-host` with the `rdp` feature, and the headless build;
 5. runs the workspace tests, then the `pinch64-rdp` fixtures with imported and with
-   mirrored RDRAM. The `test` profile uses `opt-level = 1` in CI
+   mirrored RDRAM, and the host cartridge sessions with `rdp`. The `test` profile
+   uses `opt-level = 1` in CI
    (`CARGO_PROFILE_TEST_OPT_LEVEL`). Rust debug assertions and overflow checks
    stay on; the C and C++ code built for the tests (SDL, paraLLEl-RDP) is
    optimized too, and SDL's own C assertions are off in that build;
@@ -651,16 +655,20 @@ Changed source, dependencies, workflows, or generated inputs require affected
 checks on the repaired head. Investigate repeated failures instead of retrying
 until green. Use existing step timings before adding caches, sharding, or services.
 
-Main safeguards require a PR, resolved review threads, the stable `Required` check
-from GitHub Actions, and protection from deletion/force pushes, with no bypass
-actors and no approval count. Avoid mandatory rebases after unrelated merges.
-Merging is squash-only; the PR title and description become the commit message,
-so keep both accurate. Refresh for conflicts and relevant interactions, then merge
-with an expected-head constraint. An auto-merge/queue request is not a completed
-merge. Merged head branches are deleted automatically. Verify actual repository
-rules and results rather than inferring enforcement from this document. Review,
-CI, feature acceptance, and release qualification remain distinct; native/gameplay
-gaps stay on the issue in Verification.
+Verify the active `main` protections and PR results. They require a PR, resolved
+review threads, the stable `Required` check from GitHub Actions, and protection
+from deletion and force pushes, with no bypass actors or general approval count.
+Once review and verification pass and material findings and applicable threads
+are resolved, the implementation owner can merge autonomously. Refresh the target
+and reassess conflicts or relevant interactions. Reuse applicable review and
+verification across unrelated base advances. Keep the candidate steady through
+`Required` and squash-merge against its exact head (for example,
+`gh pr merge <number> --squash --match-head-commit <sha>`).
+The PR title and description become the default squash message. Confirm the actual
+merge and apply the [post-merge checks and cleanup](#complete-a-merged-pr).
+Merged head branches are deleted automatically. Merge readiness, feature acceptance,
+and release qualification each require their own evidence. Keep outstanding
+native/gameplay acceptance on the issue in Verification.
 
 Use standard public-repository hosted runners within the included allowance or
 already authorized local capacity. Never attach a self-hosted or personal machine
@@ -713,21 +721,23 @@ separate paths alone do not establish exclusive ownership.
 
 Delegate independent tasks with an objective, acceptance criteria, relevant
 contracts/context, explicit file ownership, and a completion condition. Identify
-read-only work. The implementation owner orders shared mutations and assesses the
-combined diff. Required independent reviewers still receive the complete packet
-and native high effort. Workers return findings/changes, checks, and blockers.
+read-only work. The implementation owner orders shared mutations, assesses the
+combined diff, and owns delivery. Workers return changes or findings, checks,
+and blockers.
 
 Independent runners also check existing claims and open PRs before starting. Agree
 one integration owner for overlapping interfaces, shared manifests, or generated
-inputs; an In progress label or separate worktree alone does not prevent overlap.
-Coordinate or choose independent work when ownership conflicts. Verify worker
-outputs against the integrated candidate before using them as completion evidence.
+inputs. Coordinate or choose independent work when ownership conflicts. Verify
+worker outputs against the integrated candidate before using them as completion
+evidence.
 
-Use completion notifications and interruptible waits; continue useful independent
-work while a worker runs. Avoid repeated status polling that cannot change a
-decision. Coordinate expensive shared validation to avoid duplicating unchanged
-suites. Record the input/commit of reused evidence and reassess affected checks
-after integration. A side question does not cancel the active task.
+Run independent review and applicable CI concurrently on a stable candidate when
+practical. Use completion notifications and interruptible waits. Implementation
+owners can progress ready, unrelated work in isolated branches or worktrees while
+review and CI run. Keep active work within coordination and verification capacity.
+Reuse current context and evidence, recording tested inputs and reassessing
+affected interactions after integration. Avoid polling or repeating expensive
+checks when the result cannot change a decision.
 
 ### Complete a merged PR
 
@@ -778,6 +788,15 @@ verification/cleanup; do not re-merge it. A closed unmerged PR does not authoriz
 discarding recoverable work. Already removed owned resources count as completed
 cleanup, not proof of merge. Preserve uncertain resources, identify blockers, and
 continue unrelated work in a clean worktree when safe.
+
+## Improve the workflow from existing evidence
+
+Use existing PRs, issues, review records, and CI timings when a workflow problem
+warrants revisiting the policy. Consider lead time, review latency and cost or token
+use, agent idle time, repeated work, defects caught before merge, regressions after
+merge, rework, integration failures, and accepted milestone progress where the
+records support those conclusions. Leave unmeasured effects uncertain and add
+instrumentation only for a concrete, substantial need.
 
 ## Research behind the agent workflow
 
