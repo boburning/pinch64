@@ -98,7 +98,7 @@ pub struct Machine {
 
 impl Machine {
     pub(crate) const M0_RAM_BYTES: usize = 0x4000;
-    pub(crate) const M1_RAM_BYTES: usize = 4 * 1024 * 1024;
+    pub(crate) const BASE_RDRAM_BYTES: usize = 4 * 1024 * 1024;
 
     /// Create the direct-test reset state at the supplied entry PC.
     pub fn new(entry: VirtualAddress) -> Self {
@@ -115,7 +115,7 @@ impl Machine {
             },
             hi_lo: HiLo::default(),
             ram: vec![0; ram_bytes].into_boxed_slice(),
-            devices: (ram_bytes == Self::M1_RAM_BYTES).then(crate::m1::Devices::default),
+            devices: None,
             cop0: None,
             cartridge: None,
             rsp: None,

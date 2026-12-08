@@ -468,3 +468,59 @@ fn signed_branch_uses_the_full_register_width() {
     );
     assert_eq!(machine.observe_cpu().register(2), Some(42));
 }
+
+fn check_immediate(instruction: u32, source: u64, destination: u8, expected: u64) {
+    let program = encode(&[
+        0x3c08_a000, // lui r8, $a000
+        0xdd01_1010, // ld r1, $1010(r8)
+        0x3403_ffff, // ori r3, zero, $ffff (sentinel for a false comparison)
+        instruction,
+        (source >> 32) as u32,
+        source as u32,
+    ]);
+    let mut machine = Machine::load_test_program(LOAD, ENTRY, &program).unwrap();
+    assert_eq!(
+        machine.run(request(Some(VirtualAddress(ENTRY.0 + 16)), 4)),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 4
+        },
+        "instruction {instruction:#010x}, source {source:#018x}"
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(
+        cpu.register(destination),
+        Some(expected),
+        "instruction {instruction:#010x}, source {source:#018x}"
+    );
+    assert_eq!(cpu.register(0), Some(0));
+    if destination != 1 {
+        assert_eq!(cpu.register(1), Some(source));
+    }
+}
+
+#[test]
+fn signed_immediate_comparison_uses_the_full_source_and_signed_constant() {
+    // NEC VR4300 User's Manual, p. 506. The signed minimum is below zero
+    // even with zero low word. -32768 equals the sign-extended immediate.
+    check_immediate(0x2823_0000, 0x8000_0000_0000_0000, 3, 1);
+    check_immediate(0x2823_8000, 0xffff_ffff_ffff_8000, 3, 0);
+    check_immediate(0x2823_ffff, 0x7fff_ffff_ffff_ffff, 3, 0);
+}
+
+#[test]
+fn unsigned_immediate_comparison_sign_extends_before_comparing() {
+    // NEC VR4300 User's Manual, p. 507. -1 denotes the unsigned maximum,
+    // while 0x7fff remains small and a value with bit 63 set remains large.
+    check_immediate(0x2c23_ffff, 0x8000_0000_0000_0000, 3, 1);
+    check_immediate(0x2c23_ffff, u64::MAX, 3, 0);
+    check_immediate(0x2c23_7fff, 0x0000_0001_0000_0000, 3, 0);
+    check_immediate(0x2c20_ffff, 0, 0, 0); // Destination is zero.
+}
+
+#[test]
+fn xor_immediate_zero_extends_and_allows_destination_to_alias_source() {
+    // NEC VR4300 User's Manual, p. 543. Only the selected low bits toggle.
+    check_immediate(0x3823_80ff, 0x89ab_cdef_1234_ffff, 3, 0x89ab_cdef_1234_7f00);
+    check_immediate(0x3821_ffff, 0x8000_0000_0000_00ff, 1, 0x8000_0000_0000_ff00);
+}

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    Access, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+    Access, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, TlbFault,
+    VirtualAddress,
 };
 
 const ENTRY: u64 = 0xffff_ffff_a000_0000;
@@ -175,12 +176,24 @@ fn indexed_read_and_probe_use_the_saved_page_mask_and_combined_global_bit() {
 }
 
 #[test]
-fn uncovered_translation_stops_before_memory_effects() {
-    for (lo1, asid, word, access) in [
-        (0xd6, 0x52, 0x8ca2_0000, Access::Load),  // ASID mismatch
-        (0xd4, 0x31, 0x8ca2_0000, Access::Load),  // invalid page
-        (0xd2, 0x31, 0xaca0_0000, Access::Store), // write protected
-        (0xde, 0x31, 0x8ca2_0000, Access::Load),  // C=3 cached
+fn translation_checks_asid_and_page_permissions_before_bus_access() {
+    for (lo1, asid, word, access, fault) in [
+        (0xd6, 0x52, 0x8ca2_0000, Access::Load, Some(TlbFault::Miss)),
+        (
+            0xd4,
+            0x31,
+            0x8ca2_0000,
+            Access::Load,
+            Some(TlbFault::Invalid),
+        ),
+        (
+            0xd2,
+            0x31,
+            0xaca0_0000,
+            Access::Store,
+            Some(TlbFault::Modification),
+        ),
+        (0xde, 0x31, 0x8ca2_0000, Access::Load, None), // C=3 cached
     ] {
         let mut program = Vec::new();
         write_pair(&mut program, 31, 0, 0x0040_2031, 0x96, lo1);
@@ -193,18 +206,26 @@ fn uncovered_translation_stops_before_memory_effects() {
             run(&mut machine, Some(ENTRY + setup * 4), setup).retired,
             setup
         );
-        let before = machine.state_digest();
+        let digest = machine.state_digest();
+        let cpu = machine.observe_cpu();
+        let address = VirtualAddress(ODD);
+        let exit = match fault {
+            Some(fault) => ExecutionExit::TlbFaultDelivered {
+                address,
+                access,
+                fault,
+            },
+            None => ExecutionExit::UnsupportedAddress { address, access },
+        };
+        assert_eq!(run(&mut machine, None, 1), RunReport { exit, retired: 0 });
+        assert_eq!(machine.observe_cpu().registers(), cpu.registers());
         assert_eq!(
-            run(&mut machine, None, 1),
-            RunReport {
-                exit: ExecutionExit::UnsupportedAddress {
-                    address: VirtualAddress(ODD),
-                    access,
-                },
-                retired: 0,
-            }
+            machine.observe_word(PhysicalAddress(0x3000)),
+            Some(0x8142_5364)
         );
-        assert_eq!(machine.state_digest(), before);
+        if fault.is_none() {
+            assert_eq!(machine.state_digest(), digest);
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{GuestTime, VirtualAddress, tlb::Tlb};
+use crate::{Access, CpuObservation, GuestTime, TlbFault, VirtualAddress, tlb::Tlb};
 
 /// COP0 register subset for the 32-bit kernel test profile.
 #[derive(Clone, Copy)]
@@ -14,6 +14,8 @@ pub(crate) struct Cop0 {
     pub(crate) watch_lo: u32,
     pub(crate) watch_hi: u8,
     pub(crate) tlb: Tlb,
+    pub(crate) context: u64,
+    pub(crate) xcontext: u64,
 }
 
 impl Default for Cop0 {
@@ -28,17 +30,24 @@ impl Default for Cop0 {
             watch_lo: 0,
             watch_hi: 0,
             tlb: Tlb::default(),
+            context: 0,
+            xcontext: 0,
         }
     }
 }
 
 impl Cop0 {
     pub(crate) const GENERAL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0180);
+    const REFILL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0000);
+    const IE: u32 = 1;
     const EXL: u32 = 1 << 1;
+    const INTERRUPT_MASK: u32 = 0xff << 8;
     const SOFTWARE_PENDING: u32 = 3 << 8;
     const TIMER_PENDING: u32 = 1 << 15;
     const BD: u32 = 1 << 31;
     const EXC_CODE: u32 = 0x1f << 2;
+    const CONTEXT_PTE_BASE: u64 = !0x007f_ffff;
+    const XCONTEXT_PTE_BASE: u64 = !0x0000_0001_ffff_ffff;
 
     fn count_ticks(time: GuestTime) -> u32 {
         // One nominal PClock per retirement in the kernel test profile.
@@ -51,6 +60,7 @@ impl Cop0 {
 
     pub(crate) fn read_word(&self, register: u32, time: GuestTime) -> Option<u32> {
         match register {
+            4 => Some(self.context as u32),
             8 => Some(self.bad_vaddr.0 as u32),
             9 => Some(self.count(time)),
             11 => Some(self.compare),
@@ -59,6 +69,7 @@ impl Cop0 {
             14 => Some(self.epc.0 as u32),
             18 => Some(self.watch_lo),
             19 => Some(u32::from(self.watch_hi)),
+            20 => Some(self.xcontext as u32),
             _ => self.tlb.read_word(register),
         }
     }
@@ -66,10 +77,14 @@ impl Cop0 {
     pub(crate) fn write_word(&mut self, register: u32, source: u64, time: GuestTime) -> bool {
         let value = source as u32;
         match register {
+            4 | 20 => return self.write_doubleword(register, source),
             9 => self.count_offset = value.wrapping_sub(Self::count_ticks(time)),
             11 => {
                 self.compare = value;
                 self.cause &= !Self::TIMER_PENDING;
+            }
+            12 if value & !(Self::IE | Self::EXL | Self::INTERRUPT_MASK) == 0 => {
+                self.status = value;
             }
             13 => {
                 self.cause =
@@ -80,6 +95,38 @@ impl Cop0 {
             18 if value & 3 == 0 => self.watch_lo = value & !7,
             19 => self.watch_hi = value as u8 & 0xf,
             _ => return self.tlb.write_word(register, source),
+        }
+        true
+    }
+
+    pub(crate) fn interrupt_ready(&self) -> bool {
+        // The direct test profile holds ERL clear.
+        self.status & (Self::IE | Self::EXL) == Self::IE
+            && self.status & self.cause & Self::INTERRUPT_MASK != 0
+    }
+
+    pub(crate) fn read_doubleword(&self, register: u32) -> Option<u64> {
+        match register {
+            4 => Some(self.context),
+            8 => Some(self.bad_vaddr.0),
+            10 => Some(self.tlb.entry_hi()),
+            20 => Some(self.xcontext),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn write_doubleword(&mut self, register: u32, source: u64) -> bool {
+        match register {
+            4 => {
+                self.context =
+                    (self.context & !Self::CONTEXT_PTE_BASE) | (source & Self::CONTEXT_PTE_BASE);
+            }
+            10 => return self.tlb.write_word(register, source),
+            20 => {
+                self.xcontext =
+                    (self.xcontext & !Self::XCONTEXT_PTE_BASE) | (source & Self::XCONTEXT_PTE_BASE);
+            }
+            _ => return false,
         }
         true
     }
@@ -104,11 +151,34 @@ impl Cop0 {
         self.bad_vaddr = address;
     }
 
-    pub(crate) fn enter_arithmetic_overflow(&mut self, cpu: &crate::CpuObservation) {
-        self.enter_general_exception(cpu, 12);
+    pub(crate) fn enter_tlb_fault(
+        &mut self,
+        cpu: &CpuObservation,
+        address: VirtualAddress,
+        access: Access,
+        fault: TlbFault,
+    ) -> VirtualAddress {
+        let vector = if fault == TlbFault::Miss && self.status & Self::EXL == 0 {
+            Self::REFILL_VECTOR
+        } else {
+            Self::GENERAL_VECTOR
+        };
+        let code = match (fault, access) {
+            (TlbFault::Modification, _) => 1,
+            (_, Access::Store) => 3,
+            (_, Access::Load | Access::Fetch) => 2,
+        };
+        self.enter_general_exception(cpu, code);
+        self.bad_vaddr = address;
+        self.tlb.record_fault_address(address);
+        self.context = (self.context & Self::CONTEXT_PTE_BASE) | ((address.0 & 0xffff_e000) >> 9);
+        let region = (address.0 >> 62) << 31;
+        let bad_vpn2 = (address.0 & 0xff_ffff_e000) >> 9;
+        self.xcontext = (self.xcontext & Self::XCONTEXT_PTE_BASE) | region | bad_vpn2;
+        vector
     }
 
-    fn enter_general_exception(&mut self, cpu: &crate::CpuObservation, code: u32) {
+    pub(crate) fn enter_general_exception(&mut self, cpu: &crate::CpuObservation, code: u32) {
         if self.status & Self::EXL == 0 {
             self.epc = cpu.delay_slot.map_or(cpu.pc, |slot| slot.branch_pc);
             self.cause = (self.cause & !Self::BD) | (u32::from(cpu.delay_slot.is_some()) << 31);

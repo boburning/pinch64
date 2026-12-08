@@ -203,6 +203,9 @@ pub fn classify_exit(exit: ExecutionExit) -> Outcome {
         ExecutionExit::BudgetExhausted => Outcome::TimedOut,
         ExecutionExit::AddressError { .. }
         | ExecutionExit::AddressErrorDelivered { .. }
+        | ExecutionExit::TlbFaultDelivered { .. }
+        | ExecutionExit::SoftwareExceptionDelivered { .. }
+        | ExecutionExit::InterruptDelivered
         | ExecutionExit::ArithmeticOverflowDelivered => Outcome::Fail,
         ExecutionExit::UnsupportedInstruction { .. }
         | ExecutionExit::UnsupportedAddress { .. }
@@ -238,6 +241,19 @@ fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
             Some(format!("{access:?} at {}", hex64(address.0))),
         ),
         ExecutionExit::ArithmeticOverflowDelivered => ("arithmetic_overflow_delivered", None),
+        ExecutionExit::InterruptDelivered => ("interrupt_delivered", None),
+        ExecutionExit::SoftwareExceptionDelivered { exception } => (
+            "software_exception_delivered",
+            Some(format!("{exception:?}")),
+        ),
+        ExecutionExit::TlbFaultDelivered {
+            address,
+            access,
+            fault,
+        } => (
+            "tlb_fault_delivered",
+            Some(format!("{fault:?}, {access:?} at {}", hex64(address.0))),
+        ),
         ExecutionExit::UnknownTarget => ("unknown_target", None),
         ExecutionExit::RejectedAssumption => ("rejected_assumption", None),
     }
@@ -444,6 +460,8 @@ impl Execution {
                 ExecutionExit::AddressError { .. }
                     | ExecutionExit::AddressErrorDelivered { .. }
                     | ExecutionExit::ArithmeticOverflowDelivered
+                    | ExecutionExit::TlbFaultDelivered { .. }
+                    | ExecutionExit::SoftwareExceptionDelivered { .. }
                     | ExecutionExit::UnsupportedInstruction { .. }
                     | ExecutionExit::UnsupportedAddress { .. }
                     | ExecutionExit::UnknownTarget

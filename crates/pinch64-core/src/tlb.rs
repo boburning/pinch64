@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{Access, PhysicalAddress, VirtualAddress};
+use crate::{Access, PhysicalAddress, TlbFault, VirtualAddress};
 use sha2::{Digest, Sha256};
 
 // NEC VR4300 §5.3–5.4 and nemu64-test's CP0 masking cases.
@@ -13,6 +13,12 @@ const INDEX: u32 = 0x8000_003f;
 const GLOBAL: u32 = 1;
 const VALID: u32 = 2;
 const DIRTY: u32 = 4;
+
+pub(crate) enum Translation {
+    Mapped(PhysicalAddress),
+    Fault(TlbFault),
+    Uncovered,
+}
 
 #[derive(Clone, Copy, Default)]
 struct Entry {
@@ -46,6 +52,14 @@ pub(crate) struct Tlb {
 }
 
 impl Tlb {
+    pub(crate) fn entry_hi(&self) -> u64 {
+        self.staging.hi
+    }
+
+    pub(crate) fn record_fault_address(&mut self, address: VirtualAddress) {
+        self.staging.hi = (address.0 & ENTRY_HI_VPN) | (self.staging.hi & ASID);
+    }
+
     pub(crate) fn read_word(&self, register: u32) -> Option<u32> {
         match register {
             0 => Some(self.index),
@@ -122,27 +136,32 @@ impl Tlb {
         Ok(first)
     }
 
-    pub(crate) fn translate(
-        &self,
-        address: VirtualAddress,
-        access: Access,
-    ) -> Option<PhysicalAddress> {
+    pub(crate) fn translate(&self, address: VirtualAddress, access: Access) -> Translation {
         if address.0 != address.0 as i32 as i64 as u64 {
-            return None; // Only sign-extended 32-bit virtual addresses are covered.
+            return Translation::Uncovered;
         }
         let tag = (address.0 & ENTRY_HI_VPN) | (self.staging.hi & ASID);
-        let (_, entry) = self.lookup(tag).ok().flatten()?;
+        let entry = match self.lookup(tag) {
+            Ok(Some((_, entry))) => entry,
+            Ok(None) => return Translation::Fault(TlbFault::Miss),
+            Err(()) => return Translation::Uncovered,
+        };
         let page_size = (entry.page_mask | 0x1fff).div_ceil(2);
         let virtual_word = address.0 as u32;
         let odd = usize::from(virtual_word & page_size != 0);
         let lo = entry.lo[odd];
-        let uncached = (lo >> 3) & 7 == 2;
-        if lo & VALID == 0 || !uncached || (access == Access::Store && lo & DIRTY == 0) {
-            return None;
+        if lo & VALID == 0 {
+            return Translation::Fault(TlbFault::Invalid);
+        }
+        if access == Access::Store && lo & DIRTY == 0 {
+            return Translation::Fault(TlbFault::Modification);
+        }
+        if (lo >> 3) & 7 != 2 {
+            return Translation::Uncovered;
         }
         let offset_mask = page_size - 1;
         let physical_base = ((lo >> 6) << 12) & !offset_mask;
-        Some(PhysicalAddress(
+        Translation::Mapped(PhysicalAddress(
             physical_base | (virtual_word & offset_mask),
         ))
     }

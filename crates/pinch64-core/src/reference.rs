@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::cop0::Cop0;
-use crate::{Access, DelaySlot, ExecutionExit, Machine, RunReport, RunRequest, VirtualAddress};
+use crate::tlb::Translation;
+use crate::{
+    Access, DelaySlot, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
+    SoftwareException, VirtualAddress,
+};
 use std::ops::Range;
 
 enum InstructionFlow {
     Sequential,
     Delayed(DelaySlot),
     Redirect(VirtualAddress),
-    ArithmeticOverflow,
+    GeneralException { code: u32, exit: ExecutionExit },
 }
 
 impl Machine {
@@ -19,6 +23,17 @@ impl Machine {
             let retired = self.cpu.time.retired() - start;
             if let Some(exit) = request.boundary(&self.cpu, retired) {
                 return RunReport { exit, retired };
+            }
+            if let Some(cop0) = self.cop0.as_mut()
+                && cop0.interrupt_ready()
+            {
+                cop0.enter_general_exception(&self.cpu, 0);
+                self.cpu.pc = Cop0::GENERAL_VECTOR;
+                self.cpu.delay_slot = None;
+                return RunReport {
+                    exit: ExecutionExit::InterruptDelivered,
+                    retired,
+                };
             }
             if let Err(exit) = self.step() {
                 let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
@@ -53,14 +68,14 @@ impl Machine {
             }
             InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
             InstructionFlow::Redirect(target) => (target, None),
-            InstructionFlow::ArithmeticOverflow => {
+            InstructionFlow::GeneralException { code, exit } => {
                 self.cop0
                     .as_mut()
-                    .expect("overflow instructions require COP0")
-                    .enter_arithmetic_overflow(&self.cpu);
+                    .expect("exception instructions require COP0")
+                    .enter_general_exception(&self.cpu, code);
                 self.cpu.pc = Cop0::GENERAL_VECTOR;
                 self.cpu.delay_slot = None;
-                return Err(ExecutionExit::ArithmeticOverflowDelivered);
+                return Err(exit);
             }
         };
         self.cpu.pc = pc;
@@ -91,6 +106,9 @@ impl Machine {
         let value = match opcode {
             0 => {
                 return self.special(instruction, rs, base, target);
+            }
+            0x01 if matches!(rt, 8..=12 | 14) && self.cop0.is_some() => {
+                return Ok(Self::conditional_trap(rt & 7, base, signed as u64));
             }
             0x01 => {
                 let taken = match rt {
@@ -138,8 +156,11 @@ impl Machine {
                 let word = word_operand(base).ok_or(unsupported)?;
                 sign_extend_word(word.wrapping_add_signed(i32::from(immediate as i16)))
             }
+            0x0a => u64::from((base as i64) < signed),
+            0x0b => u64::from(base < signed as u64),
             0x0c => base & u64::from(immediate),
             0x0d => base | u64::from(immediate),
+            0x0e => base ^ u64::from(immediate),
             0x0f if rs == 0 => sign_extend_word(u32::from(immediate) << 16),
             0x10 => return self.cop0_instruction(instruction, rt, unsupported),
             0x14 => return self.conditional_branch(base == target, true, signed, unsupported),
@@ -157,6 +178,20 @@ impl Machine {
                 return Ok(self.write_arithmetic_result(rt, value));
             }
             0x19 if self.cop0.is_some() => base.wrapping_add_signed(signed),
+            0x1a | 0x1b | 0x22 | 0x26 if self.cop0.is_some() => {
+                let width = if opcode >= 0x20 { 4 } else { 8 };
+                let left = matches!(opcode, 0x1a | 0x22);
+                let (memory, register) = self.merge_ranges(address, width, left, Access::Load)?;
+                let loads_word_sign = width == 4 && register.start == 4;
+                let mut bytes = target.to_be_bytes();
+                bytes[register].copy_from_slice(&self.ram[memory]);
+                let value = u64::from_be_bytes(bytes);
+                if loads_word_sign {
+                    sign_extend_word(value as u32)
+                } else {
+                    value
+                }
+            }
             0x20 | 0x24 => {
                 let range = self.access_range(address, 1, Access::Load)?;
                 let byte = self.ram[range.start];
@@ -186,6 +221,13 @@ impl Machine {
             0x29 => {
                 let range = self.access_range(address, 2, Access::Store)?;
                 self.ram[range].copy_from_slice(&(target as u16).to_be_bytes());
+                return Ok(InstructionFlow::Sequential);
+            }
+            0x2a | 0x2c..=0x2e if self.cop0.is_some() => {
+                let width = if matches!(opcode, 0x2a | 0x2e) { 4 } else { 8 };
+                let left = matches!(opcode, 0x2a | 0x2c);
+                let (memory, register) = self.merge_ranges(address, width, left, Access::Store)?;
+                self.ram[memory].copy_from_slice(&target.to_be_bytes()[register]);
                 return Ok(InstructionFlow::Sequential);
             }
             0x2b => {
@@ -223,8 +265,17 @@ impl Machine {
                 let value = cop0.read_word(register, self.cpu.time).ok_or(unsupported)?;
                 self.write_register(rt, sign_extend_word(value));
             }
+            0x4020_0000 => {
+                let value = cop0.read_doubleword(register).ok_or(unsupported)?;
+                self.write_register(rt, value);
+            }
             0x4080_0000 => {
                 if !cop0.write_word(register, self.cpu.gpr[rt], self.cpu.time) {
+                    return Err(unsupported);
+                }
+            }
+            0x40a0_0000 => {
+                if !cop0.write_doubleword(register, self.cpu.gpr[rt]) {
                     return Err(unsupported);
                 }
             }
@@ -279,6 +330,12 @@ impl Machine {
                 self.write_register(rd, self.cpu.pc.0.wrapping_add(8));
                 return Ok(InstructionFlow::Delayed(delay));
             }
+            0x0c if self.cop0.is_some() => {
+                return Ok(Self::software_exception(SoftwareException::Syscall));
+            }
+            0x0d if self.cop0.is_some() => {
+                return Ok(Self::software_exception(SoftwareException::Breakpoint));
+            }
             0x10..=0x13 | 0x18..=0x1f if self.cop0.is_some() => {
                 return self.hi_lo_instruction(instruction, rd, left, right, unsupported);
             }
@@ -325,6 +382,9 @@ impl Machine {
             }
             0x2d if shift == 0 && self.cop0.is_some() => left.wrapping_add(right),
             0x2f if shift == 0 && self.cop0.is_some() => left.wrapping_sub(right),
+            0x30..=0x34 | 0x36 if self.cop0.is_some() => {
+                return Ok(Self::conditional_trap((funct & 7) as usize, left, right));
+            }
             0x38 if rs == 0 => right << shift,
             0x3a if rs == 0 => right >> shift,
             0x3b if rs == 0 => ((right as i64) >> shift) as u64,
@@ -446,11 +506,43 @@ impl Machine {
             self.write_register(index, value);
             InstructionFlow::Sequential
         } else {
-            InstructionFlow::ArithmeticOverflow
+            InstructionFlow::GeneralException {
+                code: 12,
+                exit: ExecutionExit::ArithmeticOverflowDelivered,
+            }
         }
     }
 
-    fn read_word(&self, address: VirtualAddress, access: Access) -> Result<u32, ExecutionExit> {
+    fn conditional_trap(condition: usize, left: u64, right: u64) -> InstructionFlow {
+        let take = match condition {
+            0 => (left as i64) >= (right as i64),
+            1 => left >= right,
+            2 => (left as i64) < (right as i64),
+            3 => left < right,
+            4 => left == right,
+            6 => left != right,
+            _ => unreachable!("decoded trap condition"),
+        };
+        if take {
+            Self::software_exception(SoftwareException::Trap)
+        } else {
+            InstructionFlow::Sequential
+        }
+    }
+
+    fn software_exception(exception: SoftwareException) -> InstructionFlow {
+        let code = match exception {
+            SoftwareException::Syscall => 8,
+            SoftwareException::Breakpoint => 9,
+            SoftwareException::Trap => 13,
+        };
+        InstructionFlow::GeneralException {
+            code,
+            exit: ExecutionExit::SoftwareExceptionDelivered { exception },
+        }
+    }
+
+    fn read_word(&mut self, address: VirtualAddress, access: Access) -> Result<u32, ExecutionExit> {
         let physical = self.access_address(address, 4, access)?;
         if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
             let bytes = self.ram[range].try_into().expect("checked word range");
@@ -526,8 +618,33 @@ impl Machine {
         Err(ExecutionExit::UnsupportedAddress { address, access })
     }
 
+    fn merge_ranges(
+        &mut self,
+        address: VirtualAddress,
+        width: usize,
+        left: bool,
+        access: Access,
+    ) -> Result<(Range<usize>, Range<usize>), ExecutionExit> {
+        // Translate the original byte address before choosing its aligned
+        // memory lanes. COP0 needs that address if translation faults.
+        let physical = self.access_address(address, 1, access)?;
+        let offset = physical.0 as usize & (width - 1);
+        let (start, length, register_start) = if left {
+            (physical, width - offset, 8 - width)
+        } else {
+            (
+                PhysicalAddress(physical.0 - offset as u32),
+                offset + 1,
+                7 - offset,
+            )
+        };
+        let memory = Self::ram_range(self.ram.len(), start, length)
+            .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
+        Ok((memory, register_start..register_start + length))
+    }
+
     fn access_range(
-        &self,
+        &mut self,
         address: VirtualAddress,
         width: usize,
         access: Access,
@@ -538,7 +655,7 @@ impl Machine {
     }
 
     fn access_address(
-        &self,
+        &mut self,
         address: VirtualAddress,
         width: usize,
         access: Access,
@@ -546,10 +663,24 @@ impl Machine {
         if !address.0.is_multiple_of(width as u64) {
             return Err(ExecutionExit::AddressError { address, access });
         }
-        address
-            .direct_physical(self.cop0.is_some())
-            .or_else(|| self.cop0.as_ref()?.tlb.translate(address, access))
-            .ok_or(ExecutionExit::UnsupportedAddress { address, access })
+        if let Some(physical) = address.direct_physical(self.cop0.is_some()) {
+            return Ok(physical);
+        }
+        let unsupported = ExecutionExit::UnsupportedAddress { address, access };
+        let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
+        match cop0.tlb.translate(address, access) {
+            Translation::Mapped(physical) => Ok(physical),
+            Translation::Uncovered => Err(unsupported),
+            Translation::Fault(fault) => {
+                self.cpu.pc = cop0.enter_tlb_fault(&self.cpu, address, access, fault);
+                self.cpu.delay_slot = None;
+                Err(ExecutionExit::TlbFaultDelivered {
+                    address,
+                    access,
+                    fault,
+                })
+            }
+        }
     }
 }
 
