@@ -23,6 +23,7 @@ enum Action {
     },
     SoftwareException(SoftwareException),
     Sync,
+    Cop0Nop,
     ConditionalTrap {
         condition: usize,
         left: Operand,
@@ -700,6 +701,9 @@ impl IntegerOp {
                 if let Some(operation) = TlbOperation::decode(operation) {
                     return Some(Self(Action::Tlb(operation)));
                 }
+                if Cop0::control_nop(word) || (word & 0x0200_0000 != 0 && operation != Cop0::RFE) {
+                    return Some(Self(Action::Cop0Nop));
+                }
                 return Some(Self(Action::MoveCop0 {
                     gpr: rt,
                     transfer: Cop0Move::decode(word)?,
@@ -828,7 +832,7 @@ impl IntegerOp {
                 value: operation.evaluate(left.evaluate(registers), right.evaluate(registers)),
             },
             Action::SoftwareException(exception) => IntegerEffect::SoftwareException(exception),
-            Action::Sync => IntegerEffect::Sequential,
+            Action::Sync | Action::Cop0Nop => IntegerEffect::Sequential,
             Action::ConditionalTrap {
                 condition,
                 left,
