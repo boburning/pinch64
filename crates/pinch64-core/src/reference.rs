@@ -370,6 +370,21 @@ impl Machine {
                     });
                 }
             }
+            _ if matches!(
+                instruction & 0xffe0_003f,
+                0x4600_0000 | 0x4600_0001 | 0x4620_0000 | 0x4620_0001
+            ) =>
+            {
+                let fd = ((instruction >> 6) & 31) as usize;
+                let single = instruction & 0x0020_0000 == 0;
+                let subtract = instruction & 1 != 0;
+                if self.cop1.add_sub(fd, fs, rt, full, single, subtract) {
+                    return Ok(InstructionFlow::GeneralException {
+                        code: 15,
+                        exit: ExecutionExit::FloatingPointExceptionDelivered,
+                    });
+                }
+            }
             _ => return Err(unsupported),
         }
         Ok(InstructionFlow::Sequential)

@@ -491,7 +491,7 @@ exception status are C globals in the evaluated build. `THREAD_LOCAL`
 can make those fields thread-local, which still shares state between guest
 machines on the same thread. A runtime integration would need to set the
 controls and reset/capture status for every call with explicit ownership.
-Neither helper enters Pinch64's dependency graph at this stage.
+Neither helper entered Pinch64's dependency graph during this evaluation.
 
 Evaluated inputs on Linux x86_64:
 
@@ -575,6 +575,28 @@ Hardware measurements remain outstanding.
   takes a guest exception. E has no enable or sticky flag. Include the raw
   FPR and control bits in guest snapshots when their implementation arrives.
 
+
+### First COP1 numerical runtime use
+
+The binary32 and binary64 ADD/SUB paths adopt the evaluated
+`rustc_apfloat` 0.2.3+llvm-462a31f5a5ab in `pinch64-core`. They use
+`Single`, `Double`, `Quad`, the `Float`/conversion interfaces, and
+per-call `Round` and `Status`. The Apache-2.0 with LLVM exception
+crate uses no native compiler input. Its Rust build script validates
+source revision metadata. SoftFloat remains an external comparator.
+
+The guest supplies operand classification, NaN results, rounding mode,
+exception mapping and denormal flush rules. APFloat matches SoftFloat
+result bits in all 48 directed overflow-boundary probes, but reports
+only Inexact for eight cases that saturate to the largest finite
+result and require Overflow. The saturation path checks the same sum
+after exact promotion to the upstream Quad type. Its wider exponent
+range retains the target limit. Toward-zero rounding cannot carry a
+result across the exactly representable limit. The corrected status
+matches all 48 SoftFloat probes, including cases below the limit.
+This extra operation runs only when APFloat reported Inexact and
+returned the largest finite magnitude. See the scoped evidence in
+[M2-01](https://github.com/boburning/pinch64/issues/26#issuecomment-7501599587).
 
 ### IPL2 bootcode checksum
 

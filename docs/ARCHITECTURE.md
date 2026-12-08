@@ -256,7 +256,7 @@ branches. See the NEC VR4300 BC1F/BC1T and likely instruction definitions.
 COP1 opcode dispatch with CU1 clear delivers Cause.CpU and CE=1 through
 the general vector. It follows the existing bounded EPC, BD and EXL
 contract and leaves the operands and retirement coordinate unchanged.
-The handler can enable CU1 and retry with ERET. More numerical COP1
+The handler can enable CU1 and retry with ERET. Further COP1
 operations and pipeline timing remain uncovered. See NEC VR4300 U10504EJ7V0UM00 §6.4.12 and §7.2.2 and
 the [pinned COP1 register cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs).
 
@@ -309,6 +309,22 @@ produces the positive default NaN (`7fbfffff` or
 `7ff7ffffffffffff`). An exception preserves the destination. These
 instructions replace Cause and retain FCSR.C. See NEC ABS.fmt/NEG.fmt
 and the [pinned sign-operation cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
+
+ADD.S/ADD.D and SUB.S/SUB.D use the guest rounding bits and the same
+FPR operand classification, FCSR causes and precise FPE path as the
+other computations. For FR clear, fs uses its even alias and ft and fd
+name their exact raw registers. Single results clear the high word.
+Either unimplemented operand takes E before a masked or enabled
+Invalid is evaluated. An Invalid result uses the guest default NaN
+when the exception is masked. The result and its sticky flags commit
+only when an exception is masked. The condition bit is preserved.
+
+A tiny result with FS clear or Underflow or Inexact enabled takes E.
+With FS set and both enables clear, the reference flushes the result
+to signed zero or the smallest normal of that sign, according to the
+rounding direction. The operation records both Underflow and Inexact.
+The numerical helper owns no guest state. See NEC VR4300 §7.2.4 and
+the [pinned AddS/AddD and SubS/SubD cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
 
 Big-endian LWL/LWR, LDL/LDR, SWL/SWR and SDL/SDR merge the selected byte
 lanes of canonical RAM and the register. LWL and complete LWR sign-extend
