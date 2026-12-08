@@ -131,6 +131,50 @@ fn rom_pio_write_latches_the_first_bus_word_until_the_next_rom_read() {
 }
 
 #[test]
+fn integer_ir_narrow_load_to_zero_still_completes_the_rom_pio_write() {
+    // As in the reference probe above, a ROM read consumes the pending
+    // first bus word. Discarding the register result cannot discard the read.
+    for read in [0x9100_0001, 0x9500_0000] {
+        // lbu or lhu zero from the ROM
+        let before = [
+            0x3c08_b000, // lui t0, $b000, start of ROM
+            0x3c09_a460, // lui t1, $a460, PI registers
+            0x3c0a_1234, // lui t2, $1234
+            0x354a_5678, // ori t2, t2, $5678
+            0xad0a_0000, // sw t2, 0(t0), starts IO_BUSY
+            0x8d22_0010, // lw v0, PI_STATUS before the read
+        ];
+        let after = [
+            read,
+            0x8d23_0010, // lw v1, PI_STATUS after the read
+            0x9d04_0000, // lwu a0, immutable ROM header
+        ];
+        let mut reference = pio_program(&[before.as_slice(), after.as_slice()].concat());
+        assert_eq!(
+            run(&mut reference, before.len() as u64).retired,
+            before.len() as u64
+        );
+        assert_eq!(reference.observe_cpu().register(2), Some(2));
+
+        let mut ir = Machine::new(VirtualAddress(0));
+        ir.restore(&reference.snapshot());
+        let bounds = RunRequest {
+            instruction_budget: after.len() as u64,
+            stop_at: None,
+            event_at: None,
+        };
+        let report = ir.run_integer_ir(bounds);
+        assert_eq!(report.run, reference.run(bounds));
+        assert_eq!(report.run.exit, ExecutionExit::BudgetExhausted);
+        assert_eq!(ir.observe_cpu().register(0), Some(0));
+        assert_eq!(ir.observe_cpu().register(3), Some(0));
+        assert_eq!(ir.observe_cpu().register(4), Some(0x8037_1240));
+        assert_eq!(ir.state_digest(), reference.state_digest());
+        assert_eq!(report.ir_retired, after.len() as u64);
+    }
+}
+
+#[test]
 fn rom_pio_cursor_counts_bus_words_and_keeps_the_first_pending_write() {
     // N64brew PI rev. 5761 defines the next-address rule. The two
     // halfwords for an odd byte load start at the preceding even address.

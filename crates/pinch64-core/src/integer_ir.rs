@@ -15,10 +15,11 @@ enum Action {
         likely: bool,
         displacement: i16,
     },
-    LoadWord {
+    Load {
         output: usize,
         base: Operand,
         displacement: i16,
+        width: LoadWidth,
         unsigned: bool,
     },
 }
@@ -30,11 +31,18 @@ pub(crate) enum IntegerEffect {
         likely: bool,
         displacement: i16,
     },
-    LoadWord {
+    Load {
         output: usize,
         address: VirtualAddress,
+        width: LoadWidth,
         unsigned: bool,
     },
+}
+
+pub(crate) enum LoadWidth {
+    Byte,
+    Halfword,
+    Word,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -210,14 +218,19 @@ impl IntegerOp {
                     )),
                 }));
             }
-            0x23 | 0x27
-                if opcode == 0x23 || !cop0.is_some_and(Cop0::restrict_doubleword_operations) =>
+            0x20 | 0x21 | 0x23..=0x25 | 0x27
+                if opcode != 0x27 || !cop0.is_some_and(Cop0::restrict_doubleword_operations) =>
             {
-                return Some(Self(Action::LoadWord {
+                return Some(Self(Action::Load {
                     output: rt,
                     base: Operand::register(rs),
                     displacement: immediate as i16,
-                    unsigned: opcode == 0x27,
+                    width: match opcode & 3 {
+                        0 => LoadWidth::Byte,
+                        1 => LoadWidth::Halfword,
+                        _ => LoadWidth::Word,
+                    },
+                    unsigned: opcode & 4 != 0,
                 }));
             }
             _ => return None,
@@ -245,17 +258,19 @@ impl IntegerOp {
                 likely,
                 displacement,
             },
-            Action::LoadWord {
+            Action::Load {
                 output,
                 base,
                 displacement,
+                width,
                 unsigned,
-            } => IntegerEffect::LoadWord {
+            } => IntegerEffect::Load {
                 output,
                 address: VirtualAddress(
                     base.evaluate(registers)
                         .wrapping_add_signed(i64::from(displacement)),
                 ),
+                width,
                 unsigned,
             },
         }
