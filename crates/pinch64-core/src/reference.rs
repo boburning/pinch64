@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::cartridge::ParallelSave;
 use crate::cop0::{Cop0, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
@@ -123,12 +124,7 @@ impl Machine {
             si.advance(time, &mut self.ram);
         }
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref()) {
-            pi.advance(
-                time,
-                &mut self.ram,
-                cartridge,
-                self.cartridge_sram.as_deref_mut(),
-            );
+            pi.advance(time, &mut self.ram, cartridge, self.cartridge_save.as_mut());
         }
         Ok(())
     }
@@ -1126,6 +1122,13 @@ impl Machine {
         {
             return Ok(value);
         }
+        if access == Access::Load
+            && self.pi.as_ref().is_some_and(crate::pi::Pi::dma_idle)
+            && let Some(ParallelSave::Flash(flash)) = self.cartridge_save.as_ref()
+            && let Some(word) = flash.read_word(physical)
+        {
+            return Ok(word);
+        }
         if let Some(rom) = &self.pif_rom
             && let Some(offset) = physical.0.checked_sub(0x1fc0_0000)
             && let Some(word) = rom.get(offset as usize..offset as usize + 4)
@@ -1208,8 +1211,14 @@ impl Machine {
                 self.cpu.time,
                 self.ram.len(),
                 cartridge,
-                self.cartridge_sram.is_some(),
+                self.cartridge_save.as_ref(),
             )
+        {
+            return Ok(());
+        }
+        if self.pi.as_ref().is_some_and(crate::pi::Pi::dma_idle)
+            && let Some(ParallelSave::Flash(flash)) = self.cartridge_save.as_mut()
+            && flash.write_word(physical, value, self.cpu.time)
         {
             return Ok(());
         }

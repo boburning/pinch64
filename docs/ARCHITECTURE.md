@@ -1040,6 +1040,34 @@ the [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763),
 [ares SRAM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp),
 and [Mupen64Plus PI](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/rcp/pi/pi_controller.c).
 
+`load_cartridge_test_program_with_flashram` selects the byte-addressed
+1-Mibit Matsushita board with manufacturer and device IDs `0032:00f1`.
+It imports caller-owned bytes and exposes committed bytes through
+`cartridge_flashram`. The board overrides a different declared save device
+for that run. The command register is at `0x08010000`. With PI DMA idle,
+aligned uncached word accesses use the selected array, ID, status or
+page-buffer mode. The ID and status word views cover the first 64 KiB.
+PI Domain 2 DMA requires even lengths and eight-byte-aligned RDRAM. It
+can read the eight-byte ID at `0x08000000` in a single PI page, read
+selected array bytes or write within the 128-byte page buffer. PI pages
+of 32 KiB or less can split an array transfer at the flash wrap boundary.
+Larger PI pages require the transfer to fit within a single 32-KiB region.
+The PI interrupt marks DMA completion. Resetting PI cancels its pending
+buffers. A flash program or erase continues on its separate deadline.
+Page-buffer writes clear bits, and page program clears bits in the selected
+page. Erase restores all bits in a selected 16-KiB sector or the complete chip.
+
+Page program, sector erase and chip erase commit status and data after
+28,125, 26,250,000 and 28,125,000 nominal retirement ticks, respectively.
+They use the approximate upper bounds from [N64brew Flash rev. 5773](https://n64brew.dev/wiki/Flash?oldid=5773).
+Until then the status reports busy and the caller observes previously
+committed bytes. Snapshots retain the pending operation, deadline and
+page data. [Pinned ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/flash.cpp)
+corroborates the selected ID, bit-clearing buffer and status fields while
+applying array changes at issue. The reference publishes on completion.
+PIO addresses outside the covered modes, wrapped bursts, other chip
+variants, automatic selection and physical PI I/O timing remain open.
+
 Aligned CPU word loads of MI_VERSION return the common console revision value
 `0x02020102` at physical `0x04300004`. MI_INTERRUPT at `0x04300008`
 reports the PI completion source in bit 4. MI_MASK at `0x0430000c`
@@ -1076,9 +1104,9 @@ and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, and cartridge
-SI, EEPROM or SRAM state when present. The
+SI and cartridge save state when present. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v42` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v43` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1093,7 +1121,8 @@ register address order, followed by the DRAM and cartridge address
 cursors (BE u32 each), idle length readback, the completion and error
 flags, and a pending-transfer flag (one byte each). A pending transfer
 appends its direction (one byte, ROM to RDRAM = 0, SRAM to RDRAM = 1,
-RDRAM to SRAM = 2), remaining requested bytes and current buffer's fetched
+RDRAM to SRAM = 2, FlashRAM to RDRAM = 3, RDRAM to flash page buffer = 4),
+remaining requested bytes and current buffer's fetched
 and published byte counts (BE u32 each), the start retirement coordinate,
 and the cumulative deadline in half CPU ticks (BE u64 each). The MI mask
 and packed Repeat flag and count follow, one byte each. Cause.IP2 is
@@ -1103,8 +1132,13 @@ order. The next RI byte is the applied current source. Values 0–63
 represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.
 The shared broadcast Delay follows as a big-endian u32, with zero
 representing the initial unprogrammed phase. The cartridge fingerprint
-appends the SI and EEPROM fields described below, then an SRAM presence
-byte followed by all 32 KiB in guest address order when present.
+appends the SI and EEPROM fields described below, then the parallel save
+board type (0 absent, 1 SRAM, 2 FlashRAM). SRAM appends all 32 KiB in guest
+address order. FlashRAM appends all committed 128 KiB, the page buffer,
+mode, status, encoded erase setup and a pending flag. An erase setup is
+0 when absent, 1 for the chip or 2 plus the sector number. Pending state
+appends the deadline (BE u64) and an operation byte. Operation 0 appends
+the same erase encoding. Operation 1 appends the page number (BE u16).
 
 ### Cartridge SI and EEPROM
 
