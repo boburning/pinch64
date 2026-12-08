@@ -210,6 +210,15 @@ and WatchHi support readback and address-field writes. Attempts to enable
 watch matching exit before effects until active and postponed Watch
 exception behavior is modeled.
 
+PRId reads `0x00000B22` in the VR4300 reference profile. The published
+VR4300 probes also identify revision `0x00000B10` on some units. PErr
+retains its low eight diagnostic bits and does not drive parity
+exceptions. CacheErr reads zero. Both transfer widths use the same
+fields, and stores to PRId and CacheErr retire without changing them.
+See NEC §§5.4.5 and 6.3.10–11, the
+[pinned register probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs),
+and [ares COP0 register access](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-scc.cpp).
+
 In 32-bit kernel mode an address whose upper half fails to sign-extend
 bit 31 raises AdEL or AdES before translation or bus access. Address
 errors update Context and XContext with the failed address's page
@@ -617,10 +626,10 @@ their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and
 §6.4.8 and the [pinned exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v17` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v18` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC and ErrorEPC
 (u64 each), Count offset (u32), Compare (u32), WatchLo (u32),
-WatchHi (one byte), HI (u64) and LO
+WatchHi and PErr (one byte each), HI (u64) and LO
 (u64), all big-endian. The offset is relative to the low
 32 bits of floor(retired / 2). The TLB follows with Index (u32), Random,
 Wired and any pending Wired value (one byte each, pending absent as ff),
@@ -662,7 +671,7 @@ exchanges, reset button behavior, or normal cartridge launch.
 
 Snapshots share the test ROM and include the CPU state and RAM. The
 diagnostic fingerprint uses the kernel field order with the distinct
-`pinch64/bootstrap-test-state/v3` tag and the ROM bytes appended in
+`pinch64/bootstrap-test-state/v4` tag and the ROM bytes appended in
 address order.
 
 ### Cartridge IPL3 handoff
@@ -972,7 +981,7 @@ The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, and any pending branch. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v35` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v36` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a

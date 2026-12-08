@@ -232,11 +232,11 @@ impl Machine {
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         let tag: &[u8] = if self.pif_rom.is_some() {
-            b"pinch64/bootstrap-test-state/v3\0"
+            b"pinch64/bootstrap-test-state/v4\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v35\0"
+            b"pinch64/cartridge-test-state/v36\0"
         } else if self.cop0.is_some() {
-            b"pinch64/kernel-test-state/v17\0"
+            b"pinch64/kernel-test-state/v18\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
             b"pinch64/m0-state/v1\0"
         } else {
@@ -272,6 +272,7 @@ impl Machine {
             hash.update(cop0.compare.to_be_bytes());
             hash.update(cop0.watch_lo.to_be_bytes());
             hash.update([cop0.watch_hi]);
+            hash.update([cop0.parity_error]);
             hash.update(self.hi_lo.hi.to_be_bytes());
             hash.update(self.hi_lo.lo.to_be_bytes());
             cop0.tlb.hash_state(&mut hash);
