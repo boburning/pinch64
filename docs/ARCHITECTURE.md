@@ -2037,10 +2037,13 @@ in bits 31 and 0, BUSY in bit 30, and DMA enable in bit 25. The
 cartridge register always reads one at bits 24 and 20. Reading AI_LEN and its covered mirrors reports the active remaining bytes rounded
 up to eight, consistent with the nominal 64-bit transfer view. A length write
 to an empty queue and promotion of a queued buffer assert the MI AI source
-in bit 2, as in the pinned ares comparator. A buffer submitted while DMA is
-gated waits for AI_CONTROL to enable memory reads. An enable write during
-playback preserves phase. This permits libdragon's length-before-control
-submission. Disabling DMA during an active cartridge transfer keeps the
+in bit 2, as in the pinned ares comparator. A nonempty buffer submitted
+while DMA is gated waits for AI_CONTROL to enable memory reads. If the
+head has yet to acquire a phase, AI_DACRATE can set the rate for both
+queued buffers. The next enable establishes the phase at that rate. A
+buffer promoted from a scheduled zero-length predecessor already has a
+phase, even before the first enable. An enable write during playback
+preserves phase. This permits libdragon's length-before-control submission. Disabling DMA during an active cartridge transfer keeps the
 address, remaining data and queued buffer. The DAC phase continues on the
 nominal clock. Re-enabling DMA resumes at the next sample deadline on
 that phase without consuming RAM during the pause. A write to AI_STATUS

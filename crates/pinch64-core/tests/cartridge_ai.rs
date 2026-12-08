@@ -694,3 +694,141 @@ fn empty_ai_buffer_promotes_the_queued_pcm_without_reading_rdram() {
         assert_eq!(*digest.get_or_insert(end), end);
     }
 }
+
+#[test]
+fn setting_the_rate_before_first_enable_preserves_two_queued_buffers() {
+    // Initial enable retires at 20. Four video clocks per frame give
+    // ceil(n * 4 * 93_750_000 / 48_681_818) = 8, 16, 24, 31 CPU ticks.
+    let mut code = [0u32; 53];
+    code[..20].copy_from_slice(&[
+        0x3c08_a450, // lui t0, AI
+        0x2409_0007, // addiu t1, zero, 7 (initial DACRATE)
+        0xad09_0010, // sw t1, AI_DACRATE
+        0x240a_0200, // addiu t2, zero, $200
+        0xad0a_0000, // sw t2, AI_DRAM_ADDR
+        0x240b_0008, // addiu t3, zero, 8
+        0xad0b_0004, // sw t3, AI_LEN
+        0x240a_0220, // addiu t2, zero, $220
+        0xad0a_0000, // sw t2, AI_DRAM_ADDR
+        0xad0b_0004, // sw t3, AI_LEN (second buffer)
+        0x3c0d_a430, // lui t5, MI
+        0x8db0_0008, // lw s0, MI_INTERRUPT
+        0xad00_000c, // sw zero, AI_STATUS (acknowledge enqueue)
+        0x340c_c003, // ori t4, zero, $c003 (final DACRATE, masked to 3)
+        0xad0c_0010, // sw t4, AI_DACRATE
+        0x8d11_000c, // lw s1, AI_STATUS
+        0x8d12_0004, // lw s2, AI_LEN
+        0x8db3_0008, // lw s3, MI_INTERRUPT
+        0x240e_0001, // addiu t6, zero, 1
+        0xad0e_0008, // sw t6, AI_CONTROL
+    ]);
+    code[34] = 0x8db4_0008; // MI before second frame of the first buffer
+    code[36] = 0x8db5_0008; // MI after promotion of the second buffer
+    code[37] = 0xad00_000c; // acknowledge promotion
+    code[51] = 0x8db6_0008; // MI after final frame
+    code[52] = 0x8d17_000c; // AI_STATUS after final frame
+
+    let mut rom = vec![0; 0x1000];
+    rom[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
+    rom.extend(code.into_iter().flat_map(u32::to_be_bytes));
+    let mut reference =
+        Machine::load_cartridge_test_program(CartridgeImage::from_bytes(rom).unwrap(), ENTRY)
+            .unwrap();
+    for (address, samples) in [(0x200, &FRAMES[..2]), (0x220, &FRAMES[2..])] {
+        put_bytes(
+            &mut reference,
+            address,
+            samples
+                .iter()
+                .flatten()
+                .flat_map(|sample| sample.to_be_bytes()),
+        );
+    }
+    tick(&mut reference, 14);
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&reference.snapshot());
+    assert!(reference.audio_samples().is_none());
+
+    for (at, frames) in [
+        (18, 0),
+        (27, 0),
+        (28, 1),
+        (35, 1),
+        (36, 2),
+        (43, 2),
+        (44, 3),
+        (50, 3),
+        (51, 4),
+        (53, 4),
+    ] {
+        let budget = at - replay.observe_cpu().time.retired();
+        tick(&mut reference, at);
+        let mixed = replay.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: budget,
+            event_at: None,
+        });
+        assert_eq!(
+            mixed.run,
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: budget
+            }
+        );
+        assert_eq!(mixed.ir_retired, budget);
+        assert_eq!(replay.state_digest(), reference.state_digest());
+        assert_eq!(replay.audio_samples(), reference.audio_samples());
+        if frames == 0 {
+            assert!(reference.audio_samples().is_none());
+        } else {
+            let audio = reference.audio_samples().unwrap();
+            assert_eq!(audio.clocks_per_sample, 4);
+            assert_eq!(audio.samples, FRAMES[..frames]);
+            assert!(!audio.incomplete);
+        }
+    }
+    assert_eq!(
+        &reference.observe_cpu().registers()[16..24],
+        &[4, 0xffff_ffff_c110_0001, 8, 0, 0, 4, 0, 0x0310_0000]
+    );
+}
+
+#[test]
+fn changing_dacrate_while_gated_still_refuses_a_started_phase() {
+    for (enable, bytes) in [(0xad0a_0008, 8), (0, 0)] {
+        // The first case enables then pauses a nonempty transfer before it
+        // emits a sample. The second schedules a zero-length entry while gated.
+        let code = [
+            0x3c08_a450u32, // lui t0, AI
+            0x2409_0007,
+            0xad09_0010, // sw t1, AI_DACRATE
+            0x240a_0001,
+            enable,
+            0x240b_0000 | bytes,
+            0xad0b_0004, // sw t3, AI_LEN
+            0xad00_0008, // sw zero, AI_CONTROL
+            0x240c_0009,
+            0xad0c_0010, // sw t4, AI_DACRATE
+        ];
+        let mut rom = vec![0; 0x1000];
+        rom[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
+        rom.extend(code.into_iter().flat_map(u32::to_be_bytes));
+        let mut machine =
+            Machine::load_cartridge_test_program(CartridgeImage::from_bytes(rom).unwrap(), ENTRY)
+                .unwrap();
+        tick(&mut machine, 9);
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a450_0010),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+        assert!(machine.audio_samples().is_none());
+    }
+}
