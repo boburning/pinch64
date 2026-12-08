@@ -577,12 +577,14 @@ fn assert_ipl3_audio_replay(
 
 #[test]
 fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
+    use pinch64_core::ControllerState;
+
     const ELF_SEGMENT: u64 = 0xffff_ffff_8000_2400;
     const UCODE: u32 = 0x2600;
+    const POLL: u32 = 0x2700;
     const PCM: u32 = 0x3000;
     let microcode = [
-        0x3c01_1357u32, // lui r1, $1357
-        0x3421_ee01,    // ori r1, r1, $ee01
+        0x8c01_0003u32, // lw r1, 3(zero), complete Joybus wire reply in DMEM
         0xac01_0020,    // sw r1, $20(zero), first stereo frame
         0x3c01_8000,    // lui r1, $8000
         0x3421_2468,    // ori r1, r1, $2468
@@ -596,10 +598,29 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
     ];
     let mut payload = vec![
         0x0000_000d, // trap if execution starts before the ELF entry
-        0x3c08_a404, // t0 = SP registers
+        0x3c0e_a480, // t6 = SI registers
+        0x3c0f_1fc0, // t7 = physical PIF RAM
+        0x35ef_07c0,
+        0x340b_0000 | POLL,
+        0xadcb_0000, // SI_DRAM_ADDR selects ELF Joybus frame
+        0xadcf_0010, // SI WR64B configures the poll
+        0,           // the write DMA completes before read issue
+    ];
+    let poll_issue = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
+    payload.push(0xadcf_0004); // SI RD64B samples held controller state
+    let poll_pending = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
+    payload.extend([
+        0x3c08_a404, // t0 = SP registers, after SI publishes the response
         0x3c09_a408, // t1 = SP PC register
-        0x3c0a_a000, // t2 = uncached RDRAM
         0xad20_0000, // install IMEM entry 0 while the RSP is halted
+        0xad00_0000, // SP_MEM_ADDR selects DMEM at zero
+        0x340b_0000 | POLL,
+        0xad0b_0004, // SP_DRAM_ADDR selects the Joybus response
+        0x340b_0007,
+        0xad0b_0008, // SP_RD_LEN copies one eight-byte beat to DMEM
+        0x8d0b_0018, // poll SP_DMA_BUSY before loading the next transfer
+        0x1560_fffe,
+        0,
         0x340b_1000,
         0xad0b_0000, // SP_MEM_ADDR selects IMEM
         0x340b_0000 | UCODE,
@@ -611,7 +632,7 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
         0,
         0x340b_0005, // clear HALT and BROKE
         0xad0b_0010, // release the RSP
-    ];
+    ]);
     let rsp_started = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
     payload.extend([
         0x340c_0003, // t4 = expected HALT | BROKE
@@ -639,6 +660,12 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
     payload.extend([0x1000_ffff, 0]); // stay here while AI drains the buffer
     payload.resize(((UCODE - 0x2400) / 4) as usize, 0);
     payload.extend(microcode);
+    payload.resize(((POLL - 0x2400) / 4) as usize, 0);
+    let mut request = [0; 16];
+    request[0] = 0x0104_0100; // one TX byte, four RX bytes, poll command
+    request[1] = 0x0000_00fe; // end of Joybus packets
+    request[15] = 1; // configure Joybus on the write
+    payload.extend(request);
     let mut rom = production_ipl3_rom(&payload);
     rom[0x3e] = b'E';
     let mut machine =
@@ -650,13 +677,55 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
             event_at: None,
         })
     };
-    let started = run(&mut machine, Some(rsp_started), 2_000_000);
-    assert_eq!(started.exit, ExecutionExit::ReachedPc, "{started:?}");
+    let before_poll = run(&mut machine, Some(poll_issue), 2_000_000);
     assert_eq!(
-        machine.observe_bytes(PhysicalAddress(PCM), 8),
-        Some(&[0; 8][..])
+        before_poll.exit,
+        ExecutionExit::ReachedPc,
+        "{before_poll:?}"
     );
-    assert!(machine.audio_samples().is_none());
+    assert!(machine.set_controller(ControllerState {
+        buttons: 0x8511,
+        x: 127,
+        y: -119,
+    }));
+    let sampled_at = machine.observe_cpu().time;
+    assert_eq!(
+        run(&mut machine, Some(poll_pending), 1),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 1,
+        }
+    );
+    assert_eq!(machine.last_controller_sample(), Some(sampled_at));
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(POLL + 3), 4),
+        Some(&[0; 4][..])
+    );
+
+    // Changing the held controls while SI is pending leaves the
+    // already sampled wire bytes intact on both trajectories.
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        assert!(candidate.set_controller(ControllerState {
+            buttons: 0x2040,
+            x: -7,
+            y: 34,
+        }));
+        let started = run(candidate, Some(rsp_started), 1_024);
+        assert_eq!(started.exit, ExecutionExit::ReachedPc, "{started:?}");
+        assert_eq!(candidate.last_controller_sample(), Some(sampled_at));
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(POLL), 8),
+            Some(&[1, 4, 1, 0x85, 0x11, 0x7f, 0x89, 0xfe][..])
+        );
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(PCM), 8),
+            Some(&[0; 8][..])
+        );
+        assert!(candidate.audio_samples().is_none());
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
     let rsp_pending = machine.snapshot();
 
     let mut queued_digest = None;
@@ -665,10 +734,13 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
         machine.restore(&rsp_pending);
         let queued = run(&mut machine, Some(ai_queued), 1_024);
         assert_eq!(queued.exit, ExecutionExit::ReachedPc, "{queued:?}");
-        assert_eq!(machine.observe_cpu().register(16), Some(48));
+        assert_eq!(
+            machine.observe_cpu().register(16),
+            Some(size_of_val(&microcode) as u64)
+        );
         assert_eq!(
             machine.observe_bytes(PhysicalAddress(PCM), 8),
-            Some(&[0x13, 0x57, 0xee, 0x01, 0x80, 0, 0x24, 0x68][..])
+            Some(&[0x85, 0x11, 0x7f, 0x89, 0x80, 0, 0x24, 0x68][..])
         );
         assert!(machine.audio_samples().is_none());
         let digest = machine.state_digest();
@@ -678,7 +750,7 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
     // Ceil(n * 64 * 93,750,000 / 48,681,818) gives NTSC deadlines 124 and 247.
     assert_ipl3_audio_replay(
         &mut machine,
-        [[0x1357, -4607], [i16::MIN, 0x2468]],
+        [[-31_471, 32_649], [i16::MIN, 0x2468]],
         48_681_818,
         [124, 247],
     );

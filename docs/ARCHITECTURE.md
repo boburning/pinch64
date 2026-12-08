@@ -1823,6 +1823,13 @@ shared tick. The cartridge AI guest test compares publication on the
 sampling tick with publication one retirement earlier, including replay
 while both transfers are pending. Real RCP arbitration and DAC clock pins
 remain outside the model.
+
+The production IPL3 audio fixture moves a sampled Joybus controller reply
+from SI through SP DMA into DMEM. The guest RSP writes the four wire bytes
+as one stereo frame and appends a known second frame. Fresh restores cover
+the pending SI read, a running RSP and a queued AI transfer. Controls
+changed after the read is issued leave the sampled frame intact.
+
 If a DMA ends at an 8 KiB boundary, the delayed carry adds 8 KiB to the
 next physical buffer address. Nonempty transfers must fit installed RDRAM
 after the carry. The profile covers transfers with stable configuration and
