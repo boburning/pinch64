@@ -438,30 +438,98 @@ fn invalid_dcache_tags_remain_in_the_fingerprint_after_resetting_taglo() {
 }
 
 #[test]
-fn valid_dcache_tag_stores_outside_rdram_restart_before_effects() {
-    for state in [0x80, 0xc0] {
-        let instruction = 0xbd09_0000; // cache Index_Store_Tag_D, 0(t0)
+fn dcache_index_tag_round_trips_unused_bits_without_backing_ram() {
+    // Pinned Nemu UnusedBitsInCacheReadWrite writes all bits and observes
+    // the physical tag and PState independently of any RAM transaction.
+    let program = [
+        0x8d02_0000, // lw v0, 0(t0), a clean cache line
+        0x2403_ffff, // addiu v1, zero, -1
+        0x4083_e000, // mtc0 v1, TagLo
+        0xbd09_0000, // cache Index_Store_Tag_D, 0(t0)
+        0xbd05_0000, // cache Index_Load_Tag_D, 0(t0)
+        0x4003_e000, // mfc0 v1, TagLo
+        0x4080_e000, // mtc0 zero, TagLo
+        0xbd09_0000, // cache Index_Store_Tag_D, 0(t0), clear the test tag
+        0xbd05_0000, // cache Index_Load_Tag_D, 0(t0)
+        0x4004_e000, // mfc0 a0, TagLo
+    ];
+    let mut reference = load(&program);
+    let before = (SETUP.len() + 3) as u64;
+    assert_eq!(run(&mut reference, before).retired, before);
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&reference.snapshot());
+    let after = program.len() as u64 - 3;
+    let expected = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: after,
+    };
+    assert_eq!(run(&mut reference, after), expected);
+    let result = mixed.run_integer_ir(RunRequest {
+        instruction_budget: after,
+        stop_at: None,
+        event_at: None,
+    });
+    assert_eq!(result.run, expected);
+    assert_eq!(result.ir_retired, after);
+    assert_eq!(mixed.state_digest(), reference.state_digest());
+    assert_eq!(mixed.observe_cpu().register(3), Some(0x0fff_ffc0));
+    assert_eq!(mixed.observe_cpu().register(4), Some(0));
+    assert_eq!(mixed.observe_word(DATA), Some(0x1122_3344));
+}
+
+#[test]
+fn dirty_retag_to_unmodeled_backing_stops_only_when_writeback_is_needed() {
+    let conflicting_address = VirtualAddress(0xffff_ffff_8000_0010);
+    for (trigger, exit) in [
+        (
+            0xbd01_0000,
+            ExecutionExit::UnsupportedInstruction { word: 0xbd01_0000 },
+        ), // index writeback
+        (
+            0xbd4d_0000,
+            ExecutionExit::UnsupportedInstruction { word: 0xbd4d_0000 },
+        ), // CDE conflict
+        (
+            0x8d44_0000,
+            ExecutionExit::UnsupportedAddress {
+                address: conflicting_address,
+                access: Access::Load,
+            },
+        ),
+    ] {
         let program = [
-            0x8d02_0000,         // lw v0, 0(t0), a valid line
-            0x3403_0400 | state, // ori v1, zero, PFN 4 outside kernel test RAM
-            0x4083_e000,         // mtc0 v1, TagLo
-            0,
-            instruction,
+            0x3404_1234, // ori a0, zero, $1234
+            0xad04_0000, // sw a0, 0(t0), dirty cached line
+            0x3403_04c0, // ori v1, zero, tag with PFN 4 outside kernel test RAM
+            0x4083_e000, // mtc0 v1, TagLo
+            0xbd09_0000, // cache Index_Store_Tag_D, 0(t0), keeps dirty latch
+            trigger,
         ];
-        let mut machine = load(&program);
+        let mut reference = load(&program);
+        let before = (SETUP.len() + program.len() - 1) as u64;
         assert_eq!(
-            run(&mut machine, (SETUP.len() + program.len() - 1) as u64).exit,
-            ExecutionExit::BudgetExhausted
-        );
-        let digest = machine.state_digest();
-        assert_eq!(
-            run(&mut machine, 1),
+            run(&mut reference, before),
             RunReport {
-                exit: ExecutionExit::UnsupportedInstruction { word: instruction },
-                retired: 0
-            }
+                exit: ExecutionExit::BudgetExhausted,
+                retired: before
+            },
         );
-        assert_eq!(machine.state_digest(), digest);
+        let digest = reference.state_digest();
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+        let stop = RunReport { exit, retired: 0 };
+        assert_eq!(run(&mut reference, 1), stop);
+        let result = mixed.run_integer_ir(RunRequest {
+            instruction_budget: 1,
+            stop_at: None,
+            event_at: None,
+        });
+        assert_eq!(result.run, stop);
+        assert_eq!(result.ir_retired, 0);
+        assert_eq!(reference.state_digest(), digest);
+        assert_eq!(mixed.state_digest(), digest);
+        assert_eq!(mixed.observe_word(DATA), Some(0x1122_3344));
+        assert_eq!(mixed.observe_word(PhysicalAddress(0x10)), Some(0x9999_8888));
     }
 }
 
