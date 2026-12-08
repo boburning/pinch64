@@ -1611,7 +1611,7 @@ The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, execution clock, SP DMA
 cursor, progress and queued state, the DPC registers, partial command,
-host command capture, RDP output mode and submission stage, and cartridge SI, AI and save state when present. The
+host command capture, RDP output mode and submission stage, and cartridge SI, AI, VI and save state when present. The
 fingerprint uses the kernel test field order with 4 MiB
 of RAM and tag `pinch64/cartridge-test-state/v49` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
@@ -1908,7 +1908,7 @@ and [pinned libdragon audio](https://github.com/DragonMinded/libdragon/blob/e356
 
 Uncached VI words use the `0x04400000–0x044fffff` region with 64-byte
 mirrors. Offsets `0x00`–`0x34` are VI_CTRL through VI_Y_SCALE. Offsets
-`0x38` and `0x3c` and subword accesses remain explicit unsupported exits.
+`0x38` and `0x3c` and non-word accesses remain explicit unsupported exits.
 Each register keeps the field widths of the pinned ares comparator: CTRL
 bits 15:0, ORIGIN 23:0, WIDTH 11:0, V_INTR and V_SYNC 9:0, BURST 29:0,
 H_SYNC 11:0 and 20:16, H_SYNC_LEAP, X_SCALE and Y_SCALE 11:0 and 27:16,
@@ -1942,7 +1942,8 @@ outside the model.
 start. RDRAM and `Machine::video_registers` then hold what a field-start
 scanout reads. It reaches the boundary by running to each scheduled line start
 with ordinary run requests, so stopping there does not change guest behavior.
-A blank VI never reaches a field start, so the budget then ends the call. The
+A blank VI, or one whose V_VIDEO start lies past the field's last line, never
+reaches a field start, so the budget then ends the call. The
 host renderer owns scanout, filtering and presentation.
 
 The in-memory snapshot copies the VI. The fingerprint appends a VI presence

@@ -413,3 +413,213 @@ fn state_digest_covers_vi_registers() {
     });
     assert_ne!(digests[0], digests[1]);
 }
+
+/// Load `words`, enable the MI VI source and COP0 IM2 | IE, and install a
+/// handler at 0x80000180 that loads V_CURRENT into s2, acknowledges with a
+/// V_CURRENT store and returns. `words` must leave t0 at the VI and spin.
+fn with_vi_handler(words: &[u32]) -> Machine {
+    let mut program = words.to_vec();
+    let idle = program.len() - 2;
+    program.splice(
+        idle..idle,
+        [
+            0x3c0a_a430, // lui t2, $a430 (MI)
+            0x3409_0080, // ori t1, zero, MI mask set VI
+            0xad49_000c, // sw t1, MI_MASK
+            0x3409_0401, // ori t1, zero, IM2 | IE
+            0x4089_6000, // mtc0 t1, Status
+        ],
+    );
+    let mut machine = load(&program);
+    let handler = [
+        0x8d12_0010u32, // lw s2, VI_V_CURRENT
+        0xad00_0010,    // sw zero, VI_V_CURRENT (acknowledge)
+        0x4200_0018,    // eret
+    ];
+    for (offset, byte) in handler
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .enumerate()
+    {
+        machine
+            .record_test_write(PhysicalAddress(0x180 + offset as u32), byte)
+            .unwrap();
+    }
+    machine
+}
+
+/// Tick and handler-read V_CURRENT of the next three delivered VI interrupts.
+fn interrupts(machine: &mut Machine) -> Vec<(u64, u32)> {
+    (0..3)
+        .map(|_| {
+            // Longer than a field, so a missed interrupt fails, not hangs.
+            let report = machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget: 2_000_000,
+                event_at: None,
+            });
+            assert_eq!(report.exit, ExecutionExit::InterruptDelivered);
+            let tick = machine.observe_cpu().time.retired();
+            let report = machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget: 3,
+                event_at: None,
+            });
+            assert_eq!(report.exit, ExecutionExit::BudgetExhausted);
+            (tick, machine.observe_cpu().register(18).unwrap() as u32)
+        })
+        .collect()
+}
+
+#[test]
+fn interlaced_interrupts_follow_the_comparator_half_line_rules() {
+    // vi_ntsc_i: V_SYNC 0x20c. Field 0 runs lines 1..=262 from the first
+    // check, then field 1 starts at line 0 and wraps after line 261.
+    let line_0_field_1 = FIRST_LINE_CLOCK + 3093 + 261 * 3094;
+    let line_0_field_0 = line_0_field_1 + 810_627;
+    let line_262_field_0 = FIRST_LINE_CLOCK + 3093 + 260 * 3094;
+    for (v_intr, expected) in [
+        // Even V_INTR: half-line 2 in field 0, half-line 1 (line 0) in field 1,
+        // as libdragon's interlaced displays use.
+        (
+            2,
+            [
+                (FIRST_LINE_CLOCK, 2),
+                (line_0_field_1, 1),
+                (line_0_field_0 + 3094, 2),
+            ],
+        ),
+        // V_INTR 0 also matches half-line V_SYNC in field 0, never field 1.
+        (
+            0,
+            [
+                (line_262_field_0, 2 * 262),
+                (line_0_field_0, 0),
+                (line_0_field_0 + 810_627, 2 * 262),
+            ],
+        ),
+        // Odd V_INTR selects line V_INTR / 2 in both fields.
+        (
+            3,
+            [
+                (FIRST_LINE_CLOCK, 2),
+                (line_0_field_1 + 3094, 3),
+                (line_0_field_0 + 3094, 2),
+            ],
+        ),
+    ] {
+        let mut words = preset(0x20c, 0x0023_01fd);
+        words[20] = 0x3409_0000 | v_intr; // ori t1, zero, V_INTR
+        words.extend([0x1000_ffff, 0]); // idle
+        let mut machine = with_vi_handler(&words);
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(clocks, current)| (ticks(clocks), current))
+            .collect();
+        assert_eq!(interrupts(&mut machine), expected, "V_INTR {v_intr}");
+    }
+}
+
+#[test]
+fn line_1_follows_the_five_step_leap_pattern() {
+    // Leap pattern bit 4 only: line 1 of every fifth field uses the upper
+    // H_SYNC_LEAP half (0xc20) and the others the lower (0xc15).
+    let mut words = preset(0x20d, 0x0025_01ff);
+    words[6] = 0x3c09_0010; // lui t1, $0010
+    words.insert(7, 0x3529_0c15); // ori t1, t1, $0c15 (H_SYNC)
+    words[9] = 0x3c09_0c20; // lui t1, $0c20 (H_SYNC_LEAP upper half)
+    words.extend([0x1000_ffff, 0]); // idle
+    let mut machine = load(&words);
+    let mut clocks = FIRST_LINE_CLOCK;
+    for field in 0..7 {
+        let line_1 = if field % 5 == 4 { 0xc20 } else { 0xc15 };
+        let report = machine.run_to_field(u64::MAX).unwrap();
+        assert_eq!(
+            report.exit,
+            ExecutionExit::EventDue {
+                at: GuestTime::from_retired(ticks(clocks + line_1 + 16 * 3094))
+            },
+            "field {field}"
+        );
+        clocks += line_1 + 262 * 3094;
+    }
+}
+
+/// Run `words` with `value` at RAM word 0x100 for `budget` retirements.
+fn digest_with(words: &[u32], value: u32, budget: u64) -> ([u32; 14], [u8; 32]) {
+    let mut machine = load(words);
+    for (offset, byte) in value.to_be_bytes().into_iter().enumerate() {
+        machine
+            .record_test_write(PhysicalAddress(0x100 + offset as u32), byte)
+            .unwrap();
+    }
+    run_until(&mut machine, budget);
+    assert_eq!(machine.observe_word(PhysicalAddress(0x100)), Some(0));
+    (machine.video_registers().unwrap(), machine.state_digest())
+}
+
+/// A `t2`-iteration delay loop: four words, three ticks per iteration.
+fn delay(iterations: u32) -> [u32; 4] {
+    [
+        0x340a_0000 | iterations, // ori t2, zero, iterations
+        0x254a_ffff,              // loop: addiu t2, t2, -1
+        0x1540_fffe,              // bne t2, zero, loop
+        0x0000_0000,
+    ]
+}
+
+#[test]
+fn state_digest_covers_the_pending_vi_interrupt() {
+    // After the line-1 interrupt, one machine stores zero to V_CURRENT
+    // (acknowledge) and the other to ORIGIN, which already holds zero.
+    let mut words = preset(0x20d, 0x0025_01ff);
+    words.extend(delay(2000));
+    words.extend([
+        0x3c0b_a000, // lui t3, $a000
+        0x8d69_0100, // lw t1, $100(t3)
+        0xad20_0000, // sw zero, 0(t1)
+        0xad60_0100, // sw zero, $100(t3)
+        0x3409_0000, // ori t1, zero, 0
+        0x1000_ffff, // idle
+        0x0000_0000,
+    ]);
+    let budget = 24 + 1 + 3 * 2000 + 6;
+    assert!(budget > FIRST_LINE_TICK);
+    let acknowledged = digest_with(&words, 0xa440_0010, budget);
+    let pending = digest_with(&words, 0xa440_0004, budget);
+    assert_eq!(acknowledged.0, pending.0);
+    assert_ne!(acknowledged.1, pending.1);
+}
+
+#[test]
+fn state_digest_covers_the_line_clock() {
+    // One machine starts output for two lines and blanks it again; the other
+    // stores zero both times. Both end blank at line zero with equal
+    // registers, but their next blank checks are out of phase.
+    let words = [
+        0x3c08_a440, // lui t0, $a440 (VI)
+        0x3409_020d, // ori t1, zero, $20d
+        0xad09_0018, // sw t1, VI_V_SYNC
+        0x3409_0c15, // ori t1, zero, $c15
+        0xad09_001c, // sw t1, VI_H_SYNC
+        0x3c09_0c15, // lui t1, $0c15
+        0x3529_0c15, // ori t1, t1, $0c15
+        0xad09_0020, // sw t1, VI_H_SYNC_LEAP
+        0x3409_03ff, // ori t1, zero, $3ff (no coincidence in 263 lines)
+        0xad09_000c, // sw t1, VI_V_INTR
+        0x3c0b_a000, // lui t3, $a000
+        0x8d69_0100, // lw t1, $100(t3)
+        0xad09_0000, // sw t1, VI_CTRL
+        0xad60_0100, // sw zero, $100(t3)
+        0x3409_0000, // ori t1, zero, 0
+    ];
+    let mut words = words.to_vec();
+    words.extend(delay(3000));
+    words.extend([0xad00_0000, 0x1000_ffff, 0]); // sw zero, VI_CTRL; idle
+    let budget = 15 + 1 + 3 * 3000 + 1 + 4000;
+    let active = digest_with(&words, 0x3002, budget);
+    let blank = digest_with(&words, 0, budget);
+    assert_eq!(active.0, blank.0);
+    assert_eq!(active.0[4], 0);
+    assert_ne!(active.1, blank.1);
+}

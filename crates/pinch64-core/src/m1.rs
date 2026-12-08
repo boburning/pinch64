@@ -16,7 +16,7 @@ use crate::{GuestTime, Machine, RunReport, RunRequest, ri::RdramMap};
 
 // The direct diagnostic treats one retirement as one nominal VR4300 tick.
 // Device progress is deterministic. The CPU pipeline is outside this clock model.
-pub(crate) const CPU_HZ: u128 = 93_750_000;
+const CPU_HZ: u128 = 93_750_000;
 pub(crate) const NTSC_VIDEO_HZ: u128 = 48_681_818;
 pub(crate) const PAL_VIDEO_HZ: u32 = 49_656_530;
 
@@ -24,7 +24,7 @@ fn cpu_ticks(video_clocks: u128) -> u128 {
     cpu_ticks_at(video_clocks, NTSC_VIDEO_HZ)
 }
 
-fn cpu_ticks_at(video_clocks: u128, clock_hz: u128) -> u128 {
+pub(crate) fn cpu_ticks_at(video_clocks: u128, clock_hz: u128) -> u128 {
     (video_clocks * CPU_HZ).div_ceil(clock_hz)
 }
 

@@ -202,7 +202,7 @@ impl Vi {
 
     fn schedule(&mut self, duration: u64) {
         self.next_clock += duration;
-        let ticks = (u128::from(self.next_clock) * m1::CPU_HZ).div_ceil(u128::from(self.clock_hz));
+        let ticks = m1::cpu_ticks_at(u128::from(self.next_clock), u128::from(self.clock_hz));
         self.next_tick = ticks.try_into().unwrap_or(u64::MAX);
     }
 
