@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{
-    Access, VirtualAddress,
+    Access, SoftwareException, VirtualAddress,
     cop0::{Cop0, Cop0Move},
     cop1::{Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1Unary},
     tlb::TlbOperation,
@@ -21,6 +21,7 @@ enum Action {
         left: Operand,
         right: Operand,
     },
+    SoftwareException(SoftwareException),
     ConditionalTrap {
         condition: usize,
         left: Operand,
@@ -101,6 +102,7 @@ enum Action {
 
 pub(crate) enum IntegerEffect {
     Sequential,
+    SoftwareException(SoftwareException),
     ConditionalTrap {
         condition: usize,
         left: u64,
@@ -555,6 +557,14 @@ impl IntegerOp {
                     ),
                 }));
             }
+            0 if has_cop0 && function == 0x0c => {
+                return Some(Self(Action::SoftwareException(SoftwareException::Syscall)));
+            }
+            0 if has_cop0 && function == 0x0d => {
+                return Some(Self(Action::SoftwareException(
+                    SoftwareException::Breakpoint,
+                )));
+            }
             0 if has_cop0 && matches!(function, 0x30..=0x34 | 0x36) => {
                 return Some(Self(Action::ConditionalTrap {
                     condition: (function & 7) as usize,
@@ -815,6 +825,7 @@ impl IntegerOp {
                 output,
                 value: operation.evaluate(left.evaluate(registers), right.evaluate(registers)),
             },
+            Action::SoftwareException(exception) => IntegerEffect::SoftwareException(exception),
             Action::ConditionalTrap {
                 condition,
                 left,
@@ -943,6 +954,34 @@ impl IntegerOp {
                 ),
                 operation,
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cop0, IntegerEffect, IntegerOp, SoftwareException, VirtualAddress};
+
+    #[test]
+    fn syscall_and_break_lower_only_in_cop0_profiles() {
+        let cop0 = Cop0::default();
+        for (function, expected) in [
+            (0x0c, SoftwareException::Syscall),
+            (0x0d, SoftwareException::Breakpoint),
+        ] {
+            for code in [0, 0x12345, 0xfffff] {
+                let word = (code << 6) | function;
+                let operation = IntegerOp::lower(word, Some(&cop0)).expect("covered exception");
+                let mut registers = [0x1234; 32];
+                registers[0] = 0;
+                let before = registers;
+                let effect = operation.execute(&mut registers, VirtualAddress(0));
+                assert!(
+                    matches!(effect, IntegerEffect::SoftwareException(actual) if actual == expected)
+                );
+                assert_eq!(registers, before);
+                assert!(IntegerOp::lower(word, None).is_none(), "{word:08x}");
+            }
         }
     }
 }
