@@ -2,7 +2,7 @@
 
 use crate::cartridge::{EEPROM_16K_BYTES, ParallelSave, SRAM_BYTES};
 use crate::flash::{FLASH_BYTES, Flash};
-use crate::m1::Si;
+use crate::m1::{CONTROLLER_PAK_BYTES, Si};
 use crate::machine::{HiLo, PIF_ROM_BYTES};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
@@ -145,6 +145,26 @@ impl Machine {
             return Err(TestLoadError::InvalidEntry);
         }
         Ok(Self::cartridge_profile(cartridge, entry))
+    }
+
+    /// Start a cartridge test with caller-owned contents for a port-1 Controller Pak.
+    pub fn load_cartridge_test_program_with_controller_pak(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+        contents: Box<[u8; CONTROLLER_PAK_BYTES]>,
+    ) -> Result<Self, TestLoadError> {
+        let mut machine = Self::load_cartridge_test_program(cartridge, entry)?;
+        machine
+            .cartridge_si
+            .as_mut()
+            .expect("cartridge SI")
+            .attach_controller_pak(contents);
+        Ok(machine)
+    }
+
+    /// Observe committed port-1 Controller Pak contents without advancing the guest.
+    pub fn cartridge_controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        self.cartridge_si.as_ref()?.controller_pak_contents()
     }
 
     /// Start a cartridge test with a 4-Kibit EEPROM restored from caller-owned bytes.
@@ -353,7 +373,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v5\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v44\0"
+            b"pinch64/cartridge-test-state/v45\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v19\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
