@@ -231,6 +231,8 @@ impl Machine {
         machine.cop0 = Some(crate::cop0::Cop0::default());
         if cartridge.declares_sram_32k() {
             machine.cartridge_save = Some(ParallelSave::Sram(Box::new([0xff; SRAM_BYTES])));
+        } else if cartridge.declares_flashram() {
+            machine.cartridge_save = Some(ParallelSave::Flash(Box::new(Flash::erased())));
         }
         let eeprom = cartridge
             .declared_eeprom_bytes()
