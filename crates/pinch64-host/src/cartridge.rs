@@ -12,7 +12,8 @@
 
 use pinch64_core::{
     AudioBatch, CONTROLLER_PAK_BYTES, CartridgeImage, CartridgeImageError, ControllerState,
-    ExecutionExit, Ipl3BootError, Machine, Snapshot,
+    ExecutionExit, ExpansionPakError, Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine,
+    Snapshot,
 };
 
 /// The memory of one Controller Pak.
@@ -35,6 +36,8 @@ pub const CARTRIDGE_FIELD_BUDGET: u64 = 2_000_000;
 pub enum CartridgeLoadError {
     Image(CartridgeImageError),
     Boot(Ipl3BootError),
+    ExpansionPak(ExpansionPakError),
+    IsViewer(IsViewerAttachError),
 }
 
 impl std::fmt::Display for CartridgeLoadError {
@@ -42,8 +45,20 @@ impl std::fmt::Display for CartridgeLoadError {
         match self {
             Self::Image(error) => write!(formatter, "cartridge image: {error}"),
             Self::Boot(error) => write!(formatter, "cartridge boot: {error}"),
+            Self::ExpansionPak(error) => write!(formatter, "Expansion Pak: {error}"),
+            Self::IsViewer(error) => write!(formatter, "IS-Viewer: {error}"),
         }
     }
+}
+
+/// Console hardware chosen at launch, beyond what the cartridge declares.
+/// A reset keeps the same choices.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LaunchHardware {
+    /// Four 2 MiB RDRAM devices (8 MiB) instead of two.
+    pub expansion_pak: bool,
+    /// An IS-Viewer 64 development board whose text the host drains.
+    pub is_viewer: bool,
 }
 
 impl std::error::Error for CartridgeLoadError {}
@@ -76,10 +91,11 @@ pub enum Halt {
 
 /// In-memory state of one cartridge session, taken at a finished tick
 /// between field requests. It restores only into a session of the same
-/// cartridge.
+/// cartridge and launch hardware.
 #[derive(Clone)]
 pub struct CartridgeSnapshot {
     cartridge_sha256: [u8; 32],
+    hardware: LaunchHardware,
     machine: Snapshot,
 }
 
@@ -88,6 +104,8 @@ pub struct CartridgeSnapshot {
 pub enum RestoreError {
     /// The snapshot belongs to another cartridge image.
     OtherCartridge,
+    /// The snapshot was taken with other launch hardware.
+    OtherHardware,
     /// A renderer is attached; its RDP state is not part of snapshots.
     RendererAttached,
 }
@@ -98,6 +116,7 @@ impl std::fmt::Debug for CartridgeSnapshot {
         formatter
             .debug_struct("CartridgeSnapshot")
             .field("cartridge_sha256", &self.cartridge_sha256)
+            .field("hardware", &self.hardware)
             .finish_non_exhaustive()
     }
 }
@@ -106,6 +125,7 @@ impl std::fmt::Display for RestoreError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::OtherCartridge => "the state belongs to another cartridge",
+            Self::OtherHardware => "the state was saved with other console hardware",
             Self::RendererAttached => "states are unavailable while a renderer is attached",
         })
     }
@@ -117,6 +137,7 @@ impl std::error::Error for RestoreError {}
 pub struct CartridgeSession {
     image: Vec<u8>,
     cartridge_sha256: [u8; 32],
+    hardware: LaunchHardware,
     machine: Machine,
     halted: Option<Halt>,
     #[cfg(feature = "rdp")]
@@ -127,33 +148,45 @@ impl CartridgeSession {
     /// Authenticate and cold-boot `image`. `save` restores committed bytes for the
     /// save board the image declares, and must match its capacity exactly.
     pub fn boot(image: Vec<u8>, save: Option<Box<[u8]>>) -> Result<Self, CartridgeLoadError> {
-        Self::launch(image, save, None)
+        Self::launch(image, save, LaunchHardware::default(), None)
     }
 
-    /// [`Self::boot`] with a Controller Pak holding `pak` in port 1's
-    /// controller. Its insertion is reported on the guest's first status
-    /// request, and it stays inserted across resets.
+    /// [`Self::boot`] with additional console hardware.
+    pub fn boot_with_hardware(
+        image: Vec<u8>,
+        save: Option<Box<[u8]>>,
+        hardware: LaunchHardware,
+    ) -> Result<Self, CartridgeLoadError> {
+        Self::launch(image, save, hardware, None)
+    }
+
+    /// [`Self::boot_with_hardware`] with a Controller Pak holding `pak` in
+    /// port 1's controller. Its insertion is reported on the guest's first
+    /// status request, and it stays inserted across resets.
     pub fn boot_with_controller_pak(
         image: Vec<u8>,
         save: Option<Box<[u8]>>,
+        hardware: LaunchHardware,
         pak: ControllerPak,
     ) -> Result<Self, CartridgeLoadError> {
-        Self::launch(image, save, Some(pak))
+        Self::launch(image, save, hardware, Some(pak))
     }
 
     fn launch(
         image: Vec<u8>,
         save: Option<Box<[u8]>>,
+        hardware: LaunchHardware,
         pak: Option<ControllerPak>,
     ) -> Result<Self, CartridgeLoadError> {
         let cartridge =
             CartridgeImage::from_bytes(image.clone()).map_err(CartridgeLoadError::Image)?;
         // The identity covers the normalized bytes, so byte-swapped dumps match.
         let cartridge_sha256 = cartridge.sha256();
-        let machine = Self::start(cartridge, save, pak)?;
+        let machine = Self::start(cartridge, save, hardware, pak)?;
         Ok(Self {
             image,
             cartridge_sha256,
+            hardware,
             machine,
             halted: None,
             #[cfg(feature = "rdp")]
@@ -164,16 +197,28 @@ impl CartridgeSession {
     fn start(
         cartridge: CartridgeImage,
         save: Option<Box<[u8]>>,
+        hardware: LaunchHardware,
         pak: Option<ControllerPak>,
     ) -> Result<Machine, CartridgeLoadError> {
-        match (save, pak) {
+        let mut machine = match (save, pak) {
             (save, Some(pak)) => {
                 Machine::start_cartridge_ipl3_with_controller_pak(cartridge, save, pak)
             }
             (Some(contents), None) => Machine::start_cartridge_ipl3_with_save(cartridge, contents),
             (None, None) => Machine::start_cartridge_ipl3(cartridge),
         }
-        .map_err(CartridgeLoadError::Boot)
+        .map_err(CartridgeLoadError::Boot)?;
+        if hardware.expansion_pak {
+            machine
+                .install_expansion_pak()
+                .map_err(CartridgeLoadError::ExpansionPak)?;
+        }
+        if hardware.is_viewer {
+            machine
+                .attach_is_viewer()
+                .map_err(CartridgeLoadError::IsViewer)?;
+        }
+        Ok(machine)
     }
 
     /// Cold-boot the same image again, keeping the committed save bytes, as a console
@@ -197,7 +242,7 @@ impl CartridgeSession {
     fn cold_boot(&mut self, save: Option<Box<[u8]>>) -> Result<(), CartridgeLoadError> {
         let cartridge = CartridgeImage::from_bytes(self.image.clone()).expect("a loaded image");
         let pak = self.controller_pak().map(|pak| Box::new(*pak));
-        self.machine = Self::start(cartridge, save, pak)?;
+        self.machine = Self::start(cartridge, save, self.hardware, pak)?;
         self.halted = None;
         #[cfg(feature = "rdp")]
         if let Some(renderer) = self.renderer.as_mut() {
@@ -307,6 +352,16 @@ impl CartridgeSession {
         self.machine.take_audio()
     }
 
+    /// Drain the IS-Viewer text sent so far. Empty without the board.
+    pub fn take_is_viewer_output(&mut self) -> IsViewerOutput {
+        self.machine.take_is_viewer_output()
+    }
+
+    /// The console hardware chosen at boot.
+    pub fn hardware(&self) -> LaunchHardware {
+        self.hardware
+    }
+
     /// Committed bytes of the cartridge's save board, for the adapter to store.
     /// `None` when the image declares no supported save.
     pub fn save(&self) -> Option<&[u8]> {
@@ -343,18 +398,22 @@ impl CartridgeSession {
     pub fn snapshot(&self) -> Option<CartridgeSnapshot> {
         (!self.renderer_attached()).then(|| CartridgeSnapshot {
             cartridge_sha256: self.cartridge_sha256,
+            hardware: self.hardware,
             machine: self.machine.snapshot(),
         })
     }
 
-    /// Restore a [`Self::snapshot`] of a session of the same cartridge,
-    /// clearing a halt.
+    /// Restore a [`Self::snapshot`] of a session of the same cartridge and
+    /// launch hardware, clearing a halt.
     pub fn restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
         if self.renderer_attached() {
             return Err(RestoreError::RendererAttached);
         }
         if snapshot.cartridge_sha256 != self.cartridge_sha256 {
             return Err(RestoreError::OtherCartridge);
+        }
+        if snapshot.hardware != self.hardware {
+            return Err(RestoreError::OtherHardware);
         }
         self.machine.restore(&snapshot.machine);
         self.halted = None;
@@ -366,9 +425,18 @@ impl CartridgeSession {
 impl CartridgeSession {
     /// Attach a renderer before the guest first uses the RDP. Submissions then
     /// wait for its RDRAM effects, and each field start is scanned out. Returns
-    /// `false`, dropping the renderer, if one is attached or the RDP is in use.
+    /// `false`, dropping the renderer, if one is attached, the RDP is in use, or
+    /// its RDRAM size does not match the session's Expansion Pak choice.
     pub fn attach_renderer(&mut self, renderer: Renderer) -> bool {
-        if self.renderer.is_some() || !self.machine.set_rdp_output(pinch64_core::RdpOutput::Host) {
+        let rdram_bytes = if self.hardware.expansion_pak {
+            pinch64_rdp::RDRAM_EXPANDED_BYTES
+        } else {
+            pinch64_rdp::RDRAM_BASE_BYTES
+        };
+        if self.renderer.is_some()
+            || renderer.rdram_bytes() != rdram_bytes
+            || !self.machine.set_rdp_output(pinch64_core::RdpOutput::Host)
+        {
             return false;
         }
         self.renderer = Some(renderer);

@@ -49,4 +49,5 @@ pub use m1::{
 };
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 
+pub use ri::ExpansionPakError;
 pub use rsp::{RspExit, RspRunReport};

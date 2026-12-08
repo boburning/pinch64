@@ -11,7 +11,9 @@
 //! machine snapshots yet.
 
 use pinch64_core::{Machine, RdpCompletionError, RdpWrite};
-use pinch64_rdp::{CommandError, RDRAM_BASE_BYTES, Rdp, RdpError, Scanout, ViRegister};
+use pinch64_rdp::{
+    CommandError, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp, RdpError, Scanout, ViRegister,
+};
 
 /// VI registers in address order, as `Machine::video_registers` reports them.
 const VI_REGISTERS: [ViRegister; 14] = [
@@ -70,21 +72,34 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// Create a renderer on the first usable Vulkan device.
+    /// Create a renderer for the base 4 MiB RDRAM on the first usable Vulkan device.
     pub fn new() -> Result<Self, RdpError> {
+        Self::with_rdram_bytes(RDRAM_BASE_BYTES)
+    }
+
+    /// Create a renderer for the 8 MiB RDRAM of an Expansion Pak session.
+    pub fn with_expansion_pak() -> Result<Self, RdpError> {
+        Self::with_rdram_bytes(RDRAM_EXPANDED_BYTES)
+    }
+
+    fn with_rdram_bytes(bytes: usize) -> Result<Self, RdpError> {
         Ok(Self {
-            rdp: Rdp::new(RDRAM_BASE_BYTES)?,
-            before: vec![0; RDRAM_BASE_BYTES],
-            after: vec![0; RDRAM_BASE_BYTES],
+            rdp: Rdp::new(bytes)?,
+            before: vec![0; bytes],
+            after: vec![0; bytes],
             frame: None,
         })
+    }
+
+    pub(crate) fn rdram_bytes(&self) -> usize {
+        self.before.len()
     }
 
     /// Replace the RDP state with a fresh instance and forget the frame, for a
     /// cold boot of the machine it serves.
     pub(crate) fn reset(&mut self) -> Result<(), RenderError> {
         self.frame = None;
-        self.rdp = Rdp::new(RDRAM_BASE_BYTES).map_err(RenderError::Renderer)?;
+        self.rdp = Rdp::new(self.rdram_bytes()).map_err(RenderError::Renderer)?;
         Ok(())
     }
 
@@ -104,7 +119,7 @@ impl Renderer {
             .rdram()
             .map_err(RenderError::Renderer)?
             .write(0, &self.before)
-            .expect("renderer RDRAM has the machine's base size");
+            .expect("renderer RDRAM has the machine's size");
         Ok(())
     }
 
@@ -124,7 +139,7 @@ impl Renderer {
             .rdram()
             .map_err(RenderError::Renderer)?
             .read(0, &mut self.after)
-            .expect("renderer RDRAM has the machine's base size");
+            .expect("renderer RDRAM has the machine's size");
         let mut writes = Vec::new();
         let mut index = 0;
         while index < self.after.len() {

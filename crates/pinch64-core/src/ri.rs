@@ -20,6 +20,9 @@ const CURRENT_LOW: u8 = 8;
 const CURRENT_STABLE: u8 = 14;
 const CHIP_SHIFT: u32 = 21;
 const CHIP_BYTES: usize = 1 << CHIP_SHIFT;
+/// Two base devices plus the Expansion Pak's two.
+const MAX_CHIPS: usize = 4;
+const BASE_CHIPS: usize = 2;
 const REGISTER_APERTURE: u32 = 0x03f0_0000;
 
 /// Address decoding from the RI state at a memory access.
@@ -27,11 +30,11 @@ const REGISTER_APERTURE: u32 = 0x03f0_0000;
 pub(crate) enum RdramMap {
     Linear(usize),
     Chips {
-        selected: [Option<u32>; 2],
+        selected: [Option<u32>; MAX_CHIPS],
         /// The RI is in its standard chip-bus mode, so memory-space requests
         /// reach the devices and `selected` names every one that can answer.
         bus_active: bool,
-        current: [u8; 2],
+        current: [u8; MAX_CHIPS],
         time: GuestTime,
     },
 }
@@ -232,8 +235,10 @@ pub(crate) struct RdramInterface {
     /// The RI's missing-ACK report for it is not modeled, so reading that
     /// report stops instead of returning the no-error value.
     unacknowledged: bool,
-    // The current 4 MiB cartridge profile has two 2 MiB devices.
-    chips: [Chip; 2],
+    // Two 2 MiB devices, or four with the Expansion Pak, in chain order.
+    // Entries past `installed` stay at reset and never respond.
+    chips: [Chip; MAX_CHIPS],
+    installed: usize,
 }
 
 impl Default for RdramInterface {
@@ -247,12 +252,26 @@ impl Default for RdramInterface {
             broadcast_delay: None,
             route_chip_data: false,
             unacknowledged: false,
-            chips: [Chip::default(); 2],
+            chips: [Chip::default(); MAX_CHIPS],
+            installed: BASE_CHIPS,
         }
     }
 }
 
 impl RdramInterface {
+    /// Extend the chain with the Expansion Pak's two devices.
+    pub(crate) fn install_expansion_pak(&mut self) {
+        self.installed = MAX_CHIPS;
+    }
+
+    pub(crate) fn installed_bytes(&self) -> usize {
+        self.installed * CHIP_BYTES
+    }
+
+    fn installed_chips(&self) -> &[Chip] {
+        &self.chips[..self.installed]
+    }
+
     pub(crate) fn enable_chip_routing(&mut self) {
         self.route_chip_data = true;
     }
@@ -263,10 +282,13 @@ impl RdramInterface {
         }
         let bus_active = self.chip_bus_active();
         let selected = if bus_active {
-            self.chips
-                .map(|chip| chip.enabled().then_some(chip.device_number() >> 1))
+            let mut selected = [None; MAX_CHIPS];
+            for (slot, chip) in selected.iter_mut().zip(self.installed_chips()) {
+                *slot = chip.enabled().then_some(chip.device_number() >> 1);
+            }
+            selected
         } else {
-            [None; 2]
+            [None; MAX_CHIPS]
         };
         RdramMap::Chips {
             selected,
@@ -376,8 +398,9 @@ impl RdramInterface {
 
     fn selected_chip(&self, physical: PhysicalAddress) -> Option<usize> {
         let select = (physical.0 >> 10) & 0x1ff;
-        let nearest_disabled = self.chips.iter().position(|chip| !chip.enabled());
-        self.chips.iter().enumerate().position(|(index, chip)| {
+        let chips = self.installed_chips();
+        let nearest_disabled = chips.iter().position(|chip| !chip.enabled());
+        chips.iter().enumerate().position(|(index, chip)| {
             (chip.enabled() || Some(index) == nearest_disabled) && chip.addressed_by(select)
         })
     }
@@ -409,7 +432,7 @@ impl RdramInterface {
             return false;
         }
         if physical.0 & 0x0008_0000 != 0 {
-            for chip in &mut self.chips {
+            for chip in &mut self.chips[..self.installed] {
                 chip.write(register, value);
             }
         } else if let Some(index) = self.selected_chip(physical) {
@@ -430,16 +453,17 @@ impl RdramInterface {
         if self.unacknowledged {
             hash.update(b"RIACK\0");
         }
-        if self.chips != [Chip::default(); 2] {
+        let chips = self.installed_chips();
+        if chips.iter().any(|&chip| chip != Chip::default()) {
             hash.update(b"RICH\0");
-            for chip in self.chips {
+            for chip in chips {
                 hash.update(chip.device_id.to_be_bytes());
                 hash.update(chip.mode.to_be_bytes());
                 hash.update(chip.refresh_row.to_be_bytes());
             }
-            if self.chips.iter().any(|chip| chip.ras_interval != 0) {
+            if chips.iter().any(|chip| chip.ras_interval != 0) {
                 hash.update(b"RIRA\0");
-                for chip in self.chips {
+                for chip in chips {
                     hash.update(chip.ras_interval.to_be_bytes());
                 }
             }
@@ -451,6 +475,48 @@ impl RdramInterface {
         if self.route_chip_data {
             hash.update(b"RIDM\0");
         }
+        if self.installed != BASE_CHIPS {
+            hash.update(b"RIXP\0");
+        }
+    }
+}
+
+/// Rejection when installing the Expansion Pak.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExpansionPakError {
+    /// The machine has no cartridge RDRAM interface.
+    NoCartridge,
+    /// Guest execution already started; the memory size is a launch choice.
+    NotCold,
+}
+
+impl std::fmt::Display for ExpansionPakError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::NoCartridge => "the machine has no cartridge RDRAM interface",
+            Self::NotCold => "guest execution has already started",
+        })
+    }
+}
+
+impl std::error::Error for ExpansionPakError {}
+
+impl crate::Machine {
+    /// Install the Expansion Pak on a cold cartridge launch.
+    ///
+    /// RDRAM grows from two to four 2 MiB devices on the same RI chain.
+    /// Boot code discovers and maps the extra devices as guest code.
+    pub fn install_expansion_pak(&mut self) -> Result<(), ExpansionPakError> {
+        let ri = self.ri.as_mut().ok_or(ExpansionPakError::NoCartridge)?;
+        if self.cpu.time.retired() != 0 {
+            return Err(ExpansionPakError::NotCold);
+        }
+        ri.install_expansion_pak();
+        let bytes = ri.installed_bytes();
+        let mut ram = vec![0; bytes].into_boxed_slice();
+        ram[..self.ram.len()].copy_from_slice(&self.ram);
+        self.ram = ram;
+        Ok(())
     }
 }
 

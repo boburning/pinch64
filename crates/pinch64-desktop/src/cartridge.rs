@@ -21,7 +21,7 @@ use crate::{
 };
 use pinch64_host::{
     self as host, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession, CartridgeSnapshot,
-    GUEST_TICKS_PER_SECOND,
+    GUEST_TICKS_PER_SECOND, LaunchHardware,
 };
 use sdl3::event::Event;
 use sdl3::keyboard::Scancode;
@@ -109,7 +109,12 @@ pub fn run(options: &Options) -> Result<(), String> {
     let pak_sha256 = pak.as_deref().map(|bytes| host::sha256_hex(bytes));
     let save_bytes = existing.clone().map(Vec::into_boxed_slice);
     let mut session = match pak {
-        Some(pak) => CartridgeSession::boot_with_controller_pak(image, save_bytes, pak),
+        Some(pak) => CartridgeSession::boot_with_controller_pak(
+            image,
+            save_bytes,
+            LaunchHardware::default(),
+            pak,
+        ),
         None => CartridgeSession::boot(image, save_bytes),
     }
     .map_err(|e| format!("cannot boot {}: {e}", options.program.display()))?;

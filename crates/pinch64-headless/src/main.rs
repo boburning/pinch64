@@ -69,6 +69,9 @@ enum CartridgeAction {
         /// Attach an IS-Viewer 64 board and report the text the guest sends.
         #[arg(long)]
         is_viewer: bool,
+        /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
+        #[arg(long)]
+        expansion_pak: bool,
         /// Stop successfully once the IS-Viewer text contains this string.
         ///
         /// Checked between slices of at most 1,000,000 instructions, so
@@ -85,8 +88,9 @@ enum CartridgeAction {
     ///
     /// Reports each request's outcome, the retirement total and, with a
     /// renderer, the SHA-256 of the field's scanout as RGB8. Exits 0 when every
-    /// request ran without halting, every --memory range was observable and
-    /// any --scanout file was written; otherwise 1.
+    /// request ran without halting (with --until-output: when the text
+    /// appeared), every --memory range was observable and any --scanout file
+    /// was written; otherwise 1.
     Run {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
@@ -104,6 +108,16 @@ enum CartridgeAction {
         /// not included. Repeatable.
         #[arg(long, value_name = "PHYSICAL:LENGTH", value_parser = run::parse_memory_range)]
         memory: Vec<run::MemoryRange>,
+        /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
+        #[arg(long)]
+        expansion_pak: bool,
+        /// Attach an IS-Viewer 64 board and report the text the guest sends.
+        #[arg(long)]
+        is_viewer: bool,
+        /// Stop after the field request in which the IS-Viewer text first
+        /// contains this string. The run then succeeds only if it appeared.
+        #[arg(long, value_name = "TEXT", requires = "is_viewer")]
+        until_output: Option<String>,
         /// Write the last scanned-out field as a binary PPM (P6) image whose
         /// pixel bytes are exactly those the field's digest covers.
         #[arg(long, value_name = "FILE", requires = "render")]
@@ -194,6 +208,7 @@ fn main() -> ExitCode {
                     format,
                     engine,
                     is_viewer,
+                    expansion_pak,
                     until_output,
                 } => boot_cartridge(
                     &image,
@@ -204,7 +219,10 @@ fn main() -> ExitCode {
                     },
                     format,
                     engine,
-                    is_viewer,
+                    BootBoard {
+                        is_viewer,
+                        expansion_pak,
+                    },
                 ),
                 CartridgeAction::Run {
                     image,
@@ -212,6 +230,9 @@ fn main() -> ExitCode {
                     render,
                     memory,
                     scanout,
+                    expansion_pak,
+                    is_viewer,
+                    until_output,
                     format,
                 } => run::run(&run::RunOptions {
                     image: &image,
@@ -219,6 +240,11 @@ fn main() -> ExitCode {
                     render,
                     memory: &memory,
                     scanout: scanout.as_ref(),
+                    hardware: pinch64_host::LaunchHardware {
+                        expansion_pak,
+                        is_viewer,
+                    },
+                    until_output: until_output.as_deref(),
                     format,
                 }),
             };
@@ -277,6 +303,11 @@ struct BootLimits {
     until_output: Option<String>,
 }
 
+struct BootBoard {
+    is_viewer: bool,
+    expansion_pak: bool,
+}
+
 const OUTPUT_CHECK_SLICE: u64 = 1_000_000;
 
 fn boot_cartridge(
@@ -284,12 +315,21 @@ fn boot_cartridge(
     limits: BootLimits,
     format: Format,
     engine: BootEngine,
-    is_viewer: bool,
+    board: BootBoard,
 ) -> Result<ExitCode, String> {
+    let BootBoard {
+        is_viewer,
+        expansion_pak,
+    } = board;
     let image = read_cartridge(path)?;
     let cartridge_sha256 = result::lower_hex(&image.sha256());
     let mut machine = Machine::start_cartridge_ipl3(image)
         .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    if expansion_pak {
+        machine
+            .install_expansion_pak()
+            .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    }
     if is_viewer {
         machine
             .attach_is_viewer()
@@ -415,7 +455,7 @@ fn boot_cartridge(
     })
 }
 
-fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+pub(crate) fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     needle.is_empty()
         || haystack
             .windows(needle.len())

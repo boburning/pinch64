@@ -117,6 +117,66 @@ fn absent_pak_write_probes_follow_the_port_observations() {
 }
 
 #[test]
+fn rumble_probe_survives_an_overrun_in_the_next_joybus_channel() {
+    // Scrubbed #343 frames. The byte after the real reply is the next TX
+    // header. FE is then RX length 62, not a terminator. SM5 discards
+    // that channel when advancing the cursor past the end of RAM.
+    for (skip, fill, tail, header, crc) in [
+        (0, 0x80, 0x80, 0x01, 0x47),
+        (0, 0xfe, 0x40, 0x01, 0x1e),
+        (0, 0xfe, 0x01, 0x01, 0x1e),
+        (0, 0xfe, 0xfc, 0x01, 0x1e),
+        (1, 0xfe, 0x18, 0x81, 0xff),
+        (1, 0xfe, 0x01, 0x81, 0xff),
+    ] {
+        let mut frame = [0; 64];
+        frame[skip..skip + 6].copy_from_slice(&[0xff, 0x23, 1, 3, 0x80, 1]);
+        frame[skip + 6..skip + 38].fill(fill);
+        frame[skip + 38..skip + 41].copy_from_slice(&[0xff, tail, 0xfe]);
+        frame[63] = 1;
+        let mut machine = Machine::load_cartridge_test_program(image(1), ENTRY).unwrap();
+        install_frame(&mut machine, frame);
+
+        run(&mut machine, 6);
+        let pending = machine.snapshot();
+        run(&mut machine, 2);
+        let configured = machine.snapshot();
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY), 64),
+            Some(&[0; 64][..])
+        );
+        run(&mut machine, 5);
+
+        frame[skip + 2] = header;
+        frame[skip + 38] = crc;
+        frame[63] = 0;
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY), 64),
+            Some(frame.as_slice())
+        );
+        assert_eq!(machine.last_controller_sample(), None);
+
+        for (checkpoint, budget) in [(&pending, 7), (&configured, 5)] {
+            let mut replay = Machine::new(VirtualAddress(0));
+            replay.restore(checkpoint);
+            let report = replay.run_integer_ir(RunRequest {
+                instruction_budget: budget,
+                stop_at: None,
+                event_at: None,
+            });
+            assert_eq!(
+                report.run,
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: budget,
+                }
+            );
+            assert_eq!(replay.state_digest(), machine.state_digest());
+        }
+    }
+}
+
+#[test]
 fn channel_reset_frames_continue_and_preserve_their_no_reply_slots() {
     // Pinned SM5 joybusCommandParse and joybusResetChannel. A reset occupies
     // one channel and one byte, with no RX header or reply bytes.

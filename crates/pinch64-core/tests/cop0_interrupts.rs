@@ -430,3 +430,113 @@ fn error_level_maps_low_addresses_uncached_and_defers_interrupt_delivery() {
         VirtualAddress(0xffff_ffff_8000_0000)
     );
 }
+
+#[test]
+fn timer_wrap_allows_lazy_cop1_retry_and_returns_to_the_interrupted_pc() {
+    // The timer handler clears IE/EXL/CU1 after saving EPC, like the pinned
+    // libdragon inthandler.S. The nested handler enables CU1 and retries.
+    // NEC §§6.3.3–6, 6.4.12 and 6.4.18 specify the two entries and returns.
+    let handler = [
+        0x400a_6800, // mfc0  t2, Cause
+        0x314b_007c, // andi  t3, t2, $007c
+        0x1560_000f, // bnez  t3, nested
+        0,
+        0x0140_8025, // move  s0, t2 (outer Cause)
+        0x4031_7000, // dmfc0 s1, EPC
+        0x4012_6000, // mfc0  s2, Status
+        0x4080_5800, // mtc0  zero, Compare (acknowledge IP7)
+        0x3c08_0400, // lui   t0, $0400 (FR only)
+        0x4088_6000, // mtc0  t0, Status
+        0,
+        0x4413_0000, // retry: mfc1 s3, f0 (first attempt raises CpU)
+        0x4483_0000, // mtc1  v1, f0
+        0x4414_0000, // mfc1  s4, f0
+        0x4493_0000, // mtc1  s3, f0 (restore the original low word)
+        0x40b1_7000, // dmtc0 s1, EPC
+        0x4092_6000, // mtc0  s2, Status
+        0x4200_0018, // eret
+        0x0140_a825, // nested: move s5, t2
+        0x4036_7000, // dmfc0 s6, EPC
+        0x4017_6000, // mfc0  s7, Status
+        0x3c08_2400, // lui   t0, $2400 (CU1 and FR)
+        0x3508_0002, // ori   t0, t0, 2 (EXL)
+        0x4088_6000, // mtc0  t0, Status
+        0,
+        0x4200_0018, // eret
+    ];
+    let program = [
+        0x3c08_2400, // lui   t0, $2400 (CU1 and FR)
+        0x3508_8001, // ori   t0, t0, $8001 (IP7 mask and IE)
+        0x4088_6000, // mtc0  t0, Status
+        0x2402_fffe, // addiu v0, zero, -2
+        0x44a2_0000, // dmtc1 v0, f0
+        0x2403_002a, // addiu v1, zero, 42
+        0x2409_fffc, // addiu t1, zero, -4
+        0x4089_4800, // mtc0  t1, Count at t7
+        0x2409_0001, // addiu t1, zero, 1
+        0x4089_5800, // mtc0  t1, Compare at t9
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,           // Count wraps at t14 and matches Compare at t16.
+        0x4424_0000, // dmfc1 a0, f0 (first instruction after the outer return)
+        0x4005_6800, // mfc0  a1, Cause
+        0x4006_6000, // mfc0  a2, Status
+    ];
+    let mut reference = load(&program, &handler);
+    let mut ir = Machine::new(VirtualAddress(0));
+    ir.restore(&reference.snapshot());
+    let request = RunRequest {
+        stop_at: Some(VirtualAddress(ENTRY + 0x4c)),
+        instruction_budget: 64,
+        event_at: None,
+    };
+
+    for (exit, retired, tick) in [
+        (ExecutionExit::InterruptDelivered, 16, 16),
+        (ExecutionExit::Cop1UnusableDelivered, 11, 27),
+    ] {
+        let expected = RunReport { exit, retired };
+        assert_eq!(reference.run(request), expected);
+        let mixed = ir.run_integer_ir(request);
+        assert_eq!(mixed.run, expected);
+        assert_eq!(mixed.ir_retired, retired);
+        assert_eq!(ir.observe_cpu().time, GuestTime::from_retired(tick));
+        assert_eq!(ir.observe_cpu().pc, VECTOR);
+        assert_eq!(ir.state_digest(), reference.state_digest());
+    }
+
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&ir.snapshot());
+    let expected = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 22,
+    };
+    assert_eq!(reference.run(request), expected);
+    let mixed = restored.run_integer_ir(request);
+    assert_eq!(mixed.run, expected);
+    assert_eq!(mixed.ir_retired, 22);
+    assert_eq!(restored.state_digest(), reference.state_digest());
+
+    let cpu = restored.observe_cpu();
+    assert_eq!(cpu.time, GuestTime::from_retired(49));
+    assert_eq!(
+        &cpu.registers()[16..24],
+        &[
+            0x8000,          // Outer Cause.IP7 and code zero
+            ENTRY + 0x40,    // Interrupted instruction
+            0x2400_8003,     // Original Status with EXL set
+            u64::MAX - 1,    // Retried read of the original FPR word
+            42,              // Callback's temporary FPR word
+            0x1000_002c,     // Nested Cause.CE=1, CpU, IP7 cleared
+            VECTOR.0 + 0x2c, // Nested EPC points to the retry
+            0x0400_0002,     // Nested handler with CU1 clear
+        ]
+    );
+    assert_eq!(
+        &cpu.registers()[4..7],
+        &[u64::MAX - 1, 0x1000_002c, 0x2400_8001]
+    );
+}
