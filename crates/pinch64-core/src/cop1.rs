@@ -176,6 +176,10 @@ impl Cop1 {
         (enables & causes) != 0 || (self.fcsr & Self::UNIMPLEMENTED_CAUSE) != 0
     }
 
+    pub(crate) fn signal_unimplemented(&mut self) {
+        self.fcsr = (self.fcsr & !Self::CAUSES) | Self::UNIMPLEMENTED_CAUSE;
+    }
+
     fn location(register: usize, full: bool) -> (usize, u32) {
         if full {
             (register, 0)
@@ -440,11 +444,11 @@ impl Cop1 {
     ) -> bool {
         let source_format = FloatFormat::for_width(source_single);
         let bits = source_format.bits(self.read_doubleword(source, full));
-        self.fcsr &= !Self::CAUSES;
         if source_single == destination_single || source_format.unimplemented_input(bits) {
-            self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
+            self.signal_unimplemented();
             return true;
         }
+        self.fcsr &= !Self::CAUSES;
 
         let target_format = FloatFormat::for_width(destination_single);
         let round = self.rounding_mode();

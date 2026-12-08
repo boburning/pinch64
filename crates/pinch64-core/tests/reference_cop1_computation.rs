@@ -18,15 +18,21 @@ const PREPARE: [u32; 6] = [
 ];
 const READ_FCSR: u32 = 0x4445_f800; // cfc1 a1, FCSR
 
+const READ_EXCEPTION: [u32; 5] = [
+    READ_FCSR,
+    0x4006_6800, // mfc0 a2, Cause
+    0x4007_7000, // mfc0 a3, EPC
+    0x4429_1000, // dmfc1 t1, f2 (unary destination before retry)
+    0x442a_0000, // dmfc1 t2, f0 (source)
+];
+
 fn load(words: &[u32], operands: [u64; 2]) -> Machine {
+    load_with_handler(words, operands, &READ_EXCEPTION)
+}
+
+fn load_with_handler(words: &[u32], operands: [u64; 2], handler: &[u32]) -> Machine {
     let mut image = vec![0; 0x2010];
-    let handler = [
-        READ_FCSR,
-        0x4006_6800, // mfc0 a2, Cause
-        0x4007_7000, // mfc0 a3, EPC
-        0x4429_1000, // dmfc1 t1, f2 (unary destination before retry)
-    ];
-    for (address, code) in [(0x180, handler.as_slice()), (0x1000, words)] {
+    for (address, code) in [(0x180, handler), (0x1000, words)] {
         for (target, word) in image[address..].as_chunks_mut::<4>().0.iter_mut().zip(code) {
             *target = word.to_be_bytes();
         }
@@ -1170,6 +1176,204 @@ fn narrowed_precision_respects_after_rounding_overflow_and_tininess() {
         );
         assert_eq!(cpu.register(5), Some(u64::from(control | flags)));
     }
+}
+
+#[test]
+fn floating_point_exception_clears_coprocessor_error_from_an_earlier_fault() {
+    // The pinned Nemu FPE cases first seed Cause.CE with a COP2 unusable
+    // exception, then expect CE to be zero for arithmetic and CTC1 FPE.
+    let resume_from_cop2 = [
+        0x401a_6800, // mfc0 k0, Cause
+        0x335b_007c, // andi k1, k0, ExcCode mask
+        0x2404_002c, // addiu a0, zero, CpU code
+        0x1764_0006, // bne k1, a0, read floating-point exception
+        0,
+        0x401b_7000, // mfc0 k1, EPC
+        0x677b_0004, // daddiu k1, k1, 4
+        0x409b_7000, // mtc0 k1, EPC
+        0x4200_0018, // eret
+        0,
+    ];
+    let handler = [resume_from_cop2.as_slice(), &READ_EXCEPTION].concat();
+    for word in [0x4680_00a4, 0x44c4_f800] {
+        let mut words = result_program(word, 0x0180_4827);
+        words[10] = 0x4800_0000; // mfc2 zero, f0 (CU2 is clear).
+        let mut setup = 1; // The nop after the COP2 instruction.
+        if word == 0x44c4_f800 {
+            words.splice(12..12, [0x3c04_0182, 0x3484_0827]); // New FCSR with E.
+            setup += 2;
+        }
+        let mut machine = load_with_handler(&words, [7, 13], &handler);
+        assert_eq!(run(&mut machine, None, 10).retired, 10);
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::Cop2UnusableDelivered,
+                retired: 0,
+            }
+        );
+        assert_eq!(run(&mut machine, None, 9).retired, 9);
+        assert_eq!(machine.observe_cpu().register(26), Some(0x2000_002c));
+
+        assert_eq!(run(&mut machine, None, setup).retired, setup);
+        let before = machine.observe_cpu();
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::FloatingPointExceptionDelivered,
+                retired: 0,
+            },
+            "word {word:08x}"
+        );
+        assert_eq!(machine.observe_cpu().pc, VECTOR);
+        assert_eq!(run(&mut machine, None, 10).retired, 10);
+        let handled = machine.observe_cpu();
+        assert_eq!(handled.register(5), Some(0x0182_0827));
+        assert_eq!(handled.register(6), Some(0x3c));
+        assert_eq!(handled.register(7), Some(before.pc.0));
+    }
+}
+
+#[test]
+fn reserved_cop1_decode_matrix_takes_unimplemented_operation_only_when_usable() {
+    // Pinned Nemu COP1ReservedEncodingsAreUnimplemented and
+    // COP1UnusableTakesPrecedence specify this matrix independently.
+    const COP1: u32 = 0x4400_0000;
+    let mut words = Vec::new();
+    words.extend(
+        [
+            3, 7, 9, 10, 11, 12, 13, 14, 15, 18, 19, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+        ]
+        .map(|rs| COP1 | rs << 21),
+    );
+    words.extend((4..32).map(|rt| 0x4500_0000 | rt << 16));
+    for (format, identity) in [(0x4600_0000, 0x20), (0x4620_0000, 0x21)] {
+        words.extend(
+            (0x10..=0x1f)
+                .chain(0x22..=0x23)
+                .chain(0x26..=0x2f)
+                .chain([identity])
+                .map(|funct| format | funct),
+        );
+    }
+    for format in [0x4680_0000, 0x46a0_0000] {
+        words.extend((0..=0x1f).chain(0x22..=0x3f).map(|funct| format | funct));
+    }
+    assert_eq!(words.len(), 231);
+
+    for word in words {
+        let mut program = result_program(word, 0x0180_4827);
+        for usable in [true, false] {
+            if !usable {
+                program[10] = 0x4080_6000; // mtc0 zero, Status (clear CU1).
+            }
+            let mut machine = load(&program, [7, 13]);
+            assert_eq!(run(&mut machine, None, 12).retired, 12);
+            let before = machine.observe_cpu();
+            let exit = if usable {
+                ExecutionExit::FloatingPointExceptionDelivered
+            } else {
+                ExecutionExit::Cop1UnusableDelivered
+            };
+            assert_eq!(
+                run(&mut machine, None, 1),
+                RunReport { exit, retired: 0 },
+                "word {word:08x}, CU1={usable}"
+            );
+            assert_eq!(machine.observe_cpu().pc, VECTOR);
+            assert_eq!(machine.observe_cpu().time, before.time);
+            if usable {
+                assert_eq!(run(&mut machine, None, 5).retired, 5);
+                let handler = machine.observe_cpu();
+                assert_eq!(handler.register(5), Some(0x0182_0827));
+                assert_eq!(handler.register(6), Some(0x3c));
+                assert_eq!(handler.register(7), Some(before.pc.0));
+                assert_eq!(handler.register(9), Some(13));
+                assert_eq!(handler.register(10), Some(7));
+            }
+        }
+    }
+}
+
+#[test]
+fn fixed_source_fixed_result_conversions_raise_precise_unimplemented_operation() {
+    // NEC §8.2.7 and the pinned VR4300-directed CvtW/CvtL cases:
+    // CVT, ROUND, TRUNC, CEIL and FLOOR cannot take fixed-point inputs.
+    let source = 0xdead_beef_8000_0001;
+    let destination = 0x1122_3344_5566_7788;
+    let initial_fcsr = 0x0180_4827; // FS, C, stale O Cause, enables, flags and RM.
+    for format in [0x4680_0000, 0x46a0_0000] {
+        for opcode in (8..=15).chain([0x24, 0x25]) {
+            let word = format | 0x80 | opcode; // fd=f2, fs=f0, ft=0.
+            for in_delay_slot in [false, true] {
+                let mut program = result_program(word, initial_fcsr);
+                let instruction = program.len() - 3;
+                if in_delay_slot {
+                    program.insert(instruction, 0x1000_0001); // beq zero, zero, +1
+                }
+                let mut machine = load(&program, [source, destination]);
+                let retired = instruction as u64 + u64::from(in_delay_slot);
+                assert_eq!(run(&mut machine, None, retired).retired, retired);
+                let before = machine.observe_cpu();
+                assert_eq!(
+                    run(&mut machine, None, 1),
+                    RunReport {
+                        exit: ExecutionExit::FloatingPointExceptionDelivered,
+                        retired: 0
+                    },
+                    "word {word:08x}, delay slot {in_delay_slot}"
+                );
+                let entered = machine.observe_cpu();
+                assert_eq!(entered.pc, VECTOR);
+                assert_eq!(entered.time, before.time);
+                assert_eq!(entered.delay_slot, None);
+                assert_eq!(run(&mut machine, None, 5).retired, 5);
+                let handler = machine.observe_cpu();
+                assert_eq!(handler.register(5), Some(0x0182_0827));
+                let cause = if in_delay_slot {
+                    0xffff_ffff_8000_003c
+                } else {
+                    0x3c
+                };
+                assert_eq!(handler.register(6), Some(cause));
+                assert_eq!(handler.register(7), Some(ENTRY + 4 * instruction as u64));
+                assert_eq!(handler.register(9), Some(destination));
+                assert_eq!(handler.register(10), Some(source));
+            }
+        }
+    }
+}
+
+#[test]
+fn fixed_source_conversion_keeps_cu1_precedence_and_standard_operand_encoding() {
+    let word = 0x4680_00a4; // CVT.W.W f2, f0
+    let mut disabled = result_program(word, 0x0180_4827);
+    disabled[10] = 0x4080_6000; // mtc0 zero, Status (clear CU1).
+    let mut machine = load(&disabled, [7, 13]);
+    assert_eq!(run(&mut machine, None, 12).retired, 12);
+    let before = machine.observe_cpu();
+    assert_eq!(
+        run(&mut machine, None, 1),
+        RunReport {
+            exit: ExecutionExit::Cop1UnusableDelivered,
+            retired: 0
+        }
+    );
+    assert_eq!(machine.observe_cpu().pc, VECTOR);
+    assert_eq!(machine.observe_cpu().time, before.time);
+
+    let malformed = 0x4681_00a0; // CVT.S.W f2, f0 with a nonzero ft field.
+    let mut machine = load(&result_program(malformed, 0x0180_4827), [7, 13]);
+    assert_eq!(run(&mut machine, None, 12).retired, 12);
+    let before = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, None, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedInstruction { word: malformed },
+            retired: 0
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
 }
 
 #[test]

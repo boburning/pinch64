@@ -357,12 +357,20 @@ CFC1 reads FCR0 as `0x0a00` and CTC1 to it has no effect. CFC1 and CTC1
 access FCSR at control register 31. CTC1 retains only `0x0183ffff`.
 It commits FCSR before delivering FPE when a Cause bit has its
 corresponding Enable set or when unimplemented cause E is set.
-FPE returns at the general vector before retirement, with the same
-EPC, BD and EXL behavior. The handler can read and clear FCSR.
+FPE enters the general vector before retirement, using the usual EPC,
+BD and EXL rules. It clears Cause.CE, as in the pinned FPE cases that
+first seed CE with a COP2 fault. The handler can read and clear FCSR.
 Reserved control registers remain outside the enabled COP1 profile.
 Pipeline-specific Cause.CE lookahead is outside the nominal clock.
 See NEC §6.4.16, §7.2.3–4 and the
 [pinned FCSR control cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
+
+Reserved COP1 selectors, BC1 selectors above three, and undefined
+function codes in S, D, W and L formats deliver Unimplemented Operation
+through FPE with CU1 set. FCSR.Cause becomes E and the floating-point
+operands, condition and sticky flags remain intact. With CU1 clear the
+existing unusable exception takes precedence. See NEC §8.2.7 and the
+[pinned reserved COP1 cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/reserved.rs#L320-L418).
 
 LWC1, LDC1, SWC1 and SDC1 move raw bits through the same aligned
 big-endian access paths as integer word and doubleword operations.
@@ -457,6 +465,10 @@ A word result clears its high word. With FR clear, the source uses the
 even alias and the destination uses its exact raw register.
 See NEC Table 8-2, the conversion instruction restrictions and the
 [pinned Nemu conversion cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
+The standard encodings of these five operations with either W or L
+source format take E before changing an operand. E replaces the FCSR
+Cause bits and preserves the other fields. Normal COP1 usability takes
+precedence. See NEC §8.2.7 and the pinned CvtW/CvtL cases above.
 The source range check also follows the
 [pinned ares cross-check](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-fpu.cpp#L369-L411).
 The fractional boundary just below −2^31 has no discriminating
