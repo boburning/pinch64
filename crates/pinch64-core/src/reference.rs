@@ -2142,6 +2142,7 @@ impl Machine {
         }
         match cop0.tlb.translate(address, access) {
             Translation::Mapped(mapped) => Ok(mapped),
+            Translation::UnsupportedPageMask => Err(unsupported),
             Translation::MultipleMatches => {
                 cop0.shut_down_tlb();
                 Err(ExecutionExit::TlbShutdown)
