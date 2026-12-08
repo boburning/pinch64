@@ -2,17 +2,22 @@
 
 //! Normal cartridge boot through the shared machine.
 //!
-//! The core authenticates the image, selects its destination and save board, and
-//! runs the guest's own IPL3. This session asks it for one VI field at a time,
-//! delivers controller input, drains guest PCM and exposes the committed save
-//! bytes for the adapter to persist. With the `rdp` feature a [`Renderer`]
-//! renders guest RDP submissions and scans out each field; without one, a guest
-//! that draws through the RDP stops with the core's explicit unsupported exit.
+//! The core authenticates the image, selects its destination and save board,
+//! and runs the guest's own IPL3. This session asks it for one VI field at a
+//! time, delivers controller input, drains guest PCM and exposes the committed
+//! save bytes, and those of a Controller Pak in port 1, for the adapter to
+//! persist. With the `rdp` feature a [`Renderer`] renders guest RDP submissions
+//! and scans out each field; without one, a guest that draws through the RDP
+//! stops with the core's explicit unsupported exit.
 
 use pinch64_core::{
-    AudioBatch, CartridgeImage, CartridgeImageError, ControllerState, ExecutionExit,
-    ExpansionPakError, Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine, Snapshot,
+    AudioBatch, CONTROLLER_PAK_BYTES, CartridgeImage, CartridgeImageError, ControllerState,
+    ExecutionExit, ExpansionPakError, Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine,
+    Snapshot,
 };
+
+/// The memory of one Controller Pak.
+pub type ControllerPak = Box<[u8; CONTROLLER_PAK_BYTES]>;
 
 #[cfg(feature = "rdp")]
 use crate::render::{RenderError, Renderer};
@@ -143,7 +148,7 @@ impl CartridgeSession {
     /// Authenticate and cold-boot `image`. `save` restores committed bytes for the
     /// save board the image declares, and must match its capacity exactly.
     pub fn boot(image: Vec<u8>, save: Option<Box<[u8]>>) -> Result<Self, CartridgeLoadError> {
-        Self::boot_with_hardware(image, save, LaunchHardware::default())
+        Self::launch(image, save, LaunchHardware::default(), None)
     }
 
     /// [`Self::boot`] with additional console hardware.
@@ -152,11 +157,32 @@ impl CartridgeSession {
         save: Option<Box<[u8]>>,
         hardware: LaunchHardware,
     ) -> Result<Self, CartridgeLoadError> {
+        Self::launch(image, save, hardware, None)
+    }
+
+    /// [`Self::boot_with_hardware`] with a Controller Pak holding `pak` in
+    /// port 1's controller. Its insertion is reported on the guest's first
+    /// status request, and it stays inserted across resets.
+    pub fn boot_with_controller_pak(
+        image: Vec<u8>,
+        save: Option<Box<[u8]>>,
+        hardware: LaunchHardware,
+        pak: ControllerPak,
+    ) -> Result<Self, CartridgeLoadError> {
+        Self::launch(image, save, hardware, Some(pak))
+    }
+
+    fn launch(
+        image: Vec<u8>,
+        save: Option<Box<[u8]>>,
+        hardware: LaunchHardware,
+        pak: Option<ControllerPak>,
+    ) -> Result<Self, CartridgeLoadError> {
         let cartridge =
             CartridgeImage::from_bytes(image.clone()).map_err(CartridgeLoadError::Image)?;
         // The identity covers the normalized bytes, so byte-swapped dumps match.
         let cartridge_sha256 = cartridge.sha256();
-        let machine = Self::start(cartridge, save, hardware)?;
+        let machine = Self::start(cartridge, save, hardware, pak)?;
         Ok(Self {
             image,
             cartridge_sha256,
@@ -172,10 +198,14 @@ impl CartridgeSession {
         cartridge: CartridgeImage,
         save: Option<Box<[u8]>>,
         hardware: LaunchHardware,
+        pak: Option<ControllerPak>,
     ) -> Result<Machine, CartridgeLoadError> {
-        let mut machine = match save {
-            Some(contents) => Machine::start_cartridge_ipl3_with_save(cartridge, contents),
-            None => Machine::start_cartridge_ipl3(cartridge),
+        let mut machine = match (save, pak) {
+            (save, Some(pak)) => {
+                Machine::start_cartridge_ipl3_with_controller_pak(cartridge, save, pak)
+            }
+            (Some(contents), None) => Machine::start_cartridge_ipl3_with_save(cartridge, contents),
+            (None, None) => Machine::start_cartridge_ipl3(cartridge),
         }
         .map_err(CartridgeLoadError::Boot)?;
         if hardware.expansion_pak {
@@ -191,9 +221,9 @@ impl CartridgeSession {
         Ok(machine)
     }
 
-    /// Cold-boot the same image again, keeping the committed save bytes, as a
-    /// console reset keeps the cartridge's save. An attached renderer stays
-    /// attached with fresh RDP state and no frame; if that state cannot be
+    /// Cold-boot the same image again, keeping the committed save bytes, as a console
+    /// reset keeps the cartridge's save, and the Controller Pak's. An attached renderer
+    /// stays attached with fresh RDP state and no frame; if that state cannot be
     /// created, the session halts with the error until the next reset.
     pub fn reset(&mut self) {
         let save = self.save().map(Box::from);
@@ -201,17 +231,18 @@ impl CartridgeSession {
         self.cold_boot(save).expect("a booted image boots again");
     }
 
-    /// Cold-boot the same image with `save` as the committed save bytes, as
-    /// inserting the cartridge with another save would; reset otherwise. A
-    /// `save` the declared board does not accept (another size, or none
-    /// declared) is refused and leaves the session unchanged.
+    /// Cold-boot the same image with `save` as the committed save bytes, as inserting
+    /// the cartridge with another save would; reset otherwise, so a Controller Pak
+    /// keeps its contents. A `save` the declared board does not accept (another size,
+    /// or none declared) is refused and leaves the session unchanged.
     pub fn reset_with_save(&mut self, save: Box<[u8]>) -> Result<(), CartridgeLoadError> {
         self.cold_boot(Some(save))
     }
 
     fn cold_boot(&mut self, save: Option<Box<[u8]>>) -> Result<(), CartridgeLoadError> {
         let cartridge = CartridgeImage::from_bytes(self.image.clone()).expect("a loaded image");
-        self.machine = Self::start(cartridge, save, self.hardware)?;
+        let pak = self.controller_pak().map(|pak| Box::new(*pak));
+        self.machine = Self::start(cartridge, save, self.hardware, pak)?;
         self.halted = None;
         #[cfg(feature = "rdp")]
         if let Some(renderer) = self.renderer.as_mut() {
@@ -339,6 +370,12 @@ impl CartridgeSession {
             .cartridge_eeprom_bytes()
             .or_else(|| machine.cartridge_sram_bytes())
             .or_else(|| machine.cartridge_flashram().map(|bytes| bytes.as_slice()))
+    }
+
+    /// Committed bytes of the Controller Pak in port 1, for the adapter to
+    /// store. `None` when the session has none.
+    pub fn controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        self.machine.cartridge_controller_pak()
     }
 
     pub fn machine(&self) -> &Machine {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `--cartridge`: boot a cartridge image through `pinch64-host`'s cartridge
-//! session and own its save file.
+//! session and own its save file and Controller Pak file.
 //!
 //! The session runs the guest's own IPL3 and one VI field per request. This
 //! module only supplies input, pacing by guest time, audio, the window and
@@ -13,13 +13,15 @@
 //! `--input`, `--record` and `--trace` work as for the diagnostic, with one
 //! field per request. A recording names the cartridge by its canonical
 //! SHA-256, so it replays on any dump byte order, and its start by the save
-//! file read at boot: `start boot save SHA256`, or `start boot` without one.
+//! and Controller Pak files read at boot: `start boot`, then `save SHA256` and
+//! `pak SHA256` for each that was read (a new all-zero Pak included).
 
 use crate::{
     Options, Pacer, Reported, Sound, VIEW, input, load_script, script, timeline_left, write_state,
 };
 use pinch64_host::{
-    self as host, CartridgeField, CartridgeSession, CartridgeSnapshot, GUEST_TICKS_PER_SECOND,
+    self as host, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession, CartridgeSnapshot,
+    GUEST_TICKS_PER_SECOND, LaunchHardware,
 };
 use sdl3::event::Event;
 use sdl3::keyboard::Scancode;
@@ -27,21 +29,24 @@ use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{FRect, ScaleMode};
 use sdl3::sys::render::SDL_RendererLogicalPresentation;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The committed save as last written to (or read from) the save file.
+/// Committed bytes as last written to (or read from) their file: the
+/// cartridge save or the Controller Pak.
 struct SaveFile<'a> {
+    what: &'static str,
     path: Option<&'a Path>,
     persisted: Option<Vec<u8>>,
     unsaved_reported: bool,
 }
 
 impl SaveFile<'_> {
-    /// Write the session's committed save if it changed. Without `--save` a
-    /// changed save is reported once and kept only in memory.
-    fn sync(&mut self, session: &CartridgeSession) -> Result<(), String> {
-        let Some(current) = session.save() else {
+    /// Write `current`, the session's committed bytes, if they changed.
+    /// Without a file (only the save can have none) a change is reported once
+    /// and kept only in memory.
+    fn sync(&mut self, current: Option<&[u8]>) -> Result<(), String> {
+        let Some(current) = current else {
             return Ok(());
         };
         if self.persisted.as_deref() == Some(current) {
@@ -49,8 +54,9 @@ impl SaveFile<'_> {
         }
         match self.path {
             Some(path) => {
-                write_state(path, current)
-                    .map_err(|e| format!("cannot write the save to {}: {e}", path.display()))?;
+                write_state(path, current).map_err(|e| {
+                    format!("cannot write the {} to {}: {e}", self.what, path.display())
+                })?;
                 self.persisted = Some(current.to_vec());
             }
             None if !self.unsaved_reported => {
@@ -66,16 +72,52 @@ impl SaveFile<'_> {
 pub fn run(options: &Options) -> Result<(), String> {
     let image = std::fs::read(&options.program)
         .map_err(|e| format!("cannot read {}: {e}", options.program.display()))?;
-    let existing = match &options.save {
-        Some(path) => match std::fs::read(path) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-        },
+    if let (Some(save), Some(pak)) = (&options.save, &options.controller_pak)
+        && resolved(save) == resolved(pak)
+    {
+        return Err(format!(
+            "--save and --controller-pak both name {}: each needs its own file",
+            save.display()
+        ));
+    }
+    let existing = options
+        .save
+        .as_deref()
+        .map(read_existing)
+        .transpose()?
+        .flatten();
+    // `--controller-pak` inserts a Pak; a missing file is a new, all-zero one.
+    let pak_existing = match &options.controller_pak {
+        Some(path) => Some(read_existing(path)?),
         None => None,
     };
-    let mut session = CartridgeSession::boot(image, existing.clone().map(Vec::into_boxed_slice))
-        .map_err(|e| format!("cannot boot {}: {e}", options.program.display()))?;
+    let pak = match (&options.controller_pak, &pak_existing) {
+        (Some(path), Some(Some(bytes))) => Some(
+            <Box<[u8; CONTROLLER_PAK_BYTES]>>::try_from(bytes.clone().into_boxed_slice()).map_err(
+                |bytes| {
+                    format!(
+                        "{} holds {} bytes; a Controller Pak holds {CONTROLLER_PAK_BYTES}",
+                        path.display(),
+                        bytes.len()
+                    )
+                },
+            )?,
+        ),
+        (Some(_), _) => Some(Box::new([0; CONTROLLER_PAK_BYTES])),
+        (None, _) => None,
+    };
+    let pak_sha256 = pak.as_deref().map(|bytes| host::sha256_hex(bytes));
+    let save_bytes = existing.clone().map(Vec::into_boxed_slice);
+    let mut session = match pak {
+        Some(pak) => CartridgeSession::boot_with_controller_pak(
+            image,
+            save_bytes,
+            LaunchHardware::default(),
+            pak,
+        ),
+        None => CartridgeSession::boot(image, save_bytes),
+    }
+    .map_err(|e| format!("cannot boot {}: {e}", options.program.display()))?;
     let cartridge_id: String = session
         .cartridge_sha256()
         .iter()
@@ -85,6 +127,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     // existing file is always the board's starting contents.
     let start = script::Start::Boot {
         save: existing.as_deref().map(host::sha256_hex),
+        pak: pak_sha256,
     };
     let script = options
         .input
@@ -108,8 +151,18 @@ pub fn run(options: &Options) -> Result<(), String> {
     // A new save file is written at the first change, not at boot, so an
     // existing file always holds what the guest last committed.
     let mut save = SaveFile {
+        what: "save",
         path: options.save.as_deref(),
         persisted: existing.or_else(|| session.save().map(<[u8]>::to_vec)),
+        unsaved_reported: false,
+    };
+    // A new Pak file is written at the first change, as a new save file is.
+    let mut pak_file = SaveFile {
+        what: "Controller Pak",
+        path: options.controller_pak.as_deref(),
+        persisted: pak_existing
+            .flatten()
+            .or_else(|| session.controller_pak().map(|pak| pak.to_vec())),
         unsaved_reported: false,
     };
     if let Some(path) = &options.save
@@ -230,7 +283,8 @@ pub fn run(options: &Options) -> Result<(), String> {
             CartridgeField::Halted(_) => {}
         }
         let elapsed = session.machine().observe_cpu().time.retired() - before;
-        save.sync(&session)?;
+        save.sync(session.save())?;
+        pak_file.sync(session.controller_pak().map(|pak| pak.as_slice()))?;
         let batch = session.take_audio();
         if let Some(batch) = &batch {
             if batch.incomplete && !reported.audio_gap {
@@ -306,7 +360,8 @@ pub fn run(options: &Options) -> Result<(), String> {
             pacer.wait_for(pace_for(elapsed));
         }
     }
-    save.sync(&session)?;
+    save.sync(session.save())?;
+    pak_file.sync(session.controller_pak().map(|pak| pak.as_slice()))?;
     if let Some(trace) = &mut trace {
         trace
             .flush()
@@ -326,6 +381,28 @@ pub fn run(options: &Options) -> Result<(), String> {
         eprintln!("{note}");
     }
     Ok(())
+}
+
+/// Where `path` points: the canonical path, or for a file that does not exist
+/// yet its canonical directory and name, so two spellings of one file match.
+fn resolved(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| {
+        let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        let dir = std::fs::canonicalize(parent.unwrap_or(Path::new(".")));
+        match (dir, path.file_name()) {
+            (Ok(dir), Some(name)) => dir.join(name),
+            _ => path.to_path_buf(),
+        }
+    })
+}
+
+/// The bytes of `path`, or `None` if it does not exist.
+fn read_existing(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
 }
 
 /// Host wait for a request that retired `elapsed` guest ticks. A halted

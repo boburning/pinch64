@@ -11,8 +11,8 @@ use pinch64_core::{
     SoftwareException, VirtualAddress,
 };
 use pinch64_host::{
-    CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession, Halt,
-    LaunchHardware, RestoreError,
+    CARTRIDGE_FIELD_BUDGET, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeLoadError,
+    CartridgeSession, Halt, LaunchHardware, RestoreError,
 };
 
 const COMPAT_IPL3: &[u8; 4096] =
@@ -25,6 +25,12 @@ const REPLY: u32 = 0xa40;
 const BUTTONS: u32 = 0xa80;
 const RDP_LIST: u32 = 0xb00;
 const SRAM_RECORD: u32 = 0xc00;
+/// Controller Pak frames: status, read and write, 64 bytes each.
+const PAK_FRAMES: u32 = 0xc40;
+/// The Controller Pak byte the pak counter adds one to: the first byte of
+/// its last 32-byte block, whose address CRC5 is 0x0c (N64brew Joybus rev.
+/// 5942, as `cartridge_controller_pak.rs` in pinch64-core checks).
+const PAK_COUNTER: usize = 0x7fe0;
 /// Incremented by the syscall handler.
 const SYSCALLS: u32 = 0xa90;
 const SYSCALL: u32 = 0x0000_000c;
@@ -51,6 +57,48 @@ fn store(offset: u32, value: u32) -> [u32; 3] {
         0x3529_0000 | value & 0xffff,
         0xad09_0000 | offset,
     ]
+}
+
+/// Exchange the PIF frame at RDRAM `a0` and store the reply at `REPLY`.
+fn exchange_routine() -> Vec<u32> {
+    vec![
+        0x3c08_a480, // t0 = SI
+        0xad04_0000, // SI_DRAM_ADDR = a0
+        0x3c0a_1fc0,
+        0x354a_07c0, // t2 = PIF RAM
+        0xad0a_0010, // SI_PIF_ADDR_WR64B
+        0x8d09_0018, // poll SI busy bits
+        0x3129_0003,
+        0x1520_fffd,
+        0,
+        0xad00_0018,         // acknowledge SI
+        0x3409_0000 | REPLY, // t1 = reply buffer
+        0xad09_0000,         // SI_DRAM_ADDR
+        0xad0a_0004,         // SI_PIF_ADDR_RD64B
+        0x8d09_0018,         // poll SI busy bits
+        0x3129_0003,
+        0x1520_fffd,
+        0,
+        0xad00_0018, // acknowledge SI
+        0x03e0_0008, // jr ra
+        0,
+    ]
+}
+
+/// One PIF frame for channel 0: `packet`, `reply` bytes, the end marker and
+/// the PIF configure bit, as big-endian words.
+fn pif_frame(packet: &[u8], reply: usize) -> Vec<u32> {
+    let mut frame = [0; 64];
+    frame[..packet.len()].copy_from_slice(packet);
+    frame[packet.len() + reply] = 0xfe;
+    frame[63] = 1;
+    frame
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect()
 }
 
 impl Guest {
@@ -139,37 +187,42 @@ impl Guest {
         ]);
         let back = top as i32 - self.code.len() as i32 - 1;
         self.code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
-        self.data.push((
-            EXCHANGE,
-            vec![
-                0x3c08_a480, // t0 = SI
-                0xad04_0000, // SI_DRAM_ADDR = a0
-                0x3c0a_1fc0,
-                0x354a_07c0, // t2 = PIF RAM
-                0xad0a_0010, // SI_PIF_ADDR_WR64B
-                0x8d09_0018, // poll SI busy bits
-                0x3129_0003,
-                0x1520_fffd,
-                0,
-                0xad00_0018,         // acknowledge SI
-                0x3409_0000 | REPLY, // t1 = reply buffer
-                0xad09_0000,         // SI_DRAM_ADDR
-                0xad0a_0004,         // SI_PIF_ADDR_RD64B
-                0x8d09_0018,         // poll SI busy bits
-                0x3129_0003,
-                0x1520_fffd,
-                0,
-                0xad00_0018, // acknowledge SI
-                0x03e0_0008, // jr ra
-                0,
-            ],
-        ));
+        self.data.push((EXCHANGE, exchange_routine()));
         // Channel 0: send one byte, receive four, command 0x01 (read
         // buttons), then the end marker and the PIF configure bit.
         let mut frame = vec![0x0104_0100, 0x0000_00fe];
         frame.resize(15, 0);
         frame.push(1);
         self.data.push((POLL_FRAME, frame));
+        self
+    }
+
+    /// Ask controller 1 for its status, read the Controller Pak block at
+    /// `PAK_COUNTER`, and write it back with its first byte plus one and the
+    /// rest zero.
+    fn pak_counter(mut self) -> Self {
+        let jal = 0x0c00_0000 | kseg0(EXCHANGE) >> 2 & 0x03ff_ffff;
+        let (status, read, write) = (PAK_FRAMES, PAK_FRAMES + 0x40, PAK_FRAMES + 0x80);
+        self.code.extend([
+            0x3c0d_a000, // t5 = uncached RDRAM
+            jal,
+            0x3404_0000 | status, // a0 = frame
+            jal,
+            0x3404_0000 | read,
+            0x91ae_0000 | (REPLY + 5), // lbu t6, the block's first byte
+            0x25ce_0001,               // addiu t6, t6, 1
+            0xa1ae_0000 | (write + 5), // sb t6, into the write frame
+            jal,
+            0x3404_0000 | write,
+        ]);
+        self.data.push((EXCHANGE, exchange_routine()));
+        // Status; read 32 bytes plus their CRC; write 32 bytes, reply CRC.
+        let mut frames = pif_frame(&[1, 3, 0], 3);
+        frames.extend(pif_frame(&[3, 33, 2, 0x7f, 0xec], 33));
+        let mut write = [0; 37];
+        write[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
+        frames.extend(pif_frame(&write, 1));
+        self.data.push((PAK_FRAMES, frames));
         self
     }
 
@@ -222,7 +275,9 @@ impl Guest {
     fn image(&self) -> Vec<u8> {
         let mut payload = self.code.clone();
         assert!(SEGMENT + 4 * payload.len() as u32 <= EXCHANGE);
-        for (address, words) in &self.data {
+        let mut data: Vec<_> = self.data.iter().collect();
+        data.sort_by_key(|(address, _)| *address);
+        for (address, words) in data {
             let start = ((address - SEGMENT) / 4) as usize;
             assert!(payload.len() <= start, "data at {address:#x} overlaps");
             payload.resize(start, 0);
@@ -778,4 +833,74 @@ mod rendered {
         );
         assert_eq!(session.machine().state_digest(), first);
     }
+}
+
+fn pak_byte(session: &CartridgeSession) -> Option<u8> {
+    session.controller_pak().map(|pak| pak[PAK_COUNTER])
+}
+
+#[test]
+fn a_controller_pak_is_read_written_and_kept_across_resets() {
+    let guest = Guest::default().write_sram().pak_counter().video().idle();
+    let image = guest.image();
+    let blank = Box::new([0; CONTROLLER_PAK_BYTES]);
+    let mut session = CartridgeSession::boot_with_controller_pak(
+        image.clone(),
+        None,
+        LaunchHardware::default(),
+        blank,
+    )
+    .unwrap();
+    assert_eq!(pak_byte(&session), Some(0));
+    let field = |session: &mut CartridgeSession| session.run_field(ControllerState::default());
+    assert_eq!(field(&mut session), CartridgeField::Field);
+    let pak = *session.controller_pak().unwrap();
+    assert_eq!(pak[PAK_COUNTER], 1);
+    assert!(
+        pak[..PAK_COUNTER]
+            .iter()
+            .chain(&pak[PAK_COUNTER + 1..])
+            .all(|&b| b == 0)
+    );
+
+    // A reset keeps the pak, and the guest counts on from it.
+    session.reset();
+    assert_eq!(retired(&session), 0);
+    assert_eq!(pak_byte(&session), Some(1));
+    let save = session.save().unwrap().to_vec();
+    let rebooted = CartridgeSession::boot_with_controller_pak(
+        image.clone(),
+        Some(save.clone().into()),
+        LaunchHardware::default(),
+        Box::new(pak),
+    )
+    .unwrap();
+    assert_eq!(
+        rebooted.machine().state_digest(),
+        session.machine().state_digest()
+    );
+    assert_eq!(field(&mut session), CartridgeField::Field);
+    assert_eq!(pak_byte(&session), Some(2));
+
+    // Booting with another save keeps the pak too, and a snapshot taken
+    // before the guest counts restores the pak as it was.
+    session.reset_with_save(save.into()).unwrap();
+    assert_eq!(pak_byte(&session), Some(2));
+    let snapshot = session.snapshot().unwrap();
+    assert_eq!(field(&mut session), CartridgeField::Field);
+    assert_eq!(pak_byte(&session), Some(3));
+    session.restore(&snapshot).unwrap();
+    assert_eq!(pak_byte(&session), Some(2));
+}
+
+#[test]
+fn without_a_controller_pak_nothing_is_stored() {
+    let mut session = Guest::default().pak_counter().video().idle().boot();
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    assert_eq!(session.controller_pak(), None);
+    session.reset();
+    assert_eq!(session.controller_pak(), None);
 }

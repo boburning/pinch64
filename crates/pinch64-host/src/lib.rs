@@ -21,8 +21,9 @@ mod render;
 
 pub use cartridge::{
     CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession,
-    CartridgeSnapshot, GUEST_TICKS_PER_SECOND, Halt, LaunchHardware, RestoreError,
+    CartridgeSnapshot, ControllerPak, GUEST_TICKS_PER_SECOND, Halt, LaunchHardware, RestoreError,
 };
+pub use pinch64_core::CONTROLLER_PAK_BYTES;
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};
 

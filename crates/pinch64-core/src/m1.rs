@@ -8,8 +8,9 @@ mod vi;
 pub(crate) use ai::Ai;
 pub use ai::AudioBatch;
 pub use codec::SnapshotError;
+pub use si::CONTROLLER_PAK_BYTES;
 pub use si::ControllerState;
-pub(crate) use si::{CONTROLLER_PAK_BYTES, Si};
+pub(crate) use si::Si;
 pub use vi::{VideoError, VideoFrame};
 
 use crate::{GuestTime, Machine, RunReport, RunRequest, ri::RdramMap};
