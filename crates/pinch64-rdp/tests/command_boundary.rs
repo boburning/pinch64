@@ -99,7 +99,7 @@ fn nop_framing_is_still_checked() {
         Err(CommandError::Length(CommandLengthError {
             opcode: 1,
             expected_doublewords: 1,
-            actual_doublewords: 0,
+            actual_words: 1,
         }))
     );
 }

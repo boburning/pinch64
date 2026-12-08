@@ -476,6 +476,15 @@ fn ends_before_current_or_start_stop_before_effects() {
 }
 
 #[test]
+fn a_second_start_while_one_is_pending_stops_before_effects() {
+    // The interface page describes latching one pending START, not replacing it.
+    let mut p = Program::new();
+    p.store(T1, 0x00, 0x1000);
+    p.store(T1, 0x00, 0x1008);
+    assert_unsupported_store(&p, 0xffff_ffff_a410_0000);
+}
+
+#[test]
 fn without_a_renderer_an_rdram_command_stops_its_transfer_before_effects() {
     // State commands need no renderer.
     let mut state = Program::new();

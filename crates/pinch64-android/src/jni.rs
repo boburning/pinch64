@@ -8,6 +8,8 @@
 //! handle is therefore the only reference to its [`Instance`] while a call runs.
 //! Invalid arguments throw `IllegalArgumentException`; a JNI failure or a panic
 //! throws `RuntimeException`. Neither crosses the boundary as a Rust panic.
+//! After a `RuntimeException` the handle's instance may be part-way through a
+//! call, so the owner must only `release` it.
 
 use crate::{Field, Instance};
 use jni::errors::{Error, ThrowRuntimeExAndDefault};
@@ -57,7 +59,7 @@ pub extern "system" fn Java_io_github_boburning_pinch64_Native_load<'caller>(
         match Instance::load(&program) {
             Ok(instance) => Ok(Box::into_raw(Box::new(instance)) as jlong),
             Err(error) => {
-                reject(env, format!("the program does not load: {error:?}"))?;
+                reject(env, format!("the program does not load: {error}"))?;
                 Ok(0)
             }
         }
@@ -219,7 +221,7 @@ pub extern "system" fn Java_io_github_boburning_pinch64_Native_restoreState<'cal
         let state = env.convert_byte_array(&state)?;
         // SAFETY: the lifecycle owner's handle contract.
         if let Err(error) = unsafe { instance(env, handle) }?.restore_state(&state) {
-            reject(env, format!("the state was not restored: {error:?}"))?;
+            reject(env, format!("the state was not restored: {error}"))?;
         }
         Ok(())
     })

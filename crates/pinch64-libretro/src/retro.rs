@@ -25,12 +25,6 @@ pub fn save_state(session: &Session, out: &mut [u8]) -> bool {
     true
 }
 
-/// Restore a buffer written by [`save_state`] or a desktop state file for the
-/// same program. A rejected buffer leaves the session unchanged.
-pub fn restore_state(session: &mut Session, data: &[u8]) -> bool {
-    session.restore_state(data).is_ok()
-}
-
 /// RetroPad state read from the frontend for one field.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RetroPad {
@@ -97,6 +91,7 @@ fn axis(value: i16) -> i8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pinch64_host::StateError;
 
     #[test]
     fn retropad_maps_to_the_documented_controller_bits() {
@@ -148,20 +143,28 @@ mod tests {
         let mut larger = vec![0xAA; state_size(&session) + 16];
         assert!(save_state(&session, &mut larger), "larger buffer");
         assert!(larger[state.len()..].iter().all(|&byte| byte == 0));
-        assert!(restore_state(&mut session, &larger));
+        assert_eq!(session.restore_state(&larger), Ok(()));
         let envelope = session.save_state();
         assert_eq!(&state[..envelope.len()], envelope.as_slice());
         assert!(state[envelope.len()..].iter().all(|&byte| byte == 0));
-        assert!(restore_state(&mut session, &state));
-        assert!(
-            restore_state(&mut session, &envelope),
+        assert_eq!(session.restore_state(&state), Ok(()));
+        assert_eq!(
+            session.restore_state(&envelope),
+            Ok(()),
             "unpadded desktop file"
         );
 
         let mut damaged = state.clone();
         *damaged.last_mut().unwrap() = 1;
-        assert!(!restore_state(&mut session, &damaged), "non-zero padding");
+        assert_eq!(
+            session.restore_state(&damaged),
+            Err(StateError::Format),
+            "non-zero padding"
+        );
         let other = [program.as_slice(), &[0; 4]].concat();
-        assert!(!restore_state(&mut Session::load(&other).unwrap(), &state));
+        assert_eq!(
+            Session::load(&other).unwrap().restore_state(&state),
+            Err(StateError::OtherProgram)
+        );
     }
 }

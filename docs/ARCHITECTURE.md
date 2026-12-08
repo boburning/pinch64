@@ -1554,7 +1554,8 @@ the start of a transfer, including an empty one, to SYNC_FULL. GCLK, TMEM_BUSY,
 CMD_BUSY, CBUF_READY and DMA_BUSY read 0 because the modeled work is
 finished. The guest stops before any effect on a DPC_CLOCK or busy-counter
 read, a write to DPC_CURRENT, DPC_CLOCK or a busy counter, SET_FLUSH, a
-simultaneous set and clear, an END below CURRENT for an incremental
+simultaneous set and clear, a DPC_START write while START_PENDING is set,
+an END below CURRENT for an incremental
 transfer or below START for a new one, a transfer reaching outside the
 available memory, and byte, halfword, doubleword or unaligned accesses to
 the DPC window. Counter clears have no visible effect. A command whose remaining

@@ -149,3 +149,18 @@ fn the_diagnostic_runs_without_an_audio_output() {
         [4096_i16.to_le_bytes(), 2048_i16.to_le_bytes()].concat()
     );
 }
+
+#[test]
+fn a_zero_field_limit_is_rejected_before_any_field_runs() {
+    // `--frames` is the number of fields to run; zero would still run one.
+    let output = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+        .env("SDL_VIDEO_DRIVER", "offscreen")
+        .env("SDL_AUDIO_DRIVER", "dummy")
+        .arg(repo().join("cases/m1-input-video-audio/program.bin"))
+        .args(["--frames", "0", "--no-pacing"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--frames"), "{stderr}");
+}
