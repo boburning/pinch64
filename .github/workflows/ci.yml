@@ -22,7 +22,8 @@ jobs:
   required:
     name: Required
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # The desktop adapter builds SDL 3 from source with CMake.
+    timeout-minutes: 20
     steps:
       - name: Check out the tested source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,12 +39,34 @@ jobs:
         run: rustup toolchain install --no-self-update
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
+      - name: Install SDL build inputs
+        # pinch64-desktop builds SDL 3.4.22 from source (no Ubuntu 24.04 SDL3
+        # package). These are the build tools and development headers used for
+        # its tested Ubuntu 24.04 build; SDL loads the libraries at run time.
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            cmake pkg-config \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdecor-0-dev \
+            libdrm-dev libgbm-dev libgl-dev libegl-dev \
+            libdbus-1-dev libibus-1.0-dev libudev-dev
       - name: Lint the workspace
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build the headless executable
         run: cargo build --locked -p pinch64-headless
       - name: Run the workspace tests
         run: cargo test --locked --workspace
+      - name: Show the effective SDL configuration
+        shell: bash
+        run: |
+          shopt -s nullglob
+          outputs=(target/debug/build/sdl3-sys/*/run/stdout)
+          (( ${#outputs[@]} > 0 ))
+          newest=$(ls -t "${outputs[@]}" | head -n 1)
+          sed -n '/SDL3 was configured/,/Camera drivers/p' "$newest" | grep .
       - name: Check Cargo dependency policy
         shell: bash
         env:

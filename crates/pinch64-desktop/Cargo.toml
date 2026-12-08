@@ -1,0 +1,33 @@
+[package]
+name = "pinch64-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Thin SDL3 desktop adapter for the Pinch64 M1 diagnostic"
+
+[[bin]]
+name = "pinch64-desktop"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context", "derive"] }
+pinch64-core = { path = "../pinch64-core" }
+pinch64-host = { path = "../pinch64-host" }
+# SDL 3.4.22 compiled from the vendored sdl3-src sources and linked statically:
+# Ubuntu 24.04 ships no SDL3 package, and a static build needs no runtime SDL.
+sdl3 = { version = "=0.23.0", features = ["build-from-source-static"] }
+# Only for feature selection: build SDL without the subsystems this adapter does
+# not use, so their native code (HIDAPI among it) and build inputs stay out
+# until a first real use, such as gamepads. Same version as sdl3 resolves.
+sdl3-sys = { version = "=0.7.4", features = [
+    "no-sdl-camera",
+    "no-sdl-dialog",
+    "no-sdl-gpu",
+    "no-sdl-haptic",
+    "no-sdl-hidapi",
+    "no-sdl-joystick",
+    "no-sdl-power",
+    "no-sdl-sensor",
+    "no-sdl-tray",
+] }
