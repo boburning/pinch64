@@ -569,6 +569,15 @@ fn production_ipl3_guest_reads_programmed_flashram_after_cold_restart() {
 
 #[test]
 fn production_ipl3_guest_reads_programmed_eeprom_after_cold_restart() {
+    check_eeprom_cold_restart(0x10, 512, 0x80);
+}
+
+#[test]
+fn production_ipl3_guest_reads_programmed_16_kibit_eeprom_after_cold_restart() {
+    check_eeprom_cold_restart(0x20, 2048, 0xc0);
+}
+
+fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
     const SEGMENT: usize = 0x2400;
     const EXCHANGE: usize = 0x2500;
     const JAL_EXCHANGE: u32 = 0x0c00_0000 | (EXCHANGE as u32 >> 2);
@@ -587,7 +596,7 @@ fn production_ipl3_guest_reads_programmed_eeprom_after_cold_restart() {
         0x0000_a825, // s5 = 1 if the guest takes the blank path
         0x0000_b025, // s6 = EEPROM ID on the blank path
         JAL_EXCHANGE,
-        0x3404_0000 | READ_FRAME, // a0 = frame to read EEPROM block 63
+        0x3404_0000 | READ_FRAME, // a0 = frame to read the final EEPROM block
         0x8db0_3008,              // lw s0, first record word
         0x9db1_300c,              // lwu s1, second record word
         0x0000_7027,              // t6 = all ones, erased EEPROM
@@ -639,10 +648,11 @@ fn production_ipl3_guest_reads_programmed_eeprom_after_cold_restart() {
     // Joybus rev. 5942. Four empty channels precede the EEPROM command.
     // Each frame ends with the PIF configure bit at byte 63.
     let [first_word, second_word] = RECORD.as_chunks::<4>().0.try_into().unwrap();
-    let read_frame = [0, 0x0208_043f, 0, 0, 0xfe00_0000];
+    let last_block = u32::try_from(capacity / RECORD.len() - 1).unwrap();
+    let read_frame = [0, 0x0208_0400 | last_block, 0, 0, 0xfe00_0000];
     let write_frame = [
         0,
-        0x0a01_053f,
+        0x0a01_0500 | last_block,
         u32::from_be_bytes(first_word),
         u32::from_be_bytes(second_word),
         0xfffe_0000,
@@ -660,7 +670,7 @@ fn production_ipl3_guest_reads_programmed_eeprom_after_cold_restart() {
         payload.push(1);
     }
     let mut rom = production_ipl3_rom(&payload);
-    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x10]);
+    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', save_code]);
     let request = RunRequest {
         stop_at: Some(end),
         instruction_budget: 2_000_000,
@@ -669,7 +679,7 @@ fn production_ipl3_guest_reads_programmed_eeprom_after_cold_restart() {
     let cartridge = CartridgeImage::from_bytes(rom.clone()).unwrap();
     let mut first = Machine::start_cartridge_ipl3(cartridge).unwrap();
     let first_run = first.run(request);
-    assert_eq!(first_run.exit, ExecutionExit::ReachedPc);
+    assert_eq!(first_run.exit, ExecutionExit::ReachedPc, "{first_run:?}");
     let cpu = first.observe_cpu();
     assert_eq!(cpu.register(16), Some(u64::MAX));
     assert_eq!(cpu.register(17), Some(0xffff_ffff));
@@ -677,18 +687,24 @@ fn production_ipl3_guest_reads_programmed_eeprom_after_cold_restart() {
     assert_eq!(cpu.register(19), Some(0));
     assert_eq!(cpu.register(20), Some(0));
     assert_eq!(cpu.register(21), Some(1));
-    assert_eq!(cpu.register(22), Some(0x80));
-    let committed = first.cartridge_eeprom().unwrap();
-    assert_eq!(committed[504..], RECORD);
-    assert!(committed[..504].iter().all(|&byte| byte == 0xff));
+    assert_eq!(cpu.register(22), Some(device_id));
+    let committed = first.cartridge_eeprom_bytes().unwrap();
+    let last_block_start = capacity - RECORD.len();
+    assert_eq!(committed.len(), capacity);
+    assert_eq!(committed[last_block_start..], RECORD);
+    assert!(
+        committed[..last_block_start]
+            .iter()
+            .all(|&byte| byte == 0xff)
+    );
 
     let cartridge = CartridgeImage::from_bytes(rom).unwrap();
     let mut restarted =
-        Machine::start_cartridge_ipl3_with_save(cartridge, committed.as_slice().into()).unwrap();
+        Machine::start_cartridge_ipl3_with_save(cartridge, committed.into()).unwrap();
     assert_eq!(restarted.observe_cpu().pc, IPL3_ENTRY);
     assert_eq!(restarted.observe_cpu().time.retired(), 0);
     let restart = restarted.run(request);
-    assert_eq!(restart.exit, ExecutionExit::ReachedPc);
+    assert_eq!(restart.exit, ExecutionExit::ReachedPc, "{restart:?}");
     let cpu = restarted.observe_cpu();
     assert_eq!(cpu.register(16), Some(0x2369_4158));
     assert_eq!(cpu.register(17), Some(0xace0_7b12));
@@ -697,7 +713,7 @@ fn production_ipl3_guest_reads_programmed_eeprom_after_cold_restart() {
         restarted.observe_bytes(PhysicalAddress(REPLY + 8), 8),
         Some(RECORD.as_slice())
     );
-    assert_eq!(restarted.cartridge_eeprom(), Some(committed));
+    assert_eq!(restarted.cartridge_eeprom_bytes(), Some(committed));
     assert!(restart.retired < first_run.retired);
 }
 
