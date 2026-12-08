@@ -121,6 +121,11 @@ impl Machine {
             .as_mut()
             .expect("cartridge SI")
             .enter_cold_handoff();
+        machine
+            .ri
+            .as_mut()
+            .expect("cartridge RI")
+            .enable_chip_routing();
         let cartridge = machine.cartridge.as_ref().expect("attached cartridge");
         let rsp = machine.rsp.as_mut().expect("cartridge SP");
         let pi = machine.pi.as_mut().expect("cartridge PI");
@@ -187,6 +192,212 @@ mod tests {
                 .unwrap();
         install_probe(&mut machine, program);
         machine
+    }
+
+    #[test]
+    fn cold_chip_remapping_preserves_contents_for_cpu_cache_and_dma() {
+        // Each programmed ID selects a 2 MiB chip. Move the two IDs
+        // through an unused slot so software never creates a duplicate.
+        let setup = [
+            0x3c08_a3f0, // t0 = chip ID 0 register bank
+            0x3509_0800, // t1 = ID 2 register bank
+            0x350a_1000, // t2 = ID 4 register bank
+            0x3c0b_0800, // t3 = encoded ID 2
+            0x3c0d_a000, // t5 = low logical 2 MiB
+            0x35ad_0040,
+            0x3c0e_a020, // t6 = next logical 2 MiB
+            0x35ce_0040, // keep CPU and audio probes clear of the SI buffer
+            0x3402_1122,
+            0x3403_3344,
+            0xada2_0000, // store $1122 to ID 0
+            0xadc3_0000, // store $3344 to ID 2
+            0x3c02_1000, // encoded ID 4
+            0xad02_0004, // ID 0 -> 4
+            0xad20_0004, // ID 2 -> 0
+            0xad4b_0004, // ID 4 -> 2
+        ];
+        let readback = [
+            0x8db0_0000, // lw s0 from ID 0, now $3344
+            0x8dd1_0000, // lw s1 from ID 2, now $1122
+            0x3c08_a404, // t0 = SP registers
+            0xad00_0000, // SP_MEM_ADDR = DMEM 0
+            0x3c02_0020, // v0 = physical address for ID 2
+            0x3442_0040,
+            0xad02_0004, // SP_DRAM_ADDR
+            0xad00_0008, // SP_RD_LEN starts one beat
+            0x3c08_a400, // t0 = SP DMEM
+            0x8d12_0000, // lw s2, resulting DMA data
+            0x3c08_8000, // t0 = cached logical ID 0
+            0x3508_0040,
+            0x8d13_0000, // lw s3, first cache fill
+            0x3414_5566,
+            0xad14_0000, // cached store to the remapped chip
+            0x8db5_0000, // s5 still sees the old uncached value
+            0xbd19_0000, // cache Hit Writeback D
+            0x8db6_0000, // s6 sees the published writeback
+            0x3c08_a460, // t0 = PI registers
+            0x3c02_0020,
+            0x3442_0048, // v0 = physical address in ID 2
+            0xad02_0000, // PI_DRAM_ADDR
+            0x3c02_1000, // v0 = cartridge header
+            0xad02_0004, // PI_CART_ADDR
+            0x3402_0007,
+            0xad02_000c, // PI_WR_LEN, copy eight bytes
+            0x8d02_0010, // lw v0, PI_STATUS
+            0x3042_0001, // andi v0, v0, DMA_BUSY
+            0x1440_fffd, // bnez v0, poll
+            0,
+            0x9dd7_0008, // lwu s7, PI result in remapped ID 2
+            0x3c08_a450, // t0 = AI registers
+            0x3402_0001,
+            0xad02_0008, // AI_CONTROL
+            0x3c02_0020, // v0 = physical address for ID 2
+            0x3442_0040,
+            0xad02_0000, // AI_DRAM_ADDR
+            0x3402_0008,
+            0xad02_0004, // AI_LEN, two stereo frames
+            0x3c08_a480, // t0 = SI registers
+            0x3c0a_001f,
+            0x354a_ffe0, // t2 = buffer straddling IDs 0 and 2
+            0xad0a_0000, // SI_DRAM_ADDR
+            0x3c0b_1fc0,
+            0x356b_07c0, // t3 = PIF RAM
+            0xad0b_0010, // WR64B
+            0,
+            0xad00_0018, // acknowledge SI
+            0xadc0_ffcc, // clear the second chip's marker in RDRAM after WR64B
+            0xad0a_0000, // SI_DRAM_ADDR
+            0xad0b_0004, // RD64B
+            0,
+        ];
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let mut machine =
+            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(image.to_vec()).unwrap())
+                .unwrap();
+        write_dmem_probe(&mut machine, &[setup.as_slice(), &readback].concat());
+        // Prepare the digital chip-register bus independently from the
+        // unqualified analog calibration.
+        prepare_probe_rdram(&mut machine);
+        assert_eq!(
+            run_probe(&mut machine, setup.len() as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let mut frame = [0; 64];
+        frame[..8].copy_from_slice(&[1, 4, 1, 0, 0, 0, 0, 0xfe]);
+        frame[45] = 0x6d;
+        frame[63] = 9;
+        for (index, byte) in frame.into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(0x001f_ffe0 + index as u32), byte)
+                .unwrap();
+        }
+        assert!(machine.set_controller(ControllerState {
+            buttons: 0x1234,
+            x: -28,
+            y: 98,
+        }));
+        let snapshot = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            assert_eq!(
+                machine
+                    .run(RunRequest {
+                        stop_at: Some(VirtualAddress(
+                            IPL3_ENTRY.0 + (setup.len() + readback.len()) as u64 * 4
+                        )),
+                        instruction_budget: 1024,
+                        event_at: None,
+                    })
+                    .exit,
+                ExecutionExit::ReachedPc
+            );
+            let cpu = machine.observe_cpu();
+            for (register, value) in [
+                (16, 0x3344),
+                (17, 0x1122),
+                (18, 0x1122),
+                (19, 0x3344),
+                (21, 0x3344),
+                (22, 0x5566),
+                (23, 0x8037_1240),
+            ] {
+                assert_eq!(cpu.register(register), Some(value), "r{register}");
+            }
+            assert_eq!(
+                machine.audio_samples().unwrap().samples,
+                [[0, 0x1122], [0, 0]]
+            );
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(0x001f_ffe3), 4),
+                Some(&[0x12, 0x34, 228, 98][..])
+            );
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(0x0020_000d), 1),
+                Some(&[0x6d][..])
+            );
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(0x0020_001f), 1),
+                Some(&[0][..])
+            );
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+            machine.restore(&snapshot);
+        }
+    }
+
+    #[test]
+    fn cold_linked_cache_hits_survive_chip_remapping() {
+        let program = [
+            0x3c08_a000, // t0 = uncached logical ID 0
+            0x3c09_8000, // t1 = cached logical ID 0
+            0x3402_1357,
+            0xad02_0080, // initial value in chip 0
+            0x8d23_0080, // fill a cached line
+            0x3c0a_a3f0, // t2 = chip ID 0 register bank
+            0x3c0b_1000, // t3 = encoded ID 4
+            0xad4b_0004, // move chip ID 0 to ID 4
+            0x8d24_0080, // the cached value is still a hit
+            0xc125_0080, // LL hits the same line
+            0x3406_2468,
+            0xe126_0080, // SC updates that line
+            0x8d27_0080, // observe the conditional store
+            0xd12b_0080, // LLD sees the word and the adjacent zero word
+            0x356b_abcd,
+            0xf12b_0080, // SCD updates the same cached doubleword
+            0xdd29_0080,
+            0x8d02_0080, // uncached old chip ID is no longer selected
+        ];
+        let mut machine = handoff_with_probe(&program);
+        prepare_probe_rdram(&mut machine);
+        assert_eq!(run_probe(&mut machine, 9).retired, 9);
+        assert_eq!(machine.observe_cpu().register(4), Some(0x1357));
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x0040_0080), 4),
+            Some(&[0, 0, 0x13, 0x57][..])
+        );
+        let snapshot = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            assert_eq!(
+                run_probe(&mut machine, 9),
+                RunReport {
+                    exit: ExecutionExit::UnsupportedAddress {
+                        address: VirtualAddress(0xffff_ffff_a000_0080),
+                        access: Access::Load,
+                    },
+                    retired: 8,
+                }
+            );
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(5), Some(0x1357));
+            assert_eq!(cpu.register(6), Some(1));
+            assert_eq!(cpu.register(7), Some(0x2468));
+            assert_eq!(cpu.register(11), Some(1));
+            assert_eq!(cpu.register(9), Some(0x2468_0000_abcd));
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+            machine.restore(&snapshot);
+        }
     }
 
     #[test]
@@ -315,6 +526,40 @@ mod tests {
     }
 
     fn install_probe(machine: &mut Machine, program: &[u32]) {
+        prepare_probe_rdram(machine);
+        write_dmem_probe(machine, program);
+    }
+
+    fn prepare_chip_register_bus(ri: &mut crate::ri::RdramInterface) {
+        for (offset, word) in [(4, 0x40), (8, 0), (12, 0x14), (0, 0x0e)] {
+            assert!(ri.write_word(PhysicalAddress(0x0470_0000 + offset), word));
+        }
+        assert!(ri.write_broadcast_delay(PhysicalAddress(0x03f8_0008), 0x1808_2838, Some(16)));
+    }
+
+    fn prepare_probe_rdram(machine: &mut Machine) {
+        if machine
+            .rdram_map()
+            .covers(0, Machine::BASE_RDRAM_BYTES as u32)
+        {
+            return;
+        }
+        // The synthetic CPU and device probes skip chip discovery. Set
+        // up the normal digital two-chip layout before accessing RAM.
+        let ri = machine.ri.as_mut().unwrap();
+        prepare_chip_register_bus(ri);
+        for (address, word) in [
+            (0x03f0_0004, 0x1000_0000), // first disabled chip moves to ID 4
+            (0x03f0_100c, 0x4600_0000), // enable ID 4
+            (0x03f0_0004, 0x0800_0000), // remaining chip moves to ID 2
+            (0x03f0_080c, 0x4600_0000), // enable ID 2
+            (0x03f0_1004, 0),           // first chip moves to ID 0
+        ] {
+            assert!(ri.write_chip_word(PhysicalAddress(address), word));
+        }
+    }
+
+    fn write_dmem_probe(machine: &mut Machine, program: &[u32]) {
         // Exercise the authenticated handoff's device state with an authored
         // guest probe independent of the remaining libdragon IPL3 code.
         let rsp = machine.rsp.as_mut().unwrap();
@@ -370,6 +615,7 @@ mod tests {
         let rom = save_fixture(3);
         let image = CartridgeImage::from_bytes(rom.clone()).unwrap();
         let mut first = Machine::start_cartridge_ipl3(image).unwrap();
+        prepare_probe_rdram(&mut first);
         let data = [0xde, 0xad, 0xbe, 0xef, 0x08, 0x17, 0x00, 0xff];
         for (index, byte) in data.into_iter().enumerate() {
             first

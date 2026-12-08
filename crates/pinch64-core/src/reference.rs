@@ -137,17 +137,24 @@ impl Machine {
         if let Some(devices) = self.devices.as_mut() {
             devices.advance(time, &mut self.ram);
         }
+        let layout = self.rdram_map();
         if let Some(si) = self.cartridge_si.as_mut() {
-            si.advance(time, &mut self.ram);
+            si.advance(time, &mut self.ram, layout);
         }
         if let Some(ai) = self.cartridge_ai.as_mut() {
-            ai.advance(time.retired(), &self.ram);
+            ai.advance(time.retired(), &self.ram, layout);
         }
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref()) {
-            pi.advance(time, &mut self.ram, cartridge, self.cartridge_save.as_mut());
+            pi.advance(
+                time,
+                &mut self.ram,
+                cartridge,
+                self.cartridge_save.as_mut(),
+                layout,
+            );
         }
         if let Some(rsp) = &mut self.rsp {
-            rsp.advance_dma(&mut self.ram);
+            rsp.advance_dma(&mut self.ram, layout);
         }
         Ok(())
     }
@@ -357,6 +364,7 @@ impl Machine {
                 if !cached && !direct_index && !kseg1_instruction_cache {
                     return Err(unsupported);
                 }
+                let layout = self.rdram_map();
                 match rt {
                     0 => {
                         self.icache
@@ -370,7 +378,12 @@ impl Machine {
                     }
                     1 => {
                         if let Some(cache) = &mut self.dcache {
-                            cache.index_write_back_invalidate(address, physical, &mut self.ram);
+                            cache.index_write_back_invalidate(
+                                address,
+                                physical,
+                                &mut self.ram,
+                                layout,
+                            );
                         }
                     }
                     4 | 5 => {
@@ -403,10 +416,7 @@ impl Machine {
                                 .write_indexed_tag(address, tag, valid);
                         } else {
                             let backing = dcache::DataCache::indexed_backing_address(address, tag);
-                            if valid
-                                && Self::ram_range(self.ram.len(), backing, dcache::LINE_BYTES)
-                                    .is_none()
-                            {
+                            if valid && layout.range(backing, dcache::LINE_BYTES).is_none() {
                                 return Err(unsupported);
                             }
                             self.dcache
@@ -418,7 +428,7 @@ impl Machine {
                         self.data_line_range(address, physical, Access::Store)?;
                         self.dcache
                             .get_or_insert_with(Box::default)
-                            .create_dirty_exclusive(address, physical, &mut self.ram);
+                            .create_dirty_exclusive(address, physical, &mut self.ram, layout);
                     }
                     0x14 => {
                         let range = self.instruction_line_range(address, physical, Access::Load)?;
@@ -448,6 +458,7 @@ impl Machine {
                                 rt != 0x11,
                                 rt != 0x19,
                                 &mut self.ram,
+                                layout,
                             );
                         }
                     }
@@ -1150,7 +1161,7 @@ impl Machine {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
         let start = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
-        Self::ram_range(self.ram.len(), start, LINE_BYTES)
+        self.rdram_range(start, LINE_BYTES)
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })
     }
 
@@ -1170,7 +1181,7 @@ impl Machine {
         physical: PhysicalAddress,
         access: Access,
     ) -> Result<u32, ExecutionExit> {
-        if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
+        if let Some(range) = self.rdram_range(physical, 4) {
             if self.mi_repeat_active() || self.mi_upper_active() {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
@@ -1284,7 +1295,7 @@ impl Machine {
         let access = Access::Store;
         let mapped = self.data_address(address, 4, access)?;
         let TranslatedAddress { physical, cached } = mapped;
-        if cached || Self::ram_range(self.ram.len(), physical, 4).is_some() {
+        if cached || self.rdram_range(physical, 4).is_some() {
             return self.write_ram_bytes(address, mapped, &value.to_be_bytes());
         }
         self.write_uncached_word(address, physical, value)
@@ -1311,12 +1322,13 @@ impl Machine {
         {
             return Ok(());
         }
+        let layout = self.rdram_map();
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
             && pi.write_word(
                 physical,
                 value,
                 self.cpu.time,
-                self.ram.len(),
+                layout,
                 cartridge,
                 self.cartridge_save.as_ref(),
             )
@@ -1341,13 +1353,13 @@ impl Machine {
         }
         if let Some(ai) = self.cartridge_ai.as_mut()
             && let Some(register) = Ai::register(physical)
-            && ai.write(register, value, self.cpu.time.retired(), self.ram.len())
+            && ai.write(register, value, self.cpu.time.retired(), layout)
         {
             return Ok(());
         }
         if let Some(si) = self.cartridge_si.as_mut() {
             let written = if let Some(register) = Si::register(physical) {
-                si.write(register, value, self.cpu.time, &self.ram)
+                si.write(register, value, self.cpu.time, &self.ram, layout)
             } else {
                 si.write_pif_word(physical, value, self.cpu.time)
             };
@@ -1486,7 +1498,8 @@ impl Machine {
         if self.mi_repeat_active() || self.mi_upper_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
-        let range = Self::ram_range(self.ram.len(), physical, length)
+        let range = self
+            .rdram_range(physical, length)
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
         Ok(&self.ram[range])
     }
@@ -1530,12 +1543,19 @@ impl Machine {
                 .write(physical, bytes);
         } else if self.mi_upper_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
-        } else if let Some(mi) = self.mi.as_mut().filter(|mi| mi.repeating()) {
-            if !mi.write_repeat(physical, bytes, &mut self.ram) {
+        } else if self.mi_repeat_active() {
+            let layout = self.rdram_map();
+            if !self.mi.as_mut().expect("MI Repeat active").write_repeat(
+                physical,
+                bytes,
+                &mut self.ram,
+                layout,
+            ) {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
         } else {
-            let range = Self::ram_range(self.ram.len(), physical, bytes.len())
+            let range = self
+                .rdram_range(physical, bytes.len())
                 .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
             self.ram[range].copy_from_slice(bytes);
         }
@@ -1556,7 +1576,7 @@ impl Machine {
         }
         let TranslatedAddress { physical, cached } =
             self.memory_lane(address, mapped, width, access)?;
-        if !cached || Self::ram_range(self.ram.len(), physical, width).is_none() {
+        if !cached || !self.rdram_map().contains_cached_address(physical, width) {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
         Ok(physical)
@@ -1571,10 +1591,11 @@ impl Machine {
         if self.mi_repeat_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
-        // Check the new RDRAM line before spilling a potentially dirty victim.
-        let range = self.data_line_range(address, physical, access)?;
+        let layout = self.rdram_map();
         let cache = self.dcache.get_or_insert_with(Box::default);
-        Ok(cache.line(address, physical, range, &mut self.ram))
+        cache
+            .line(address, physical, &mut self.ram, layout)
+            .ok_or(ExecutionExit::UnsupportedAddress { address, access })
     }
 
     fn data_line_range(
@@ -1584,7 +1605,7 @@ impl Machine {
         access: Access,
     ) -> Result<Range<usize>, ExecutionExit> {
         let start = PhysicalAddress(physical.0 & !(dcache::LINE_BYTES as u32 - 1));
-        Self::ram_range(self.ram.len(), start, dcache::LINE_BYTES)
+        self.rdram_range(start, dcache::LINE_BYTES)
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })
     }
 
@@ -1607,7 +1628,13 @@ impl Machine {
         access: Access,
     ) -> Result<TranslatedAddress, ExecutionExit> {
         if self.cop0.as_ref().is_some_and(Cop0::reverse_endian) {
-            if Self::ram_range(self.ram.len(), mapped.physical, width).is_none() {
+            let layout = self.rdram_map();
+            let memory = if mapped.cached {
+                layout.contains_cached_address(mapped.physical, width)
+            } else {
+                layout.range(mapped.physical, width).is_some()
+            };
+            if !memory {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
             // Check the original virtual address before steering the physical

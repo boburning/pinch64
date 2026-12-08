@@ -12,7 +12,7 @@ pub use si::ControllerState;
 pub(crate) use si::{CONTROLLER_PAK_BYTES, Si};
 pub use vi::{VideoError, VideoFrame};
 
-use crate::{GuestTime, Machine, RunReport, RunRequest};
+use crate::{GuestTime, Machine, RunReport, RunRequest, ri::RdramMap};
 
 // The direct diagnostic treats one retirement as one nominal VR4300 tick.
 // Device progress is deterministic. The CPU pipeline is outside this clock model.
@@ -61,19 +61,23 @@ impl Devices {
     }
 
     pub(crate) fn write(&mut self, address: u32, value: u32, time: GuestTime, ram: &[u8]) -> bool {
+        let layout = RdramMap::Linear(ram.len());
         match address & 0xfff0_0000 {
             0x0440_0000 => self.vi.write(address - 0x0440_0000, value),
             0x0450_0000 => self
                 .ai
-                .write(address - 0x0450_0000, value, time.retired(), ram.len()),
-            0x0480_0000 => self.si.write(address - 0x0480_0000, value, time, ram),
+                .write(address - 0x0450_0000, value, time.retired(), layout),
+            0x0480_0000 => self
+                .si
+                .write(address - 0x0480_0000, value, time, ram, layout),
             _ => false,
         }
     }
 
     pub(crate) fn advance(&mut self, time: GuestTime, ram: &mut [u8]) {
-        self.si.advance(time, ram);
-        self.ai.advance(time.retired(), ram);
+        let layout = RdramMap::Linear(ram.len());
+        self.si.advance(time, ram, layout);
+        self.ai.advance(time.retired(), ram, layout);
         self.vi.advance(time.retired(), ram);
     }
 }

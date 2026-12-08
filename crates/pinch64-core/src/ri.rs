@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::PhysicalAddress;
+use crate::{Machine, PhysicalAddress};
 use sha2::{Digest, Sha256};
+use std::ops::Range;
 
 #[derive(Clone, Copy)]
 enum CurrentControl {
@@ -12,6 +13,68 @@ enum CurrentControl {
 
 const DEVICE_ENABLE: u32 = 1 << 25;
 const CURRENT_MODE_AND_VALUE: u32 = 0x80c0_c0c0;
+const CHIP_SHIFT: u32 = 21;
+const CHIP_BYTES: usize = 1 << CHIP_SHIFT;
+const REGISTER_APERTURE: u32 = 0x03f0_0000;
+
+/// Address decoding from the RI state at a memory access.
+#[derive(Clone, Copy)]
+pub(crate) enum RdramMap {
+    Linear(usize),
+    Chips([Option<u32>; 2]),
+}
+
+impl RdramMap {
+    pub(crate) fn range(self, physical: PhysicalAddress, length: usize) -> Option<Range<usize>> {
+        let chips = match self {
+            Self::Linear(bytes) => return Machine::ram_range(bytes, physical, length),
+            Self::Chips(chips) => chips,
+        };
+        if physical.0 >= REGISTER_APERTURE {
+            return None;
+        }
+        let id = physical.0 >> CHIP_SHIFT;
+        let chip = chips.iter().position(|&candidate| candidate == Some(id))?;
+        let offset = physical.0 as usize & (CHIP_BYTES - 1);
+        let end = offset.checked_add(length)?;
+        if (physical.0 as usize).checked_add(length)? > REGISTER_APERTURE as usize {
+            return None;
+        }
+        let extra_chips = end.saturating_sub(1) >> CHIP_SHIFT;
+        let selected = chips.get(chip..=chip + extra_chips)?;
+        if selected
+            .iter()
+            .enumerate()
+            .any(|(offset, &candidate)| candidate != Some(id + offset as u32))
+        {
+            return None;
+        }
+        Some(chip * CHIP_BYTES + offset..chip * CHIP_BYTES + end)
+    }
+
+    pub(crate) fn contains_cached_address(self, physical: PhysicalAddress, length: usize) -> bool {
+        match self {
+            Self::Linear(bytes) => Machine::ram_range(bytes, physical, length).is_some(),
+            // Cache hits do not check which chip currently answers the address.
+            // Misses still resolve the backing for the requested line.
+            Self::Chips(_) => (physical.0 as usize)
+                .checked_add(length)
+                .is_some_and(|end| end <= REGISTER_APERTURE as usize),
+        }
+    }
+
+    pub(crate) fn covers(self, start: u32, end: u32) -> bool {
+        match self {
+            Self::Linear(bytes) => (end as usize) <= bytes && start <= end,
+            Self::Chips(chips) => {
+                start < end
+                    && end <= REGISTER_APERTURE
+                    && (start >> CHIP_SHIFT..=(end - 1) >> CHIP_SHIFT)
+                        .all(|id| chips.contains(&Some(id)))
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum ChipRegister {
@@ -32,13 +95,16 @@ struct Chip {
 }
 
 impl Chip {
-    fn addressed_by(self, select: u32) -> bool {
-        // A 2 MiB device ignores address bit 20, the low device-number bit.
-        let id = (self.device_id >> 26)
+    fn device_number(self) -> u32 {
+        (self.device_id >> 26)
             | ((self.device_id >> 17) & 0x40)
             | ((self.device_id >> 1) & 0x7f80)
-            | ((self.device_id << 8) & 0x8000);
-        (id ^ select) & !1 == 0
+            | ((self.device_id << 8) & 0x8000)
+    }
+
+    fn addressed_by(self, select: u32) -> bool {
+        // A 2 MiB device ignores address bit 20, the low device-number bit.
+        (self.device_number() ^ select) & !1 == 0
     }
 
     fn enabled(self) -> bool {
@@ -77,6 +143,7 @@ pub(crate) struct RdramInterface {
     refresh: u32,
     current: CurrentControl,
     broadcast_delay: Option<u32>,
+    route_chip_data: bool,
     // The current 4 MiB cartridge profile has two 2 MiB devices.
     chips: [Chip; 2],
 }
@@ -90,12 +157,34 @@ impl Default for RdramInterface {
             refresh: 0,
             current: CurrentControl::Unloaded,
             broadcast_delay: None,
+            route_chip_data: false,
             chips: [Chip::default(); 2],
         }
     }
 }
 
 impl RdramInterface {
+    pub(crate) fn enable_chip_routing(&mut self) {
+        self.route_chip_data = true;
+    }
+
+    pub(crate) fn memory_map(&self, ram_bytes: usize) -> RdramMap {
+        if !self.route_chip_data {
+            return RdramMap::Linear(ram_bytes);
+        }
+        if !self.chip_bus_active() {
+            return RdramMap::Chips([None; 2]);
+        }
+        RdramMap::Chips(
+            self.chips
+                .map(|chip| chip.enabled().then_some(chip.device_number() >> 1)),
+        )
+    }
+
+    fn chip_bus_active(&self) -> bool {
+        self.broadcast_delay.is_some() && self.mode & 3 == 2 && self.select == 0x14
+    }
+
     pub(crate) fn read_word(&self, physical: PhysicalAddress) -> Option<u32> {
         let value = match physical.0 & 0xfff0_001f {
             0x0470_0000 => u32::from(self.mode),
@@ -165,10 +254,8 @@ impl RdramInterface {
 
     fn chip_register(&self, physical: PhysicalAddress) -> Option<ChipRegister> {
         let address = physical.0;
-        if self.broadcast_delay.is_none()
-            || self.mode & 3 != 2
-            || self.select != 0x14
-            || !(0x03f0_0000..=0x03ff_ffff).contains(&address)
+        if !self.chip_bus_active()
+            || !(REGISTER_APERTURE..=0x03ff_ffff).contains(&address)
             || address & 0x200 != 0
         {
             return None;
@@ -251,6 +338,9 @@ impl RdramInterface {
         if self.refresh != 0 {
             hash.update(b"RIRF\0");
             hash.update(self.refresh.to_be_bytes());
+        }
+        if self.route_chip_data {
+            hash.update(b"RIDM\0");
         }
     }
 }

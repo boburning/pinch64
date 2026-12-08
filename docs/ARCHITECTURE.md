@@ -940,8 +940,27 @@ unpopulated windows. The transfer advances its nominal PI cursors and
 raises the completion IRQ. The external writes have no recipient.
 Physical PI timing remains outside this profile.
 
-The cartridge direct profile supplies the base console's zeroed 4 MiB of
-RDRAM at physical zero. Both unmapped kernel aliases use that storage.
+The cartridge direct test profile supplies the base console's zeroed
+4 MiB of RDRAM at physical zero. Both unmapped kernel aliases use that
+storage. Cold cartridge execution starts with two unselected 2 MiB
+chips. Once the RI bus is active, each enabled chip responds to the
+2 MiB address span selected by DeviceId. Reprogramming an ID changes
+which address selects the chip while retaining its contents. The
+first enabled matching chip supplies the reference selection, as in
+[pinned ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/rdram.cpp).
+Electrical contention between duplicate IDs remains unqualified.
+CPU accesses, cache fills and writebacks, and SP, PI, AI and SI transfers
+use this same map. Cache tags retain the original physical address.
+Cache hits continue to use the stored line after a chip moves, including
+for linked and reverse-endian data accesses. SI moves a frame in
+eight-byte RDRAM beats, including across independently selected chips.
+Device cursors remain physical and each memory transfer resolves the
+current selection. A previously issued transfer to an unselected span
+uses zero data for a memory read or discards the memory write. The
+reference requires a selected range for an ordinary CPU RAM access
+or a new PI, AI or SI transfer. Raw chip bytes and RI registers survive
+restore. The digital map follows [RDRAM revision 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944#0x01_-_DeviceId).
+Analog chip-current response and physical timing remain open.
 The base profile stops outside the installed window. It has its own
 cartridge devices, and the M1 loader explicitly attaches its diagnostic
 devices to the same RAM capacity. This test setup assumes RDRAM is
@@ -1467,6 +1486,8 @@ from reset, the `RICH` marker and a zero precede the DeviceId, Mode and
 RefRow in chain order as BE u32 values. Nonzero RasInterval state adds
 `RIRA`, a zero byte, and the two BE u32 RasInterval values in chain order.
 Nonzero RI_REFRESH adds `RIRF`, a zero byte and the BE u32 register value.
+The cold chip-address map adds `RIDM` and a zero byte. The map derives
+from the saved RI and chip registers.
 The cartridge fingerprint then
 appends the SI, EEPROM and Controller Pak fields described below, followed
 by the cartridge AI fields and then the parallel save

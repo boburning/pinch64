@@ -180,8 +180,8 @@ impl Rsp {
         true
     }
 
-    pub(crate) fn advance_dma(&mut self, dram: &mut [u8]) {
-        self.dma.advance(&mut self.memory, dram);
+    pub(crate) fn advance_dma(&mut self, dram: &mut [u8], layout: crate::ri::RdramMap) {
+        self.dma.advance(&mut self.memory, dram, layout);
     }
 
     pub(crate) fn enable_cpu_clock(&mut self) {
