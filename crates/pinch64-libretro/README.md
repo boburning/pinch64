@@ -91,7 +91,8 @@ The banked 96 KiB and linear 128 KiB SRAM boards do not fit this layout. Their
 bytes follow it, at `0x48800` in cartridge byte order. Mupen64Plus-Next treats
 those header types as 32 KiB SRAM, so a file it made loads into its own place
 and is kept: Pinch64 starts such a board erased instead of misreading that
-data, and the file only grows.
+data, and the file only grows. A core that saves only the combined layout
+drops these bytes.
 
 ## Pinned libretro interface
 

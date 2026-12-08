@@ -63,8 +63,9 @@ static CALLBACKS: Mutex<Callbacks> = Mutex::new(NO_CALLBACKS);
 
 /// The loaded content: a direct-load diagnostic program or a cartridge image.
 enum Content {
-    Program(Session),
-    Cartridge(Cartridge),
+    // Both hold a whole machine; boxed so `Frontend` stays small.
+    Program(Box<Session>),
+    Cartridge(Box<Cartridge>),
 }
 
 /// A booted cartridge and the save memory the frontend persists.
@@ -77,6 +78,13 @@ struct Cartridge {
     /// The first run has applied what the frontend loaded into save memory.
     started: bool,
 }
+
+// SAFETY: when another crate in the build enables `pinch64-host`'s `rdp`
+// feature, `CartridgeSession` can hold a paraLLEl-RDP `Renderer`, whose
+// Vulkan state is not `Send`; that is its only part that is not. This adapter
+// never attaches a renderer, so the session holds none, and the rest of a
+// `Cartridge` is `Send` (`SaveMemory` states why).
+unsafe impl Send for Cartridge {}
 
 impl Cartridge {
     fn new(session: CartridgeSession) -> Self {
@@ -826,11 +834,11 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     let path = (!game.path.is_null()).then(|| unsafe { CStr::from_ptr(game.path) });
     let content = if is_cartridge(path, program) {
         CartridgeSession::boot(program.to_vec(), None)
-            .map(|session| Content::Cartridge(Cartridge::new(session)))
+            .map(|session| Content::Cartridge(Box::new(Cartridge::new(session))))
             .map_err(|error| format!("the cartridge was not loaded: {error}"))
     } else {
         Session::load(program)
-            .map(Content::Program)
+            .map(|session| Content::Program(Box::new(session)))
             .map_err(|error| format!("the program was not loaded: {error}"))
     };
     match content {

@@ -403,7 +403,7 @@ fn declaring(code: u8) -> Vec<u8> {
 }
 
 #[test]
-fn boards_the_combined_layout_holds_use_it_and_others_their_own_size() {
+fn each_board_gets_its_save_memory_size_and_keeps_a_loaded_file() {
     // libdragon header save types: 1 EEPROM 4 Kbit, 2 EEPROM 16 Kbit,
     // 3 SRAM 256 Kbit, 5 FlashRAM 1 Mbit; 4 banked 768 Kbit and 6 linear
     // 1 Mbit SRAM have no place in Mupen64Plus-Next's layout and follow it.
@@ -422,6 +422,29 @@ fn boards_the_combined_layout_holds_use_it_and_others_their_own_size() {
         core.save_ram().copy_from_slice(&file);
         core.run(RUNS);
         assert_eq!(core.save_ram(), file.as_slice(), "save type {code}");
+    }
+}
+
+#[test]
+fn large_sram_follows_the_shared_layout_and_keeps_it() {
+    // Banked 768 Kbit (4) and linear 1 Mbit (6) SRAM: the board starts at
+    // the end of Mupen64Plus-Next's layout, in cartridge byte order.
+    for code in [4u8, 6] {
+        let mut image = counter();
+        image[0x3f] = code << 4;
+        let mut core = Core::load(&image).unwrap();
+        let save = core.save_ram();
+        save.fill(0x5a);
+        save[SAVE_MEMORY_BYTES..][..4].copy_from_slice(&5u32.to_be_bytes());
+        core.run(RUNS);
+        let save = core.save_ram();
+        assert_eq!(save[SAVE_MEMORY_BYTES..][..4], 6u32.to_be_bytes());
+        assert!(save[..SAVE_MEMORY_BYTES].iter().all(|&byte| byte == 0x5a));
+        assert!(
+            save[SAVE_MEMORY_BYTES + 4..]
+                .iter()
+                .all(|&byte| byte == 0x5a)
+        );
     }
 }
 

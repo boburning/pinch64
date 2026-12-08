@@ -24,7 +24,8 @@
 //! Their bytes follow it, at `0x48800` in cartridge byte order, so a file of
 //! another N64 core still loads into its own place and is kept: Pinch64 starts
 //! such a board erased rather than misreading that core's data, and the file
-//! only grows.
+//! only grows, though a core that saves only the combined layout drops
+//! these bytes.
 
 use std::ops::Range;
 
