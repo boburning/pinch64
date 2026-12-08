@@ -560,3 +560,166 @@ fn unqualified_cop2_encodings_preserve_vector_state_and_the_pending_slot() {
         }
     }
 }
+
+fn vector_memory_word(store: bool, right: bool, element: u32, offset: i8) -> u32 {
+    let opcode = if store { 0x3a } else { 0x32 };
+    let subtype = if right { 5 } else { 4 };
+    (opcode << 26)
+        | (8 << 21)
+        | (1 << 16)
+        | (subtype << 11)
+        | (element << 7)
+        | (u32::from(offset as u8) & 0x7f)
+}
+
+#[test]
+fn rsp_quad_transfers_obey_dmem_boundaries_and_vector_element_rules() {
+    // N64brew RSP CPU Core rev. 5539 and pinned nemu64-test LQV/LRV/SQV/SRV
+    // expectations. Vector bytes start at $a0 and DMEM at $10 holds $10–$1f.
+    for (store, right, address, offset, element, observations, expected) in [
+        (
+            false,
+            false,
+            0x10,
+            0,
+            0,
+            [mfc2(4, 1, 0), mfc2(5, 1, 14)],
+            [0x1011u32, 0x1e1f],
+        ),
+        (
+            false,
+            false,
+            0x1d,
+            0,
+            0,
+            [mfc2(4, 1, 0), mfc2(5, 1, 2)],
+            [0x1d1e, 0x1fa3],
+        ),
+        (
+            false,
+            false,
+            0x10,
+            0,
+            15,
+            [mfc2(4, 1, 15), mfc2(5, 1, 14)],
+            [0x10a0, 0xffff_ae10],
+        ),
+        (
+            false,
+            true,
+            0x15,
+            0,
+            2,
+            [mfc2(4, 1, 12), mfc2(5, 1, 14)],
+            [0xffff_ac10, 0x1112],
+        ),
+        (
+            false,
+            true,
+            0x11,
+            0,
+            5,
+            [mfc2(4, 1, 14), mfc2(5, 1, 15)],
+            [0xffff_aeaf, 0xffff_afa0],
+        ),
+        (
+            false,
+            false,
+            0x20,
+            -1,
+            1,
+            [mfc2(4, 1, 0), mfc2(5, 1, 14)],
+            [0xffff_a010, 0x1d1e],
+        ),
+        (
+            true,
+            false,
+            0x1b,
+            0,
+            14,
+            [0x8c04_0018, 0x8c05_001c],
+            [0x1819_1aae, 0xafa0_a1a2],
+        ),
+        (
+            true,
+            true,
+            0x15,
+            0,
+            14,
+            [0x8c04_0010, 0x8c05_0014],
+            [0xa9aa_abac, 0xad15_1617],
+        ),
+        (
+            true,
+            false,
+            0x0e,
+            -1,
+            4,
+            [0x8c04_0ffc, 0x8c05_0000],
+            [0x3c3d_a4a5, 0],
+        ),
+    ] {
+        let mut words = Vec::new();
+        for (address, value) in [
+            (0x10, 0x1011_1213),
+            (0x14, 0x1415_1617),
+            (0x18, 0x1819_1a1b),
+            (0x1c, 0x1c1d_1e1f),
+            (0xffc, 0x3c3d_3e3f),
+        ] {
+            words.extend([
+                0x3c01_0000 | (value >> 16),    // lui r1, upper
+                0x3421_0000 | (value & 0xffff), // ori r1, r1, lower
+                0xac01_0000 | address,          // sw r1, address(zero)
+            ]);
+        }
+        for byte in (0..16).step_by(2) {
+            let high = 0xa0 + byte;
+            words.extend([0x3401_0000 | (high << 8) | (high + 1), mtc2(1, 1, byte)]);
+        }
+        words.push(0x3408_0000 | address); // ori r8, zero, address
+        let prepared = words.len() as u64;
+        let word = vector_memory_word(store, right, element, offset);
+        words.extend([
+            word,
+            observations[0],
+            observations[1],
+            0xac04_0000, // sw r4, 0(zero)
+            0xac05_0004, // sw r5, 4(zero)
+            0x0000_000d, // break
+        ]);
+        let mut machine = load(&words);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(prepared),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: prepared
+            })
+        );
+        let digest = machine.state_digest();
+        let snapshot = machine.snapshot();
+        for _ in 0..2 {
+            assert_eq!(
+                machine.run_rsp(6),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: 6
+                }),
+                "word {word:08x}, base {address:04x}"
+            );
+            run_cpu(&mut machine, DONE);
+            let observed = machine.observe_cpu();
+            for (register, value) in [4, 5].into_iter().zip(expected) {
+                assert_eq!(
+                    observed.register(register),
+                    Some(value as i32 as i64 as u64),
+                    "word {word:08x}, base {address:04x}, register {register}"
+                );
+            }
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.state_digest(), digest);
+        }
+    }
+}

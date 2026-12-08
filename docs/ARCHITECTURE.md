@@ -349,8 +349,12 @@ sign-extends the result. VAND/VNAND, VOR/VNOR and VXOR/VNXOR route the
 second operand by the element selector and write the destination and
 low accumulator with the same result. VSAR selects high, middle or low
 for elements 8, 9 or 10 and returns zero for the other selectors. These
-instructions do not change vector flags. Other vector instructions remain
-uncovered. See [RSP CPU Core revision 5539](https://n64brew.dev/wiki/Reality_Signal_Processor/CPU_Core?oldid=5539)
+instructions do not change vector flags. LQV/LRV and SQV/SRV share the
+DMEM byte port and use a signed displacement scaled by 16. The transfers
+select bytes within one aligned 16-byte block, with loads truncating at
+the vector end and stores wrapping the vector source selector. Other
+vector instructions remain uncovered. See
+[RSP CPU Core revision 5539](https://n64brew.dev/wiki/Reality_Signal_Processor/CPU_Core?oldid=5539)
 and the pinned paraLLEl-RSP comparison.
 
 The cartridge profile also exposes the PI timing fields for domains 1 and 2.

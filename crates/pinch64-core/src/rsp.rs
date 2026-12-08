@@ -189,6 +189,19 @@ impl Rsp {
                 .memory
                 .write_dmem(address, &(right as u16).to_be_bytes()),
             0x2b => self.memory.write_dmem(address, &right.to_be_bytes()),
+            0x32 | 0x3a if matches!((word >> 11) & 31, 4 | 5) => {
+                let offset = ((word << 25) as i32) >> 25; // signed seven-bit displacement
+                let address = left.wrapping_add_signed(offset * 16);
+                let element = ((word >> 7) & 15) as usize;
+                let right = word & (1 << 11) != 0;
+                if opcode == 0x32 {
+                    self.vector
+                        .load_quad(&self.memory, rt, element, address, right);
+                } else {
+                    self.vector
+                        .store_quad(&mut self.memory, rt, element, address, right);
+                }
+            }
             _ => return Err(unsupported),
         }
 

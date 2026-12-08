@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::sp_memory::SpLocalMemory;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Default)]
@@ -22,6 +23,48 @@ impl VectorUnit {
         if byte < 15 {
             vector[byte + 1] = low;
         }
+    }
+
+    pub(crate) fn load_quad(
+        &mut self,
+        memory: &SpLocalMemory,
+        register: usize,
+        element: usize,
+        address: u32,
+        right: bool,
+    ) {
+        let offset = (address & 15) as usize;
+        let (start, first, count) = if right {
+            let count = offset.saturating_sub(element);
+            (address & !15, 16 - count, count)
+        } else {
+            (address, element, (16 - offset).min(16 - element))
+        };
+        for (index, byte) in self.registers[register][first..first + count]
+            .iter_mut()
+            .enumerate()
+        {
+            *byte = memory.read_dmem::<1>(start.wrapping_add(index as u32))[0];
+        }
+    }
+
+    pub(crate) fn store_quad(
+        &self,
+        memory: &mut SpLocalMemory,
+        register: usize,
+        element: usize,
+        address: u32,
+        right: bool,
+    ) {
+        let offset = (address & 15) as usize;
+        let (start, first, count) = if right {
+            (address & !15, element + 16 - offset, offset)
+        } else {
+            (address, element, 16 - offset)
+        };
+        let vector = &self.registers[register];
+        let bytes: [u8; 16] = std::array::from_fn(|index| vector[(first + index) & 15]);
+        memory.write_dmem(start, &bytes[..count]);
     }
 
     pub(crate) fn execute(&mut self, word: u32) -> bool {
