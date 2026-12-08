@@ -296,11 +296,11 @@ impl Machine {
             0x23 => sign_extend_word(self.read_word(address)?),
             0x27 => u64::from(self.read_word(address)?),
             0x28 => {
-                self.write_data(address, [target as u8])?;
+                self.write_data::<1>(address, target)?;
                 return Ok(InstructionFlow::Sequential);
             }
             0x29 => {
-                self.write_data(address, (target as u16).to_be_bytes())?;
+                self.write_data::<2>(address, target)?;
                 return Ok(InstructionFlow::Sequential);
             }
             0x2a | 0x2c..=0x2e if self.cop0.is_some() => {
@@ -1314,7 +1314,7 @@ impl Machine {
         address: VirtualAddress,
         value: u64,
     ) -> Result<(), ExecutionExit> {
-        self.write_data(address, value.to_be_bytes())
+        self.write_data::<8>(address, value)
     }
 
     fn read_data<const WIDTH: usize>(
@@ -1333,6 +1333,17 @@ impl Machine {
             return Ok(word[lane..lane + WIDTH]
                 .try_into()
                 .expect("aligned PI lane"));
+        }
+        if matches!(WIDTH, 1 | 2) && !mapped.cached && Si::is_pif_address(mapped.physical) {
+            // SI returns an aligned word, including for byte and halfword loads.
+            let aligned = PhysicalAddress(mapped.physical.0 & !3);
+            let bytes = self
+                .read_uncached_word(address, aligned, Access::Load)?
+                .to_be_bytes();
+            let lane = (mapped.physical.0 & 3) as usize;
+            return Ok(bytes[lane..lane + WIDTH]
+                .try_into()
+                .expect("aligned SI lane"));
         }
         Ok(self
             .read_ram_bytes(address, mapped, WIDTH)?
@@ -1364,10 +1375,23 @@ impl Machine {
     fn write_data<const WIDTH: usize>(
         &mut self,
         address: VirtualAddress,
-        bytes: [u8; WIDTH],
+        value: u64,
     ) -> Result<(), ExecutionExit> {
         let mapped = self.data_address(address, WIDTH, Access::Store)?;
-        self.write_ram_bytes(address, mapped, &bytes)
+        if matches!(WIDTH, 1 | 2)
+            && !mapped.cached
+            && Si::is_pif_address(mapped.physical)
+            && let Some(si) = &mut self.cartridge_si
+        {
+            let aligned = PhysicalAddress(mapped.physical.0 & !3);
+            let lane = (mapped.physical.0 & 3) as usize;
+            // SysAD shifts the full source into its lane. SI writes the whole word.
+            let word = (value as u32) << (8 * (4 - WIDTH - lane));
+            if si.write_pif_word(aligned, word, self.cpu.time) {
+                return Ok(());
+            }
+        }
+        self.write_ram_bytes(address, mapped, &value.to_be_bytes()[8 - WIDTH..])
     }
 
     fn write_ram_bytes(
