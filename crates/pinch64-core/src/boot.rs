@@ -73,7 +73,7 @@ impl Machine {
             return Err(Ipl3BootError::ChecksumMismatch { actual });
         }
 
-        let mut machine = Self::cartridge_profile(cartridge, IPL3_ENTRY);
+        let mut machine = Self::cartridge_profile(cartridge, IPL3_ENTRY, television_type == 0);
         machine
             .cartridge_si
             .as_mut()
@@ -125,6 +125,11 @@ mod tests {
         let mut machine =
             Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(image.to_vec()).unwrap())
                 .unwrap();
+        install_probe(&mut machine, program);
+        machine
+    }
+
+    fn install_probe(machine: &mut Machine, program: &[u32]) {
         // Exercise the authenticated handoff's device state with an authored
         // guest probe independent of the remaining libdragon IPL3 code.
         let rsp = machine.rsp.as_mut().unwrap();
@@ -133,7 +138,6 @@ mod tests {
                 rsp.write_local_word(PhysicalAddress(IPL3_DMEM_START + 4 * index as u32), word)
             );
         }
-        machine
     }
 
     fn run_probe(machine: &mut Machine, budget: u64) -> RunReport {
@@ -142,6 +146,54 @@ mod tests {
             instruction_budget: budget,
             event_at: None,
         })
+    }
+
+    #[test]
+    fn pal_handoff_uses_the_pal_audio_clock() {
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let mut machine =
+            Machine::start_pal_7101_ipl3(CartridgeImage::from_bytes(image.to_vec()).unwrap())
+                .unwrap();
+        install_probe(
+            &mut machine,
+            &[
+                0x3c08_a450, // lui t0, $a450 (AI)
+                0x3c09_a000, // lui t1, $a000 (uncached RAM)
+                0x3c0a_1234, // lui t2, $1234
+                0x354a_abcd, // ori t2, t2, $abcd
+                0xad2a_0200, // sw t2, $200(t1), first stereo frame
+                0x340b_044f, // ori t3, zero, 1103
+                0xad0b_0010, // sw t3, AI_DACRATE
+                0x340b_000f, // ori t3, zero, 15
+                0xad0b_0014, // sw t3, AI_BITRATE
+                0x340b_0001, // ori t3, zero, 1
+                0xad0b_0008, // sw t3, AI_CONTROL
+                0x340b_0200, // ori t3, zero, $200
+                0xad0b_0000, // sw t3, AI_DRAM_ADDR
+                0x340b_0008, // ori t3, zero, 8
+                0xad0b_0004, // sw t3, AI_LEN
+                0x340b_0001, // ori t3, zero, 1
+                0xad0b_0008, // sw t3, AI_CONTROL again while busy
+                0x1000_ffff, // beq zero, zero, .
+                0,
+            ],
+        );
+        // Ceil(1104 * 93,750,000 / 49,656,530) = 2085.
+        assert_eq!(
+            run_probe(&mut machine, 15 + 2084),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 15 + 2084
+            }
+        );
+        assert!(machine.audio_samples().is_none());
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        let audio = machine.audio_samples().unwrap();
+        assert_eq!(
+            (audio.clock_hz, audio.clocks_per_sample),
+            (49_656_530, 1104)
+        );
+        assert_eq!(audio.samples, [[0x1234, -21555]]);
     }
 
     #[test]

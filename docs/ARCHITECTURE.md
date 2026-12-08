@@ -1124,9 +1124,9 @@ and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, and cartridge
-SI and cartridge save state when present. The
+SI, AI and save state when present. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v45` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v46` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1146,13 +1146,14 @@ remaining requested bytes and current buffer's fetched
 and published byte counts (BE u32 each), the start retirement coordinate,
 and the cumulative deadline in half CPU ticks (BE u64 each). The MI mask
 and packed Repeat flag and count follow, one byte each. Cause.IP2 is
-derived from the stored PI and cartridge SI flags and the MI mask.
+derived from the stored PI, SI and AI flags and the MI mask.
 The RI registers follow as individual bytes in MODE, CONFIG, SELECT
 order. The next RI byte is the applied current source. Values 0–63
 represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.
 The shared broadcast Delay follows as a big-endian u32, with zero
 representing the initial unprogrammed phase. The cartridge fingerprint
-appends the SI, EEPROM and Controller Pak fields described below, then the parallel save
+appends the SI, EEPROM and Controller Pak fields described below, followed
+by the cartridge AI fields and then the parallel save
 board type (0 absent, 1 SRAM, 2 FlashRAM). SRAM appends all 32 KiB in guest
 address order. FlashRAM appends all committed 128 KiB, the page buffer,
 mode, status, encoded erase setup and a pending flag. An erase setup is
@@ -1272,6 +1273,50 @@ save-file policy are outside this test. See the
 [PIF phase ordering](https://n64brew.dev/wiki/PIF-NUS?oldid=5759),
 [SI registers](https://n64brew.dev/wiki/Serial_Interface?oldid=5663) and
 [pinned ares EEPROM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/joybus.cpp).
+
+### Cartridge audio DMA
+
+Uncached AI words use the `0x04500000–0x045fffff` register region with
+32-byte mirrors. AI accepts a positive aligned length in the
+18-bit length field. The DRAM address uses bits 23:3. A second length
+write queues the programmed address and length. While full, writes to
+the address and length registers are ignored. AI_STATUS reports FULL
+in bits 31 and 0, BUSY in bit 30, and DMA enable in bit 25. Reading
+AI_LEN and its covered mirrors reports the active remaining bytes rounded
+up to eight, consistent with the nominal 64-bit transfer view. A length write
+to an empty queue and promotion of a queued buffer assert the MI AI source
+in bit 2, as in the pinned ares comparator. A buffer submitted while DMA is
+gated waits for AI_CONTROL to enable memory reads. An enable write during
+playback preserves phase. This permits libdragon's length-before-control
+submission. A write to AI_STATUS acknowledges the interrupt. An empty queue
+after completion raises no new IRQ.
+
+AI samples physical RDRAM at the modeled frame boundary and presents signed
+big-endian 16-bit stereo PCM through the existing capture API. The field clock
+is 48,681,818 Hz for direct test programs and authenticated NTSC entry, and
+49,656,530 Hz for authenticated PAL entry. Each stereo frame uses
+`AI_DACRATE + 1` video clocks. The ceiling conversion to nominal CPU ticks
+uses the cumulative frame count across contiguous buffers. The nominal
+retirement order reads AI samples after SI and before PI completion on a
+shared tick. Real RCP arbitration and DAC clock pins remain outside the model.
+If a DMA ends at an 8 KiB boundary, the delayed carry adds 8 KiB to the
+next physical buffer address. Requests must fit installed RDRAM after the
+carry. The profile covers enabled transfers with stable configuration and
+the 16-bit PCM path. Rate changes while active, disabling while busy, forwarding
+zero-length requests, and physical bit-clock controls beyond the modeled
+`AI_BITRATE=15` write remain uncovered.
+
+The in-memory cartridge snapshot retains active and queued DMA state, the
+clock phase, delayed carry, IRQ and any undrained capture. The fingerprint
+appends an AI presence byte after SI. When present it appends the M1 AI
+register and active transfer fields, video clock (BE u32), frames consumed
+before the active transfer (BE u64), and interrupt, delayed-carry and queued
+flags (one byte each). A queued transfer appends start and exclusive end
+physical addresses (BE u32 each). The undrained capture is excluded from
+the fingerprint, as in M1. See
+[N64brew Audio Interface rev. 5924](https://n64brew.dev/wiki/Audio_Interface?oldid=5924),
+[pinned ares AI](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ai/ai.cpp),
+and [pinned libdragon audio](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/audio.c).
 
 ### M1 direct-load diagnostic
 

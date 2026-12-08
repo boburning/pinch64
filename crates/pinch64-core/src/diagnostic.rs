@@ -2,7 +2,7 @@
 
 use crate::cartridge::{EEPROM_16K_BYTES, ParallelSave, SRAM_BYTES};
 use crate::flash::{FLASH_BYTES, Flash};
-use crate::m1::{CONTROLLER_PAK_BYTES, Si};
+use crate::m1::{Ai, CONTROLLER_PAK_BYTES, Si};
 use crate::machine::{HiLo, PIF_ROM_BYTES};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
@@ -53,6 +53,7 @@ pub struct Snapshot {
     rsp: Option<Rsp>,
     pi: Option<Pi>,
     cartridge_si: Option<Si>,
+    cartridge_ai: Option<Ai>,
     mi: Option<MipsInterface>,
     ri: Option<RdramInterface>,
 }
@@ -144,7 +145,7 @@ impl Machine {
         if !physical.0.is_multiple_of(4) || cartridge.read_word(physical).is_none() {
             return Err(TestLoadError::InvalidEntry);
         }
-        Ok(Self::cartridge_profile(cartridge, entry))
+        Ok(Self::cartridge_profile(cartridge, entry, false))
     }
 
     /// Start a cartridge test with caller-owned contents for a port-1 Controller Pak.
@@ -246,7 +247,11 @@ impl Machine {
         }
     }
 
-    pub(crate) fn cartridge_profile(cartridge: CartridgeImage, entry: VirtualAddress) -> Self {
+    pub(crate) fn cartridge_profile(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+        pal: bool,
+    ) -> Self {
         let mut machine = Self::with_ram(entry, Self::BASE_RDRAM_BYTES);
         machine.cop0 = Some(crate::cop0::Cop0::default());
         if cartridge.declares_sram_32k() {
@@ -258,6 +263,7 @@ impl Machine {
             .declared_eeprom_bytes()
             .map(|size| vec![0xff; size].into_boxed_slice());
         machine.cartridge_si = Some(Si::cartridge(eeprom));
+        machine.cartridge_ai = Some(Ai::cartridge(pal));
         machine.cartridge = Some(Arc::new(cartridge));
         machine.rsp = Some(Rsp::default());
         machine.pi = Some(Pi::default());
@@ -342,6 +348,7 @@ impl Machine {
             rsp: self.rsp.clone(),
             pi: self.pi,
             cartridge_si: self.cartridge_si.clone(),
+            cartridge_ai: self.cartridge_ai.clone(),
             mi: self.mi,
             ri: self.ri,
         }
@@ -363,6 +370,7 @@ impl Machine {
         self.rsp.clone_from(&snapshot.rsp);
         self.pi = snapshot.pi;
         self.cartridge_si.clone_from(&snapshot.cartridge_si);
+        self.cartridge_ai.clone_from(&snapshot.cartridge_ai);
         self.mi = snapshot.mi;
         self.ri = snapshot.ri;
     }
@@ -373,7 +381,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v5\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v45\0"
+            b"pinch64/cartridge-test-state/v46\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v19\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
@@ -450,6 +458,12 @@ impl Machine {
             if let Some(si) = &self.cartridge_si {
                 let mut bytes = Vec::new();
                 si.encode_cartridge(&mut bytes);
+                hash.update(bytes);
+            }
+            hash.update([u8::from(self.cartridge_ai.is_some())]);
+            if let Some(ai) = &self.cartridge_ai {
+                let mut bytes = Vec::new();
+                ai.encode_cartridge(&mut bytes);
                 hash.update(bytes);
             }
             match &self.cartridge_save {

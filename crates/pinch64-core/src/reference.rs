@@ -5,7 +5,7 @@ use crate::cop0::{Cop0, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
-use crate::m1::Si;
+use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
 use crate::tlb::{TranslatedAddress, Translation};
 use crate::{
@@ -122,6 +122,9 @@ impl Machine {
         }
         if let Some(si) = self.cartridge_si.as_mut() {
             si.advance(time, &mut self.ram);
+        }
+        if let Some(ai) = self.cartridge_ai.as_mut() {
+            ai.advance(time.retired(), &self.ram);
         }
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref()) {
             pi.advance(time, &mut self.ram, cartridge, self.cartridge_save.as_mut());
@@ -487,6 +490,13 @@ impl Machine {
             .is_some_and(Si::interrupt_pending)
         {
             sources |= MipsInterface::SI_INTERRUPT;
+        }
+        if self
+            .cartridge_ai
+            .as_ref()
+            .is_some_and(Ai::interrupt_pending)
+        {
+            sources |= MipsInterface::AI_INTERRUPT;
         }
         sources
     }
@@ -1170,6 +1180,12 @@ impl Machine {
             return Ok(value);
         }
         if access == Access::Load
+            && let Some(ai) = self.cartridge_ai.as_ref()
+            && let Some(value) = Ai::register(physical).and_then(|register| ai.read(register))
+        {
+            return Ok(value);
+        }
+        if access == Access::Load
             && let Some(si) = self.cartridge_si.as_ref()
             && let Some(value) = Si::register(physical)
                 .and_then(|register| si.read(register))
@@ -1231,6 +1247,12 @@ impl Machine {
         }
         if let Some(ri) = self.ri.as_mut()
             && ri.write_word(physical, value)
+        {
+            return Ok(());
+        }
+        if let Some(ai) = self.cartridge_ai.as_mut()
+            && let Some(register) = Ai::register(physical)
+            && ai.write(register, value, self.cpu.time.retired(), self.ram.len())
         {
             return Ok(());
         }
