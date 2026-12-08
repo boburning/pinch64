@@ -67,7 +67,8 @@ enum CartridgeAction {
     ///
     /// Reports each request's outcome, the retirement total and, with a
     /// renderer, the SHA-256 of the field's scanout as RGB8. Exits 0 when every
-    /// request ran without halting the session; a halt exits 1.
+    /// request ran without halting, every --memory range was observable and
+    /// any --scanout file was written; otherwise 1.
     Run {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
@@ -81,7 +82,8 @@ enum CartridgeAction {
         render: bool,
         /// After the last request, report the SHA-256 of this guest physical
         /// range, written PHYSICAL:LENGTH (hexadecimal with 0x, or decimal).
-        /// Repeatable.
+        /// RDRAM is read as devices see it: dirty CPU data-cache lines are
+        /// not included. Repeatable.
         #[arg(long, value_name = "PHYSICAL:LENGTH", value_parser = run::parse_memory_range)]
         memory: Vec<run::MemoryRange>,
         /// Write the last scanned-out field as a binary PPM (P6) image whose

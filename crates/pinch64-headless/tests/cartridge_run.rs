@@ -331,6 +331,13 @@ fn bad_arguments_are_rejected() {
     assert_eq!(json["memory"][0]["sha256"], Value::Null);
     assert!(json["memory"][1]["sha256"].is_string());
     assert!(String::from_utf8_lossy(&output.stderr).contains("not observable"));
+    // A range may end exactly at the top of the 32-bit physical space.
+    let (output, json) = run_json(
+        Path::new(rom),
+        &["--fields", "1", "--memory", "0xffffffff:1"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(json["memory"][0]["sha256"], Value::Null);
     #[cfg(not(feature = "rdp"))]
     {
         let output = pinch64(&["cartridge", "run", "--fields", "1", "--render", rom]);

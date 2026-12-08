@@ -398,18 +398,19 @@ gives each field's scanout size and the SHA-256 of its row-major RGB8 pixels
 (`rgb_sha256`). `--scanout` writes the last scanned-out field as a binary PPM
 whose pixel bytes are exactly those digest bytes. `--memory PHYSICAL:LENGTH`
 (repeatable) adds the SHA-256 of a guest physical range after the last
-request. The command also prints the machine state digest.
+request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
+lines are not included. The command also prints the machine state digest.
 
-The report is always printed once the image boots. Exit status 1 means a
-halt, a range that is not observable guest memory (its `sha256` is `null`),
-or a `--scanout` with no scanned-out field to write (`scanout_written` is
-`false`); the reason is also written to stderr. A tool error before the
-report, such as an unreadable image or no usable Vulkan device, also exits 1
-but prints no report. `--render` in a build without the `rdp` feature is such
-an error. Usage errors exit 2.
+The report is printed once the field requests have run. Exit status 1 means
+a halt, a range that is not observable guest memory (its `sha256` is `null`),
+or a `--scanout` file that was not written, because no field was scanned out
+or the write failed (`scanout_written` is `false`); the reason is also written
+to stderr. An error before any field request, such as an unreadable image or
+no usable Vulkan device, also exits 1 but prints no report. `--render` in a
+build without the `rdp` feature is such an error. Usage errors exit 2.
 
 The JSON form is `{"format": "pinch64-cartridge-run", "version": 1, ...}` with
-`cartridge_sha256`, `renderer` (device description or `null`),
+`pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
 `requested_fields`, `fields[]` (`index`, `outcome`, `retired`, `scanout`:
 `null` or `{width, height, rgb_sha256}`), `halt` (`null` or `{kind,
 detail}`), `memory[]` (`physical`, `length`, `sha256`), `scanout_written` and

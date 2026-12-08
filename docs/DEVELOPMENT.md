@@ -316,8 +316,8 @@ members and only `pinch64-host`'s optional `rdp` feature depends on it (the
 desktop's and headless executable's `rdp` features forward to it), so plain
 `cargo build`/`cargo test` need no submodule or Vulkan; `--workspace`,
 `-p pinch64-rdp` and `--features rdp` on the host, desktop or headless crate
-include it. The host feature's
-cartridge sessions render authored guest submissions the same way. The fixtures
+include it. The host feature's cartridge sessions render authored guest
+submissions the same way. The fixtures
 need a real Vulkan device and fail when none is available. On Debian/Ubuntu,
 `libvulkan1` and `mesa-vulkan-drivers` supply the loader and Mesa lavapipe, a
 CPU implementation; a GPU driver serves the same purpose. Each fixture prints

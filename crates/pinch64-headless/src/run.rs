@@ -159,10 +159,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut scanout_written = false;
     if let Some(path) = options.scanout {
         match &last {
-            Some(image) => {
-                write_ppm(path, image)?;
-                scanout_written = true;
-            }
+            Some(image) => match write_ppm(path, image) {
+                Ok(()) => scanout_written = true,
+                Err(error) => problems.push(error),
+            },
             None => problems.push(format!(
                 "--scanout: no field was scanned out, so {} was not written",
                 path.display()
@@ -215,6 +215,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             let output = serde_json::json!({
                 "format": "pinch64-cartridge-run",
                 "version": 1,
+                "pinch64_version": env!("CARGO_PKG_VERSION"),
+                "host": {
+                    "os": std::env::consts::OS,
+                    "arch": std::env::consts::ARCH,
+                },
                 "cartridge_sha256": cartridge_sha256,
                 "renderer": device,
                 "requested_fields": options.fields,
@@ -267,7 +272,7 @@ fn describe_halt(halt: &Halt) -> (String, Option<String>) {
         // Cargo unifies features: `pinch64-host/rdp` can be on while this
         // crate's `rdp` is off, and then `Halt::Render` exists here too.
         #[allow(unreachable_patterns)]
-        other => (String::from("render"), Some(format!("{other:?}"))),
+        other => (String::from("other"), Some(format!("{other:?}"))),
     }
 }
 
