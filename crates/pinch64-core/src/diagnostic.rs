@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::cartridge::{DeclaredSave, EEPROM_16K_BYTES, ParallelSave, SRAM_BYTES};
+use crate::cartridge::{EEPROM_16K_BYTES, ParallelSave, SRAM_BYTES, SaveConfiguration};
 use crate::flash::{FLASH_BYTES, Flash};
 use crate::m1::{Ai, CONTROLLER_PAK_BYTES, Si};
 use crate::machine::{HiLo, PIF_ROM_BYTES};
@@ -263,15 +263,15 @@ impl Machine {
         let mut machine = Self::with_ram(entry, Self::BASE_RDRAM_BYTES);
         machine.cop0 = Some(crate::cop0::Cop0::default());
         let mut eeprom = None;
-        if let Some(save) = cartridge.declared_save() {
+        if let Some(save) = cartridge.configured_save() {
             let contents =
                 save_contents.unwrap_or_else(|| vec![0xff; save.byte_count()].into_boxed_slice());
             match save {
-                DeclaredSave::Eeprom(_) => eeprom = Some(contents),
-                DeclaredSave::Sram(_) => {
+                SaveConfiguration::Eeprom(_) => eeprom = Some(contents),
+                SaveConfiguration::Sram(_) => {
                     machine.cartridge_save = Some(ParallelSave::Sram(contents));
                 }
-                DeclaredSave::Flash => {
+                SaveConfiguration::Flash => {
                     let data = contents.try_into().expect("validated FlashRAM capacity");
                     machine.cartridge_save = Some(ParallelSave::Flash(Box::new(Flash::new(data))));
                 }
