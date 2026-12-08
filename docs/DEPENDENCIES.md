@@ -1024,7 +1024,11 @@ compatibility, and required reference/fallback execution.
 
 At natural work boundaries and when choosing the next task, check open Renovate
 PRs, the [Dependency Dashboard](https://github.com/boburning/pinch64/issues/43),
-and the existing security signals available to your runner. Check current claims
+and the existing security signals available to your runner. Renovate labels its
+PRs and the dashboard `dependencies`; add the label to manual dependency-update
+issues and PRs so that `is:open label:dependencies` finds all of this work. The
+dashboard's Project card is archived, outside the delivery views, and the
+dashboard takes no status labels. Check current claims
 and overlapping PRs before taking ownership. Use current shared triage and upstream
 findings where available, checking for new or changed signals and any coverage gaps.
 Record the claim in the existing PR when it is not already evident, and use the

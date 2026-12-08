@@ -5,24 +5,25 @@ name: Project status
 # status owner. See docs/DEVELOPMENT.md#project-status-labels.
 on:
   issues:
-    types: [labeled, closed]
+    types: [labeled, closed, reopened]
 
 permissions:
   issues: write
 
-# Serialize label and closure runs per issue. A newer pending run replaces an
-# older one and reads the live issue state. Unrelated labels use unique groups
-# so they cannot cancel a pending status run.
+# Serialize label, closure and reopening runs per issue. A newer pending run
+# replaces an older one and reads the live issue state. Unrelated labels use
+# unique groups so they cannot cancel a pending status run.
 concurrency:
-  group: project-status-${{ github.event.issue.number }}-${{ (github.event.action == 'closed' || startsWith(github.event.label.name, 'status:')) && 'status' || github.run_id }}
+  group: project-status-${{ github.event.issue.number }}-${{ (github.event.action != 'labeled' || startsWith(github.event.label.name, 'status:')) && 'status' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   sync:
     name: Sync Project status
     # A closure can race with a status run that has already read a label the
-    # issue no longer has, so even a label-free closure must reconcile.
-    if: github.event.action == 'closed' || startsWith(github.event.label.name, 'status:')
+    # issue no longer has, so even a label-free closure must reconcile. A
+    # reopened card would otherwise keep Done.
+    if: github.event.action != 'labeled' || startsWith(github.event.label.name, 'status:')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     # PROJECT_TOKEN lives in this environment, which only main may use, so
@@ -34,7 +35,7 @@ jobs:
       REPO: ${{ github.repository }}
       ISSUE_NUMBER: ${{ github.event.issue.number }}
       ISSUE_NODE_ID: ${{ github.event.issue.node_id }}
-      TRIGGER_LABEL: ${{ github.event.label.name }}
+      TRIGGER_ACTION: ${{ github.event.action }}
     steps:
       - name: Report the Project credential's scope and expiry
         # Reads only response headers, never the token, so a too-broad or
@@ -114,10 +115,15 @@ jobs:
             # A command substitution stops the step if any history page fails.
             history="$(GH_TOKEN="${ISSUES_TOKEN}" gh api --paginate "${issue_url}/events?per_page=100" \
               --jq '.[] | select(.event == "labeled") | .label.name | select(startswith("status:"))')"
-            if grep -Fxq -- "${TRIGGER_LABEL}" <<<"${current}" && ! grep -Fxq -- "${TRIGGER_LABEL}" <<<"${history}"; then
-              echo "::error::The label history does not yet include ${TRIGGER_LABEL}; re-run this job."
-              exit 1
-            fi
+            # A label the history does not list yet may be the newest request,
+            # including one whose pending run a reopening replaced. Fail rather
+            # than choose an older label or prune it.
+            while IFS= read -r name; do
+              if [[ -n "${name}" ]] && ! grep -Fxq -- "${name}" <<<"${history}"; then
+                echo "::error::The label history does not yet include ${name}; re-run this job. If it still fails, remove and re-add the label."
+                exit 1
+              fi
+            done <<<"${current}"
             while IFS= read -r name; do
               if [[ -n "${name}" ]] && grep -Fxq -- "${name}" <<<"${current}"; then
                 chosen="${name}"
@@ -129,8 +135,13 @@ jobs:
               status:review) option="Review" ;;
               status:verification) option="Verification" ;;
               "")
-                echo "No status label remains on #${ISSUE_NUMBER}; nothing to apply."
-                exit 0
+                # A reopened issue without a request returns to Backlog rather
+                # than keeping the Done its closure set.
+                if [[ "${TRIGGER_ACTION}" != "reopened" ]]; then
+                  echo "No status label remains on #${ISSUE_NUMBER}; nothing to apply."
+                  exit 0
+                fi
+                option="Backlog"
                 ;;
               *)
                 echo "::error::Unknown label '${chosen}'. Use status:ready, status:in-progress, status:review, or status:verification."
@@ -163,10 +174,28 @@ jobs:
           fi
 
           # shellcheck disable=SC2016
-          item_id="$(GH_TOKEN="${PROJECT_TOKEN}" gh api graphql -f issue="${ISSUE_NODE_ID}" -f query='
+          item="$(GH_TOKEN="${PROJECT_TOKEN}" gh api graphql -f issue="${ISSUE_NODE_ID}" -f query='
               query($issue: ID!) {
-                node(id: $issue) { ... on Issue { projectItems(first: 100) { nodes { id project { id } } } } }
-              }' | jq -r --arg p "${project_id}" '.data.node.projectItems.nodes[]? | select(.project.id == $p) | .id')"
+                node(id: $issue) { ... on Issue { projectItems(first: 100, includeArchived: true) { nodes { id isArchived project { id } } } } }
+              }' | jq -c --arg p "${project_id}" '.data.node.projectItems.nodes[]? | select(.project.id == $p)')"
+          item_id="$(jq -r '.id // empty' <<<"${item}")"
+          # An archived card, such as the Dependency Dashboard's, cannot be
+          # updated. Closure and reopening leave it archived; only a status
+          # label restores it.
+          if [[ "$(jq -r '.isArchived // false' <<<"${item}")" == true ]]; then
+            if [[ -z "${chosen}" ]]; then
+              prune_labels
+              echo "The card of #${ISSUE_NUMBER} is archived on Project ${PROJECT_NUMBER}; left unchanged." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            # shellcheck disable=SC2016
+            GH_TOKEN="${PROJECT_TOKEN}" gh api graphql \
+              -f project="${project_id}" -f item="${item_id}" -f query='
+                mutation($project: ID!, $item: ID!) {
+                  unarchiveProjectV2Item(input: {projectId: $project, itemId: $item}) { item { id } }
+                }' > /dev/null
+            echo "Restored the archived card of #${ISSUE_NUMBER}."
+          fi
           if [[ -z "${item_id}" ]]; then
             # Enroll a closed issue too, so it holds Done rather than the default
             # Status that auto-add would give it.

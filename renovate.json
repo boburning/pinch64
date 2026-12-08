@@ -16,8 +16,10 @@
   "automerge": false,
   "rebaseWhen": "conflicted",
   "timezone": "America/New_York",
+  "labels": ["dependencies"],
   "dependencyDashboard": {
-    "enabled": true
+    "enabled": true,
+    "labels": ["dependencies"]
   },
   "lockFileMaintenance": {
     "enabled": true,
