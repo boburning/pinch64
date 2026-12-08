@@ -503,8 +503,7 @@ unsigned product in the low slice. VMUDM and VMUDN multiply a signed and
 an unsigned operand in opposite orders and return the middle or low
 slice respectively. VMUDH places the signed product in the high and
 middle slices and saturates the destination. These operations preserve
-the vector flags. VCE and the clip comparisons
-remain uncovered.
+the vector flags.
 
 VCH writes the high-precision clip conditions to VCC, records sign and
 comparison flags in VCO, and records the opposite-sign sum of minus one
