@@ -308,6 +308,89 @@ fn production_ipl3_loads_and_executes_a_big_endian_mips_elf() {
 }
 
 #[test]
+fn production_ipl3_guest_uses_the_destination_audio_clock() {
+    let mut payload = vec![
+        0x0000_000d, // trap if execution starts at the segment base
+        0x3c08_a450, // t0 = AI registers
+        0x3c09_a000, // t1 = uncached RDRAM
+        0x3c0a_1234,
+        0x354a_fffe,
+        0xad2a_3000, // first stereo frame
+        0x3c0a_8000,
+        0x354a_0003,
+        0xad2a_3004, // second stereo frame
+        0x340a_003f,
+        0xad0a_0010, // AI_DACRATE = 63, so one frame every 64 video clocks
+        0x340a_000f,
+        0xad0a_0014, // AI_BITRATE = 15 for signed 16-bit stereo
+        0x340a_3000,
+        0xad0a_0000, // AI_DRAM_ADDR
+        0x340a_0001,
+        0xad0a_0008, // AI_CONTROL enables DMA
+        0x340a_0008,
+        0xad0a_0004, // AI_LEN queues both frames
+    ];
+    let queued = VirtualAddress(0xffff_ffff_8000_2400 + 4 * payload.len() as u64);
+    // Ceil(n * 64 * 93,750,000 / video_clock) for the two regions below.
+    payload.resize(payload.len() + 247, 0);
+    let frames = [[0x1234, -2], [i16::MIN, 3]];
+    for (destination, television, clock_hz, first_tick, second_tick) in [
+        (b'E', 1, 48_681_818, 124, 247),
+        (b'P', 0, 49_656_530, 121, 242),
+    ] {
+        let mut rom = production_ipl3_rom(&payload);
+        rom[0x3e] = destination;
+        let image = CartridgeImage::from_bytes(rom).unwrap();
+        let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+        assert_eq!(machine.observe_cpu().pc, IPL3_ENTRY);
+        assert_eq!(machine.observe_cpu().register(20), Some(television));
+        let report = machine.run(RunRequest {
+            stop_at: Some(queued),
+            instruction_budget: 2_000_000,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc);
+        assert!(machine.audio_samples().is_none());
+        let snapshot = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            machine.restore(&snapshot);
+            let mut elapsed = 0;
+            for (deadline, count) in [
+                (first_tick - 1, 0),
+                (first_tick, 1),
+                (second_tick - 1, 1),
+                (second_tick, 2),
+            ] {
+                let budget = deadline - elapsed;
+                assert_eq!(
+                    machine.run(RunRequest {
+                        stop_at: None,
+                        instruction_budget: budget,
+                        event_at: None,
+                    }),
+                    RunReport {
+                        exit: ExecutionExit::BudgetExhausted,
+                        retired: budget,
+                    }
+                );
+                if count == 0 {
+                    assert!(machine.audio_samples().is_none());
+                } else {
+                    let audio = machine.audio_samples().unwrap();
+                    assert_eq!((audio.clock_hz, audio.clocks_per_sample), (clock_hz, 64));
+                    assert_eq!(audio.samples, frames[..count]);
+                    assert!(!audio.incomplete);
+                }
+                elapsed = deadline;
+            }
+            let current = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(current), current);
+        }
+    }
+}
+
+#[test]
 fn production_ipl3_guest_reads_programmed_flashram_after_cold_restart() {
     // The selected byte-addressed board's page $123 starts at $9180.
     // The guest reads through PI and programs a page only on the blank path.
