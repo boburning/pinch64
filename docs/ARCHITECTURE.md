@@ -1682,16 +1682,19 @@ NEC U10504EJ7V0UM00 §6.3.6, and
 
 MI_MODE exposes RepeatCount in bits 6:0 and the armed Repeat flag in
 read bit 7. Write bits 7 and 8 clear and set the flag, with set taking
-precedence. A CPU uncached RDRAM store at an eight-byte-aligned physical
-address can publish RepeatCount+1 bytes within one row and clears the
-flag on success. Doublewords supply the full eight-byte pattern.
-Word data is duplicated, while byte and halfword data are left-aligned
-with zero padding before duplication. Other MMIO, including PI domain
-register stores, leaves Repeat armed. The reference stops before
-unsupported RAM reads, nonzero starting lanes, row crossings, merge
-stores, and cached data or cache writeback operations while armed.
-The store uses the existing guest instruction boundary. EBus mode and
-physical burst timing remain open. See [MI bus modes rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
+precedence. For an uncached CPU store to installed RDRAM, RepeatCount+1
+counts bytes from the aligned doubleword base. The store's starting lane
+masks the preceding bytes, and the burst wraps within the starting 2 KiB
+row. An SD supplies the full eight-byte pattern. SW repeats its low word
+in both halves, and SB and SH shift the full low GPR word into the
+selected SysAD lane before duplication. Each covered store validates the
+whole destination before writing and consumes Repeat on success, even if
+all lanes are masked. Other MMIO, including PI domain register stores,
+leaves Repeat armed. RAM reads, merge stores and cached data or cache
+writeback operations stay outside the covered Repeat behavior. The store
+uses the existing guest instruction boundary. EBus mode and physical
+burst timing remain open. See the [pinned Nemu Repeat probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/mi/repeat.rs),
+[MI bus modes rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
 and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/bus.hpp).
 
 The cartridge profile connects the RDP command interface (DPC) at
