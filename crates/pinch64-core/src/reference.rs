@@ -846,25 +846,17 @@ impl Machine {
         {
             return Ok(Self::reserved_instruction(instruction));
         }
+        if self.cop0.is_none() && matches!(funct, 2 | 3 | 6 | 7) && word_operand(right).is_none() {
+            // Preserve the portable diagnostic's original input boundary.
+            return Err(unsupported);
+        }
         let value = match funct {
             0 if rs == 0 => sign_extend_word((right as u32) << shift),
-            2 if rs == 0 => {
-                let word = word_operand(right).ok_or(unsupported)?;
-                sign_extend_word(word >> shift)
-            }
-            3 if rs == 0 => {
-                let word = word_operand(right).ok_or(unsupported)?;
-                sign_extend_word(((word as i32) >> shift) as u32)
-            }
+            2 if rs == 0 => sign_extend_word((right as u32) >> shift),
+            3 if rs == 0 => sign_extend_word(((right as i64) >> shift) as u32),
             0x04 if shift == 0 => sign_extend_word((right as u32) << word_count),
-            0x06 if shift == 0 => {
-                let word = word_operand(right).ok_or(unsupported)?;
-                sign_extend_word(word >> word_count)
-            }
-            0x07 if shift == 0 => {
-                let word = word_operand(right).ok_or(unsupported)?;
-                sign_extend_word(((word as i32) >> word_count) as u32)
-            }
+            0x06 if shift == 0 => sign_extend_word((right as u32) >> word_count),
+            0x07 if shift == 0 => sign_extend_word(((right as i64) >> word_count) as u32),
             0x08 if instruction & 0x001f_ffc0 == 0 => {
                 return self
                     .delay_slot(left, unsupported)

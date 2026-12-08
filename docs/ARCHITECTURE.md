@@ -288,6 +288,16 @@ GPR, using signed and unsigned ordering respectively. XORI zero-extends
 its immediate and preserves the source's upper 48 bits. See NEC VR4300
 U10504EJ7V0UM00 pp. 506–507 and 543.
 
+In COP0-enabled profiles, SRA shifts the full 64-bit operand before
+truncating and sign-extending the 32-bit result. SRL shifts the low word
+logically and sign-extends the result. The pinned VR4300 probes measure
+these immediate cases with non-sign-extended inputs. The pinned ares
+comparator applies the same operand rules to SRAV and SRLV, using the
+low five count bits. The portable direct-test profiles retain their
+existing sign-extended operand guard for these right shifts.
+[Pinned VR4300 cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/shifts.rs#L59-L129) ·
+[Pinned ares shift operations](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L860-L874)
+
 SYSCALL, BREAK and taken integer conditional traps deliver Cause.Sys,
 Cause.Bp or Cause.Tr through the same general vector. False trap
 conditions retire normally, including comparisons that use a
