@@ -10,6 +10,11 @@ description = "Thin libretro adapter for Pinch64 cartridges and the M1 direct-lo
 name = "pinch64_libretro"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Interim cartridge video (#33): paraLLEl-RDP on a headless Vulkan device of
+# this core's own, presented through the software video callback.
+rdp = ["pinch64-host/rdp"]
+
 [dependencies]
 pinch64-core = { path = "../pinch64-core" }
 pinch64-host = { path = "../pinch64-host" }

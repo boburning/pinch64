@@ -175,8 +175,8 @@ This section adds what they do not record. It was assessed on the M0-04 graph
     [paraLLEl-RDP integration](#parallel-rdp-integration).
 - **Graphics boundary.** `pinch64-rdp` is a workspace member outside
   `default-members`. Only `pinch64-host`'s optional `rdp` feature depends on
-  it, which the optional `rdp` features of `pinch64-desktop` and
-  `pinch64-headless` forward; no workspace crate enables any of them by
+  it, which the optional `rdp` features of `pinch64-desktop`,
+  `pinch64-headless` and `pinch64-libretro` forward; no workspace crate enables any of them by
   default. Plain `cargo build` and `cargo test` therefore need no paraLLEl-RDP
   submodule, C++ compiler or Vulkan; `--workspace`, `-p pinch64-rdp` and
   `--features rdp` on any of these crates include it.
@@ -1027,6 +1027,28 @@ practical; an upstream response is not an automatic delivery prerequisite.
 Reassess patches on relevant upgrades. Finish replacements and remove obsolete
 internal paths while preserving user data, accepted behavior, external
 compatibility, and required reference/fallback execution.
+
+## Research data and generated artifacts
+
+Research links can support an investigation without importing the underlying
+files. Decide redistribution eligibility at the file and artifact level under
+[COPYING](../COPYING.md). Keep a generated input's source revision, digest,
+license/permission, generator and invocation beside the input when adopting it.
+Record variant, method and conditions for hardware observations.
+
+| Material | Reuse boundary |
+| --- | --- |
+| Independently authored research or open-source tooling | Cite claims and reproduce the relevant probe. For incorporation, verify file grants, notices, transitive requirements and compatibility with GPL-3.0-or-later distribution. Installing a tool for development does not require bundling it. |
+| Reconstructed game source, extracted assets, proprietary SDK, firmware or cartridge bytes | Use lawful local inputs and cite public research where useful. Keep reconstructed or extracted files and other material without established redistribution rights out of tracked files and packages. |
+| Symbols, hashes, maps and signatures | Inspect the source of the data, structure and embedded content. A repository license or generic file format does not settle the terms of each record or a derived database. Prefer published eligible facts or local generation; review a proposed redistribution separately. |
+| Native blocks, profiles and dumps derived from a local cartridge | Keep disposable artifacts local. Treat binaries, raw dumps and private records as ineligible for publication until specifically cleared. A user's explicit diagnostic export should disclose its contents. |
+| Test fixtures and expected results | Prefer first-party programs or verified license coverage for the exact test, binary, firmware, SDK/toolchain inputs, assets and captured expectations. Where rights are uncertain, document the reproduction with local inputs or author a new minimal probe. |
+
+Use explicit, pinned, reproducible development inputs. Read external maps as
+bounded data. Ordinary use never downloads and runs an upstream generator, plugin,
+patch, script or native artifact. Review executable tooling during normal
+controlled setup, and use existing dependency triage and acceptance evidence when
+relevant upstream inputs change. See [upstream reuse](ECOSYSTEM.md#sustainable-research-and-acceptance).
 
 ## Updates and verification
 

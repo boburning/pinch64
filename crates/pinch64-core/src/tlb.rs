@@ -43,6 +43,12 @@ pub(crate) enum Translation {
     Mapped(TranslatedAddress),
     Fault(TlbFault),
     MultipleMatches,
+    UnsupportedPageMask,
+}
+
+enum LookupError {
+    MultipleMatches,
+    NoncontiguousMask,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -57,6 +63,12 @@ impl Entry {
         let vpn = ENTRY_HI_VPN & !u64::from(self.page_mask);
         (self.hi & vpn) == (hi & vpn)
             && (self.lo[0] & GLOBAL != 0 || (self.hi & ASID) == (hi & ASID))
+    }
+
+    fn has_contiguous_page_mask(self) -> bool {
+        let mask = self.page_mask | 0x1fff;
+        // Every intervening bit must be set for a single page offset field.
+        mask & (mask + 1) == 0
     }
 
     fn hash(self, hash: &mut Sha256) {
@@ -173,12 +185,6 @@ impl Tlb {
                 // readback keeps the raw staging bits until TLBR loads an entry.
                 let high = entry.page_mask & PAGE_MASK_PAIR_HIGH;
                 entry.page_mask = high | (high >> 1);
-                if !matches!(
-                    entry.page_mask,
-                    0 | 0x6000 | 0x1_e000 | 0x7_e000 | 0x1f_e000 | 0x7f_e000 | 0x1ff_e000
-                ) {
-                    return false;
-                }
                 entry.hi &= !u64::from(entry.page_mask);
                 let global = entry.lo[0] & entry.lo[1] & GLOBAL;
                 for lo in &mut entry.lo {
@@ -196,7 +202,7 @@ impl Tlb {
         true
     }
 
-    fn lookup(&self, hi: u64) -> Result<Option<(usize, &Entry)>, ()> {
+    fn lookup(&self, hi: u64) -> Result<Option<(usize, &Entry)>, LookupError> {
         let mut matches = self
             .entries
             .iter()
@@ -205,11 +211,23 @@ impl Tlb {
                 let entry = entry.as_ref()?;
                 entry.matches(hi).then_some((index, entry))
             });
-        let first = matches.next();
-        if matches.next().is_some() {
-            return Err(());
+        let Some(first) = matches.next() else {
+            return Ok(None);
+        };
+        if !first.1.has_contiguous_page_mask() {
+            return Err(LookupError::NoncontiguousMask);
         }
-        Ok(first)
+        let Some((_, second)) = matches.next() else {
+            return Ok(Some(first));
+        };
+        // A matching noncontiguous tag takes precedence over a modeled
+        // shutdown, regardless of where the tag appears in the TLB.
+        if !second.has_contiguous_page_mask()
+            || matches.any(|(_, entry)| !entry.has_contiguous_page_mask())
+        {
+            return Err(LookupError::NoncontiguousMask);
+        }
+        Err(LookupError::MultipleMatches)
     }
 
     pub(crate) fn translate(&self, address: VirtualAddress, access: Access) -> Translation {
@@ -217,7 +235,8 @@ impl Tlb {
         let entry = match self.lookup(tag) {
             Ok(Some((_, entry))) => entry,
             Ok(None) => return Translation::Fault(TlbFault::Miss),
-            Err(()) => return Translation::MultipleMatches,
+            Err(LookupError::MultipleMatches) => return Translation::MultipleMatches,
+            Err(LookupError::NoncontiguousMask) => return Translation::UnsupportedPageMask,
         };
         let page_size = (entry.page_mask | 0x1fff).div_ceil(2);
         let virtual_word = address.0 as u32;

@@ -67,6 +67,114 @@ fn cop0_registers(machine: &Machine) -> [u64; 4] {
 }
 
 #[test]
+fn extended_address_error_records_entry_hi_region_and_vpn2() {
+    let handler = [
+        0x4028_4000, // dmfc0 t0, BadVAddr
+        0x4029_5000, // dmfc0 t1, EntryHi
+        0x400a_6800, // mfc0 t2, Cause
+        0x402b_7000, // dmfc0 t3, EPC
+        0x400c_6000, // mfc0 t4, Status
+    ];
+    // The pinned Nemu TLBAndAddressError64 probe reads EntryHi after AdEL.
+    // The store uses the same address capture with a different Cause code.
+    for (status, address, word, access, cause, entry_hi) in [
+        (
+            0x80,
+            0x0000_00ff_ffff_fffb,
+            0x8c40_0000,
+            Access::Load,
+            0x10,
+            0x0000_00ff_ffff_e0a5,
+        ),
+        (
+            0x80,
+            0x4000_0100_0020_fff4,
+            0x8c40_0000,
+            Access::Load,
+            0x10,
+            0x4000_0000_0020_e0a5,
+        ),
+        (
+            0x80,
+            0xc000_00ff_8000_0000,
+            0xac40_0000,
+            Access::Store,
+            0x14,
+            0xc000_00ff_8000_00a5,
+        ),
+        (
+            0,
+            0x0000_0000_8000_1234,
+            0x8c40_0000,
+            Access::Load,
+            0x10,
+            0xc000_00ff_e001_00a5,
+        ),
+    ] {
+        let mut reference = load(
+            ENTRY,
+            &[
+                0x3408_0000 | status, // ori t0, zero, KX or 0
+                0x4088_6000,          // mtc0 t0, Status
+                0x3c09_e001,          // lui t1, $e001 (preexisting tag)
+                0x3529_00a5,          // ori t1, t1, $a5 (ASID)
+                0x40a9_5000,          // dmtc0 t1, EntryHi
+                0x3c01_a000,          // lui at, $a000
+                0xdc22_1020,          // ld v0, $1020(at), fault address
+                word,
+                (address >> 32) as u32,
+                address as u32,
+            ],
+            &handler,
+        );
+        let fault_pc = ENTRY + 28;
+        reached(&mut reference, fault_pc, 7, 7);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+        delivered(&mut reference, address, access, 0);
+        let report = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(
+            report.run,
+            RunReport {
+                exit: ExecutionExit::AddressErrorDelivered {
+                    address: VirtualAddress(address),
+                    access,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(mixed.observe_cpu().pc, VirtualAddress(VECTOR));
+        assert_eq!(mixed.state_digest(), reference.state_digest());
+
+        reached(&mut reference, VECTOR + 20, 5, 5);
+        let report = mixed.run_integer_ir(RunRequest {
+            stop_at: Some(VirtualAddress(VECTOR + 20)),
+            instruction_budget: 5,
+            event_at: None,
+        });
+        assert_eq!(
+            report.run,
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: 5
+            }
+        );
+        assert_eq!(report.ir_retired, 5);
+        assert_eq!(mixed.state_digest(), reference.state_digest());
+        let cpu = mixed.observe_cpu();
+        assert_eq!(
+            [8, 9, 10, 11, 12].map(|index| cpu.register(index).unwrap()),
+            [address, entry_hi, cause, fault_pc, u64::from(status | 2)],
+            "address {address:#018x}, access {access:?}, status {status:#x}",
+        );
+    }
+}
+
+#[test]
 fn delay_slot_store_traps_and_handler_returns_through_epc() {
     let handler = [
         READ_COP0.as_slice(),
