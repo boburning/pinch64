@@ -236,12 +236,16 @@ fn verified_cartridge_enters_and_executes_the_guest_ipl3_from_dmem() {
     }
 }
 
-fn production_ipl3_rom(payload: &[u32]) -> Vec<u8> {
+fn production_ipl3_with_elf(elf: &[u8]) -> Vec<u8> {
     // Libdragon scans 256-byte-aligned ROM locations for the ELF. Leave
     // earlier aligned locations empty to exercise that search.
     let mut rom = include_bytes!("fixtures/libdragon-ipl3-prod.z64").to_vec();
     rom.resize(rom.len().next_multiple_of(256) + 2 * 256, 0);
-    let elf_start = rom.len();
+    rom.extend_from_slice(elf);
+    rom
+}
+
+fn production_ipl3_rom(payload: &[u32]) -> Vec<u8> {
     let header = [
         0x7f45_4c46u32,
         0x0102_0100,
@@ -268,15 +272,14 @@ fn production_ipl3_rom(payload: &[u32]) -> Vec<u8> {
         5,     // executable and readable
         0x100, // segment alignment
     ];
-    rom.extend(
-        header
-            .into_iter()
-            .chain(program_header)
-            .flat_map(u32::to_be_bytes),
-    );
-    rom.resize(elf_start + 0x100, 0);
-    rom.extend(payload.iter().copied().flat_map(u32::to_be_bytes));
-    rom
+    let mut elf: Vec<_> = header
+        .into_iter()
+        .chain(program_header)
+        .flat_map(u32::to_be_bytes)
+        .collect();
+    elf.resize(0x100, 0);
+    elf.extend(payload.iter().copied().flat_map(u32::to_be_bytes));
+    production_ipl3_with_elf(&elf)
 }
 
 #[test]
@@ -305,6 +308,52 @@ fn production_ipl3_loads_and_executes_a_big_endian_mips_elf() {
         Some(payload.as_slice())
     );
     assert_eq!(machine.observe_word(PhysicalAddress(0x2000)), Some(0x2468));
+}
+
+#[test]
+fn production_ipl3_executes_the_guest_lz4_decoder_and_replays_the_payload() {
+    let elf = include_bytes!("fixtures/libdragon-ipl3-lz4.elf");
+    let words = [
+        0x0000_000du32, // BREAK if execution starts at the load address
+        0x3c08_a000,    // lui t0, $a000, uncached RDRAM
+        0x9d03_29f0,    // lwu v1, first word of the decoded trailer
+        0xad03_2000,    // sw v1, $2000(t0)
+        0,
+    ];
+    let pattern = [0x1029_3847, 0xa1b2_c3d4, 0x5656_5656, 0x6565_6565];
+    let trailer = [0x789a_bcde, 0x1324_3546, 0xa5b6_c7d8, 0x197b_5d3f];
+    let decoded: Vec<_> = words
+        .into_iter()
+        .chain(pattern.into_iter().cycle().take(375))
+        .chain(trailer)
+        .flat_map(u32::to_be_bytes)
+        .collect();
+    let cartridge = CartridgeImage::from_bytes(production_ipl3_with_elf(elf)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(cartridge).unwrap();
+    assert_eq!(machine.observe_cpu().pc, IPL3_ENTRY);
+    let request = RunRequest {
+        stop_at: Some(VirtualAddress(0xffff_ffff_8000_2410)),
+        instruction_budget: 2_000_000,
+        event_at: None,
+    };
+    let snapshot = machine.snapshot();
+    let mut completed = None;
+    for _ in 0..2 {
+        let result = machine.run(request);
+        assert_eq!(result.exit, ExecutionExit::ReachedPc, "{result:?}");
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x2400), decoded.len()),
+            Some(decoded.as_slice())
+        );
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x2000)),
+            Some(trailer[0])
+        );
+        let run = (result, machine.state_digest());
+        assert_eq!(*completed.get_or_insert(run), run);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+    }
 }
 
 #[test]

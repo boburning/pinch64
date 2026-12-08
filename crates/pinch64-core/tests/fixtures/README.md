@@ -34,3 +34,36 @@ checks the resulting loaded and executed bytes in RDRAM.
 [Upstream binary](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/bin/ipl3_prod.z64) ·
 [Loader format](https://github.com/DragonMinded/libdragon/tree/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot#using-ipl3) ·
 [Unlicense](libdragon-ipl3-LICENSE.txt)
+
+## libdragon production IPL3 LZ4 ELF
+
+`libdragon-ipl3-lz4.elf` is the 632-byte output of the pinned libdragon
+`n64elfcompress -c 1` tool. SHA-256 is
+`81e46e8087bff6b47bf9810adc0cecb00b99582e3e5928729d4e0c68c5c17a99`.
+It contains the 448-byte upstream MIPS LZ4 decoder and a 64-byte compressed
+segment. The uncompressed 1,536-byte segment is Pinch64-authored. The
+production IPL3 test builds its expected bytes from the guest words,
+repeated pattern, and trailer. It appends the ELF to the existing
+production image and verifies the complete decoded segment and the guest
+store at the ELF entry.
+
+For regeneration, use the ELF32 headers in `production_ipl3_rom` with
+the 384 words in `production_ipl3_executes_the_guest_lz4_decoder_and_replays_the_payload`.
+The uncompressed ELF SHA-256 is
+`e7e005e367b94cc2f353ab36fa9c41b04d814c87625935d42cc2d7fca9f96b8f`.
+Build `n64elfcompress` with libdragon's `tools/Makefile`. This fixture used
+GNU binutils 2.44. Preprocess the unchanged `src/compress/*_dec_fast.S`
+files for LZ4, aPLib and Shrinkler with
+`cc -E -P -x assembler-with-cpp`, assemble with
+`mips-linux-gnu-as -EB -mips3 -32`, and extract only the corresponding
+`.text.decompress_*_full_fast` section with
+`mips-linux-gnu-objcopy -O binary --only-section` for each level's
+`tools/common/mips_decomp_l*.bin` target before building the host tool.
+The LZ4 decoder SHA-256 is
+`eb0dad405a6491154b4d91829c319fd39dc8a9a41034d4e3e06879403beabe83`.
+Run `n64elfcompress -c 1 -o <output-directory> <uncompressed-elf>`.
+The toolchain and compressor are fixture-generation inputs. Test runs
+use the checked-in ELF.
+[Pinned decoder](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/compress/lz4_dec_fast.S) ·
+[Pinned tools Makefile](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/tools/Makefile) ·
+[Decoder Unlicense](libdragon-ipl3-LICENSE.txt)

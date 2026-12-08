@@ -1340,14 +1340,20 @@ RDRAM service time, arbitration and pipeline stalls remain unqualified.
 
 PI_STATUS reports DMA busy until the last write and then raises the local
 completion flag. Idle readback gives the advanced cartridge address, the
-RDRAM address rounded up to eight bytes. PI_WR_LEN reads 0x7f except on
+RDRAM address rounded up to eight bytes. During ROM-to-RDRAM DMA,
+PI_DRAM_ADDR exposes the starting destination and advances with each
+buffer's RDRAM publication. The pinned PI notes describe the RDRAM
+cursor catching up as blocks write back. Libdragon's production IPL3
+uses this register while its guest LZ4 decoder waits for streamed data.
+PI_WR_LEN reads 0x7f except on
 a last buffer of eight bytes or less, when it subtracts the starting
 buffer misalignment. Status bit 1
 acknowledges the local completion flag. A write to another supported register
 while DMA is busy sets an error. Status bit 0 clears the error and cancels
 the pending buffers, retaining committed bytes and the model's last
-committed address cursors. In-flight bus address progress remains outside
-this slice. The local completion flag drives the MI PI interrupt source. See
+committed address cursors. Sub-buffer timing, in-flight cartridge address
+readback, and in-flight DRAM cursor readback for other DMA targets remain
+outside this slice. The local completion flag drives the MI PI interrupt source. See
 [PI register and buffer behavior](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761),
 [hardware transfer captures](https://github.com/rasky/n64_pi_dma_test/tree/fea460b063f6f3069c67ff8c6c200455f2224db0)
 and the [ares scheduling comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp).
