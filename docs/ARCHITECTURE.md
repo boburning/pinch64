@@ -320,6 +320,17 @@ the source uses its even alias and the destination uses its exact raw
 register. See NEC CVT.S.fmt/CVT.D.fmt and the
 [pinned CvtS/CvtD vectors](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
 
+SQRT.S and SQRT.D preserve signed zero and positive infinity. A
+negative radicand other than negative zero or a guest signaling NaN
+raises Invalid and uses the guest default NaN when masked. Subnormal
+inputs and guest quiet NaNs raise E. Positive normal inputs produce
+normal results. SQRT rounds according to FCSR.RM and reports Inexact
+from the exact integer remainder. An enabled exception preserves the
+full destination. With FR clear the source uses the even alias and the
+destination uses its own raw register. Single results clear the high word.
+See NEC SQRT.fmt and the
+[pinned SqrtS/SqrtD cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
+
 ADD, SUB, MUL and DIV in both precisions use the guest rounding bits
 and the same FPR operand classification, FCSR causes and precise FPE
 path as the other computations. For FR clear, fs uses its even alias and ft and fd
