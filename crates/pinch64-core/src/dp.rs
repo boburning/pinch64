@@ -25,6 +25,19 @@
 //! Framed commands are captured for the host renderer, like AI PCM capture. The
 //! capture never stalls the guest: past its host budget it is marked incomplete.
 //! Draining it does not change guest state or the state digest.
+//!
+//! RDRAM effects: in the zero-time model a command that reads or writes RDRAM
+//! (triangles, rectangles, TLUT/block/tile loads) has its effect within the
+//! submitting store. Without a host renderer ([`RdpOutput::Unavailable`], the
+//! default) a transfer that would complete such a command stops as unsupported
+//! before any effect. With [`RdpOutput::Host`] the store retires and `run`
+//! stops with
+//! [`ExecutionExit::RdpOutputPending`](crate::ExecutionExit::RdpOutputPending)
+//! until the host applies the RDRAM writes with
+//! [`Machine::complete_rdp`](crate::Machine::complete_rdp). The rest of the
+//! store's tick (timers, device and DMA progress, the RSP clock) is deferred
+//! until then, so the renderer sees and changes RDRAM exactly as the store left
+//! it, before any same-tick DMA.
 
 /// Host budget for captured commands between drains, in 64-bit command words.
 /// One pass over the 8 MiB RDRAM expansion fits.
@@ -46,6 +59,61 @@ fn command_doublewords(opcode: u32) -> usize {
         0x24 | 0x25 => 2,
         _ => 1,
     }
+}
+
+/// Whether a command reads or writes RDRAM (Commands rev. 5947): the triangles,
+/// the texture and fill rectangles, and the TLUT, block and tile loads.
+fn accesses_rdram(opcode: u32) -> bool {
+    matches!(
+        opcode,
+        0x08..=0x0f | 0x24 | 0x25 | 0x30 | 0x33 | 0x34 | 0x36
+    )
+}
+
+/// Whether framing `data` after `partial` completes a command that accesses RDRAM.
+fn completes_rdram_access(partial: &[u32], data: &[[u8; 8]]) -> bool {
+    let mut words = partial.len();
+    let mut opcode = partial.first().map_or(0, |word| word >> 24 & 0x3f);
+    for bytes in data {
+        if words == 0 {
+            opcode = u32::from(bytes[0]) & 0x3f;
+        }
+        words += 2;
+        if words == command_doublewords(opcode) * 2 {
+            if accesses_rdram(opcode) {
+                return true;
+            }
+            words = 0;
+        }
+    }
+    false
+}
+
+/// Who applies the RDRAM effects of submitted commands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RdpOutput {
+    /// No renderer: completing a command that accesses RDRAM stops as unsupported.
+    #[default]
+    Unavailable,
+    /// The host renders each submission and returns its RDRAM writes before the
+    /// guest continues.
+    Host,
+}
+
+/// RDRAM bytes a renderer wrote, at a physical address, in guest byte order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RdpWrite<'a> {
+    pub address: u32,
+    pub bytes: &'a [u8],
+}
+
+/// Why [`Machine::complete_rdp`](crate::Machine::complete_rdp) applied nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RdpCompletionError {
+    /// No submission is waiting for its RDRAM effects.
+    NotPending,
+    /// A write reaches physical memory that no RDRAM backs at this boundary.
+    Unmapped { address: u32 },
 }
 
 /// One framed RDP command: two words per 64-bit command doubleword, high word first.
@@ -100,6 +168,19 @@ pub(crate) struct Dpc {
     partial: Vec<u32>,
     capture: RdpCapture,
     captured_doublewords: usize,
+    output: RdpOutput,
+    stage: OutputStage,
+}
+
+/// Progress of a host-rendered submission's RDRAM effects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum OutputStage {
+    #[default]
+    Idle,
+    /// The effects await the host; the submitting store's tick is unfinished.
+    Pending,
+    /// The effects are applied; the rest of the store's tick has not run yet.
+    Applied,
 }
 
 impl Dpc {
@@ -200,6 +281,18 @@ impl Dpc {
                 }
             }
         }
+        let rdram_access = completes_rdram_access(&self.partial, &data);
+        if rdram_access && self.output == RdpOutput::Unavailable {
+            return false;
+        }
+        debug_assert_eq!(
+            self.stage,
+            OutputStage::Idle,
+            "the run loop finishes a submission's tick before another store"
+        );
+        if rdram_access {
+            self.stage = OutputStage::Pending;
+        }
         // PIPE_BUSY becomes 1 as soon as a transfer starts, including an empty one.
         if self.cursor.start_pending && !cursor.start_pending {
             self.pipe_busy = true;
@@ -247,19 +340,41 @@ impl Dpc {
         self.interrupt = false;
     }
 
+    pub(crate) fn output_pending(&self) -> bool {
+        self.stage == OutputStage::Pending
+    }
+
+    /// Whether a submission's tick has not finished: its output is pending or
+    /// applied with the rest of the tick still to run.
+    pub(crate) fn tick_unfinished(&self) -> bool {
+        self.stage != OutputStage::Idle
+    }
+
+    /// Ends a completed submission; true if the rest of its tick is still owed.
+    pub(crate) fn finish_applied_output(&mut self) -> bool {
+        let applied = self.stage == OutputStage::Applied;
+        if applied {
+            self.stage = OutputStage::Idle;
+        }
+        applied
+    }
+
     fn take_capture(&mut self) -> RdpCapture {
         self.captured_doublewords = 0;
         std::mem::take(&mut self.capture)
     }
 
-    /// Appends the guest-visible state to the cartridge fingerprint when it differs
-    /// from reset. The host capture is excluded.
+    /// Appends the DPC state to the cartridge fingerprint when it differs from
+    /// reset. The output mode is included because it decides whether a later
+    /// store completes or stops. The host capture is excluded.
     pub(crate) fn hash_state(&self, hash: &mut sha2::Sha256) {
         use sha2::Digest;
         let c = &self.cursor;
+        let host = self.output == RdpOutput::Host;
         if *c == Cursor::default()
-            && !(self.xbus || self.freeze || self.pipe_busy || self.interrupt)
+            && !(self.xbus || self.freeze || self.pipe_busy || self.interrupt || host)
             && self.partial.is_empty()
+            && self.stage == OutputStage::Idle
         {
             return;
         }
@@ -274,12 +389,18 @@ impl Dpc {
             self.freeze,
             self.pipe_busy,
             self.interrupt,
+            host,
         ];
         let packed = flags
             .iter()
             .enumerate()
             .fold(0u8, |byte, (bit, &flag)| byte | u8::from(flag) << bit);
-        hash.update([packed, self.partial.len() as u8]);
+        let stage = match self.stage {
+            OutputStage::Idle => 0,
+            OutputStage::Pending => 1,
+            OutputStage::Applied => 2,
+        };
+        hash.update([packed, stage, self.partial.len() as u8]);
         for word in &self.partial {
             hash.update(word.to_be_bytes());
         }
@@ -292,5 +413,83 @@ impl crate::Machine {
     /// profile without the RDP command interface.
     pub fn take_rdp_commands(&mut self) -> Option<RdpCapture> {
         Some(self.dp.as_mut()?.take_capture())
+    }
+
+    /// Selects who applies RDP RDRAM effects. Accepted only before the DPC leaves
+    /// its reset state; returns `false` otherwise or without a DPC.
+    pub fn set_rdp_output(&mut self, output: RdpOutput) -> bool {
+        let Some(dp) = self.dp.as_mut() else {
+            return false;
+        };
+        let at_reset = dp.cursor == Cursor::default()
+            && !(dp.xbus || dp.freeze || dp.pipe_busy || dp.interrupt)
+            && dp.stage == OutputStage::Idle
+            && dp.partial.is_empty()
+            && dp.capture == RdpCapture::default();
+        if at_reset {
+            dp.output = output;
+        }
+        at_reset
+    }
+
+    /// Whether a submission's RDRAM effects await [`Machine::complete_rdp`].
+    pub fn rdp_output_pending(&self) -> bool {
+        self.dp.as_ref().is_some_and(Dpc::output_pending)
+    }
+
+    /// The RDRAM map the RDP uses: while a submission is pending, the one its
+    /// store saw when it fetched the commands, before the store's tick advanced.
+    fn rdp_rdram_map(&self) -> crate::ri::RdramMap {
+        let mut time = self.cpu.time;
+        if self.rdp_output_pending() {
+            time = crate::GuestTime::from_retired(time.retired() - 1);
+        }
+        self.ri
+            .as_ref()
+            .map_or(crate::ri::RdramMap::Linear(self.ram.len()), |ri| {
+                ri.memory_map(self.ram.len(), time)
+            })
+    }
+
+    /// Reads physical RDRAM in guest byte order as the RDP sees it: while a
+    /// submission is pending, as its store left it. Returns `false`, leaving
+    /// `output` unspecified, when any byte is not backed by RDRAM. Reading has
+    /// no guest effect.
+    pub fn read_rdram_for_rdp(&self, physical: u32, output: &mut [u8]) -> bool {
+        let layout = self.rdp_rdram_map();
+        let Some(range) = layout.range(crate::PhysicalAddress(physical), output.len()) else {
+            return false;
+        };
+        layout.copy_read(&self.ram, range, output);
+        true
+    }
+
+    /// Applies a pending submission's RDRAM writes, in order, and lets the guest
+    /// continue; the next `run` first finishes the submitting store's tick.
+    /// Nothing is applied on error.
+    ///
+    /// The writes must be the effects of every command the guest submitted:
+    /// a host whose drained capture was `incomplete` cannot produce them and
+    /// must not complete the submission.
+    pub fn complete_rdp(&mut self, writes: &[RdpWrite<'_>]) -> Result<(), RdpCompletionError> {
+        if !self.rdp_output_pending() {
+            return Err(RdpCompletionError::NotPending);
+        }
+        let layout = self.rdp_rdram_map();
+        let ranges = writes
+            .iter()
+            .map(|write| {
+                layout
+                    .range(crate::PhysicalAddress(write.address), write.bytes.len())
+                    .ok_or(RdpCompletionError::Unmapped {
+                        address: write.address,
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (write, range) in writes.iter().zip(ranges) {
+            self.ram[range].copy_from_slice(write.bytes);
+        }
+        self.dp.as_mut().expect("pending").stage = OutputStage::Applied;
+        Ok(())
     }
 }

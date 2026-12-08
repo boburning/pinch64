@@ -33,6 +33,9 @@ pub struct TestWrite {
 pub enum TestWriteError {
     WrongTime,
     OutsideRam,
+    /// The boundary is inside a tick whose host-rendered RDP submission has not
+    /// finished; the tick's device and DMA progress is still to run.
+    UnfinishedTick,
 }
 
 /// In-memory subset snapshot, valid for this core build's test environment.
@@ -343,6 +346,13 @@ impl Machine {
         if record.at != self.cpu.time {
             return Err(TestWriteError::WrongTime);
         }
+        if self
+            .dp
+            .as_ref()
+            .is_some_and(crate::dp::Dpc::tick_unfinished)
+        {
+            return Err(TestWriteError::UnfinishedTick);
+        }
         let range = self
             .rdram_range(record.address, 1)
             .ok_or(TestWriteError::OutsideRam)?;
@@ -402,7 +412,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v5\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v47\0"
+            b"pinch64/cartridge-test-state/v48\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v19\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {

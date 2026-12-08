@@ -220,7 +220,10 @@ pub fn classify_exit(exit: ExecutionExit) -> Outcome {
         | ExecutionExit::UnknownTarget
         | ExecutionExit::RejectedAssumption => Outcome::Unsupported,
         // The runner schedules no events, and counter exhaustion is a resource failure.
-        ExecutionExit::EventDue { .. } | ExecutionExit::RetirementExhausted => Outcome::Error,
+        // The runner attaches no RDP renderer, so it never completes a submission.
+        ExecutionExit::EventDue { .. }
+        | ExecutionExit::RetirementExhausted
+        | ExecutionExit::RdpOutputPending => Outcome::Error,
     }
 }
 
@@ -283,6 +286,7 @@ pub(crate) fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>)
         ExecutionExit::TlbShutdown => ("tlb_shutdown", None),
         ExecutionExit::UnknownTarget => ("unknown_target", None),
         ExecutionExit::RejectedAssumption => ("rejected_assumption", None),
+        ExecutionExit::RdpOutputPending => ("rdp_output_pending", None),
     }
 }
 
@@ -948,6 +952,7 @@ mod tests {
                 Outcome::Error,
             ),
             (ExecutionExit::RetirementExhausted, Outcome::Error),
+            (ExecutionExit::RdpOutputPending, Outcome::Error),
         ];
         for (exit, outcome) in cases {
             assert_eq!(classify_exit(exit), outcome, "{exit:?}");
