@@ -654,6 +654,16 @@ result supplies the missing status using the same rounding mode.
 All 72 boundary probes match the pinned SoftFloat flags after the
 range check. No runtime dependency changed.
 
+COP1 precision conversion reuses APFloat's `FloatConvert::convert_r`. In 240
+boundary comparisons with pinned Berkeley SoftFloat, raw numeric values
+matched and 22 inexact finite-endpoint statuses differed. Twelve
+directed overflows saturated at the largest finite value and ten tiny
+results packed to minimum normal. Narrowing uses the same conditional
+range check as arithmetic, converting again with binary32 significand
+precision and the wider exponent range. It matches all 240 SoftFloat
+values and flags after the check. Widening is exact for the covered
+finite nonzero inputs.
+
 Floating-point to fixed-point conversion reuses APFloat's
 `Float::to_i128_r` with the requested signed width and rounding mode.
 In 288 exact probes against the pinned Berkeley SoftFloat build, both
