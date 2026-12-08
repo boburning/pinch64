@@ -26,6 +26,7 @@ pub(crate) struct Cop0 {
     pub(crate) watch_lo: u32,
     pub(crate) watch_hi: u8,
     pub(crate) parity_error: u8,
+    pub(crate) write_latch: u64,
     pub(crate) tlb: Tlb,
     pub(crate) context: u64,
     pub(crate) xcontext: u64,
@@ -48,6 +49,7 @@ impl Default for Cop0 {
             watch_lo: 0,
             watch_hi: 0,
             parity_error: 0,
+            write_latch: 0,
             tlb: Tlb::default(),
             context: 0,
             xcontext: 0,
@@ -99,6 +101,7 @@ impl Cop0 {
     ) -> Option<u32> {
         match register {
             4 => Some(self.context as u32),
+            7 | 21..=25 | 31 => Some(self.write_latch as u32),
             8 => Some(self.bad_vaddr.0 as u32),
             9 => Some(self.count(time)),
             11 => Some(self.compare),
@@ -123,7 +126,7 @@ impl Cop0 {
     pub(crate) fn write_word(&mut self, register: u32, source: u64, time: GuestTime) -> bool {
         let value = source as u32;
         match register {
-            4 | 9 | 11 | 14 | 15 | 20 | 26..=30 => {
+            4 | 7..=9 | 11 | 14 | 15 | 20..=31 => {
                 return self.write_doubleword(register, source, time);
             }
             12 if value
@@ -230,6 +233,7 @@ impl Cop0 {
     pub(crate) fn read_doubleword(&self, register: u32, time: GuestTime) -> Option<u64> {
         match register {
             4 => Some(self.context),
+            7 | 21..=25 | 31 => Some(self.write_latch),
             8 => Some(self.bad_vaddr.0),
             9 => Some(u64::from(self.count(time))),
             10 => Some(self.tlb.entry_hi()),
@@ -260,7 +264,7 @@ impl Cop0 {
                 self.cause &= !Self::TIMER_PENDING;
             }
             14 => self.epc = VirtualAddress(source),
-            15 | 27 | 29 => {}
+            7 | 8 | 15 | 21..=25 | 27 | 29 | 31 => {}
             17 => self.ll_addr = source as u32,
             20 => {
                 self.xcontext =
