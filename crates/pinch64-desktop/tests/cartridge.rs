@@ -326,12 +326,256 @@ fn cartridge_options_are_refused_where_they_do_not_apply() {
         ][..],
         &[
             "--cartridge".as_ref(),
-            "--trace".as_ref(),
-            dir.join("t").as_os_str(),
+            "--state".as_ref(),
+            dir.join("s").as_os_str(),
+            rom.as_os_str(),
+        ],
+        &[
+            "--cartridge".as_ref(),
+            "--restore".as_ref(),
+            dir.join("s").as_os_str(),
             rom.as_os_str(),
         ],
     ] {
         let output = desktop(&dir, args);
         assert_eq!(output.status.code(), Some(2), "clap usage error");
     }
+}
+
+/// Run with `args` and return stderr, asserting success or failure.
+fn expect(dir: &Path, args: &[&std::ffi::OsStr], success: bool) -> String {
+    let output = desktop(dir, args);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.success(), success, "{stderr}");
+    stderr
+}
+
+/// The same image in `.v64` order: each 16-bit halfword byte-swapped.
+fn byteswapped(z64: &[u8]) -> Vec<u8> {
+    let (pairs, rest) = z64.as_chunks::<2>();
+    assert!(rest.is_empty());
+    pairs.iter().flat_map(|&[a, b]| [b, a]).collect()
+}
+
+#[test]
+fn a_recording_replays_from_its_save_on_any_dump_order() {
+    let dir = out_dir("desktop-cartridge-replay");
+    let z64 = image();
+    let rom = dir.join("counter.z64");
+    std::fs::write(&rom, &z64).unwrap();
+    let v64 = dir.join("counter.v64");
+    std::fs::write(&v64, byteswapped(&z64)).unwrap();
+    let input = dir.join("input.script");
+    std::fs::write(&input, "0 0x8800 32 -16\n2 0x4021 0 127\n").unwrap();
+    let save = dir.join("counter.sav");
+    let path = |name: &str| dir.join(name);
+    let run = |image: &Path, script: &Path, record: Option<&Path>, trace: &Path, ok: bool| {
+        let mut args: Vec<&std::ffi::OsStr> = vec![
+            "--cartridge".as_ref(),
+            "--save".as_ref(),
+            save.as_os_str(),
+            "--input".as_ref(),
+            script.as_os_str(),
+            "--trace".as_ref(),
+            trace.as_os_str(),
+        ];
+        if let Some(record) = record {
+            args.extend(["--record".as_ref(), record.as_os_str()]);
+        }
+        args.push(image.as_os_str());
+        expect(&dir, &args, ok)
+    };
+    let program = pinch64_host::sha256_hex(&z64);
+
+    // A fresh board: the recording names the image and no save file, holds
+    // the two changes, and ends after --frames 3.
+    run(
+        &rom,
+        &input,
+        Some(&path("fresh.script")),
+        &path("fresh.trace"),
+        true,
+    );
+    assert_eq!(
+        std::fs::read_to_string(path("fresh.script")).unwrap(),
+        format!("program {program}\nstart boot\n0 0x8800 32 -16\n2 0x4021 0 127\nend 3\n")
+    );
+    let fresh = std::fs::read_to_string(path("fresh.trace")).unwrap();
+    let fields: Vec<&str> = fresh
+        .lines()
+        .map(|line| line.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(fields, ["0", "1", "2"]);
+    // Every request reaches a field start: with the renderer each has a new
+    // 640-pixel scanout of the guest's VI setup, and without it none.
+    for line in fresh.lines() {
+        let video = line.split(' ').nth(2).unwrap();
+        if cfg!(feature = "rdp") {
+            assert!(video.starts_with("640x240:"), "{line}");
+        } else {
+            assert_eq!(video, "-", "{line}");
+        }
+    }
+    // The diagnostic refuses the recording for the same file: a direct load
+    // is another timeline.
+    let stderr = expect(
+        &dir,
+        &[
+            "--input".as_ref(),
+            path("fresh.script").as_os_str(),
+            rom.as_os_str(),
+        ],
+        false,
+    );
+    assert!(stderr.contains("but this run is `start fresh`"), "{stderr}");
+    let started = std::fs::read(&save).unwrap();
+    assert_eq!(first_word(&save).0, 0);
+
+    // The guest's save now exists, so the fresh recording no longer applies.
+    let stderr = run(
+        &v64,
+        &path("fresh.script"),
+        None,
+        &path("refused.trace"),
+        false,
+    );
+    assert!(stderr.contains("declares `start boot`"), "{stderr}");
+    assert_eq!(
+        std::fs::read(&save).unwrap(),
+        started,
+        "a refused run keeps the save"
+    );
+
+    // Without it, the recording replays field by field from the other dump order.
+    std::fs::remove_file(&save).unwrap();
+    run(
+        &v64,
+        &path("fresh.script"),
+        None,
+        &path("again.trace"),
+        true,
+    );
+    assert_eq!(std::fs::read_to_string(path("again.trace")).unwrap(), fresh);
+
+    // From a save file: the recording names its SHA-256, and a replay needs
+    // those bytes back.
+    std::fs::write(&save, &started).unwrap();
+    run(
+        &rom,
+        &input,
+        Some(&path("saved.script")),
+        &path("saved.trace"),
+        true,
+    );
+    let recording = std::fs::read_to_string(path("saved.script")).unwrap();
+    assert_eq!(
+        recording.lines().nth(1),
+        Some(format!("start boot save {}", pinch64_host::sha256_hex(&started)).as_str())
+    );
+    let saved = std::fs::read_to_string(path("saved.trace")).unwrap();
+    assert_ne!(saved, fresh, "the save board is part of the state digest");
+    assert_eq!(first_word(&save).0, 1);
+    let stderr = run(
+        &rom,
+        &path("saved.script"),
+        None,
+        &path("refused.trace"),
+        false,
+    );
+    assert!(stderr.contains("declares `start boot save"), "{stderr}");
+    std::fs::write(&save, &started).unwrap();
+    run(
+        &v64,
+        &path("saved.script"),
+        None,
+        &path("replayed.trace"),
+        true,
+    );
+    assert_eq!(
+        std::fs::read_to_string(path("replayed.trace")).unwrap(),
+        saved
+    );
+    assert_eq!(first_word(&save).0, 1);
+}
+
+#[test]
+fn a_replay_stops_where_its_recording_ends() {
+    let dir = out_dir("desktop-cartridge-replay-end");
+    let rom = dir.join("counter.z64");
+    std::fs::write(&rom, image()).unwrap();
+    let script = dir.join("short.script");
+    std::fs::write(&script, "0 0x0010 0 0\nend 2\n").unwrap();
+    let trace = dir.join("short.trace");
+    // --frames 3, but the recording covers two fields.
+    let stderr = expect(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--input".as_ref(),
+            script.as_os_str(),
+            "--trace".as_ref(),
+            trace.as_os_str(),
+            rom.as_os_str(),
+        ],
+        true,
+    );
+    assert!(
+        stderr.contains("the input script ends before field 2"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&trace).unwrap().lines().count(), 2);
+    // A recording for another image is refused before anything runs.
+    std::fs::write(&script, format!("program {}\n0 0x0 0 0\n", "00".repeat(32))).unwrap();
+    let stderr = expect(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--input".as_ref(),
+            script.as_os_str(),
+            rom.as_os_str(),
+        ],
+        false,
+    );
+    assert!(stderr.contains("is for program"), "{stderr}");
+}
+
+#[cfg(not(feature = "rdp"))]
+#[test]
+fn a_halted_session_is_traced_and_recorded_per_request() {
+    let dir = out_dir("desktop-cartridge-replay-halt");
+    let rom = dir.join("fill.z64");
+    std::fs::write(
+        &rom,
+        build(Parts {
+            count: false,
+            fill: true,
+        }),
+    )
+    .unwrap();
+    let (trace, record) = (dir.join("halt.trace"), dir.join("halt.script"));
+    let stderr = expect(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--trace".as_ref(),
+            trace.as_os_str(),
+            "--record".as_ref(),
+            record.as_os_str(),
+            rom.as_os_str(),
+        ],
+        true,
+    );
+    // Without a renderer the RDP submission stops the guest in the first
+    // request; the later requests retire nothing and change nothing.
+    assert_eq!(stderr.matches("guest stopped").count(), 1, "{stderr}");
+    let trace = std::fs::read_to_string(&trace).unwrap();
+    let lines: Vec<Vec<&str>> = trace.lines().map(|l| l.split(' ').collect()).collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[1][1], lines[2][1], "{trace}");
+    assert!(lines.iter().all(|line| line[2] == "-"), "{trace}");
+    let recording = std::fs::read_to_string(&record).unwrap();
+    assert!(
+        recording.ends_with("\n0 0x0000 0 0\nend 3\n"),
+        "{recording}"
+    );
 }
