@@ -1175,7 +1175,9 @@ fn vector_move_writes_one_lane_and_vnop_preserves_vector_state() {
 #[test]
 fn unqualified_cop2_encodings_preserve_vector_state_and_the_pending_slot() {
     for word in [
+        vector_op(0x1c, 0, 1, 1, 1), // VSUM, with unqualified pipeline behavior
         vector_op(0x1e, 0, 1, 1, 1), // V30, with unqualified pipeline behavior
+        vector_op(0x1f, 0, 1, 1, 1), // V31, with unqualified pipeline behavior
         0x4842_1001,                 // noncanonical CFC2
         0x48c1_1801,                 // noncanonical CTC2
         mtc2(1, 1, 0) | 1,           // noncanonical MTC2
@@ -2899,8 +2901,8 @@ fn qualified_reserved_vector_functions_wrap_low_sum_or_preserve_state() {
     // The individual pinned nemu64-test arithmetic cases distinguish
     // VNULL from the zeroing encodings and qualify flag preservation.
     for function in [
-        0x12, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x2e, 0x2f, 0x38, 0x39, 0x3a, 0x3b, 0x3c,
-        0x3d, 0x3e, 0x3f,
+        0x12, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x2e, 0x2f, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d,
+        0x3e, 0x3f,
     ] {
         let source = [0xffff, 0x7fff, 0x8000, 1, 0x8000, 0, 0x1234, 0xff00];
         let mut words = Vec::new();
