@@ -13,9 +13,9 @@ enum Action {
         output: usize,
         expression: Expression,
     },
-    CheckedWord {
+    CheckedArithmetic {
         output: usize,
-        operation: CheckedWord,
+        operation: CheckedArithmetic,
         left: Operand,
         right: Operand,
     },
@@ -66,7 +66,7 @@ enum Action {
 
 pub(crate) enum IntegerEffect {
     Sequential,
-    CheckedWord {
+    CheckedArithmetic {
         output: usize,
         value: Option<u64>,
     },
@@ -106,20 +106,39 @@ pub(crate) enum IntegerEffect {
     },
 }
 
-pub(crate) enum CheckedWord {
-    Add,
-    Subtract,
+pub(crate) enum CheckedArithmetic {
+    WordAdd,
+    WordSubtract,
+    DoublewordAdd,
+    DoublewordSubtract,
 }
 
-impl CheckedWord {
+impl CheckedArithmetic {
+    pub(crate) fn decode_special(function: u32) -> Option<Self> {
+        match function {
+            0x20 => Some(Self::WordAdd),
+            0x22 => Some(Self::WordSubtract),
+            0x2c => Some(Self::DoublewordAdd),
+            0x2e => Some(Self::DoublewordSubtract),
+            _ => None,
+        }
+    }
+
     pub(crate) fn evaluate(self, left: u64, right: u64) -> Option<u64> {
-        let left = left as i32;
-        let right = right as i32;
-        let result = match self {
-            Self::Add => left.checked_add(right),
-            Self::Subtract => left.checked_sub(right),
-        };
-        result.map(|value| value as i64 as u64)
+        match self {
+            Self::WordAdd => (left as i32)
+                .checked_add(right as i32)
+                .map(|value| value as i64 as u64),
+            Self::WordSubtract => (left as i32)
+                .checked_sub(right as i32)
+                .map(|value| value as i64 as u64),
+            Self::DoublewordAdd => (left as i64)
+                .checked_add(right as i64)
+                .map(|value| value as u64),
+            Self::DoublewordSubtract => (left as i64)
+                .checked_sub(right as i64)
+                .map(|value| value as u64),
+        }
     }
 }
 
@@ -203,6 +222,8 @@ enum Binary {
     Nor,
     WordAdd,
     WordSubtract,
+    DoublewordAdd,
+    DoublewordSubtract,
     WordShiftLeft,
     WordShiftRightLogical,
     WordShiftRightArithmetic,
@@ -220,6 +241,8 @@ impl Binary {
             Self::Nor => !(left | right),
             Self::WordAdd => (left as i32).wrapping_add(right as i32) as i64 as u64,
             Self::WordSubtract => (left as i32).wrapping_sub(right as i32) as i64 as u64,
+            Self::DoublewordAdd => left.wrapping_add(right),
+            Self::DoublewordSubtract => left.wrapping_sub(right),
             Self::WordShiftLeft => ((left as u32) << (right & 31)) as i32 as i64 as u64,
             Self::WordShiftRightLogical => ((left as u32) >> (right & 31)) as i32 as i64 as u64,
             // VR4300 SRA takes bits above bit 31 before sign-extending the result.
@@ -321,14 +344,14 @@ impl IntegerOp {
             }
             0 if shift == 0 => {
                 let operation = match function {
-                    0x20 | 0x22 if has_cop0 => {
-                        return Some(Self(Action::CheckedWord {
+                    0x20 | 0x22 | 0x2c | 0x2e
+                        if has_cop0
+                            && (function < 0x2c
+                                || !cop0.is_some_and(Cop0::restrict_doubleword_operations)) =>
+                    {
+                        return Some(Self(Action::CheckedArithmetic {
                             output: ((word >> 11) & 31) as usize,
-                            operation: if function == 0x20 {
-                                CheckedWord::Add
-                            } else {
-                                CheckedWord::Subtract
-                            },
+                            operation: CheckedArithmetic::decode_special(function)?,
                             left: Operand::register(rs),
                             right: Operand::register(rt),
                         }));
@@ -341,6 +364,15 @@ impl IntegerOp {
                     0x27 => Binary::Nor,
                     0x2a => Binary::SignedLessThan,
                     0x2b => Binary::UnsignedLessThan,
+                    0x2d | 0x2f
+                        if has_cop0 && !cop0.is_some_and(Cop0::restrict_doubleword_operations) =>
+                    {
+                        if function == 0x2d {
+                            Binary::DoublewordAdd
+                        } else {
+                            Binary::DoublewordSubtract
+                        }
+                    }
                     _ => return None,
                 };
                 (
@@ -399,9 +431,9 @@ impl IntegerOp {
                 }));
             }
             0x08 if has_cop0 => {
-                return Some(Self(Action::CheckedWord {
+                return Some(Self(Action::CheckedArithmetic {
                     output: rt,
-                    operation: CheckedWord::Add,
+                    operation: CheckedArithmetic::WordAdd,
                     left: Operand::register(rs),
                     right: signed,
                 }));
@@ -426,6 +458,17 @@ impl IntegerOp {
                     gpr: rt,
                     transfer: Cop0Move::decode(word)?,
                 }));
+            }
+            0x18 if has_cop0 && !cop0.is_some_and(Cop0::restrict_doubleword_operations) => {
+                return Some(Self(Action::CheckedArithmetic {
+                    output: rt,
+                    operation: CheckedArithmetic::DoublewordAdd,
+                    left: Operand::register(rs),
+                    right: signed,
+                }));
+            }
+            0x19 if has_cop0 && !cop0.is_some_and(Cop0::restrict_doubleword_operations) => {
+                (rt, Binary::DoublewordAdd, signed)
             }
             0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37
                 if !matches!(opcode, 0x27 | 0x37)
@@ -491,12 +534,12 @@ impl IntegerOp {
                 }
                 IntegerEffect::Sequential
             }
-            Action::CheckedWord {
+            Action::CheckedArithmetic {
                 output,
                 operation,
                 left,
                 right,
-            } => IntegerEffect::CheckedWord {
+            } => IntegerEffect::CheckedArithmetic {
                 output,
                 value: operation.evaluate(left.evaluate(registers), right.evaluate(registers)),
             },

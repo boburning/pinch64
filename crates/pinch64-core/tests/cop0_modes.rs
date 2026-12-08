@@ -491,6 +491,11 @@ fn cop0_unusable_does_not_capture_the_rejected_transfer_source() {
 fn documented_doubleword_restrictions_depend_on_the_effective_address_mode() {
     for word in [
         0x6402_002a, // daddiu v0, zero, 42
+        0x6002_002a, // daddi v0, zero, 42
+        0x0000_102c, // dadd v0, zero, zero
+        0x0000_102d, // daddu v0, zero, zero
+        0x0000_102e, // dsub v0, zero, zero
+        0x0000_102f, // dsubu v0, zero, zero
         0x9d02_0000, // lwu v0, 0(t0)
         0x6902_0001, // ldl v0, 1(t0)
         0x6d02_0001, // ldr v0, 1(t0)
@@ -519,8 +524,17 @@ fn documented_doubleword_restrictions_depend_on_the_effective_address_mode() {
         assert_eq!(mixed.state_digest(), machine.state_digest());
     }
     let mut wide = load(USER | 0x20, 0x0000_0001_0000_4000, true, &[0x6402_002a]);
-    assert_eq!(run(&mut wide, 1).retired, 1);
-    assert_eq!(wide.observe_cpu().register(2), Some(42));
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&wide.snapshot());
+    let report = mixed.run_integer_ir(RunRequest {
+        stop_at: None,
+        instruction_budget: 1,
+        event_at: None,
+    });
+    assert_eq!(report.run, run(&mut wide, 1));
+    assert_eq!(report.ir_retired, 1);
+    assert_eq!(mixed.observe_cpu().register(2), Some(42));
+    assert_eq!(mixed.state_digest(), wide.state_digest());
 
     // LDC1 and SDC1 address a doubleword without moving it through a GPR.
     let program = [0xd540_0100, 0xf540_0108];
