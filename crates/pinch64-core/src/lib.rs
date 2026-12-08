@@ -9,6 +9,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 mod cartridge;
 mod cop0;
+mod cop1;
 mod diagnostic;
 mod execution;
 mod m1;
