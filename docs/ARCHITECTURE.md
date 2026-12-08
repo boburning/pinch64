@@ -527,26 +527,30 @@ separate 8 KiB write-back, write-allocate data cache. Its 16-byte
 lines use virtual index bits 12:4 and physical tag bits 31:12. Eviction
 writes a dirty line to the RAM address reconstructed from its own tag and
 page offset. Hit Write Back writes a dirty line and keeps it valid and
-clean. Hit Invalidate discards it. Hit Write Back Invalidate writes a
-dirty line and invalidates it. All three leave a missed line alone.
+clean. Hit Invalidate clears validity. Hit Write Back Invalidate writes a
+dirty line and clears validity. All three leave a missed line alone.
 Index Write Back Invalidate instead selects the line by virtual index.
 It writes back a dirty valid line to its stored physical address and
-invalidates either a dirty or clean valid line. A direct uncached
+invalidates either a dirty or clean valid line. The invalidation
+commands preserve the hidden dirty latch and line data. A direct uncached
 KSEG0, KSEG1 or XKPHYS operand also selects the index, as in the
 pinned ares comparator. The pinned Nemu index probe shows
 that a clean line leaves a newer RAM value intact, even though the
 NEC CACHE table describes a writeback for every valid line.
 Data-cache Index Load Tag uses the translated virtual index and exposes
 the stored physical tag in bits 27:8. Valid clean and dirty lines both
-read PState 11. Invalid lines read 00. Index Store Tag accepts PState 00
-for initialization, installs the specified physical tag and clears
-validity without writing RAM or fetching a replacement line. These tag
-operations require cacheable operands. Valid stores and Create Dirty
-Exclusive remain uncovered. NEC's clean/dirty rules for those
-operations differ from the pinned ares and Gopher64 interpreters, which
-retain the previous dirty latch for Index Store Tag and do not set it
-on a cache miss for Create Dirty Exclusive. The pinned Nemu readback
-tests observe validity, which cannot distinguish the hidden dirty latch.
+read PState 11. Invalid lines read 00. Index Store Tag installs the
+physical tag and sets validity from PState bit 1. The old payload and
+hidden dirty latch remain available even after temporary invalidation.
+Valid stores require a backing line in installed RDRAM. The tag
+operations require cacheable operands. Create Dirty Exclusive preserves
+a hit. On a miss it writes back a dirty valid victim, retags the old
+payload without a refill, and clears the hidden dirty latch. An ordinary
+store then marks the line dirty. The [pinned Nemu D-cache probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/dcache.rs)
+distinguish the hidden state through subsequent writeback. The payload
+retention follows the [pinned ares cache operations](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp).
+NEC's Create Dirty Exclusive description instead assigns dirty in all
+cases. The reference follows the directed writeback evidence.
 
 Uncached access and physical inspection see RAM, including writes from
 eviction or cache maintenance. Two virtual indices can cache independent
@@ -613,7 +617,7 @@ their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and
 §6.4.8 and the [pinned exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v16` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v17` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC and ErrorEPC
 (u64 each), Count offset (u32), Compare (u32), WatchLo (u32),
 WatchHi (one byte), HI (u64) and LO
@@ -631,10 +635,10 @@ contributes a Valid byte, its physical tag (BE u32), and 32 guest-order
 bytes. The reference includes invalid instruction lines because the
 guest can inspect their tag or make their bytes visible by updating
 their state. Each data-cache line follows in index order with a Valid
-byte and a physical tag (BE u32), including for invalid lines. A valid
-data line contributes a Dirty byte and its 16 guest-order bytes. The
-covered D-cache operations cannot expose payload or dirty bits in an
-invalid data line. An unallocated cache encodes like 512 reset lines.
+byte, physical tag (BE u32), Dirty byte, and 16 guest-order bytes.
+These fields include invalid lines because a later tag write can expose
+their payload and dirty state. An unallocated cache encodes like 512
+reset lines.
 Snapshots preserve both caches and every register, including unused odd
 registers under the FR-clear view.
 
@@ -658,7 +662,7 @@ exchanges, reset button behavior, or normal cartridge launch.
 
 Snapshots share the test ROM and include the CPU state and RAM. The
 diagnostic fingerprint uses the kernel field order with the distinct
-`pinch64/bootstrap-test-state/v2` tag and the ROM bytes appended in
+`pinch64/bootstrap-test-state/v3` tag and the ROM bytes appended in
 address order.
 
 ### Cartridge IPL3 handoff
@@ -968,7 +972,7 @@ The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, and any pending branch. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v34` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v35` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a

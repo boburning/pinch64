@@ -7,6 +7,12 @@ use std::ops::Range;
 pub(crate) const LINE_BYTES: usize = 16;
 const LINE_COUNT: usize = 8 * 1024 / LINE_BYTES;
 
+fn backing_address(index: usize, tag: u32) -> PhysicalAddress {
+    // Direct and TLB mappings preserve the low 12 address bits.
+    let page_offset = (index * LINE_BYTES) as u32 & 0xfff;
+    PhysicalAddress((tag << 12) | page_offset)
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct DataLine {
     valid: bool,
@@ -22,8 +28,7 @@ impl DataLine {
 
     fn write_back(&self, index: usize, ram: &mut [u8]) {
         if self.valid && self.dirty {
-            let page_offset = (index * LINE_BYTES) & 0xfff;
-            let start = ((self.tag as usize) << 12) | page_offset;
+            let start = backing_address(index, self.tag).0 as usize;
             ram[start..start + LINE_BYTES].copy_from_slice(&self.data);
         }
     }
@@ -64,6 +69,10 @@ impl DataCache {
         (address.0 as usize / LINE_BYTES) & (LINE_COUNT - 1)
     }
 
+    pub(crate) fn indexed_backing_address(address: VirtualAddress, tag: u32) -> PhysicalAddress {
+        backing_address(Self::index(address), tag)
+    }
+
     pub(crate) fn line(
         &mut self,
         address: VirtualAddress,
@@ -74,8 +83,6 @@ impl DataCache {
         let index = Self::index(address);
         let line = &mut self.lines[index];
         if !line.matches(physical) {
-            // Direct and TLB mappings preserve the low 12 address bits.
-            // The old tag and the index's page offset recover its backing address.
             line.write_back(index, ram);
             *line = DataLine {
                 valid: true,
@@ -87,6 +94,22 @@ impl DataCache {
             };
         }
         line
+    }
+
+    pub(crate) fn create_dirty_exclusive(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        ram: &mut [u8],
+    ) {
+        let index = Self::index(address);
+        let line = &mut self.lines[index];
+        if !line.matches(physical) {
+            line.write_back(index, ram);
+            line.valid = true;
+            line.dirty = false;
+            line.tag = physical.0 >> 12;
+        }
     }
 
     pub(crate) fn index_write_back_invalidate(
@@ -117,10 +140,10 @@ impl DataCache {
         if line.matches(physical) {
             if write_back {
                 line.write_back(index, ram);
-                line.dirty = false;
             }
             if invalidate {
                 line.valid = false;
+            } else if write_back {
                 line.dirty = false;
             }
         }
@@ -131,10 +154,10 @@ impl DataCache {
         (line.tag << 8) | if line.valid { 0xc0 } else { 0 }
     }
 
-    pub(crate) fn write_invalid_indexed_tag(&mut self, address: VirtualAddress, tag: u32) {
+    pub(crate) fn write_indexed_tag(&mut self, address: VirtualAddress, tag: u32, valid: bool) {
         let line = &mut self.lines[Self::index(address)];
         line.tag = tag;
-        line.valid = false;
+        line.valid = valid;
     }
 
     pub(crate) fn hash_state(cache: Option<&Self>, hash: &mut Sha256) {
@@ -142,13 +165,11 @@ impl DataCache {
             for line in &cache.lines {
                 hash.update([u8::from(line.valid)]);
                 hash.update(line.tag.to_be_bytes());
-                if line.valid {
-                    hash.update([u8::from(line.dirty)]);
-                    hash.update(line.data);
-                }
+                hash.update([u8::from(line.dirty)]);
+                hash.update(line.data);
             }
         } else {
-            hash.update([0; LINE_COUNT * (1 + size_of::<u32>())]);
+            hash.update([0; LINE_COUNT * (2 + size_of::<u32>() + LINE_BYTES)]);
         }
     }
 }

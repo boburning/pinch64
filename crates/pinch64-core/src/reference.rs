@@ -282,12 +282,12 @@ impl Machine {
             0x2f if self.cop0.is_some()
                 && matches!(
                     rt,
-                    0 | 1 | 4 | 5 | 8 | 9 | 0x10 | 0x11 | 0x14 | 0x15 | 0x18 | 0x19
+                    0 | 1 | 4 | 5 | 8 | 9 | 0x0d | 0x10 | 0x11 | 0x14 | 0x15 | 0x18 | 0x19
                 ) =>
             {
                 let TranslatedAddress { physical, cached } =
                     self.access_address(address, 1, Access::Load)?;
-                if self.mi_repeat_active() && matches!(rt, 1 | 0x14 | 0x15 | 0x18 | 0x19) {
+                if self.mi_repeat_active() && matches!(rt, 1 | 0x0d | 0x14 | 0x15 | 0x18 | 0x19) {
                     return Err(unsupported);
                 }
                 // The covered direct uncached aliases also select a D-cache index.
@@ -335,12 +335,28 @@ impl Machine {
                                 .icache
                                 .get_or_insert_with(Box::default)
                                 .write_indexed_tag(address, tag, state != 0),
-                            (9, 0) => self
-                                .dcache
-                                .get_or_insert_with(Box::default)
-                                .write_invalid_indexed_tag(address, tag),
+                            (9, _) => {
+                                let valid = state & 2 != 0;
+                                let backing =
+                                    dcache::DataCache::indexed_backing_address(address, tag);
+                                if valid
+                                    && Self::ram_range(self.ram.len(), backing, dcache::LINE_BYTES)
+                                        .is_none()
+                                {
+                                    return Err(unsupported);
+                                }
+                                self.dcache
+                                    .get_or_insert_with(Box::default)
+                                    .write_indexed_tag(address, tag, valid);
+                            }
                             _ => return Err(unsupported),
                         }
+                    }
+                    0x0d => {
+                        self.data_line_range(address, physical, Access::Store)?;
+                        self.dcache
+                            .get_or_insert_with(Box::default)
+                            .create_dirty_exclusive(address, physical, &mut self.ram);
                     }
                     0x14 => {
                         let range = self.instruction_line_range(address, physical, Access::Load)?;
@@ -1280,12 +1296,21 @@ impl Machine {
         if self.mi_repeat_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
-        let start = PhysicalAddress(physical.0 & !(dcache::LINE_BYTES as u32 - 1));
         // Check the new RDRAM line before spilling a potentially dirty victim.
-        let range = Self::ram_range(self.ram.len(), start, dcache::LINE_BYTES)
-            .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
+        let range = self.data_line_range(address, physical, access)?;
         let cache = self.dcache.get_or_insert_with(Box::default);
         Ok(cache.line(address, physical, range, &mut self.ram))
+    }
+
+    fn data_line_range(
+        &self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        access: Access,
+    ) -> Result<Range<usize>, ExecutionExit> {
+        let start = PhysicalAddress(physical.0 & !(dcache::LINE_BYTES as u32 - 1));
+        Self::ram_range(self.ram.len(), start, dcache::LINE_BYTES)
+            .ok_or(ExecutionExit::UnsupportedAddress { address, access })
     }
 
     fn access_address(
