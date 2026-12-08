@@ -301,6 +301,17 @@ cargo test --locked -p pinch64-core --test cartridge_ipl3 \
   production_ipl3_loads_and_executes_a_big_endian_mips_elf
 ```
 
+The native test `authentic_cartridge_guest_reads_committed_sram_after_cold_restart`
+boots an authored compatibility payload with a declared SRAM board. The guest
+reads and fills blank SRAM through PI. A new authenticated machine imports the
+caller-owned committed bytes and the guest recovers them through the same DMA
+path without repeating the write.
+
+```sh
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  authentic_cartridge_guest_reads_committed_sram_after_cold_restart
+```
+
 ## Performance and automatic quality
 
 ### Development targets and release qualification
