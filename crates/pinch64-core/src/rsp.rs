@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{PhysicalAddress, rsp_vector::VectorUnit, sp_memory::SpLocalMemory};
+use crate::{PhysicalAddress, rsp_vector::VectorUnit, sp_dma::SpDma, sp_memory::SpLocalMemory};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -20,6 +20,7 @@ pub struct RspRunReport {
 #[derive(Clone)]
 pub(crate) struct Rsp {
     memory: SpLocalMemory,
+    dma: SpDma,
     pc: u16,
     resume_pc: Option<u16>,
     registers: [u32; 32],
@@ -34,6 +35,7 @@ impl Default for Rsp {
     fn default() -> Self {
         Self {
             memory: SpLocalMemory::default(),
+            dma: SpDma::default(),
             pc: 0,
             resume_pc: None,
             registers: [0; 32],
@@ -50,6 +52,7 @@ impl Rsp {
     const PC_MASK: u16 = 0x0ffc;
     // Eight clear/set pairs in SP_STATUS writes, starting with signal 0.
     const SIGNAL_COMMANDS: u32 = 0xffff << 9;
+    const SP_REGISTER_BASE: u32 = 0x0404_0000;
     const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
     const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
     const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
@@ -65,7 +68,10 @@ impl Rsp {
     }
 
     fn status(&self) -> u16 {
-        u16::from(self.halted) | (u16::from(self.broke) << 1) | (u16::from(self.signals) << 7)
+        u16::from(self.halted)
+            | (u16::from(self.broke) << 1)
+            | self.dma.status()
+            | (u16::from(self.signals) << 7)
     }
 
     fn write_signals(&mut self, commands: u32) {
@@ -88,7 +94,9 @@ impl Rsp {
             Self::SP_STATUS => Some(u32::from(self.status())),
             Self::SP_SEMAPHORE => Some(self.read_semaphore()),
             Self::SP_PC if self.halted => Some(u32::from(self.pc)),
-            _ => None,
+            _ => self
+                .dma
+                .read(address.0.wrapping_sub(Self::SP_REGISTER_BASE)),
         }
     }
 
@@ -110,9 +118,17 @@ impl Rsp {
                 self.pc = value as u16 & Self::PC_MASK;
                 self.resume_pc = None;
             }
-            _ => return false,
+            _ => {
+                return self
+                    .dma
+                    .write(address.0.wrapping_sub(Self::SP_REGISTER_BASE), value);
+            }
         }
         true
+    }
+
+    pub(crate) fn advance_dma(&mut self, dram: &mut [u8]) {
+        self.dma.advance(&mut self.memory, dram);
     }
 
     pub(crate) fn run(&mut self, budget: u64) -> RspRunReport {
@@ -217,13 +233,18 @@ impl Rsp {
             0x0e => self.write_register(rt, left ^ immediate),
             0x0f if rs == 0 => self.write_register(rt, immediate << 16),
             0x10 if word & 0x7ff == 0 => match ((word >> 11) & 31, rs) {
-                (4, 0) => self.write_register(rt, u32::from(self.status())),
                 (4, 4) if right & !Self::SIGNAL_COMMANDS == 0 => self.write_signals(right),
-                (7, 0) => {
-                    let value = self.read_semaphore();
+                (register @ 0..=7, 0) => {
+                    let address = PhysicalAddress(Self::SP_REGISTER_BASE + 4 * register);
+                    let value = self.read_reg(address).expect("covered RSP COP0 read");
                     self.write_register(rt, value);
                 }
-                (7, 4) => self.semaphore = false,
+                (register @ (0..=3 | 7), 4) => {
+                    let address = PhysicalAddress(Self::SP_REGISTER_BASE + 4 * register);
+                    if !self.write_reg(address, right) {
+                        return Err(unsupported);
+                    }
+                }
                 _ => return Err(unsupported),
             },
             0x12 if rs & 16 != 0 => {
@@ -381,5 +402,6 @@ impl Rsp {
             hash.update(pc.to_be_bytes());
         }
         self.vector.hash_state(hash);
+        self.dma.hash_state(hash);
     }
 }

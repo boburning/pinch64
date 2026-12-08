@@ -849,9 +849,9 @@ The handoff shares the existing cartridge CPU, memory, PI and snapshot
 state. The libdragon fixture reads the cold RI selector, programs AutoCC,
 waits and applies the automatic source through RI_CURRENT_LOAD. Guest
 code enables RX/TX, writes reset and standard mode with its wait loops,
-and broadcasts RDRAM Delay using a 16-byte MI repeat. The reference
-continues to the first SP DMA busy poll in the RDRAM initialization
-callback.
+and broadcasts RDRAM Delay using a 16-byte MI repeat. The callback polls
+SP DMA and starts a full-bank IMEM clear from above installed RDRAM.
+The bounded fixture next reaches an uncovered RDRAM controller store.
 The boot protocol's serial PIF/CIC exchanges, analog RDRAM calibration,
 later boot stages and normal frontend launch are separate. See
 [N64brew IPL stages](https://n64brew.dev/wiki/Initial_Program_Load?oldid=5596),
@@ -958,8 +958,40 @@ fetch from IMEM using the 12-bit PC and read or write DMEM using its byte
 lanes, including misaligned and wrapping scalar halfwords and words. The
 byte and halfword loads select signed or unsigned register extension, and
 the corresponding stores update only their selected lanes. Unsupported or
-uncovered instructions stop before effects. DMA, IRQ and RDP command
-delivery remain outside the profile.
+uncovered instructions stop before effects. SP command IRQs and RDP
+command delivery remain outside the profile.
+
+Aligned uncached CPU words and RSP COP0 registers 0–6 access the same SP
+DMA registers. RDLEN starts RDRAM-to-SP and WRLEN starts SP-to-RDRAM. The
+address and size fields use eight-byte alignment. The SP cursor wraps
+within its chosen bank, while the 24-bit RDRAM cursor adds the programmed
+skip between rows. Reads expose the active or last completed cursors and
+length. Both length offsets return the same value. The finished length
+field reads `0xff8`, count is zero and skip is retained. One transfer can
+be queued behind the active transfer. The status bits and dedicated
+registers expose active and queued state. Reprogramming a full queue
+remains uncovered.
+
+The reference publishes one eight-byte DMA beat per two VR4300
+retirements, counting the retirement of a CPU start store. Each beat uses
+physical RDRAM and becomes visible after that CPU instruction. SP DMA
+follows PI DMA at a shared retirement boundary. The test RSP driver does
+not advance this clock. The transfer runs while the RSP is halted and
+completion raises no SP interrupt. In this reference, beats above installed
+RDRAM supply zeros on read and discard writes. This enables the cold
+libdragon IMEM clear and does not prescribe physical open-bus data.
+
+The [RSP interface rev. 5376](https://n64brew.dev/wiki/Reality_Signal_Processor/Interface?oldid=5376#DMA_transfers)
+describes the registers and estimates 3.7 bytes per VR4300 PClock cycle.
+The [pinned nemu64-test cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/sp_memory/dma.rs)
+exercise alignment, row counts and bank wrap through completion. The
+[pinned ares implementation](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/dma.cpp)
+provides a register and transfer comparison and publishes whole rows at
+its own scheduling boundaries. The pinned paraLLEl-RSP integration
+helper clips bank-crossing lengths and completes DMA synchronously, so
+it cannot provide the timed guest transfer. The reference cadence, queue
+handover, simultaneous local-memory access and bus arbitration have no
+cycle-accurate qualification.
 
 The CPU's word access to SP_SEMAPHORE and the RSP's MFC0/MTC0 for
 COP0 register 7 share one bit. A read returns the previous bit and
@@ -1238,8 +1270,9 @@ and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
-vector state, SP status and semaphore, any pending branch, and cartridge
-SI, AI and save state when present. The
+vector state, SP status and semaphore, any pending branch, SP DMA
+cursor, progress and queued state, and cartridge SI, AI and save state
+when present. The
 fingerprint uses the kernel test field order with 4 MiB
 of RAM and tag `pinch64/cartridge-test-state/v46` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
@@ -1250,7 +1283,14 @@ The 32 vector registers and the high, middle and low accumulator slices
 follow, each as sixteen bytes in guest lane order, then VCO and VCC (BE u16
 each) and VCE (one byte). The divider fields follow with the high result
 (BE u16), a one-byte pending-input flag, and the pending high input
-(BE u16) when the flag is set.
+(BE u16) when the flag is set. If SP DMA differs from reset, an `SPDM`
+marker plus a zero byte precedes the programmed addresses and the visible
+address/length registers. The programmed and visible SP addresses are BE
+u16, and RDRAM addresses and the visible length are BE u32. A flag records
+whether a beat is active and precedes direction, ticks to the next beat
+(one byte each), and the row length field (BE u32). Another flag indicates
+a queued request and precedes its direction and address/length registers.
+The fingerprint omits the entire extension at reset.
 It appends the eight PI domain values as individual bytes in ascending
 register address order, followed by the DRAM and cartridge address
 cursors (BE u32 each), idle length readback, the completion and error

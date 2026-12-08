@@ -268,19 +268,22 @@ See [dependency updates](DEPENDENCIES.md#updates-and-verification).
 ## Cold cartridge boot diagnostic
 
 Run the repository's redistributable libdragon IPL3 through the reference core
-and stop before its first SP DMA busy poll.
+and stop after it requests the SP DMA IMEM clear.
 
 ```sh
 cargo run --locked -p pinch64-headless -- cartridge boot \
   crates/pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64 \
-  --instruction-budget 4000 --stop-at 0xFFFFFFFFA40003B0 --format json
+  --instruction-budget 4000 --stop-at 0xFFFFFFFFA40003D4 --format json
 ```
 
 The command starts at the authenticated CIC-6102/7101 IPL2 handoff. It
 reports the normalized cartridge SHA-256, stop reason, final virtual PC,
 retirement count and machine digest. For this fixture the requested stop
-is reached after 2,404 guest instructions in each of the three supported
-dump byte orders. With `--stop-at`, a successful run reaches the requested
+is reached after 2,413 guest instructions in each of the three supported
+dump byte orders. The earlier stop at `0xFFFFFFFFA40003B0` still reaches
+the first busy poll after 2,404. The authored `sp_dma` guest tests separately
+qualify transfer completion and pending-state replay. With `--stop-at`, a
+successful run reaches the requested
 PC within the budget. With the PC omitted, using the full budget is a
 successful bounded run. An unsupported access, another execution fault
 or an IPL3 authentication error exits with status 1. The command records

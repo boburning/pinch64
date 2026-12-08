@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    Access, CartridgeImage, Ipl3BootError, Machine, PhysicalAddress, RunReport, RunRequest,
+    CartridgeImage, ExecutionExit, Ipl3BootError, Machine, PhysicalAddress, RunReport, RunRequest,
     VirtualAddress,
 };
 
 const LIBDRAGON: &[u8; 4096] = include_bytes!("fixtures/libdragon-ipl3-compat.z64");
 const IPL3_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_0040);
+const SP_CLEAR_REQUESTED: VirtualAddress = VirtualAddress(0xffff_ffff_a400_03d4);
 
 #[test]
 fn authenticated_ipl3_profiles_select_the_sram_board() {
@@ -108,25 +109,20 @@ fn verified_cartridge_enters_and_executes_the_guest_ipl3_from_dmem() {
             // The pinned libdragon cold trace applies AutoCC, enables
             // RX/TX and enters standard mode after two more wait loops.
             // It broadcasts RDRAM Delay in repeat mode and proceeds to the
-            // callback's first SP DMA busy poll.
+            // callback's first SP DMA busy poll, then starts a full-bank
+            // RDRAM-to-IMEM clear before the callback returns.
             assert_eq!(
                 machine.run(RunRequest {
-                    stop_at: None,
+                    stop_at: Some(SP_CLEAR_REQUESTED),
                     instruction_budget: 4000,
                     event_at: None,
                 }),
                 RunReport {
-                    exit: pinch64_core::ExecutionExit::UnsupportedAddress {
-                        address: VirtualAddress(0xffff_ffff_a404_0018),
-                        access: Access::Load,
-                    },
-                    retired: 2404,
+                    exit: ExecutionExit::ReachedPc,
+                    retired: 2413,
                 }
             );
-            assert_eq!(
-                machine.observe_cpu().pc,
-                VirtualAddress(0xffff_ffff_a400_03b0)
-            );
+            assert_eq!(machine.observe_cpu().pc, SP_CLEAR_REQUESTED);
             let digest = machine.state_digest();
             assert_eq!(*completed.get_or_insert(digest), digest);
             machine = Machine::new(VirtualAddress(0));
@@ -197,21 +193,15 @@ fn pal_cic_7101_authenticates_the_shared_ipl3_and_hands_off_pal_television_type(
         }
         let initial = pal.snapshot();
         let limit = RunRequest {
-            stop_at: None,
+            stop_at: Some(SP_CLEAR_REQUESTED),
             instruction_budget: 4000,
             event_at: None,
         };
         let result = pal.run(limit);
         assert_eq!(result, ntsc.run(limit));
-        assert_eq!(
-            result.exit,
-            pinch64_core::ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a404_0018),
-                access: Access::Load,
-            }
-        );
-        assert_eq!(result.retired, 2404);
-        assert_eq!(pal.observe_cpu().pc, VirtualAddress(0xffff_ffff_a400_03b0));
+        assert_eq!(result.exit, ExecutionExit::ReachedPc);
+        assert_eq!(result.retired, 2413);
+        assert_eq!(pal.observe_cpu().pc, SP_CLEAR_REQUESTED);
         let terminal = pal.state_digest();
         pal.restore(&initial);
         assert_eq!(pal.run(limit), result);

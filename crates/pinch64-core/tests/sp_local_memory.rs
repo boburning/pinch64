@@ -91,7 +91,7 @@ fn unsupported_sp_local_accesses_stop_before_effects() {
     for (setup, word, address) in [
         (0x3c08_a400, 0x9102_0000, 0xffff_ffff_a400_0000), // lbu v0, 0(t0)
         (0x3c08_a400, 0xdd02_0000, 0xffff_ffff_a400_0000), // ld v0, 0(t0)
-        (0x3c08_a404, 0x8d02_0000, 0xffff_ffff_a404_0000), // lw from SP registers
+        (0x3c08_a404, 0x8d02_0020, 0xffff_ffff_a404_0020), // lw from SP registers
     ] {
         let mut machine = load(&[setup, word]);
         assert_eq!(run(&mut machine, None, 1).retired, 1);
