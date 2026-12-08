@@ -275,9 +275,15 @@ errors update Context and XContext with the failed address's page
 fields and preserve the configured PTE bases, including on nested
 entry. These effects follow the [pinned VR4300 probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/address_error_exception/mod.rs)
 and are corroborated by [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp).
-NEC §6.4.7 leaves the Context and EntryHi VPN fields undefined. The
-reference retains EntryHi on address errors pending evidence for the
-physical device and updates it for TLB faults as specified.
+NEC §6.4.7 leaves the Context and EntryHi VPN fields undefined. For an
+address error in 64-bit addressing mode, the reference records the fault
+address's region and VPN2 in EntryHi and preserves ASID. The
+[pinned VR4300 64-bit load probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb64/exceptions.rs)
+checks the tag with ASID zero. The pinned ares comparator above also
+shares address capture across access directions and preserves ASID.
+The reference retains the existing 32-bit address-error behavior until
+there is equivalent VR4300 EntryHi evidence. TLB faults update EntryHi in
+both modes as specified.
 
 ErrorEPC initially reads zero in the direct profiles. MTC0 and DMTC0
 write the full register. MFC0 sign-extends its low word and DMFC0 reads
@@ -608,9 +614,9 @@ G inputs were set, and TLBR returns that shared bit in both halves.
 The staging registers store 30 EntryLo bits. Installation retains only
 the supported 20 physical page number bits and the six attribute bits.
 PageMask staging retains the written bits. TLBWI and TLBWR duplicate the
-upper bit of each PageMask pair into the lower bit for an installed
-contiguous mask. The saved mask selects the page size, clears the masked
-EntryHi bits on installation, and is returned by TLBR. One matching VPN
+upper bit of each PageMask pair into the lower bit. The saved mask clears
+the masked EntryHi bits on installation and is returned by TLBR. A
+contiguous saved mask selects the page size. One matching VPN
 and ASID or global tag selects the paired entry. Stores
 require D. A valid page maps into the same physical bus used by direct
 aliases, which retain priority. C=2 bypasses the cache. The other C
@@ -622,8 +628,11 @@ snapshot. In the supplied-ROM profile an NMI clears TS and lets the
 bootstrap handler repair the entries before retrying. This follows
 NEC §§5.1, 6.3.5 and 6.4.6. A multiple-match TLBP result is unspecified
 in the instruction description and remains unsupported. Noncontiguous
-normalized masks and indexed reads of uninitialized entries stop before
-effects. Hardware reset entry contents remain unmodeled.
+normalized masks support TLB installation and TLBR readback. A probe or
+translation matching such a tag stops before effects because lookup and
+translation through a noncontiguous mask remain unqualified. Indexed
+reads of uninitialized entries still stop before effects. Hardware reset
+entry contents remain unmodeled.
 See NEC VR4300 U10504EJ7V0UM00 §5.3–5.4 and the
 [pinned VR4300 TLB tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/mod.rs).
 
@@ -729,10 +738,11 @@ and [Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b9
 Covered CACHE operations use the canonical translation and cache effects,
 including the current aliases and before-effect device and address checks.
 
-LL and LLD on cacheable RDRAM load through the data cache, latch LLBit,
-and write physical bits 31:4 to LLAddr. LL sign-extends the loaded word.
-SC and SCD return 1 and store through the data cache when LLBit is set.
-They return 0 without accessing cache data or RAM when LLBit is clear.
+LL and LLD on RDRAM use the translated cache or uncached memory view,
+latch LLBit, and write physical bits 31:4 to LLAddr. LL sign-extends the
+loaded word. SC and SCD return 1 and store through that view when LLBit
+is set. They return 0 without accessing cache data or RAM when LLBit is
+clear.
 The reference translates and checks alignment before testing LLBit,
 as in the NEC SC/SCD operation descriptions. The pinned ares and Gopher64
 interpreters test the bit first. LLAddr is writable diagnostic state
@@ -748,8 +758,12 @@ the pinned ares and Gopher64 interpreters. NEC mentions a reset on
 cache invalidation without specifying the mechanism and leaves
 success after intervening misses unguaranteed. Reservation behavior
 across those boundaries and external device interactions remains
-unqualified. Uncached linked accesses are unavailable. Reference and
-integer IR retire canonical SYNC without a memory or cache effect, as
+unqualified. The [pinned Nemu reverse-endian linked probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/endian_re/mod.rs)
+checks uncached RDRAM loads and conditional stores with the same linked
+and byte-lane behavior as cached RDRAM. NEC leaves uncached linked
+accesses undefined. The uncached path covers installed RDRAM with MI
+Repeat and Upper modes inactive. Reference and integer IR retire
+canonical SYNC without a memory or cache effect, as
 specified for the in-order VR4300. Pending device events retain their
 scheduled retirement boundaries. See NEC §5.4.7 and the SYNC, LL/LLD,
 SC/SCD and ERET operation
@@ -2317,6 +2331,26 @@ Unknown targets, absent artifacts and rejected optimized assumptions fall back b
 
 D21 stages qualified demand compilation and safe lifetime first, optional persistent reuse next, and optional preparation of known code after that. Broader discovery and native exports are M6 evaluations. A service-replacing runtime with guest execution represented by host threads or call stacks needs its own contract; it does not inherit portable snapshots or mid-game interchangeability.
 
+### Research inputs and prepared code
+
+Use the existing loader for normalized cartridge identity, developer tooling for
+trace annotations and the execution owner for candidate preparation. Keep external
+data optional and outside the guest machine, boot requirements and serialized
+state. Header fields and revision catalogs can locate records. Exact normalized
+identity scopes their use. Only the actual instruction view and runtime mapping
+can establish the scanned words for a translation, particularly after relocation,
+decompression, DMA, cache operations or an overlay replacement.
+
+Names and inferred targets may annotate or prioritize bounded preparation through
+the ordinary decoder and lowering. Never use them to suppress an indirect target,
+change dispatch semantics or authorize a native guest-function replacement.
+Revalidate under the same publication, execution and retirement rules as demand
+compilation. A found symbol alone carries no equivalence claim. Persistent native
+artifacts come from this installation's trusted compilation path and remain
+replaceable. A matching digest of untrusted native code cannot establish safety.
+The guest path stays available when hints or cached work are missing or rejected.
+See [ecosystem findings and experiments](ECOSYSTEM.md#where-research-enters-the-machine).
+
 ## Graphics, restore and persistence
 
 Reuse [paraLLEl-RDP](https://github.com/Themaister/parallel-rdp) and its existing shaders initially. Qualify memory visibility, completion, auxiliary state, VI, resource ownership and snapshots as integration work. Its existence alone does not prove those Pinch64 contracts.
@@ -2326,6 +2360,34 @@ Queued GPU work must consume the source contents valid at its modeled access tim
 Restore and resource recreation establish a new resource generation. Stop new submissions and quiesce or safely detach previous work so old writes cannot reach restored memory. Reject obsolete callbacks too; generation checks on callbacks alone cannot stop already submitted GPU writes. Materialize state required at the chosen guest boundary without completing future guest operations merely to simplify saving.
 
 Keep cartridge saves distinct from versioned snapshots. Each adapter has exactly one persistence owner for cartridge and Controller Pak data. Standalone adapters provide safe writes and interruption recovery; libretro follows frontend conventions without a competing standalone save writer. Its cartridge save memory uses Mupen64Plus-Next's combined `.srm` layout, so files that RetroArch shares between N64 cores keep each core's data ([layout](../crates/pinch64-libretro/README.md#save-file-layout)). Rebuild disposable host resources on restore and report incompatible snapshot schemas or behavioral assumptions clearly.
+
+## Player workflows and host boundaries
+
+Give each host enough session information to explain whether content is ready,
+which accessories and input ports are active, what progress is committed,
+and whether recovery is possible. Keep detailed execution reasons available for
+diagnostics. The adapter translates them into a player-facing explanation and
+an applicable recovery action. Use existing result and capability boundaries
+first. Add fields when a workflow needs them. Keep presentation text, host
+paths and settings out of canonical state and prevent diagnostics from
+introducing guest reads with side effects.
+
+The host owns physical device discovery and assignment. The machine observes
+N64 controller/accessory state and explicit changes at defined guest boundaries.
+Keep the input sequence independent of host timing and controller identity so
+covered replay can reproduce it. Restore/replay comparisons identify the first
+divergent boundary. Keep host output timing and live device identifiers outside
+the guest comparison. M4 local multiplayer needs distinct ports and reliable
+assignment. Future rollback also needs cross-host/version agreement, cheap
+restore and controlled side effects, which are separately qualified.
+
+For durable progress, qualify when each owner reports a commit or failure.
+Preserve recoverable originals through failed import or migration. Validate
+snapshot identity and content before replacing the live session, and keep
+snapshot restoration distinct from external persistence. The user-facing
+workflow identifies the effect of restoring an older state on later in-game
+saves or Pak commits. See [beta acceptance](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
+and the [measurement protocol](TESTING.md#player-experience-measurement-and-release-budgets).
 
 ## Automatic quality outside the machine
 

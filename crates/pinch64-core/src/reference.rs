@@ -68,13 +68,19 @@ impl Machine {
             if let Some(exit) = request.boundary(&self.cpu, retired) {
                 break exit;
             }
-            if let Some((rsp, mut dpc)) = self.rsp_with_dpc()
-                && let Err(exit) = rsp.retry_cpu_clock_tick(&mut dpc)
+            if self
+                .rsp
+                .as_ref()
+                .is_some_and(crate::rsp::Rsp::cpu_clock_tick_pending)
+                && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
             {
-                break exit;
-            }
-            if self.rdp_output_pending() {
-                continue;
+                if let Err(exit) = rsp.cpu_clock_tick(&mut dpc) {
+                    break exit;
+                }
+                // The retry may submit RDP work before another CPU instruction.
+                if self.rdp_output_pending() {
+                    continue;
+                }
             }
             if self.cop0.as_ref().is_some_and(Cop0::tlb_shut_down) {
                 break ExecutionExit::TlbShutdown;
@@ -303,10 +309,15 @@ impl Machine {
     /// can submit RDP commands, which the next loop iteration holds for.
     fn advance_rsp_clock(&mut self) -> Result<(), ExecutionExit> {
         let time = self.cpu.time;
-        match self.rsp_with_dpc() {
-            Some((rsp, mut dpc)) => rsp.advance_cpu_clock(time, &mut dpc),
-            None => Ok(()),
+        if self
+            .rsp
+            .as_ref()
+            .is_some_and(|rsp| rsp.cpu_clock_tick_due(time))
+            && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
+        {
+            return rsp.cpu_clock_tick(&mut dpc);
         }
+        Ok(())
     }
 
     /// Advances timers, devices and DMA to `time` after the instruction there.
@@ -1915,33 +1926,35 @@ impl Machine {
         let value = match transfer {
             LinkedTransfer::LoadWord | LinkedTransfer::LoadDoubleword => {
                 let access = Access::Load;
-                let physical = self.linked_address(address, width, access)?;
-                let line = self.cached_data_line(address, physical, access)?;
+                let mapped = self.linked_address(address, width, access)?;
+                let ll_addr = mapped.physical.0 >> 4;
+                let mut bytes = [0; 8];
+                self.read_ram_bytes(address, mapped, &mut bytes[8 - width..])?;
+                let value = u64::from_be_bytes(bytes);
                 let value = if width == 4 {
-                    sign_extend_word(u32::from_be_bytes(line.read(physical)))
+                    sign_extend_word(value as u32)
                 } else {
-                    u64::from_be_bytes(line.read(physical))
+                    value
                 };
                 let cop0 = self
                     .cop0
                     .as_mut()
                     .expect("linked instruction requires COP0");
-                cop0.ll_addr = physical.0 >> 4;
+                cop0.ll_addr = ll_addr;
                 cop0.ll_bit = true;
                 value
             }
             LinkedTransfer::StoreWord | LinkedTransfer::StoreDoubleword => {
                 let target = self.cpu.gpr[register];
                 let access = Access::Store;
-                let physical = self.linked_address(address, width, access)?;
+                let mapped = self.linked_address(address, width, access)?;
                 let linked = self
                     .cop0
                     .as_ref()
                     .expect("linked instruction requires COP0")
                     .ll_bit;
                 if linked {
-                    let line = self.cached_data_line(address, physical, access)?;
-                    line.write(physical, &target.to_be_bytes()[8 - width..]);
+                    self.write_ram_bytes(address, mapped, &target.to_be_bytes()[8 - width..])?;
                 }
                 u64::from(linked)
             }
@@ -1955,19 +1968,26 @@ impl Machine {
         address: VirtualAddress,
         width: usize,
         access: Access,
-    ) -> Result<PhysicalAddress, ExecutionExit> {
+    ) -> Result<TranslatedAddress, ExecutionExit> {
         // Translation and alignment precede checking LLBit, even for a
-        // conditional store that will fail without accessing the cache.
+        // conditional store that will fail without accessing memory.
         let mapped = self.access_address(address, width, access)?;
         if access == Access::Load || self.cop0.as_ref().is_some_and(|cop0| cop0.ll_bit) {
             self.check_data_watch(address, mapped.physical, access)?;
         }
-        let TranslatedAddress { physical, cached } =
-            self.memory_lane(address, mapped, width, access)?;
-        if !cached || !self.rdram_map().contains_cached_address(physical, width) {
+        let mapped = self.memory_lane(address, mapped, width, access)?;
+        let layout = self.rdram_map();
+        let supported = if mapped.cached {
+            layout.contains_cached_address(mapped.physical, width)
+        } else {
+            !self.mi_repeat_active()
+                && !self.mi_upper_active()
+                && layout.range(mapped.physical, width).is_some()
+        };
+        if !supported {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
-        Ok(physical)
+        Ok(mapped)
     }
 
     fn cached_data_line(
@@ -2131,6 +2151,7 @@ impl Machine {
         }
         match cop0.tlb.translate(address, access) {
             Translation::Mapped(mapped) => Ok(mapped),
+            Translation::UnsupportedPageMask => Err(unsupported),
             Translation::MultipleMatches => {
                 cop0.shut_down_tlb();
                 Err(ExecutionExit::TlbShutdown)

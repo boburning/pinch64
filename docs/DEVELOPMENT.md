@@ -310,14 +310,16 @@ cargo test --locked -p pinch64-rdp -- --nocapture
 cargo test --locked -p pinch64-host --features rdp -- --nocapture
 cargo test --locked -p pinch64-desktop --features rdp --test cartridge -- --nocapture
 cargo test --locked -p pinch64-headless --features rdp --test cartridge_run -- --nocapture
+cargo test --locked -p pinch64-libretro --features rdp --test cartridge -- --nocapture
 ```
 
 `crates/pinch64-rdp` builds the pinned paraLLEl-RDP export with the host C++17
 compiler and loads Vulkan at run time. It is outside the workspace's default
 members and only `pinch64-host`'s optional `rdp` feature depends on it (the
-desktop's and headless executable's `rdp` features forward to it), so plain
+desktop's, headless executable's and libretro core's `rdp` features forward
+to it), so plain
 `cargo build`/`cargo test` need no submodule or Vulkan; `--workspace`,
-`-p pinch64-rdp` and `--features rdp` on the host, desktop or headless crate
+`-p pinch64-rdp` and `--features rdp` on the host, desktop, headless or libretro crate
 include it. The host feature's cartridge sessions render authored guest
 submissions the same way. The fixtures
 need a real Vulkan device and fail when none is available. On Debian/Ubuntu,
