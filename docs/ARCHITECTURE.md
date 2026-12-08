@@ -303,10 +303,11 @@ Valid uncovered operations still return an unsupported exit.
 
 With Status.CU2 clear, the COP2 primary opcode and its load and store
 opcodes deliver Cause.CpU with CE=2 before checking a data address.
-With CU2 set, MFC2 and DMFC2 read the same CPU latch regardless of
-register number. MFC2 sign-extends its low word and DMFC2 reads all
-64 bits. MTC2 and DMTC2 both replace the full latch. The DCFC2 and
-DCTC2 encodings deliver RI with CE=2. Other enabled COP2 operations
+With CU2 set, MFC2, CFC2 and DMFC2 read the same CPU latch regardless of
+register number. MFC2 and CFC2 sign-extend its low word and DMFC2 reads all
+64 bits. MTC2, CTC2 and DMTC2 replace all 64 bits. The pinned VR4300 tests
+exercise control move usability. Control move values follow pinned ares.
+The DCFC2 and DCTC2 encodings deliver RI with CE=2. Other enabled COP2 operations
 remain unsupported, including the uncertain memory transfers. See
 NEC U10504EJ7V0UM00 §6.4.12, [pinned nemu64-test COP2 probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop_unusable/mod.rs)
 and [ares COP2 decoding](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-cop2.cpp).
