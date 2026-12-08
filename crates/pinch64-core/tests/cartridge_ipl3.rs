@@ -153,6 +153,75 @@ fn verified_cartridge_enters_and_executes_the_guest_ipl3_from_dmem() {
 }
 
 #[test]
+fn production_ipl3_loads_and_executes_a_big_endian_mips_elf() {
+    // Libdragon scans 256-byte-aligned ROM locations for the ELF. Leave
+    // earlier aligned locations empty to exercise that search.
+    let mut rom = include_bytes!("fixtures/libdragon-ipl3-prod.z64").to_vec();
+    rom.resize(rom.len().next_multiple_of(256) + 2 * 256, 0);
+    let elf_start = rom.len();
+    let header = [
+        0x7f45_4c46u32,
+        0x0102_0100,
+        0,
+        0,           // ELF32, big-endian, version 1
+        0x0002_0008, // executable for MIPS
+        1,           // version
+        0x8000_2404, // ELF entrypoint after the leading BREAK
+        52,          // program header offset
+        0,           // section header offset
+        0x2000_0000, // MIPS III
+        0x0034_0020, // ELF header size 52, program header entry size 32
+        0x0001_0000, // one program header, no section header entry size
+        0,           // no section headers
+    ];
+    let program_header = [
+        1u32,        // PT_LOAD
+        0x100,       // segment offset from ELF start
+        0x8000_2400, // virtual and physical load addresses
+        0x8000_2400,
+        20, // file and memory sizes
+        20,
+        5,     // executable and readable
+        0x100, // segment alignment
+    ];
+    rom.extend(
+        header
+            .into_iter()
+            .chain(program_header)
+            .flat_map(u32::to_be_bytes),
+    );
+    rom.resize(elf_start + 0x100, 0);
+    let payload: Vec<_> = [
+        0x0000_000du32, // BREAK if execution incorrectly starts at the segment base
+        0x3c08_a000,    // lui t0, $a000
+        0x2402_2468,    // addiu v0, zero, $2468
+        0xad02_2000,    // sw v0, $2000(t0)
+        0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_be_bytes)
+    .collect();
+    rom.extend_from_slice(&payload);
+
+    let cartridge = CartridgeImage::from_bytes(rom).unwrap();
+    assert_eq!(cartridge.header().entry_word, 0x8000_0400);
+    let mut machine = Machine::start_cartridge_ipl3(cartridge).unwrap();
+    assert_eq!(machine.observe_cpu().pc, IPL3_ENTRY);
+    assert_eq!(machine.observe_cpu().time.retired(), 0);
+    let result = machine.run(RunRequest {
+        stop_at: Some(VirtualAddress(0xffff_ffff_8000_2410)),
+        instruction_budget: 2_000_000,
+        event_at: None,
+    });
+    assert_eq!(result.exit, ExecutionExit::ReachedPc);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(0x2400), payload.len()),
+        Some(payload.as_slice())
+    );
+    assert_eq!(machine.observe_word(PhysicalAddress(0x2000)), Some(0x2468));
+}
+
+#[test]
 fn a_modified_ipl3_is_rejected_even_when_the_cartridge_header_is_valid() {
     let mut bytes = LIBDRAGON.to_vec();
     bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, 0x10]);
