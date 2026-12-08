@@ -126,11 +126,58 @@ fn cop0_co_no_ops_preserve_tlb_state_and_eret_ignores_operand_bits() {
     assert_eq!(run(&mut machine, 16).retired, 5);
     assert_eq!(machine.observe_cpu().pc, VECTOR);
     assert_eq!(machine.observe_cpu().register(2), Some(27));
-    assert_eq!(run(&mut machine, 4).retired, 4);
-    assert_eq!(machine.observe_cpu().pc, VirtualAddress(ENTRY + 24));
-    assert_eq!(machine.observe_cpu().register(6), Some(0));
+    assert_eq!(run(&mut machine, 3).retired, 3);
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&machine.snapshot());
+    let result = mixed.run_integer_ir(RunRequest {
+        stop_at: Some(VirtualAddress(ENTRY + 24)),
+        instruction_budget: 1,
+        event_at: None,
+    });
     assert_eq!(run(&mut machine, 1).retired, 1);
-    assert_eq!(machine.observe_cpu().register(6), Some(42));
+    assert_eq!(
+        result.run,
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 1
+        }
+    );
+    assert_eq!(mixed.state_digest(), machine.state_digest());
+    assert_eq!(mixed.observe_cpu().pc, VirtualAddress(ENTRY + 24));
+    assert_eq!(mixed.observe_cpu().register(6), Some(0));
+    assert_eq!(run(&mut mixed, 1).retired, 1);
+    assert_eq!(mixed.observe_cpu().register(6), Some(42));
+    assert_eq!(result.ir_retired, 1);
+}
+
+#[test]
+fn eret_in_a_restored_pending_slot_preserves_the_frame_and_branch() {
+    for word in [0x4200_0018, 0x43ff_ffd8] {
+        let mut reference = load(&[0x1000_0002, word, 0, 0], &[]);
+        assert_eq!(run(&mut reference, 1).retired, 1);
+        let at_slot = reference.observe_cpu();
+        assert_eq!(at_slot.pc, VirtualAddress(ENTRY + 4));
+        assert!(at_slot.delay_slot.is_some());
+        let before = reference.state_digest();
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&reference.snapshot());
+        let result = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(result.run, run(&mut reference, 1));
+        assert_eq!(
+            result.run,
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word },
+                retired: 0,
+            }
+        );
+        assert_eq!(result.ir_retired, 0);
+        assert_eq!(mixed.observe_cpu(), at_slot);
+        assert_eq!(mixed.state_digest(), before);
+    }
 }
 
 #[test]

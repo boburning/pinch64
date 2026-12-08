@@ -305,17 +305,20 @@ expected values; never regenerate them from Pinch64 output.
 ```sh
 git submodule update --init third_party/parallel-rdp-standalone
 cargo test --locked -p pinch64-rdp -- --nocapture
+cargo test --locked -p pinch64-host --features rdp -- --nocapture
 ```
 
 `crates/pinch64-rdp` builds the pinned paraLLEl-RDP export with the host C++17
 compiler and loads Vulkan at run time. It is outside the workspace's default
-members and nothing depends on it, so plain `cargo build`/`cargo test` need no
-submodule or Vulkan; `--workspace` and `-p pinch64-rdp` include it. The fixtures
-need a real Vulkan device and fail when none is available. On Debian/Ubuntu,
-`libvulkan1` and `mesa-vulkan-drivers` supply the loader and Mesa lavapipe, a
-CPU implementation; a GPU driver serves the same purpose. Each fixture prints
-the executing device and driver. Lavapipe results are real Vulkan execution of
-the upstream shaders, not GPU qualification.
+members and only `pinch64-host`'s optional `rdp` feature depends on it, so plain
+`cargo build`/`cargo test` need no submodule or Vulkan; `--workspace`,
+`-p pinch64-rdp` and `-p pinch64-host --features rdp` include it. The host
+feature's cartridge sessions render authored guest submissions the same way. The
+fixtures need a real Vulkan device and fail when none is available. On
+Debian/Ubuntu, `libvulkan1` and `mesa-vulkan-drivers` supply the loader and Mesa
+lavapipe, a CPU implementation; a GPU driver serves the same purpose. Each
+fixture prints the executing device and driver. Lavapipe results are real Vulkan
+execution of the upstream shaders, not GPU qualification.
 
 The fixtures in `crates/pinch64-rdp/tests/` derive their expectations from the
 N64brew and libdragon revisions cited in each file, not from renderer output. The
@@ -619,10 +622,11 @@ and manual dispatch. In order, it:
    cache (`Swatinem/rust-cache`). The cache holds compiled dependencies, including
    SDL, keyed by `Cargo.lock`, toolchain and Cargo environment. Workspace crates
    always rebuild. Only `main` runs save it; PRs restore it;
-4. runs `cargo fmt --check`, workspace Clippy with `-D warnings`, and the headless
-   build;
+4. runs `cargo fmt --check`, Clippy with `-D warnings` for the workspace and
+   `pinch64-host` with the `rdp` feature, and the headless build;
 5. runs the workspace tests, then the `pinch64-rdp` fixtures with imported and with
-   mirrored RDRAM. The `test` profile uses `opt-level = 1` in CI
+   mirrored RDRAM, and the host cartridge sessions with `rdp`. The `test` profile
+   uses `opt-level = 1` in CI
    (`CARGO_PROFILE_TEST_OPT_LEVEL`). Rust debug assertions and overflow checks
    stay on; the C and C++ code built for the tests (SDL, paraLLEl-RDP) is
    optimized too, and SDL's own C assertions are off in that build;
