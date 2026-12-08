@@ -103,9 +103,20 @@ impl Flash {
     pub(crate) fn read_word(&self, address: PhysicalAddress) -> Option<u32> {
         let offset = Self::offset(address.0)?;
         let bytes = match self.mode {
+            Mode::Array if offset % WRAP_BYTES == WRAP_BYTES - 2 => {
+                // A programmed word holds the same flash burst open for both
+                // halfwords. Only the device offset wraps, not the PI cursor.
+                let wrapped = offset + 2 - WRAP_BYTES;
+                return Some(u32::from_be_bytes([
+                    self.contents[offset],
+                    self.contents[offset + 1],
+                    self.contents[wrapped],
+                    self.contents[wrapped + 1],
+                ]));
+            }
             Mode::Array => self.contents.get(offset..offset + 4)?,
-            Mode::SiliconId if offset < COMMAND => &SILICON_ID[..4],
-            Mode::Status if offset < COMMAND => {
+            Mode::SiliconId if offset + 4 <= COMMAND => &SILICON_ID[..4],
+            Mode::Status if offset + 4 <= COMMAND => {
                 return Some(u32::from_be_bytes([0, self.status, 0, self.status]));
             }
             Mode::Page => self.page.get(offset..offset + 4)?,

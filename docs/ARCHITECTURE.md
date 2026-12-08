@@ -1413,11 +1413,15 @@ board with manufacturer and device IDs `0032:00f1`. The explicit
 `load_cartridge_test_program_with_flashram` entry imports caller-owned bytes
 and overrides other save declarations. The explicit EEPROM and SRAM entries
 can override this header too. `cartridge_flashram` exposes committed bytes.
-The command register is at `0x08010000`. An accepted FlashRAM word
+The command register is at `0x08010000`. An accepted FlashRAM programmed
 access advances PI_CART_ADDR after its two transferred halfwords when
-the PI is idle. With PI DMA idle,
-aligned uncached word accesses use the selected array, ID, status or
-page-buffer mode. The ID and status word views cover the first 64 KiB.
+the PI is idle. With PI DMA idle, aligned uncached words and the existing
+PI byte and halfword load lanes use the selected array, ID, status or
+page-buffer mode. The byte-addressed array wraps the second halfword to
+the start of its 32 KiB burst region when a programmed read starts at the
+last halfword, matching the pinned ares halfword path. PI_CART_ADDR still
+advances past the two bus halfwords. The complete ID and status word must
+fit within their covered first 64 KiB views.
 PI Domain 2 DMA requires even lengths and eight-byte-aligned RDRAM. It
 can read the eight-byte ID at `0x08000000` in a single PI page, read
 selected array bytes or write within the 128-byte page buffer. PI pages
@@ -1436,8 +1440,9 @@ committed bytes. Snapshots retain the pending operation, deadline and
 page data. [Pinned ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/flash.cpp)
 corroborates the selected ID, bit-clearing buffer and status fields while
 applying array changes at issue. The reference publishes on completion.
-PIO addresses outside the covered modes, wrapped bursts, other chip
-variants, retail board selection and physical PI I/O timing remain open.
+PIO addresses outside the covered modes, DMA bursts that wrap within a
+flash burst region, other chip variants, retail board selection and physical
+PI I/O timing remain open.
 
 In the cartridge profile, uncached byte and halfword accesses to supported
 MI, AI, PI, RI and SI register words use the on-chip RCP lane rules. A

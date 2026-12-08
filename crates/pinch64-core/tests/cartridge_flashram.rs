@@ -115,6 +115,101 @@ fn flash_identification_and_byte_addressed_array_are_visible_through_pi() {
 }
 
 #[test]
+fn narrow_flash_array_reads_use_pi_halfword_lanes_and_wrap_the_word() {
+    for offset in [0x7ffcu32, 0x1_fffc] {
+        let address = 0xa800_0000 | offset;
+        let mut program = setup();
+        program.extend([
+            0x3c0c_0000 | (address >> 16),
+            0x358c_0000 | (address & 0xffff),
+        ]);
+        let before_read = program.len() as u64;
+        program.extend([
+            0x9d90_0000, // lwu s0, aligned word at the end of the device's burst region
+            0x9591_0000, // lhu s1, first lanes of that same word
+            0x8d52_0004, // s2 = PI_CART_ADDR after the aligned load
+            0x9593_0002, // lhu s3, second halfword comes from the start of the region
+            0x8d54_0004, // s4 = next unwrapped PI address
+            0x9195_0003, // lbu s5, low byte of the second bus halfword
+            0x9196_0001, // lbu s6, low byte of the first bus halfword at the aligned word
+        ]);
+        let mut contents = Box::new([0x81; SAVE_BYTES]);
+        let offset = offset as usize;
+        contents[offset..offset + 4].copy_from_slice(&[0xa1, 0xb2, 0xc3, 0xd4]);
+        let region = offset & !0x7fff;
+        contents[region..region + 2].copy_from_slice(&[0x54, 0x76]);
+        let mut machine = load(&program, contents);
+        run(&mut machine, before_read);
+        let snapshot = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            machine.restore(&snapshot);
+            run(&mut machine, program.len() as u64 - before_read);
+            let cpu = machine.observe_cpu();
+            for (register, expected) in [
+                (16, 0xa1b2_c3d4),
+                (17, 0xa1b2),
+                (18, u64::from(FLASH) + offset as u64 + 4),
+                (19, 0x5476),
+                (20, u64::from(FLASH) + offset as u64 + 6),
+                (21, 0x76),
+                (22, 0xb2),
+            ] {
+                assert_eq!(cpu.register(register), Some(expected), "r{register}");
+            }
+            let current = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(current), current);
+        }
+    }
+}
+
+#[test]
+fn narrow_flash_reads_keep_the_id_and_status_words_inside_the_covered_region() {
+    let mut program = setup();
+    command(&mut program, 0xe100_0000); // Silicon ID
+    program.extend([
+        0x9510_0002, // lhu s0, low halfword of the Silicon ID prefix
+        0x9111_0003, // lbu s1, low byte of the same halfword
+    ]);
+    command(&mut program, 0xd200_0000); // Status mode
+    program.extend([
+        0x9512_0002, // lhu s2, status on the low lane
+        0x9113_0003, // lbu s3, READY
+        0x8d54_0004, // s4 = PI_CART_ADDR
+        0x350c_fffe, // the second bus halfword would leave the covered Status range
+        0x9580_0000, // lhu zero, $a800fffe
+    ]);
+    let mut machine = load(&program, Box::new([0xff; SAVE_BYTES]));
+    run(&mut machine, (program.len() - 1) as u64);
+    let cpu = machine.observe_cpu();
+    for (register, expected) in [
+        (16, 0x8001),
+        (17, 1),
+        (18, 0x80),
+        (19, 0x80),
+        (20, 0x0800_0006),
+    ] {
+        assert_eq!(cpu.register(register), Some(expected), "r{register}");
+    }
+    let before = machine.state_digest();
+    assert_eq!(
+        machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None
+        }),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a800_fffe),
+                access: Access::Load,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+}
+
+#[test]
 fn flash_programmed_io_supplies_the_next_pi_dma_source() {
     let mut program = setup();
     command(&mut program, 0xf000_0000); // Read Array mode
