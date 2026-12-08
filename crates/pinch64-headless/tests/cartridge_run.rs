@@ -250,6 +250,10 @@ fn rdp_work_without_a_renderer_halts_and_fails() {
     assert_eq!(fields[0]["outcome"], "halted");
     assert_eq!(json["halt"]["kind"], "unsupported_address");
     assert_eq!(json["halt"]["detail"], "Store at 0xFFFFFFFFA4100004");
+    // The IPL3 enters the payload at KSEG0 0x8000_0400. The DPC_END `sw` is
+    // the last word of `submit`, after the nine-word fill and seven words.
+    assert_eq!(json["halt"]["pc"], "0xFFFFFFFF8000043C");
+    assert_eq!(json["halt"]["retired"], fields[0]["retired"]);
 }
 
 #[test]

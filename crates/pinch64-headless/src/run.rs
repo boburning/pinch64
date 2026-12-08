@@ -9,7 +9,7 @@
 //! separate headless model.
 
 use crate::Format;
-use crate::result::{hex32, lower_hex, stop_reason};
+use crate::result::{hex32, hex64, lower_hex, stop_reason};
 use pinch64_core::{ControllerState, PhysicalAddress};
 use pinch64_host::{CartridgeField, CartridgeSession, Halt, sha256_hex};
 use std::io::Write;
@@ -172,7 +172,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
 
     let cartridge_sha256 = lower_hex(&session.cartridge_sha256());
     let state_digest = lower_hex(&session.machine().state_digest());
-    let halt = halt.as_ref().map(describe_halt);
+    // A halted session runs no further, so the machine is where it stopped.
+    let cpu = session.machine().observe_cpu();
+    let halt = halt.as_ref().map(|halt| {
+        let (kind, detail) = describe_halt(halt);
+        (kind, detail, hex64(cpu.pc.0), cpu.time.retired())
+    });
     match options.format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
@@ -195,11 +200,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 }
                 println!("{line}");
             }
-            if let Some((kind, detail)) = &halt {
+            if let Some((kind, detail, pc, retired)) = &halt {
                 match detail {
                     Some(detail) => println!("Halt {kind}: {detail}"),
                     None => println!("Halt {kind}"),
                 }
+                println!("Halt PC {pc} retired {retired}");
             }
             for (range, sha256) in &memory {
                 println!(
@@ -233,9 +239,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         "rgb_sha256": scanout.rgb_sha256,
                     })),
                 })).collect::<Vec<_>>(),
-                "halt": halt.as_ref().map(|(kind, detail)| serde_json::json!({
+                "halt": halt.as_ref().map(|(kind, detail, pc, retired)| serde_json::json!({
                     "kind": kind,
                     "detail": detail,
+                    "pc": pc,
+                    "retired": retired,
                 })),
                 "memory": memory.iter().map(|(range, sha256)| serde_json::json!({
                     "physical": hex32(range.physical),
