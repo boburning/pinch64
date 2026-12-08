@@ -710,10 +710,18 @@ address order.
 ### Cartridge IPL3 handoff
 
 The cartridge core implements the cold IPL2 handoff for NTSC CIC-6102
-and PAL CIC-7101. Each explicit entry verifies the shared six-byte
+and PAL CIC-7101. Both explicit entries and `start_cartridge_ipl3` verify the shared six-byte
 IPL2 checksum over normalized ROM bytes `0x40` through `0xfff` with seed
 `0x3f` before constructing a machine. A mismatch returns the computed
 checksum and starts no code.
+
+`start_cartridge_ipl3` selects PAL for the normalized ROM destination
+codes `D`, `F`, `H`, `I`, `L`, `P`, `S`, `U`, `W`, `X`, `Y` and `Z`.
+Other destinations use the NTSC default. An `ED` homebrew header with
+the region-free flag also uses that default. The ordinary revision byte
+does not override its destination. This selects one of the two existing
+console profiles. See the [ROM header definition](https://n64brew.dev/wiki/ROM_Header?oldid=5943)
+and [pinned ares region mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp).
 
 A matching cartridge contributes the PI Domain 1 timing fields from its
 header. The core copies the authenticated IPL3 bytes to SP DMEM at offset
