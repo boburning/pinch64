@@ -767,6 +767,19 @@ fn every_command_class_that_accesses_rdram_needs_a_renderer() {
         (0x3f, 1, false), // Set Color Image
     ]);
     for (opcode, doublewords, accesses_rdram) in cases {
+        // One doubleword short, the command is not complete and nothing stops.
+        let mut short = Program::new();
+        short.commands(T0, 0x1000, &padded(opcode, doublewords));
+        short.store(T1, 0x00, 0x1000);
+        short.store(T1, 0x04, 0x1000 + 8 * (doublewords as u32 - 1));
+        let mut machine = short.unrendered_machine();
+        retire_all(&mut machine, &short);
+        assert_eq!(
+            machine.take_rdp_commands(),
+            Some(RdpCapture::default()),
+            "opcode {opcode:#x}"
+        );
+
         let mut p = Program::new();
         p.commands(T0, 0x1000, &padded(opcode, doublewords));
         p.store(T1, 0x00, 0x1000);

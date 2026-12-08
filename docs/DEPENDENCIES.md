@@ -530,8 +530,8 @@ standalone subset Pinch64 compiles.
   RDRAM are readable buffers; `Rdp::tmem` reads TMEM, but nothing writes it back
   yet. Snapshot restore needs a materialization strategy;
   host handles stay outside guest state. Until one exists, a session using
-  `RdpOutput::Host` must report a restore that depends on renderer state as
-  unsupported rather than render from an empty renderer.
+  `RdpOutput::Host` must report any restore as unsupported rather than render
+  from an empty renderer.
 - *Timing.* Upstream completion is a host timeline. Guest-visible DP progress and
   interrupt timing must come from the machine's deterministic clock.
 - *Environment.* The compiled code reads `PARALLEL_RDP_*` variables (dump path,

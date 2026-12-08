@@ -1580,16 +1580,18 @@ renderer therefore reads and writes RDRAM exactly as the store left it,
 before any same-tick DMA. It reads its inputs with
 `Machine::read_rdram_for_rdp`, which has no guest effect and uses the RI
 chip map at the store's access time. Completion validates every write
-against that map before applying any. Until the tick finishes, test writes
-are refused with `UnfinishedTick`, `run_rsp` offers no RSP entry, and
-`set_controller` changes nothing, because the deferred SI and SP DMA progress
-could observe them. A host whose drained capture is
+against that map before applying any. Host input is accepted only at
+finished tick boundaries. Until the tick finishes, test writes are refused
+with `UnfinishedTick`, `run_rsp` offers no RSP entry, and `set_controller`
+changes nothing. A manual RSP step or a test write could otherwise observe
+or change memory ahead of the tick's own SP DMA progress. Save contents read
+in this state predate any PI or SI completion due in the tick. A host whose drained capture is
 `incomplete` cannot produce the writes and must not complete. The output
 mode is session configuration, but it decides whether a later store
 completes or stops. It is therefore carried in the snapshot and fingerprint
 with the submission's progress. Restoring a snapshot restores no renderer
-state. Before any session adopts `RdpOutput::Host`, it must report a restore
-that needs TMEM, tile or mode state as unsupported. Hidden RDRAM (the ninth bit), texture reads at
+state. Until renderer state is materialized, a session that adopts
+`RdpOutput::Host` must report any restore as unsupported. Hidden RDRAM (the ninth bit), texture reads at
 their modeled time beyond what the mirror provides, renderer state in
 snapshots and SP COP0 access to the DPC registers are not connected yet. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
