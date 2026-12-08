@@ -118,7 +118,7 @@ impl Ai {
                 }
                 self.dac_rate = rate;
             }
-            0x14 if value == 15 => (),
+            0x14 if value == 15 || (self.cartridge.is_some() && value & 0x0f == 15) => (),
             _ => return false,
         }
         true

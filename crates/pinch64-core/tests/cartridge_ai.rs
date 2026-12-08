@@ -59,14 +59,13 @@ fn put_bytes(machine: &mut Machine, start: u32, contents: impl IntoIterator<Item
 }
 
 fn load(first: u16, second: u16, second_physical: u32) -> Machine {
+    load_program(first, second_physical, program(first, second))
+}
+
+fn load_program(first: u16, second_physical: u32, words: [u32; SETUP_WORDS]) -> Machine {
     let mut rom = vec![0; 0x1000 + 4 * (FIRST_STARTED + SAMPLE_TICKS[3] + 2) as usize];
     rom[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
-    for (dst, word) in rom[0x1000..]
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(program(first, second))
-    {
+    for (dst, word) in rom[0x1000..].as_chunks_mut::<4>().0.iter_mut().zip(words) {
         *dst = word.to_be_bytes();
     }
     let handler = [
@@ -151,6 +150,64 @@ fn finish(machine: &mut Machine) {
     );
     assert_eq!(audio.samples, FRAMES);
     assert!(!audio.incomplete);
+}
+
+#[test]
+fn cartridge_bitrate_writes_mask_the_register_field_without_restarting_dma() {
+    let mut words = program(0x200, 0x300);
+    words[5] = 0x340a_f00f; // high bits outside the four-bit field
+    words[20] = 0x340c_00ef;
+    words[21] = 0xa10c_0037; // sb t4 into the low byte of the AI_BITRATE mirror
+    let mut machine = load_program(0x200, 0x300, words);
+    tick(&mut machine, 21); // full FIFO, about to write the mirrored register
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        tick(candidate, SETUP_WORDS as u64);
+        finish(candidate);
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+
+    words[20] = 0x340c_00ee; // changes the half-bit-clock field
+    let mut unsupported = load_program(0x200, 0x300, words);
+    tick(&mut unsupported, 21);
+    let before = unsupported.state_digest();
+    assert_eq!(
+        run(&mut unsupported, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a450_0037),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(unsupported.state_digest(), before);
+}
+
+#[test]
+fn portable_diagnostic_bitrate_keeps_its_precise_value_guard() {
+    let words = [0x3c08_a450u32, 0x340a_f00f, 0xad0a_0014];
+    let program: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
+    let mut machine = Machine::load_m1_program(
+        PhysicalAddress(0x1000),
+        VirtualAddress(0xffff_ffff_a000_1000),
+        &program,
+    )
+    .unwrap();
+    tick(&mut machine, 2);
+    let before = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a450_0014),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
 }
 
 #[test]
