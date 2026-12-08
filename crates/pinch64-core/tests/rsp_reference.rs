@@ -631,36 +631,70 @@ fn sp_status_signals_are_shared_and_paired_commands_preserve_bits() {
 }
 
 #[test]
-fn sp_status_rejects_mixed_unsupported_commands_before_signaling() {
-    let write_status = 0x4081_2000;
+fn rspq_status_command_tag_is_ignored_in_a_live_slot() {
+    // libdragon RSPQ command 0x06 shares the upper byte with SP_STATUS
+    // clear SIG4/set SIG3. The flags must still update in the jump slot.
     let words = [
-        0x3c01_0200, // bit 25 remains unmodeled
-        0x3421_0400, // combine it with SET_SIG0
-        0x1000_0001, // branch with the status write in its delay slot
-        write_status,
+        0x0000_000d, // initial break before CPU setups can read SP_PC
+        0x3c01_0603, // lui r1, $0603 (RSPQ WriteStatus tag and signal commands)
+        0x1000_0002, // beq zero, zero, +2
+        0x4081_2000, // mtc0 r1, SP_STATUS
+        0x0000_000d, // skipped break
+        0x4002_2000, // mfc0 r2, SP_STATUS
+        0xac02_0000, // sw r2, 0(zero)
         0x0000_000d,
     ];
-    let mut machine = load(&words);
+    let cpu_readback = [
+        0x3c0b_0004, // prepare SET_SIG4
+        0x356b_0005, // also clear HALT and BROKE
+        0xadab_0010, // sw t3, SP_STATUS
+        0x8da6_0010, // CPU status before the RSP command
+        0x8de4_0000, // status as read and stored by the RSP
+        0x8da5_0010, // final CPU status including BREAK
+    ];
+    let mut machine = load_with_readback(&words, &cpu_readback);
     run_upload(&mut machine, words.len());
-    assert_eq!(
-        machine.run_rsp(3),
-        Some(RspRunReport {
-            exit: RspExit::BudgetExhausted,
-            retired: 3,
-        })
-    );
-    let before = machine.state_digest();
     assert_eq!(
         machine.run_rsp(1),
         Some(RspRunReport {
-            exit: RspExit::UnsupportedInstruction {
-                pc: 12,
-                word: write_status
-            },
-            retired: 0,
+            exit: RspExit::Break,
+            retired: 1,
         })
     );
-    assert_eq!(machine.state_digest(), before);
+    run_cpu(&mut machine, ENTRY + 0x60);
+    assert_eq!(machine.observe_cpu().register(6), Some(0x0800));
+    assert_eq!(
+        machine.run_rsp(2),
+        Some(RspRunReport {
+            exit: RspExit::BudgetExhausted,
+            retired: 2,
+        })
+    );
+    let snapshot = machine.snapshot();
+    let mut completed = None;
+    for _ in 0..2 {
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&snapshot);
+        assert_eq!(
+            replay.run_rsp(1),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: 1,
+            })
+        );
+        assert_eq!(
+            replay.run_rsp(3),
+            Some(RspRunReport {
+                exit: RspExit::Break,
+                retired: 3,
+            })
+        );
+        run_cpu(&mut replay, ENTRY + 0x68);
+        assert_eq!(replay.observe_cpu().register(4), Some(0x0400));
+        assert_eq!(replay.observe_cpu().register(5), Some(0x0403));
+        let state = replay.state_digest();
+        assert_eq!(*completed.get_or_insert(state), state);
+    }
 }
 
 #[test]

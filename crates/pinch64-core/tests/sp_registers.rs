@@ -86,6 +86,35 @@ fn mirrored_narrow_reads_and_writes_share_semaphore_pc_and_interrupt_state() {
 }
 
 #[test]
+fn cpu_sp_status_ignores_unused_high_bits_and_keeps_signal_seven_command() {
+    // The write command table ends at bit 24, the set command for SIG7.
+    let words = [
+        0x3c08_a404, // lui t0, $a404
+        0x3c09_fe00, // lui t1, $fe00 (bits 31:25 only)
+        0xad09_0010, // sw t1, SP_STATUS (no commands)
+        0x8d02_0010, // lw v0, SP_STATUS (only HALT)
+        0x3c09_ff00, // lui t1, $ff00 (also bit 24)
+        0xad09_0010, // sw t1, SP_STATUS (set SIG7)
+        0x8d03_0010, // lw v1, SP_STATUS
+    ];
+    let mut reference = fixture(&words);
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&reference.snapshot());
+    let request = RunRequest {
+        stop_at: None,
+        instruction_budget: words.len() as u64,
+        event_at: None,
+    };
+    let result = mixed.run_integer_ir(request);
+    assert_eq!(result.run, reference.run(request));
+    assert_eq!(result.run.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(result.ir_retired, words.len() as u64);
+    assert_eq!(mixed.observe_cpu().register(2), Some(1));
+    assert_eq!(mixed.observe_cpu().register(3), Some(0x4001));
+    assert_eq!(mixed.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn doubleword_store_to_mirrored_sp_register_writes_only_the_first_bus_word() {
     let words = [
         0x3c08_a404,
