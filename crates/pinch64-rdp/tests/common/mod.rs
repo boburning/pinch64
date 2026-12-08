@@ -13,6 +13,7 @@ use pinch64_rdp::{RDRAM_BASE_BYTES, Rdp};
 
 pub const FORMAT_RGBA: u32 = 0;
 pub const SIZE_16: u32 = 2;
+pub const CYCLE_COPY: u32 = 2;
 pub const CYCLE_FILL: u32 = 3;
 
 /// Whole pixels to u10.2.
@@ -52,6 +53,53 @@ pub fn fill_rectangle(ulx: u32, uly: u32, lrx: u32, lry: u32) -> [u32; 2] {
     [op(0x36) | lrx << 12 | lry, ulx << 12 | uly]
 }
 
+/// Set Texture Image (0x3D): format 55:53, size 52:51, width-1 41:32, address 23:0.
+pub fn set_texture_image(format: u32, size: u32, width: u32, address: u32) -> [u32; 2] {
+    [
+        op(0x3d) | format << 21 | size << 19 | (width - 1),
+        address & 0x00ff_ffff,
+    ]
+}
+
+/// Set Tile (0x35): format 55:53, size 52:51, line 49:41 and TMEM address 40:32 in
+/// 64-bit TMEM words, tile index 26:24; palette, clamp, mirror, mask and shift zero.
+pub fn set_tile(format: u32, size: u32, line: u32, tmem_word: u32, tile: u32) -> [u32; 2] {
+    [
+        op(0x35) | format << 21 | size << 19 | line << 9 | tmem_word,
+        tile << 24,
+    ]
+}
+
+/// Load Tile (0x34): upper-left s 55:44, t 43:32; tile 26:24; lower-right s 23:12,
+/// t 11:0, all u10.2.
+pub fn load_tile(tile: u32, uls: u32, ult: u32, lrs: u32, lrt: u32) -> [u32; 2] {
+    [op(0x34) | uls << 12 | ult, tile << 24 | lrs << 12 | lrt]
+}
+
+/// Texture Rectangle (0x24): lower-right x 55:44, y 43:32; tile 26:24; upper-left
+/// x 23:12, y 11:0 (u10.2); then s 63:48 and t 47:32 (s10.5), dsdx 31:16 and
+/// dtdy 15:0 (s5.10, as in the page's field table and libdragon `98154da`).
+pub fn texture_rectangle(
+    tile: u32,
+    (ulx, uly, lrx, lry): (u32, u32, u32, u32),
+    (s, t, dsdx, dtdy): (u16, u16, u16, u16),
+) -> [u32; 4] {
+    [
+        op(0x24) | lrx << 12 | lry,
+        tile << 24 | ulx << 12 | uly,
+        u32::from(s) << 16 | u32::from(t),
+        u32::from(dsdx) << 16 | u32::from(dtdy),
+    ]
+}
+
+pub fn sync_load() -> [u32; 2] {
+    [op(0x26), 0]
+}
+
+pub fn sync_tile() -> [u32; 2] {
+    [op(0x28), 0]
+}
+
 pub fn sync_pipe() -> [u32; 2] {
     [op(0x27), 0]
 }
@@ -76,6 +124,13 @@ pub fn renderer() -> Rdp {
 }
 
 pub fn submit(rdp: &mut Rdp, commands: &[[u32; 2]]) {
+    for command in commands {
+        rdp.command(command).expect("well-formed command");
+    }
+}
+
+/// Submits commands of any length.
+pub fn submit_words(rdp: &mut Rdp, commands: &[&[u32]]) {
     for command in commands {
         rdp.command(command).expect("well-formed command");
     }

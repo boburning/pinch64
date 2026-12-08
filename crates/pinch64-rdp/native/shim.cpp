@@ -87,7 +87,8 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 
 		rdp->processor.reset(new RDP::CommandProcessor(rdp->device, rdram, 0, rdram_size,
 		                                               hidden_rdram_size,
-		                                               RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT));
+		                                               RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT |
+		                                               RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT));
 		if (!rdp->processor->device_is_supported())
 			return P64_RDP_DEVICE_UNSUPPORTED;
 		// Upstream decides between importing and mirroring internally (device support,
@@ -193,6 +194,27 @@ extern "C" int p64_rdp_read_hidden_rdram(p64_rdp *rdp, uint8_t *out, size_t size
 		if (!hidden)
 			return P64_RDP_INTERNAL_ERROR;
 		std::memcpy(out, hidden, size);
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size)
+{
+	if (!rdp || !out || size != 0x1000 || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		// After the timeline wait, upstream's TMEM update pass has written the final
+		// contents back to this buffer.
+		rdp->processor->idle();
+		auto *tmem = static_cast<const uint8_t *>(rdp->processor->get_tmem());
+		if (!tmem)
+			return P64_RDP_INTERNAL_ERROR;
+		std::memcpy(out, tmem, size);
 		return P64_RDP_OK;
 	}
 	catch (...)

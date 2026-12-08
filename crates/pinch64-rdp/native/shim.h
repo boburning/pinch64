@@ -66,6 +66,9 @@ int p64_rdp_end_host_access(p64_rdp *rdp);
 // in upstream's representation) after a full wait.
 int p64_rdp_read_hidden_rdram(p64_rdp *rdp, uint8_t *out, size_t size);
 
+// Copies the 4 KiB TMEM in upstream's representation after a full wait.
+int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size);
+
 // VI register indices follow RDP::VIRegister.
 int p64_rdp_set_vi_register(p64_rdp *rdp, unsigned reg, uint32_t value);
 

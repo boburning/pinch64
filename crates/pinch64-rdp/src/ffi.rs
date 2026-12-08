@@ -66,6 +66,7 @@ unsafe extern "C" {
     pub(crate) fn p64_rdp_begin_host_access(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_end_host_access(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_read_hidden_rdram(rdp: *mut Rdp, out: *mut u8, size: usize) -> i32;
+    pub(crate) fn p64_rdp_read_tmem(rdp: *mut Rdp, out: *mut u8, size: usize) -> i32;
     pub(crate) fn p64_rdp_set_vi_register(rdp: *mut Rdp, reg: u32, value: u32) -> i32;
     pub(crate) fn p64_rdp_scanout(
         rdp: *mut Rdp,

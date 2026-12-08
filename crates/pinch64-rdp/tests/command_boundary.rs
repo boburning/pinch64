@@ -42,8 +42,10 @@ fn bounded(name: &str, body: impl FnOnce() + Send + 'static) {
 /// access only begins after every fill is final.
 fn nop_then_fill(nop: [u32; 2]) {
     let mut rdp = renderer();
-    // Gives the meta-operation decoder a nonzero stale high word, as a guest could.
-    submit(&mut rdp, &[set_fill_color(0xffff_ffff)]);
+    // Upstream's MetaSignalTimeline would take its value from the NOP's second word
+    // and a stale third word left by an earlier, longer command. The two operand
+    // patterns cover both observed failures when NOPs were forwarded: a zero value
+    // stopped the timeline worker, and a large one forged completion.
     rdp.command(&nop).expect("documented NOP is accepted");
     let mut commands = vec![
         set_color_image(FORMAT_RGBA, SIZE_16, WIDTH, FB),
@@ -104,6 +106,8 @@ fn nop_framing_is_still_checked() {
 
 /// `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0` forces upstream's mirrored RDRAM path; CI runs
 /// every fixture both ways. The reported mode must reflect upstream's actual choice.
+/// Without the override the mode depends on the device and import success, so the
+/// default run deliberately asserts nothing and only prints the mode.
 #[test]
 fn reported_rdram_mode_follows_upstream_choice() {
     let rdp = renderer();

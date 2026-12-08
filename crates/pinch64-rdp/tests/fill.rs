@@ -13,8 +13,9 @@
 //!   on a multiple of 4 and the lower-right x on a multiple of 4 minus 1.
 //!
 //! The scissor's lower-right x follows that hazard (a multiple of 4 minus 1). These
-//! fixtures keep the scissor's lower and right bounds away from rendered pixels, because the page states conflicting lower-edge rules for scissor and
-//! Fill Rectangle in FILL mode. Hidden ("9th bit") RDRAM is not asserted: the page
+//! fixtures keep the scissor's lower and right bounds away from rendered pixels,
+//! because the page states conflicting lower-edge rules for scissor and Fill
+//! Rectangle in FILL mode. Hidden ("9th bit") RDRAM is not asserted: the page
 //! does not document what FILL writes there.
 
 mod common;

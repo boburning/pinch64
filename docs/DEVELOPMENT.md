@@ -315,8 +315,8 @@ CPU implementation; a GPU driver serves the same purpose. Each fixture prints
 the executing device and driver. Lavapipe results are real Vulkan execution of
 the upstream shaders, not GPU qualification.
 
-`tests/fill.rs` and `tests/vi_scanout.rs` derive their expectations from the
-N64brew revisions cited in each file, not from renderer output. The
+The fixtures in `crates/pinch64-rdp/tests/` derive their expectations from the
+N64brew and libdragon revisions cited in each file, not from renderer output. The
 [integration record](DEPENDENCIES.md#parallel-rdp-integration) lists the
 reused upstream facilities, evidence and open gaps.
 
