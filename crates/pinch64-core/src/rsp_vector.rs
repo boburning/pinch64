@@ -34,6 +34,36 @@ impl VectorUnit {
         }
     }
 
+    pub(crate) fn load_bytes(
+        &mut self,
+        memory: &SpLocalMemory,
+        register: usize,
+        first: usize,
+        address: u32,
+        width: usize,
+    ) {
+        let count = width.min(16 - first);
+        for (index, byte) in self.registers[register][first..first + count]
+            .iter_mut()
+            .enumerate()
+        {
+            *byte = memory.read_dmem::<1>(address.wrapping_add(index as u32))[0];
+        }
+    }
+
+    pub(crate) fn store_bytes(
+        &self,
+        memory: &mut SpLocalMemory,
+        register: usize,
+        first: usize,
+        address: u32,
+        width: usize,
+    ) {
+        let vector = &self.registers[register];
+        let bytes: [u8; 16] = std::array::from_fn(|index| vector[(first + index) & 15]);
+        memory.write_dmem(address, &bytes[..width]);
+    }
+
     pub(crate) fn load_quad(
         &mut self,
         memory: &SpLocalMemory,
@@ -47,14 +77,9 @@ impl VectorUnit {
             let count = offset.saturating_sub(element);
             (address & !15, 16 - count, count)
         } else {
-            (address, element, (16 - offset).min(16 - element))
+            (address, element, 16 - offset)
         };
-        for (index, byte) in self.registers[register][first..first + count]
-            .iter_mut()
-            .enumerate()
-        {
-            *byte = memory.read_dmem::<1>(start.wrapping_add(index as u32))[0];
-        }
+        self.load_bytes(memory, register, first, start, count);
     }
 
     pub(crate) fn store_quad(
@@ -71,9 +96,7 @@ impl VectorUnit {
         } else {
             (address, element, 16 - offset)
         };
-        let vector = &self.registers[register];
-        let bytes: [u8; 16] = std::array::from_fn(|index| vector[(first + index) & 15]);
-        memory.write_dmem(start, &bytes[..count]);
+        self.store_bytes(memory, register, first, start, count);
     }
 
     pub(crate) fn execute(&mut self, word: u32) -> bool {
