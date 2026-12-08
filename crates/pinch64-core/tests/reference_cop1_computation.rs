@@ -24,6 +24,7 @@ fn load(words: &[u32], operands: [u64; 2]) -> Machine {
         READ_FCSR,
         0x4006_6800, // mfc0 a2, Cause
         0x4007_7000, // mfc0 a3, EPC
+        0x4429_1000, // dmfc1 t1, f2 (unary destination before retry)
     ];
     for (address, code) in [(0x180, handler.as_slice()), (0x1000, words)] {
         for (target, word) in image[address..].as_chunks_mut::<4>().0.iter_mut().zip(code) {
@@ -258,4 +259,151 @@ fn fr_clear_double_compare_covers_even_names_and_stops_before_odd_names() {
         );
         assert_eq!(machine.state_digest(), digest);
     }
+}
+
+fn sign_program(instruction: u32, fcsr: u32) -> Vec<u32> {
+    let mut program = compare_program(instruction, fcsr);
+    program.push(0x4429_1000); // dmfc1 t1, f2
+    program
+}
+
+#[test]
+fn abs_and_neg_apply_guest_sign_semantics_and_masked_invalid_payload() {
+    // NEC ABS.fmt/NEG.fmt and pinned nemu64-test AbsS/AbsD/NegS/NegD.
+    // FPR f2 has a nonzero high word before every single result.
+    let cases = [
+        (0x4600_0085, 0xdead_beef_8000_0000, 0, false), // abs.s -0
+        (0x4600_0087, 0xdead_beef_0000_0000, 0x8000_0000, false), // neg.s +0
+        (0x4600_0087, 0xff80_0000, 0x7f80_0000, false), // neg.s -inf
+        (0x4600_0085, 0x8080_0000, 0x0080_0000, false), // abs.s -min normal
+        (0x4600_0085, 0xffc0_0123, 0x7fbf_ffff, true),  // abs.s masked Invalid
+        (0x4600_0087, 0xffc0_0123, 0x7fbf_ffff, true),  // neg.s masked Invalid
+        (0x4620_0085, 0x8000_0000_0000_0000, 0, false),
+        (0x4620_0087, 0, 0x8000_0000_0000_0000, false),
+        (
+            0x4620_0085,
+            0xfff0_0000_0000_0000,
+            0x7ff0_0000_0000_0000,
+            false,
+        ),
+        (
+            0x4620_0087,
+            0x0010_0000_0000_0000,
+            0x8010_0000_0000_0000,
+            false,
+        ),
+        (
+            0x4620_0085,
+            0xfff8_0000_0000_0123,
+            0x7ff7_ffff_ffff_ffff,
+            true,
+        ),
+        (
+            0x4620_0087,
+            0xfff8_0000_0000_0123,
+            0x7ff7_ffff_ffff_ffff,
+            true,
+        ),
+    ];
+    for (word, operand, expected, invalid) in cases {
+        let words = sign_program(word, 0x0180_4005);
+        let mut machine = load(&words, [operand, 0x1234_5678_9abc_def0]);
+        let stop = VirtualAddress(ENTRY + 4 * words.len() as u64);
+        assert_eq!(
+            run(&mut machine, Some(stop), words.len() as u64),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: words.len() as u64
+            },
+            "word {word:08x}, operand {operand:016x}"
+        );
+        let mut expected_fcsr = 0x0180_0005;
+        if invalid {
+            expected_fcsr |= INVALID_CAUSE_AND_FLAG;
+        }
+        let cpu = machine.observe_cpu();
+        assert_eq!(
+            cpu.register(9),
+            Some(expected),
+            "word {word:08x}, operand {operand:016x}"
+        );
+        assert_eq!(cpu.register(5), Some(u64::from(expected_fcsr)));
+    }
+}
+
+#[test]
+fn abs_and_neg_fpe_keep_the_destination_and_record_the_current_cause() {
+    const SENTINEL: u64 = 0x1234_5678_9abc_def0;
+    for (word, operand, enable, cause) in [
+        (0x4600_0085, 1, 0, 0x0002_0000), // abs.s subnormal with FS set
+        (0x4600_0087, 0x7f80_0001, 0, 0x0002_0000), // neg.s low leading NaN
+        (0x4600_0085, 0x7fc0_0123, 0x800, 0x0001_0000), // abs.s enabled Invalid
+        (0x4620_0085, 0x8000_0000_0000_0001, 0, 0x0002_0000),
+        (0x4620_0087, 0x7ff0_0000_0000_0123, 0, 0x0002_0000),
+        (0x4620_0087, 0x7ff8_0000_0000_0123, 0x800, 0x0001_0000),
+    ] {
+        let words = sign_program(word, 0x0180_4005 | enable);
+        let mut machine = load(&words, [operand, SENTINEL]);
+        let before = words.len() as u64 - 3;
+        assert_eq!(run(&mut machine, None, before).retired, before);
+        let saved = machine.observe_cpu();
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::FloatingPointExceptionDelivered,
+                retired: 0
+            },
+            "word {word:08x}, operand {operand:016x}"
+        );
+        assert_eq!(machine.observe_cpu().pc, VECTOR);
+        assert_eq!(machine.observe_cpu().time, saved.time);
+        assert_eq!(run(&mut machine, None, 4).retired, 4);
+        let cpu = machine.observe_cpu();
+        assert_eq!(
+            cpu.register(5),
+            Some(u64::from(0x0180_0005 | enable | cause))
+        );
+        assert_eq!(cpu.register(6), Some(0x3c));
+        assert_eq!(cpu.register(7), Some(saved.pc.0));
+        assert_eq!(cpu.register(9), Some(SENTINEL));
+    }
+}
+
+#[test]
+fn fr_clear_sign_instructions_read_even_source_and_write_exact_destination() {
+    // Pinned UpperBitsOf32BitOperationHalf and the double mode case read
+    // odd names after changing back to full width.
+    let words = [
+        PREPARE.as_slice(),
+        &[
+            0x44a2_0800, // dmtc1 v0, f1
+            0x44a2_2000, // dmtc1 v0, f4
+            0x44a2_3000, // dmtc1 v0, f6
+            0x3c04_2000, // lui a0, $2000 (CU1, FR clear)
+            0x4084_6000, // mtc0 a0, Status
+            0,
+            0,
+            0x4600_0945, // abs.s f5, f1
+            0x4620_09c7, // neg.d f7, f1
+            0x3c04_2400, // lui a0, $2400 (CU1 and FR)
+            0x4084_6000, // mtc0 a0, Status
+            0,
+            0,
+            0x4424_2000, // dmfc1 a0, f4
+            0x4425_2800, // dmfc1 a1, f5
+            0x4426_3000, // dmfc1 a2, f6
+            0x4427_3800, // dmfc1 a3, f7
+        ],
+    ]
+    .concat();
+    let mut machine = load(&words, [0xbff0_0000_bf80_0000, 0x4010_0000_4080_0000]);
+    assert_eq!(
+        run(&mut machine, None, words.len() as u64).retired,
+        words.len() as u64
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(4), Some(0x4010_0000_4080_0000));
+    assert_eq!(cpu.register(5), Some(0x3f80_0000));
+    assert_eq!(cpu.register(6), Some(0x4010_0000_4080_0000));
+    assert_eq!(cpu.register(7), Some(0x3ff0_0000_bf80_0000));
 }
