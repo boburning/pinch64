@@ -155,9 +155,9 @@ impl Machine {
     }
 
     /// Inspect bytes in the implemented physical RAM window without a CPU access.
+    /// The requested bytes must occupy a contiguous range of backing memory.
     pub fn observe_bytes(&self, address: PhysicalAddress, length: usize) -> Option<&[u8]> {
-        self.ram
-            .get(Self::ram_range(self.ram.len(), address, length)?)
+        self.ram.get(self.rdram_range(address, length)?)
     }
 
     /// Inspect an aligned big-endian physical word without advancing guest time.
@@ -167,6 +167,22 @@ impl Machine {
         }
         let bytes = self.observe_bytes(address, 4)?;
         Some(u32::from_be_bytes(bytes.try_into().ok()?))
+    }
+
+    pub(crate) fn rdram_map(&self) -> crate::ri::RdramMap {
+        self.ri
+            .as_ref()
+            .map_or(crate::ri::RdramMap::Linear(self.ram.len()), |ri| {
+                ri.memory_map(self.ram.len())
+            })
+    }
+
+    pub(crate) fn rdram_range(
+        &self,
+        address: PhysicalAddress,
+        length: usize,
+    ) -> Option<std::ops::Range<usize>> {
+        self.rdram_map().range(address, length)
     }
 
     pub(crate) fn ram_range(

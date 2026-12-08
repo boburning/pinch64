@@ -4,13 +4,14 @@ mod controller_pak;
 mod eeprom;
 mod joybus;
 
-use crate::{GuestTime, PhysicalAddress};
+use crate::{GuestTime, PhysicalAddress, ri::RdramMap};
 pub(crate) use controller_pak::CONTROLLER_PAK_BYTES;
 use controller_pak::ControllerPak;
 use eeprom::Eeprom;
 
 const PIF_RAM_ADDRESS: u32 = 0x1fc0_07c0;
 const PIF_BYTES: usize = 64;
+const RDRAM_BEAT_BYTES: usize = 8;
 const CONFIGURE_JOYBUS: u8 = 1;
 const TERMINATE_BOOT: u8 = 8;
 
@@ -269,7 +270,14 @@ impl Si {
         true
     }
 
-    pub(crate) fn write(&mut self, register: u32, value: u32, time: GuestTime, ram: &[u8]) -> bool {
+    pub(crate) fn write(
+        &mut self,
+        register: u32,
+        value: u32,
+        time: GuestTime,
+        ram: &[u8],
+        layout: RdramMap,
+    ) -> bool {
         if register != 0x18 && self.word_write_pending() {
             return false;
         }
@@ -280,14 +288,22 @@ impl Si {
                     return false;
                 };
                 let start = self.dram as usize;
-                if self.pending.is_some() || !start.is_multiple_of(8) {
+                if self.pending.is_some()
+                    || !start.is_multiple_of(RDRAM_BEAT_BYTES)
+                    || !layout.covers(self.dram, self.dram + PIF_BYTES as u32)
+                {
                     return false;
                 }
-                let Some(window) = ram.get(start..start + PIF_BYTES) else {
-                    return false;
-                };
                 self.pending = if register == 0x10 {
-                    let bytes: [u8; PIF_BYTES] = window.try_into().expect("PIF window length");
+                    let mut bytes = [0; PIF_BYTES];
+                    let (beats, _) = bytes.as_chunks_mut::<RDRAM_BEAT_BYTES>();
+                    for (index, beat) in beats.iter_mut().enumerate() {
+                        let address = PhysicalAddress((start + index * RDRAM_BEAT_BYTES) as u32);
+                        let range = layout
+                            .range(address, RDRAM_BEAT_BYTES)
+                            .expect("covered SI source beat");
+                        beat.copy_from_slice(&ram[range]);
+                    }
                     let command = bytes[PIF_BYTES - 1];
                     let supported = match &self.joybus {
                         Joybus::Diagnostic => {
@@ -329,7 +345,7 @@ impl Si {
         true
     }
 
-    pub(crate) fn advance(&mut self, time: GuestTime, ram: &mut [u8]) {
+    pub(crate) fn advance(&mut self, time: GuestTime, ram: &mut [u8], layout: RdramMap) {
         if let Joybus::Cartridge(cartridge) = &mut self.joybus {
             if let Some(eeprom) = &mut cartridge.eeprom {
                 eeprom.advance(time);
@@ -356,7 +372,13 @@ impl Si {
         {
             let mut transfer = self.pending.take().expect("due SI DMA");
             if let Some(start) = transfer.rdram_destination {
-                ram[start..start + PIF_BYTES].copy_from_slice(&transfer.bytes);
+                let (beats, _) = transfer.bytes.as_chunks::<RDRAM_BEAT_BYTES>();
+                for (index, beat) in beats.iter().enumerate() {
+                    let address = PhysicalAddress((start + index * RDRAM_BEAT_BYTES) as u32);
+                    if let Some(range) = layout.range(address, RDRAM_BEAT_BYTES) {
+                        ram[range].copy_from_slice(beat);
+                    }
+                }
                 self.dram = (start + PIF_BYTES - 4) as u32;
             } else {
                 if let Joybus::Cartridge(cartridge) = &mut self.joybus {
@@ -556,20 +578,21 @@ impl Si {
 
 #[cfg(test)]
 mod tests {
-    use super::{GuestTime, Si};
+    use super::{GuestTime, RdramMap, Si};
     use crate::m1::codec::Reader;
 
     #[test]
     fn pending_read_requires_the_issued_sample_and_programmed_destination() {
         let mut ram = vec![0; 128];
+        let layout = RdramMap::Linear(ram.len());
         ram[..3].copy_from_slice(&[1, 4, 1]);
         ram[7] = 0xfe;
         ram[63] = 1;
         let mut si = Si::default();
-        assert!(si.write(0x10, 0x7c0, GuestTime::from_retired(0), &ram));
-        si.advance(GuestTime::from_retired(2), &mut ram);
-        assert!(si.write(0, 64, GuestTime::from_retired(3), &ram));
-        assert!(si.write(0x04, 0x7c0, GuestTime::from_retired(4), &ram));
+        assert!(si.write(0x10, 0x7c0, GuestTime::from_retired(0), &ram, layout));
+        si.advance(GuestTime::from_retired(2), &mut ram, layout);
+        assert!(si.write(0, 64, GuestTime::from_retired(3), &ram, layout));
+        assert!(si.write(0x04, 0x7c0, GuestTime::from_retired(4), &ram, layout));
         let time = GuestTime::from_retired(5);
         let can_decode = |state: &Si| {
             let mut bytes = Vec::new();

@@ -341,8 +341,9 @@ impl Machine {
         if record.at != self.cpu.time {
             return Err(TestWriteError::WrongTime);
         }
-        let range =
-            Self::ram_range(self.ram.len(), record.address, 1).ok_or(TestWriteError::OutsideRam)?;
+        let range = self
+            .rdram_range(record.address, 1)
+            .ok_or(TestWriteError::OutsideRam)?;
         self.ram[range.start] = record.value;
         Ok(())
     }

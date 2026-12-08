@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{PhysicalAddress, VirtualAddress};
+use crate::{PhysicalAddress, VirtualAddress, ri::RdramMap};
 use sha2::{Digest, Sha256};
-use std::ops::Range;
 
 pub(crate) const LINE_BYTES: usize = 16;
 const LINE_COUNT: usize = 8 * 1024 / LINE_BYTES;
@@ -26,10 +25,12 @@ impl DataLine {
         self.valid && self.tag == physical.0 >> 12
     }
 
-    fn write_back(&self, index: usize, ram: &mut [u8]) {
-        if self.valid && self.dirty {
-            let start = backing_address(index, self.tag).0 as usize;
-            ram[start..start + LINE_BYTES].copy_from_slice(&self.data);
+    fn write_back(&self, index: usize, ram: &mut [u8], layout: RdramMap) {
+        if self.valid
+            && self.dirty
+            && let Some(range) = layout.range(backing_address(index, self.tag), LINE_BYTES)
+        {
+            ram[range].copy_from_slice(&self.data);
         }
     }
 
@@ -77,13 +78,15 @@ impl DataCache {
         &mut self,
         address: VirtualAddress,
         physical: PhysicalAddress,
-        fill_range: Range<usize>,
         ram: &mut [u8],
-    ) -> &mut DataLine {
+        layout: RdramMap,
+    ) -> Option<&mut DataLine> {
         let index = Self::index(address);
         let line = &mut self.lines[index];
         if !line.matches(physical) {
-            line.write_back(index, ram);
+            let physical_line = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
+            let fill_range = layout.range(physical_line, LINE_BYTES)?;
+            line.write_back(index, ram, layout);
             *line = DataLine {
                 valid: true,
                 dirty: false,
@@ -93,7 +96,7 @@ impl DataCache {
                     .expect("checked data cache range"),
             };
         }
-        line
+        Some(line)
     }
 
     pub(crate) fn create_dirty_exclusive(
@@ -101,11 +104,12 @@ impl DataCache {
         address: VirtualAddress,
         physical: PhysicalAddress,
         ram: &mut [u8],
+        layout: RdramMap,
     ) {
         let index = Self::index(address);
         let line = &mut self.lines[index];
         if !line.matches(physical) {
-            line.write_back(index, ram);
+            line.write_back(index, ram, layout);
             line.valid = true;
             line.dirty = false;
             line.tag = physical.0 >> 12;
@@ -117,11 +121,12 @@ impl DataCache {
         address: VirtualAddress,
         physical: PhysicalAddress,
         ram: &mut [u8],
+        layout: RdramMap,
     ) {
         let index = Self::index(address);
         let line = &mut self.lines[index];
         if line.valid {
-            line.write_back(index, ram);
+            line.write_back(index, ram, layout);
             line.valid = false;
             line.tag = physical.0 >> 12;
         }
@@ -134,12 +139,13 @@ impl DataCache {
         write_back: bool,
         invalidate: bool,
         ram: &mut [u8],
+        layout: RdramMap,
     ) {
         let index = Self::index(address);
         let line = &mut self.lines[index];
         if line.matches(physical) {
             if write_back {
-                line.write_back(index, ram);
+                line.write_back(index, ram, layout);
             }
             if invalidate {
                 line.valid = false;

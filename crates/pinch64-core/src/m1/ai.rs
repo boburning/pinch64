@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::PhysicalAddress;
+use crate::{PhysicalAddress, ri::RdramMap};
 
 use super::{NTSC_VIDEO_HZ, cpu_ticks, cpu_ticks_at};
 
@@ -89,11 +89,11 @@ impl Ai {
         }
     }
 
-    pub(crate) fn write(&mut self, register: u32, value: u32, tick: u64, ram_bytes: usize) -> bool {
+    pub(crate) fn write(&mut self, register: u32, value: u32, tick: u64, layout: RdramMap) -> bool {
         match register {
             0 | 4 if self.full() => (),
             0 => self.dram = value & 0x00ff_fff8,
-            4 => return self.queue_transfer((value as usize) & MAX_DMA_BYTES, tick, ram_bytes),
+            4 => return self.queue_transfer((value as usize) & MAX_DMA_BYTES, tick, layout),
             8 => return self.set_enabled(value & 1 != 0, tick),
             0x0c => {
                 if let Some(fifo) = &mut self.cartridge {
@@ -129,7 +129,7 @@ impl Ai {
         true
     }
 
-    fn queue_transfer(&mut self, bytes: usize, tick: u64, ram_bytes: usize) -> bool {
+    fn queue_transfer(&mut self, bytes: usize, tick: u64, layout: RdramMap) -> bool {
         if bytes == 0 {
             return self.cartridge.is_none();
         }
@@ -143,7 +143,7 @@ impl Ai {
         });
         let start = (self.dram as usize + usize::from(carry) * CARRY_PAGE_BYTES) & 0x00ff_ffff;
         let end = start + bytes;
-        if end > ram_bytes {
+        if !layout.covers(start as u32, end as u32) {
             return false;
         }
         if let Some(fifo) = &mut self.cartridge {
@@ -163,7 +163,7 @@ impl Ai {
         true
     }
 
-    pub(crate) fn advance(&mut self, tick: u64, ram: &[u8]) {
+    pub(crate) fn advance(&mut self, tick: u64, ram: &[u8], layout: RdramMap) {
         if !self.enabled {
             return;
         }
@@ -182,7 +182,9 @@ impl Ai {
         if u128::from(tick - dma.start_tick) < next {
             return;
         }
-        let bytes = &ram[dma.next_address..dma.next_address + 4];
+        let bytes = layout
+            .range(PhysicalAddress(dma.next_address as u32), 4)
+            .map_or(&[0; 4][..], |range| &ram[range]);
         let left = i16::from_be_bytes([bytes[0], bytes[1]]);
         let right = i16::from_be_bytes([bytes[2], bytes[3]]);
         let batch = self.output.get_or_insert_with(|| AudioBatch {
@@ -360,29 +362,30 @@ impl Ai {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ai, MAX_DMA_BYTES};
+    use super::{Ai, MAX_DMA_BYTES, RdramMap};
 
     #[test]
     fn draining_does_not_change_dma_or_register_behavior() {
         let ram = vec![0; MAX_DMA_BYTES];
+        let layout = RdramMap::Linear(ram.len());
         let mut retained = Ai::default();
-        assert!(retained.write(8, 1, 0, ram.len()));
-        assert!(retained.write(4, MAX_DMA_BYTES as u32, 0, ram.len()));
+        assert!(retained.write(8, 1, 0, layout));
+        assert!(retained.write(4, MAX_DMA_BYTES as u32, 0, layout));
         let mut tick = 1;
         while retained.transfer.is_some() {
-            retained.advance(tick, &ram);
+            retained.advance(tick, &ram, layout);
             tick += 1;
         }
         let mut drained = retained.clone();
         assert!(!drained.take_output().unwrap().incomplete);
 
         for ai in [&mut retained, &mut drained] {
-            assert!(ai.write(0x10, 1, tick, ram.len()));
-            assert!(ai.write(4, 8, tick, ram.len()));
+            assert!(ai.write(0x10, 1, tick, layout));
+            assert!(ai.write(4, 8, tick, layout));
         }
         for next in tick + 1..tick + 12 {
-            retained.advance(next, &ram);
-            drained.advance(next, &ram);
+            retained.advance(next, &ram, layout);
+            drained.advance(next, &ram, layout);
             assert_eq!(retained.read(0x0c), drained.read(0x0c));
             assert_eq!(retained.read(4), drained.read(4));
         }

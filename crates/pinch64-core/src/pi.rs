@@ -5,6 +5,7 @@ use crate::{
     cartridge::{LINEAR_SRAM_BYTES, ParallelSave, SRAM_BYTES},
     flash::Flash,
     machine::RDRAM_ROW_BYTES,
+    ri::RdramMap,
 };
 use sha2::{Digest, Sha256};
 use std::ops::Range;
@@ -247,7 +248,7 @@ impl Pi {
         physical: PhysicalAddress,
         word: u32,
         time: GuestTime,
-        ram_bytes: usize,
+        layout: RdramMap,
         cartridge: &CartridgeImage,
         save: Option<&ParallelSave>,
     ) -> bool {
@@ -322,8 +323,7 @@ impl Pi {
                 };
                 let aligned_save = self.dram.is_multiple_of(8) && length.is_multiple_of(2);
                 if (!matches!(kind, DmaKind::RomToRdram | DmaKind::OpenBusToRdram) && !aligned_save)
-                    || self.dram as usize >= ram_bytes
-                    || buffer.destination_end(self.dram, length) as usize > ram_bytes
+                    || !layout.covers(self.dram, buffer.destination_end(self.dram, length))
                     || !valid_cartridge_range
                 {
                     return false;
@@ -362,6 +362,7 @@ impl Pi {
         ram: &mut [u8],
         cartridge: &CartridgeImage,
         mut save: Option<&mut ParallelSave>,
+        layout: RdramMap,
     ) {
         if let Some(ParallelSave::Flash(flash)) = save.as_deref_mut() {
             flash.advance(time);
@@ -378,9 +379,11 @@ impl Pi {
             return;
         }
 
-        let start = self.dram as usize;
         let length = transfer.buffer.published as usize;
-        let ram_bytes = &mut ram[start..start + length];
+        let mut unmapped = [0; BUFFER_BYTES as usize];
+        let ram_bytes = layout
+            .range(PhysicalAddress(self.dram), length)
+            .map_or(&mut unmapped[..length], |range| &mut ram[range]);
         match (transfer.kind, save) {
             (DmaKind::RomToRdram, _) => {
                 let bytes = cartridge

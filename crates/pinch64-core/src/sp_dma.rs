@@ -106,7 +106,12 @@ impl SpDma {
         });
     }
 
-    pub(crate) fn advance(&mut self, memory: &mut SpLocalMemory, dram: &mut [u8]) {
+    pub(crate) fn advance(
+        &mut self,
+        memory: &mut SpLocalMemory,
+        dram: &mut [u8],
+        layout: crate::ri::RdramMap,
+    ) {
         let Some(active) = &mut self.active else {
             return;
         };
@@ -116,8 +121,12 @@ impl SpDma {
         }
         active.ticks_to_beat = BEAT_TICKS;
         let sp = memory.dma_beat(self.current.sp);
-        let address = self.current.dram as usize;
-        let physical = dram.get_mut(address..address + BEAT_BYTES as usize);
+        let physical = layout
+            .range(
+                crate::PhysicalAddress(self.current.dram),
+                BEAT_BYTES as usize,
+            )
+            .map(|range| &mut dram[range]);
         match (active.direction, physical) {
             (Direction::ToSp, Some(physical)) => sp.copy_from_slice(physical),
             (Direction::ToSp, None) => sp.fill(0),
