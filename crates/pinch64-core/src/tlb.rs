@@ -22,7 +22,7 @@ pub(crate) struct TranslatedAddress {
 pub(crate) enum Translation {
     Mapped(TranslatedAddress),
     Fault(TlbFault),
-    Uncovered,
+    MultipleMatches,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -182,7 +182,7 @@ impl Tlb {
             });
         let first = matches.next();
         if matches.next().is_some() {
-            return Err(()); // Multiple-match shutdown is outside the direct profile.
+            return Err(());
         }
         Ok(first)
     }
@@ -192,7 +192,7 @@ impl Tlb {
         let entry = match self.lookup(tag) {
             Ok(Some((_, entry))) => entry,
             Ok(None) => return Translation::Fault(TlbFault::Miss),
-            Err(()) => return Translation::Uncovered,
+            Err(()) => return Translation::MultipleMatches,
         };
         let page_size = (entry.page_mask | 0x1fff).div_ceil(2);
         let virtual_word = address.0 as u32;

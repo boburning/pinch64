@@ -122,6 +122,10 @@ pub enum ExecutionExit {
         access: Access,
         fault: TlbFault,
     },
+    /// Multiple TLB matches halted the CPU without retiring the instruction.
+    /// A reset event such as the supplied-ROM NMI or restoration of a running
+    /// snapshot releases the halt.
+    TlbShutdown,
     /// Optimized coverage was unavailable at the canonical PC.
     UnknownTarget,
     /// A backend rejected an assumption before any effect of the next instruction.

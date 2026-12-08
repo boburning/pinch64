@@ -205,6 +205,7 @@ pub fn classify_exit(exit: ExecutionExit) -> Outcome {
         | ExecutionExit::AddressErrorDelivered { .. }
         | ExecutionExit::WatchpointDelivered { .. }
         | ExecutionExit::TlbFaultDelivered { .. }
+        | ExecutionExit::TlbShutdown
         | ExecutionExit::SoftwareExceptionDelivered { .. }
         | ExecutionExit::ReservedInstructionDelivered { .. }
         | ExecutionExit::InterruptDelivered
@@ -274,6 +275,7 @@ fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
             "tlb_fault_delivered",
             Some(format!("{fault:?}, {access:?} at {}", hex64(address.0))),
         ),
+        ExecutionExit::TlbShutdown => ("tlb_shutdown", None),
         ExecutionExit::UnknownTarget => ("unknown_target", None),
         ExecutionExit::RejectedAssumption => ("rejected_assumption", None),
     }
@@ -486,6 +488,7 @@ impl Execution {
                     | ExecutionExit::Cop2UnusableDelivered
                     | ExecutionExit::FloatingPointExceptionDelivered
                     | ExecutionExit::TlbFaultDelivered { .. }
+                    | ExecutionExit::TlbShutdown
                     | ExecutionExit::SoftwareExceptionDelivered { .. }
                     | ExecutionExit::ReservedInstructionDelivered { .. }
                     | ExecutionExit::UnsupportedInstruction { .. }
