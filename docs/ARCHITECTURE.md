@@ -1942,8 +1942,9 @@ Reference execution, executable IR, demand JIT and any future cached/precompiled
 
 The executable CPU IR lowers LUI, logical operations and signed and unsigned
 less-than comparisons. The latter two groups use full-width operands. On
-COP0-enabled profiles it also lowers ADDIU, ADDU, SUBU and word shifts, using
-the qualified VR4300 result width and shift rules. The IR folds constant
+COP0-enabled profiles it also lowers checked ADDI, ADD and SUB, wrapping
+ADDIU, ADDU and SUBU, and the word shifts. Checked results go through the
+common precise overflow path. The IR folds constant
 operands and simplifies logical identities and repeated inputs.
 
 Equality and signed-zero branches, including their covered likely and link

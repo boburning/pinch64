@@ -5,7 +5,7 @@ use crate::cop0::{Cop0, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
-use crate::integer_ir::{IntegerEffect, IntegerOp, LoadWidth};
+use crate::integer_ir::{CheckedWord, IntegerEffect, IntegerOp, LoadWidth};
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
@@ -129,6 +129,9 @@ impl Machine {
             used_ir = true;
             match op.execute(&mut self.cpu.gpr) {
                 IntegerEffect::Sequential => Ok(InstructionFlow::Sequential),
+                IntegerEffect::CheckedWord { output, value } => {
+                    Ok(self.write_arithmetic_result(output, value))
+                }
                 IntegerEffect::Branch {
                     taken,
                     likely,
@@ -307,9 +310,7 @@ impl Machine {
                 return self.conditional_branch(base as i64 > 0, false, signed, unsupported);
             }
             0x08 if self.cop0.is_some() => {
-                let value = (base as i32)
-                    .checked_add(i32::from(immediate as i16))
-                    .map(|result| result as i64 as u64);
+                let value = CheckedWord::Add.evaluate(base, signed as u64);
                 return Ok(self.write_arithmetic_result(rt, value));
             }
             0x09 if self.cop0.is_some() || word_operand(base).is_some() => {
@@ -944,16 +945,12 @@ impl Machine {
             0x16 if shift == 0 => right >> doubleword_count,
             0x17 if shift == 0 => ((right as i64) >> doubleword_count) as u64,
             0x20 | 0x22 if shift == 0 && self.cop0.is_some() => {
-                let left = left as i32;
-                let right = right as i32;
-                let value = if funct == 0x20 {
-                    left.checked_add(right)
+                let operation = if funct == 0x20 {
+                    CheckedWord::Add
                 } else {
-                    left.checked_sub(right)
+                    CheckedWord::Subtract
                 };
-                return Ok(
-                    self.write_arithmetic_result(rd, value.map(|result| result as i64 as u64))
-                );
+                return Ok(self.write_arithmetic_result(rd, operation.evaluate(left, right)));
             }
             0x21 if shift == 0
                 && (self.cop0.is_some()

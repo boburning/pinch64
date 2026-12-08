@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    Access, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+    Access, ExecutionExit, IntegerIrReport, Machine, PhysicalAddress, RunReport, RunRequest,
+    VirtualAddress,
 };
 
 const ENTRY: u64 = 0xffff_ffff_a000_1000;
@@ -60,6 +61,14 @@ fn run(machine: &mut Machine, instruction_budget: u64) -> RunReport {
     })
 }
 
+fn run_ir(machine: &mut Machine, instruction_budget: u64) -> IntegerIrReport {
+    machine.run_integer_ir(RunRequest {
+        instruction_budget,
+        stop_at: None,
+        event_at: None,
+    })
+}
+
 fn assert_registers(machine: &Machine, expected: [u64; 5]) {
     assert_eq!(
         std::array::from_fn(|i| machine.observe_cpu().register(i as u8 + 2).unwrap()),
@@ -85,14 +94,22 @@ fn signed_arithmetic_overflow_preserves_destination_and_does_not_retire() {
         let mut machine = load(&program, &READ_COP0, left, right);
         assert_eq!(run(&mut machine, 4).retired, 4);
         let before = machine.observe_cpu();
+        let mut ir = Machine::new(VirtualAddress(0));
+        ir.restore(&machine.snapshot());
+        let expected = RunReport {
+            exit: ExecutionExit::ArithmeticOverflowDelivered,
+            retired: 0,
+        };
+        assert_eq!(run(&mut machine, 16), expected, "word {word:08x}");
         assert_eq!(
-            run(&mut machine, 16),
-            RunReport {
-                exit: ExecutionExit::ArithmeticOverflowDelivered,
-                retired: 0,
+            run_ir(&mut ir, 16),
+            IntegerIrReport {
+                run: expected,
+                ir_retired: 0
             },
             "word {word:08x}"
         );
+        assert_eq!(ir.state_digest(), machine.state_digest());
         let vector = machine.observe_cpu();
         assert_eq!(vector.pc, VirtualAddress(VECTOR), "word {word:08x}");
         assert_eq!(vector.time, before.time);
@@ -199,21 +216,34 @@ fn overflow_in_a_delay_slot_records_the_branch_and_eret_resumes_as_directed() {
     let mut machine = load(&program, &handler, WORD_MAX, 1);
     assert_eq!(run(&mut machine, 5).retired, 5);
     let slot = machine.snapshot();
+    let mut mixed = Machine::new(VirtualAddress(0));
     for _ in 0..2 {
+        mixed.restore(&slot);
+        let fault = RunReport {
+            exit: ExecutionExit::ArithmeticOverflowDelivered,
+            retired: 0,
+        };
+        assert_eq!(run(&mut machine, 16), fault);
         assert_eq!(
-            run(&mut machine, 16),
-            RunReport {
-                exit: ExecutionExit::ArithmeticOverflowDelivered,
-                retired: 0
+            run_ir(&mut mixed, 16),
+            IntegerIrReport {
+                run: fault,
+                ir_retired: 0
             }
         );
+        assert_eq!(mixed.state_digest(), machine.state_digest());
         assert_eq!(machine.observe_cpu().delay_slot, None);
+
         assert_eq!(run(&mut machine, 9).retired, 9);
-        assert_registers(&machine, [42, 0xffff_ffff_8000_0030, ENTRY + 16, 2, 0]);
-        assert_eq!(machine.observe_cpu().pc, VirtualAddress(ENTRY + 24));
-        assert_eq!(machine.observe_cpu().register(7), Some(0));
+        assert_eq!(run_ir(&mut mixed, 9).run.retired, 9);
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        assert_registers(&mixed, [42, 0xffff_ffff_8000_0030, ENTRY + 16, 2, 0]);
+        assert_eq!(mixed.observe_cpu().pc, VirtualAddress(ENTRY + 24));
+        assert_eq!(mixed.observe_cpu().register(7), Some(0));
         assert_eq!(run(&mut machine, 1).retired, 1);
-        assert_eq!(machine.observe_cpu().register(7), Some(42));
+        assert_eq!(run_ir(&mut mixed, 1).run.retired, 1);
+        assert_eq!(mixed.observe_cpu().register(7), Some(42));
+        assert_eq!(mixed.state_digest(), machine.state_digest());
         machine.restore(&slot);
     }
 }
@@ -239,15 +269,19 @@ fn noncanonical_word_inputs_use_the_low_words_of_both_operands() {
     ] {
         let program = [SET_UP.as_slice(), &[word]].concat();
         let mut machine = load(&program, &READ_COP0, left, right);
-        assert_eq!(
-            run(&mut machine, 5),
-            RunReport {
-                exit: ExecutionExit::BudgetExhausted,
-                retired: 5,
-            },
-            "word {word:08x}"
-        );
-        assert_eq!(machine.observe_cpu().register(2), Some(expected));
+        assert_eq!(run(&mut machine, 4).retired, 4);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let expected_run = RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 1,
+        };
+        assert_eq!(run(&mut machine, 1), expected_run, "word {word:08x}");
+        let accelerated = run_ir(&mut mixed, 1);
+        assert_eq!(accelerated.run, expected_run, "word {word:08x}");
+        assert_eq!(mixed.observe_cpu().register(2), Some(expected));
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        assert_eq!(accelerated.ir_retired, 1, "word {word:08x}");
     }
 }
 
@@ -256,6 +290,8 @@ fn legacy_arithmetic_keeps_the_before_effect_exit() {
     let entry = VirtualAddress(ENTRY);
     for (word, left) in [
         (ADD, WORD_MAX),
+        (ADDI, WORD_MAX),
+        (SUB, WORD_MIN),
         (ADDIU, 0x0000_0000_8000_0000),
         (ADDU, 0x0000_0000_8000_0000),
     ] {
@@ -272,6 +308,16 @@ fn legacy_arithmetic_keeps_the_before_effect_exit() {
                 RunReport {
                     exit: ExecutionExit::UnsupportedInstruction { word },
                     retired: 0,
+                }
+            );
+            assert_eq!(
+                run_ir(&mut machine, 1),
+                IntegerIrReport {
+                    run: RunReport {
+                        exit: ExecutionExit::UnsupportedInstruction { word },
+                        retired: 0,
+                    },
+                    ir_retired: 0,
                 }
             );
             assert_eq!(machine.state_digest(), digest);
