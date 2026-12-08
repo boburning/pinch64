@@ -1,8 +1,8 @@
 # Documentation
 
-Pinch64 is establishing the M0 headless workspace. The development guide
-describes the available build. The plan and architecture record approved scope
-and development contracts.
+Use this index to find Pinch64's accepted contracts, current development
+commands, and evidence requirements. The project's live delivery status is
+tracked in GitHub.
 
 | Document | Purpose |
 | --- | --- |
