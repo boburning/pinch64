@@ -17,7 +17,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 # Keep Required present on every PR; do not path-filter the entire workflow.
-# Use standard public-repository runners. No caches or artifact uploads are needed.
+# Use standard public-repository runners. Only main saves the dependency cache; no
+# artifacts are uploaded.
 # The checks and their order are described in docs/DEVELOPMENT.md#ci-and-merge-contract.
 jobs:
   required:
@@ -101,6 +102,12 @@ jobs:
           dpkg-query -W libvulkan1 mesa-vulkan-drivers
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
+      - name: Restore the Cargo dependency cache
+        # Dependencies only (including SDL's CMake build); workspace crates always
+        # rebuild. PRs restore main's cache and never save their own.
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
       - name: Lint the workspace

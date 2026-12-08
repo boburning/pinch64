@@ -594,7 +594,10 @@ and manual dispatch. In order, it:
    at the version pinned in `ci.yml`, on Node 24. A PR runs it only when it
    changes `renovate.json` or `ci.yml`; every other event runs it;
 3. installs the SDL build inputs and the Vulkan loader with Mesa lavapipe in one
-   APT pass, then the pinned Rust toolchain;
+   APT pass, then the pinned Rust toolchain, and restores the Cargo dependency
+   cache (`Swatinem/rust-cache`). The cache holds compiled dependencies, including
+   SDL, keyed by `Cargo.lock`, toolchain and Cargo environment. Workspace crates
+   always rebuild. Only `main` runs save it; PRs restore it;
 4. runs `cargo fmt --check`, workspace Clippy with `-D warnings`, and the headless
    build;
 5. runs the workspace tests, then the `pinch64-rdp` fixtures with imported and with
