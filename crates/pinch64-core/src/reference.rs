@@ -2,7 +2,7 @@
 
 use crate::cartridge::{CartridgeImage, ParallelSave};
 use crate::cop0::{Cop0, Cop0Move, OperatingMode};
-use crate::cop1::{BinaryOperation, Cop1};
+use crate::cop1::{Cop1, Cop1Binary};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
 use crate::integer_ir::HiLoOperation;
@@ -174,6 +174,14 @@ impl Machine {
                     .map(|()| InstructionFlow::Sequential),
                 IntegerEffect::MoveCop0 { gpr, transfer } => {
                     self.execute_cop0_move(instruction, gpr, transfer)
+                }
+                IntegerEffect::Cop1Binary(operation) => {
+                    let full = self
+                        .cop0
+                        .as_ref()
+                        .expect("COP1 operations require COP0")
+                        .full_fpr_width();
+                    Ok(self.execute_cop1_binary(operation, full))
                 }
                 IntegerEffect::HiLo {
                     operation,
@@ -637,6 +645,14 @@ impl Machine {
         Ok(InstructionFlow::Sequential)
     }
 
+    fn execute_cop1_binary(&mut self, operation: Cop1Binary, full: bool) -> InstructionFlow {
+        if operation.execute(&mut self.cop1, full) {
+            Self::floating_point_exception()
+        } else {
+            InstructionFlow::Sequential
+        }
+    }
+
     fn cop1_instruction(
         &mut self,
         instruction: u32,
@@ -645,6 +661,9 @@ impl Machine {
         full: bool,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
+        if let Some(operation) = Cop1Binary::decode(instruction) {
+            return Ok(self.execute_cop1_binary(operation, full));
+        }
         let fs = ((instruction >> 11) & 31) as usize;
         match instruction & 0xffe0_07ff {
             0x4400_0000 => self.write_register(rt, sign_extend_word(self.cop1.read_word(fs, full))),
@@ -733,22 +752,6 @@ impl Machine {
                 if self
                     .cop1
                     .convert_precision(fd, fs, full, source_single, destination_single)
-                {
-                    return Ok(Self::floating_point_exception());
-                }
-            }
-            _ if matches!(instruction & 0xffe0_003c, 0x4600_0000 | 0x4620_0000) => {
-                let fd = ((instruction >> 6) & 31) as usize;
-                let single = instruction & 0x0020_0000 == 0;
-                let operation = match instruction & 3 {
-                    0 => BinaryOperation::Add,
-                    1 => BinaryOperation::Subtract,
-                    2 => BinaryOperation::Multiply,
-                    _ => BinaryOperation::Divide,
-                };
-                if self
-                    .cop1
-                    .binary_operation(fd, fs, rt, full, single, operation)
                 {
                     return Ok(Self::floating_point_exception());
                 }

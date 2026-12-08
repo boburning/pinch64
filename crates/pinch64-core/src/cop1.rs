@@ -13,8 +13,50 @@ pub(crate) struct Cop1 {
     fcsr: u32,
 }
 
+pub(crate) struct Cop1Binary {
+    destination: usize,
+    left: usize,
+    right: usize,
+    single: bool,
+    operation: BinaryOperation,
+}
+
+impl Cop1Binary {
+    pub(crate) fn decode(instruction: u32) -> Option<Self> {
+        let single = match instruction & 0xffe0_003c {
+            0x4600_0000 => true,
+            0x4620_0000 => false,
+            _ => return None,
+        };
+        let operation = match instruction & 3 {
+            0 => BinaryOperation::Add,
+            1 => BinaryOperation::Subtract,
+            2 => BinaryOperation::Multiply,
+            _ => BinaryOperation::Divide,
+        };
+        Some(Self {
+            destination: ((instruction >> 6) & 31) as usize,
+            left: ((instruction >> 11) & 31) as usize,
+            right: ((instruction >> 16) & 31) as usize,
+            single,
+            operation,
+        })
+    }
+
+    pub(crate) fn execute(self, cop1: &mut Cop1, full: bool) -> bool {
+        cop1.binary_operation(
+            self.destination,
+            self.left,
+            self.right,
+            full,
+            self.single,
+            self.operation,
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
-pub(crate) enum BinaryOperation {
+enum BinaryOperation {
     Add,
     Subtract,
     Multiply,
@@ -482,7 +524,7 @@ impl Cop1 {
 
     /// Execute an arithmetic operation with guest rounding and exceptions.
     #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
-    pub(crate) fn binary_operation(
+    fn binary_operation(
         &mut self,
         destination: usize,
         fs: usize,
