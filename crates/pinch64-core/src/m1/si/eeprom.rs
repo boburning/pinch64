@@ -6,6 +6,8 @@ use crate::{
 };
 use std::ops::Range;
 
+use super::joybus::RX_TIMEOUT;
+
 const BLOCK_BYTES: usize = 8;
 const WRITE_TICKS: u64 = (crate::m1::CPU_HZ * 6 / 1_000) as u64;
 
@@ -48,10 +50,14 @@ impl Eeprom {
             }
             0x04 => {
                 let block = self.block(packet[3]);
+                let (reply, tail) = packet[4..].split_at_mut(BLOCK_BYTES);
                 if busy == 0 {
-                    packet[4..].copy_from_slice(&self.bytes[Self::range(block)]);
+                    reply.copy_from_slice(&self.bytes[Self::range(block)]);
                 } else {
-                    packet[4..].fill(0xff);
+                    reply.fill(0xff);
+                }
+                if !tail.is_empty() {
+                    packet[1] |= RX_TIMEOUT;
                 }
             }
             0x05 => {

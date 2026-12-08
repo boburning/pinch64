@@ -138,18 +138,22 @@ fn indexed_read_and_probe_use_the_saved_page_mask_and_combined_global_bit() {
             0xfc00_0097,
             0x1800_0000 | lo1,
         );
+        // The CO function ignores bits 24:6 for these operations.
+        let ignored = 0x01ff_ffc0;
+        let install = program.len() - 3;
+        program[install] |= ignored;
         program.extend([mfc0(6, INDEX), mfc0(9, ENTRY_LO0), mfc0(10, ENTRY_LO1)]);
         // Overwrite the staging registers. Probe uses ASID 0x51 and a VPN
         // within the saved 16 KiB page pair, even if PageMask is now zero.
         mtc0(&mut program, PAGE_MASK, 0);
         mtc0(&mut program, ENTRY_LO0, 0);
         mtc0(&mut program, ENTRY_HI, 0x0040_4051);
-        program.extend([0, 0, TLBP, 0, 0, mfc0(7, INDEX)]);
+        program.extend([0, 0, TLBP | ignored, 0, 0, mfc0(7, INDEX)]);
         mtc0(&mut program, INDEX, 31);
         program.extend([
             0,
             0,
-            TLBR,
+            TLBR | ignored,
             0,
             0,
             mfc0(2, ENTRY_LO0),
@@ -159,14 +163,23 @@ fn indexed_read_and_probe_use_the_saved_page_mask_and_combined_global_bit() {
         ]);
         let mut machine = load(&program, &[]);
         let count = program.len() as u64;
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let result = mixed.run_integer_ir(RunRequest {
+            instruction_budget: count,
+            stop_at: None,
+            event_at: None,
+        });
+        assert_eq!(result.run, run(&mut machine, None, count));
         assert_eq!(
-            run(&mut machine, None, count),
+            result.run,
             RunReport {
                 exit: ExecutionExit::BudgetExhausted,
                 retired: count,
             }
         );
-        let cpu = machine.observe_cpu();
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        let cpu = mixed.observe_cpu();
         assert_eq!(cpu.register(6), Some(0xffff_ffff_8000_003f));
         assert_eq!(cpu.register(7), Some(expected));
         assert_eq!(cpu.register(9), Some(0x3c00_0097));
@@ -175,6 +188,7 @@ fn indexed_read_and_probe_use_the_saved_page_mask_and_combined_global_bit() {
         assert_eq!(cpu.register(3), Some(lo1 as u64));
         assert_eq!(cpu.register(4), Some(0x0040_002a));
         assert_eq!(cpu.register(5), Some(0x6000));
+        assert_eq!(result.ir_retired, count);
     }
 }
 
@@ -412,14 +426,24 @@ fn uncovered_indexed_operations_preserve_staged_and_installed_state() {
             setup
         );
         let before = machine.state_digest();
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let result = mixed.run_integer_ir(RunRequest {
+            instruction_budget: 1,
+            stop_at: None,
+            event_at: None,
+        });
+        assert_eq!(result.run, run(&mut machine, None, 1));
         assert_eq!(
-            run(&mut machine, None, 1),
+            result.run,
             RunReport {
                 exit: ExecutionExit::UnsupportedInstruction { word },
                 retired: 0,
             }
         );
+        assert_eq!(result.ir_retired, 0);
         assert_eq!(machine.state_digest(), before);
+        assert_eq!(mixed.state_digest(), before);
     }
 }
 
@@ -532,10 +556,11 @@ fn random_write_uses_the_slot_above_wired_entries_and_the_indexed_install_masks(
     mtc0(&mut program, ENTRY_LO0, 0x3c00_0096);
     mtc0(&mut program, ENTRY_LO1, 0x3c00_00d6);
     mtc0(&mut program, WIRED, 30);
+    let before_write = program.len() as u64 + 2;
     program.extend([
         0,
         mfc0(2, RANDOM),
-        TLBWR,
+        TLBWR | 0x01ff_ffc0,
         0,
         0,
         mfc0(3, INDEX), // TLBWR leaves Index alone.
@@ -556,13 +581,28 @@ fn random_write_uses_the_slot_above_wired_entries_and_the_indexed_install_masks(
     let mut machine = load(&program, &[]);
     let retired = program.len() as u64;
     assert_eq!(
-        run(&mut machine, Some(ENTRY + 4 * retired), retired),
+        run(&mut machine, Some(ENTRY + 4 * before_write), before_write).retired,
+        before_write
+    );
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&machine.snapshot());
+    let remaining = retired - before_write;
+    let end = ENTRY + 4 * retired;
+    let result = mixed.run_integer_ir(RunRequest {
+        instruction_budget: remaining,
+        stop_at: Some(VirtualAddress(end)),
+        event_at: None,
+    });
+    assert_eq!(result.run, run(&mut machine, Some(end), remaining));
+    assert_eq!(
+        result.run,
         RunReport {
             exit: ExecutionExit::ReachedPc,
-            retired
+            retired: remaining
         }
     );
-    let cpu = machine.observe_cpu();
+    assert_eq!(mixed.state_digest(), machine.state_digest());
+    let cpu = mixed.observe_cpu();
     for (register, value) in [
         (2, 31),
         (3, 0),
@@ -573,6 +613,7 @@ fn random_write_uses_the_slot_above_wired_entries_and_the_indexed_install_masks(
     ] {
         assert_eq!(cpu.register(register), Some(value), "GPR {register}");
     }
+    assert_eq!(result.ir_retired, remaining);
 }
 
 #[test]
@@ -738,8 +779,10 @@ fn mapped_conditional_faults_take_priority_with_a_clear_link_bit() {
             run(&mut machine, None, (program.len() - 1) as u64).exit,
             ExecutionExit::BudgetExhausted
         );
+        let checkpoint = machine.snapshot();
+        let reference = run(&mut machine, None, 1);
         assert_eq!(
-            run(&mut machine, None, 1),
+            reference,
             RunReport {
                 exit: ExecutionExit::TlbFaultDelivered {
                     address: VirtualAddress(ODD),
@@ -754,6 +797,15 @@ fn mapped_conditional_faults_take_priority_with_a_clear_link_bit() {
             machine.observe_word(PhysicalAddress(0x3000)),
             Some(0x8142_5364)
         );
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&checkpoint);
+        let report = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(report.run, reference);
+        assert_eq!(mixed.state_digest(), machine.state_digest());
     }
 }
 

@@ -715,6 +715,7 @@ as in the NEC SC/SCD operation descriptions. The pinned ares and Gopher64
 interpreters test the bit first. LLAddr is writable diagnostic state
 independent of LLBit. The direct profile starts both fields at zero,
 and ERET clears LLBit while retaining LLAddr.
+The reference and integer IR paths use the same linked memory effect.
 
 The pinned Nemu test observes SC succeeding to a different physical
 line from LL. NEC leaves this case undefined. The direct profile
@@ -986,6 +987,25 @@ Its PI_CART_ADDR advances by one bus word when the PI is idle. A pending
 ROM store retains its cursor across a read of these open-bus windows.
 Byte and halfword loads use the same PI halfword alignment and CPU lane
 selection as ROM loads. EEPROM uses Joybus independently.
+
+A launch may attach an IS-Viewer 64 development board before the first
+retired instruction when the ROM ends at or before `0x13FF0000`. The board
+answers the PI window `0x13FF0000–0x13FFFFFF` with 64 KiB of RAM, using
+the same PIO write latch, deadline and cursor rules as a ROM store. Each
+completed bus word stores two halfwords, wrapping within the window. A
+halfword written at offset `0x16` is not stored; it sends that many bytes
+from offset `0x20`, stopping at the window end, to a host output stream.
+Snapshots copy the RAM. Restore leaves the text stream unchanged, drained
+or not, so a replay emits its text again; restoring a snapshot taken without
+the board detaches the board and its stream. The core keeps up to 1 MiB of
+undrained text and counts later bytes as dropped.
+DMA to or from the window stops before effects. The protocol follows the
+[pinned nemu64-test writer](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/isviewer.rs)
+and the [pinned ares board](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/isviewer.cpp).
+The model leaves out the ares read-pointer reset at offset `0x04`, which
+ares itself labels a compatibility workaround, and stops a count at the
+window end where ares wraps. Neither choice has hardware evidence. Without the board the
+window keeps its unsupported stop.
 
 PI_WR_LEN can read one unpopulated window into RDRAM. The initial
 physical address supplies the low halfword for the open bus. The PI
@@ -1628,7 +1648,7 @@ vector state, SP status and semaphore, any pending branch, execution clock, SP D
 cursor, progress and queued state, the DPC registers, partial command,
 host command capture, RDP output mode and submission stage, and cartridge SI, AI, VI and save state when present. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v49` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v50` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1662,7 +1682,8 @@ current buffer's fetched and published byte counts (BE u32 each), the start
 retirement coordinate and the cumulative deadline in half CPU ticks
 (BE u64 each). Direction 5 appends its current open-bus latch (BE u16).
 A pending ROM write appends `PIPW` and a zero. A pending SRAM write appends
-`PISW`, a zero and the store's starting physical address (BE u32). Either
+`PISW`, a zero and the store's starting physical address (BE u32). A pending
+IS-Viewer write appends `PIIW`, a zero and the same address. Each
 appends the latched word (BE u32), its start retirement and its duration
 in half CPU ticks (BE u64 each).
 The MI mask
@@ -1699,6 +1720,8 @@ mode, status, encoded erase setup and a pending flag. An erase setup is
 0 when absent, 1 for the chip or 2 plus the sector number. Pending state
 appends the deadline (BE u64) and an operation byte. Operation 0 appends
 the same erase encoding. Operation 1 appends the page number (BE u16).
+An attached IS-Viewer board then appends `ISVW`, a zero and its 64 KiB
+of RAM in guest byte order. Emitted text is host output and is excluded.
 
 ### Cartridge SI, EEPROM and Controller Pak
 
@@ -1822,8 +1845,13 @@ write. Blocks are eight bytes. The 4-Kibit device ignores
 the two high block-address bits, and the 16-Kibit device uses all eight.
 Identify returns `00 80 ss` for 4 Kibits or `00 c0 ss` for 16 Kibits, with
 bit 7 of `ss` set while a write is pending. A new write returns `00` when
-accepted or `80` while busy. Busy reads return all `ff` as in the pinned
-ares comparator.
+accepted or `80` while busy. Busy reads return eight `ff` bytes as in
+the pinned ares comparator. When a read requests more than eight bytes,
+the PIF writes the eight-byte reply, sets receive timeout bit 6, and
+leaves the unread tail in place. This covers the nine-byte request used
+by libdragon's EEPROM reader. See [Joybus command 0x04](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942#0x04_-_Read_EEPROM_Block),
+[PIF receive timeout](https://n64brew.dev/wiki/PIF-NUS?oldid=5759#Joybus_frame_(controller_and_EEPROM_communication))
+and [the pinned libdragon request](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/joybus/joybus_commands.h#L262-L285).
 
 An accepted write latches its block and data. It commits 562,500 nominal
 CPU ticks after the initiating read DMA, using the documented 6 ms upper
@@ -2103,6 +2131,8 @@ inputs. Accepted writes capture the full GPR source in the transfer latch.
 Both execution paths use the same width, privilege and register rules.
 ERET uses the same exception-return effect in both paths, including
 ErrorEPC precedence, live privilege and LLBit clearing.
+TLBR, TLBWI, TLBWR and TLBP use the same live COP0 staging registers,
+current Random index and entry validation in both paths.
 
 COP1 ADD, SUB, MUL and DIV at both precisions use the same arithmetic,
 register views, rounding, FCSR effects and precise floating-point exception

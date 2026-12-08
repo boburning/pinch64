@@ -15,6 +15,25 @@ const GLOBAL: u32 = 1;
 const VALID: u32 = 2;
 const DIRTY: u32 = 4;
 
+pub(crate) enum TlbOperation {
+    ReadIndexed,
+    WriteIndexed,
+    WriteRandom,
+    Probe,
+}
+
+impl TlbOperation {
+    pub(crate) fn decode(operation: u32) -> Option<Self> {
+        match operation {
+            0x4200_0001 => Some(Self::ReadIndexed),
+            0x4200_0002 => Some(Self::WriteIndexed),
+            0x4200_0006 => Some(Self::WriteRandom),
+            0x4200_0008 => Some(Self::Probe),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct TranslatedAddress {
     pub(crate) physical: PhysicalAddress,
     pub(crate) cached: bool,
@@ -128,17 +147,17 @@ impl Tlb {
     }
 
     #[must_use = "false means the operation is unsupported and must stop before any effect"]
-    pub(crate) fn execute(&mut self, instruction: u32) -> bool {
+    pub(crate) fn execute(&mut self, operation: TlbOperation) -> bool {
         let index = (self.index & 31) as usize;
-        match instruction {
-            0x4200_0001 => {
+        match operation {
+            TlbOperation::ReadIndexed => {
                 let Some(entry) = self.entries[index] else {
                     return false;
                 };
                 self.staging = entry;
             }
-            0x4200_0002 | 0x4200_0006 => {
-                let index = if instruction == 0x4200_0006 {
+            TlbOperation::WriteIndexed | TlbOperation::WriteRandom => {
+                let index = if matches!(operation, TlbOperation::WriteRandom) {
                     // Register behavior above 31 is documented separately
                     // from selection of an installed entry in that case.
                     let random = usize::from(self.random);
@@ -167,13 +186,12 @@ impl Tlb {
                 }
                 self.entries[index] = Some(entry);
             }
-            0x4200_0008 => {
+            TlbOperation::Probe => {
                 let Ok(found) = self.lookup(self.staging.hi) else {
                     return false;
                 };
                 self.index = found.map_or(0x8000_0000, |(index, _)| index as u32);
             }
-            _ => return false,
         }
         true
     }

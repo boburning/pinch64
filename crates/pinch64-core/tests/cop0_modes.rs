@@ -615,6 +615,8 @@ fn documented_doubleword_restrictions_depend_on_the_effective_address_mode() {
         0xb102_0001, // sdl v0, 1(t0)
         0xb502_0001, // sdr v0, 1(t0)
         0xdd02_0000, // ld v0, 0(t0)
+        0xd102_0002, // lld v0, 2(t0): RI before the address check
+        0xf102_0002, // scd v0, 2(t0): RI before the address check
         0xfd02_0000, // sd v0, 0(t0)
         0x000a_103c, // dsll32 v0, t2, 0
         0x4422_0000, // dmfc1 v0, f0

@@ -62,7 +62,9 @@ before introducing a mechanism. Keep ordinary selection rationale in its PR;
 record consequential architecture/format choices in the owning issue and decision
 record. Use the actual selected version's supported facilities and complete the
 replacement, including removal of obsolete paths, when compatibility permits.
-Dependency-only PRs retain the applicable review, verification, and merge rules.
+Use the [standing maintenance workflow](DEPENDENCIES.md#updates-and-verification)
+for dependency triage, research, and evidence, and the delivery rules below for
+review, CI, and guarded merge.
 
 ## Portable local and cloud development
 

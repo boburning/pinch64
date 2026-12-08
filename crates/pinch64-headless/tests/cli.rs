@@ -240,3 +240,125 @@ fn cartridge_boot_distinguishes_a_requested_stop_from_budget_and_rejects_bad_ipl
         String::from_utf8_lossy(&output.stderr).contains("CIC 6102/7101 IPL2 checksum mismatch")
     );
 }
+
+/// The production libdragon IPL3 followed by one authored ELF segment at
+/// 0x80002400 whose entry skips a leading BREAK.
+fn production_ipl3_rom(payload: &[u32]) -> Vec<u8> {
+    let header = [
+        0x7f45_4c46u32,
+        0x0102_0100, // ELF32, big-endian, version 1
+        0,
+        0,
+        0x0002_0008, // executable for MIPS
+        1,
+        0x8000_2404, // entry
+        52,          // program header offset
+        0,
+        0x2000_0000, // MIPS III
+        0x0034_0020, // ELF header size 52, program header entry size 32
+        0x0001_0000, // one program header
+        0,
+    ];
+    let bytes = size_of_val(payload) as u32;
+    let program_header = [
+        1u32,
+        0x100,
+        0x8000_2400,
+        0x8000_2400,
+        bytes,
+        bytes,
+        5,
+        0x100,
+    ];
+    let mut elf: Vec<_> = header
+        .into_iter()
+        .chain(program_header)
+        .flat_map(u32::to_be_bytes)
+        .collect();
+    elf.resize(0x100, 0);
+    elf.extend(payload.iter().copied().flat_map(u32::to_be_bytes));
+    let mut rom =
+        include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-prod.z64").to_vec();
+    rom.resize(rom.len().next_multiple_of(256), 0);
+    rom.extend_from_slice(&elf);
+    rom
+}
+
+#[test]
+fn cartridge_boot_reports_is_viewer_text_and_stops_once_it_appears() {
+    let payload = [
+        0x0000_000du32, // BREAK if execution starts at the segment base
+        0x3c08_b3ff,    // lui t0, $b3ff
+        0x3c09_6869,    // lui t1, "hi"
+        0x3529_0a00,    // ori t1, t1, "\n\0"
+        0xad09_0020,    // sw t1, $20(t0)
+        0x3c0b_a460,    // lui t3, $a460 (PI)
+        0x8d6a_0010,    // lw t2, $10(t3): PI_STATUS
+        0x314a_0003,    // andi t2, t2, 3
+        0x1540_fffd,    // bnez t2, the PI_STATUS load
+        0,
+        0x240c_0003, // addiu t4, zero, 3
+        0xad0c_0014, // sw t4, $14(t0): send three bytes
+        0x1000_ffff, // b .
+        0,
+    ];
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-is-viewer");
+    std::fs::create_dir_all(&dir).unwrap();
+    let image = dir.join("hi.z64");
+    std::fs::write(&image, production_ipl3_rom(&payload)).unwrap();
+    let boot = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", "boot"])
+            .arg(&image)
+            .args(["--instruction-budget", "2500000", "--format", "json"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    let found = boot(&["--is-viewer", "--until-output", "hi\n"]);
+    assert!(found.status.success(), "{found:?}");
+    let report: serde_json::Value = serde_json::from_slice(&found.stdout).unwrap();
+    assert_eq!(report["is_viewer"]["output"], "hi\n");
+    assert_eq!(report["is_viewer"]["dropped"], 0);
+    assert_eq!(report["is_viewer"]["output_found"], true);
+    assert_eq!(report["stop_reason"], "budget_exhausted");
+    let retired = report["retired"].as_u64().unwrap();
+    assert!(
+        retired < 2_500_000,
+        "stopped at the first slice with the text"
+    );
+
+    let missing = boot(&["--is-viewer", "--until-output", "bye"]);
+    assert_eq!(missing.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(report["is_viewer"]["output"], "hi\n");
+    assert_eq!(report["is_viewer"]["output_found"], false);
+    assert_eq!(report["retired"], 2_500_000);
+
+    let plain = boot(&[]);
+    assert!(plain.status.success(), "{plain:?}");
+    let report: serde_json::Value = serde_json::from_slice(&plain.stdout).unwrap();
+    assert!(report.get("is_viewer").is_none());
+    assert_eq!(report["retired"], 2_500_000);
+}
+
+#[test]
+fn cartridge_boot_with_zero_budget_still_reports_a_stop_at_the_entry() {
+    let fixture = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-boot-zero");
+    std::fs::create_dir_all(&dir).unwrap();
+    let image = dir.join("valid.z64");
+    std::fs::write(&image, fixture).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .args(["cartridge", "boot"])
+        .arg(&image)
+        .args(["--instruction-budget", "0", "--format", "json"])
+        .args(["--stop-at", "0xFFFFFFFFA4000040"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["stop_reason"], "reached_pc");
+    assert_eq!(report["retired"], 0);
+}

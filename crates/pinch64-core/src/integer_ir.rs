@@ -4,6 +4,7 @@ use crate::{
     Access, VirtualAddress,
     cop0::{Cop0, Cop0Move},
     cop1::{Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1Unary},
+    tlb::TlbOperation,
 };
 
 /// A lowered VR4300 instruction. The machine applies any bus operation.
@@ -53,11 +54,18 @@ enum Action {
         displacement: i16,
         width: DataWidth,
     },
+    Linked {
+        register: usize,
+        base: Operand,
+        displacement: i16,
+        transfer: LinkedTransfer,
+    },
     MoveCop0 {
         gpr: usize,
         transfer: Cop0Move,
     },
     ExceptionReturn,
+    Tlb(TlbOperation),
     Cop1Binary(Cop1Binary),
     Cop1Unary(Cop1Unary),
     Cop1Condition(Cop1Condition),
@@ -119,11 +127,17 @@ pub(crate) enum IntegerEffect {
         address: VirtualAddress,
         width: DataWidth,
     },
+    Linked {
+        register: usize,
+        address: VirtualAddress,
+        transfer: LinkedTransfer,
+    },
     MoveCop0 {
         gpr: usize,
         transfer: Cop0Move,
     },
     ExceptionReturn,
+    Tlb(TlbOperation),
     Cop1Binary(Cop1Binary),
     Cop1Unary(Cop1Unary),
     Cop1Condition(Cop1Condition),
@@ -235,6 +249,33 @@ impl DataWidth {
             0x3f => Some(Self::Doubleword),
             _ => None,
         }
+    }
+}
+
+pub(crate) enum LinkedTransfer {
+    LoadWord,
+    LoadDoubleword,
+    StoreWord,
+    StoreDoubleword,
+}
+
+impl LinkedTransfer {
+    pub(crate) fn decode(opcode: u32) -> Option<Self> {
+        match opcode {
+            0x30 => Some(Self::LoadWord),
+            0x34 => Some(Self::LoadDoubleword),
+            0x38 => Some(Self::StoreWord),
+            0x3c => Some(Self::StoreDoubleword),
+            _ => None,
+        }
+    }
+
+    fn doubleword(&self) -> bool {
+        matches!(self, Self::LoadDoubleword | Self::StoreDoubleword)
+    }
+
+    pub(crate) fn width(&self) -> usize {
+        if self.doubleword() { 8 } else { 4 }
     }
 }
 
@@ -607,8 +648,12 @@ impl IntegerOp {
                 }));
             }
             0x10 if cop0.is_some_and(Cop0::cop0_usable) => {
-                if word & Cop0::CO_FUNCTION_MASK == Cop0::ERET {
+                let operation = word & Cop0::CO_FUNCTION_MASK;
+                if operation == Cop0::ERET {
                     return Some(Self(Action::ExceptionReturn));
+                }
+                if let Some(operation) = TlbOperation::decode(operation) {
+                    return Some(Self(Action::Tlb(operation)));
                 }
                 return Some(Self(Action::MoveCop0 {
                     gpr: rt,
@@ -653,6 +698,18 @@ impl IntegerOp {
                         _ => DataWidth::Word,
                     },
                     unsigned: matches!(opcode, 0x24 | 0x25 | 0x27),
+                }));
+            }
+            0x30 | 0x34 | 0x38 | 0x3c if has_cop0 => {
+                let transfer = LinkedTransfer::decode(opcode)?;
+                if transfer.doubleword() && cop0.is_some_and(Cop0::restrict_doubleword_operations) {
+                    return None;
+                }
+                return Some(Self(Action::Linked {
+                    register: rt,
+                    base: Operand::register(rs),
+                    displacement: immediate as i16,
+                    transfer,
                 }));
             }
             0x31 | 0x35 | 0x39 | 0x3d if cop0.is_some_and(Cop0::cop1_usable) => {
@@ -776,8 +833,22 @@ impl IntegerOp {
                 ),
                 width,
             },
+            Action::Linked {
+                register,
+                base,
+                displacement,
+                transfer,
+            } => IntegerEffect::Linked {
+                register,
+                address: VirtualAddress(
+                    base.evaluate(registers)
+                        .wrapping_add_signed(i64::from(displacement)),
+                ),
+                transfer,
+            },
             Action::MoveCop0 { gpr, transfer } => IntegerEffect::MoveCop0 { gpr, transfer },
             Action::ExceptionReturn => IntegerEffect::ExceptionReturn,
+            Action::Tlb(operation) => IntegerEffect::Tlb(operation),
             Action::Cop1Binary(operation) => IntegerEffect::Cop1Binary(operation),
             Action::Cop1Unary(operation) => IntegerEffect::Cop1Unary(operation),
             Action::Cop1Condition(operation) => IntegerEffect::Cop1Condition(operation),

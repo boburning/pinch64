@@ -6,7 +6,8 @@ mod run;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use pinch64_core::{
-    CARTRIDGE_ROM_MAX_BYTES, CartridgeImage, ExecutionExit, Machine, RunRequest, VirtualAddress,
+    CARTRIDGE_ROM_MAX_BYTES, CartridgeImage, ExecutionExit, IsViewerOutput, Machine, RunReport,
+    RunRequest, VirtualAddress,
 };
 use result::Budgets;
 use std::path::{Path, PathBuf};
@@ -46,7 +47,8 @@ enum CartridgeAction {
     /// Authenticate and execute a bounded cold IPL3 diagnostic.
     ///
     /// With a stop PC, exit 0 only when that PC is reached. Without a stop
-    /// PC, exit 0 after running the requested budget. Other stops exit 1.
+    /// PC, exit 0 after running the requested budget. With `--until-output`,
+    /// exit 0 only when the text appears. Other stops exit 1.
     Boot {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
@@ -62,6 +64,20 @@ enum CartridgeAction {
         /// Select reference execution or integer IR with reference fallback.
         #[arg(long, value_enum, default_value_t = BootEngine::Reference)]
         engine: BootEngine,
+        /// Attach an IS-Viewer 64 board and report the text the guest sends.
+        #[arg(long)]
+        is_viewer: bool,
+        /// Stop successfully once the IS-Viewer text contains this string.
+        ///
+        /// Checked between slices of at most 1,000,000 instructions, so
+        /// the run can retire up to one slice past the text.
+        #[arg(
+            long,
+            value_name = "TEXT",
+            requires = "is_viewer",
+            conflicts_with = "stop_at"
+        )]
+        until_output: Option<String>,
     },
     /// Boot normally through the host cartridge session and run VI field requests.
     ///
@@ -156,7 +172,19 @@ fn main() -> ExitCode {
                     stop_at,
                     format,
                     engine,
-                } => boot_cartridge(&image, instruction_budget, stop_at, format, engine),
+                    is_viewer,
+                    until_output,
+                } => boot_cartridge(
+                    &image,
+                    BootLimits {
+                        instruction_budget,
+                        stop_at,
+                        until_output,
+                    },
+                    format,
+                    engine,
+                    is_viewer,
+                ),
                 CartridgeAction::Run {
                     image,
                     fields,
@@ -222,29 +250,80 @@ fn parse_boot_pc(text: &str) -> Result<VirtualAddress, String> {
         .ok_or_else(|| String::from("expected a 0x-prefixed 64-bit virtual address"))
 }
 
-fn boot_cartridge(
-    path: &Path,
+struct BootLimits {
     instruction_budget: u64,
     stop_at: Option<VirtualAddress>,
+    until_output: Option<String>,
+}
+
+const OUTPUT_CHECK_SLICE: u64 = 1_000_000;
+
+fn boot_cartridge(
+    path: &Path,
+    limits: BootLimits,
     format: Format,
     engine: BootEngine,
+    is_viewer: bool,
 ) -> Result<ExitCode, String> {
     let image = read_cartridge(path)?;
     let cartridge_sha256 = result::lower_hex(&image.sha256());
     let mut machine = Machine::start_cartridge_ipl3(image)
         .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
-    let request = RunRequest {
-        stop_at,
-        instruction_budget,
-        event_at: None,
+    if is_viewer {
+        machine
+            .attach_is_viewer()
+            .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    }
+    let slice = if limits.until_output.is_some() {
+        OUTPUT_CHECK_SLICE
+    } else {
+        u64::MAX
     };
-    let (report, ir_retired) = match engine {
-        BootEngine::Reference => (machine.run(request), None),
-        BootEngine::IntegerIr => {
-            let execution = machine.run_integer_ir(request);
-            (execution.run, Some(execution.ir_retired))
+    let mut report = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 0,
+    };
+    let mut ir_retired = matches!(engine, BootEngine::IntegerIr).then_some(0);
+    let mut output = IsViewerOutput::default();
+    let mut found_output = false;
+    // Always issue one request so that a zero budget still checks the stop PC.
+    loop {
+        let request = RunRequest {
+            stop_at: limits.stop_at,
+            instruction_budget: (limits.instruction_budget - report.retired).min(slice),
+            event_at: None,
+        };
+        let step = match engine {
+            BootEngine::Reference => machine.run(request),
+            BootEngine::IntegerIr => {
+                let execution = machine.run_integer_ir(request);
+                *ir_retired.as_mut().expect("integer IR count") += execution.ir_retired;
+                execution.run
+            }
+        };
+        report.retired += step.retired;
+        report.exit = step.exit;
+        let drained = machine.take_is_viewer_output();
+        if let Some(text) = &limits.until_output {
+            // Only the new bytes and an overlap can complete a first match.
+            let overlap = output
+                .bytes
+                .len()
+                .saturating_sub(text.len().saturating_sub(1));
+            output.bytes.extend_from_slice(&drained.bytes);
+            found_output = contains_bytes(&output.bytes[overlap..], text.as_bytes());
+        } else {
+            output.bytes.extend_from_slice(&drained.bytes);
         }
-    };
+        output.dropped += drained.dropped;
+        if found_output
+            || step.exit != ExecutionExit::BudgetExhausted
+            || report.retired >= limits.instruction_budget
+        {
+            break;
+        }
+    }
+    let stop_at = limits.stop_at;
     let pc = result::hex64(machine.observe_cpu().pc.0);
     let state_digest = result::lower_hex(&machine.state_digest());
     let (stop_reason, stop_detail) = result::stop_reason(report.exit);
@@ -263,9 +342,18 @@ fn boot_cartridge(
                 println!("IR retired {ir_retired}");
                 println!("Reference fallback retired {}", report.retired - ir_retired);
             }
+            if is_viewer {
+                println!("IS-Viewer bytes {}", output.bytes.len());
+                println!("IS-Viewer dropped {}", output.dropped);
+                if limits.until_output.is_some() {
+                    println!("Output found {found_output}");
+                }
+                println!("--- IS-Viewer output ---");
+                print!("{}", String::from_utf8_lossy(&output.bytes));
+            }
         }
         Format::Json => {
-            let mut output = serde_json::json!({
+            let mut json = serde_json::json!({
                 "cartridge_sha256": cartridge_sha256,
                 "pc": pc,
                 "retired": report.retired,
@@ -274,16 +362,27 @@ fn boot_cartridge(
                 "state_digest": state_digest,
             });
             if let Some(ir_retired) = ir_retired {
-                output["execution"] = serde_json::json!({
+                json["execution"] = serde_json::json!({
                     "engine": "integer-ir",
                     "ir_retired": ir_retired,
                     "reference_retired": report.retired - ir_retired,
                 });
             }
-            println!("{output}");
+            if is_viewer {
+                json["is_viewer"] = serde_json::json!({
+                    "output": String::from_utf8_lossy(&output.bytes),
+                    "bytes": output.bytes.len(),
+                    "dropped": output.dropped,
+                });
+                if limits.until_output.is_some() {
+                    json["is_viewer"]["output_found"] = found_output.into();
+                }
+            }
+            println!("{json}");
         }
     }
     let completed = match report.exit {
+        _ if limits.until_output.is_some() => found_output,
         ExecutionExit::ReachedPc => true,
         ExecutionExit::BudgetExhausted => stop_at.is_none(),
         _ => false,
@@ -293,6 +392,13 @@ fn boot_cartridge(
     } else {
         ExitCode::FAILURE
     })
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    needle.is_empty()
+        || haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 fn run_cases(

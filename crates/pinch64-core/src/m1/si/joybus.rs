@@ -7,6 +7,7 @@ use super::PIF_BYTES;
 const CHANNELS: usize = 5;
 pub(super) const EEPROM_CHANNEL: usize = CHANNELS - 1;
 pub(super) const TX_SKIP: u8 = 0x80;
+pub(super) const RX_TIMEOUT: u8 = 0x40;
 pub(super) const RESET_INFO: u8 = 0xff;
 const TX_RESET: u8 = 0x40;
 const LENGTH: u8 = 0x3f;
@@ -51,7 +52,7 @@ pub(super) fn packets(frame: &[u8; PIF_BYTES], has_eeprom: bool) -> Option<Packe
                 EEPROM_CHANNEL if has_eeprom => {
                     matches!(
                         (tx, rx, command),
-                        (1, 3, 0 | RESET_INFO) | (2, 8, 4) | (10, 1, 5)
+                        (1, 3, 0 | RESET_INFO) | (2, 8.., 4) | (10, 1, 5)
                     )
                 }
                 _ => rx != 0, // An absent device cannot supply any requested reply.
