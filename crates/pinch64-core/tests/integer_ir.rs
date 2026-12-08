@@ -525,6 +525,108 @@ fn nested_jump_with_a_sequential_outer_successor_stops_before_effects() {
 }
 
 #[test]
+fn relative_branch_in_a_slot_with_a_sequential_successor_schedules_its_own_slot() {
+    // Nemu's inner-in-outer split-page case takes a BEQ in the outer slot.
+    // Both this BEQ and an untaken BNE schedule the same sequential successor.
+    for outer in [0x1000_0001, 0x1400_0001] {
+        for (inner, target, marker, value) in [
+            (0x1000_0002, ENTRY.0 + 16, 4, 33), // taken BEQ
+            (0x1400_0002, ENTRY.0 + 12, 3, 22), // untaken BNE
+        ] {
+            let image = encode(&[outer, inner, 0x3402_000b, 0x3403_0016, 0x3404_0021]);
+            let mut reference = Machine::load_kernel_test_program(LOAD, ENTRY, &image).unwrap();
+            assert_eq!(reference.run(request(1)).retired, 1);
+            let mut mixed = Machine::new(VirtualAddress(0));
+            mixed.restore(&reference.snapshot());
+            let expected = RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 1,
+            };
+            assert_eq!(reference.run(request(1)), expected);
+            let result = mixed.run_integer_ir(request(1));
+            assert_eq!(result.run, expected);
+            assert_eq!(result.ir_retired, 1);
+            let after_branch = mixed.observe_cpu();
+            assert_eq!(after_branch.pc, VirtualAddress(ENTRY.0 + 8));
+            assert_eq!(
+                after_branch.delay_slot,
+                Some(DelaySlot {
+                    branch_pc: VirtualAddress(ENTRY.0 + 4),
+                    resume_pc: VirtualAddress(target),
+                })
+            );
+            assert_eq!(mixed.state_digest(), reference.state_digest());
+            let mut restored = Machine::new(VirtualAddress(0));
+            restored.restore(&mixed.snapshot());
+            let outcome = restored.run_integer_ir(request(2));
+            assert_eq!(outcome.run, reference.run(request(2)));
+            assert_eq!(outcome.ir_retired, 2);
+            let cpu = restored.observe_cpu();
+            assert_eq!(cpu.register(2), Some(11));
+            assert_eq!(cpu.register(marker), Some(value));
+            assert_eq!(cpu.register(if marker == 3 { 4 } else { 3 }), Some(0));
+            assert_eq!(restored.state_digest(), reference.state_digest());
+        }
+    }
+
+    let image = encode(&[0x1000_0001, 0x1000_0002, 0]);
+    let mut portable = Machine::load_test_program(LOAD, ENTRY, &image).unwrap();
+    assert_eq!(portable.run(request(1)).retired, 1);
+    let digest = portable.state_digest();
+    assert_eq!(
+        portable.run(request(1)),
+        RunReport {
+            exit: ExecutionExit::UnsupportedInstruction { word: 0x1000_0002 },
+            retired: 0,
+        }
+    );
+    assert_eq!(portable.state_digest(), digest);
+}
+
+#[test]
+fn exception_in_nested_sequential_slot_restarts_at_the_inner_branch() {
+    let mut image = vec![0; 0x1010];
+    let words = encode(&[0x1000_0001, 0x1000_0001, 0x0000_000c]);
+    image[0x1000..0x1000 + words.len()].copy_from_slice(&words);
+    let handler = encode(&[
+        0x4004_6800, // mfc0 a0, Cause
+        0x4025_7000, // dmfc0 a1, EPC
+    ]);
+    image[0x180..0x180 + handler.len()].copy_from_slice(&handler);
+    let mut reference =
+        Machine::load_kernel_test_program(PhysicalAddress(0), ENTRY, &image).unwrap();
+    assert_eq!(
+        reference.run(request(2)),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 2
+        }
+    );
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&reference.snapshot());
+    let exception = RunReport {
+        exit: ExecutionExit::SoftwareExceptionDelivered {
+            exception: SoftwareException::Syscall,
+        },
+        retired: 0,
+    };
+    assert_eq!(reference.run(request(1)), exception);
+    assert_eq!(mixed.run_integer_ir(request(1)).run, exception);
+    assert_eq!(
+        mixed.observe_cpu().pc,
+        VirtualAddress(0xffff_ffff_8000_0180)
+    );
+    assert_eq!(
+        mixed.run_integer_ir(request(2)).run,
+        reference.run(request(2))
+    );
+    let cpu = mixed.observe_cpu();
+    assert_eq!(cpu.register(4), Some(0xffff_ffff_8000_0020));
+    assert_eq!(cpu.register(5), Some(ENTRY.0 + 4));
+    assert_eq!(mixed.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn signed_zero_branches_observe_the_full_sign_and_the_correct_slot() {
     // NEC Chapter 16. In the kernel profile, the sign is bit 63. Link is
     // unconditional even when an untaken likely branch annuls its slot.

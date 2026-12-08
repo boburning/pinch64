@@ -55,8 +55,10 @@ impl CartridgeJoybus {
     }
 
     fn supports_control(&self, command: u8) -> bool {
-        let terminates_boot = u8::from(self.awaiting_boot_termination) * TERMINATE_BOOT;
-        command & !(CONFIGURE_JOYBUS | terminates_boot) == 0
+        // Bit 3 is a command only while boot waits for termination. In
+        // running mode the PIF keeps it as a Joybus flag, which changes
+        // timing only together with bit 2.
+        command & !(CONFIGURE_JOYBUS | TERMINATE_BOOT) == 0
     }
 
     fn apply_control(&mut self, frame: &mut [u8; PIF_BYTES]) {
@@ -64,10 +66,12 @@ impl CartridgeJoybus {
         if command & CONFIGURE_JOYBUS != 0 {
             self.layout = self.packet_layout(frame);
         }
-        if command & TERMINATE_BOOT != 0 {
+        if command & TERMINATE_BOOT != 0 && self.awaiting_boot_termination {
             self.awaiting_boot_termination = false;
+            frame[PIF_BYTES - 1] = 0;
+        } else {
+            frame[PIF_BYTES - 1] &= !CONFIGURE_JOYBUS;
         }
-        frame[PIF_BYTES - 1] = 0;
     }
 }
 
