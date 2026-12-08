@@ -9,15 +9,27 @@ pub(crate) struct VectorUnit {
     // High, middle, then low accumulator slices, each in vector lane order.
     accumulator: [[u8; 16]; 3],
     vco: u16,
+    vcc: u16,
 }
 
 impl VectorUnit {
-    pub(crate) fn read_vco(&self) -> u32 {
-        self.vco as i16 as i32 as u32
+    pub(crate) fn read_control(&self, register: usize) -> Option<u32> {
+        let flags = match register & 3 {
+            0 => self.vco,
+            1 => self.vcc,
+            _ => return None,
+        };
+        Some(flags as i16 as i32 as u32)
     }
 
-    pub(crate) fn write_vco(&mut self, value: u32) {
-        self.vco = value as u16;
+    pub(crate) fn write_control(&mut self, register: usize, value: u32) -> Option<()> {
+        let flags = match register & 3 {
+            0 => &mut self.vco,
+            1 => &mut self.vcc,
+            _ => return None,
+        };
+        *flags = value as u16;
+        Some(())
     }
 
     pub(crate) fn read_scalar(&self, register: usize, byte: usize) -> u32 {
@@ -112,6 +124,7 @@ impl VectorUnit {
                 8..=10 => self.accumulator[element - 8],
                 _ => [0; 16],
             },
+            0x20..=0x23 | 0x27 => self.select(function, element, vs, vt),
             0x28..=0x2d => {
                 let left = &self.registers[vs];
                 let right = &self.registers[vt];
@@ -250,6 +263,38 @@ impl VectorUnit {
         result
     }
 
+    fn select(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> [u8; 16] {
+        let left = &self.registers[vs];
+        let right = &self.registers[vt];
+        let mut condition = 0;
+        let mut result = [0; 16];
+        for lane in 0..8 {
+            let byte = 2 * lane;
+            let selected = 2 * Self::source_lane(element, lane);
+            let a = i16::from_be_bytes([left[byte], left[byte + 1]]);
+            let b = i16::from_be_bytes([right[selected], right[selected + 1]]);
+            let high = self.vco & (1 << (lane + 8)) != 0;
+            let low = self.vco & (1 << lane) != 0;
+            let take_left = match function {
+                0x20 => a < b || (a == b && high && low),    // VLT
+                0x21 => a == b && !high,                     // VEQ
+                0x22 => a != b || high,                      // VNE
+                0x23 => a > b || (a == b && !(high && low)), // VGE
+                0x27 => self.vcc & (1 << lane) != 0,         // VMRG
+                _ => unreachable!("qualified vector comparison or merge"),
+            };
+            condition |= u16::from(take_left) << lane;
+            let value = if take_left { a } else { b };
+            result[byte..byte + 2].copy_from_slice(&value.to_be_bytes());
+        }
+        if function != 0x27 {
+            self.vcc = condition;
+        }
+        self.vco = 0;
+        self.accumulator[2] = result;
+        result
+    }
+
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
         for vector in &self.registers {
             hash.update(vector);
@@ -258,5 +303,6 @@ impl VectorUnit {
             hash.update(slice);
         }
         hash.update(self.vco.to_be_bytes());
+        hash.update(self.vcc.to_be_bytes());
     }
 }

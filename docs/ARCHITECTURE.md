@@ -418,9 +418,14 @@ VADDC and VSUBC write their wrapping result to the destination and low
 accumulator. VCO records carry for VADDC, and borrow and nonzero
 difference for VSUBC. VADD and VSUB consume the incoming low VCO bit
 per lane, write a signed saturated destination, preserve the low 16 bits
-of the unsaturated result in the low accumulator, and clear VCO. CFC2
-and CTC2 access VCO through the control register aliases and ignore the
-element field.
+of the unsaturated result in the low accumulator, and clear VCO.
+
+VLT, VEQ, VNE and VGE take their equal-lane rules from VCO, select one
+source value per lane, and write the condition mask to the low byte of
+VCC. They clear VCO and the high byte of VCC. VMRG uses the low VCC
+byte to select its lanes and clears VCO. All five write the selection to
+the destination and low accumulator. CFC2 and CTC2 access VCO and VCC
+through the control register aliases and ignore the element field.
 
 VMULF and VMULU round the signed fractional product into all 48 bits
 of each accumulator lane. VMULF saturates the destination to the signed
@@ -428,7 +433,7 @@ of each accumulator lane. VMULF saturates the destination to the signed
 past the signed range to 0xffff. VMACF and VMACU add the doubled signed
 product to the prior accumulator without a new rounding increment,
 wrap at 48 bits, and then apply the same signed or unsigned saturation.
-All four operations preserve VCO. Other vector flags and arithmetic
+All four operations preserve VCO. VCE and the clip comparisons
 remain uncovered.
 
 LBV/LSV/LLV/LDV and SBV/SSV/SLV/SDV move one, two, four or eight
@@ -460,13 +465,13 @@ and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
 SP local memory, scalar and vector state, and any pending branch. The fingerprint
 uses the kernel test field order with 4 MiB of RAM and tag
-`pinch64/cartridge-test-state/v15` plus a zero byte. It appends the
+`pinch64/cartridge-test-state/v16` plus a zero byte. It appends the
 canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM
 and IMEM in guest byte order, RSP PC (BE u16), SP_STATUS (one byte), the 32
 scalar registers (BE u32s), a one-byte pending-slot flag and, if pending, the
 BE u16 slot resume PC. The 32 vector registers and the high, middle and low
 accumulator slices follow, each as sixteen bytes in guest lane order,
-followed by VCO (BE u16).
+followed by VCO and VCC (BE u16 each).
 It appends the eight PI values as individual bytes in
 ascending register address order.
 

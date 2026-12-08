@@ -190,10 +190,14 @@ impl Rsp {
                 match rs {
                     0 => self.write_register(rt, self.vector.read_scalar(vector, byte)),
                     4 => self.vector.write_scalar(vector, byte, right),
-                    2 if vector & 3 == 0 => {
-                        self.write_register(rt, self.vector.read_vco());
+                    2 => {
+                        let value = self.vector.read_control(vector).ok_or(unsupported)?;
+                        self.write_register(rt, value);
                     }
-                    6 if vector & 3 == 0 => self.vector.write_vco(right),
+                    6 => self
+                        .vector
+                        .write_control(vector, right)
+                        .ok_or(unsupported)?,
                     _ => return Err(unsupported),
                 }
             }

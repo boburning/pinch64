@@ -639,6 +639,8 @@ fn vector_logic_routes_elements_and_restores_the_accumulator() {
 fn unqualified_cop2_encodings_preserve_vector_state_and_the_pending_slot() {
     for word in [
         vector_op(0x0f, 0, 1, 1, 1), // VMADH
+        0x4842_1000,                 // CFC2 r2, VCE
+        0x48c1_1800,                 // CTC2 r1, VCE alias 3
         mtc2(1, 1, 0) | 1,           // noncanonical MTC2
         mfc2(2, 1, 0) | 1,           // noncanonical MFC2
     ] {
@@ -1053,6 +1055,107 @@ fn vector_add_sub_preserves_carry_borrow_and_unclamped_accumulator() {
             machine = Machine::new(VirtualAddress(0));
             machine.restore(&snapshot);
             assert_eq!(machine.state_digest(), digest);
+        }
+    }
+}
+
+#[test]
+fn vector_comparisons_use_vco_and_merge_replays_live_vcc() {
+    // SGI RSP Programmer's Guide pp. 70–72 and the compare/merge
+    // expectations in nemu64-test (9a8b9f7). In lanes 0–3 the
+    // operands tie, with VCO respectively clear, low, high, and both.
+    let left = [5, 5, 5, 5, 0x8000, 0x7fff, 0xffff, 0];
+    let right = [5, 5, 5, 5, 0x7fff, 0x8000, 0, 0xffff];
+    for (function, element, flags, selected) in [
+        (
+            0x20,
+            0,
+            0x0058u16,
+            [5u16, 5, 5, 5, 0x8000, 0x8000, 0xffff, 0xffff],
+        ),
+        (0x21, 0, 0x0003, [5, 5, 5, 5, 0x7fff, 0x8000, 0, 0xffff]),
+        (0x22, 0, 0x00fc, [5, 5, 5, 5, 0x8000, 0x7fff, 0xffff, 0]),
+        (0x23, 0, 0x00a7, [5, 5, 5, 5, 0x7fff, 0x7fff, 0, 0]),
+        (
+            0x27,
+            13,
+            0x81a5,
+            [5, 0x8000, 5, 0x8000, 0x8000, 0x7fff, 0x8000, 0],
+        ),
+    ] {
+        let mut words = Vec::new();
+        for (register, values) in [(1, left), (2, right)] {
+            for (lane, value) in values.into_iter().enumerate() {
+                words.extend([0x3401_0000 | value, mtc2(1, register, 2 * lane as u32)]);
+            }
+        }
+        words.extend([
+            0x3401_0c0a,
+            0x48c1_0000, // ctc2 r1, VCO
+            0x3401_81a5,
+            0x48c1_2f80, // ctc2 r1, VCC alias 5, ignored element 15
+        ]);
+        let checkpoint = words.len() as u64;
+        words.extend([
+            vector_op(function, element, 2, 1, 2),
+            vector_op(0x1d, 10, 3, 0, 0),
+            0xe802_2000, // sqv v2, 0(zero)
+            0xe803_2001, // sqv v3, $10(zero)
+            0x4845_0000, // cfc2 r5, VCO
+            0x4846_e880, // cfc2 r6, VCC alias 29, ignored element 1
+            0xac05_0020,
+            0xac06_0024,
+            0x0000_000d,
+        ]);
+        let readback: [u32; 10] = std::array::from_fn(|index| {
+            0x8de0_0000 | ((4 + index as u32) << 16) | (index as u32 * 4)
+        });
+        let mut machine = load_with_readback(&words, &readback);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(checkpoint),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: checkpoint
+            })
+        );
+        let snapshot = machine.snapshot();
+        for attempt in 0..2 {
+            if attempt == 1 {
+                machine = Machine::new(VirtualAddress(0));
+                machine.restore(&snapshot);
+            }
+            assert_eq!(
+                machine.run_rsp(9),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: 9
+                }),
+                "function {function:#04x}"
+            );
+            run_cpu(&mut machine, ENTRY + 0x50 + 4 * readback.len() as u64);
+            let cpu = machine.observe_cpu();
+            for (pair, [first, second]) in selected.as_chunks::<2>().0.iter().enumerate() {
+                let pair = pair as u8;
+                let expected = (u32::from(*first) << 16) | u32::from(*second);
+                let expected = Some(expected as i32 as i64 as u64);
+                assert_eq!(
+                    cpu.register(4 + pair),
+                    expected,
+                    "destination function {function:#04x}, pair {pair}"
+                );
+                assert_eq!(
+                    cpu.register(8 + pair),
+                    expected,
+                    "accumulator function {function:#04x}, pair {pair}"
+                );
+            }
+            assert_eq!(cpu.register(12), Some(0), "VCO after {function:#04x}");
+            assert_eq!(
+                cpu.register(13),
+                Some(flags as i16 as i64 as u64),
+                "VCC after {function:#04x}"
+            );
         }
     }
 }
