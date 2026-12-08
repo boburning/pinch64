@@ -3,11 +3,17 @@
 A Rust N64 emulator being built around dependable defaults, deterministic guest
 execution, and one shared core for desktop, Android, libretro, and headless tools.
 
-**Status: M0 reference diagnostics.** The shared core can load and step a
-small, direct-load MIPS integer program with repeatable inspection and
-restoration. The headless executable provides help and version. Structured
-diagnostic commands follow in M0-04. `Required` covers repository hygiene and
-Rust checks.
+**Status: M0 and M1 complete; M2 and M3 in progress.** Pinch64 does not run
+games yet. The M0 reference diagnostics and the M1 PC desktop/libretro
+diagnostic adapters are done; M1-04's native ARM64/Android qualification is
+still in verification. M2 work is building the coherent machine: reference CPU
+and RSP behavior, authenticated cold boot through production IPL3, cartridge
+save hardware, Joybus controllers and accessories, device timing, and
+paraLLEl-RDP/VI integration. M3 has started on executable CPU IR and the first
+Cranelift backend. The headless executable runs diagnostic case manifests and
+can inspect or boot-trace a raw cartridge image. The
+[Project board](https://github.com/users/boburning/projects/3) shows current
+package status; no compatibility claim is made yet.
 
 [Project board](https://github.com/users/boburning/projects/3) ·
 [Implementation issues](https://github.com/boburning/pinch64/issues) ·
@@ -80,17 +86,12 @@ the Android release. Current milestones advance on their relevant PC-qualified
 behavior; unverified hosts do not block that path. The [milestone exit criteria](docs/IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
 define the evidence required; merging code alone does not satisfy them.
 
-### First assignment
+### Current focus
 
-Start with M0-01 and continue through the M0 dependencies: establish the small Rust
-workspace, keep reference diagnostics independent of graphics and UI, define the
-implemented machine contracts, and run a tiny redistributable program with
-independently specified expectations and repeatable restore. Produce an explicit
-failure for an intentionally mismatched expectation. Pin actual build inputs and
-add the applicable Cargo checks when the workspace arrives.
-
-The [full assignment](docs/IMPLEMENTATION_PLAN.md#14-first-implementation-assignment)
-keeps M0 bounded. GPU integration, JIT compilation, automatic-quality control, and
+M2 aims at reproducible gameplay through normal boot, with M3-01/M3-02
+lowering covered CPU work into IR and native code under the same machine
+contract. The [first implementation assignment](docs/IMPLEMENTATION_PLAN.md#14-first-implementation-assignment)
+records how M0 was bounded. GPU qualification, automatic-quality control, and
 complete frontend applications follow in their own milestones.
 
 ## Development
