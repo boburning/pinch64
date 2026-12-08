@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.boburning.pinch64
+
+import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+
+/**
+ * The lifecycle owner's own rules: which session is live, when it is released,
+ * when fields run, and what reaches the screen. The native session is a
+ * recording stand-in; NativeLibraryTest exercises the real one.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class DiagnosticViewModelTest {
+    private class FakeSession(val name: String, val log: MutableList<String>) : DiagnosticSession {
+        var fields = 0
+        var halted = false
+        /** Fields from now on end without a frame, for this reason. */
+        var videoError = ""
+        var state = byteArrayOf(1)
+        override fun runField(input: Controller): FieldResult {
+            check("$name released" !in log) { "used after release" }
+            fields++
+            log += "$name run ${input.buttons}"
+            return when {
+                halted -> FieldResult.Halted
+                videoError.isNotEmpty() -> FieldResult.NoFrame
+                else -> FieldResult.Frame(2, 1)
+            }
+        }
+        override fun copyFrame(pixels: IntArray): Boolean {
+            pixels.fill(fields)
+            return true
+        }
+        override fun haltReason() = "Break"
+        override fun videoError() = videoError
+        override fun traceLine(field: Long) = ""
+        override fun reset() { log += "$name reset" }
+        override fun saveState() = state
+        override fun restoreState(state: ByteArray) {
+            if (state.isEmpty()) throw IllegalArgumentException("the state was not restored: Format")
+            log += "$name restore ${state.toList()}"
+        }
+        override fun release() { log += "$name released" }
+    }
+
+    private class MemoryStore(var saved: ByteArray? = null, var fail: Boolean = false) : StateStore {
+        override fun read() = if (fail) throw IOException("unreadable") else saved
+        override fun write(state: ByteArray) { if (fail) throw IOException("full") else saved = state }
+    }
+
+    private val log = mutableListOf<String>()
+    private val sessions = mutableListOf<FakeSession>()
+    private val loaded = mutableListOf<List<Byte>>()
+    private val loader = SessionLoader { program ->
+        if (program.isEmpty()) throw IllegalArgumentException("the program does not load: InvalidProgram")
+        loaded += program.toList()
+        FakeSession("s${sessions.size}", log).also { sessions += it }
+    }
+    private val dispatcher = UnconfinedTestDispatcher()
+    private val store = MemoryStore()
+
+    @Before fun main() = Dispatchers.setMain(dispatcher)
+    @After fun restoreMain() = Dispatchers.resetMain()
+
+    private fun TestScope.model(io: CoroutineDispatcher = dispatcher) = DiagnosticViewModel(
+        loader, store, fieldPeriodNanos = 16_000_000, native = dispatcher, io = io,
+        clock = { testScheduler.currentTime * 1_000_000 },
+    )
+
+    private fun clear(model: DiagnosticViewModel) = ViewModelStore().apply { put("model", model) }.clear()
+
+    @Test
+    fun clearingReleasesTheLiveSessionOnce() = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        model.open(byteArrayOf(2))
+        assertEquals(listOf("s0 released"), log)
+        clear(model)
+        assertEquals(listOf("s0 released", "s1 released"), log)
+    }
+
+    @Test
+    fun aProgramThatDoesNotLoadKeepsTheCurrentSession() = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        model.open(byteArrayOf())
+        assertEquals("the program does not load: InvalidProgram", model.screen.value.status)
+        model.reset()
+        assertEquals(listOf("s0 reset"), log)
+    }
+
+    @Test
+    fun fieldsRunOnlyWhileRequestedAtTheNominalRate() = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        val input = ControllerInput().apply { key(android.view.KeyEvent.KEYCODE_X, true) }
+        val running = launch { model.runFields(input) }
+        advanceTimeBy(16 * 10 - 1)
+        assertEquals(10, sessions[0].fields)
+        assertEquals("s0 run ${0x8000}", log.last())
+        // The last frame's pixels reach the screen.
+        val frame = model.screen.value.frame!!
+        assertEquals(listOf(2, 1), listOf(frame.width, frame.height))
+        assertEquals(listOf(10, 10), frame.pixels.toList())
+        running.cancel()
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(10, sessions[0].fields)
+    }
+
+    @Test
+    fun aHaltIsReportedAndFieldsContinueToBeRequested() = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        sessions[0].halted = true
+        val running = launch { model.runFields(ControllerInput()) }
+        advanceTimeBy(16 * 3 - 1)
+        assertEquals("The guest stopped: Break. Reset or load a state.", model.screen.value.status)
+        assertEquals(3, sessions[0].fields)
+        running.cancel()
+    }
+
+    @Test
+    fun aScanoutThatIsNotShownIsReportedUntilAFrameIsShownAgain() = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        val running = launch { model.runFields(ControllerInput()) }
+        advanceTimeBy(16 * 2 - 1)
+        sessions[0].videoError = "UnsupportedMode"
+        advanceTimeBy(16 * 2)
+        assertEquals(
+            "The scanout is outside the diagnostic subset and is not shown: UnsupportedMode",
+            model.screen.value.status,
+        )
+        // The previous frame stays on screen.
+        assertEquals(listOf(2, 2), model.screen.value.frame!!.pixels.toList())
+        sessions[0].videoError = ""
+        advanceTimeBy(16)
+        assertEquals("Running", model.screen.value.status)
+        running.cancel()
+    }
+
+    @Test
+    fun documentReadsReportTheirFailuresThroughTheScreen() = runTest(dispatcher) {
+        val model = model()
+        model.openDocument { throw IOException("gone") }
+        assertEquals("The program was not read: gone", model.screen.value.status)
+        // A provider's runtime exception crosses into the app; it is reported too.
+        model.openDocument { throw IllegalArgumentException("Unknown URI") }
+        assertEquals("The program was not read: Unknown URI", model.screen.value.status)
+        model.openDocument { null }
+        assertEquals("The program is larger than 4096 KiB", model.screen.value.status)
+        assertEquals(0, sessions.size)
+        model.openDocument { byteArrayOf(1) }
+        assertEquals("Running", model.screen.value.status)
+        assertEquals(1, sessions.size)
+    }
+
+    @Test
+    fun statesAreSavedToAndLoadedFromTheStore() = runTest(dispatcher) {
+        val model = model()
+        model.loadState()
+        assertEquals("Open a program first", model.screen.value.status)
+        model.open(byteArrayOf(1))
+        model.loadState()
+        assertEquals("No saved state", model.screen.value.status)
+        sessions[0].state = byteArrayOf(7, 8)
+        model.saveState()
+        assertEquals(listOf<Byte>(7, 8), store.saved!!.toList())
+        model.loadState()
+        assertEquals("s0 restore [7, 8]", log.last())
+        assertEquals("State loaded", model.screen.value.status)
+    }
+
+    @Test
+    fun storageAndRestoreFailuresAreReportedAndChangeNothing() = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        store.saved = byteArrayOf()
+        model.loadState()
+        assertEquals("the state was not restored: Format", model.screen.value.status)
+        store.fail = true
+        model.saveState()
+        assertEquals("The state was not saved: full", model.screen.value.status)
+        model.loadState()
+        assertEquals("The state was not read: unreadable", model.screen.value.status)
+        assertNull(log.firstOrNull { "restore" in it })
+    }
+
+    @Test
+    fun theLastChosenDocumentIsTheOneThatOpens() = runTest(dispatcher) {
+        // Reads wait on their own dispatcher, so the first is still pending
+        // when the second is chosen.
+        val model = model(io = StandardTestDispatcher(testScheduler))
+        model.openDocument { byteArrayOf(1) }
+        model.openDocument { byteArrayOf(2) }
+        advanceUntilIdle()
+        assertEquals(listOf(listOf<Byte>(2)), loaded)
+    }
+
+    @Test
+    fun anAbandonedReadThatFailsLateDoesNotReportOverTheNewerDocument() {
+        // Real threads, as on Android: main dispatches, and a blocked read
+        // cannot be interrupted, so it resumes on main after it was cancelled.
+        val mainThread = Executors.newSingleThreadExecutor()
+        val ioThreads = Executors.newFixedThreadPool(2)
+        val main = mainThread.asCoroutineDispatcher()
+        // Each read is one io task, which ends after it has resumed its
+        // caller (a dispatch to main). Count the finished ones.
+        val readsDone = Semaphore(0)
+        val io = Executor { task ->
+            ioThreads.execute {
+                try {
+                    task.run()
+                } finally {
+                    readsDone.release()
+                }
+            }
+        }.asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        try {
+            val model = DiagnosticViewModel(
+                loader, store, fieldPeriodNanos = 16_000_000, native = Dispatchers.Unconfined, io = io,
+            )
+            val firstStarted = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            runBlocking {
+                withContext(main) {
+                    model.openDocument {
+                        firstStarted.countDown()
+                        release.await()
+                        throw IOException("late")
+                    }
+                }
+                firstStarted.await()
+                // Chosen while the first read is still blocked in its provider.
+                withContext(main) { model.openDocument { byteArrayOf(2) } }
+                withTimeout(10_000) { model.screen.first { it.status == "Running" } }
+                release.countDown()
+                // Both reads have ended, so the first one's resumption is
+                // queued on main ahead of the block below.
+                assertTrue(readsDone.tryAcquire(2, 10, TimeUnit.SECONDS))
+                withContext(main) {}
+            }
+            assertEquals(listOf(listOf<Byte>(2)), loaded)
+            assertEquals("Running", model.screen.value.status)
+        } finally {
+            mainThread.shutdown()
+            ioThreads.shutdown()
+        }
+    }
+}
