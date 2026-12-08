@@ -107,6 +107,8 @@ fn rom_pio_write_latches_the_first_bus_word_until_the_next_rom_read() {
             0x9d13_0000, // lwu s3, real immutable header word
         ];
         let mut machine = pio_program(&program);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
         assert_eq!(
             run(&mut machine, 11),
             RunReport {
@@ -114,11 +116,39 @@ fn rom_pio_write_latches_the_first_bus_word_until_the_next_rom_read() {
                 retired: 11,
             }
         );
+        let report = mixed.run_integer_ir(RunRequest {
+            instruction_budget: 11,
+            stop_at: None,
+            event_at: None,
+        });
+        assert_eq!(
+            report.run,
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 11
+            }
+        );
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        assert_eq!(report.ir_retired, 11);
         assert_eq!(machine.observe_cpu().register(16), Some(2)); // IO_BUSY
         let snapshot = machine.snapshot();
         let mut digest = None;
         for _ in 0..2 {
             assert_eq!(run(&mut machine, 4).exit, ExecutionExit::BudgetExhausted);
+            let continuation = mixed.run_integer_ir(RunRequest {
+                instruction_budget: 4,
+                stop_at: None,
+                event_at: None,
+            });
+            assert_eq!(
+                continuation.run,
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: 4
+                }
+            );
+            assert_eq!(continuation.ir_retired, 4);
+            assert_eq!(mixed.state_digest(), machine.state_digest());
             let cpu = machine.observe_cpu();
             assert_eq!(cpu.register(17), Some(expected));
             assert_eq!(cpu.register(18), Some(0)); // no completion interrupt
@@ -126,6 +156,7 @@ fn rom_pio_write_latches_the_first_bus_word_until_the_next_rom_read() {
             let end = machine.state_digest();
             assert_eq!(*digest.get_or_insert(end), end);
             machine.restore(&snapshot);
+            mixed.restore(&snapshot);
         }
     }
 }

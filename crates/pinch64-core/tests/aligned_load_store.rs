@@ -37,24 +37,36 @@ fn aligned_transfers_preserve_width_byte_order_and_extension() {
         0x9d03_0000, // lwu v1, 0(t0)
         0x8d04_0000, // lw a0, 0(t0)
         0x9d05_0004, // lwu a1, 4(t0)
+        0xa109_0008, // sb t1, 8(t0)
+        0xa50a_000a, // sh t2, 10(t0)
     ]);
 
-    assert_eq!(run_to(&mut machine, 52), ExecutionExit::ReachedPc);
-    let cpu = machine.observe_cpu();
-    assert_eq!(cpu.time.retired(), 13);
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&machine.snapshot());
+    assert_eq!(run_to(&mut machine, 60), ExecutionExit::ReachedPc);
+    let report = mixed.run_integer_ir(RunRequest {
+        stop_at: Some(VirtualAddress(ENTRY + 60)),
+        instruction_budget: 32,
+        event_at: None,
+    });
+    assert_eq!(report.run.exit, ExecutionExit::ReachedPc);
+    let cpu = mixed.observe_cpu();
+    assert_eq!(cpu.time.retired(), 15);
     assert_eq!(cpu.register(2), Some(0x89ab_cdef_0123_4567));
     assert_eq!(cpu.register(3), Some(0x0000_0000_89ab_cdef));
     assert_eq!(cpu.register(4), Some(0xffff_ffff_89ab_cdef));
     assert_eq!(cpu.register(5), Some(0x0123_4567));
     assert_eq!(
-        machine.observe_bytes(PhysicalAddress(0x200c), 16),
+        mixed.observe_bytes(PhysicalAddress(0x200c), 16),
         Some(
             [
-                0, 0, 0, 0, 0x89, 0xab, 0xcd, 0xef, 1, 0x23, 0x45, 0x67, 0, 0, 0, 0
+                0, 0, 0, 0, 0x89, 0xab, 0xcd, 0xef, 1, 0x23, 0x45, 0x67, 0xef, 0, 0x45, 0x67
             ]
             .as_slice()
         )
     );
+    assert_eq!(mixed.state_digest(), machine.state_digest());
+    assert_eq!(report.ir_retired, 15);
 }
 
 #[test]
@@ -74,6 +86,8 @@ fn faults_leave_the_delay_slot_unretired_and_state_unchanged() {
             instruction, // faulting delay slot
         ]);
         assert_eq!(run_to(&mut machine, 16), ExecutionExit::ReachedPc);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
         let before = machine.observe_cpu();
         assert_eq!(
             before.delay_slot.unwrap().branch_pc,
@@ -87,6 +101,15 @@ fn faults_leave_the_delay_slot_unretired_and_state_unchanged() {
             ExecutionExit::UnsupportedAddress { address, access }
         };
         assert_eq!(run_to(&mut machine, 24), expected);
+        let report = mixed.run_integer_ir(RunRequest {
+            stop_at: Some(VirtualAddress(ENTRY + 24)),
+            instruction_budget: 32,
+            event_at: None,
+        });
+        assert_eq!(report.run.exit, expected);
+        assert_eq!(report.run.retired, 0);
+        assert_eq!(report.ir_retired, 0);
+        assert_eq!(mixed.state_digest(), digest);
         assert_eq!(machine.observe_cpu(), before);
         assert_eq!(machine.state_digest(), digest);
     }

@@ -108,7 +108,7 @@ fn runs_register_logic_and_comparisons_with_full_width_inputs_and_aliases() {
     let result = ir.run_integer_ir(bounds);
     assert_eq!(result.run, reference.run(bounds));
     assert_eq!(result.run.exit, ExecutionExit::BudgetExhausted);
-    assert_eq!(result.ir_retired, words.len() as u64 - 2); // the two loads fall back
+    assert_eq!(result.ir_retired, words.len() as u64);
     let cpu = ir.observe_cpu();
     assert_eq!(cpu.register(0), Some(0));
     assert_eq!(cpu.register(4), Some(0));
@@ -190,7 +190,7 @@ fn runs_word_shifts_with_full_width_sources_and_masked_counts() {
         ]
     );
     assert_eq!(ir.state_digest(), reference.state_digest());
-    assert_eq!(result.ir_retired, words.len() as u64 - 4);
+    assert_eq!(result.ir_retired, words.len() as u64);
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn word_shift_lowering_preserves_reserved_fields_and_portable_restrictions() {
                 retired: 3,
             }
         );
-        assert_eq!(result.ir_retired, 2);
+        assert_eq!(result.ir_retired, 3);
         assert_eq!(ir.state_digest(), reference.state_digest());
     }
 }
@@ -578,7 +578,7 @@ fn backward_branch_preserves_its_pending_slot_on_nested_likely_rejection() {
 }
 
 #[test]
-fn compares_execution_across_a_pending_branch_and_a_reference_store() {
+fn compares_execution_across_a_pending_branch_and_an_aligned_store() {
     let words = [
         0x3c08_a000, // lui t0, $a000
         0x1000_0002, // beq zero, zero, +2
@@ -621,7 +621,7 @@ fn compares_execution_across_a_pending_branch_and_a_reference_store() {
     assert_eq!(resumed.run, reference.run(bounds));
     assert_eq!(resumed.run.exit, ExecutionExit::ReachedPc);
     assert_eq!(resumed.run.retired, 2);
-    assert_eq!(resumed.ir_retired, 1);
+    assert_eq!(resumed.ir_retired, 2);
     assert_eq!(machine.observe_word(PhysicalAddress(0x2000)), Some(0x7f));
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
@@ -730,7 +730,7 @@ fn runs_wrapping_word_arithmetic_with_full_width_sources() {
         ]
     );
     assert_eq!(ir.state_digest(), reference.state_digest());
-    assert_eq!(result.ir_retired, words.len() as u64 - 4);
+    assert_eq!(result.ir_retired, words.len() as u64);
 }
 
 #[test]
@@ -782,7 +782,7 @@ fn wrapping_word_arithmetic_preserves_portable_and_exception_fallback() {
                 retired: 4
             }
         );
-        assert_eq!(result.ir_retired, 3);
+        assert_eq!(result.ir_retired, 4);
         assert_eq!(ir.observe_cpu().register(16), Some(0));
         assert_eq!(ir.state_digest(), reference.state_digest());
     }
