@@ -74,6 +74,11 @@ impl Machine {
         }
 
         let mut machine = Self::cartridge_profile(cartridge, IPL3_ENTRY);
+        machine
+            .cartridge_si
+            .as_mut()
+            .expect("cartridge SI")
+            .enter_cold_handoff();
         let cartridge = machine.cartridge.as_ref().expect("attached cartridge");
         let rsp = machine.rsp.as_mut().expect("cartridge SP");
         let pi = machine.pi.as_mut().expect("cartridge PI");
@@ -113,6 +118,124 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Access, ControllerState, ExecutionExit, RunReport, RunRequest};
+
+    fn handoff_with_probe(program: &[u32]) -> Machine {
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let mut machine =
+            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(image.to_vec()).unwrap())
+                .unwrap();
+        // Exercise the authenticated handoff's device state with an authored
+        // guest probe independent of the remaining libdragon IPL3 code.
+        let rsp = machine.rsp.as_mut().unwrap();
+        for (index, &word) in program.iter().enumerate() {
+            assert!(
+                rsp.write_local_word(PhysicalAddress(IPL3_DMEM_START + 4 * index as u32), word)
+            );
+        }
+        machine
+    }
+
+    fn run_probe(machine: &mut Machine, budget: u64) -> RunReport {
+        machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: budget,
+            event_at: None,
+        })
+    }
+
+    #[test]
+    fn cold_pif_control_word_accepts_libultra_style_boot_termination() {
+        // The pinned SM5 boot model clears the post-checksum command, and
+        // libultra reads the last word, sets bit 3 and writes it back.
+        let mut machine = handoff_with_probe(&[
+            0x3c08_bfc0, // lui t0, $bfc0, PIF
+            0x3c09_a480, // lui t1, $a480, SI
+            0x8d02_07fc, // lw v0, PIF RAM last word
+            0x344a_0008, // ori t2, v0, 8
+            0xad0a_07fc, // sw t2, PIF RAM last word
+            0x8d23_0018, // lw v1, SI_STATUS while write pending
+            0x8d04_07fc, // lw a0, PIF control cleared on completion
+            0x8d25_0018, // lw a1, SI_STATUS with the completed interrupt
+            0xad0a_07fc, // sw t2, second termination command in running mode
+        ]);
+        assert_eq!(
+            run_probe(&mut machine, 5),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 5
+            }
+        );
+        assert_eq!(machine.observe_cpu().register(2), Some(0));
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+        for candidate in [&mut machine, &mut replay] {
+            assert_eq!(run_probe(candidate, 3).retired, 3);
+            let cpu = candidate.observe_cpu();
+            assert_eq!(cpu.register(3), Some(3));
+            assert_eq!(cpu.register(4), Some(0));
+            assert_eq!(cpu.register(5), Some(0x1000));
+            let before = candidate.state_digest();
+            assert_eq!(
+                run_probe(candidate, 1),
+                RunReport {
+                    exit: ExecutionExit::UnsupportedAddress {
+                        address: VirtualAddress(0xffff_ffff_bfc0_07fc),
+                        access: Access::Store,
+                    },
+                    retired: 0,
+                }
+            );
+            assert_eq!(candidate.state_digest(), before);
+        }
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+
+    #[test]
+    fn cold_pif_dma_can_prepare_joybus_as_it_terminates_boot() {
+        let probe = [
+            0x3c08_a480, // lui t0, $a480, SI
+            0x3c09_bfc0, // lui t1, $bfc0, PIF
+            0x340a_0200, // ori t2, zero, $200
+            0xad0a_0000, // sw t2, SI_DRAM_ADDR
+            0x3c0b_1fc0, // lui t3, $1fc0
+            0x356b_07c0, // ori t3, t3, $07c0
+            0xad0b_0010, // sw t3, WR64B
+            0,
+            0x8d22_07fc, // lw v0, PIF control word
+            0xad00_0018, // acknowledge the WR64B
+            0x340a_0280, // ori t2, zero, $280
+            0xad0a_0000, // sw t2, SI_DRAM_ADDR
+            0xad0b_0004, // sw t3, RD64B
+            0,
+        ];
+        let mut machine = handoff_with_probe(&probe);
+        let mut frame = [0; 64];
+        frame[..8].copy_from_slice(&[1, 4, 1, 0, 0, 0, 0, 0xfe]);
+        frame[63] = 9; // prepare Joybus and terminate boot
+        for (offset, byte) in frame.into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(0x200 + offset as u32), byte)
+                .unwrap();
+        }
+        assert!(machine.set_controller(ControllerState {
+            buttons: 0x1234,
+            x: -28,
+            y: 98
+        }));
+        assert_eq!(run_probe(&mut machine, 9).retired, 9);
+        assert_eq!(machine.observe_cpu().register(2), Some(0));
+        assert_eq!(machine.last_controller_sample(), None);
+        assert_eq!(run_probe(&mut machine, 5).retired, 5);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x283), 4),
+            Some(&[0x12, 0x34, 228, 98][..])
+        );
+        assert_eq!(
+            machine.last_controller_sample(),
+            Some(crate::GuestTime::from_retired(12))
+        );
+    }
 
     #[test]
     fn ipl3_boot_configures_cpu_and_pi_from_the_documented_handoff() {
