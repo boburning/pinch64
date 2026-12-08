@@ -205,6 +205,54 @@ fn trace_truncation_is_reported_without_negating_a_pass() {
 }
 
 #[test]
+fn late_trace_preserves_comparison_and_completion() {
+    let output = run(
+        &["--trace-budget", "1", "--trace-from-retired", "67"],
+        &[&control_manifest()],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let report = json_report(&output);
+    let case = only_case(&report);
+    assert_eq!(case["outcome"], "fail");
+    assert_eq!(case["comparisons"]["first_mismatch"]["field"], "gpr.r10");
+    assert_eq!(case["completion"]["retired"], 69);
+    assert_eq!(
+        case["budgets"]["trace"],
+        json!({"limit": 1, "from_retired": 67, "recorded": 1, "dropped": 1, "truncated": true})
+    );
+    assert_eq!(
+        case["trace"],
+        json!([{"retired": 67, "pc": "0xFFFFFFFFA000107C"}])
+    );
+    assert!(
+        case["reproduce"]
+            .as_str()
+            .unwrap()
+            .contains("--trace-budget=1 --trace-from-retired=67 -- ")
+    );
+
+    let output = run(
+        &["--trace-budget", "3", "--trace-from-retired", "69"],
+        &[&seed_manifest()],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let report = json_report(&output);
+    let case = only_case(&report);
+    assert_eq!(case["trace"], json!([]));
+    assert_eq!(
+        case["budgets"]["trace"],
+        json!({"limit": 3, "from_retired": 69, "recorded": 0, "dropped": 0, "truncated": false})
+    );
+
+    for options in [
+        &["--trace-from-retired", "1"][..],
+        &["--trace-from-retired", "1", "--trace-budget", "0"][..],
+    ] {
+        assert_eq!(run(options, &[&seed_manifest()]).status.code(), Some(2));
+    }
+}
+
+#[test]
 fn aggregate_reports_skips_and_every_non_pass_in_the_denominator() {
     let output = run(&["--skip", SEED], &[&seed_manifest(), &control_manifest()]);
     assert_eq!(output.status.code(), Some(1));

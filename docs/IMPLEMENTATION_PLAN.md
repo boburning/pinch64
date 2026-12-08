@@ -682,7 +682,14 @@ For execution-engine comparisons, report actual work performed by each backend: 
 
 At comparison/checkpoint boundaries, reconstruct guest state from JIT register caches and correctly materialize or represent pending graphics state. Compare the declared canonical fields and event order at compatible boundaries, with missing coverage explicit. Final register values, memory digests, or total elapsed cycles alone may miss earlier differences in exceptions, visibility, or event placement. Floating-point, pixel, and image comparison rules must be declared per case and supported by the behavior being tested; broad tolerance or NaN normalization must not hide guest-visible differences.
 
-Begin with the smallest useful implementation of this contract in M0-04. Richer trace queries, automated first-divergence search, reduction, and capture extensions follow real debugging needs rather than blocking the first diagnostic.
+The [headless case runner](../cases/README.md#command) supplies the M0-04
+reference result format and bounded PC excerpts. Under M2-04 and M2-06, use
+deterministic device/snapshot reproductions to decide which event, memory and
+register observations merit bounded traces. Under M3-01 through M3-03, use
+paired reference/optimized observations at shared stops to qualify backend
+attribution and prioritize checkpoint-based first-divergence search. Use the
+existing cases, snapshots and renderer captures before adding replay formats
+or automated reduction.
 
 ### Test layers
 

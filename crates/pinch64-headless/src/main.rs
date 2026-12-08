@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#![forbid(unsafe_code)]
+
 mod case;
 mod result;
 mod run;
@@ -128,9 +130,12 @@ enum CaseAction {
         /// Override each case's instruction budget (retired instructions).
         #[arg(long, value_name = "N")]
         instruction_budget: Option<u64>,
-        /// Record up to N executed PCs per case; zero disables tracing.
+        /// Record up to N retired instruction PCs per case; zero disables tracing.
         #[arg(long, value_name = "N", default_value_t = 0)]
         trace_budget: usize,
+        /// Start the trace after N instructions have retired. Earlier PCs are omitted.
+        #[arg(long, value_name = "N", requires = "trace_budget")]
+        trace_from_retired: Option<u64>,
         /// Skip cases with this id. Skips are reported and establish nothing.
         #[arg(long, value_name = "CASE_ID")]
         skip: Vec<String>,
@@ -158,9 +163,25 @@ fn main() -> ExitCode {
                     format,
                     instruction_budget,
                     trace_budget,
+                    trace_from_retired,
                     skip,
                 },
-        }) => run_cases(manifests, format, instruction_budget, trace_budget, skip),
+        }) => {
+            if trace_from_retired.is_some() && trace_budget == 0 {
+                Cli::command()
+                    .error(
+                        clap::error::ErrorKind::ValueValidation,
+                        "--trace-from-retired requires a positive --trace-budget",
+                    )
+                    .exit();
+            }
+            let budgets = Budgets {
+                instructions: instruction_budget,
+                trace_entries: trace_budget,
+                trace_from_retired,
+            };
+            run_cases(manifests, format, budgets, skip)
+        }
         Some(Command::Cartridge { action }) => {
             let result = match action {
                 CartridgeAction::Inspect { image } => {
@@ -404,14 +425,9 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 fn run_cases(
     manifests: Vec<PathBuf>,
     format: Format,
-    instruction_budget: Option<u64>,
-    trace_budget: usize,
+    budgets: Budgets,
     skip: Vec<String>,
 ) -> ExitCode {
-    let budgets = Budgets {
-        instructions: instruction_budget,
-        trace_entries: trace_budget,
-    };
     let results = manifests
         .iter()
         .map(|manifest| result::run_case(manifest, budgets, &skip))

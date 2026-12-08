@@ -123,7 +123,16 @@ fn manifest_carries_exactly_the_reviewed_readme_expectations() {
 #[test]
 fn case_passes_every_declared_device_comparison() {
     let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
-        .args(["case", "run", "--format", "json"])
+        .args([
+            "case",
+            "run",
+            "--format",
+            "json",
+            "--trace-from-retired",
+            "100000",
+            "--trace-budget",
+            "1",
+        ])
         .arg(case_dir().join("case.json"))
         .output()
         .unwrap();
@@ -133,6 +142,8 @@ fn case_passes_every_declared_device_comparison() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(case["completion"]["stop_reason"], "reached_pc");
     assert_eq!(case["completion"]["pc"], "0xFFFFFFFFA0001288");
+    // The second controller input is due at the same boundary as trace start.
+    assert_eq!(case["trace"][0]["retired"], 100_000);
     // 17 registers, 7 result words, video width/height/pixels and audio
     // capture/clock/rate/frames/samples.
     let comparisons = &case["comparisons"];
