@@ -358,6 +358,17 @@ The source range check also follows the
 The fractional boundary just below −2^31 has no discriminating
 hardware fixture in those Nemu cases.
 
+CVT.D.S widens normal binary32 inputs exactly. CVT.S.D narrows using
+FCSR.RM, with the same after-rounding range, FS, cause and exception
+handling as arithmetic. Signed zero and infinity retain their signs.
+Guest signaling NaN raises Invalid and uses the destination format's
+default NaN when masked. Guest quiet NaN, subnormal inputs and the
+same-format encodings CVT.S.S and CVT.D.D take E. A single result
+clears its high word. With FR clear, the conversion reads the even
+source alias and writes the exact raw destination. See NEC CVT.S.fmt
+and CVT.D.fmt, and the
+[pinned CvtS/CvtD cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
+
 Big-endian LWL/LWR, LDL/LDR, SWL/SWR and SDL/SDR merge the selected byte
 lanes of canonical RAM and the register. LWL and complete LWR sign-extend
 the new word. Partial LWR preserves the upper 32 register bits, consistent

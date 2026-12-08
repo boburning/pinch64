@@ -1121,3 +1121,97 @@ fn fr_clear_fixed_point_conversion_reads_even_source_and_writes_exact_destinatio
     assert_eq!(machine.observe_cpu().register(9), Some(untouched));
     assert_eq!(machine.observe_cpu().register(10), Some(0xffff_ffff));
 }
+
+#[test]
+fn precision_conversions_preserve_special_values_and_guest_nan_rules() {
+    // Pinned Nemu CvtS/CvtD have ordinary zero, infinity and legacy NaN
+    // cases, as well as the exact widened minimum normal.
+    for (word, input, result, flags) in [
+        (0x4600_00a1, 0x8000_0000, 0x8000_0000_0000_0000, 0), // CVT.D.S negative zero
+        (0x4600_00a1, 0x0080_0000, 0x3810_0000_0000_0000, 0),
+        (0x4600_00a1, 0x7f80_0000, 0x7ff0_0000_0000_0000, 0),
+        (0x4600_00a1, 0x7fc0_0001, 0x7ff7_ffff_ffff_ffff, 0x1_0040),
+        (0x4620_00a0, 0x8000_0000_0000_0000, 0x8000_0000, 0), // CVT.S.D negative zero
+        (0x4620_00a0, 0xfff0_0000_0000_0000, 0xff80_0000, 0),
+        (0x4620_00a0, 0xfff8_0000_0000_0001, 0x7fbf_ffff, 0x1_0040),
+    ] {
+        let machine = run_result(word, [input, u64::MAX], 0x0080_4003);
+        let cpu = machine.observe_cpu();
+        assert_eq!(
+            cpu.register(9),
+            Some(result),
+            "word {word:08x}, input {input:016x}"
+        );
+        assert_eq!(cpu.register(5), Some(0x0080_0003 | flags));
+    }
+}
+
+#[test]
+fn narrowed_precision_respects_after_rounding_overflow_and_tininess() {
+    // Numeric values and status use the independent pinned SoftFloat
+    // comparison and NEC §8.2.6. Guest FS then replaces tiny results.
+    for (source, control, result, flags) in [
+        (0x3ff0_0000_1000_0000, 0, 0x3f80_0000, 0x1004), // halfway above 1
+        (0x3ff0_0000_1000_0000, 2, 0x3f80_0001, 0x1004),
+        (0x47ef_ffff_e800_0000, 1, 0x7f7f_ffff, 0x1004), // below overflow threshold
+        (0x47f0_0000_0000_0000, 1, 0x7f7f_ffff, 0x5014), // finite saturation
+        (0x47f0_0000_0000_0000, 0, 0x7f80_0000, 0x5014),
+        (0x380f_ffff_e000_0000, 0x0100_0000, 0, 0x300c), // tiny packs to minimum normal
+        (0xb80f_ffff_e000_0000, 0x0100_0003, 0x8080_0000, 0x300c),
+        (0x380f_ffff_f000_0000, 0, 0x0080_0000, 0x1004), // rounds to in-range normal
+        (0x0010_0000_0000_0000, 0x0100_0002, 0x0080_0000, 0x300c), // tiny packs near zero
+    ] {
+        let machine = run_result(0x4620_00a0, [source, u64::MAX], control);
+        let cpu = machine.observe_cpu();
+        assert_eq!(
+            cpu.register(9),
+            Some(result),
+            "source {source:016x}, FCSR {control:08x}"
+        );
+        assert_eq!(cpu.register(5), Some(u64::from(control | flags)));
+    }
+}
+
+#[test]
+fn precision_conversion_exceptions_keep_the_destination_and_precise_epc() {
+    let initial = 0x1122_3344_5566_7788;
+    for (word, input, control, cause) in [
+        (0x4600_00a0, 0x3f80_0000, 0, 0x2_0000), // CVT.S.S unsupported format
+        (0x4620_00a1, 0x3ff0_0000_0000_0000, 0, 0x2_0000), // CVT.D.D
+        (0x4600_00a1, 1, 0x0100_0000, 0x2_0000), // subnormal input despite FS
+        (0x4620_00a0, 0x7ff0_0000_0000_0001, 0, 0x2_0000), // quiet guest NaN
+        (0x4600_00a1, 0x7fc0_0001, 0x800, 0x1_0000), // enabled Invalid
+        (0x4620_00a0, 0x380f_ffff_e000_0000, 0, 0x2_0000), // FS disabled
+        (0x4620_00a0, 0x380f_ffff_e000_0000, 0x0100_0080, 0x2_0000), // FS set, Inexact enabled
+        (0x4620_00a0, 0x47f0_0000_0000_0000, 0x0201, 0x5004), // enabled Overflow, masked Inexact
+    ] {
+        let mut words = result_program(word, 0x0080_0040 | control);
+        let slot = words.len() - 3;
+        words.insert(slot, 0x1000_0001); // beq zero, zero, +1
+        let mut machine = load(&words, [input, initial]);
+        assert_eq!(
+            run(&mut machine, None, slot as u64 + 1).retired,
+            slot as u64 + 1
+        );
+        let before = machine.observe_cpu();
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::FloatingPointExceptionDelivered,
+                retired: 0
+            },
+            "word {word:08x}, input {input:016x}",
+        );
+        assert_eq!(machine.observe_cpu().pc, VECTOR);
+        assert_eq!(machine.observe_cpu().time, before.time);
+        assert_eq!(run(&mut machine, None, 4).retired, 4);
+        let cpu = machine.observe_cpu();
+        assert_eq!(
+            cpu.register(5),
+            Some(u64::from(0x0080_0040 | control | cause))
+        );
+        assert_eq!(cpu.register(6), Some(0xffff_ffff_8000_003c));
+        assert_eq!(cpu.register(7), Some(ENTRY + 4 * slot as u64));
+        assert_eq!(cpu.register(9), Some(initial));
+    }
+}

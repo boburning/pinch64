@@ -110,23 +110,30 @@ impl FloatFormat {
     ) -> StatusAnd<u64> {
         let left = F::from_bits(u128::from(left));
         let right = F::from_bits(u128::from(right));
-        let mut result = operation
+        let result = operation
             .round(left, right, round)
             .map(|value| value.to_bits() as u64);
+        self.correct_packed_range(result, || {
+            let wide_left: StatusAnd<W> = left.convert(&mut false);
+            let wide_right: StatusAnd<W> = right.convert(&mut false);
+            operation
+                .round(wide_left.value, wide_right.value, round)
+                .value
+        })
+    }
+
+    fn correct_packed_range<W: Float>(
+        &self,
+        mut result: StatusAnd<u64>,
+        wide_result: impl FnOnce() -> W,
+    ) -> StatusAnd<u64> {
         let magnitude = result.value & !self.sign;
         if result.status == Status::INEXACT
             && (magnitude == self.infinity - 1 || magnitude == self.min_normal)
         {
-            // Distinguish results inside the normal range from results whose
-            // exponent packed to a finite endpoint. The operands promote
-            // exactly and the extended operation uses the original precision.
-            let wide_left: StatusAnd<W> = left.convert(&mut false);
-            let wide_right: StatusAnd<W> = right.convert(&mut false);
-            let wide_magnitude = operation
-                .round(wide_left.value, wide_right.value, round)
-                .value
-                .to_bits()
-                & !(1 << (W::BITS - 1));
+            // Distinguish results inside the normal range from results
+            // packed to an endpoint using the same significand precision.
+            let wide_magnitude = wide_result().to_bits() & !(1 << (W::BITS - 1));
             if wide_magnitude >= self.overflow_extended {
                 result.status |= Status::OVERFLOW;
             } else if wide_magnitude < self.min_normal_extended {
@@ -372,6 +379,46 @@ impl Cop1 {
         false
     }
 
+    /// Convert between the guest single and double formats.
+    pub(crate) fn convert_precision(
+        &mut self,
+        destination: usize,
+        source: usize,
+        full: bool,
+        source_single: bool,
+        destination_single: bool,
+    ) -> bool {
+        let source_format = FloatFormat::for_width(source_single);
+        let bits = source_format.bits(self.read_doubleword(source, full));
+        self.fcsr &= !Self::CAUSES;
+        if source_single == destination_single || source_format.unimplemented_input(bits) {
+            self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
+            return true;
+        }
+
+        let target_format = FloatFormat::for_width(destination_single);
+        let round = self.rounding_mode();
+        let result = if source_format.is_nan(bits) {
+            Status::INVALID_OP.and(target_format.default_nan())
+        } else if destination_single {
+            let input = Double::from_bits(u128::from(bits));
+            let converted: StatusAnd<Single> = input.convert_r(round, &mut false);
+            target_format.correct_packed_range(
+                converted.map(|value| value.to_bits() as u64),
+                || {
+                    let widened: StatusAnd<IeeeFloat<ExtendedSingle>> =
+                        input.convert_r(round, &mut false);
+                    widened.value
+                },
+            )
+        } else {
+            let converted: StatusAnd<Double> =
+                Single::from_bits(u128::from(bits)).convert_r(round, &mut false);
+            converted.map(|value| value.to_bits() as u64)
+        };
+        self.write_computation_result(destination, &target_format, round, result)
+    }
+
     /// Execute an arithmetic operation with guest rounding and exceptions.
     pub(crate) fn binary_operation(
         &mut self,
@@ -391,7 +438,7 @@ impl Cop1 {
             return true;
         }
         let round = self.rounding_mode();
-        let mut sum = if format.is_nan(left) || format.is_nan(right) {
+        let result = if format.is_nan(left) || format.is_nan(right) {
             Status::INVALID_OP.and(format.default_nan())
         } else if single {
             format
@@ -401,33 +448,43 @@ impl Cop1 {
                 .rounded_binary::<Double, IeeeFloat<ExtendedDouble>>(left, right, round, operation)
         };
 
-        let flags = if sum.status.contains(Status::INVALID_OP) {
-            sum.value = format.default_nan();
+        self.write_computation_result(destination, &format, round, result)
+    }
+
+    fn write_computation_result(
+        &mut self,
+        destination: usize,
+        format: &FloatFormat,
+        round: Round,
+        mut result: StatusAnd<u64>,
+    ) -> bool {
+        let flags = if result.status.contains(Status::INVALID_OP) {
+            result.value = format.default_nan();
             Self::INVALID
-        } else if format.is_subnormal(sum.value) || sum.status.contains(Status::UNDERFLOW) {
+        } else if format.is_subnormal(result.value) || result.status.contains(Status::UNDERFLOW) {
             if self.fcsr & Self::FLUSH == 0
                 || self.fcsr & ((Self::UNDERFLOW | Self::INEXACT) << 7) != 0
             {
                 self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
                 return true;
             }
-            let sign = sum.value & format.sign;
-            sum.value = sign;
+            let sign = result.value & format.sign;
+            result.value = sign;
             if (round == Round::TowardPositive && sign == 0)
                 || (round == Round::TowardNegative && sign != 0)
             {
-                sum.value |= format.min_normal;
+                result.value |= format.min_normal;
             }
             Self::UNDERFLOW | Self::INEXACT
         } else {
-            (u32::from(sum.status.contains(Status::INEXACT)) * Self::INEXACT)
-                | (u32::from(sum.status.contains(Status::OVERFLOW)) * Self::OVERFLOW)
-                | (u32::from(sum.status.contains(Status::DIV_BY_ZERO)) * Self::DIVIDE_BY_ZERO)
+            (u32::from(result.status.contains(Status::INEXACT)) * Self::INEXACT)
+                | (u32::from(result.status.contains(Status::OVERFLOW)) * Self::OVERFLOW)
+                | (u32::from(result.status.contains(Status::DIV_BY_ZERO)) * Self::DIVIDE_BY_ZERO)
         };
         if self.signal_flags(flags) {
             return true;
         }
-        self.registers[destination] = sum.value;
+        self.registers[destination] = result.value;
         false
     }
 

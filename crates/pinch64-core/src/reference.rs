@@ -460,6 +460,20 @@ impl Machine {
                     });
                 }
             }
+            _ if instruction & 0xffdf_003e == 0x4600_0020 => {
+                let fd = ((instruction >> 6) & 31) as usize;
+                let source_single = instruction & 0x0020_0000 == 0;
+                let destination_single = instruction & 1 == 0;
+                if self
+                    .cop1
+                    .convert_precision(fd, fs, full, source_single, destination_single)
+                {
+                    return Ok(InstructionFlow::GeneralException {
+                        code: 15,
+                        exit: ExecutionExit::FloatingPointExceptionDelivered,
+                    });
+                }
+            }
             _ if matches!(instruction & 0xffe0_003c, 0x4600_0000 | 0x4620_0000) => {
                 let fd = ((instruction >> 6) & 31) as usize;
                 let single = instruction & 0x0020_0000 == 0;
