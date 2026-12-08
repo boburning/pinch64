@@ -228,6 +228,10 @@ pub(crate) struct RdramInterface {
     current: CurrentControl,
     broadcast_delay: Option<u32>,
     route_chip_data: bool,
+    /// A memory access reached the chip bus without a device acknowledging it.
+    /// The RI's missing-ACK report for it is not modeled, so reading that
+    /// report stops instead of returning the no-error value.
+    unacknowledged: bool,
     // The current 4 MiB cartridge profile has two 2 MiB devices.
     chips: [Chip; 2],
 }
@@ -242,6 +246,7 @@ impl Default for RdramInterface {
             current: CurrentControl::Unloaded,
             broadcast_delay: None,
             route_chip_data: false,
+            unacknowledged: false,
             chips: [Chip::default(); 2],
         }
     }
@@ -275,11 +280,17 @@ impl RdramInterface {
         self.broadcast_delay.is_some() && self.mode & 3 == 2 && self.select == 0x14
     }
 
+    /// Record a memory access that no chip acknowledged.
+    pub(crate) fn record_unacknowledged(&mut self) {
+        self.unacknowledged = true;
+    }
+
     pub(crate) fn read_word(&self, physical: PhysicalAddress) -> Option<u32> {
         let value = match physical.0 & 0xfff0_001f {
+            0x0470_0008 if self.unacknowledged => return None,
             0x0470_0000 => u32::from(self.mode),
             0x0470_0004 => u32::from(self.config),
-            // Mixed CURRENT_LOAD readback, with no missing ACK in this profile.
+            // Mixed CURRENT_LOAD readback, with no missing ACK recorded.
             0x0470_0008 => u32::from(0x06 | (self.mode & 0x08) | (self.select & 0x10)),
             0x0470_000c => u32::from(self.select),
             0x0470_0010 => self.refresh,
@@ -416,6 +427,9 @@ impl RdramInterface {
         let mut state = [self.mode, self.config, self.select, current, 0, 0, 0, 0];
         state[4..].copy_from_slice(&self.broadcast_delay.unwrap_or_default().to_be_bytes());
         hash.update(state);
+        if self.unacknowledged {
+            hash.update(b"RIACK\0");
+        }
         if self.chips != [Chip::default(); 2] {
             hash.update(b"RICH\0");
             for chip in self.chips {

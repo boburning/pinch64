@@ -1369,6 +1369,13 @@ impl Machine {
         self.read_uncached_word(address, physical, access)
     }
 
+    fn record_unacknowledged(&mut self) {
+        self.ri
+            .as_mut()
+            .expect("only the RI chip map leaves an access unanswered")
+            .record_unacknowledged();
+    }
+
     fn read_uncached_word(
         &mut self,
         address: VirtualAddress,
@@ -1389,6 +1396,7 @@ impl Machine {
             && !self.mi_repeat_active()
             && !self.mi_upper_active()
         {
+            self.record_unacknowledged();
             return Ok(0);
         }
         let cartridge_word = if access == Access::Fetch {
@@ -1799,6 +1807,7 @@ impl Machine {
             layout.copy_read(&self.ram, range, bytes);
         } else if layout.unanswered(physical, bytes.len()) {
             bytes.fill(0);
+            self.record_unacknowledged();
         } else {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
@@ -1869,7 +1878,9 @@ impl Machine {
             let layout = self.rdram_map();
             if let Some(range) = layout.range(physical, bytes.len()) {
                 self.ram[range].copy_from_slice(bytes);
-            } else if !layout.unanswered(physical, bytes.len()) {
+            } else if layout.unanswered(physical, bytes.len()) {
+                self.record_unacknowledged();
+            } else {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
         }

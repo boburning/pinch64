@@ -490,6 +490,62 @@ mod tests {
     }
 
     #[test]
+    fn cold_unanswered_access_boundaries_stay_explicit() {
+        const ABSENT: u32 = 0x3c08_a040; // t0 = uncached physical 0x0040_0000
+        const LOAD: u32 = 0x8d03_0004; // lw v1, 4(t0)
+        const STORE: u32 = 0xad02_0004; // sw v0, 4(t0)
+        const RI: u32 = 0x3c09_a470; // t1 = RI registers
+        const CURRENT_LOAD: u32 = 0x8d22_0008; // lw v0, RI_CURRENT_LOAD
+        let unsupported = |address: u64, access| ExecutionExit::UnsupportedAddress {
+            address: VirtualAddress(address),
+            access,
+        };
+
+        // The missing-ACK report is not modeled: once an access went
+        // unanswered, reading it stops instead of reporting no error.
+        let mut machine = handoff_with_probe(&[RI, CURRENT_LOAD]);
+        assert_eq!(
+            run_probe(&mut machine, 2).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        for access in [LOAD, STORE] {
+            let mut machine = handoff_with_probe(&[ABSENT, access, RI, CURRENT_LOAD]);
+            let digest = machine.state_digest();
+            assert_eq!(
+                run_probe(&mut machine, 4),
+                RunReport {
+                    exit: unsupported(0xffff_ffff_a470_0008, Access::Load),
+                    retired: 3,
+                }
+            );
+            // Recording the unanswered access is part of the guest state.
+            assert_ne!(machine.state_digest(), digest);
+        }
+
+        // MI Repeat and Upper modes do not extend to unanswered space.
+        for mode in [0x010f, 0x2000] {
+            for (access, kind) in [(LOAD, Access::Load), (STORE, Access::Store)] {
+                let program = [
+                    0x3c0b_a430,        // t3 = MI_MODE
+                    0x3402_0000 | mode, // v0 = mode command
+                    0xad62_0000,        // sw v0, MI_MODE
+                    ABSENT,
+                    access,
+                ];
+                let mut machine = handoff_with_probe(&program);
+                assert_eq!(
+                    run_probe(&mut machine, 5),
+                    RunReport {
+                        exit: unsupported(0xffff_ffff_a040_0004, kind),
+                        retired: 4,
+                    }
+                );
+                assert_eq!(machine.observe_cpu().register(3), Some(0));
+            }
+        }
+    }
+
+    #[test]
     fn cold_current_changes_bus_reads_without_changing_stored_chip_data() {
         let program = [
             0x3c08_a3f0, // t0 = chip 0 register bank
