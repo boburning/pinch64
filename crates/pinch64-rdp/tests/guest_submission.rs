@@ -5,8 +5,9 @@
 //!
 //! The machine frames the DMA'd commands and holds the guest at the next
 //! instruction boundary. This fixture acts as the host renderer: it mirrors the
-//! machine's RDRAM into paraLLEl-RDP, feeds the capture unchanged, and returns the
-//! changed bytes with `Machine::complete_rdp`. The guest then loads them. FILL
+//! machine's RDRAM and hidden RDRAM into paraLLEl-RDP, feeds the capture
+//! unchanged, and returns the changed bytes and hidden values with
+//! `Machine::complete_rdp_with_hidden`. The guest then loads them. FILL
 //! expectations follow N64brew "Reality Display Processor/Commands" rev. 5947, as
 //! in `fill.rs`: inclusive right and lower edges, even pixels from fill color
 //! bits 31:16 and odd pixels from 15:0.

@@ -147,8 +147,9 @@ pub struct RdpWrite<'a> {
 }
 
 /// Hidden RDRAM values a renderer wrote: one per RDRAM halfword, starting at the
-/// halfword at physical byte `address`. Bit 1 of a value is the ninth bit of the
-/// even byte and bit 0 that of the odd byte (paraLLEl-RDP's layout).
+/// halfword at physical byte `address`, in paraLLEl-RDP's layout. Bit 1 of a
+/// value is the ninth bit of the even byte and bit 0 that of the odd byte, as in
+/// ares `n64/rdram/hidden.hpp` (`shift = 1 - (address & 1)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RdpHiddenWrite<'a> {
     pub address: u32,
@@ -158,14 +159,17 @@ pub struct RdpHiddenWrite<'a> {
 /// The power-on hidden RDRAM value of every halfword: both ninth bits set.
 ///
 /// Hardware leaves it unspecified. paraLLEl-RDP clears its hidden buffer to this
-/// value, and ares uses that buffer as its hidden RDRAM.
+/// value, and ares points its hidden RDRAM at that buffer
+/// (`n64/vulkan/vulkan.cpp`, `rdram.hidden.data = ... begin_read_hidden_rdram()`).
 pub const HIDDEN_RDRAM_POWER_ON: u8 = 0b11;
 
 pub(crate) fn power_on_hidden_rdram(ram_bytes: usize) -> Box<[u8]> {
     vec![HIDDEN_RDRAM_POWER_ON; ram_bytes / 2].into_boxed_slice()
 }
 
-/// Why [`Machine::complete_rdp`](crate::Machine::complete_rdp) applied nothing.
+/// Why [`Machine::complete_rdp`](crate::Machine::complete_rdp) or
+/// [`Machine::complete_rdp_with_hidden`](crate::Machine::complete_rdp_with_hidden)
+/// applied nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RdpCompletionError {
     /// No submission is waiting for its RDRAM effects.
@@ -174,8 +178,8 @@ pub enum RdpCompletionError {
     Unmapped { address: u32 },
     /// A hidden write starts at an odd address.
     UnalignedHidden { address: u32 },
-    /// A hidden value has bits beyond the two ninth bits of its halfword, or the
-    /// profile has no hidden RDRAM; `address` is the halfword's.
+    /// A hidden value has bits beyond the two ninth bits of its halfword;
+    /// `address` is the halfword's.
     InvalidHidden { address: u32 },
 }
 
@@ -705,9 +709,6 @@ impl crate::Machine {
                     let address = address.wrapping_add(2 * index as u32);
                     return Err(RdpCompletionError::InvalidHidden { address });
                 }
-                if self.hidden_rdram.is_none() && !write.values.is_empty() {
-                    return Err(RdpCompletionError::InvalidHidden { address });
-                }
                 let range = layout
                     .range(crate::PhysicalAddress(address), write.values.len() * 2)
                     .ok_or(RdpCompletionError::Unmapped { address })?;
@@ -717,8 +718,9 @@ impl crate::Machine {
         for (write, range) in writes.iter().zip(ranges) {
             self.ram[range].copy_from_slice(write.bytes);
         }
-        for (write, range) in hidden.iter().zip(hidden_ranges) {
-            if let Some(stored) = self.hidden_rdram.as_deref_mut() {
+        if let Some(stored) = self.hidden_rdram.as_deref_mut() {
+            // Every profile with a DPC, and so every pending submission, has it.
+            for (write, range) in hidden.iter().zip(hidden_ranges) {
                 stored[range].copy_from_slice(write.values);
             }
         }

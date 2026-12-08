@@ -1767,10 +1767,11 @@ Hidden RDRAM is guest state. Each RDRAM byte has a ninth bit that only the
 RDP and VI use, for example for antialiasing coverage
 ([RDRAM rev. 5375](https://n64brew.dev/wiki/RDRAM?oldid=5375)). A profile
 with a DPC keeps one value per RAM halfword in paraLLEl-RDP's layout: bit 1
-is the even byte's ninth bit and bit 0 the odd byte's. The values are
+is the even byte's ninth bit and bit 0 the odd byte's, as in ares
+`n64/rdram/hidden.hpp`. The values are
 indexed like RAM, so they follow the RI chip map. At power-on every
 value is `0b11`. Hardware leaves the power-on value open; paraLLEl-RDP
-clears its buffer to it and ares uses that buffer as its hidden RDRAM. The
+clears its buffer to it, and ares points its hidden RDRAM at that buffer. The
 Expansion Pak adds values at the same power-on state.
 `Machine::read_hidden_rdram_for_rdp` reads them like
 `read_rdram_for_rdp`. Hidden bits read as stored, at any RDRAM current
@@ -1788,7 +1789,7 @@ The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, execution clock, SP DMA
 cursor, progress and queued state, the DPC registers, partial command,
-host command capture, RDP output mode and submission stage, and cartridge SI, AI, VI and save state when present. The
+host command capture, RDP output mode and submission stage, hidden RDRAM, and cartridge SI, AI, VI and save state when present. The
 fingerprint uses the kernel test field order with the installed RAM (4 MiB,
 or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v51` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and

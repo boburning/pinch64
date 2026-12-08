@@ -543,7 +543,13 @@ standalone subset Pinch64 compiles.
   into the renderer with RDRAM (`Rdp::set_hidden_rdram`) and return its changes
   with `Machine::complete_rdp_with_hidden`, so coverage survives across
   submissions, renderers and restores. RDRAM writes outside the RDP do not
-  update it yet.
+  update it yet. The session renderer keeps only the two ninth bits of each
+  returned value. Upstream's I4 color store writes a whole alpha byte there and
+  its I4/I8 loads read it back as memory alpha, so that path can differ from
+  upstream; no test renders an I4 color image yet. Each submission and field
+  now also uploads, reads back and diffs all hidden RDRAM; the cost is
+  unmeasured. The shim writes only the unscaled hidden buffer, so enabling
+  upscaling would also need the upscaled one refreshed.
   The machine's RAM is in guest byte order, while upstream addresses RDRAM as
   little-endian 32-bit words (guest byte `a` at host byte `a ^ 3`; the crate
   builds only for little-endian hosts). Zero-copy import needs a canonical word
