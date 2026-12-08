@@ -324,9 +324,7 @@ fn production_ipl3_loads_and_executes_a_big_endian_mips_elf() {
     assert_eq!(machine.observe_word(PhysicalAddress(0x2000)), Some(0x2468));
 }
 
-#[test]
-fn production_ipl3_executes_the_guest_lz4_decoder_and_replays_the_payload() {
-    let elf = include_bytes!("fixtures/libdragon-ipl3-lz4.elf");
+fn production_ipl3_compressed_payload() -> Vec<u8> {
     let words = [
         0x0000_000du32, // BREAK if execution starts at the load address
         0x3c08_a000,    // lui t0, $a000, uncached RDRAM
@@ -336,12 +334,18 @@ fn production_ipl3_executes_the_guest_lz4_decoder_and_replays_the_payload() {
     ];
     let pattern = [0x1029_3847, 0xa1b2_c3d4, 0x5656_5656, 0x6565_6565];
     let trailer = [0x789a_bcde, 0x1324_3546, 0xa5b6_c7d8, 0x197b_5d3f];
-    let decoded: Vec<_> = words
+    words
         .into_iter()
         .chain(pattern.into_iter().cycle().take(375))
         .chain(trailer)
         .flat_map(u32::to_be_bytes)
-        .collect();
+        .collect()
+}
+
+#[test]
+fn production_ipl3_executes_the_guest_lz4_decoder_and_replays_the_payload() {
+    let elf = include_bytes!("fixtures/libdragon-ipl3-lz4.elf");
+    let decoded = production_ipl3_compressed_payload();
     let cartridge = CartridgeImage::from_bytes(production_ipl3_with_elf(elf)).unwrap();
     let mut machine = Machine::start_cartridge_ipl3(cartridge).unwrap();
     assert_eq!(machine.observe_cpu().pc, IPL3_ENTRY);
@@ -361,12 +365,66 @@ fn production_ipl3_executes_the_guest_lz4_decoder_and_replays_the_payload() {
         );
         assert_eq!(
             machine.observe_word(PhysicalAddress(0x2000)),
-            Some(trailer[0])
+            Some(0x789a_bcde)
         );
         let run = (result, machine.state_digest());
         assert_eq!(*completed.get_or_insert(run), run);
         machine = Machine::new(VirtualAddress(0));
         machine.restore(&snapshot);
+    }
+}
+
+#[test]
+fn production_ipl3_resumes_the_guest_aplib_decoder_during_cartridge_dma() {
+    const PI_STATUS_READ: VirtualAddress = VirtualAddress(0xffff_ffff_803f_f780);
+    const PAYLOAD_END: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2410);
+    const STAGING: PhysicalAddress = PhysicalAddress(0x29d8);
+    const OUTPUT: PhysicalAddress = PhysicalAddress(0x2400);
+    let elf = include_bytes!("fixtures/libdragon-ipl3-aplib.elf");
+    let decoded = production_ipl3_compressed_payload();
+    let cartridge = CartridgeImage::from_bytes(production_ipl3_with_elf(elf)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(cartridge).unwrap();
+
+    // The production loader places the decoder on its stack. Its first
+    // wait loop reads PI_STATUS before the compressed segment reaches RAM.
+    assert_eq!(
+        machine
+            .run(RunRequest {
+                stop_at: Some(PI_STATUS_READ),
+                instruction_budget: 2_000_000,
+                event_at: None,
+            })
+            .exit,
+        ExecutionExit::ReachedPc
+    );
+    assert_eq!(machine.observe_cpu().register(8).unwrap() & 1, 1);
+    assert_eq!(machine.observe_bytes(STAGING, 54), Some(&[0; 54][..]));
+    assert_eq!(
+        machine.observe_bytes(OUTPUT, decoded.len()),
+        Some(&[0; 1536][..])
+    );
+
+    let snapshot = machine.snapshot();
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&snapshot);
+    let mut completed = None;
+    for candidate in [&mut machine, &mut replay] {
+        let result = candidate.run(RunRequest {
+            stop_at: Some(PAYLOAD_END),
+            instruction_budget: 2_000_000,
+            event_at: None,
+        });
+        assert_eq!(result.exit, ExecutionExit::ReachedPc, "{result:?}");
+        assert_eq!(
+            candidate.observe_bytes(OUTPUT, decoded.len()),
+            Some(decoded.as_slice())
+        );
+        assert_eq!(
+            candidate.observe_word(PhysicalAddress(0x2000)),
+            Some(0x789a_bcde)
+        );
+        let outcome = (result, candidate.state_digest());
+        assert_eq!(*completed.get_or_insert(outcome), outcome);
     }
 }
 

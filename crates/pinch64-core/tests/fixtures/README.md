@@ -48,7 +48,7 @@ production image and verifies the complete decoded segment and the guest
 store at the ELF entry.
 
 For regeneration, use the ELF32 headers in `production_ipl3_rom` with
-the 384 words in `production_ipl3_executes_the_guest_lz4_decoder_and_replays_the_payload`.
+the 384 words in `production_ipl3_compressed_payload`.
 The uncompressed ELF SHA-256 is
 `e7e005e367b94cc2f353ab36fa9c41b04d814c87625935d42cc2d7fca9f96b8f`.
 Build `n64elfcompress` with libdragon's `tools/Makefile`. This fixture used
@@ -66,4 +66,21 @@ The toolchain and compressor are fixture-generation inputs. Test runs
 use the checked-in ELF.
 [Pinned decoder](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/compress/lz4_dec_fast.S) ·
 [Pinned tools Makefile](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/tools/Makefile) ·
+[Decoder Unlicense](libdragon-ipl3-LICENSE.txt)
+
+## libdragon production IPL3 aPLib ELF
+
+`libdragon-ipl3-aplib.elf` is the 848-byte output of the same pinned
+`n64elfcompress` build with `-c 2` and the same uncompressed ELF.
+SHA-256 is `0021ca71f5c5686942fbc3b1232d38f318d71a50aadd9db5d6d272bc70a23723`.
+It contains the 672-byte MIPS aPLib decoder at offset `0x74` and the
+54-byte compressed segment at `0x318`. The decoder SHA-256 is
+`20e46b1f7cc3e3a58934142aaaccbba3021f787990e48cdc62697ed90a8d40a1`.
+The pinned C decoder independently decoded the segment to all 1,536
+authored bytes. The cartridge test restores while the guest assembly
+decoder is polling PI_STATUS and the staging region is still empty.
+Both continuations must decode the full payload and execute its store.
+The generation and comparison tools remain outside the test build.
+[Pinned assembly decoder](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/compress/aplib_dec_fast.S) ·
+[Pinned C decoder](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/compress/aplib_dec.c) ·
 [Decoder Unlicense](libdragon-ipl3-LICENSE.txt)

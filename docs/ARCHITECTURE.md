@@ -1380,7 +1380,9 @@ RDRAM address rounded up to eight bytes. During ROM-to-RDRAM DMA,
 PI_DRAM_ADDR exposes the starting destination and advances with each
 buffer's RDRAM publication. The pinned PI notes describe the RDRAM
 cursor catching up as blocks write back. Libdragon's production IPL3
-uses this register while its guest LZ4 decoder waits for streamed data.
+uses this register while its guest LZ4 and aPLib decoders wait for
+streamed data. The aPLib fixture exercises fresh continuation from
+the decoder's initial PI busy poll before the compressed bytes arrive.
 PI_WR_LEN reads 0x7f except on
 a last buffer of eight bytes or less, when it subtracts the starting
 buffer misalignment. Status bit 1
