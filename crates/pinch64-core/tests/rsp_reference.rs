@@ -221,6 +221,72 @@ fn rsp_bne_executes_its_nop_slot_on_both_paths() {
 }
 
 #[test]
+fn rsp_signed_branches_expose_link_values_in_the_delay_slot() {
+    // SGI RSP Programmer's Guide pp. 163–168 and nemu64-test's
+    // signed branch and link cases, including the r31 source alias.
+    for (branch, source, value, taken, link) in [
+        (0x1820_0002, 1, 0x0000_0000u32, true, 0x5a5a), // BLEZ
+        (0x1820_0002, 1, 1, false, 0x5a5a),
+        (0x1820_0002, 1, 0x8000_0000, true, 0x5a5a),
+        (0x1c20_0002, 1, 0, false, 0x5a5a), // BGTZ
+        (0x1c20_0002, 1, 0x7fff_ffff, true, 0x5a5a),
+        (0x1c20_0002, 1, 0xffff_ffff, false, 0x5a5a),
+        (0x0420_0002, 1, 0x8000_0000, true, 0x5a5a), // BLTZ
+        (0x0420_0002, 1, 0, false, 0x5a5a),
+        (0x0421_0002, 1, 0xffff_ffff, false, 0x5a5a), // BGEZ
+        (0x0421_0002, 1, 0, true, 0x5a5a),
+        (0x0430_0002, 1, 0x8000_0000, true, 0x14), // BLTZAL
+        (0x0430_0002, 1, 0, false, 0x14),
+        (0x0431_0002, 1, 0x8000_0000, false, 0x14), // BGEZAL
+        (0x0431_0002, 1, 0, true, 0x14),
+        (0x07f0_0002, 31, 0xffff_fffe, true, 0x14), // BLTZAL r31
+        (0x07f1_0002, 31, 0xffff_fffe, false, 0x14), // BGEZAL r31
+    ] {
+        let words = [
+            0x341f_5a5a,
+            0x3c00_0000 | (source << 16) | (value >> 16),
+            0x3400_0000 | (source << 21) | (source << 16) | (value & 0xffff),
+            branch,
+            0xac1f_0004, // store RA in the slot, before either successor
+            0x3404_0001, // only on fallthrough
+            0xac04_0000,
+            0x0000_000d,
+        ];
+        let mut machine = load(&words);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(4),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: 4,
+            }),
+            "branch {branch:08x} with value {value:08x}"
+        );
+        let snapshot = machine.snapshot();
+        let remaining = if taken { 3 } else { 4 };
+        for attempt in 0..2 {
+            if attempt == 1 {
+                machine = Machine::new(VirtualAddress(0));
+                machine.restore(&snapshot);
+            }
+            assert_eq!(
+                machine.run_rsp(remaining),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: remaining
+                }),
+                "branch {branch:08x} with value {value:08x}"
+            );
+            run_cpu(&mut machine, DONE);
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(3), Some(0x20));
+            assert_eq!(cpu.register(4), Some(u64::from(!taken)));
+            assert_eq!(cpu.register(5), Some(link));
+        }
+    }
+}
+
+#[test]
 fn rsp_calls_latch_jump_targets_and_expose_links_in_delay_slots() {
     // SGI RSP Programmer's Guide pp. 173–176. Both register jumps
     // use the target sampled before the instruction in the delay slot.
@@ -586,13 +652,16 @@ fn scalar_alu_uses_32_bit_registers_and_reads_back_through_the_cpu() {
 }
 
 #[test]
-fn scalar_alu_rejects_unqualified_encodings_before_effects() {
+fn scalar_decoder_rejects_unqualified_encodings_before_effects() {
     for word in [
         0x0022_2061, // ADDU with nonzero shift field
         0x0021_2100, // immediate SLL with nonzero rs field
         0x0061_2044, // variable SLLV with nonzero shift field
         0x3c24_800f, // LUI with nonzero rs field
         0x0022_202d, // DADDU is a VR4300 operation
+        0x0422_0001, // unsupported REGIMM selector
+        0x1821_0001, // BLEZ with nonzero rt field
+        0x1c21_0001, // BGTZ with nonzero rt field
     ] {
         let mut machine = load(&[word]);
         run_cpu(&mut machine, BEFORE_READBACK);
