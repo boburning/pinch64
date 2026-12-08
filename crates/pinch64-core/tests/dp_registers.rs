@@ -10,10 +10,13 @@
 //! Command lengths come from "Reality Display Processor/Commands" rev. 5947, and
 //! the DP interrupt is MI source 5 with ClearDP at MI_MODE bit 11
 //! (<https://n64brew.dev/wiki/MIPS_Interface?oldid=5753>).
+//!
+//! Commands that access RDRAM need a host renderer; most tests attach one that
+//! writes nothing, so only the interface behavior is under test.
 
 use pinch64_core::{
-    Access, CartridgeImage, ExecutionExit, Machine, RdpCapture, RunReport, RunRequest,
-    VirtualAddress,
+    Access, CartridgeImage, ExecutionExit, Machine, RdpCapture, RdpCompletionError, RdpOutput,
+    RdpWrite, RunReport, RunRequest, VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -97,7 +100,15 @@ impl Program {
         rt as u8
     }
 
+    /// A machine whose host renderer completes RDRAM-accessing submissions.
     fn machine(&self) -> Machine {
+        let mut machine = self.unrendered_machine();
+        assert!(machine.set_rdp_output(RdpOutput::Host));
+        machine
+    }
+
+    /// A machine with no RDP renderer attached.
+    fn unrendered_machine(&self) -> Machine {
         let mut image = vec![0; 0x1000];
         image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
         image.extend(self.words.iter().flat_map(|word| word.to_be_bytes()));
@@ -106,12 +117,29 @@ impl Program {
     }
 }
 
-fn run(machine: &mut Machine, budget: usize) -> RunReport {
+fn run_once(machine: &mut Machine, budget: usize) -> RunReport {
     machine.run(RunRequest {
         stop_at: None,
         instruction_budget: budget as u64,
         event_at: None,
     })
+}
+
+/// Runs `budget` instructions, completing each pending submission with no
+/// RDRAM writes, and reports the final exit with the total retired.
+fn run(machine: &mut Machine, budget: usize) -> RunReport {
+    let mut retired = 0;
+    loop {
+        let report = run_once(machine, budget - retired as usize);
+        retired += report.retired;
+        if report.exit != ExecutionExit::RdpOutputPending {
+            return RunReport {
+                exit: report.exit,
+                retired,
+            };
+        }
+        machine.complete_rdp(&[]).unwrap();
+    }
 }
 
 fn retire_all(machine: &mut Machine, program: &Program) {
@@ -302,7 +330,10 @@ fn sync_full_reaches_cause_ip2_only_through_the_mi_mask() {
 }
 
 fn assert_unsupported_store(p: &Program, address: u64) {
-    let mut machine = p.machine();
+    assert_unsupported_store_on(p.machine(), p, address);
+}
+
+fn assert_unsupported_store_on(mut machine: Machine, p: &Program, address: u64) {
     let before_budget = p.words.len() - 1;
     retire_all_but_last(&mut machine, before_budget);
     machine.take_rdp_commands();
@@ -442,4 +473,129 @@ fn ends_before_current_or_start_stop_before_effects() {
     start_after_pending_end.store(T1, 0x04, 0x1008);
     start_after_pending_end.store(T1, 0x00, 0x1010); // START beyond the pending END
     assert_unsupported_store(&start_after_pending_end, 0xffff_ffff_a410_0000);
+}
+
+#[test]
+fn without_a_renderer_an_rdram_command_stops_its_transfer_before_effects() {
+    // State commands need no renderer.
+    let mut state = Program::new();
+    state.commands(T0, 0x1000, &[SET_FILL_COLOR, SYNC_FULL]);
+    state.store(T1, 0x00, 0x1000);
+    state.store(T1, 0x04, 0x1010);
+    let status = state.lw(T1, 0x0c);
+    let mut machine = state.unrendered_machine();
+    retire_all(&mut machine, &state);
+    assert_eq!(reg(&machine, status), 0);
+    assert!(!machine.rdp_output_pending());
+
+    // FILL_RECTANGLE writes RDRAM: the END store has no effect at all.
+    let mut fill = Program::new();
+    fill.commands(T0, 0x1000, &[SET_FILL_COLOR, FILL_RECTANGLE]);
+    fill.store(T1, 0x00, 0x1000);
+    fill.store(T1, 0x04, 0x1010);
+    assert_unsupported_store_on(fill.unrendered_machine(), &fill, 0xffff_ffff_a410_0004);
+
+    // The second half of a texture rectangle completes it on an incremental END.
+    let mut split = Program::new();
+    split.commands(T0, 0x2000, &TEXTURE_RECTANGLE);
+    split.store(T1, 0x00, 0x2000);
+    split.store(T1, 0x04, 0x2008);
+    split.store(T1, 0x04, 0x2010);
+    assert_unsupported_store_on(split.unrendered_machine(), &split, 0xffff_ffff_a410_0004);
+}
+
+#[test]
+fn a_host_rendered_submission_holds_the_guest_until_its_writes_apply() {
+    let mut p = Program::new();
+    p.commands(T0, 0x1000, &[SET_FILL_COLOR, FILL_RECTANGLE, SYNC_FULL]);
+    p.store(T0, 0x2000, 0x1111_1111); // the renderer will overwrite this word
+    p.store(T1, 0x00, 0x1000);
+    p.store(T1, 0x04, 0x1018);
+    let submitted = p.words.len();
+    let pixel = p.lw(T0, 0x2000);
+    let intr = p.lw(T2, 0x08);
+
+    let mut machine = p.machine();
+    assert_eq!(
+        machine.complete_rdp(&[]),
+        Err(RdpCompletionError::NotPending)
+    );
+    assert_eq!(
+        run_once(&mut machine, p.words.len()),
+        RunReport {
+            exit: ExecutionExit::RdpOutputPending,
+            retired: submitted as u64,
+        }
+    );
+    assert!(machine.rdp_output_pending());
+    assert!(
+        !machine.set_rdp_output(RdpOutput::Unavailable),
+        "selected at reset only"
+    );
+    // The guest cannot continue, and the DP interrupt is not yet observable.
+    assert_eq!(
+        run_once(&mut machine, p.words.len()),
+        RunReport {
+            exit: ExecutionExit::RdpOutputPending,
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.take_rdp_commands().unwrap().commands.len(), 3);
+
+    // The renderer reads what it needs without guest effects.
+    let digest = machine.state_digest();
+    let mut list = [0; 8];
+    assert!(machine.read_rdram_for_rdp(0x1008, &mut list));
+    assert_eq!(list, [0x36, 0x05, 0x00, 0x28, 0, 0, 0, 0]);
+    assert!(
+        !machine.read_rdram_for_rdp(0x003f_fffc, &mut list),
+        "past 4 MiB"
+    );
+    assert_eq!(machine.state_digest(), digest);
+
+    // A write outside RDRAM rejects the whole completion.
+    let pixels = [0xab, 0xcd, 0xef, 0x01];
+    assert_eq!(
+        machine.complete_rdp(&[
+            RdpWrite {
+                address: 0x2000,
+                bytes: &pixels,
+            },
+            RdpWrite {
+                address: 0x0040_0000,
+                bytes: &pixels,
+            },
+        ]),
+        Err(RdpCompletionError::Unmapped {
+            address: 0x0040_0000
+        })
+    );
+    assert_eq!(machine.state_digest(), digest, "nothing applied");
+
+    // A snapshot taken while waiting restores the wait.
+    let saved = machine.snapshot();
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&saved);
+    assert!(restored.rdp_output_pending());
+    assert_eq!(restored.state_digest(), digest);
+
+    assert_eq!(
+        machine.complete_rdp(&[RdpWrite {
+            address: 0x2000,
+            bytes: &pixels,
+        }]),
+        Ok(())
+    );
+    assert!(!machine.rdp_output_pending());
+    assert_ne!(machine.state_digest(), digest);
+    let remaining = p.words.len() - submitted;
+    assert_eq!(
+        run_once(&mut machine, remaining),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: remaining as u64,
+        }
+    );
+    assert_eq!(reg(&machine, pixel), 0xabcd_ef01);
+    assert_eq!(reg(&machine, intr), 1 << 5);
 }

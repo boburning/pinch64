@@ -42,6 +42,9 @@ impl Machine {
         let start = self.cpu.time.retired();
         let mut ir_retired = 0;
         let exit = loop {
+            if self.rdp_output_pending() {
+                break ExecutionExit::RdpOutputPending;
+            }
             let retired = self.cpu.time.retired() - start;
             if let Some(exit) = request.boundary(&self.cpu, retired) {
                 break exit;

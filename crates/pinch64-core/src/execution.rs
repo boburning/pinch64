@@ -132,6 +132,9 @@ pub enum ExecutionExit {
     /// A reset event such as the supplied-ROM NMI or restoration of a running
     /// snapshot releases the halt.
     TlbShutdown,
+    /// A store submitted RDP commands whose RDRAM effects the host must apply with
+    /// `Machine::complete_rdp` before the next instruction. The store has retired.
+    RdpOutputPending,
     /// Optimized coverage was unavailable at the canonical PC.
     UnknownTarget,
     /// A backend rejected an assumption before any effect of the next instruction.

@@ -1558,9 +1558,22 @@ with opcode lengths from [RDP commands rev. 5947](https://n64brew.dev/wiki/Reali
 go to a host capture drained by `Machine::take_rdp_commands`. The capture
 never stalls the guest. Past 2^20 doublewords between drains it records
 `incomplete` and drops later commands. Draining changes neither guest
-state nor the fingerprint. Rendering the captured commands, RDP writes to
-the core's RDRAM and SP COP0 access to the DPC registers are not connected
-yet. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+state nor the fingerprint. In the zero-time model a command that reads or
+writes RDRAM (triangles, texture and fill rectangles, TLUT, block and tile
+loads) has its effect within the submitting store, so its output must exist
+before the next instruction. Without a renderer, the default, a store whose
+transfer would complete such a command stops as unsupported before any
+effect. A host that renders selects `RdpOutput::Host` with
+`Machine::set_rdp_output` while the DPC is at reset. The store then retires
+and `run` returns `RdpOutputPending` before the next instruction, and at
+every later call, until `Machine::complete_rdp` applies the renderer's RDRAM
+writes. It reads its inputs with `Machine::read_rdram_for_rdp`, which has no
+guest effect. Completion validates every write against the RI chip map
+before applying any. A pending DP interrupt is therefore observable only
+after completion. The output mode and the pending flag are part of the
+snapshot and fingerprint. Hidden RDRAM (the ninth bit), texture reads at
+their modeled time beyond what the mirror provides, renderer state in
+snapshots and SP COP0 access to the DPC registers are not connected yet. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
@@ -1568,7 +1581,7 @@ vector state, SP status and semaphore, any pending branch, execution clock, SP D
 cursor, progress and queued state, the DPC registers, partial command and
 host command capture, and cartridge SI, AI and save state when present. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v47` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v48` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1620,10 +1633,11 @@ RefRow in chain order as BE u32 values. Nonzero RasInterval state adds
 Nonzero RI_REFRESH adds `RIRF`, a zero byte and the BE u32 register value.
 The cold chip-address map adds `RIDM` and a zero byte. The map derives
 from the saved RI and chip registers.
-If the DPC differs from reset, `DPCS` and a zero byte precede DPC_START,
-DPC_END, DPC_CURRENT and the running transfer's end (BE u32 each). A flags
-byte follows with START_PENDING, END_PENDING, XBUS, FREEZE, PIPE_BUSY and
-the DP interrupt in bits 0–5. Then the partial command's word count (one
+If the DPC differs from reset or uses `RdpOutput::Host`, `DPCS` and a zero
+byte precede DPC_START, DPC_END, DPC_CURRENT and the running transfer's end
+(BE u32 each). A flags byte follows with START_PENDING, END_PENDING, XBUS,
+FREEZE, PIPE_BUSY and the DP interrupt in bits 0–5, host output in bit 6 and
+pending output in bit 7. Then the partial command's word count (one
 byte) and its words (BE u32) follow. The host command capture is excluded.
 The cartridge fingerprint then
 appends the SI, EEPROM and Controller Pak fields described below, followed

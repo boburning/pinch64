@@ -449,15 +449,22 @@ repository change.
   failures show that the comparisons detect output differences.
 - Guest-submission fixtures (`tests/guest_submission.rs`, a dev-dependency on
   `pinch64-core`) run a cartridge test program that points DPC_START and
-  DPC_END at a recorded command list. They feed the machine's command capture
-  to the renderer unchanged. The capture must equal the submitted words.
+  DPC_END at a recorded command list, with `RdpOutput::Host`. The END store
+  must retire and `run` must stop with `RdpOutputPending`. The fixture mirrors
+  the machine's RDRAM into the renderer, feeds the capture unchanged and
+  returns every changed byte run with `Machine::complete_rdp`. The guest then
+  continues and loads framebuffer words. The capture must equal the submitted words.
   DPC_CURRENT must equal DPC_END, MI_INTR must show DP, and DPC_STATUS must
   clear every bit that Interface rev. 5765 documents; CBUF_READY and DMA_BUSY
-  are undocumented and unasserted. The renderer's RDRAM must hold the FILL
-  rectangle's inclusive edges and alternating halves, with sentinel guard rows.
+  are undocumented and unasserted. The sentinel framebuffer and guard rows are
+  seeded into the machine, not the renderer. The renderer's RDRAM must hold
+  the FILL rectangle's inclusive edges and alternating halves, with sentinel
+  guard rows. The guest's loads must return the corner pixel pair and the
+  untouched sentinel pair beside it.
   A second fixture frames one command per opcode, with and without bits 63:62
   set, padded to `command_doublewords`; the machine's capture must equal those
-  128 commands word for word. Both tables derive from the same N64brew page,
+  128 commands word for word; it completes with no writes and renders
+  nothing. Both tables derive from the same N64brew page,
   so that check shows agreement between the two framers, not hardware
   behavior.
 
@@ -506,9 +513,13 @@ standalone subset Pinch64 compiles.
 **Open gaps for M2-05.**
 
 - *Machine integration.* `pinch64-core` frames guest commands through its DPC
-  registers and raises the MI DP interrupt at SYNC_FULL (#269), but no session
-  renders that capture yet, and RDP output does not reach the machine's RDRAM
-  ([proposal](https://github.com/boburning/pinch64/issues/30#issuecomment-7522159511)).
+  registers, raises the MI DP interrupt at SYNC_FULL (#269), and holds the
+  guest until a host completes the RDRAM writes of a submission that accesses
+  RDRAM ([proposal](https://github.com/boburning/pinch64/issues/30#issuecomment-7522159511)).
+  Only the fixtures act as that host; no session or adapter renders the
+  capture yet. Each completion here mirrors all of RDRAM, which is a fixture
+  choice, not a session design. Hidden RDRAM is neither mirrored nor returned,
+  so coverage and antialiasing results across submissions are not preserved.
   The machine's RAM is in guest byte order, while upstream addresses RDRAM as
   little-endian 32-bit words (guest byte `a` at host byte `a ^ 3`; the crate
   builds only for little-endian hosts). Zero-copy import needs a canonical word

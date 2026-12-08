@@ -37,7 +37,7 @@ pub use cartridge::{
     CARTRIDGE_ROM_MAX_BYTES, CartridgeHeader, CartridgeImage, CartridgeImageError,
 };
 pub use diagnostic::{Snapshot, TestLoadError, TestWrite, TestWriteError};
-pub use dp::{RdpCapture, RdpCommand};
+pub use dp::{RdpCapture, RdpCommand, RdpCompletionError, RdpOutput, RdpWrite};
 pub use execution::{
     Access, ExecutionExit, IntegerIrReport, RunReport, RunRequest, SoftwareException, TlbFault,
 };
