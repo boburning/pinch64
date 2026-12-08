@@ -554,7 +554,11 @@ The five low Index bits select an entry. A saved entry is global when both
 G inputs were set, and TLBR returns that shared bit in both halves.
 The staging registers store 30 EntryLo bits. Installation retains only
 the supported 20 physical page number bits and the six attribute bits.
-One matching VPN and ASID or global tag selects the paired entry. Stores
+PageMask staging retains the written bits. TLBWI and TLBWR duplicate the
+upper bit of each PageMask pair into the lower bit for an installed
+contiguous mask. The saved mask selects the page size, clears the masked
+EntryHi bits on installation, and is returned by TLBR. One matching VPN
+and ASID or global tag selects the paired entry. Stores
 require D. A valid page maps into the same physical bus used by direct
 aliases, which retain priority. C=2 bypasses the cache. The other C
 values select the cache, per NEC Table 5-6. Cached mappings currently
@@ -564,9 +568,9 @@ retiring or taking an ordinary TLB fault. The halted state survives a
 snapshot. In the supplied-ROM profile an NMI clears TS and lets the
 bootstrap handler repair the entries before retrying. This follows
 NEC §§5.1, 6.3.5 and 6.4.6. A multiple-match TLBP result is unspecified
-in the instruction description and remains unsupported. Unsupported
-masks and indexed reads of uninitialized entries also stop. Hardware reset
-entry contents and 64-bit virtual addressing remain outside this profile.
+in the instruction description and remains unsupported. Noncontiguous
+normalized masks and indexed reads of uninitialized entries stop before
+effects. Hardware reset entry contents remain unmodeled.
 See NEC VR4300 U10504EJ7V0UM00 §5.3–5.4 and the
 [pinned VR4300 TLB tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/mod.rs).
 

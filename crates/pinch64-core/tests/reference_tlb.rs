@@ -275,9 +275,127 @@ fn global_large_page_selects_the_odd_pfn_and_ignores_its_offset_bits() {
 }
 
 #[test]
+fn tlb_install_takes_the_high_bit_of_each_mask_pair_and_retains_raw_staging() {
+    // Pinned nemu64-test TLBWriteReadPageMask and TLBWriteReadBackEntry.
+    for (raw, installed, vpn) in [
+        (0x0000_2000, 0x0000_0000, 0x01ff_e031),
+        (0x0000_4000, 0x0000_6000, 0x01ff_8031),
+        (0x0000_e000, 0x0000_6000, 0x01ff_8031),
+        (0x0001_c000, 0x0001_e000, 0x01fe_0031),
+        (0x017f_c000, 0x01ff_e000, 0x0000_0031),
+    ] {
+        let mut program = Vec::new();
+        write_pair(&mut program, 6, raw, 0x01ff_e031, 0x96, 0xd6);
+        program.extend([
+            mfc0(2, PAGE_MASK),
+            TLBR,
+            0,
+            0,
+            mfc0(3, PAGE_MASK),
+            mfc0(4, ENTRY_HI),
+        ]);
+        let mut machine = load(&program, &[]);
+        let retired = program.len() as u64;
+        assert_eq!(
+            run(&mut machine, Some(ENTRY + 4 * retired), retired),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired,
+            }
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(2), Some(u64::from(raw)));
+        assert_eq!(cpu.register(3), Some(installed), "raw PageMask {raw:#x}");
+        assert_eq!(cpu.register(4), Some(vpn), "raw PageMask {raw:#x}");
+    }
+}
+
+#[test]
+fn paired_mask_normalization_applies_to_indexed_and_random_translation() {
+    for operation in [TLBWI, TLBWR] {
+        let mut program = Vec::new();
+        mtc0(&mut program, WIRED, 31); // only slot 31 is eligible for TLBWR
+        let index = if operation == TLBWI { 9 } else { 31 };
+        // Both PFNs normalize to physical zero. Only the odd entry is writable.
+        write_pair(&mut program, 9, 0x4000, 0x0040_6031, 0x52, 0xd6);
+        let install = program.len() - 3;
+        program[install] = operation;
+        program.extend([
+            TLBP,
+            0,
+            0,
+            mfc0(6, INDEX),
+            0x3c04_0040,
+            0x3484_2000,
+            0x0080_0008, // jump through the normalized even 16 KiB page
+            0,
+        ]);
+        let mut machine = load(
+            &program,
+            &[
+                0x3c05_0040,
+                0x34a5_5020, // odd page with physical offset 0x1020
+                0x8ca2_0000,
+                0xaca2_0004,
+                0xac82_0004, // store through the read-only even entry
+            ],
+        );
+        for (offset, byte) in [0x42, 0x1a, 0x75, 0xb6].into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(0x1020 + offset as u32), byte)
+                .unwrap();
+        }
+        let before = install as u64;
+        assert_eq!(
+            run(&mut machine, Some(ENTRY + 4 * before), before),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: before
+            }
+        );
+        let boundary = machine.snapshot();
+        let remaining = program.len() as u64 - before + 4;
+        let mut final_digest = None;
+        for _ in 0..2 {
+            machine.restore(&boundary);
+            assert_eq!(
+                run(&mut machine, Some(EVEN + 16), remaining),
+                RunReport {
+                    exit: ExecutionExit::ReachedPc,
+                    retired: remaining
+                }
+            );
+            assert_eq!(machine.observe_cpu().register(6), Some(index));
+            assert_eq!(machine.observe_cpu().register(2), Some(0x421a_75b6));
+            assert_eq!(
+                machine.observe_word(PhysicalAddress(0x1024)),
+                Some(0x421a_75b6)
+            );
+            assert_eq!(
+                run(&mut machine, None, 1),
+                RunReport {
+                    exit: ExecutionExit::TlbFaultDelivered {
+                        address: VirtualAddress(EVEN + 4),
+                        access: Access::Store,
+                        fault: TlbFault::Modification,
+                    },
+                    retired: 0,
+                }
+            );
+            assert_eq!(
+                machine.observe_word(PhysicalAddress(0x2004)),
+                Some(0x34a5_5020)
+            );
+            let digest = machine.state_digest();
+            assert_eq!(*final_digest.get_or_insert(digest), digest);
+        }
+    }
+}
+
+#[test]
 fn uncovered_indexed_operations_preserve_staged_and_installed_state() {
     let mut invalid_mask = Vec::new();
-    write_pair(&mut invalid_mask, 0, 0x2000, 0x0040_2031, 0x96, 0xd6);
+    write_pair(&mut invalid_mask, 0, 0x10000, 0x0040_2031, 0x96, 0xd6);
     let mut duplicates = Vec::new();
     for index in [0, 1] {
         write_pair(&mut duplicates, index, 0, 0x0040_2031, 0x96, 0xd6);
