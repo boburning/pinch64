@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+    Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
+    VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -107,6 +108,80 @@ fn controller_pak_requires_identify_and_returns_address_checked_data() {
     );
     assert_eq!(exchange(&mut machine, &[3, 33, 2, 0x80, 0x01], 33), [0; 33]);
     assert_eq!(machine.last_controller_sample(), None);
+}
+
+#[test]
+fn short_controller_pak_read_copies_only_the_requested_prefix() {
+    let block: [u8; 32] = std::array::from_fn(|byte| 0x96 ^ byte as u8);
+    let mut contents = Box::new([0x11; PAK_BYTES]);
+    contents[0x200..0x220].copy_from_slice(&block);
+    let mut machine = with_pak(6, contents.clone());
+    // Before Info, the inserted accessory responds as unavailable.
+    assert_eq!(exchange(&mut machine, &[3, 1, 2, 0x02, 0x19], 1), [0]);
+    assert_eq!(exchange(&mut machine, &[1, 3, 0], 3), [5, 0, 3]);
+
+    assert_eq!(
+        exchange(&mut machine, &[3, 1, 2, 0x02, 0x19], 1),
+        block[..1]
+    );
+
+    // A seven-byte accessory reply is followed by a controller-two Info
+    // packet in the same PIF frame. There is no CRC slot for the first reply.
+    prepare(
+        &mut machine,
+        &[3, 7, 2, 0x02, 0x19, 0, 0, 0, 0, 0, 0, 0, 1, 3, 0],
+        3,
+    );
+    run(&mut machine, 11);
+    let snapshot = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
+        machine.restore(&snapshot);
+        run(&mut machine, 2);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY + 5), 7),
+            Some(&block[..7])
+        );
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY + 12), 7),
+            Some(&[1, 0x83, 0, 0, 0, 0, 0xfe][..])
+        );
+        assert_eq!(exchange(&mut machine, &[3, 1, 2, 0x02, 0x18], 1), [0]);
+        assert_eq!(exchange(&mut machine, &[1, 3, 0], 3), [5, 0, 5]);
+        assert_eq!(machine.cartridge_controller_pak(), Some(&*contents));
+        assert_eq!(machine.last_controller_sample(), None);
+        let current = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(current), current);
+    }
+}
+
+#[test]
+fn controller_pak_read_rejects_missing_or_unqualified_reply_sizes_before_si_starts() {
+    for receive in [0, 34] {
+        let mut machine = with_pak(1, Box::new([0; PAK_BYTES]));
+        prepare(
+            &mut machine,
+            &[3, receive, 2, 0x02, 0x19],
+            usize::from(receive),
+        );
+        run(&mut machine, 5);
+        let before = machine.state_digest();
+        assert_eq!(
+            machine.run(RunRequest {
+                stop_at: None,
+                event_at: None,
+                instruction_budget: 1
+            }),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a480_0010),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
 }
 
 #[test]

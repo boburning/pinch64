@@ -44,7 +44,7 @@ pub(super) fn packets(frame: &[u8; PIF_BYTES]) -> Option<PacketLayout> {
             } else {
                 matches!(
                     (tx, rx, command),
-                    (1, 3, 0) | (1, 4, 1) | (3, 33, 2) | (35, 1, 3)
+                    (1, 3, 0) | (1, 4, 1) | (3, 1..=33, 2) | (35, 1, 3)
                 )
             };
             if !supported || tx_header & TX_RESET != 0 {
