@@ -761,6 +761,17 @@ does not override its destination. This selects one of the two existing
 console profiles. See the [ROM header definition](https://n64brew.dev/wiki/ROM_Header?oldid=5943)
 and [pinned ares region mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp).
 
+`start_cartridge_ipl3_with_save` uses the same region and authentication
+path. After authentication, it accepts raw committed bytes for a supported
+save type declared by the normalized `ED` header. The exact capacities are
+512 bytes and 2 KiB for EEPROM, 32 KiB for SRAM and 128 KiB for FlashRAM.
+Wrong sizes and declarations without a supported device fail before a
+machine starts. ROM normalization does not reorder save bytes. The same
+committed-byte accessors used by the direct-test profile let a caller export
+storage for a later cold launch. Device registers and pending operations
+start in their cold state. The caller owns any file I/O. See the
+[homebrew save declaration](https://n64brew.dev/wiki/ROM_Header?oldid=5943).
+
 A matching cartridge contributes the PI Domain 1 timing fields from its
 header. The core copies the authenticated IPL3 bytes to SP DMEM at offset
 `0x40` and starts CPU execution at `0xFFFFFFFFA4000040`. Status starts

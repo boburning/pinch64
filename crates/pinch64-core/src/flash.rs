@@ -80,11 +80,6 @@ pub(crate) struct Flash {
 }
 
 impl Flash {
-    pub(crate) fn erased() -> Self {
-        let bytes = vec![0xff; FLASH_BYTES].into_boxed_slice();
-        Self::new(bytes.try_into().expect("fixed FlashRAM capacity"))
-    }
-
     pub(crate) fn new(contents: Box<[u8; FLASH_BYTES]>) -> Self {
         Self {
             contents,

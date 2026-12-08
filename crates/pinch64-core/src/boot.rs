@@ -14,6 +14,8 @@ const IPL3_ROM_END: usize = 0x1000;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Ipl3BootError {
     ChecksumMismatch { actual: [u8; 6] },
+    SaveNotDeclared,
+    SaveSizeMismatch { expected: usize, actual: usize },
 }
 
 impl fmt::Display for Ipl3BootError {
@@ -25,6 +27,15 @@ impl fmt::Display for Ipl3BootError {
                     write!(formatter, "{byte:02x}")?;
                 }
                 formatter.write_str(")")
+            }
+            Self::SaveNotDeclared => {
+                formatter.write_str("cartridge declares no supported save device")
+            }
+            Self::SaveSizeMismatch { expected, actual } => {
+                write!(
+                    formatter,
+                    "cartridge save requires {expected} bytes, received {actual}"
+                )
             }
         }
     }
@@ -38,6 +49,25 @@ impl Machine {
     /// Recognized PAL destinations select the PAL handoff. The default is NTSC,
     /// including homebrew images that explicitly permit any region.
     pub fn start_cartridge_ipl3(cartridge: CartridgeImage) -> Result<Self, Ipl3BootError> {
+        Self::start_configured_ipl3(cartridge, None)
+    }
+
+    /// Authenticate a cold IPL3 launch with caller-owned committed save bytes.
+    ///
+    /// The normalized ED header must declare a supported save device, and
+    /// the contents must match its capacity exactly. This restores storage
+    /// without importing runtime registers, pending operations, or host state.
+    pub fn start_cartridge_ipl3_with_save(
+        cartridge: CartridgeImage,
+        contents: Box<[u8]>,
+    ) -> Result<Self, Ipl3BootError> {
+        Self::start_configured_ipl3(cartridge, Some(contents))
+    }
+
+    fn start_configured_ipl3(
+        cartridge: CartridgeImage,
+        save_contents: Option<Box<[u8]>>,
+    ) -> Result<Self, Ipl3BootError> {
         let header = cartridge.header();
         let region_free = header.game_code[1..3] == *b"ED" && header.version & 2 != 0;
         let pal_destination = matches!(
@@ -45,7 +75,7 @@ impl Machine {
             b'D' | b'F' | b'H' | b'I' | b'L' | b'P' | b'S' | b'U' | b'W' | b'X' | b'Y' | b'Z'
         );
         let television_type = u64::from(region_free || !pal_destination);
-        Self::start_6102_7101_ipl3(cartridge, television_type)
+        Self::start_6102_7101_ipl3(cartridge, television_type, save_contents)
     }
 
     /// Authenticate and enter the cartridge's IPL3 for a cold NTSC CIC-6102 boot.
@@ -53,7 +83,7 @@ impl Machine {
     /// Guest time starts at the IPL2 handoff. This implements the checksum and
     /// handoff directly. Later RDRAM initialization still runs as guest code.
     pub fn start_ntsc_6102_ipl3(cartridge: CartridgeImage) -> Result<Self, Ipl3BootError> {
-        Self::start_6102_7101_ipl3(cartridge, 1)
+        Self::start_6102_7101_ipl3(cartridge, 1, None)
     }
 
     /// Authenticate and enter the cartridge's IPL3 for a cold PAL CIC-7101 boot.
@@ -61,19 +91,31 @@ impl Machine {
     /// The seed and IPL2 checksum match CIC-6102. Guest IPL3 sees the PAL
     /// television flag, and device execution continues on the reference profile.
     pub fn start_pal_7101_ipl3(cartridge: CartridgeImage) -> Result<Self, Ipl3BootError> {
-        Self::start_6102_7101_ipl3(cartridge, 0)
+        Self::start_6102_7101_ipl3(cartridge, 0, None)
     }
 
     fn start_6102_7101_ipl3(
         cartridge: CartridgeImage,
         television_type: u64,
+        save_contents: Option<Box<[u8]>>,
     ) -> Result<Self, Ipl3BootError> {
         let actual = cartridge.ipl2_checksum(CIC_6102_7101_SEED);
         if actual != CIC_6102_7101_CHECKSUM {
             return Err(Ipl3BootError::ChecksumMismatch { actual });
         }
+        if let Some(contents) = &save_contents {
+            let save = cartridge
+                .declared_save()
+                .ok_or(Ipl3BootError::SaveNotDeclared)?;
+            let expected = save.byte_count();
+            let actual = contents.len();
+            if actual != expected {
+                return Err(Ipl3BootError::SaveSizeMismatch { expected, actual });
+            }
+        }
 
-        let mut machine = Self::cartridge_profile(cartridge, IPL3_ENTRY, television_type == 0);
+        let mut machine =
+            Self::cartridge_profile(cartridge, IPL3_ENTRY, television_type == 0, save_contents);
         machine
             .cartridge_si
             .as_mut()
@@ -146,6 +188,126 @@ mod tests {
             instruction_budget: budget,
             event_at: None,
         })
+    }
+
+    fn save_fixture(code: u8) -> Vec<u8> {
+        let mut rom = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        rom[0x3c..0x3e].copy_from_slice(b"ED");
+        rom[0x3e] = b'P';
+        rom[0x3f] = code << 4;
+        rom
+    }
+
+    fn run_sram_transfer(machine: &mut Machine, length_store: u32) {
+        let probe = [
+            0x3c08_a460, // lui t0, $a460 (PI)
+            0x3409_0200, // ori t1, zero, $200
+            0xad09_0000, // sw t1, PI_DRAM_ADDR
+            0x3c09_0800, // lui t1, $0800 (SRAM Domain 2)
+            0xad09_0004, // sw t1, PI_CART_ADDR
+            0x3409_0007, // ori t1, zero, 7 (transfer eight bytes)
+            length_store,
+            0x8d0a_0010, // lw t2, PI_STATUS
+            0x314a_0001, // andi t2, t2, DMA_BUSY
+            0x1540_fffd, // bne t2, zero, poll
+            0,
+        ];
+        install_probe(machine, &probe);
+        let report = machine.run(RunRequest {
+            stop_at: Some(VirtualAddress(IPL3_ENTRY.0 + probe.len() as u64 * 4)),
+            instruction_budget: 512,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc);
+    }
+
+    #[test]
+    fn cold_sram_restart_recovers_bytes_written_by_the_guest() {
+        let rom = save_fixture(3);
+        let image = CartridgeImage::from_bytes(rom.clone()).unwrap();
+        let mut first = Machine::start_cartridge_ipl3(image).unwrap();
+        let data = [0xde, 0xad, 0xbe, 0xef, 0x08, 0x17, 0x00, 0xff];
+        for (index, byte) in data.into_iter().enumerate() {
+            first
+                .record_test_write(PhysicalAddress(0x200 + index as u32), byte)
+                .unwrap();
+        }
+        run_sram_transfer(&mut first, 0xad09_0008); // sw t1, PI_RD_LEN
+        let committed = first.cartridge_sram().unwrap();
+        assert_eq!(committed[..8], data);
+
+        let image = CartridgeImage::from_bytes(rom).unwrap();
+        let mut restarted =
+            Machine::start_cartridge_ipl3_with_save(image, Box::new(*committed)).unwrap();
+        assert_eq!(restarted.observe_cpu().register(20), Some(0)); // PAL
+        run_sram_transfer(&mut restarted, 0xad09_000c); // sw t1, PI_WR_LEN
+        assert_eq!(
+            restarted.observe_bytes(PhysicalAddress(0x200), 8),
+            Some(&data[..])
+        );
+    }
+
+    #[test]
+    fn cold_save_import_uses_each_declared_capacity_and_preserves_raw_byte_order() {
+        for (code, bytes, dump_unit) in [(1, 512, 2), (2, 2048, 4), (5, 128 * 1024, 4)] {
+            let mut rom = save_fixture(code);
+            for unit in rom.chunks_exact_mut(dump_unit) {
+                unit.reverse();
+            }
+            let erased =
+                Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom.clone()).unwrap())
+                    .unwrap();
+            let explicit_erased = Machine::start_cartridge_ipl3_with_save(
+                CartridgeImage::from_bytes(rom.clone()).unwrap(),
+                vec![0xff; bytes].into_boxed_slice(),
+            )
+            .unwrap();
+            assert_eq!(erased.state_digest(), explicit_erased.state_digest());
+
+            let mut data = vec![0x35; bytes].into_boxed_slice();
+            data[..4].copy_from_slice(&[0x11, 0x22, 0xf0, 0xbe]);
+            data[bytes - 1] = 0x7f;
+            let imported = Machine::start_cartridge_ipl3_with_save(
+                CartridgeImage::from_bytes(rom).unwrap(),
+                data.clone(),
+            )
+            .unwrap();
+            let observed = if code == 5 {
+                imported.cartridge_flashram().unwrap().as_slice()
+            } else {
+                assert_eq!(imported.cartridge_eeprom().is_some(), code == 1);
+                imported.cartridge_eeprom_bytes().unwrap()
+            };
+            assert_eq!(observed, data.as_ref());
+            assert_ne!(imported.state_digest(), erased.state_digest());
+        }
+    }
+
+    #[test]
+    fn cold_save_import_rejects_undeclared_or_wrong_size_saves_and_authenticates_ipl3() {
+        for code in [0, 4] {
+            let image = CartridgeImage::from_bytes(save_fixture(code)).unwrap();
+            assert!(matches!(
+                Machine::start_cartridge_ipl3_with_save(image, vec![0; 512].into_boxed_slice()),
+                Err(Ipl3BootError::SaveNotDeclared)
+            ));
+        }
+        let image = CartridgeImage::from_bytes(save_fixture(2)).unwrap();
+        assert!(matches!(
+            Machine::start_cartridge_ipl3_with_save(image, vec![0; 512].into_boxed_slice()),
+            Err(Ipl3BootError::SaveSizeMismatch {
+                expected: 2048,
+                actual: 512
+            })
+        ));
+
+        let mut rom = save_fixture(1);
+        rom[0x40] ^= 1;
+        let image = CartridgeImage::from_bytes(rom).unwrap();
+        assert!(matches!(
+            Machine::start_cartridge_ipl3_with_save(image, vec![0; 512].into_boxed_slice()),
+            Err(Ipl3BootError::ChecksumMismatch { .. })
+        ));
     }
 
     #[test]
