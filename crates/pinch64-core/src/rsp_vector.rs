@@ -223,6 +223,10 @@ impl VectorUnit {
             0x03 | 0x0b => self.quantize(function, element, vs, vt),
             0x04..=0x07 | 0x0c..=0x0f => self.multiply_partial(function, element, vs, vt),
             0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
+            0x12 | 0x16..=0x1c | 0x2e | 0x2f | 0x38..=0x3e => {
+                self.write_low_sum(element, vs, vt);
+                [0; 16]
+            }
             0x13 => self.apply_sign(element, vs, vt),
             0x1d => match element {
                 8..=10 => self.accumulator[element - 8],
@@ -270,7 +274,7 @@ impl VectorUnit {
                 self.accumulator[2] = routed;
                 result
             }
-            0x37 => return true,
+            0x37 | 0x3f => return true,
             _ => return false,
         };
         self.registers[vd] = value;
@@ -283,6 +287,18 @@ impl VectorUnit {
             2 | 3 => (lane & !1) | (element & 1),
             4..=7 => (lane & !3) | (element & 3),
             _ => element & 7,
+        }
+    }
+
+    fn write_low_sum(&mut self, element: usize, vs: usize, vt: usize) {
+        let left = &self.registers[vs];
+        let right = &self.registers[vt];
+        for lane in 0..8 {
+            let byte = 2 * lane;
+            let selected = 2 * Self::source_lane(element, lane);
+            let a = u16::from_be_bytes([left[byte], left[byte + 1]]);
+            let b = u16::from_be_bytes([right[selected], right[selected + 1]]);
+            self.accumulator[2][byte..byte + 2].copy_from_slice(&a.wrapping_add(b).to_be_bytes());
         }
     }
 
