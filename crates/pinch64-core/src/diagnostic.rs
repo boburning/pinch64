@@ -33,6 +33,7 @@ pub enum TestWriteError {
 pub struct Snapshot {
     cpu: CpuObservation,
     hi_lo: HiLo,
+    cop1: crate::cop1::Cop1,
     ram: Box<[u8]>,
     devices: Option<crate::m1::Devices>,
     cop0: Option<crate::cop0::Cop0>,
@@ -162,6 +163,7 @@ impl Machine {
         Snapshot {
             cpu: self.cpu,
             hi_lo: self.hi_lo,
+            cop1: self.cop1,
             ram: self.ram.clone(),
             devices: self.devices.clone(),
             cop0: self.cop0,
@@ -174,6 +176,7 @@ impl Machine {
     pub fn restore(&mut self, snapshot: &Snapshot) {
         self.cpu = snapshot.cpu;
         self.hi_lo = snapshot.hi_lo;
+        self.cop1 = snapshot.cop1;
         self.ram.clone_from(&snapshot.ram);
         self.devices.clone_from(&snapshot.devices);
         self.cop0 = snapshot.cop0;
@@ -186,9 +189,9 @@ impl Machine {
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         let tag: &[u8] = if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v12\0"
+            b"pinch64/cartridge-test-state/v18\0"
         } else if self.cop0.is_some() {
-            b"pinch64/kernel-test-state/v6\0"
+            b"pinch64/kernel-test-state/v9\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
             b"pinch64/m0-state/v1\0"
         } else {
@@ -228,6 +231,10 @@ impl Machine {
             cop0.tlb.hash_state(&mut hash);
             hash.update(cop0.context.to_be_bytes());
             hash.update(cop0.xcontext.to_be_bytes());
+            for register in self.cop1.registers() {
+                hash.update(register.to_be_bytes());
+            }
+            hash.update(self.cop1.fcsr().to_be_bytes());
         }
         if let Some(cartridge) = &self.cartridge {
             hash.update(cartridge.sha256());

@@ -233,6 +233,73 @@ software code remains part of the guest instruction word. The delivered
 exit preserves the precise EPC, BD and EXL behavior above. See NEC
 VR4300 U10504EJ7V0UM00 §6.4.10–11 and §6.4.14.
 
+MTC0 Status accepts CU1 and FR in the kernel and cartridge test profiles.
+With CU1 enabled, MFC1 sign-extends a raw word and MTC1 replaces only that
+word. DMFC1 and DMTC1 transfer the complete 64 bits. With FR set, each
+name selects its own 64-bit register and word transfers use its low half.
+With FR clear, a doubleword transfer selects the even member of a pair.
+Word transfers select its low half for an even name and high half for an
+odd name. Changing FR changes the view of the same bits. The profile
+initializes raw FPR storage to zero.
+
+MOV.S and MOV.D copy the full raw register and preserve FCSR. The
+source reads its even alias with FR clear, while the destination names
+its own raw register in either mode. This includes retaining the high
+word on MOV.S and preserving exact NaN and subnormal payloads. See the
+[pinned COP1 mode cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs)
+for the hardware behavior where the manual leaves odd FR-clear operands
+undefined. BC1F and BC1T read the FCSR condition bit and execute the delay
+slot. BC1FL and BC1TL annul the slot if their condition is false. They
+use the same signed displacement and pending-slot state as integer
+branches. See the NEC VR4300 BC1F/BC1T and likely instruction definitions.
+
+COP1 opcode dispatch with CU1 clear delivers Cause.CpU and CE=1 through
+the general vector. It follows the existing bounded EPC, BD and EXL
+contract and leaves the operands and retirement coordinate unchanged.
+The handler can enable CU1 and retry with ERET. Floating-point
+arithmetic and pipeline timing remain
+uncovered. See NEC VR4300 U10504EJ7V0UM00 §6.4.12 and §7.2.2 and
+the [pinned COP1 register cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs).
+
+CFC1 reads FCR0 as `0x0a00` and CTC1 to it has no effect. CFC1 and CTC1
+access FCSR at control register 31. CTC1 retains only `0x0183ffff`.
+It commits FCSR before delivering FPE when a Cause bit has its
+corresponding Enable set or when unimplemented cause E is set.
+FPE returns at the general vector before retirement, with the same
+EPC, BD and EXL behavior. The handler can read and clear FCSR.
+Reserved control registers remain outside the enabled COP1 profile.
+Pipeline-specific Cause.CE lookahead is outside the nominal clock.
+See NEC §6.4.16, §7.2.3–4 and the
+[pinned FCSR control cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
+
+LWC1, LDC1, SWC1 and SDC1 move raw bits through the same aligned
+big-endian access paths as integer word and doubleword operations.
+They use the transfer register view above, including low/high word
+selection and even-pair doubleword aliasing with FR clear. CU1 is
+checked before alignment, translation or bus access. A faulting load
+preserves the FPR. Store faults preserve memory. Doubleword transfers
+cover canonical RAM and use the same bounds as LD/SD. See the NEC
+VR4300 memory instruction definitions and the
+[pinned half-mode memory cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs).
+
+The sixteen C.cond predicates for binary32 and binary64 set FCSR.C using
+less, equal or unordered according to the predicate bits. Both signs of
+zero compare equal. Infinities and subnormals follow numeric ordering.
+For NaNs, the VR4300 raises Invalid if the predicate signals or a NaN
+has its leading fraction bit set. Otherwise it tests the unordered bit
+without a new cause. A masked Invalid sets the sticky flag. An enabled
+Invalid delivers FPE with C and the sticky flags preserved. Each compare
+replaces the prior Cause field.
+
+With FR clear a single compare uses the even alias for fs and the named
+raw register for ft. Double compares cover even operand names. Odd
+double operands stop before effects in this mode because the NEC
+manual leaves those encodings undefined. See the
+[pinned VR4300 compare cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/compares.rs)
+and the [single FR-clear cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs).
+Compare uses bit ordering and updates the existing FCSR. Host floating
+rounding and flush settings do not affect it.
+
 Big-endian LWL/LWR, LDL/LDR, SWL/SWR and SDL/SDR merge the selected byte
 lanes of canonical RAM and the register. LWL and complete LWR sign-extend
 the new word. Partial LWR preserves the upper 32 register bits, consistent
@@ -278,10 +345,22 @@ translation maps a valid page into the same physical bus used by KSEG0 and
 KSEG1, with stores requiring D. Direct aliases retain priority. Valid
 cached mappings, multiple matches, unsupported masks, and indexed
 reads of uninitialized entries stop at the unsupported boundary. Hardware
-reset contents, Random, Wired, TLBWR and 64-bit virtual addressing remain
-outside this profile.
+reset entry contents and 64-bit virtual addressing remain outside this
+profile.
 See NEC VR4300 U10504EJ7V0UM00 §5.3–5.4 and the
 [pinned VR4300 TLB tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/mod.rs).
+
+Random starts at 31 and descends by one per retirement, wrapping to 31
+after it equals Wired, with six-bit arithmetic. Writes to Random are
+ignored. Wired starts at zero and retains six bits. A Wired write takes
+effect for Random after the following retirement, resetting the counter
+to 31. This nominal reference behavior follows the
+[pinned VR4300 Random cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs).
+TLBWR uses the pre-instruction Random position and the TLBWI installation
+rules. Random positions above 31 stop before TLBWR has any effect.
+The manual and existing interpreter differ on bit 5 of the selection
+when Wired exceeds 31. There is no qualification for this case or for
+cycle-level TLB hazards.
 
 In the BEV-clear profile, a first TLB miss selects the 32-bit refill vector
 at `0xFFFFFFFF80000000`. Invalid and modification faults and a miss under
@@ -297,15 +376,19 @@ their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and
 §6.4.8 and the [pinned exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v6` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v9` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC (u64), Count offset
 (u32), Compare (u32), WatchLo (u32), WatchHi (one byte), HI (u64) and LO
 (u64), all big-endian. The offset is relative to the low
-32 bits of floor(retired / 2). The TLB follows with Index (u32), then the
-staged entry in EntryHi, EntryLo0, EntryLo1 and PageMask order (BE u64
+32 bits of floor(retired / 2). The TLB follows with Index (u32), Random,
+Wired and any pending Wired value (one byte each, pending absent as ff),
+then the staged entry in EntryHi, EntryLo0, EntryLo1 and PageMask order (BE u64
 and three BE u32s). Each slot in index order has a one-byte presence flag
 and, if present, the entry in the same order. Context and XContext follow
-as two BE u64s.
+as two BE u64s, then the 32 raw COP1 registers as BE u64s in index order
+and FCSR (BE u32).
+Snapshots preserve every register, including the unused odd registers
+under the FR-clear view.
 
 ### Direct cartridge execution test
 
@@ -335,8 +418,11 @@ access requires a halted RSP in this profile. Simultaneous access and
 additional CPU access widths remain outside the covered behavior.
 
 The RSP starts halted. CPU word accesses to SP_PC and SP_STATUS
-cover PC replacement while halted and the set/clear HALT and clear BROKE
-controls. CPU code can upload words to IMEM, select a start PC and release
+cover PC replacement while halted, set/clear HALT, clear BROKE, and the
+eight signal flags. The RSP reads the same status through MFC0 and can
+write signal commands through MTC0. A paired set and clear leaves its
+signal unchanged. RSP writes that request other status commands
+remain unsupported. CPU code can upload words to IMEM, select a start PC and release
 HALT. The direct test driver advances the RSP with its own retirement
 budget. This does not advance the VR4300 retirement position or define
 interprocessor clock scheduling. BREAK latches HALT and BROKE. Instructions
@@ -346,6 +432,22 @@ byte and halfword loads select signed or unsigned register extension, and
 the corresponding stores update only their selected lanes. Unsupported or
 uncovered instructions stop before effects. DMA, IRQ and RDP command
 delivery remain outside the profile.
+
+The CPU's word access to SP_SEMAPHORE and the RSP's MFC0/MTC0 for
+COP0 register 7 share one bit. A read returns the previous bit and
+sets it, including a read with a discarded destination. Any write
+clears it. The bit is in the snapshot. The direct profile controls
+the order of guest accesses through its run requests.
+
+The RSP executes J, JAL, JR and JALR with one delay slot and targets
+within IMEM. JAL and JALR expose the wrapped 12-bit return address in
+their delay slot. Register jumps sample the target before the delay
+slot. The profile covers aligned register targets and distinct source
+and destination registers for JALR. BEQ, BNE, BLEZ, BGTZ, BLTZ and BGEZ
+use the same pending-slot state. BLTZAL and BGEZAL sample the sign before
+writing the wrapped return address to r31 on both paths, including when
+r31 is the source. Control transfers inside a pending delay slot remain
+uncovered.
 
 The RSP's covered scalar ALU performs wrapping ADDIU, ADDU and SUBU,
 register and immediate logical and comparison operations, LUI, and the six
@@ -367,9 +469,29 @@ VADDC and VSUBC write their wrapping result to the destination and low
 accumulator. VCO records carry for VADDC, and borrow and nonzero
 difference for VSUBC. VADD and VSUB consume the incoming low VCO bit
 per lane, write a signed saturated destination, preserve the low 16 bits
-of the unsaturated result in the low accumulator, and clear VCO. CFC2
-and CTC2 access VCO through the control register aliases and ignore the
-element field. Other vector flags and arithmetic remain uncovered.
+of the unsaturated result in the low accumulator, and clear VCO.
+
+VLT, VEQ, VNE and VGE take their equal-lane rules from VCO, select one
+source value per lane, and write the condition mask to the low byte of
+VCC. They clear VCO and the high byte of VCC. VMRG uses the low VCC
+byte to select its lanes and clears VCO. All five write the selection to
+the destination and low accumulator. CFC2 and CTC2 access VCO and VCC
+through the control register aliases and ignore the element field.
+
+VMULF and VMULU round the signed fractional product into all 48 bits
+of each accumulator lane. VMULF saturates the destination to the signed
+16-bit range. VMULU maps negative results to zero and positive overflow
+past the signed range to 0xffff. VMACF and VMACU add the doubled signed
+product to the prior accumulator without a new rounding increment,
+wrap at 48 bits, and then apply the same signed or unsigned saturation.
+All four operations preserve VCO. VCE and the clip comparisons
+remain uncovered.
+
+LBV/LSV/LLV/LDV and SBV/SSV/SLV/SDV move one, two, four or eight
+sequential DMEM bytes. Their signed displacement is scaled by the
+transfer width. Bytes wrap within DMEM. A load stops at the end of the
+destination vector. A store writes its full width and wraps its vector
+source selector.
 
 LQV/LRV and SQV/SRV share the DMEM byte port and use a signed
 displacement scaled by 16. The transfers select bytes within one
@@ -392,15 +514,16 @@ See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753
 and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
-SP local memory, scalar and vector state, and any pending branch. The fingerprint
-uses the kernel test field order with 4 MiB of RAM and tag
-`pinch64/cartridge-test-state/v12` plus a zero byte. It appends the
-canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM
-and IMEM in guest byte order, RSP PC (BE u16), SP_STATUS (one byte), the 32
-scalar registers (BE u32s), a one-byte pending-slot flag and, if pending, the
-BE u16 slot resume PC. The 32 vector registers and the high, middle and low
-accumulator slices follow, each as sixteen bytes in guest lane order,
-followed by VCO (BE u16).
+SP local memory, scalar and vector state, SP status and semaphore, and any
+pending branch. The fingerprint uses the kernel test field order with 4 MiB
+of RAM and tag `pinch64/cartridge-test-state/v18` plus a zero byte. It appends
+the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
+IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
+semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
+one-byte pending-slot flag and, if pending, the BE u16 slot resume PC.
+The 32 vector registers and the high, middle and low accumulator slices
+follow, each as sixteen bytes in guest lane order, then VCO and VCC (BE u16
+each).
 It appends the eight PI values as individual bytes in
 ascending register address order.
 

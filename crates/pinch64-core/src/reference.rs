@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::cop0::Cop0;
+use crate::cop1::Cop1;
 use crate::tlb::Translation;
 use crate::{
     Access, DelaySlot, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
@@ -69,10 +70,14 @@ impl Machine {
             InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
             InstructionFlow::Redirect(target) => (target, None),
             InstructionFlow::GeneralException { code, exit } => {
-                self.cop0
+                let cop0 = self
+                    .cop0
                     .as_mut()
-                    .expect("exception instructions require COP0")
-                    .enter_general_exception(&self.cpu, code);
+                    .expect("exception instructions require COP0");
+                if exit == ExecutionExit::Cop1UnusableDelivered {
+                    cop0.set_cop1_error();
+                }
+                cop0.enter_general_exception(&self.cpu, code);
                 self.cpu.pc = Cop0::GENERAL_VECTOR;
                 self.cpu.delay_slot = None;
                 return Err(exit);
@@ -163,6 +168,21 @@ impl Machine {
             0x0e => base ^ u64::from(immediate),
             0x0f if rs == 0 => sign_extend_word(u32::from(immediate) << 16),
             0x10 => return self.cop0_instruction(instruction, rt, unsupported),
+            0x11 | 0x31 | 0x35 | 0x39 | 0x3d => {
+                let cop0 = self.cop0.as_ref().ok_or(unsupported)?;
+                if !cop0.cop1_usable() {
+                    return Ok(InstructionFlow::GeneralException {
+                        code: 11,
+                        exit: ExecutionExit::Cop1UnusableDelivered,
+                    });
+                }
+                let full = cop0.full_fpr_width();
+                if opcode == 0x11 {
+                    return self.cop1_instruction(instruction, rt, target, full, unsupported);
+                }
+                self.cop1_memory(opcode, rt, address, full)?;
+                return Ok(InstructionFlow::Sequential);
+            }
             0x14 => return self.conditional_branch(base == target, true, signed, unsupported),
             0x15 => return self.conditional_branch(base != target, true, signed, unsupported),
             0x16 if rt == 0 => {
@@ -234,16 +254,9 @@ impl Machine {
                 self.write_word(address, target as u32)?;
                 return Ok(InstructionFlow::Sequential);
             }
-            0x37 => {
-                let range = self.access_range(address, 8, Access::Load)?;
-                let bytes = self.ram[range]
-                    .try_into()
-                    .expect("checked doubleword range");
-                u64::from_be_bytes(bytes)
-            }
+            0x37 => self.read_doubleword(address)?,
             0x3f => {
-                let range = self.access_range(address, 8, Access::Store)?;
-                self.ram[range].copy_from_slice(&target.to_be_bytes());
+                self.write_doubleword(address, target)?;
                 return Ok(InstructionFlow::Sequential);
             }
             _ => return Err(unsupported),
@@ -286,6 +299,89 @@ impl Machine {
             _ => return Err(unsupported),
         }
         Ok(InstructionFlow::Sequential)
+    }
+
+    fn cop1_instruction(
+        &mut self,
+        instruction: u32,
+        rt: usize,
+        value: u64,
+        full: bool,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let fs = ((instruction >> 11) & 31) as usize;
+        match instruction & 0xffe0_07ff {
+            0x4400_0000 => self.write_register(rt, sign_extend_word(self.cop1.read_word(fs, full))),
+            0x4420_0000 => self.write_register(rt, self.cop1.read_doubleword(fs, full)),
+            0x4440_0000 => {
+                let value = match fs {
+                    0 => Cop1::IMPLEMENTATION,
+                    31 => self.cop1.fcsr(),
+                    _ => return Err(unsupported),
+                };
+                self.write_register(rt, sign_extend_word(value));
+            }
+            0x4480_0000 => self.cop1.write_word(fs, full, value as u32),
+            0x44a0_0000 => self.cop1.write_doubleword(fs, full, value),
+            0x44c0_0000 if fs == 0 => {} // FCR0 is read only.
+            0x44c0_0000 if fs == 31 => {
+                if self.cop1.write_fcsr(value as u32) {
+                    return Ok(InstructionFlow::GeneralException {
+                        code: 15,
+                        exit: ExecutionExit::FloatingPointExceptionDelivered,
+                    });
+                }
+            }
+            _ if instruction & 0xfffc_0000 == 0x4500_0000 => {
+                let taken = self.cop1.condition() == (rt & 1 != 0);
+                let displacement = i64::from(instruction as i16);
+                return self.conditional_branch(taken, rt & 2 != 0, displacement, unsupported);
+            }
+            _ if matches!(instruction & 0xffff_003f, 0x4600_0006 | 0x4620_0006) => {
+                let fd = ((instruction >> 6) & 31) as usize;
+                self.cop1.move_register(fd, fs, full);
+            }
+            _ if matches!(instruction & 0xffe0_07f0, 0x4600_0030 | 0x4620_0030) => {
+                let single = instruction & 0x0020_0000 == 0;
+                // The FR-clear odd double-compare operand behavior is
+                // undefined in the manual and has no pinned hardware case.
+                if !single && !full && (fs | rt) & 1 != 0 {
+                    return Err(unsupported);
+                }
+                if self.cop1.compare(fs, rt, full, single, instruction & 15) {
+                    return Ok(InstructionFlow::GeneralException {
+                        code: 15,
+                        exit: ExecutionExit::FloatingPointExceptionDelivered,
+                    });
+                }
+            }
+            _ => return Err(unsupported),
+        }
+        Ok(InstructionFlow::Sequential)
+    }
+
+    fn cop1_memory(
+        &mut self,
+        opcode: u32,
+        ft: usize,
+        address: VirtualAddress,
+        full: bool,
+    ) -> Result<(), ExecutionExit> {
+        match opcode {
+            0x31 => {
+                let word = self.read_word(address, Access::Load)?;
+                self.cop1.write_word(ft, full, word);
+                Ok(())
+            }
+            0x35 => {
+                let doubleword = self.read_doubleword(address)?;
+                self.cop1.write_doubleword(ft, full, doubleword);
+                Ok(())
+            }
+            0x39 => self.write_word(address, self.cop1.read_word(ft, full)),
+            0x3d => self.write_doubleword(address, self.cop1.read_doubleword(ft, full)),
+            _ => unreachable!("decoded COP1 memory operation"),
+        }
     }
 
     fn special(
@@ -570,7 +666,7 @@ impl Machine {
             return Ok(value);
         }
         if access == Access::Load
-            && let Some(value) = self.rsp.as_ref().and_then(|rsp| rsp.read_reg(physical))
+            && let Some(value) = self.rsp.as_mut().and_then(|rsp| rsp.read_reg(physical))
         {
             return Ok(value);
         }
@@ -641,6 +737,24 @@ impl Machine {
         let memory = Self::ram_range(self.ram.len(), start, length)
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
         Ok((memory, register_start..register_start + length))
+    }
+
+    fn read_doubleword(&mut self, address: VirtualAddress) -> Result<u64, ExecutionExit> {
+        let range = self.access_range(address, 8, Access::Load)?;
+        let bytes = self.ram[range]
+            .try_into()
+            .expect("checked doubleword range");
+        Ok(u64::from_be_bytes(bytes))
+    }
+
+    fn write_doubleword(
+        &mut self,
+        address: VirtualAddress,
+        value: u64,
+    ) -> Result<(), ExecutionExit> {
+        let range = self.access_range(address, 8, Access::Store)?;
+        self.ram[range].copy_from_slice(&value.to_be_bytes());
+        Ok(())
     }
 
     fn access_range(

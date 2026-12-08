@@ -88,6 +88,15 @@ impl CartridgeImage {
         self.sha256
     }
 
+    /// The six-byte checksum IPL2 computes over the canonical IPL3 bootcode
+    /// using the CIC's IPL2 seed.
+    pub fn ipl2_checksum(&self, seed: u8) -> [u8; 6] {
+        let ipl3 = self.bytes[0x40..HEADER_AND_IPL3_BYTES]
+            .try_into()
+            .expect("validated IPL3");
+        crate::ipl2_checksum::checksum(ipl3, seed)
+    }
+
     pub fn header(&self) -> CartridgeHeader {
         CartridgeHeader {
             entry_word: u32::from_be_bytes(self.bytes[8..12].try_into().expect("validated header")),

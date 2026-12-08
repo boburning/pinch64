@@ -9,12 +9,15 @@ const ENTRY: u64 = 0xffff_ffff_a000_0000;
 const EVEN: u64 = 0x0040_2000;
 const ODD: u64 = 0x0040_3000;
 const INDEX: u32 = 0;
+const RANDOM: u32 = 1;
 const ENTRY_LO0: u32 = 2;
 const ENTRY_LO1: u32 = 3;
 const PAGE_MASK: u32 = 5;
+const WIRED: u32 = 6;
 const ENTRY_HI: u32 = 10;
 const TLBR: u32 = 0x4200_0001;
 const TLBWI: u32 = 0x4200_0002;
+const TLBWR: u32 = 0x4200_0006;
 const TLBP: u32 = 0x4200_0008;
 
 fn mtc0(program: &mut Vec<u32>, register: u32, value: u32) {
@@ -285,5 +288,157 @@ fn uncovered_indexed_operations_preserve_staged_and_installed_state() {
             }
         );
         assert_eq!(machine.state_digest(), before);
+    }
+}
+
+#[test]
+fn wired_write_restarts_random_after_the_next_retirement_and_restores() {
+    // NEC §5.4.2/4 and pinned nemu64-test RandomReadEarly.
+    let mut program = vec![mfc0(2, RANDOM), mfc0(3, WIRED)];
+    mtc0(&mut program, WIRED, 29);
+    let pending = program.len() as u64;
+    program.extend([
+        mfc0(4, RANDOM), // old countdown from 31 after five retirements
+        mfc0(5, RANDOM), // Wired reset takes effect after the preceding slot
+        mfc0(6, RANDOM),
+        mfc0(7, RANDOM), // Wired is an inclusive lower bound
+        mfc0(9, RANDOM), // wraps when the previous value equals Wired
+        mfc0(10, WIRED),
+    ]);
+    let mut machine = load(&program, &[]);
+    assert_eq!(
+        run(&mut machine, Some(ENTRY + 4 * pending), pending),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: pending
+        }
+    );
+    let snapshot = machine.snapshot();
+    let pending_digest = machine.state_digest();
+    for _ in 0..2 {
+        assert_eq!(
+            run(&mut machine, Some(ENTRY + 4 * program.len() as u64), 6),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: 6
+            }
+        );
+        let cpu = machine.observe_cpu();
+        for (register, value) in [
+            (2, 31),
+            (3, 0),
+            (4, 26),
+            (5, 31),
+            (6, 30),
+            (7, 29),
+            (9, 31),
+            (10, 29),
+        ] {
+            assert_eq!(cpu.register(register), Some(value), "GPR {register}");
+        }
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        assert_eq!(machine.state_digest(), pending_digest);
+    }
+}
+
+#[test]
+fn out_of_range_wired_uses_the_six_bit_counter_and_random_is_read_only() {
+    // Pinned nemu64-test RandomDecrement and RandomMasking.
+    let mut program = Vec::new();
+    mtc0(&mut program, WIRED, u32::MAX);
+    program.extend([0, 0, mfc0(2, RANDOM), mfc0(3, WIRED)]);
+    // Random is 28 here. A write to Random consumes one normal slot.
+    program.extend([0x4080_0800, mfc0(4, RANDOM)]);
+    // After the read at 27, another 26 slots place Random at zero.
+    program.extend([0; 26]);
+    program.extend([mfc0(5, RANDOM), mfc0(6, RANDOM), mfc0(7, RANDOM)]);
+    let mut machine = load(&program, &[]);
+    let retired = program.len() as u64;
+    assert_eq!(
+        run(&mut machine, Some(ENTRY + 4 * retired), retired),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired
+        }
+    );
+    let cpu = machine.observe_cpu();
+    for (register, value) in [(2, 30), (3, 63), (4, 27), (5, 0), (6, 63), (7, 31)] {
+        assert_eq!(cpu.register(register), Some(value), "GPR {register}");
+    }
+
+    // The Direct profile covers Random register values above 31 but has
+    // no qualified TLBWR target when Random[5] is set.
+    let before_tlbwr = retired - 2;
+    program[before_tlbwr as usize] = TLBWR;
+    let mut machine = load(&program, &[]);
+    assert_eq!(
+        run(&mut machine, Some(ENTRY + 4 * before_tlbwr), before_tlbwr),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: before_tlbwr
+        }
+    );
+    let digest = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, None, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedInstruction { word: TLBWR },
+            retired: 0
+        }
+    );
+    assert_eq!(machine.state_digest(), digest);
+}
+
+#[test]
+fn random_write_uses_the_slot_above_wired_entries_and_the_indexed_install_masks() {
+    // The pre-instruction Random position for TLBWR is 30 on the nominal
+    // reference clock. The pre-existing slot 0 is wired and stays mapped.
+    let mut program = Vec::new();
+    write_pair(&mut program, 0, 0, 0x0060_0031, 0x96, 0xd6);
+    mtc0(&mut program, ENTRY_HI, (EVEN as u32) | 0x31);
+    mtc0(&mut program, ENTRY_LO0, 0x3c00_0096);
+    mtc0(&mut program, ENTRY_LO1, 0x3c00_00d6);
+    mtc0(&mut program, WIRED, 30);
+    program.extend([
+        0,
+        mfc0(2, RANDOM),
+        TLBWR,
+        0,
+        0,
+        mfc0(3, INDEX), // TLBWR leaves Index alone.
+        TLBP,
+        0,
+        0,
+        mfc0(4, INDEX),
+        TLBR,
+        0,
+        0,
+        mfc0(5, ENTRY_LO1),
+        0x3c06_0040, // lui a2, $0040
+        0x34c6_3000, // ori a2, a2, $3000
+        0x8cc7_0000, // lw a3, 0(a2)
+    ]);
+    mtc0(&mut program, ENTRY_HI, 0x0060_0031);
+    program.extend([0, 0, TLBP, 0, 0, mfc0(9, INDEX)]);
+    let mut machine = load(&program, &[]);
+    let retired = program.len() as u64;
+    assert_eq!(
+        run(&mut machine, Some(ENTRY + 4 * retired), retired),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired
+        }
+    );
+    let cpu = machine.observe_cpu();
+    for (register, value) in [
+        (2, 31),
+        (3, 0),
+        (4, 30),
+        (5, 0xd6),
+        (7, 0xffff_ffff_8142_5364),
+        (9, 0),
+    ] {
+        assert_eq!(cpu.register(register), Some(value), "GPR {register}");
     }
 }
