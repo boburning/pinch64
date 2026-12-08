@@ -325,6 +325,21 @@ fn syscall_and_breakpoint_have_distinct_codes_and_keep_nested_delay_slot_restart
         let mut machine = load(&[0x1400_0001, first], &handler, [0, 0]); // bne zero, zero
         assert_eq!(run(&mut machine, 4).retired, 4);
         let delay = machine.snapshot();
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&delay);
+        let mut run_mixed = |instruction_budget| {
+            let request = RunRequest {
+                instruction_budget,
+                stop_at: None,
+                event_at: None,
+            };
+            mixed.run_integer_ir(request).run
+        };
+        assert_eq!(run_mixed(8), delivered(first_exception));
+        assert_eq!(run_mixed(3).retired, 3);
+        assert_eq!(run_mixed(8), delivered(next_exception));
+        assert_eq!(run_mixed(3).retired, 3);
+
         for _ in 0..2 {
             assert_eq!(run(&mut machine, 8), delivered(first_exception));
             assert_eq!(machine.observe_cpu().pc, VECTOR);
@@ -339,6 +354,7 @@ fn syscall_and_breakpoint_have_distinct_codes_and_keep_nested_delay_slot_restart
                 observe_cop0(&mut machine),
                 [0xffff_ffff_8000_0000 | (next_code << 2), ENTRY + 12, 2]
             );
+            assert_eq!(mixed.state_digest(), machine.state_digest());
             machine.restore(&delay);
         }
     }

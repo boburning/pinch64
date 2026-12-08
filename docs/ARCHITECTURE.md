@@ -336,7 +336,8 @@ remain outside the covered profile.
 [Pinned ares division](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L304-L326)
 
 SYSCALL, BREAK and taken integer conditional traps deliver Cause.Sys,
-Cause.Bp or Cause.Tr through the same general vector. False trap
+Cause.Bp or Cause.Tr through the same general vector in reference execution
+and integer IR. False trap
 conditions retire normally, including comparisons that use a
 sign-extended immediate in an unsigned comparison. The instruction's
 software code remains part of the guest instruction word. The delivered

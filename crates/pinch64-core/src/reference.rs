@@ -136,6 +136,9 @@ impl Machine {
             used_ir = true;
             match op.execute(&mut self.cpu.gpr, pc) {
                 IntegerEffect::Sequential => Ok(InstructionFlow::Sequential),
+                IntegerEffect::SoftwareException(exception) => {
+                    Ok(Self::software_exception(exception))
+                }
                 IntegerEffect::ConditionalTrap {
                     condition,
                     left,
