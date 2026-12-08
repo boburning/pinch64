@@ -596,7 +596,10 @@ and manual dispatch. In order, it:
    `renovate-config-validator --strict --no-global`, at the version pinned in
    `ci.yml`, on Node 24, with npm install scripts disabled. The validator's
    transitive npm dependencies are not locked, so `main` runs, which save the
-   cache, never run it;
+   cache, never run it. Without install scripts, its regular-expression checks use
+   JavaScript `RegExp` instead of RE2. When two open PRs both change
+   `renovate.json`, refresh the second after the first merges; Renovate reports
+   an invalid configuration on `main` in its own issue;
 3. installs the SDL build inputs and the Vulkan loader with Mesa lavapipe in one
    APT pass, then the pinned Rust toolchain, and restores the Cargo dependency
    cache (`Swatinem/rust-cache`). The cache holds compiled dependencies, including

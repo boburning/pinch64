@@ -118,9 +118,10 @@ workloads; do not invent thresholds before baselines exist.
 
 `Required` checks hygiene, workflows, formatting, lint, the headless build,
 workspace tests, both RDP memory paths on Vulkan, Cargo dependency policy, and
-Renovate configuration when a PR changes it ([CI contract](docs/DEVELOPMENT.md#ci-and-merge-contract)). Keep
-it present for every PR and reject failed, canceled, missing, or unexpectedly
-skipped selected work.
+Renovate configuration when a PR changes it
+([CI contract](docs/DEVELOPMENT.md#ci-and-merge-contract)). Keep it present for
+every PR and reject failed, canceled, missing, or unexpectedly skipped selected
+work.
 Keep the reviewed head steady during final checks and merge against its exact SHA.
 Confirm the remote merge before disposing of any branch or worktree. Preserve
 evidence, valuable files, and reusable caches; remove only owned disposable
