@@ -82,6 +82,12 @@ pub struct CommandLengthError {
 
 /// Number of 64-bit command doublewords for an RDP opcode.
 ///
+/// Whether N64brew lists `opcode` as No Operation: 0x00–0x07, 0x10–0x23 and 0x31
+/// ("Reality Display Processor/Commands", revision 5947).
+pub fn is_documented_nop(opcode: u8) -> bool {
+    matches!(opcode & 0x3f, 0x00..=0x07 | 0x10..=0x23 | 0x31)
+}
+
 /// Triangles (0x08–0x0F) carry 4 edge doublewords plus 8 shade, 8 texture and
 /// 2 depth doublewords selected by opcode bits 2, 1 and 0. Texture rectangles
 /// carry two doublewords; every other command one.
@@ -111,8 +117,9 @@ pub struct DeviceInfo {
     pub device_name: String,
     pub driver_name: String,
     pub driver_info: String,
-    /// Whether RDRAM is imported with `VK_EXT_external_memory_host` rather than mirrored.
-    pub host_memory_import: bool,
+    /// Whether upstream actually imported RDRAM with `VK_EXT_external_memory_host`
+    /// (its mapping is this crate's allocation) rather than mirroring it.
+    pub rdram_imported: bool,
     pub import_alignment: u64,
 }
 
@@ -140,7 +147,7 @@ impl fmt::Display for DeviceInfo {
             self.driver_info,
             self.driver_id,
             self.driver_version,
-            if self.host_memory_import {
+            if self.rdram_imported {
                 "imported"
             } else {
                 "mirrored"
@@ -253,6 +260,10 @@ impl Rdp {
     }
 
     /// Submits one RDP command of the length its opcode requires (two words per doubleword).
+    ///
+    /// Documented NOPs are accepted and not forwarded: upstream reserves opcodes
+    /// 0x01–0x04 for host meta-operations (timeline signal, flush, idle, quirks), which
+    /// a guest command must never trigger.
     pub fn command(&mut self, words: &[u32]) -> Result<(), CommandError> {
         let opcode = words.first().map_or(0, |w| (w >> 24) as u8 & 0x3f);
         let expected = command_doublewords(opcode);
@@ -262,6 +273,9 @@ impl Rdp {
                 expected_doublewords: expected,
                 actual_doublewords: words.len() / 2,
             }));
+        }
+        if is_documented_nop(opcode) {
+            return Ok(());
         }
         let count = u32::try_from(words.len()).expect("at most 44 words");
         // SAFETY: `raw` is live; `words` is valid for `count` reads during the call.
@@ -304,8 +318,9 @@ impl Rdp {
         })
     }
 
-    /// Retires submitted work and scans out RDRAM with upstream's default options
-    /// (all VI filters honored, no crop, upscale deinterlacing).
+    /// Scans out RDRAM with upstream's default options (all VI filters honored, no
+    /// crop, upscale deinterlacing). Upstream drains submitted commands first and orders
+    /// the scanout after their rendering on the GPU; the call returns the finished image.
     pub fn scanout(&mut self) -> Result<Scanout, RdpError> {
         let mut bytes = vec![0u8; SCANOUT_CAPACITY];
         let (mut width, mut height) = (0, 0);
@@ -399,6 +414,8 @@ impl Drop for RdramAccess<'_> {
     fn drop(&mut self) {
         // SAFETY: the renderer outlives this guard, which holds its `&mut` borrow.
         let status = unsafe { ffi::p64_rdp_end_host_access(self.raw.as_ptr()) };
+        // A failure leaves the shim in host-access state, so every later command is
+        // rejected rather than racing the host write.
         debug_assert_eq!(status, ffi::OK);
     }
 }
@@ -428,7 +445,7 @@ impl From<ffi::DeviceInfo> for DeviceInfo {
             device_name: text(&info.device_name),
             driver_name: text(&info.driver_name),
             driver_info: text(&info.driver_info),
-            host_memory_import: info.host_memory_import != 0,
+            rdram_imported: info.rdram_imported != 0,
             import_alignment: info.import_alignment,
         }
     }

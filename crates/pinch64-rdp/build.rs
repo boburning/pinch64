@@ -24,7 +24,9 @@ fn main() {
             config.display()
         )
     });
-    println!("cargo:rerun-if-changed={}", config.display());
+    // Cargo scans a directory recursively, covering headers, the shader bank, COMMIT
+    // and sources added to the wildcard directory by a pin update.
+    println!("cargo:rerun-if-changed={}", upstream.display());
     println!("cargo:rerun-if-changed=native/shim.cpp");
     println!("cargo:rerun-if-changed=native/shim.h");
 
@@ -38,9 +40,6 @@ fn main() {
         c_sources.len(),
         includes.len()
     );
-    for path in cxx_sources.iter().chain(&c_sources) {
-        println!("cargo:rerun-if-changed={}", path.display());
-    }
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let mut c = cc::Build::new();

@@ -55,6 +55,11 @@ jobs:
       - name: Run the paraLLEl-RDP fixtures on a Vulkan device
         # Each fixture prints the executing device; lavapipe is a CPU implementation.
         run: cargo test --locked -p pinch64-rdp -- --nocapture
+      - name: Run the paraLLEl-RDP fixtures with mirrored RDRAM
+        # Forces upstream's fallback for drivers without VK_EXT_external_memory_host.
+        env:
+          PARALLEL_RDP_ALLOW_EXTERNAL_HOST: "0"
+        run: cargo test --locked -p pinch64-rdp -- --nocapture
       - name: Check Cargo dependency policy
         shell: bash
         env:

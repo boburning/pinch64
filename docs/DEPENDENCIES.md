@@ -183,7 +183,7 @@ execution.
 | paraLLEl-RDP standalone export | Git submodule `third_party/parallel-rdp-standalone` at `388d70f` | github.com | `pinch64-rdp` native build only |
 | Vulkan loader and driver | Runtime packages (`libvulkan1`, `mesa-vulkan-drivers` in CI) | OS distribution or GPU vendor | Running the `pinch64-rdp` fixtures; not needed to build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
-| Renovate | Hosted GitHub app | Mend | Update PRs for the `cargo`, `rust-toolchain` and `github-actions` managers. The [dashboard](https://github.com/boburning/pinch64/issues/43) confirms it detects all three. |
+| Renovate | Hosted GitHub app | Mend | Update PRs for the `cargo`, `rust-toolchain`, `github-actions` and `git-submodules` managers. The [dashboard](https://github.com/boburning/pinch64/issues/43) confirmed the first three; `git-submodules` (added with `pinch64-rdp`) is unverified until the dashboard lists the paraLLEl-RDP submodule. |
 
 ### Fixtures and diagnostic inputs
 
@@ -247,27 +247,47 @@ commit when pinned). The submodule is unpatched.
   and `VK_USE_PLATFORM_WIN32_KHR` on Windows as `config.mk` specifies. Linux
   links `pthread` and `dl`. Built with GCC 15.2.0 and binutils 2.46 on Ubuntu
   26.04 x86-64 (about 30 s on 16 threads).
+- **Pin updates.** A submodule bump (manual or Renovate) must update the
+  revisions, the shader-bank hash and the license inventory in this section,
+  rerun the fixtures in both RDRAM modes, and reassess the open gaps below.
 - **Runtime.** volk opens the system Vulkan loader. Upstream requires Vulkan 1.1,
   8/16-bit storage and, for zero-copy RDRAM, `VK_EXT_external_memory_host`;
   without it upstream mirrors RDRAM in device memory. The shim rejects a device
-  whose import alignment exceeds the 64 KiB RDRAM allocation alignment.
+  whose import alignment exceeds the 64 KiB RDRAM allocation alignment, and
+  `DeviceInfo::rdram_imported` reports the mode upstream actually chose: imported
+  only when its RDRAM mapping is the crate's own allocation.
 - **Boundary.** `native/shim.cpp` exposes a status-returning C ABI and catches
   every C++ exception. `Rdp` owns the Vulkan context, the processor and the
   RDRAM allocation. RDRAM host access requires `&mut Rdp` and first retires all
   submitted work through upstream's timeline, so no host borrow overlaps a GPU
   or coherency-thread write. Commands are length-checked from their opcode
   before crossing the boundary, because upstream reads the length the opcode
-  implies. Destruction idles the device before RDRAM is freed.
+  implies. Upstream reuses opcodes 0x01–0x04, which N64brew lists as guest NOPs,
+  for host meta-operations (timeline signal, flush, idle, quirks). Forwarding
+  them let a guest word forge completion, so host access raced GPU writes, or stop
+  the timeline worker, so access deadlocked. Documented NOPs are therefore
+  accepted and dropped, and the shim rejects any opcode below 0x08. Destruction
+  idles the device before RDRAM is freed. Renderer creation is serialized because
+  volk and Granite publish Vulkan entry points through process globals.
 
 **Local evidence (2026-12-07).** WSL2 on x86-64, Ubuntu 26.04, Mesa 26.0.8.
 This host exposes no D3D12-backed Vulkan driver, so every run used Mesa
 lavapipe: `llvmpipe (LLVM 21.1.8, 256 bits)`, Vulkan 1.4.335, a
 `VK_PHYSICAL_DEVICE_TYPE_CPU` device with RDRAM imported through
 `VK_EXT_external_memory_host`. This is real Vulkan execution of the upstream
-shaders, not GPU or PC-product qualification (M3-04). Upstream's copy-mirror
-path was not exercised.
+shaders, not GPU or PC-product qualification (M3-04). With
+`PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`, upstream's mirrored path passed the same
+fixtures and reported `rdram_imported = false`. `Required` CI runs the fixtures
+in both modes on the Ubuntu 24.04 runner's lavapipe (Mesa 25.2.8, LLVM 20.1.2,
+Vulkan 1.4.318 on the first run). CI installs Mesa unpinned from the Ubuntu
+archive and logs its version; a driver change can alter results without a
+repository change.
 
-- `cargo test -p pinch64-rdp` passed 8 fixtures. FILL fixtures check inclusive
+- `cargo test -p pinch64-rdp` passed 12 fixtures. Command-boundary fixtures
+  submit every opcode 0x00–0x07 with zero and all-ones operand words, plus 0x10
+  and 0x31, before 200 full-framebuffer FILLs and require every pixel to be final
+  at host access, within a 120 s host bound. With the NOP filters removed, the
+  fixture failed: after NOP 0x01 host access did not complete. FILL fixtures check inclusive
   rectangle edges, alternating 16-bit fill halves, fractional upper-left
   rounding, scissor upper-left clipping, every pixel of the framebuffer plus
   guard rows, host RDRAM writes ordered between two command batches, and
@@ -301,7 +321,10 @@ standalone subset Pinch64 compiles.
   passed in 774 s: 231 `rdp-conformance` suites and 24 `vi-conformance` suites.
   `rdp-conformance` generates command streams and requires bit-exact RDRAM and
   hidden RDRAM against angrylion-rdp-plus; `vi-conformance` compares scanout
-  images. This qualifies the upstream build on this device, not Pinch64 behavior.
+  images. That build defines `PARALLEL_RDP_SHADER_DIR` and compiles the GLSL at
+  run time through Granite's shader manager. It therefore did not execute the
+  baked `slangmosh.hpp` bank that Pinch64 compiles in. It qualifies upstream's
+  sources on this device, not Pinch64's SPIR-V or behavior.
 
 - `rdp-validate-dump` and `rdp-replayer` replay the upstream dump format, which
   records RDRAM and hidden-RDRAM updates, RDP commands, VI register writes, frame
@@ -336,11 +359,16 @@ standalone subset Pinch64 compiles.
   interrupt timing must come from the machine's deterministic clock.
 - *Environment.* The compiled code reads `PARALLEL_RDP_*` variables (dump path,
   external-memory import, single-threaded command processing, ubershaders,
-  small types, subgroups, benchmarking). A session must control or record them.
-- *Inherited, unverified VI behavior.* Upstream blanks the first 8 and last 7
-  pixels of an active window inside its canvas and still draws the first TYPE 0
-  frame after a visible one. N64brew documents neither; the fixtures leave both
-  unasserted. N64brew also leaves the 5-to-8-bit expansion undocumented;
+  small types, subgroups, benchmarking), `RDP_DEBUG*` and `VI_DEBUG*`, and
+  Granite's `GRANITE_VULKAN_DEVICE_INDEX`, `GRANITE_VULKAN_NO_VALIDATION` and
+  `GRANITE_VULKAN_LIBRARY`, which names a library to `dlopen` as the loader.
+  A session must control or record them.
+- *Inherited, unverified VI behavior.* N64brew says the screen "remains blanked
+  for several pixels" after H_START, even in REPLICATE mode, without a count.
+  Upstream blanks the first 8 and last 7 pixels of an active window inside its
+  canvas. It also still draws the first TYPE 0 frame after a visible one, which
+  N64brew does not describe. The fixtures leave the counts and that frame
+  unasserted; a steady TYPE 0 frame returned no image (0×0). N64brew also leaves the 5-to-8-bit expansion undocumented;
   lavapipe output showed a left shift with zero low bits (5-bit `[1,2,1]` →
   `[8,16,8]`), which is not asserted.
 - *Documentation conflicts.* N64brew rev. 5947 says FILL ignores fractional bits
@@ -350,7 +378,8 @@ standalone subset Pinch64 compiles.
   Neither case is asserted. Hidden-RDRAM writes in FILL mode are undocumented
   there and also unasserted.
 - *Not yet covered.* Texture loads/TMEM, rasterization, depth/coverage, copy
-  mode, VI filters, interlace, upscaling and per-scanline registers.
+  mode, hidden-RDRAM contents, VI filters, interlace, upscaling and
+  per-scanline registers.
 
 ## Planned adoption
 

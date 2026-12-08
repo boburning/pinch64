@@ -33,7 +33,9 @@ struct p64_rdp_device_info
 	uint32_t device_id;
 	uint32_t device_type;
 	uint32_t driver_id;
-	uint32_t host_memory_import;
+	// 1 when upstream's RDRAM mapping is the caller's allocation (imported with
+	// VK_EXT_external_memory_host), 0 when upstream mirrors RDRAM in its own buffer.
+	uint32_t rdram_imported;
 	uint32_t reserved;
 	uint64_t import_alignment;
 	char device_name[256];
@@ -49,7 +51,9 @@ int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_
                    p64_rdp **out, struct p64_rdp_device_info *info);
 void p64_rdp_destroy(p64_rdp *rdp);
 
-// Enqueues one complete RDP command (1 to 22 words; two words per 64-bit command doubleword).
+// Enqueues one complete RDP command: an even count of 2 to 44 words (two per 64-bit
+// command doubleword). Opcodes 0x00-0x07 are rejected: upstream reserves 0x01-0x04 for
+// host meta-operations, and the guest-visible NOPs must not reach them.
 int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num_words);
 
 // Waits until every enqueued command has completed and its RDRAM writes are

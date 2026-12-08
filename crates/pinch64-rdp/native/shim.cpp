@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <vector>
 
@@ -44,12 +45,14 @@ void describe(const Vulkan::Device &device, p64_rdp_device_info &info)
 	info.device_id = props.deviceID;
 	info.device_type = uint32_t(props.deviceType);
 	info.driver_id = uint32_t(features.driver_id);
-	info.host_memory_import = features.supports_external_memory_host ? 1u : 0u;
 	info.import_alignment = features.host_memory_properties.minImportedHostPointerAlignment;
 	copy_string(info.device_name, props.deviceName);
 	copy_string(info.driver_name, features.vk12_props.driverName);
 	copy_string(info.driver_info, features.vk12_props.driverInfo);
 }
+
+// volk and Granite publish loader/instance entry points through process globals.
+std::mutex creation_lock;
 
 bool power_of_two(size_t value)
 {
@@ -66,6 +69,7 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 	*out = nullptr;
 	try
 	{
+		std::lock_guard<std::mutex> hold(creation_lock);
 		if (!Vulkan::Context::init_loader(nullptr))
 			return P64_RDP_LOADER_UNAVAILABLE;
 
@@ -77,7 +81,8 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 
 		// Upstream rounds the imported range up to the device's import alignment;
 		// the caller's allocation only covers its own alignment.
-		if (info->host_memory_import && info->import_alignment > rdram_alignment)
+		if (rdp->device.get_device_features().supports_external_memory_host &&
+		    info->import_alignment > rdram_alignment)
 			return P64_RDP_DEVICE_UNSUPPORTED;
 
 		rdp->processor.reset(new RDP::CommandProcessor(rdp->device, rdram, 0, rdram_size,
@@ -85,6 +90,12 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 		                                               RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT));
 		if (!rdp->processor->device_is_supported())
 			return P64_RDP_DEVICE_UNSUPPORTED;
+		// Upstream decides between importing and mirroring internally (device support,
+		// PARALLEL_RDP_ALLOW_EXTERNAL_HOST, import success). Only an imported buffer maps
+		// back to the caller's own pages.
+		rdp->processor->idle();
+		info->rdram_imported = rdp->processor->begin_read_rdram() == rdram ? 1u : 0u;
+		rdp->processor->end_write_rdram();
 		rdp->hidden_rdram_size = hidden_rdram_size;
 		*out = rdp.release();
 		return P64_RDP_OK;
@@ -120,6 +131,9 @@ extern "C" void p64_rdp_destroy(p64_rdp *rdp)
 extern "C" int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num_words)
 {
 	if (!rdp || !words || num_words == 0 || num_words > 44 || (num_words & 1) != 0 || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	// Defense in depth: never let a guest word reach upstream's meta-operations.
+	if (((words[0] >> 24) & 63) < 8)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{

@@ -12,8 +12,8 @@
 //! - Set Scissor: the upper-left bound is inclusive. FILL needs the upper-left x
 //!   on a multiple of 4 and the lower-right x on a multiple of 4 minus 1.
 //!
-//! These fixtures keep the scissor's lower and right bounds away from rendered
-//! pixels, because the page states conflicting lower-edge rules for scissor and
+//! The scissor's lower-right x follows that hazard (a multiple of 4 minus 1). These
+//! fixtures keep the scissor's lower and right bounds away from rendered pixels, because the page states conflicting lower-edge rules for scissor and
 //! Fill Rectangle in FILL mode. Hidden ("9th bit") RDRAM is not asserted: the page
 //! does not document what FILL writes there.
 
@@ -81,7 +81,7 @@ fn assert_region(rdp: &mut pinch64_rdp::Rdp, filled: impl Fn(u32, u32) -> bool) 
 fn fill_rectangle_has_inclusive_edges_and_alternating_halves() {
     let mut rdp = renderer();
     paint_sentinel(&mut rdp);
-    let mut commands = framebuffer_setup(set_scissor(0, 0, px(WIDTH), px(HEIGHT)));
+    let mut commands = framebuffer_setup(set_scissor(0, 0, px(WIDTH - 1), px(HEIGHT)));
     commands.extend([fill_rectangle(px(8), px(4), px(23), px(9)), sync_full()]);
     submit(&mut rdp, &commands);
     assert_region(&mut rdp, |x, y| {
@@ -96,7 +96,7 @@ fn fill_rectangle_has_inclusive_edges_and_alternating_halves() {
 fn fill_rectangle_rounds_fractional_upper_left_down() {
     let mut rdp = renderer();
     paint_sentinel(&mut rdp);
-    let mut commands = framebuffer_setup(set_scissor(0, 0, px(WIDTH), px(HEIGHT)));
+    let mut commands = framebuffer_setup(set_scissor(0, 0, px(WIDTH - 1), px(HEIGHT)));
     commands.extend([
         fill_rectangle(px(8) + 3, px(4) + 3, px(23), px(9)),
         sync_full(),
@@ -111,7 +111,7 @@ fn fill_rectangle_rounds_fractional_upper_left_down() {
 fn scissor_upper_left_bound_clips_fill() {
     let mut rdp = renderer();
     paint_sentinel(&mut rdp);
-    let mut commands = framebuffer_setup(set_scissor(px(16), px(6), px(WIDTH), px(HEIGHT)));
+    let mut commands = framebuffer_setup(set_scissor(px(16), px(6), px(WIDTH - 1), px(HEIGHT)));
     commands.extend([fill_rectangle(px(8), px(4), px(23), px(9)), sync_full()]);
     submit(&mut rdp, &commands);
     assert_region(&mut rdp, |x, y| {
@@ -123,7 +123,7 @@ fn scissor_upper_left_bound_clips_fill() {
 fn host_writes_between_commands_are_ordered_with_rendering() {
     let mut rdp = renderer();
     paint_sentinel(&mut rdp);
-    let mut first = framebuffer_setup(set_scissor(0, 0, px(WIDTH), px(HEIGHT)));
+    let mut first = framebuffer_setup(set_scissor(0, 0, px(WIDTH - 1), px(HEIGHT)));
     first.extend([fill_rectangle(px(8), px(4), px(23), px(9)), sync_full()]);
     submit(&mut rdp, &first);
 
@@ -179,7 +179,7 @@ fn malformed_command_length_is_rejected_before_submission() {
     }
     // The renderer still accepts well-formed work afterwards.
     paint_sentinel(&mut rdp);
-    let mut commands = framebuffer_setup(set_scissor(0, 0, px(WIDTH), px(HEIGHT)));
+    let mut commands = framebuffer_setup(set_scissor(0, 0, px(WIDTH - 1), px(HEIGHT)));
     commands.extend([fill_rectangle(px(8), px(4), px(23), px(9)), sync_full()]);
     submit(&mut rdp, &commands);
     assert_region(&mut rdp, |x, y| {

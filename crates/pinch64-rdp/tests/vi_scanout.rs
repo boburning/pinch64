@@ -16,11 +16,12 @@
 //! horizontal position 108 (`VI_H_OFFSET_NTSC`), and one output line per two
 //! half-lines starting at half-line 34 (`VI_V_OFFSET_NTSC`) when not serrated.
 //!
-//! Two inherited behaviors are deliberately left unasserted because the page does
-//! not document them: upstream blanks the first 8 and last 7 pixels of an active
-//! window that lies inside its canvas (its source calls this reference behavior),
-//! and it still draws the first TYPE 0 frame after a visible one. The fixtures
-//! skip those columns and assert TYPE 0 only once it is the steady state.
+//! The page states that the screen "remains blanked for several pixels" after
+//! H_START while the VI loads values for filtering, even in REPLICATE mode, but not
+//! how many. Upstream blanks the first 8 and last 7 pixels of an active window inside
+//! its canvas; the fixtures skip those columns rather than assert the counts. Upstream
+//! also still draws the first TYPE 0 frame after a visible one, which the page does
+//! not describe, so TYPE 0 is asserted only once it is the steady state.
 
 mod common;
 
@@ -157,9 +158,23 @@ fn steady_blank_type_outputs_no_image() {
         .unwrap();
     let _transition = rdp.scanout().unwrap();
     let scanout = rdp.scanout().unwrap();
+    // "Off" may surface as no image at all (upstream returns 0x0 here) or as a
+    // black canvas; framebuffer content in either form is a failure.
+    let no_image = scanout.width == 0 && scanout.height == 0 && scanout.rgba.is_empty();
+    let black = !scanout.rgba.is_empty() && scanout.rgba.iter().all(|p| p[..3] == [0, 0, 0]);
     assert!(
-        scanout.rgba.iter().all(|p| p[..3] == [0, 0, 0]),
-        "TYPE 0 (off) must not show framebuffer content"
+        no_image || black,
+        "TYPE 0 (off) showed a {}x{} image with framebuffer content",
+        scanout.width,
+        scanout.height
+    );
+    eprintln!(
+        "steady TYPE 0 form: {}",
+        if no_image {
+            "no image (0x0)"
+        } else {
+            "black canvas"
+        }
     );
 }
 
@@ -174,7 +189,7 @@ fn scanout_observes_rdp_fill() {
         &mut rdp,
         &[
             set_color_image(FORMAT_RGBA, SIZE_16, FB_WIDTH, FB),
-            set_scissor(0, 0, px(FB_WIDTH), px(240)),
+            set_scissor(0, 0, px(FB_WIDTH - 1), px(240)),
             set_other_modes_cycle(CYCLE_FILL),
             set_fill_color(u32::from(RED) << 16 | u32::from(RED)),
             fill_rectangle(px(64), px(16), px(127), px(31)),
