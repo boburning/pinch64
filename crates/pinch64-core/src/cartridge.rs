@@ -17,6 +17,22 @@ pub(crate) enum ParallelSave {
     Flash(Box<crate::flash::Flash>),
 }
 
+pub(crate) enum DeclaredSave {
+    Eeprom(usize),
+    Sram,
+    Flash,
+}
+
+impl DeclaredSave {
+    pub(crate) fn byte_count(&self) -> usize {
+        match *self {
+            Self::Eeprom(bytes) => bytes,
+            Self::Sram => SRAM_BYTES,
+            Self::Flash => crate::flash::FLASH_BYTES,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CartridgeImageError {
     TruncatedBootArea,
@@ -106,24 +122,17 @@ impl CartridgeImage {
         self.sha256
     }
 
-    pub(crate) fn declared_eeprom_bytes(&self) -> Option<usize> {
-        match self.homebrew_save_code()? {
-            1 => Some(EEPROM_4K_BYTES),
-            2 => Some(EEPROM_16K_BYTES),
+    pub(crate) fn declared_save(&self) -> Option<DeclaredSave> {
+        if self.bytes[0x3c..0x3e] != *b"ED" {
+            return None;
+        }
+        match self.bytes[0x3f] >> 4 {
+            1 => Some(DeclaredSave::Eeprom(EEPROM_4K_BYTES)),
+            2 => Some(DeclaredSave::Eeprom(EEPROM_16K_BYTES)),
+            3 => Some(DeclaredSave::Sram),
+            5 => Some(DeclaredSave::Flash),
             _ => None,
         }
-    }
-
-    pub(crate) fn declares_sram_32k(&self) -> bool {
-        self.homebrew_save_code() == Some(3)
-    }
-
-    pub(crate) fn declares_flashram(&self) -> bool {
-        self.homebrew_save_code() == Some(5)
-    }
-
-    fn homebrew_save_code(&self) -> Option<u8> {
-        (self.bytes[0x3c..0x3e] == *b"ED").then_some(self.bytes[0x3f] >> 4)
     }
 
     /// The six-byte checksum IPL2 computes over the canonical IPL3 bootcode

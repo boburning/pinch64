@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::cartridge::{EEPROM_16K_BYTES, ParallelSave, SRAM_BYTES};
+use crate::cartridge::{DeclaredSave, EEPROM_16K_BYTES, ParallelSave, SRAM_BYTES};
 use crate::flash::{FLASH_BYTES, Flash};
 use crate::m1::{Ai, CONTROLLER_PAK_BYTES, Si};
 use crate::machine::{HiLo, PIF_ROM_BYTES};
@@ -145,7 +145,7 @@ impl Machine {
         if !physical.0.is_multiple_of(4) || cartridge.read_word(physical).is_none() {
             return Err(TestLoadError::InvalidEntry);
         }
-        Ok(Self::cartridge_profile(cartridge, entry, false))
+        Ok(Self::cartridge_profile(cartridge, entry, false, None))
     }
 
     /// Start a cartridge test with caller-owned contents for a port-1 Controller Pak.
@@ -251,17 +251,26 @@ impl Machine {
         cartridge: CartridgeImage,
         entry: VirtualAddress,
         pal: bool,
+        save_contents: Option<Box<[u8]>>,
     ) -> Self {
         let mut machine = Self::with_ram(entry, Self::BASE_RDRAM_BYTES);
         machine.cop0 = Some(crate::cop0::Cop0::default());
-        if cartridge.declares_sram_32k() {
-            machine.cartridge_save = Some(ParallelSave::Sram(Box::new([0xff; SRAM_BYTES])));
-        } else if cartridge.declares_flashram() {
-            machine.cartridge_save = Some(ParallelSave::Flash(Box::new(Flash::erased())));
+        let mut eeprom = None;
+        if let Some(save) = cartridge.declared_save() {
+            let contents =
+                save_contents.unwrap_or_else(|| vec![0xff; save.byte_count()].into_boxed_slice());
+            match save {
+                DeclaredSave::Eeprom(_) => eeprom = Some(contents),
+                DeclaredSave::Sram => {
+                    let data = contents.try_into().expect("validated SRAM capacity");
+                    machine.cartridge_save = Some(ParallelSave::Sram(data));
+                }
+                DeclaredSave::Flash => {
+                    let data = contents.try_into().expect("validated FlashRAM capacity");
+                    machine.cartridge_save = Some(ParallelSave::Flash(Box::new(Flash::new(data))));
+                }
+            }
         }
-        let eeprom = cartridge
-            .declared_eeprom_bytes()
-            .map(|size| vec![0xff; size].into_boxed_slice());
         machine.cartridge_si = Some(Si::cartridge(eeprom));
         machine.cartridge_ai = Some(Ai::cartridge(pal));
         machine.cartridge = Some(Arc::new(cartridge));
