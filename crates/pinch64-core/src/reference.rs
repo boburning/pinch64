@@ -1177,20 +1177,22 @@ impl Machine {
             let bytes = self.ram[range].try_into().expect("checked word range");
             return Ok(u32::from_be_bytes(bytes));
         }
-        if let Some(pi) = self.pi.as_mut() {
-            if access == Access::Fetch && pi.rom_write_pending(physical) {
+        let rom_word = if access == Access::Fetch {
+            if self
+                .pi
+                .as_ref()
+                .is_some_and(|pi| pi.rom_write_pending(physical))
+            {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
-            if let Some(value) = pi.take_rom_write_latch(physical) {
-                return Ok(value);
-            }
-        }
-        if let Some(value) = self
-            .cartridge
-            .as_ref()
-            .and_then(|rom| rom.read_word(physical))
-        {
-            return Ok(value);
+            self.cartridge
+                .as_ref()
+                .and_then(|rom| rom.read_word(physical))
+        } else {
+            self.read_rom_data_word(physical)
+        };
+        if let Some(word) = rom_word {
+            return Ok(word);
         }
         if access == Access::Load
             && self.pi.as_ref().is_some_and(crate::pi::Pi::dma_idle)
@@ -1419,6 +1421,21 @@ impl Machine {
         self.write_data::<8>(address, value)
     }
 
+    fn read_rom_data_word(&mut self, address: PhysicalAddress) -> Option<u32> {
+        if let Some(word) = self
+            .pi
+            .as_mut()
+            .and_then(|pi| pi.take_rom_write_latch(address))
+        {
+            return Some(word);
+        }
+        let word = self.cartridge.as_ref()?.read_word(address)?;
+        if let Some(pi) = self.pi.as_mut() {
+            pi.advance_rom_pio_cursor(address);
+        }
+        Some(word)
+    }
+
     fn read_data<const WIDTH: usize>(
         &mut self,
         address: VirtualAddress,
@@ -1428,22 +1445,11 @@ impl Machine {
             // PI starts its two halfwords at the halfword-aligned address.
             // The CPU still extracts a lane using the original address.
             let aligned = PhysicalAddress(mapped.physical.0 & !1);
-            let open_word = self.read_pi_open_bus(aligned).map(u32::to_be_bytes);
-            let latched_word = self
-                .pi
-                .as_mut()
-                .and_then(|pi| pi.take_rom_write_latch(aligned))
-                .map(u32::to_be_bytes);
-            if let Some(word) = latched_word
-                .as_ref()
-                .map(|word| word.as_slice())
-                .or_else(|| {
-                    self.cartridge
-                        .as_ref()
-                        .and_then(|rom| rom.read_bytes(aligned, 4))
-                })
-                .or(open_word.as_ref().map(|word| word.as_slice()))
+            if let Some(word) = self
+                .read_rom_data_word(aligned)
+                .or_else(|| self.read_pi_open_bus(aligned))
             {
+                let word = word.to_be_bytes();
                 let lane = (mapped.physical.0 & 3) as usize;
                 return Ok(word[lane..lane + WIDTH]
                     .try_into()
@@ -1508,7 +1514,10 @@ impl Machine {
                 || rom_pio
                 || self.uses_rcp_word_lanes(mapped.physical))
         {
-            let aligned = PhysicalAddress(mapped.physical.0 & !3);
+            // The PI bus starts at the addressed halfword. On-chip
+            // word-only registers align down to a full word.
+            let address_mask = if rom_pio { !1 } else { !3 };
+            let aligned = PhysicalAddress(mapped.physical.0 & address_mask);
             let lane = (mapped.physical.0 & 3) as usize;
             // SysAD shifts the full low GPR word into its lane.
             let word = (value as u32) << (8 * (4 - WIDTH - lane));
