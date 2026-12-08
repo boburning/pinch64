@@ -479,7 +479,10 @@ VADDC and VSUBC write their wrapping result to the destination and low
 accumulator. VCO records carry for VADDC, and borrow and nonzero
 difference for VSUBC. VADD and VSUB consume the incoming low VCO bit
 per lane, write a signed saturated destination, preserve the low 16 bits
-of the unsaturated result in the low accumulator, and clear VCO.
+of the unsaturated result in the low accumulator, and clear VCO. VABS
+negates, zeros, or keeps the second operand according to the sign of
+the first. Negating 0x8000 gives 0x7fff in the destination and 0x8000
+in the low accumulator. VABS preserves the vector flags.
 
 VLT, VEQ, VNE and VGE take their equal-lane rules from VCO, select one
 source value per lane, and write the condition mask to the low byte of

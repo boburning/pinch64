@@ -120,6 +120,7 @@ impl VectorUnit {
             0x00 | 0x01 | 0x08 | 0x09 => self.multiply_fraction(function, element, vs, vt),
             0x04..=0x07 => self.multiply_partial(function, element, vs, vt),
             0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
+            0x13 => self.apply_sign(element, vs, vt),
             0x1d => match element {
                 8..=10 => self.accumulator[element - 8],
                 _ => [0; 16],
@@ -318,6 +319,25 @@ impl VectorUnit {
             result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
         }
         self.vco = outgoing;
+        self.accumulator[2] = accumulator;
+        result
+    }
+
+    fn apply_sign(&mut self, element: usize, vs: usize, vt: usize) -> [u8; 16] {
+        let signs = &self.registers[vs];
+        let values = &self.registers[vt];
+        let mut result = [0; 16];
+        let mut accumulator = [0; 16];
+        for lane in 0..8 {
+            let byte = 2 * lane;
+            let selected = 2 * Self::source_lane(element, lane);
+            let a = i32::from(i16::from_be_bytes([signs[byte], signs[byte + 1]]));
+            let b = i32::from(i16::from_be_bytes([values[selected], values[selected + 1]]));
+            let raw = a.signum() * b;
+            let output = raw.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as u16;
+            accumulator[byte..byte + 2].copy_from_slice(&(raw as u16).to_be_bytes());
+            result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
+        }
         self.accumulator[2] = accumulator;
         result
     }
