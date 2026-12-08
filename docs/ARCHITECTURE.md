@@ -943,8 +943,8 @@ and [pinned ares region mapping](https://github.com/ares-emulator/ares/blob/99a4
 
 `start_cartridge_ipl3_with_save` uses the same region and authentication
 path. After authentication, it accepts raw committed bytes for a supported
-save type selected by the normalized `ED` header or recognized cartridge
-hardware metadata. The exact capacities are
+save type selected by the normalized `ED` header or the recognized retail
+board. The exact capacities are
 512 bytes or 2 KiB for EEPROM, 32 KiB, 96 KiB or 128 KiB for SRAM,
 and 128 KiB for FlashRAM.
 Wrong sizes and declarations without a supported device fail before a
@@ -1644,8 +1644,8 @@ page data. [Pinned ares](https://github.com/ares-emulator/ares/blob/99a40a486770
 corroborates the selected ID, bit-clearing buffer and status fields while
 applying array changes at issue. The reference publishes on completion.
 PIO addresses outside the covered modes, DMA bursts that wrap within a
-flash burst region, other chip variants, retail board selection and physical
-PI I/O timing remain open.
+flash burst region, other chip variants such as the Macronix IDs on some retail
+boards, and physical PI I/O timing remain open.
 
 In the cartridge profile, uncached byte and halfword accesses to supported
 MI, AI, PI, RI and SI register words use the on-chip RCP lane rules. A
@@ -2020,20 +2020,26 @@ has `ED` at ROM offsets `0x3C–0x3D` and the high nibble at `0x3F` is 1
 for 4 Kibits or 2 for 16 Kibits. This applies to direct entry and the
 authenticated NTSC/PAL IPL3 handoffs in any supported byte order. New
 storage begins with 512 or 2,048 bytes of `ff`. Unrecognized save declarations
-and ordinary headers keep the generic cartridge path. The explicit
+and ordinary headers without a recognized retail ID (below) keep the generic
+cartridge path. The explicit
 `load_cartridge_test_program_with_eeprom` and
 `load_cartridge_test_program_with_eeprom_16k` entries take caller-owned
 bytes for the respective devices and take precedence over a different
 header declaration.
 
-The North American revision 0 of Super Mario 64 selects 4-Kibit EEPROM
-when the normalized header carries product code `NSME` and CRC words
-`635a2bff` and `8b022326`. The record uses the
-[pinned Mupen64Plus catalog](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L15217-L15222)
-and the [pinned ares EEPROM capacity](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L722-L726).
-The header record selects hardware. The cold path still authenticates IPL3
-and preserves the whole image identity. The guest SI probe uses the
-redistributable IPL3 fixture with the identifying header fields.
+Retail headers do not declare their save chip. Without an `ED`
+declaration, the three-character game ID at `0x3b` selects the board's
+4-Kibit or 16-Kibit EEPROM, 32-KiB or 96-KiB SRAM, or FlashRAM from the
+retail board table in `save_boards.rs`. Kirby 64 uses its region and
+revision, and five other IDs use the Japanese region code, as in the source.
+Unknown IDs keep the generic path with no save chip.
+The facts come from [pinned ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749)
+under its ISC notice. Pinch64 attaches its one modeled Matsushita device
+(`0032:00f1`) to every listed FlashRAM board. ares records Macronix
+MX29L1100 for some of them, which is not modeled. The header record selects hardware. The cold path still
+authenticates IPL3 and preserves the whole image identity. The guest SI
+probe uses the redistributable IPL3 fixture with the identifying header
+fields of North American Super Mario 64.
 
 Channel 4 supports EEPROM identify, reset identify, block read and block
 write. Blocks are eight bytes. The 4-Kibit device ignores
