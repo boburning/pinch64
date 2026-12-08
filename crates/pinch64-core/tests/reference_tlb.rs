@@ -851,10 +851,12 @@ fn doubleword_entry_lo_moves_keep_the_low_thirty_bits_zero_extended() {
         0x3c0c_1234, // lui t4, $1234
         0x358c_5678, // ori t4, t4, $5678
         0x000c_603c, // dsll32 t4, t4, 0
-        0x258c_0002, // addiu t4, t4, 2: 0x12345678_00000002
+        0x658c_0002, // daddiu t4, t4, 2: 0x12345678_00000002
         0x40ac_1000, // dmtc0 t4, EntryLo0
         0x402d_1000, // dmfc0 t5, EntryLo0
         mfc0(14, ENTRY_LO1),
+        0x40ac_1800, // dmtc0 t4, EntryLo1
+        0x402f_1800, // dmfc0 t7, EntryLo1
     ]);
     let count = program.len() as u64;
     let mut machine = load(&program, &[]);
@@ -865,7 +867,9 @@ fn doubleword_entry_lo_moves_keep_the_low_thirty_bits_zero_extended() {
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.register(10), Some(0x3fff_ffff));
     assert_eq!(cpu.register(11), Some(0x3fff_ffff));
+    assert_eq!(cpu.register(12), Some(0x1234_5678_0000_0002));
     assert_eq!(cpu.register(13), Some(2));
+    assert_eq!(cpu.register(15), Some(2));
     // MFC0 sign-extends the same 30-bit value, which has bit 31 clear.
     assert_eq!(cpu.register(14), Some(0x3fff_ffff));
 }
