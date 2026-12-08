@@ -1342,6 +1342,14 @@ that routed value into the destination. The low three bits of the encoded
 source-register field select the destination lane. VNOP retires without
 changing vector state.
 
+The reserved encodings 0x12, 0x16–0x1b, 0x2e–0x2f and 0x38–0x3e clear the
+destination and write the wrapped sum of VS and the routed VT to the low
+accumulator. They preserve the upper accumulator slices and the flags. VNULL
+retires without changing vector state. VSUM (0x1c), V30 and V31 stay
+unsupported. The pinned hardware tests report that an earlier multiply can still
+write the accumulator around them, and the interpreter does not model that
+window.
+
 LBV/LSV/LLV/LDV and SBV/SSV/SLV/SDV move one, two, four or eight
 sequential DMEM bytes. Their signed displacement is scaled by the
 transfer width. Bytes wrap within DMEM. A load stops at the end of the
