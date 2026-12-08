@@ -1044,8 +1044,10 @@ Instructions
 fetch from IMEM using the 12-bit PC and read or write DMEM using its byte
 lanes, including misaligned and wrapping scalar halfwords and words. The
 byte and halfword loads select signed or unsigned register extension, and
-the corresponding stores update only their selected lanes. Unsupported or
-uncovered instructions stop before effects. RDP command delivery remains
+the corresponding stores update only their selected lanes. LW and LWU
+both transfer the full word into the 32-bit register, including wrapped
+DMEM reads as in the [pinned LWU probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_lwu.rs).
+Unsupported or uncovered instructions stop before effects. RDP command delivery remains
 outside the profile.
 
 Cold cartridge execution advances the RSP on the second and third CPU
@@ -1125,9 +1127,10 @@ writing the wrapped return address to r31 on both paths, including when
 r31 is the source. Control transfers inside a pending delay slot remain
 uncovered.
 
-The RSP's covered scalar ALU performs wrapping ADDIU, ADDU and SUBU,
-register and immediate logical and comparison operations, LUI, and the six
-word shifts. Variable shifts use the low five count bits. SLTIU compares
+The RSP's scalar ALU uses 32-bit wrapping arithmetic for ADD, ADDU, ADDI,
+ADDIU, SUB and SUBU. It also covers register and immediate logical and
+comparison operations, LUI, and the six word shifts. Variable shifts use
+the low five count bits. SLTIU compares
 unsigned after sign-extending the immediate. Results remain 32-bit and
 writes to r0 are discarded. The table of DMEM readbacks also runs against
 the pinned paraLLEl-RSP comparator.

@@ -325,7 +325,7 @@ impl Rsp {
                 };
                 next_slot = Some(resume & Self::PC_MASK);
             }
-            9 => self.write_register(rt, left.wrapping_add_signed(offset)),
+            8 | 9 => self.write_register(rt, left.wrapping_add_signed(offset)),
             0x0a => self.write_register(rt, u32::from((left as i32) < offset)),
             0x0b => self.write_register(rt, u32::from(left < offset as u32)),
             0x0c => self.write_register(rt, left & immediate),
@@ -372,7 +372,9 @@ impl Rsp {
                 rt,
                 i16::from_be_bytes(self.memory.read_dmem(address)) as i32 as u32,
             ),
-            0x23 => self.write_register(rt, u32::from_be_bytes(self.memory.read_dmem(address))),
+            0x23 | 0x27 => {
+                self.write_register(rt, u32::from_be_bytes(self.memory.read_dmem(address)));
+            }
             0x24 => {
                 self.write_register(rt, u8::from_be_bytes(self.memory.read_dmem(address)).into())
             }
@@ -470,8 +472,8 @@ impl Rsp {
             0x04 if shift == 0 => right << shift_register,
             0x06 if shift == 0 => right >> shift_register,
             0x07 if shift == 0 => ((right as i32) >> shift_register) as u32,
-            0x21 if shift == 0 => left.wrapping_add(right),
-            0x23 if shift == 0 => left.wrapping_sub(right),
+            0x20 | 0x21 if shift == 0 => left.wrapping_add(right),
+            0x22 | 0x23 if shift == 0 => left.wrapping_sub(right),
             0x24 if shift == 0 => left & right,
             0x25 if shift == 0 => left | right,
             0x26 if shift == 0 => left ^ right,
