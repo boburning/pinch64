@@ -1655,7 +1655,20 @@ impl Machine {
 
     fn read_pi_open_bus(&mut self, physical: PhysicalAddress) -> Option<u32> {
         let pi = self.pi.as_mut().filter(|pi| pi.dma_idle())?;
-        crate::pi::Pi::open_bus_window_end(physical.0, self.cartridge_save.is_some())?;
+        let existing_window = Pi::open_bus_window_end(physical.0, self.cartridge_save.is_some());
+        if existing_window.is_none()
+            && !Pi::upper_cartridge_pio_word(physical)
+            && !self.cartridge.as_ref().is_some_and(|rom| {
+                let second = PhysicalAddress(physical.0.wrapping_add(2));
+                CartridgeImage::in_rom_aperture(physical)
+                    && CartridgeImage::in_rom_aperture(second)
+                    && !crate::is_viewer::IsViewer::contains(physical)
+                    && !crate::is_viewer::IsViewer::contains(second)
+                    && rom.read_bytes(physical, 1).is_none()
+            })
+        {
+            return None;
+        }
         pi.advance_pio_cursor(physical);
         // With no selected device the address latch supplies both halfwords.
         let latched = u32::from(physical.0 as u16);
@@ -1777,7 +1790,7 @@ impl Machine {
     ) -> Result<(), ExecutionExit> {
         let mapped = self.data_address(address, WIDTH, Access::Store)?;
         let cartridge_pio = self.cartridge.is_some()
-            && (CartridgeImage::in_rom_aperture(mapped.physical)
+            && (Pi::cartridge_pio_word(PhysicalAddress(mapped.physical.0 & !1))
                 || Pi::sram_pio_word(
                     PhysicalAddress(mapped.physical.0 & !1),
                     self.cartridge_save.as_ref(),

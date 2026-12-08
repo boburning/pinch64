@@ -442,6 +442,93 @@ fn idle_open_bus_reads_leave_a_cursor_for_the_next_dma() {
 }
 
 #[test]
+fn unpopulated_cartridge_addresses_return_the_pi_bus_address() {
+    // N64brew PI rev. 5761 defines the repeated address latch. The libdragon
+    // hardware probes address the 64Drive, EverDrive and SummerCart64 boards.
+    let program = [
+        0x3c08_b000, // t0 = populated ROM
+        0x3c09_b800, // t1 = unpopulated 64Drive register space
+        0x3c0a_bf80, // t2 = unpopulated EverDrive register space
+        0x3c0b_bfff, // t3 = unpopulated SummerCart64 register space
+        0x3c0c_a460, // t4 = PI registers
+        0x9d02_0000, // lwu v0, 0(t0), validated ROM header
+        0x9d23_02ec, // lwu v1, $2ec(t1), repeated $02ec
+        0x8d84_0004, // lw a0, PI_CART_ADDR
+        0x9545_0016, // lhu a1, $16(t2), CPU lane from repeated $0016
+        0x8d86_0004, // lw a2, PI_CART_ADDR
+        0x9d67_000c, // lwu a3, $c(t3), repeated $000c
+        0x8d90_0004, // lw s0, PI_CART_ADDR
+    ];
+    let mut reference = pio_program(&program);
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&reference.snapshot());
+    let expected = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: program.len() as u64,
+    };
+    assert_eq!(run(&mut reference, program.len() as u64), expected);
+    let execution = mixed.run_integer_ir(RunRequest {
+        stop_at: None,
+        instruction_budget: program.len() as u64,
+        event_at: None,
+    });
+    assert_eq!(execution.run, expected);
+    assert_eq!(mixed.state_digest(), reference.state_digest());
+    for (register, value) in [
+        (2, 0x8037_1240),
+        (3, 0x02ec_02ec),
+        (4, 0x1800_02f0),
+        (5, 0x0016),
+        (6, 0x1f80_001a),
+        (7, 0x000c_000c),
+        (16, 0x1fff_0010),
+    ] {
+        assert_eq!(reference.observe_cpu().register(register), Some(value));
+    }
+}
+
+#[test]
+fn upper_cartridge_pio_write_latches_once_and_has_no_device_recipient() {
+    let program = [
+        0x3c08_bfff, // t0 = upper PI aperture, no attached device
+        0x3c09_a460, // t1 = PI registers
+        0x3c0a_5f55, // t2 = $5f554e4c
+        0x354a_4e4c,
+        0xad0a_0010, // sw t2, $10(t0), the first SC64 unlock word
+        0x8d22_0010, // lw v0, PI_STATUS (IO_BUSY)
+        0x8d23_0004, // lw v1, PI_CART_ADDR
+        0x9d04_000c, // lwu a0, $c(t0), the pending latch
+        0x8d25_0010, // lw a1, PI_STATUS (idle)
+        0x9d06_000c, // lwu a2, $c(t0), open bus
+        0x8d27_0004, // lw a3, PI_CART_ADDR after the idle read
+    ];
+    let mut reference = pio_program(&program);
+    assert_eq!(run(&mut reference, 5).exit, ExecutionExit::BudgetExhausted);
+    let snapshot = reference.snapshot();
+    let request = RunRequest {
+        stop_at: None,
+        instruction_budget: 6,
+        event_at: None,
+    };
+    let expected = reference.run(request);
+    assert_eq!(expected.exit, ExecutionExit::BudgetExhausted);
+    for (register, value) in [
+        (2, 2),
+        (3, 0x1fff_0014),
+        (4, 0x5f55_4e4c),
+        (5, 0),
+        (6, 0x000c_000c),
+        (7, 0x1fff_0010),
+    ] {
+        assert_eq!(reference.observe_cpu().register(register), Some(value));
+    }
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&snapshot);
+    assert_eq!(restored.run_integer_ir(request).run, expected);
+    assert_eq!(restored.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn open_bus_load_during_rom_write_preserves_the_pending_cursor() {
     let mut machine = pio_program(&[
         0x3c08_b000, // t0 = ROM
