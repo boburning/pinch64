@@ -361,6 +361,12 @@ fn writes_that_depend_on_frozen_fetch_progress_stop_before_effects() {
     source.store(T1, 0x0c, 1 << 1); // SET_XBUS
     assert_unsupported_store(&source, 0xffff_ffff_a410_000c);
 
+    // Also when the same write releases FREEZE: the commands were held before it.
+    let mut release = Program::new();
+    held(&mut release);
+    release.store(T1, 0x0c, 1 << 2 | 1 << 1); // CLR_FREEZE, SET_XBUS
+    assert_unsupported_store(&release, 0xffff_ffff_a410_000c);
+
     // Lowering the END of the waiting transfer: hardware may already run it.
     let mut pending_shrink = Program::new();
     held(&mut pending_shrink);
@@ -490,15 +496,14 @@ fn start_and_end_mask_their_addresses_under_freeze() {
 #[test]
 fn flush_is_a_status_flag_that_its_write_bits_set_and_clear() {
     // Interface rev. 5765: write bit 5 sets FLUSH, bit 4 clears it, and status
-    // bit 2 reads it. A START latch moves no data, so FLUSH does not refuse it.
+    // bit 2 reads it. On an idle DPC nothing is left for it to discard.
     let mut p = Program::new();
     p.commands(T0, 0x1000, &[SYNC_FULL]);
     p.store(T1, 0x0c, 1 << 5 | 1 << 3); // SET_FLUSH, SET_FREEZE
     let flushed = p.lw(T1, 0x0c);
-    p.store(T1, 0x00, 0x1000);
-    let latched = p.lw(T1, 0x0c);
     p.store(T1, 0x0c, 1 << 4 | 1 << 2); // CLR_FLUSH, CLR_FREEZE
     let cleared = p.lw(T1, 0x0c);
+    p.store(T1, 0x00, 0x1000);
     p.store(T1, 0x04, 0x1008);
     let ran = p.lw(T1, 0x0c);
     let current = p.lw(T1, 0x08);
@@ -509,14 +514,7 @@ fn flush_is_a_status_flag_that_its_write_bits_set_and_clear() {
         reg(&machine, flushed),
         STATUS_CBUF_READY | STATUS_FLUSH | STATUS_FREEZE
     );
-    assert_eq!(
-        reg(&machine, latched),
-        STATUS_CBUF_READY | STATUS_FLUSH | STATUS_FREEZE | STATUS_START_PENDING
-    );
-    assert_eq!(
-        reg(&machine, cleared),
-        STATUS_CBUF_READY | STATUS_START_PENDING
-    );
+    assert_eq!(reg(&machine, cleared), STATUS_CBUF_READY);
     assert_eq!(reg(&machine, ran), STATUS_CBUF_READY);
     assert_eq!(reg(&machine, current), 0x1008);
 }
@@ -589,35 +587,42 @@ fn retire_all_but_last(machine: &mut Machine, budget: usize) {
 
 #[test]
 fn unqualified_controls_and_out_of_range_transfers_stop_before_effects() {
-    // What FLUSH does to a transfer is not qualified: no transfer may start,
-    // extend or stay unfetched while it is set.
+    // What FLUSH does is not qualified: it is held only by an idle DPC, and
+    // START and END writes stop while it is set.
     let mut flush_start = Program::new();
     flush_start.store(T1, 0x0c, 1 << 5); // SET_FLUSH
     flush_start.store(T1, 0x00, 0x1000);
-    flush_start.store(T1, 0x04, 0x1000);
-    assert_unsupported_store(&flush_start, 0xffff_ffff_a410_0004);
+    assert_unsupported_store(&flush_start, 0xffff_ffff_a410_0000);
 
-    let mut flush_extend = Program::new();
-    flush_extend.commands(T0, 0x1000, &[SET_FILL_COLOR, SET_FILL_COLOR]);
-    flush_extend.store(T1, 0x00, 0x1000);
-    flush_extend.store(T1, 0x04, 0x1008);
-    flush_extend.store(T1, 0x0c, 1 << 5);
-    flush_extend.store(T1, 0x04, 0x1010);
-    assert_unsupported_store(&flush_extend, 0xffff_ffff_a410_0004);
+    let mut flush_latched = Program::new();
+    flush_latched.store(T1, 0x00, 0x1000);
+    flush_latched.store(T1, 0x0c, 1 << 5);
+    assert_unsupported_store(&flush_latched, 0xffff_ffff_a410_000c);
 
+    let mut flush_busy = Program::new();
+    flush_busy.commands(T0, 0x1000, &[SET_FILL_COLOR]);
+    flush_busy.store(T1, 0x00, 0x1000);
+    flush_busy.store(T1, 0x04, 0x1008); // PIPE_BUSY until a SYNC_FULL
+    flush_busy.store(T1, 0x0c, 1 << 5);
+    assert_unsupported_store(&flush_busy, 0xffff_ffff_a410_000c);
+
+    // After a SYNC_FULL (PIPE_BUSY clear), a frozen extension leaves commands
+    // unfetched.
     let mut flush_held = Program::new();
-    flush_held.commands(T0, 0x1000, &[SET_FILL_COLOR]);
-    flush_held.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    flush_held.commands(T0, 0x1000, &[SYNC_FULL, SET_FILL_COLOR]);
     flush_held.store(T1, 0x00, 0x1000);
     flush_held.store(T1, 0x04, 0x1008);
+    flush_held.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    flush_held.store(T1, 0x04, 0x1010);
     flush_held.store(T1, 0x0c, 1 << 5);
     assert_unsupported_store(&flush_held, 0xffff_ffff_a410_000c);
 
-    // A flush might discard the fetched half of an unfinished command.
+    // A flush might discard the fetched half of an unfinished command, here
+    // after a SYNC_FULL cleared PIPE_BUSY.
     let mut flush_partial = Program::new();
-    flush_partial.commands(T0, 0x2000, &TEXTURE_RECTANGLE);
+    flush_partial.commands(T0, 0x2000, &[SYNC_FULL, TEXTURE_RECTANGLE[0]]);
     flush_partial.store(T1, 0x00, 0x2000);
-    flush_partial.store(T1, 0x04, 0x2008);
+    flush_partial.store(T1, 0x04, 0x2010);
     flush_partial.store(T1, 0x0c, 1 << 5);
     assert_unsupported_store(&flush_partial, 0xffff_ffff_a410_000c);
 

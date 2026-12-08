@@ -171,8 +171,8 @@ fn unsupported_rsp_dpc_moves_stop_before_effects() {
         // DPC_CLOCK and the busy counters need cycle timing.
         vec![mfc0(3, 12)],
         vec![mfc0(3, 15)],
-        // What FLUSH does to a transfer is not qualified.
-        [set(11, 1 << 5), set(8, 0x100), set(9, 0x100)].concat(),
+        // What FLUSH does is not qualified: no START while it is set.
+        [set(11, 1 << 5), set(8, 0x100)].concat(),
         // A transfer ending before its start is undocumented.
         [set(8, 0x108), set(9, 0x100)].concat(),
     ];

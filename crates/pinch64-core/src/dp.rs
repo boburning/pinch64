@@ -26,16 +26,17 @@
 //! transfer, even an empty one, until SYNC_FULL. CBUF_READY reads 1. The
 //! per-command and DMA activity bits (TMEM_BUSY, CMD_BUSY, DMA_BUSY) read 0 because
 //! the modeled work has already finished. FLUSH is a status flag set and cleared by
-//! its write bits; what it does to a transfer is not qualified, so a write that
-//! would start, extend or leave unfetched a transfer while FLUSH is set stops as
+//! its write bits. What it does is not qualified, so it may be set or kept only
+//! while the DPC is idle (no START latched, no transfer or command unfinished,
+//! PIPE_BUSY clear), and a START or END write while it is set stops as
 //! unsupported. While FREEZE holds an unfetched transfer, hardware may fetch ahead
 //! of execution, and how far is not qualified. Reading DPC_CURRENT or DPC_STATUS
 //! there stops, and so do writes whose outcome depends on that progress: a START
 //! while an END waits behind the held transfer, an incremental END below the held
 //! end, a lower END for the waiting transfer, and an XBUS change. Guest stores
-//! into held command memory are not checked: they reach the later fetch, which
-//! hardware may have made earlier. While FLUSH is set, a buffered partial command
-//! also stops the write. CBUF_READY also reads 1 before any transfer; the pinned
+//! or DMA writes into held command memory (RDRAM, or DMEM under XBUS) are not
+//! checked: they reach the later fetch, which hardware may have made earlier.
+//! CBUF_READY also reads 1 before any transfer; the pinned
 //! cases show it only from a transfer's start on, so that value is extrapolated
 //! (as in ares). Counter reads, writes to DPC_CURRENT or the counters,
 //! simultaneous set/clear requests, and an END below CURRENT (incremental) or below
@@ -333,6 +334,20 @@ impl Dpc {
             }
             _ => return false,
         }
+        // What FLUSH does is not qualified, so it is held only by an idle DPC: no
+        // START latched, no transfer or command unfinished, PIPE_BUSY clear. Any
+        // state it might discard or clear stops the write, and so does a START or
+        // END while it is set. END_PENDING implies an unfetched transfer.
+        let before = &self.cursor;
+        if flush
+            && (register != 0x0c
+                || before.start_pending
+                || before.current < before.run_end
+                || self.pipe_busy
+                || !self.partial.is_empty())
+        {
+            return false;
+        }
         // Read the whole transfer before any effect so a failing fetch leaves none.
         // The planned cursor also carries any pending transfer it promoted, even
         // one that fetches nothing.
@@ -345,18 +360,7 @@ impl Dpc {
                 }
             }
         }
-        // What FLUSH does to a transfer is not qualified.
         let starts = self.cursor.start_pending && !cursor.start_pending;
-        if flush
-            // END_PENDING implies an unfetched transfer, so it needs no clause. A
-            // flush might also discard the fetched words of an unfinished command.
-            && (starts
-                || !data.is_empty()
-                || cursor.current < cursor.run_end
-                || !self.partial.is_empty())
-        {
-            return false;
-        }
         let rdram_access = completes_rdram_access(&self.partial, &data);
         if rdram_access && self.output == RdpOutput::Unavailable {
             return false;
