@@ -110,6 +110,11 @@ impl CartridgeImage {
         ))
     }
 
+    pub(crate) fn in_rom_aperture(address: crate::PhysicalAddress) -> bool {
+        (CARTRIDGE_ROM_BASE..CARTRIDGE_ROM_BASE + CARTRIDGE_ROM_MAX_BYTES as u32)
+            .contains(&address.0)
+    }
+
     pub(crate) fn read_bytes(
         &self,
         address: crate::PhysicalAddress,
