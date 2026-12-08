@@ -1442,13 +1442,21 @@ that routed value into the destination. The low three bits of the encoded
 source-register field select the destination lane. VNOP retires without
 changing vector state.
 
-The reserved encodings 0x12, 0x16–0x1b, 0x2e–0x2f and 0x38–0x3e clear the
-destination and write the wrapped sum of VS and the routed VT to the low
-accumulator. They preserve the upper accumulator slices and the flags. VNULL
-retires without changing vector state. VSUM (0x1c), V30 and V31 stay
-unsupported. Their pinned hardware tests place three NOPs before the operation
-and note that with fewer, an earlier multiply seems able to write the
-accumulator. The interpreter does not model that window.
+The reserved encodings 0x12, 0x16–0x1c, 0x1e–0x1f, 0x2e–0x2f and 0x38–0x3e
+clear the destination and write the wrapped sum of VS and the routed VT to
+the low accumulator. They preserve the upper accumulator slices and flags.
+VNULL retires without changing vector state.
+
+The published PureMetal revision 1.0 hardware checksums match the modeled
+results for VSUM (0x1c), V30 (0x1e) and V31 (0x1f), including cases separated
+from the seed multiplies and cases issued just after VMUDH and VMADN. The
+pinned Nemu cases qualify the same values with three NOPs and report failures
+with fewer in their sequence. The interpreter models the arithmetic effects
+at retirement. The Nemu short-spacing discrepancy and other pipeline timing
+remain unqualified.
+[PureMetal probe](https://github.com/ajtaji/PureMetal-N64-Demo-Cartridges/tree/366c9afe65f5b56a2d928abc095d050f617b5aef/RspFuzz) ·
+[Published hardware checksums](https://github.com/ajtaji/PureMetal-N64-Demo-Cartridges/blob/366c9afe65f5b56a2d928abc095d050f617b5aef/screenshots/rsp-fuzz.png) ·
+[Pinned Nemu arithmetic tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_vector_arithmetic.rs)
 
 LBV/LSV/LLV/LDV and SBV/SSV/SLV/SDV move one, two, four or eight
 sequential DMEM bytes. Their signed displacement is scaled by the
