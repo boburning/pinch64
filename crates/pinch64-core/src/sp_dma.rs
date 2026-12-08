@@ -65,12 +65,10 @@ impl SpDma {
     }
 
     pub(crate) fn write(&mut self, offset: u32, value: u32) -> bool {
-        // The active transfer and the pending entry already occupy both hardware slots.
-        // Reprogramming a full queue is outside the qualified register sequence.
-        if self.queued.is_some() {
-            return false;
-        }
         match offset {
+            0x14 | 0x18 => {} // The dedicated DMA status mirrors are read-only.
+            // Reprogramming a full queue is outside the qualified register sequence.
+            _ if self.queued.is_some() => return false,
             0x00 => self.programmed_sp = value as u16 & SP_ADDRESS_MASK,
             0x04 => self.programmed_dram = value & RDRAM_ADDRESS_MASK,
             0x08 | 0x0c => {

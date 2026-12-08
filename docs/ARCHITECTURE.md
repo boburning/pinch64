@@ -1155,8 +1155,9 @@ skip between rows. Reads expose the active or last completed cursors and
 length. Both length offsets return the same value. The finished length
 field reads `0xff8`, count is zero and skip is retained. One transfer can
 be queued behind the active transfer. The status bits and dedicated
-registers expose active and queued state. Reprogramming a full queue
-remains uncovered.
+registers expose active and queued state. Writes to the read-only DMA_FULL
+and DMA_BUSY mirrors retire without changing the transfer or queue on
+both the CPU and RSP COP0 paths. Reprogramming a full queue remains uncovered.
 
 The reference publishes one eight-byte DMA beat per two VR4300
 retirements, counting the retirement of a CPU start store. Each beat uses
