@@ -352,7 +352,7 @@ impl<'de> Deserialize<'de> for Hex<u32> {
 }
 
 /// `0x` followed by hexadecimal digits; a `_` may only separate two digits.
-fn parse_hex(text: &str, max_digits: usize) -> Option<u64> {
+pub(crate) fn parse_hex(text: &str, max_digits: usize) -> Option<u64> {
     let body = text.strip_prefix("0x")?;
     if body.split('_').any(str::is_empty) {
         return None;

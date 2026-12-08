@@ -416,6 +416,108 @@ fn jalr_writes_its_selected_link_register_and_returns() {
 }
 
 #[test]
+fn vr4300_jalr_samples_the_aliased_target_before_publishing_the_link() {
+    // Pinned nemu64-test JALRWithSameRegister requires the original target,
+    // the ordinary return address and one delay-slot instruction.
+    for target in [0x1018, 0x101a] {
+        let program = encode(&[
+            0x3c02_a000, // lui r2, $a000
+            0x3442_0000 | target,
+            0x0040_1009, // jalr r2, r2
+            0x0040_2025, // or r4, r2, zero; observes the new link
+            0x2403_0002, // return address, must be skipped
+            0,
+            0x2403_0004, // aligned target
+        ]);
+        let mut machine = Machine::load_kernel_test_program(LOAD, ENTRY, &program).unwrap();
+        for (i, byte) in encode(&[0x401a_7000, 0x401b_6800]).into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(0x180 + i as u32), byte)
+                .unwrap();
+        }
+        let destination = VirtualAddress(0xffff_ffff_a000_0000 | u64::from(target));
+        let link = ENTRY.0 + 16;
+        assert_eq!(
+            machine.run(request(None, 3)).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let slot = machine.observe_cpu();
+        assert_eq!(slot.pc, VirtualAddress(ENTRY.0 + 12));
+        assert_eq!(slot.register(2), Some(link));
+        assert_eq!(
+            slot.delay_slot,
+            Some(DelaySlot {
+                branch_pc: VirtualAddress(ENTRY.0 + 8),
+                resume_pc: destination
+            })
+        );
+        let snapshot = machine.snapshot();
+        for _ in 0..2 {
+            assert_eq!(machine.run(request(None, 1)).retired, 1);
+            assert_eq!(machine.observe_cpu().pc, destination);
+            assert_eq!(machine.observe_cpu().register(4), Some(link));
+            let next = machine.run(request(None, 1));
+            if target == 0x1018 {
+                assert_eq!(
+                    next,
+                    RunReport {
+                        exit: ExecutionExit::BudgetExhausted,
+                        retired: 1
+                    }
+                );
+                assert_eq!(machine.observe_cpu().register(3), Some(4));
+            } else {
+                assert_eq!(
+                    next,
+                    RunReport {
+                        exit: ExecutionExit::AddressErrorDelivered {
+                            address: destination,
+                            access: Access::Fetch
+                        },
+                        retired: 0
+                    }
+                );
+                assert_eq!(
+                    machine.observe_cpu().pc,
+                    VirtualAddress(0xffff_ffff_8000_0180)
+                );
+                assert_eq!(machine.run(request(None, 2)).retired, 2);
+                let handler = machine.observe_cpu();
+                assert_eq!(handler.register(26), Some(destination.0));
+                assert_eq!(handler.register(27), Some(4 << 2)); // AdEL, BD clear
+            }
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+        }
+    }
+}
+
+#[test]
+fn vr4300_bgezal_uses_the_old_ra_sign_before_linking() {
+    // Pinned nemu64-test BGEZALThatChangesItsOwnCondition starts with a
+    // positive RA and writes a negative KSEG return address as the link.
+    let program = encode(&[
+        0x341f_0001, // ori ra, zero, 1
+        0x07f1_0002, // bgezal ra, target
+        0x03e0_3825, // or r7, ra, zero; new link visible in the slot
+        0x2403_0002, // return address, skipped on the taken branch
+        0x2403_0004, // target
+    ]);
+    let mut machine = Machine::load_kernel_test_program(LOAD, ENTRY, &program).unwrap();
+    assert_eq!(
+        machine.run(request(None, 4)),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 4
+        }
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(31), Some(ENTRY.0 + 12));
+    assert_eq!(cpu.register(7), Some(ENTRY.0 + 12));
+    assert_eq!(cpu.register(3), Some(4));
+}
+
+#[test]
 fn unsupported_link_encodings_preserve_the_current_boundary() {
     for (prefix, word) in [
         ([0, 0], 0x07f1_0001),           // bgezal ra, +1 (undefined source)

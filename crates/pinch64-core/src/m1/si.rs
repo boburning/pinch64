@@ -1,9 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::GuestTime;
+mod controller_pak;
+mod eeprom;
+mod joybus;
+
+use crate::{GuestTime, PhysicalAddress, ri::RdramMap};
+pub(crate) use controller_pak::CONTROLLER_PAK_BYTES;
+use controller_pak::ControllerPak;
+use eeprom::Eeprom;
 
 const PIF_RAM_ADDRESS: u32 = 0x1fc0_07c0;
 const PIF_BYTES: usize = 64;
+const RDRAM_BEAT_BYTES: usize = 8;
+const CONFIGURE_JOYBUS: u8 = 1;
+const TERMINATE_BOOT: u8 = 8;
 
 /// Joybus button bits and the two signed analog axes of controller port 1.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -13,34 +23,273 @@ pub struct ControllerState {
     pub y: i8,
 }
 
+impl ControllerState {
+    fn reply(self) -> [u8; 4] {
+        let [high, low] = self.buttons.to_be_bytes();
+        [high, low, self.x as u8, self.y as u8]
+    }
+}
+
+#[derive(Clone, Default)]
+enum Joybus {
+    #[default]
+    Diagnostic,
+    Cartridge(Box<CartridgeJoybus>),
+}
+
+#[derive(Clone, Default)]
+struct CartridgeJoybus {
+    eeprom: Option<Eeprom>,
+    controller_pak: Option<ControllerPak>,
+    controller_address_error: bool,
+    controller_origin: [i8; 2],
+    written_words: u16,
+    layout: Option<joybus::PacketLayout>,
+    word_write: Option<WordWrite>,
+    awaiting_boot_termination: bool,
+}
+
+impl CartridgeJoybus {
+    fn packet_layout(&self, frame: &[u8; PIF_BYTES]) -> Option<joybus::PacketLayout> {
+        joybus::packets(frame, self.eeprom.is_some())
+    }
+
+    fn supports_control(&self, command: u8) -> bool {
+        let terminates_boot = u8::from(self.awaiting_boot_termination) * TERMINATE_BOOT;
+        command & !(CONFIGURE_JOYBUS | terminates_boot) == 0
+    }
+
+    fn apply_control(&mut self, frame: &mut [u8; PIF_BYTES]) {
+        let command = frame[PIF_BYTES - 1];
+        if command & CONFIGURE_JOYBUS != 0 {
+            self.layout = self.packet_layout(frame);
+        }
+        if command & TERMINATE_BOOT != 0 {
+            self.awaiting_boot_termination = false;
+        }
+        frame[PIF_BYTES - 1] = 0;
+    }
+}
+
+#[derive(Clone)]
+struct WordWrite {
+    due: GuestTime,
+    offset: usize,
+    bytes: [u8; 4],
+}
+
 #[derive(Clone)]
 struct Transfer {
     due: GuestTime,
     bytes: [u8; PIF_BYTES],
-    // A read commits to RDRAM; a write prepares the command packet in PIF RAM.
+    // A read commits to RDRAM and a write replaces PIF RAM.
     rdram_destination: Option<usize>,
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Si {
+pub(crate) struct Si {
     dram: u32,
     pif: Option<[u8; PIF_BYTES]>,
     pending: Option<Transfer>,
     interrupt: bool,
     controller: ControllerState,
     sampled_at: Option<GuestTime>,
+    joybus: Joybus,
 }
 
 impl Si {
-    pub(super) fn read(&self, register: u32) -> Option<u32> {
+    pub(crate) fn cartridge(contents: Option<Box<[u8]>>) -> Self {
+        Self {
+            joybus: Joybus::Cartridge(Box::new(CartridgeJoybus {
+                eeprom: contents.map(Eeprom::new),
+                ..CartridgeJoybus::default()
+            })),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn enter_cold_handoff(&mut self) {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            unreachable!("cold IPL3 uses cartridge SI")
+        };
+        // The external RAM starts at zero, and IPL2 and SM5 use the
+        // earlier OSInfo and checksum bytes. The final command word is
+        // cleared by the time application code can terminate cold boot.
+        self.pif = Some([0; PIF_BYTES]);
+        cartridge.written_words = 1 << (PIF_BYTES / 4 - 1);
+        cartridge.awaiting_boot_termination = true;
+    }
+
+    pub(crate) fn eeprom_contents(&self) -> Option<&[u8]> {
+        match &self.joybus {
+            Joybus::Cartridge(cartridge) => cartridge.eeprom.as_ref().map(Eeprom::contents),
+            Joybus::Diagnostic => None,
+        }
+    }
+
+    pub(crate) fn attach_controller_pak(&mut self, contents: Box<[u8; CONTROLLER_PAK_BYTES]>) {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            unreachable!("Controller Pak is attached only to cartridge SI")
+        };
+        cartridge.controller_pak = Some(ControllerPak::new(contents));
+    }
+
+    pub(crate) fn controller_pak_contents(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        match &self.joybus {
+            Joybus::Cartridge(cartridge) => cartridge
+                .controller_pak
+                .as_ref()
+                .map(ControllerPak::contents),
+            Joybus::Diagnostic => None,
+        }
+    }
+
+    pub(crate) fn register(address: PhysicalAddress) -> Option<u32> {
+        (address.0 & 0xfff0_0000 == 0x0480_0000).then_some(address.0 & 0x1f)
+    }
+
+    pub(crate) fn interrupt_pending(&self) -> bool {
+        self.interrupt
+    }
+
+    pub(crate) fn encode_cartridge(&self, output: &mut Vec<u8>) {
+        self.encode(output);
+        let Joybus::Cartridge(cartridge) = &self.joybus else {
+            unreachable!("cartridge SI uses cartridge Joybus")
+        };
+        output.push(u8::from(cartridge.awaiting_boot_termination));
+        output.extend(cartridge.written_words.to_be_bytes());
+        output.push(u8::from(cartridge.layout.is_some()));
+        if let Some(layout) = &cartridge.layout {
+            for packet in layout {
+                output.extend(
+                    packet
+                        .as_ref()
+                        .map_or([0xff; 2], |p| [p.start as u8, p.end as u8]),
+                );
+            }
+        }
+        output.push(u8::from(cartridge.word_write.is_some()));
+        if let Some(write) = &cartridge.word_write {
+            output.extend(write.due.retired().to_be_bytes());
+            output.push(write.offset as u8);
+            output.extend(write.bytes);
+        }
+        output.push(u8::from(cartridge.eeprom.is_some()));
+        if let Some(eeprom) = &cartridge.eeprom {
+            eeprom.encode(output);
+        }
+        output.push(u8::from(cartridge.controller_address_error));
+        output.push(u8::from(cartridge.controller_pak.is_some()));
+        if let Some(pak) = &cartridge.controller_pak {
+            pak.encode(output);
+        }
+        if cartridge.controller_origin != [0, 0] {
+            output.extend(b"JORI\0");
+            output.extend(cartridge.controller_origin.map(|axis| axis as u8));
+        }
+    }
+
+    fn word_write_pending(&self) -> bool {
+        matches!(&self.joybus, Joybus::Cartridge(cartridge) if cartridge.word_write.is_some())
+    }
+
+    pub(crate) fn read(&self, register: u32) -> Option<u32> {
         match register {
             0 => Some(self.dram),
-            0x18 => Some((u32::from(self.interrupt) << 12) | u32::from(self.pending.is_some())),
+            0x18 => {
+                let direct = self.word_write_pending();
+                Some(
+                    (u32::from(self.interrupt) << 12)
+                        | (u32::from(direct) << 1)
+                        | u32::from(direct || self.pending.is_some()),
+                )
+            }
             _ => None,
         }
     }
 
-    pub(super) fn write(&mut self, register: u32, value: u32, time: GuestTime, ram: &[u8]) -> bool {
+    pub(crate) fn is_pif_address(physical: PhysicalAddress) -> bool {
+        physical.0 & 0xfff0_0000 == 0x1fc0_0000
+    }
+
+    fn pif_word_offset(physical: PhysicalAddress) -> Option<usize> {
+        if !Self::is_pif_address(physical) || !physical.0.is_multiple_of(4) {
+            return None;
+        }
+        (physical.0 & 0x7ff)
+            .checked_sub(PIF_RAM_ADDRESS & 0x7ff)
+            .map(|offset| offset as usize)
+    }
+
+    pub(crate) fn read_pif_word(&self, physical: PhysicalAddress) -> Option<u32> {
+        let Joybus::Cartridge(cartridge) = &self.joybus else {
+            return None;
+        };
+        let offset = Self::pif_word_offset(physical)?;
+        if self.pending.is_some()
+            || cartridge.word_write.is_some()
+            || cartridge.written_words & (1 << (offset / 4)) == 0
+        {
+            return None;
+        }
+        let word = self.pif.as_ref()?[offset..offset + 4]
+            .try_into()
+            .expect("aligned PIF RAM word");
+        Some(u32::from_be_bytes(word))
+    }
+
+    pub(crate) fn write_pif_word(
+        &mut self,
+        physical: PhysicalAddress,
+        value: u32,
+        time: GuestTime,
+    ) -> bool {
+        let (Some(offset), Joybus::Cartridge(cartridge)) =
+            (Self::pif_word_offset(physical), &mut self.joybus)
+        else {
+            return false;
+        };
+        if cartridge.word_write.is_some() {
+            return true;
+        }
+        if self.pending.is_some() {
+            return false;
+        }
+        let Some(due) = time.checked_next().and_then(GuestTime::checked_next) else {
+            return false;
+        };
+        let bytes = value.to_be_bytes();
+        if offset == PIF_BYTES - 4 {
+            if !cartridge.supports_control(bytes[3]) {
+                return false;
+            }
+            if bytes[3] & CONFIGURE_JOYBUS != 0 {
+                if cartridge.written_words | (1 << (offset / 4)) != u16::MAX {
+                    return false;
+                }
+                let mut frame = self.pif.expect("initialized PIF RAM");
+                frame[offset..].copy_from_slice(&bytes);
+                if cartridge.packet_layout(&frame).is_none() {
+                    return false;
+                }
+            }
+        }
+        cartridge.word_write = Some(WordWrite { due, offset, bytes });
+        true
+    }
+
+    pub(crate) fn write(
+        &mut self,
+        register: u32,
+        value: u32,
+        time: GuestTime,
+        ram: &[u8],
+        layout: RdramMap,
+    ) -> bool {
+        if register != 0x18 && self.word_write_pending() {
+            return false;
+        }
         match register {
             0 if self.pending.is_none() => self.dram = value & 0x00ff_ffff,
             0x04 | 0x10 if value & 0x7fc == PIF_RAM_ADDRESS & 0x7fc => {
@@ -48,16 +297,36 @@ impl Si {
                     return false;
                 };
                 let start = self.dram as usize;
-                if self.pending.is_some() || !start.is_multiple_of(8) {
+                if self.pending.is_some()
+                    || !start.is_multiple_of(RDRAM_BEAT_BYTES)
+                    || !layout.covers(self.dram, self.dram + PIF_BYTES as u32)
+                {
                     return false;
                 }
-                let Some(window) = ram.get(start..start + PIF_BYTES) else {
-                    return false;
-                };
                 self.pending = if register == 0x10 {
-                    let bytes: [u8; PIF_BYTES] = window.try_into().expect("PIF window length");
-                    // One port-1 TX=1/RX=4 read, a terminator, and the configure bit.
-                    if bytes[..3] != [1, 4, 1] || bytes[7] != 0xfe || bytes[63] != 1 {
+                    let mut bytes = [0; PIF_BYTES];
+                    let (beats, _) = bytes.as_chunks_mut::<RDRAM_BEAT_BYTES>();
+                    for (index, beat) in beats.iter_mut().enumerate() {
+                        let address = PhysicalAddress((start + index * RDRAM_BEAT_BYTES) as u32);
+                        let range = layout
+                            .range(address, RDRAM_BEAT_BYTES)
+                            .expect("covered SI source beat");
+                        layout.copy_read(ram, range, beat);
+                    }
+                    let command = bytes[PIF_BYTES - 1];
+                    let supported = match &self.joybus {
+                        Joybus::Diagnostic => {
+                            command == CONFIGURE_JOYBUS
+                                && bytes[..3] == [1, 4, 1]
+                                && bytes[7] == 0xfe
+                        }
+                        Joybus::Cartridge(cartridge) => {
+                            cartridge.supports_control(command)
+                                && (command & CONFIGURE_JOYBUS == 0
+                                    || cartridge.packet_layout(&bytes).is_some())
+                        }
+                    };
+                    if !supported {
                         return false;
                     }
                     Some(Transfer {
@@ -69,14 +338,9 @@ impl Si {
                     let Some(mut bytes) = self.pif else {
                         return false;
                     };
-                    let [hi, lo] = self.controller.buttons.to_be_bytes();
-                    bytes[3..7].copy_from_slice(&[
-                        hi,
-                        lo,
-                        self.controller.x as u8,
-                        self.controller.y as u8,
-                    ]);
-                    self.sampled_at = Some(time);
+                    if !self.exchange(&mut bytes, time) {
+                        return false;
+                    }
                     Some(Transfer {
                         due,
                         bytes,
@@ -90,7 +354,26 @@ impl Si {
         true
     }
 
-    pub(super) fn advance(&mut self, time: GuestTime, ram: &mut [u8]) {
+    pub(crate) fn advance(&mut self, time: GuestTime, ram: &mut [u8], layout: RdramMap) {
+        if let Joybus::Cartridge(cartridge) = &mut self.joybus {
+            if let Some(eeprom) = &mut cartridge.eeprom {
+                eeprom.advance(time);
+            }
+            if cartridge
+                .word_write
+                .as_ref()
+                .is_some_and(|write| write.due <= time)
+            {
+                let write = cartridge.word_write.take().expect("due PIF word write");
+                let frame = self.pif.get_or_insert([0; PIF_BYTES]);
+                frame[write.offset..write.offset + 4].copy_from_slice(&write.bytes);
+                cartridge.written_words |= 1 << (write.offset / 4);
+                if write.offset == PIF_BYTES - 4 {
+                    cartridge.apply_control(frame);
+                }
+                self.interrupt = true;
+            }
+        }
         if self
             .pending
             .as_ref()
@@ -98,10 +381,21 @@ impl Si {
         {
             let mut transfer = self.pending.take().expect("due SI DMA");
             if let Some(start) = transfer.rdram_destination {
-                ram[start..start + PIF_BYTES].copy_from_slice(&transfer.bytes);
+                let (beats, _) = transfer.bytes.as_chunks::<RDRAM_BEAT_BYTES>();
+                for (index, beat) in beats.iter().enumerate() {
+                    let address = PhysicalAddress((start + index * RDRAM_BEAT_BYTES) as u32);
+                    if let Some(range) = layout.range(address, RDRAM_BEAT_BYTES) {
+                        ram[range].copy_from_slice(beat);
+                    }
+                }
                 self.dram = (start + PIF_BYTES - 4) as u32;
             } else {
-                transfer.bytes[63] = 0;
+                if let Joybus::Cartridge(cartridge) = &mut self.joybus {
+                    cartridge.written_words = u16::MAX;
+                    cartridge.apply_control(&mut transfer.bytes);
+                } else {
+                    transfer.bytes[PIF_BYTES - 1] = 0;
+                }
             }
             self.pif = Some(transfer.bytes);
             self.interrupt = true;
@@ -114,6 +408,89 @@ impl Si {
 
     pub(super) fn last_sample(&self) -> Option<GuestTime> {
         self.sampled_at
+    }
+
+    fn exchange(&mut self, frame: &mut [u8; PIF_BYTES], time: GuestTime) -> bool {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            frame[3..7].copy_from_slice(&self.controller.reply());
+            self.sampled_at = Some(time);
+            return true;
+        };
+
+        let Some(layout) = &cartridge.layout else {
+            return cartridge.written_words == u16::MAX;
+        };
+
+        // A write without the configure bit may have edited the bytes since
+        // they were parsed. The packets must still fit the configured offsets.
+        if cartridge.packet_layout(frame).as_ref() != Some(layout) {
+            return false;
+        }
+        let mut controller_reply = self.controller.reply();
+        if let Some(window) = &layout[0]
+            && frame[window.start] & joybus::TX_SKIP == 0
+            && frame[window.start + 2] == 1
+        {
+            // An out-of-range axis is unqualified. Check only requested
+            // bytes and stop before this frame executes any other channel.
+            let reply_len = window.len() - 3;
+            for (sample, origin) in controller_reply[2..]
+                .iter_mut()
+                .zip(cartridge.controller_origin)
+                .take(reply_len.saturating_sub(2))
+            {
+                let Some(displacement) = (*sample as i8).checked_sub(origin) else {
+                    return false;
+                };
+                *sample = displacement as u8;
+            }
+        }
+        for (channel, window) in layout.iter().cloned().enumerate().rev() {
+            let Some(window) = window else { continue };
+            let packet = &mut frame[window];
+            if packet[0] & joybus::TX_SKIP != 0 {
+                continue;
+            }
+            packet[1] &= 0x3f;
+            match channel {
+                0 if packet[2] == 1 => {
+                    let reply_bytes = packet.len() - 3;
+                    packet[3..].copy_from_slice(&controller_reply[..reply_bytes]);
+                    cartridge.controller_address_error = false;
+                    self.sampled_at = Some(time);
+                }
+                0 if matches!(packet[2], 2 | 3) => {
+                    cartridge.controller_address_error =
+                        ControllerPak::exchange(cartridge.controller_pak.as_mut(), packet);
+                }
+                0 => {
+                    if packet[2] == joybus::RESET_INFO {
+                        cartridge.controller_origin = [self.controller.x, self.controller.y];
+                    }
+                    let status = cartridge
+                        .controller_pak
+                        .as_mut()
+                        .map_or(2, ControllerPak::status);
+                    let address_error = std::mem::take(&mut cartridge.controller_address_error);
+                    packet[3..].copy_from_slice(&[
+                        0x05,
+                        0x00,
+                        status | (u8::from(address_error) << 2),
+                    ]);
+                }
+                joybus::EEPROM_CHANNEL => {
+                    if let Some(eeprom) = &mut cartridge.eeprom {
+                        if !eeprom.exchange(packet, time) {
+                            return false;
+                        }
+                    } else {
+                        packet[1] |= 0x80;
+                    }
+                }
+                _ => packet[1] |= 0x80,
+            }
+        }
+        true
     }
 }
 
@@ -226,26 +603,28 @@ impl Si {
             interrupt,
             controller,
             sampled_at,
+            joybus: Joybus::Diagnostic,
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{GuestTime, Si};
+    use super::{GuestTime, RdramMap, Si};
     use crate::m1::codec::Reader;
 
     #[test]
     fn pending_read_requires_the_issued_sample_and_programmed_destination() {
         let mut ram = vec![0; 128];
+        let layout = RdramMap::Linear(ram.len());
         ram[..3].copy_from_slice(&[1, 4, 1]);
         ram[7] = 0xfe;
         ram[63] = 1;
         let mut si = Si::default();
-        assert!(si.write(0x10, 0x7c0, GuestTime::from_retired(0), &ram));
-        si.advance(GuestTime::from_retired(2), &mut ram);
-        assert!(si.write(0, 64, GuestTime::from_retired(3), &ram));
-        assert!(si.write(0x04, 0x7c0, GuestTime::from_retired(4), &ram));
+        assert!(si.write(0x10, 0x7c0, GuestTime::from_retired(0), &ram, layout));
+        si.advance(GuestTime::from_retired(2), &mut ram, layout);
+        assert!(si.write(0, 64, GuestTime::from_retired(3), &ram, layout));
+        assert!(si.write(0x04, 0x7c0, GuestTime::from_retired(4), &ram, layout));
         let time = GuestTime::from_retired(5);
         let can_decode = |state: &Si| {
             let mut bytes = Vec::new();

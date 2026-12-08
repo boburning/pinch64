@@ -9,15 +9,21 @@ const ASID: u64 = 0xff;
 const STAGED_ENTRY_LO: u32 = 0x3fff_ffff;
 const INSTALLED_ENTRY_LO: u32 = 0x03ff_ffff;
 const PAGE_MASK: u32 = 0x01ff_e000;
+const PAGE_MASK_PAIR_HIGH: u32 = 0x0155_4000;
 const INDEX: u32 = 0x8000_003f;
 const GLOBAL: u32 = 1;
 const VALID: u32 = 2;
 const DIRTY: u32 = 4;
 
+pub(crate) struct TranslatedAddress {
+    pub(crate) physical: PhysicalAddress,
+    pub(crate) cached: bool,
+}
+
 pub(crate) enum Translation {
-    Mapped(PhysicalAddress),
+    Mapped(TranslatedAddress),
     Fault(TlbFault),
-    Uncovered,
+    MultipleMatches,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -142,6 +148,10 @@ impl Tlb {
                     index
                 };
                 let mut entry = self.staging;
+                // Installation duplicates the high bit of each pair. MTC0
+                // readback keeps the raw staging bits until TLBR loads an entry.
+                let high = entry.page_mask & PAGE_MASK_PAIR_HIGH;
+                entry.page_mask = high | (high >> 1);
                 if !matches!(
                     entry.page_mask,
                     0 | 0x6000 | 0x1_e000 | 0x7_e000 | 0x1f_e000 | 0x7f_e000 | 0x1ff_e000
@@ -177,20 +187,17 @@ impl Tlb {
             });
         let first = matches.next();
         if matches.next().is_some() {
-            return Err(()); // Multiple-match shutdown is outside the direct profile.
+            return Err(());
         }
         Ok(first)
     }
 
     pub(crate) fn translate(&self, address: VirtualAddress, access: Access) -> Translation {
-        if address.0 != address.0 as i32 as i64 as u64 {
-            return Translation::Uncovered;
-        }
         let tag = (address.0 & ENTRY_HI_VPN) | (self.staging.hi & ASID);
         let entry = match self.lookup(tag) {
             Ok(Some((_, entry))) => entry,
             Ok(None) => return Translation::Fault(TlbFault::Miss),
-            Err(()) => return Translation::Uncovered,
+            Err(()) => return Translation::MultipleMatches,
         };
         let page_size = (entry.page_mask | 0x1fff).div_ceil(2);
         let virtual_word = address.0 as u32;
@@ -202,14 +209,13 @@ impl Tlb {
         if access == Access::Store && lo & DIRTY == 0 {
             return Translation::Fault(TlbFault::Modification);
         }
-        if (lo >> 3) & 7 != 2 {
-            return Translation::Uncovered;
-        }
         let offset_mask = page_size - 1;
         let physical_base = ((lo >> 6) << 12) & !offset_mask;
-        Translation::Mapped(PhysicalAddress(
-            physical_base | (virtual_word & offset_mask),
-        ))
+        Translation::Mapped(TranslatedAddress {
+            physical: PhysicalAddress(physical_base | (virtual_word & offset_mask)),
+            // NEC Table 5-6: C=2 bypasses the cache.
+            cached: (lo >> 3) & 7 != 2,
+        })
     }
 
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
