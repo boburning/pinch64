@@ -266,28 +266,56 @@ impl Machine {
                 self.write_word(address, target as u32)?;
                 return Ok(InstructionFlow::Sequential);
             }
-            0x2f if self.cop0.is_some() && matches!(rt, 0 | 1 | 0x10 | 0x11 | 0x15 | 0x19) => {
+            0x2f if self.cop0.is_some()
+                && matches!(rt, 0 | 1 | 0x10 | 0x11 | 0x14 | 0x15 | 0x18 | 0x19) =>
+            {
                 let TranslatedAddress { physical, cached } =
                     self.access_address(address, 1, Access::Load)?;
                 // A direct uncached operand still selects the D-cache index.
                 if !cached && !(rt == 1 && address.direct_physical(true).is_some()) {
                     return Err(unsupported);
                 }
-                if matches!(rt, 0 | 0x10) {
-                    if let Some(cache) = &mut self.icache {
-                        cache.invalidate(address, physical, rt == 0);
+                match rt {
+                    0 | 0x10 => {
+                        if let Some(cache) = &mut self.icache {
+                            cache.invalidate(address, physical, rt == 0);
+                        }
                     }
-                } else if let Some(cache) = &mut self.dcache {
-                    if rt == 1 {
-                        cache.index_write_back_invalidate(address, physical, &mut self.ram);
-                    } else {
-                        cache.hit_operation(
-                            address,
-                            physical,
-                            rt != 0x11,
-                            rt != 0x19,
-                            &mut self.ram,
-                        );
+                    1 => {
+                        if let Some(cache) = &mut self.dcache {
+                            cache.index_write_back_invalidate(address, physical, &mut self.ram);
+                        }
+                    }
+                    0x14 => {
+                        let range = self.instruction_line_range(address, physical, Access::Load)?;
+                        let data = self.ram[range]
+                            .try_into()
+                            .expect("checked cache line range");
+                        self.icache
+                            .get_or_insert_with(Box::default)
+                            .fill(address, physical, data);
+                    }
+                    0x18 => {
+                        if let Some(data) = self
+                            .icache
+                            .as_ref()
+                            .and_then(|cache| cache.line_bytes(address, physical))
+                        {
+                            let range =
+                                self.instruction_line_range(address, physical, Access::Store)?;
+                            self.ram[range].copy_from_slice(data);
+                        }
+                    }
+                    _ => {
+                        if let Some(cache) = &mut self.dcache {
+                            cache.hit_operation(
+                                address,
+                                physical,
+                                rt != 0x11,
+                                rt != 0x19,
+                                &mut self.ram,
+                            );
+                        }
                     }
                 }
                 return Ok(InstructionFlow::Sequential);
@@ -817,13 +845,7 @@ impl Machine {
         {
             return Ok((word, None));
         }
-        let start = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
-        let range = Self::ram_range(self.ram.len(), start, LINE_BYTES).ok_or(
-            ExecutionExit::UnsupportedAddress {
-                address,
-                access: Access::Fetch,
-            },
-        )?;
+        let range = self.instruction_line_range(address, physical, access)?;
         let data = self.ram[range]
             .try_into()
             .expect("checked cache line range");
@@ -833,6 +855,17 @@ impl Machine {
             .get_or_insert_with(Box::default)
             .fill(address, physical, data);
         Ok((word, Some(previous)))
+    }
+
+    fn instruction_line_range(
+        &self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        access: Access,
+    ) -> Result<Range<usize>, ExecutionExit> {
+        let start = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
+        Self::ram_range(self.ram.len(), start, LINE_BYTES)
+            .ok_or(ExecutionExit::UnsupportedAddress { address, access })
     }
 
     fn read_word(&mut self, address: VirtualAddress) -> Result<u32, ExecutionExit> {

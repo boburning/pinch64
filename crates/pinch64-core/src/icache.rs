@@ -37,9 +37,17 @@ impl InstructionCache {
     }
 
     pub(crate) fn read(&self, address: VirtualAddress, physical: PhysicalAddress) -> Option<u32> {
+        self.line_bytes(address, physical)
+            .map(|data| Self::instruction(data, physical))
+    }
+
+    pub(crate) fn line_bytes(
+        &self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+    ) -> Option<&[u8; LINE_BYTES]> {
         let line = &self.lines[Self::index(address)];
-        (line.valid && line.tag == Self::tag(physical))
-            .then(|| Self::instruction(&line.data, physical))
+        (line.valid && line.tag == Self::tag(physical)).then_some(&line.data)
     }
 
     pub(crate) fn instruction(data: &[u8; LINE_BYTES], physical: PhysicalAddress) -> u32 {
