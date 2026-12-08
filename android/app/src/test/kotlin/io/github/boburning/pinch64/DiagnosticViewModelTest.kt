@@ -246,13 +246,13 @@ class DiagnosticViewModelTest {
                 }
             }
         }.asCoroutineDispatcher()
+        val firstStarted = CountDownLatch(1)
+        val release = CountDownLatch(1)
         Dispatchers.setMain(main)
         try {
             val model = DiagnosticViewModel(
                 loader, store, fieldPeriodNanos = 16_000_000, native = Dispatchers.Unconfined, io = io,
             )
-            val firstStarted = CountDownLatch(1)
-            val release = CountDownLatch(1)
             runBlocking {
                 withContext(main) {
                     model.openDocument {
@@ -274,8 +274,10 @@ class DiagnosticViewModelTest {
             assertEquals(listOf(listOf<Byte>(2)), loaded)
             assertEquals("Running", model.screen.value.status)
         } finally {
-            mainThread.shutdown()
-            ioThreads.shutdown()
+            // Never leave the first read blocked, even when the test fails early.
+            release.countDown()
+            mainThread.shutdownNow()
+            ioThreads.shutdownNow()
         }
     }
 }

@@ -76,7 +76,7 @@ and the APK packages them.
     - buffer-size refusal;
     - restore continuation;
     - rejected states;
-    - reset and restore forgetting the last field's frame and PCM, and a stopped guest running again from the restored point.
+    - reset and restore forgetting the last field's frame and PCM, and a stopped guest running again (from the start after a reset, from the saved point after a restore).
   - `pinch64-desktop`'s `tests/replay.rs` replays the recorded M1 sequence through the adapter's `Instance` and compares it field by field with the desktop and libretro adapters, fresh and after restoring each adapter's state.
 - **JVM unit tests** (`./gradlew testDebugUnitTest`):
   - the controller mapping, including hat axes, the trigger and clearing;

@@ -57,9 +57,10 @@ class DiagnosticViewModel(
      * null) and opens it. The read belongs to this owner, so it survives a
      * configuration change. Choosing another document abandons this one, so the
      * last choice is the program that opens; an abandoned read that is blocked
-     * in its provider keeps its IO thread until the provider returns. Any
-     * failure of the current read, including a runtime exception from the
-     * document's provider, is reported.
+     * in its provider keeps its IO thread until the provider returns. A failure
+     * of the current read is reported, including a runtime exception from the
+     * document's provider; a `CancellationException` from the provider ends
+     * the read silently, and an `Error` is not caught.
      */
     fun openDocument(read: () -> ByteArray?) {
         reading?.cancel()
