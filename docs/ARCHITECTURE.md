@@ -409,13 +409,13 @@ The five low Index bits select an entry. A saved entry is global when both
 G inputs were set, and TLBR returns that shared bit in both halves.
 The staging registers store 30 EntryLo bits. Installation retains only
 the supported 20 physical page number bits and the six attribute bits.
-One matching VPN and ASID or global tag selects the paired entry. Uncached
-translation maps a valid page into the same physical bus used by KSEG0 and
-KSEG1, with stores requiring D. Direct aliases retain priority. Valid
-cached mappings, multiple matches, unsupported masks, and indexed
-reads of uninitialized entries stop at the unsupported boundary. Hardware
-reset entry contents and 64-bit virtual addressing remain outside this
-profile.
+One matching VPN and ASID or global tag selects the paired entry. Stores
+require D. A valid page maps into the same physical bus used by direct
+aliases, which retain priority. C=2 bypasses the cache. The other C
+values select the cache, per NEC Table 5-6. Cached mappings currently
+serve RDRAM. Multiple matches, unsupported masks, and indexed reads of
+uninitialized entries stop at the unsupported boundary. Hardware reset
+entry contents and 64-bit virtual addressing remain outside this profile.
 See NEC VR4300 U10504EJ7V0UM00 §5.3–5.4 and the
 [pinned VR4300 TLB tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/mod.rs).
 
@@ -433,28 +433,32 @@ cycle-level TLB hazards.
 
 The kernel and cartridge profiles start with KSEG0 uncached. MFC0
 reads Config, and MTC0 can select K0=2 or K0=3 while retaining big endian
-memory and the standard transfer pattern. A configured KSEG0 instruction
-fetch in RDRAM uses the direct-mapped 16 KiB instruction cache. Its 32-byte
-lines are virtually indexed by bits 13:5 and physically tagged by bits
-31:12. KSEG1 writes update RAM without changing an already cached line.
-CACHE Index Invalidate and Hit Invalidate for cached KSEG0 use the virtual
-index, with Hit Invalidate also comparing the physical tag. Cache fills
+memory and the standard transfer pattern. A cacheable instruction fetch
+in RDRAM uses the direct-mapped 16 KiB instruction cache. Its 32-byte lines
+are virtually indexed by bits 13:5 and physically tagged by bits 31:12.
+Uncached writes update RAM without changing an already cached line.
+CACHE Index Invalidate and Hit Invalidate translate the address as a
+load and use the virtual index. Hit Invalidate also compares the physical
+tag. An uncovered cache operation stops before changing a cache line. Cache fills
 for uncovered instructions or uncovered data accesses are reverted at
 the unsupported boundary. See NEC §5.4.6, §11.2–3 and the
 [pinned uncached-patch probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/icache_functional.rs).
 
-Aligned integer and COP1 data transfers through cached KSEG0 RDRAM use
-the separate 8 KiB write-back, write-allocate data cache. Its 16-byte
+Aligned integer and COP1 data transfers through cacheable RDRAM use the
+separate 8 KiB write-back, write-allocate data cache. Its 16-byte
 lines use virtual index bits 12:4 and physical tag bits 31:12. Eviction
 writes a dirty line to the RAM address reconstructed from its own tag and
 page offset. Hit Write Back writes a dirty line and keeps it valid and
 clean. Hit Invalidate discards it. Hit Write Back Invalidate writes a
 dirty line and invalidates it. All three leave a missed line alone.
-KSEG1 and physical inspection see RAM, including writes from eviction
-or a cache operation. Cached merge instructions, other CACHE operations,
-cacheable TLB mappings and physical cache transfer timing remain uncovered.
-See NEC §11.2–5, the CACHE operation table and the
-[pinned D-cache visibility probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/dcache_cache.rs).
+Uncached access and physical inspection see RAM, including writes from
+eviction or cache maintenance. Two virtual indices can cache independent
+copies of one physical line. Their writebacks still use the same physical
+address, as in the pinned CacheLineIndexPtagConflict probe. Cached merge
+instructions, additional CACHE operations and physical cache transfer
+timing remain uncovered. See NEC §11.2–5, the CACHE operation table,
+the [pinned D-cache visibility probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/dcache_cache.rs)
+and the [pinned mapped-alias probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/dcache.rs).
 
 LL and LLD on cached KSEG0 RDRAM load through the data cache, latch LLBit,
 and write physical bits 31:4 to LLAddr. LL sign-extends the loaded word.
@@ -474,8 +478,7 @@ the pinned ares and Gopher64 interpreters. NEC mentions a reset on
 cache invalidation without specifying the mechanism and leaves
 success after intervening misses unguaranteed. Reservation behavior
 across those boundaries and external device interactions remains
-unqualified. Cacheable TLB paths and uncached linked accesses are
-unavailable. See NEC §5.4.7 and the LL/LLD, SC/SCD and ERET operation
+unqualified. TLB-mapped and uncached linked accesses are unavailable. See NEC §5.4.7 and the LL/LLD, SC/SCD and ERET operation
 descriptions, the
 [pinned LL/SC tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/ll_sc.rs),
 [COP0 LLAddr readback](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs),
