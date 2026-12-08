@@ -543,17 +543,20 @@ Consequential human-authored changes also need independent technical review.
 **Native effort setting.** Choose an available coding/review model within existing
 account/provider/spending limits. Explicitly select `high` through the client's
 native reasoning/effort setting, such as a subagent launch parameter
-`effort: high`; that launch parameter is the selected setting. Inherited effort
+`effort: high`; that native setting is the selected effort. Inherited effort
 qualifies only when the client reports it as high; a model name or a prompt to
 think harder is insufficient. Record requested model/effort and reported effective
 settings. If the client accepts the request without reporting effective settings,
-record them as unreported. Record an effort value visible only inside the
-reviewer's context, or on a scale the client does not map to its named levels
-(for example a numeric `reasoning_effort`), verbatim as reported effective with
-"scale not mapped"; do not treat it as a lower selected effort or as a blocker,
-and do not translate it into a named level. If delegation or required effort is unavailable, finish useful work
-and checks, record the review blocker, and keep the PR unmerged until a supported
-review session supplies it. Do not silently substitute self-review/lower effort.
+record them as unreported. When `high` was explicitly selected natively, record an
+effort value on a scale the client does not map to its named levels (for example
+a numeric `reasoning_effort` seen in the reviewer's context) verbatim, marked
+"scale not mapped". It neither establishes nor disproves the effective level, is
+not a lower selected effort, and does not block review; it never qualifies
+inherited or unselected effort. A named level below `high`, reported by the client
+or seen in the reviewer's context, blocks review; relaunch at high. If delegation
+or required effort is unavailable, finish useful work and checks, record the
+review blocker, and keep the PR unmerged until a supported review session
+supplies it. Do not silently substitute self-review/lower effort.
 
 **Packet.** Supply the owning issue/acceptance criteria, exact candidate commit,
 target base, complete diff, relevant contracts, consequential decisions, checks
@@ -579,8 +582,8 @@ unrelated improvements are advisory. No reviewer-count, score, or review-round
 quota applies; continue only while findings or changed boundaries need assessment.
 
 **PR record.** Record reviewer identity/model, requested high effort (the native
-launch parameter), effective settings verbatim or unreported, exact reviewed commit, findings/repairs, and final outcome.
-Confirm the reviewer did not change the candidate head/worktree. Material later
+setting or launch parameter), effective settings verbatim or unreported, exact
+reviewed commit, findings/repairs, and final outcome. Confirm the reviewer did not change the candidate head/worktree. Material later
 changes need reassessment of the delta and interactions on the new head. Identify
 harmless amendments and explain why prior review still applies. Keep the final
 head steady during checks and merge against its exact SHA.
