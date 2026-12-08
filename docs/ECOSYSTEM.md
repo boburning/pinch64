@@ -29,7 +29,8 @@ and play workflow.
 
 ## Where research enters the machine
 
-Use the existing content loader, diagnostic tooling and compilation scheduler.
+Use the content loader and diagnostic tools already in place. Any later
+preparation uses the demand path and scheduler qualified under M3-02/M3-03.
 Keep descriptive inputs outside canonical state and ordinary play independent of
 research files, services and connectivity. A debugger may display a verified name
 or a labeled tentative match. Preparation may propose a bounded list of entries
@@ -172,6 +173,12 @@ superseded assumptions. Contribute small rights-cleared hardware probes or fixes
 upstream when useful. Existing dependency automation covers adopted inputs;
 manual, pinned research is enough for other references. Local profiling remains
 local and disposable. Diagnostic sharing requires deliberate export.
+
+For diagnostic reuse, compare a real open investigation with the raw-trace
+baseline before adopting a reusable importer. Record what the map adds, where
+it misleads, and its acquisition and validation cost. The
+[diagnostic method](TESTING.md#decompilation-assisted-diagnostics) distinguishes
+an illustrative trace from an independently supported diagnosis benefit.
 
 For each experiment compare the same workload, exact image and host settings.
 Run timing separately from intrusive tracing. For performance, alternate or

@@ -512,6 +512,17 @@ exits with status 1.
    backends, comparing precise exits and canonical state as well as output.
    Keep private ROMs, saves, maps and raw retail dumps out of shared evidence.
 
+When a real unresolved case motivates an importer, capture what the raw trace
+and ordinary tools can localize before consulting the proposed map. Keep the
+same image, inputs and divergence target. Then record what validated annotation
+resolved, false or ambiguous labels, time spent obtaining and checking it, and
+time to an independently checked divergence or focused reproducer. Raw-first
+notes show what changed in one investigation. Compare independent, matched
+investigations when claiming a time savings that could otherwise reflect prior
+knowledge or order effects. Keep a useful annotation method if the evidence
+supports it. Defer an importer if ordinary diagnostics suffice. This evaluation
+can use the existing work package and tools when a case arises.
+
 ### Worked annotation with the existing diagnostic
 
 Use the [M1 fixture](../cases/m1-input-video-audio/README.md) to exercise the
