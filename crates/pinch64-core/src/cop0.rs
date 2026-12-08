@@ -284,6 +284,8 @@ impl Cop0 {
             7 | 21..=25 | 31 => Some(self.write_latch),
             8 => Some(self.bad_vaddr.0),
             9 => Some(u64::from(self.count(time))),
+            // EntryLo0/1 hold 30 bits; DMFC0 zero-extends them.
+            2 | 3 => self.tlb.read_word(register).map(u64::from),
             10 => Some(self.tlb.entry_hi()),
             11 => Some(u64::from(self.compare)),
             12 | 13 => self.read_word(register, time, rcp_interrupt).map(u64::from),
@@ -309,7 +311,8 @@ impl Cop0 {
                     (self.context & !Self::CONTEXT_PTE_BASE) | (source & Self::CONTEXT_PTE_BASE);
             }
             9 => self.count_offset = (source as u32).wrapping_sub(Self::count_ticks(time)),
-            10 => return self.tlb.write_word(register, source),
+            // DMTC0 keeps only the 30 EntryLo bits, as MTC0 does.
+            2 | 3 | 10 => return self.tlb.write_word(register, source),
             11 => {
                 self.compare = word;
                 self.cause &= !Self::TIMER_PENDING;

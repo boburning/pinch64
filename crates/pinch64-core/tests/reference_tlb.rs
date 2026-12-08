@@ -833,3 +833,39 @@ fn icache_index_tag_operations_translate_without_requiring_write_permission() {
         VirtualAddress(0xffff_ffff_8000_0000)
     );
 }
+
+// nemu64-test 9a8b9f7d src/tests/tlb/mod.rs `EntryLo0 (masking 64bit)` and
+// `EntryLo1 (masking 64bit)` write with DMTC0 and expect DMFC0 to return
+// only bits 29:0, zero-extended, including for all-ones and high-word inputs.
+#[test]
+fn doubleword_entry_lo_moves_keep_the_low_thirty_bits_zero_extended() {
+    let mut program = Vec::new();
+    for (register, source, target) in [(ENTRY_LO0, 8, 10), (ENTRY_LO1, 9, 11)] {
+        program.extend([
+            0x2400_ffff | (source << 16), // addiu source, zero, -1
+            0x40a0_0000 | (source << 16) | (register << 11), // dmtc0 source, register
+            0x4020_0000 | (target << 16) | (register << 11), // dmfc0 target, register
+        ]);
+    }
+    program.extend([
+        0x3c0c_1234, // lui t4, $1234
+        0x358c_5678, // ori t4, t4, $5678
+        0x000c_603c, // dsll32 t4, t4, 0
+        0x258c_0002, // addiu t4, t4, 2: 0x12345678_00000002
+        0x40ac_1000, // dmtc0 t4, EntryLo0
+        0x402d_1000, // dmfc0 t5, EntryLo0
+        mfc0(14, ENTRY_LO1),
+    ]);
+    let count = program.len() as u64;
+    let mut machine = load(&program, &[]);
+    assert_eq!(
+        run(&mut machine, None, count).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(10), Some(0x3fff_ffff));
+    assert_eq!(cpu.register(11), Some(0x3fff_ffff));
+    assert_eq!(cpu.register(13), Some(2));
+    // MFC0 sign-extends the same 30-bit value, which has bit 31 clear.
+    assert_eq!(cpu.register(14), Some(0x3fff_ffff));
+}

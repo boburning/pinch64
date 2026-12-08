@@ -801,6 +801,9 @@ MFC0 reads 32-bit translation fields. DMFC0 reads BadVAddr, Context,
 XContext and EntryHi at full width. Context, XContext and EntryHi accept
 their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and
 §6.4.8 and the [pinned exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
+DMTC0 keeps the same 30 EntryLo0/1 bits as MTC0, and DMFC0 returns them
+zero-extended, following the [pinned 64-bit EntryLo masking cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/mod.rs).
+Doubleword moves of Index, Random, PageMask and Wired stop as unsupported.
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
 M0 field order with tag `pinch64/kernel-test-state/v19` plus a zero byte and
