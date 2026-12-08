@@ -342,6 +342,7 @@ impl Cop0 {
             crate::Access::Fetch | crate::Access::Load => 4,
             crate::Access::Store => 5,
         };
+        self.set_coprocessor_error(0);
         self.enter_general_exception(cpu, code);
         self.record_address_fault(address);
     }

@@ -372,7 +372,7 @@ fn icache_tag_operations_keep_the_index_payload_and_restore_invalid_lines() {
             0x354a_2222, // ori t2, t2, $2222
             0xad2a_0000, // sw t2, 0(t1), patch physical RAM
             0x250b_4000, // addiu t3, t0, $4000, same index with different operand PFN
-            0xbd64_0003, // cache Index_Load_Tag_I, 3(t3)
+            0xbd64_0004, // cache Index_Load_Tag_I, 4(t3)
             0,
             0x4004_e000, // mfc0 a0, TagLo
             0xbd60_0000, // cache Index_Invalidate_I, 0(t3)
