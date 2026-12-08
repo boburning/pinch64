@@ -225,6 +225,16 @@ impl Pi {
         self.pending.is_none()
     }
 
+    pub(crate) fn upper_cartridge_pio_word(address: PhysicalAddress) -> bool {
+        // Domain 1 resumes above the PIF/reserved window. Both halfwords
+        // of this PIO word must stay on the external bus.
+        (0x1fd0_0000..=0x1fff_fffc).contains(&address.0)
+    }
+
+    pub(crate) fn cartridge_pio_word(address: PhysicalAddress) -> bool {
+        CartridgeImage::in_rom_aperture(address) || Self::upper_cartridge_pio_word(address)
+    }
+
     pub(crate) fn rom_fetch_blocked(&self, address: PhysicalAddress) -> bool {
         self.pio_write.is_some() && CartridgeImage::in_rom_aperture(address)
     }
@@ -240,7 +250,7 @@ impl Pi {
         is_viewer: Option<&mut IsViewer>,
     ) -> Option<u32> {
         let transfer = self.pio_write?;
-        if CartridgeImage::in_rom_aperture(address)
+        if Self::cartridge_pio_word(address)
             || matches!(transfer.target, PioTarget::Sram(_))
                 && Self::sram_pio_word(address, save.as_deref())
         {
@@ -338,7 +348,7 @@ impl Pi {
         } else if has_is_viewer && IsViewer::contains(physical) {
             Some(PioTarget::IsViewer(physical))
         } else {
-            CartridgeImage::in_rom_aperture(physical).then_some(PioTarget::Rom)
+            Self::cartridge_pio_word(physical).then_some(PioTarget::Rom)
         };
         if let Some(target) = target {
             if self.pending.is_some() {

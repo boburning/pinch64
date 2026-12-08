@@ -1,0 +1,506 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Cartridge content through the core's C entry points, driven here as a
+//! frontend would. The image is libdragon's compatibility IPL3
+//! (`pinch64-core/tests/fixtures`) followed by a hand-assembled guest that adds
+//! one to the first SRAM word through PI DMA, optionally fills a framebuffer
+//! through the RDP, and idles. Erased SRAM reads all ones, so a guest that
+//! starts from an erased save leaves zero.
+//!
+//! The frontend owns the save file: it writes the file it loaded into
+//! `RETRO_MEMORY_SAVE_RAM` after `retro_load_game` and reads that memory back to
+//! write the file. These tests stand in for the file with the memory itself.
+//! Its layout is Mupen64Plus-Next's `save_memory_data`
+//! (`libretro/libretro_memory.h` at `8623e490`): EEPROM `0x800`, four
+//! Controller Paks of `0x8000`, SRAM `0x8000`, FlashRAM `0x20000`, with SRAM
+//! and FlashRAM stored as little-endian host words (`^S8`), so each 32-bit
+//! word's bytes are reversed from cartridge order.
+
+use pinch64_libretro::retro;
+use std::ffi::{c_char, c_uint, c_void};
+use std::sync::{Mutex, MutexGuard};
+
+const COMPAT_IPL3: &[u8; 4096] =
+    include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+/// Mupen64Plus-Next's `sizeof(save_memory_data)`.
+const SAVE_MEMORY_BYTES: usize = 0x800 + 4 * 0x8000 + 0x8000 + 0x2_0000;
+/// Its `sram` member.
+const SRAM: std::ops::Range<usize> = 0x2_0800..0x2_8800;
+/// RDRAM buffer for the SRAM word, after the guest code at 0x400.
+const BUFFER: u32 = 0xc00;
+const FB: u32 = 0x0010_0000;
+const RDP_LIST: u32 = 0xd00;
+/// Enough requests for IPL3 and the guest's SRAM update, with room to spare.
+const RUNS: usize = 4;
+
+/// `lui`/`ori` of `value` into t1, then `sw t1, offset(t0)`.
+fn store(offset: u32, value: u32) -> [u32; 3] {
+    [
+        0x3c09_0000 | value >> 16,
+        0x3529_0000 | value & 0xffff,
+        0xad09_0000 | offset,
+    ]
+}
+
+fn pi_wait() -> [u32; 6] {
+    [
+        0x8d0c_0010, // poll PI_STATUS.DMA_BUSY
+        0x318c_0001,
+        0x1580_fffd,
+        0,
+        0x340c_0002,
+        0xad0c_0010, // clear the PI interrupt
+    ]
+}
+
+#[derive(Clone, Copy)]
+struct Parts {
+    /// Declare 32 KiB SRAM and add one to its first word.
+    count: bool,
+    /// Fill a 640-pixel 16-bit framebuffer at `FB` through the RDP.
+    fill: bool,
+}
+
+fn build(parts: Parts) -> Vec<u8> {
+    let mut code = Vec::new();
+    if parts.count {
+        code.extend([
+            0x3c08_a460,          // lui t0, PI
+            0x3c09_0800,          // t1 = SRAM, PI address 0x0800_0000
+            0x340a_0000 | BUFFER, // t2 = RDRAM buffer
+            0x340b_0003,          // t3 = four bytes minus one
+            0xad0a_0000,          // PI_DRAM_ADDR
+            0xad09_0004,          // PI_CART_ADDR
+            0xad0b_000c,          // PI_WR_LEN copies SRAM to RDRAM
+        ]);
+        code.extend(pi_wait());
+        code.extend([
+            0x3c0d_a000,          // t5 = uncached RDRAM
+            0x8dae_0000 | BUFFER, // lw t6, buffer
+            0x25ce_0001,          // addiu t6, t6, 1
+            0xadae_0000 | BUFFER, // sw t6, buffer
+            0xad0a_0000,          // PI_DRAM_ADDR
+            0xad09_0004,          // PI_CART_ADDR
+            0xad0b_0008,          // PI_RD_LEN copies RDRAM to SRAM
+        ]);
+        code.extend(pi_wait());
+    }
+    // libdragon `vi_ntsc_p` (src/vi.h at e356bf3f), 16-bit output.
+    code.push(0x3c08_a440); // lui t0, VI
+    for (offset, value) in [
+        (0x04, FB),
+        (0x08, 640),
+        (0x14, 0x03e5_2239),
+        (0x18, 0x0000_020d),
+        (0x1c, 0x0000_0c15),
+        (0x20, 0x0c15_0c15),
+        (0x24, 0x006c_02ec),
+        (0x28, 0x0025_01ff),
+        (0x2c, 0x000e_0204),
+        (0x30, 0x400),
+        (0x34, 0x400),
+        (0x00, 0x3302),
+    ] {
+        code.extend(store(offset, value));
+    }
+    // N64brew "Reality Display Processor/Commands" rev. 5947 encodings.
+    let list = [
+        0x3f10_027f, // SET_COLOR_IMAGE RGBA 16-bit, width 640
+        FB,
+        0x2d00_0000, // SET_SCISSOR (0, 0) to (639.0, 240.0)
+        0x009f_c3c0,
+        0x2f30_0000, // SET_OTHER_MODES, FILL cycle
+        0,
+        0x3700_0000, // SET_FILL_COLOR, RGBA 5/5/5/1 red twice
+        0xf801_f801,
+        0x369f_c3bc, // FILL_RECTANGLE (0, 0) to (639, 239)
+        0,
+        0x2900_0000, // SYNC_FULL
+        0,
+    ];
+    if parts.fill {
+        code.push(0x3c08_a410); // lui t0, DPC
+        code.extend(store(0x00, RDP_LIST));
+        code.extend(store(0x04, RDP_LIST + 4 * list.len() as u32));
+    }
+    code.extend([0x1000_ffff, 0]); // idle
+    assert!(0x400 + 4 * code.len() as u32 <= BUFFER);
+    code.resize(((RDP_LIST - 0x400) / 4) as usize, 0);
+    code.extend(list);
+    let mut rom = COMPAT_IPL3.to_vec();
+    rom[0x10..0x14].copy_from_slice(&(4 * code.len() as u32).to_be_bytes());
+    if parts.count {
+        // Libdragon's header extension: 32 KiB SRAM.
+        rom[0x3c..0x40].copy_from_slice(b"EDE\x30");
+    }
+    rom.extend(code.into_iter().flat_map(u32::to_be_bytes));
+    rom
+}
+
+fn counter() -> Vec<u8> {
+    build(Parts {
+        count: true,
+        fill: false,
+    })
+}
+
+// The libretro side. The core keeps one instance in process globals, as
+// libretro specifies, so these tests take turns.
+
+unsafe extern "C" {
+    fn retro_set_environment(callback: Option<unsafe extern "C" fn(c_uint, *mut c_void) -> bool>);
+    fn retro_set_video_refresh(
+        callback: Option<unsafe extern "C" fn(*const c_void, c_uint, c_uint, usize)>,
+    );
+    fn retro_set_audio_sample_batch(
+        callback: Option<unsafe extern "C" fn(*const i16, usize) -> usize>,
+    );
+    fn retro_set_input_poll(callback: Option<unsafe extern "C" fn()>);
+    fn retro_set_input_state(
+        callback: Option<unsafe extern "C" fn(c_uint, c_uint, c_uint, c_uint) -> i16>,
+    );
+    fn retro_init();
+    fn retro_deinit();
+    fn retro_load_game(game: *const GameInfo) -> bool;
+    fn retro_unload_game();
+    fn retro_run();
+    fn retro_reset();
+    fn retro_serialize_size() -> usize;
+    fn retro_unserialize(data: *const c_void, size: usize) -> bool;
+    fn retro_get_memory_data(id: c_uint) -> *mut c_void;
+    fn retro_get_memory_size(id: c_uint) -> usize;
+}
+
+/// `struct retro_game_info` from libretro.h.
+#[repr(C)]
+struct GameInfo {
+    path: *const c_char,
+    data: *const c_void,
+    size: usize,
+    meta: *const c_char,
+}
+
+// libretro.h values used by this frontend.
+const MEMORY_SAVE_RAM: c_uint = 0;
+const ENVIRONMENT_SET_PIXEL_FORMAT: c_uint = 10;
+const ENVIRONMENT_SET_INPUT_DESCRIPTORS: c_uint = 11;
+const ENVIRONMENT_SET_SYSTEM_AV_INFO: c_uint = 32;
+
+static INSTANCE: Mutex<()> = Mutex::new(());
+/// Per video call: its width and height, and whether every pixel was black.
+static FRAMES: Mutex<Vec<(c_uint, c_uint, bool)>> = Mutex::new(Vec::new());
+
+unsafe extern "C" fn environment(command: c_uint, _data: *mut c_void) -> bool {
+    matches!(
+        command,
+        ENVIRONMENT_SET_PIXEL_FORMAT
+            | ENVIRONMENT_SET_INPUT_DESCRIPTORS
+            | ENVIRONMENT_SET_SYSTEM_AV_INFO
+    )
+}
+
+unsafe extern "C" fn video(data: *const c_void, width: c_uint, height: c_uint, pitch: usize) {
+    assert!(!data.is_null(), "the core passes a frame every run");
+    assert_eq!(pitch, width as usize * 4);
+    // SAFETY: the core passes `height` rows of `pitch` bytes, alive for the call.
+    let pixels =
+        unsafe { std::slice::from_raw_parts(data.cast::<u32>(), (width * height) as usize) };
+    let black = pixels.iter().all(|&pixel| pixel & 0x00ff_ffff == 0);
+    FRAMES.lock().unwrap().push((width, height, black));
+}
+
+unsafe extern "C" fn audio(_data: *const i16, frames: usize) -> usize {
+    frames
+}
+
+unsafe extern "C" fn poll() {}
+
+unsafe extern "C" fn input(_port: c_uint, _device: c_uint, _index: c_uint, _id: c_uint) -> i16 {
+    0
+}
+
+/// One loaded content, unloaded and deinitialized on drop.
+struct Core {
+    _turn: MutexGuard<'static, ()>,
+}
+
+impl Core {
+    fn load(content: &[u8]) -> Option<Self> {
+        Self::load_from(None, content)
+    }
+
+    fn load_from(path: Option<&std::ffi::CStr>, content: &[u8]) -> Option<Self> {
+        let turn = INSTANCE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        FRAMES.lock().unwrap().clear();
+        let game = GameInfo {
+            path: path.map_or(std::ptr::null(), std::ffi::CStr::as_ptr),
+            data: content.as_ptr().cast(),
+            size: content.len(),
+            meta: std::ptr::null(),
+        };
+        // SAFETY: the callbacks keep libretro's signatures; `game` and its data
+        // outlive the call.
+        let loaded = unsafe {
+            retro_set_environment(Some(environment));
+            retro_set_video_refresh(Some(video));
+            retro_set_audio_sample_batch(Some(audio));
+            retro_set_input_poll(Some(poll));
+            retro_set_input_state(Some(input));
+            retro_init();
+            retro_load_game(&game)
+        };
+        let core = Self { _turn: turn };
+        loaded.then_some(core)
+    }
+
+    fn run(&self, times: usize) {
+        for _ in 0..times {
+            // SAFETY: content is loaded.
+            unsafe { retro_run() };
+        }
+    }
+
+    fn reset(&self) {
+        // SAFETY: content is loaded.
+        unsafe { retro_reset() };
+    }
+
+    /// The save memory, as a frontend reads it to write its save file and
+    /// writes the loaded file into it.
+    fn save_ram(&mut self) -> &mut [u8] {
+        // SAFETY: the core keeps this memory, of this size, until unload; the
+        // tests do not hold it across another entry point.
+        unsafe {
+            let size = retro_get_memory_size(MEMORY_SAVE_RAM);
+            let data = retro_get_memory_data(MEMORY_SAVE_RAM);
+            if size == 0 {
+                assert!(data.is_null());
+                return &mut [];
+            }
+            assert!(!data.is_null());
+            std::slice::from_raw_parts_mut(data.cast::<u8>(), size)
+        }
+    }
+
+    /// The first SRAM word as the guest reads it: the file stores it as a
+    /// little-endian host word.
+    fn first_word(&mut self) -> u32 {
+        u32::from_le_bytes(self.save_ram()[SRAM][..4].try_into().unwrap())
+    }
+
+    /// Store the first SRAM word as Mupen64Plus-Next's file holds it.
+    fn set_first_word(&mut self, value: u32) {
+        self.save_ram()[SRAM][..4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn address(&self) -> usize {
+        // SAFETY: content is loaded.
+        unsafe { retro_get_memory_data(MEMORY_SAVE_RAM) as usize }
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        // SAFETY: as in `load`.
+        unsafe {
+            retro_unload_game();
+            retro_deinit();
+        }
+    }
+}
+
+#[test]
+fn a_save_the_frontend_loads_is_the_one_the_guest_reads() {
+    let mut core = Core::load(&counter()).unwrap();
+    let address = core.address();
+    let save = core.save_ram();
+    assert_eq!(save.len(), SAVE_MEMORY_BYTES);
+    assert!(
+        save.iter().all(|&byte| byte == 0xff),
+        "erased before a load"
+    );
+    // The frontend loads its save file between load and the first run: a
+    // file another core wrote, with Controller Pak and EEPROM bytes this
+    // cartridge does not use.
+    save.fill(0x5a);
+    core.set_first_word(5);
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 6);
+    let save = core.save_ram();
+    assert!(save[..SRAM.start].iter().all(|&byte| byte == 0x5a));
+    assert!(save[SRAM.start + 4..].iter().all(|&byte| byte == 0x5a));
+    // A console reset keeps the cartridge's save: the guest counts again.
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 7);
+    // The frontend keeps the address it was given.
+    assert_eq!(core.address(), address);
+}
+
+#[test]
+fn without_a_save_file_the_guest_starts_from_erased_sram() {
+    let mut core = Core::load(&counter()).unwrap();
+    core.run(RUNS);
+    // 0xffff_ffff + 1 wraps to zero; the rest stays erased.
+    assert_eq!(core.first_word(), 0);
+    let save = core.save_ram();
+    assert!(save[..SRAM.start].iter().all(|&byte| byte == 0xff));
+    assert!(save[SRAM.start + 4..].iter().all(|&byte| byte == 0xff));
+    // Reset before ever running applies a loaded save too.
+    drop(core);
+    let mut core = Core::load(&counter()).unwrap();
+    core.set_first_word(41);
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 42);
+}
+
+#[test]
+fn byte_swapped_dumps_load_as_the_same_cartridge() {
+    let image = counter();
+    let v64: Vec<u8> = image
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .flat_map(|&[high, low]| [low, high])
+        .collect();
+    let n64: Vec<u8> = image
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[a, b, c, d]| [d, c, b, a])
+        .collect();
+    for dump in [v64, n64] {
+        let mut core = Core::load(&dump).unwrap();
+        core.set_first_word(9);
+        core.run(RUNS);
+        assert_eq!(core.first_word(), 10);
+    }
+}
+
+#[test]
+fn an_image_without_a_save_board_exposes_no_save_memory() {
+    let mut core = Core::load(&build(Parts {
+        count: false,
+        fill: false,
+    }))
+    .unwrap();
+    assert!(core.save_ram().is_empty());
+    core.run(RUNS);
+    assert!(core.save_ram().is_empty());
+}
+
+/// An idle guest whose header declares libdragon save type `code`.
+fn declaring(code: u8) -> Vec<u8> {
+    let mut image = build(Parts {
+        count: false,
+        fill: false,
+    });
+    image[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', code << 4]);
+    image
+}
+
+#[test]
+fn each_board_gets_its_save_memory_size_and_keeps_a_loaded_file() {
+    // libdragon header save types: 1 EEPROM 4 Kbit, 2 EEPROM 16 Kbit,
+    // 3 SRAM 256 Kbit, 5 FlashRAM 1 Mbit; 4 banked 768 Kbit and 6 linear
+    // 1 Mbit SRAM have no place in Mupen64Plus-Next's layout and follow it.
+    for (code, size) in [
+        (1, SAVE_MEMORY_BYTES),
+        (2, SAVE_MEMORY_BYTES),
+        (3, SAVE_MEMORY_BYTES),
+        (5, SAVE_MEMORY_BYTES),
+        (4, SAVE_MEMORY_BYTES + 96 * 1024),
+        (6, SAVE_MEMORY_BYTES + 128 * 1024),
+    ] {
+        let mut core = Core::load(&declaring(code)).unwrap();
+        assert_eq!(core.save_ram().len(), size, "save type {code}");
+        // A loaded file round-trips through boot and every run unchanged.
+        let file: Vec<u8> = (0..size).map(|i| (i % 253) as u8).collect();
+        core.save_ram().copy_from_slice(&file);
+        core.run(RUNS);
+        assert_eq!(core.save_ram(), file.as_slice(), "save type {code}");
+    }
+}
+
+#[test]
+fn large_sram_follows_the_shared_layout_and_keeps_it() {
+    // Banked 768 Kbit (4) and linear 1 Mbit (6) SRAM: the board starts at
+    // the end of Mupen64Plus-Next's layout, in cartridge byte order.
+    for code in [4u8, 6] {
+        let mut image = counter();
+        image[0x3f] = code << 4;
+        let mut core = Core::load(&image).unwrap();
+        let save = core.save_ram();
+        save.fill(0x5a);
+        save[SAVE_MEMORY_BYTES..][..4].copy_from_slice(&5u32.to_be_bytes());
+        core.run(RUNS);
+        let save = core.save_ram();
+        assert_eq!(save[SAVE_MEMORY_BYTES..][..4], 6u32.to_be_bytes());
+        assert!(save[..SAVE_MEMORY_BYTES].iter().all(|&byte| byte == 0x5a));
+        assert!(
+            save[SAVE_MEMORY_BYTES + 4..]
+                .iter()
+                .all(|&byte| byte == 0x5a)
+        );
+    }
+}
+
+#[test]
+fn a_damaged_cartridge_is_refused() {
+    let mut image = counter();
+    image[0x40] ^= 1; // IPL3 no longer matches its checksum.
+    assert!(Core::load(&image).is_none());
+    // A dump's extension makes it a cartridge even with an unknown first
+    // word, so it is refused rather than run as a diagnostic program.
+    let mut unknown = counter();
+    unknown[0] = 0;
+    assert!(Core::load_from(Some(c"/roms/game.Z64"), &unknown).is_none());
+    assert!(Core::load_from(Some(c"/roms/game.z64"), &counter()).is_some());
+}
+
+#[test]
+fn a_drawing_guest_halts_until_reset_and_offers_no_states() {
+    let mut core = Core::load(&build(Parts {
+        count: true,
+        fill: true,
+    }))
+    .unwrap();
+    // The guest counts, then submits RDP work; with no renderer it halts.
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0);
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0, "a halted guest runs no further");
+    // Every run passes the nominal black frame: cartridge video needs the
+    // renderer.
+    let frames = FRAMES.lock().unwrap().clone();
+    assert_eq!(frames.len(), 2 * RUNS);
+    assert!(frames.iter().all(|&frame| frame == (320, 240, true)));
+    // SAFETY: content is loaded; the buffer is readable for its size.
+    unsafe {
+        assert_eq!(retro_serialize_size(), 0);
+        let state = [0u8; 64];
+        assert!(!retro_unserialize(state.as_ptr().cast(), state.len()));
+    }
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(
+        core.first_word(),
+        1,
+        "reset resumes with the committed save"
+    );
+}
+
+#[test]
+fn a_direct_load_program_still_offers_states_and_no_save_memory() {
+    let program = include_bytes!("../../../cases/m1-input-video-audio/program.bin");
+    let mut core = Core::load(program).unwrap();
+    core.run(2);
+    assert!(core.save_ram().is_empty());
+    // SAFETY: content is loaded.
+    assert!(unsafe { retro_serialize_size() } > 0);
+    // Keeps the rlib, and so the core's entry points, linked.
+    let _ = retro::RetroPad::default();
+}

@@ -1025,9 +1025,11 @@ compatibility, and required reference/fallback execution.
 At natural work boundaries and when choosing the next task, check open Renovate
 PRs, the [Dependency Dashboard](https://github.com/boburning/pinch64/issues/43),
 and the existing security signals available to your runner. Check current claims
-and overlapping PRs before taking ownership. Record the claim in the existing PR
-when it is not already evident, and use the [runner coordination rules](DEVELOPMENT.md#continuous-runner-lifecycle)
-to avoid duplicate work on shared manifests, workflows, or lockfiles.
+and overlapping PRs before taking ownership. Use current shared triage and upstream
+findings where available, checking for new or changed signals and any coverage gaps.
+Record the claim in the existing PR when it is not already evident, and use the
+[runner coordination rules](DEVELOPMENT.md#continuous-runner-lifecycle) to avoid
+duplicate work on shared manifests, workflows, or lockfiles.
 
 Prioritize applicable security fixes, then updates with material correctness,
 reliability, performance, maintenance, or development benefits. Keep routine PRs

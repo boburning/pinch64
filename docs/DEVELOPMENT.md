@@ -369,9 +369,13 @@ candidate for a capable session and leaves merge pending.
 The [Project](https://github.com/users/boburning/projects/3) and
 [Issues](https://github.com/boburning/pinch64/issues) own live status. Select a Ready
 work package, inspect its dependencies and acceptance criteria, and mark it In
-progress. Keep stable IDs when grouping related delivery. A material architecture
-change belongs in its issue and the relevant decision record. Ordinary reversible
-implementation within accepted scope does not need repeated owner approval.
+progress. Group closely related behavior when it shares a contract, dependencies,
+or verification and can be reviewed, verified, and rolled back as one slice.
+Split work when interaction risks, distinct evidence, ownership, or rollback
+justify separate delivery. Keep each work-package ID and its acceptance visible
+even in a shared PR. A material architecture change belongs in its issue and the
+relevant decision record. Ordinary reversible work within scope can proceed
+under existing authorization.
 
 For the current phase, use the [host verification scope](TESTING.md#current-host-verification-scope)
 and [portable development workflow](#portable-local-and-cloud-development).
@@ -385,10 +389,12 @@ does not wait for access to the owner's PC or add a device lab.
 
 Use Backlog → Ready → In progress → Review → Verification → Done. A PR describes
 the concrete problem, change, resulting behavior, actual verification, and limits.
-Link the owning issue. Use `Refs #…` until closure is warranted; do not let merge
-keywords close an issue with outstanding device/gameplay/restore acceptance.
+Link any owning issue. Use `Refs #…` while acceptance remains open, including
+required device, gameplay, or restore evidence. Keep candidate, review,
+verification, and merge details in the PR record. Update acceptance in the owning
+issue and link the record if a PR cross-reference does not already point to it.
 Normative contracts and their implementation change together. Historical evidence
-remains dated evidence, not an editable claim about the current build.
+remains dated and scoped to the inputs it actually covered.
 
 In this pre-release foundation, remove obsolete internal APIs, unused exports,
 superseded paths, and temporary workarounds. Do not retain adapters for hypothetical
@@ -578,14 +584,15 @@ the blocker, and keep merge pending until a qualifying review is available.
 **Technical assessment.** Give the reviewer the owning issue or acceptance
 criteria, exact candidate and base, diff, relevant contracts and decisions,
 available checks and their results, and known gaps. Keep the packet proportional
-and let the reviewer inspect further source. Examine the actual changes and
-evidence. Look for concrete defects, counterexamples, and unsupported assumptions,
-and independently derive consequential expected results. Inspect changes
-to assertions, fixtures, comparison tolerances, check selection, error handling,
-and fallback paths. Reuse applicable evidence and request focused reproduction
-where a material claim lacks support. The review states the scope examined,
-findings with paths or reproductions, unresolved acceptance questions, and the
-outcome. Reasoning effort guides the depth. A review qualifies through substantive
+and let the reviewer inspect further source. Link durable source and results
+directly so the reviewer can inspect them without the implementation transcript.
+Examine the actual changes and evidence. Look for concrete defects, counterexamples,
+and unsupported assumptions, and independently derive consequential expected results.
+Inspect changes to assertions, fixtures, comparison tolerances, check selection,
+error handling, and fallback paths. Reuse applicable evidence and request focused
+reproduction where a material claim lacks support. The review states the scope
+examined, findings with paths or reproductions, unresolved acceptance questions,
+and the outcome. Reasoning effort guides the depth. A review qualifies through substantive
 assessment, and required hardware or runtime evidence must stand on its own.
 
 **Repair and reassessment.** Resolve material correctness, safety, compatibility,
@@ -607,39 +614,26 @@ review evidence. GitHub's `Required` check supplies CI evidence.
 ## CI and merge contract
 
 Keep a stable `Required` result for every PR. Never path-filter the entire required
-workflow into absence. `Required` (`.github/workflows/ci.yml`) is one job on a
-standard `ubuntu-24.04` runner for each PR, `main` push, weekly advisory recheck,
-and manual dispatch. In order, it:
+workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
+commands, inputs and check selection. `Required` runs on a standard hosted runner
+for PRs, `main` pushes, weekly advisory rechecks, and manual dispatch. It checks
+repository and workflow hygiene, Rust formatting, workspace and renderer-enabled
+lint (including headless with only `pinch64-host/rdp`, since Cargo unifies
+features), headless build, workspace tests, Vulkan RDP fixtures with default
+selection and forced mirroring, renderer-enabled host, desktop and headless
+cartridge execution, SDL configuration, and Cargo dependency policy. Use the reported RDRAM mode to
+substantiate imported-memory coverage, since default selection can use mirroring.
+The optimized CI test profile retains Rust debug assertions and overflow checks.
+It optimizes the native SDL and paraLLEl-RDP test builds as well, with SDL's C
+assertions off.
 
-1. checks whitespace and lints every workflow with the pinned, checksum-verified
-   [actionlint](https://github.com/rhysd/actionlint), which runs the runner's ShellCheck
-   (the step fails if ShellCheck is missing);
-2. on a PR that changes `renovate.json` or `ci.yml`, validates `renovate.json` as
-   repository configuration with Renovate's own
-   `renovate-config-validator --strict --no-global`, at the version pinned in
-   `ci.yml`, on Node 24, with npm install scripts disabled. The validator's
-   transitive npm dependencies are not locked, so `main` runs, which save the
-   cache, never run it. Without install scripts, its regular-expression checks use
-   JavaScript `RegExp` instead of RE2. When two open PRs both change
-   `renovate.json`, refresh the second after the first merges; Renovate reports
-   an invalid configuration on `main` in its own issue;
-3. installs the SDL build inputs and the Vulkan loader with Mesa lavapipe in one
-   APT pass, then the pinned Rust toolchain, and restores the Cargo dependency
-   cache (`Swatinem/rust-cache`). The cache holds compiled dependencies, including
-   SDL, keyed by `Cargo.lock`, toolchain and Cargo environment. Workspace crates
-   always rebuild. Only `main` runs save it; PRs restore it;
-4. runs `cargo fmt --check`, Clippy with `-D warnings` for the workspace and for
-   `pinch64-host`, `pinch64-desktop` and `pinch64-headless` with their `rdp`
-   features, `pinch64-headless` with only `pinch64-host/rdp` (Cargo unifies
-   features, so the crate must build that way too), and the headless build;
-5. runs the workspace tests, then the `pinch64-rdp` fixtures with imported and with
-   mirrored RDRAM, the host cartridge sessions, the desktop cartridge tests and the
-   headless `cartridge run` tests, each with `rdp`. The `test` profile
-   uses `opt-level = 1` in CI
-   (`CARGO_PROFILE_TEST_OPT_LEVEL`). Rust debug assertions and overflow checks
-   stay on; the C and C++ code built for the tests (SDL, paraLLEl-RDP) is
-   optimized too, and SDL's own C assertions are off in that build;
-6. checks Cargo dependency policy with the pinned, checksum-verified cargo-deny.
+On PRs that change `renovate.json` or `ci.yml` (or where the PR diff cannot be
+determined), the pinned Renovate validator runs with npm install scripts disabled.
+Its regular-expression checks use JavaScript RegExp in that mode. The validator's
+npm transitives are unlocked, so it stays out of the `main` runs that save the
+Cargo dependency cache. PRs restore the cache and workspace crates always rebuild.
+When two PRs both change the validator's inputs, refresh the second after the
+first merges so its integrated configuration is validated.
 
 Failed, canceled, missing, selection-failed, or unexpectedly skipped selected work
 must prevent success; a selection that cannot decide runs the check. Split work
@@ -708,9 +702,9 @@ separate paths alone do not establish exclusive ownership.
 
 ### Start or resume
 
-1. Inspect current issue/PR state, instructions, repository/remote, branch, local
-   changes, and `git worktree list --porcelain`. Establish task ownership of paths
-   and processes before reusing them.
+1. Inspect current issue/PR state, applicable instructions, repository/remote,
+   branch, local changes, and `git worktree list --porcelain`. Establish task
+   ownership of paths and processes before reusing them.
 2. Fetch the intended base. Start independent work from refreshed `origin/main`.
    Record dependencies for stacked work. Fast-forward an idle owned local main;
    preserve divergent/shared checkouts and create another worktree instead of
@@ -726,13 +720,45 @@ separate paths alone do not establish exclusive ownership.
    copying a success claim. Keep private operational details private and safe
    delivery evidence in the existing issue/PR.
 
+### Context and effort
+
+Refresh the issue, accepted instructions, and affected contracts, code and
+evidence when their relevant inputs change. Reuse current orientation across
+related deliveries. Start with targeted searches, diffs, source sections and
+check summaries. Expand to full traces or wider source when a material question
+calls for it. Retain actionable findings and rejected hypotheses with their
+sources so the next task can reuse the investigation.
+
+Continue a useful session or compact it around the current contracts, decisions,
+and unresolved work. Start fresh when the next task would mainly inherit
+unrelated history. Use stable shared instructions and native caching where
+supported. Confirm important claims against their sources after a context switch.
+
+Match model capability and native reasoning effort to consequences, uncertainty,
+and available cost and capacity. Favor stronger reasoning for guest behavior,
+architecture, safety, independent test expectations, and difficult investigations.
+Use economical settings for well-understood, bounded work. Use Git, GitHub,
+formatters, test runners, and structured output for facts those tools can establish
+directly. Independent review follows its [own risk and effort rules](#independent-review).
+
+Use the active client's supported controls for context, session continuation,
+model, effort, usage, and notifications. See [Claude Code usage](https://code.claude.com/docs/en/costs)
+and [subagents](https://code.claude.com/docs/en/sub-agents), and
+[Codex commands](https://learn.chatgpt.com/docs/developer-commands) and
+[subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents).
+Interpret native usage in its reported scope. Context occupancy, cached input,
+reasoning or other output, API charges, and plan usage answer different questions.
+
 ### Coordinate delegated work
 
-Delegate independent tasks with an objective, acceptance criteria, relevant
-contracts/context, explicit file ownership, and a completion condition. Identify
-read-only work. The implementation owner orders shared mutations, assesses the
-combined diff, and owns delivery. Workers return changes or findings, checks,
-and blockers.
+Delegate when independence, expertise, isolation of noisy investigation, or
+parallel work on separate boundaries earns the extra context and coordination.
+Check current claims and findings before assigning overlapping investigations.
+Give each worker a proportional packet with the objective, acceptance criteria,
+relevant contracts and evidence, scope or file ownership, and completion condition. Use read-only access where supported
+for non-writing work. Workers return relevant findings or changes, checks, and
+blockers with links. The owner orders shared mutations, assesses the combined
+diff, and owns delivery.
 
 Independent runners also check existing claims and open PRs before starting. Agree
 one integration owner for overlapping interfaces, shared manifests, or generated
@@ -775,9 +801,9 @@ checks when the result cannot change a decision.
    remote deletion. Without one, recheck immediately before scoped deletion;
    preserve uncertain/shared branches. Enable GitHub's normal merged-head deletion
    and resolve shared use before merge.
-7. Report cleanup separately from merge and acceptance. Refresh instructions/base
-   before selecting the next issue. A new conversation, repeated approval, or
-   duplicate full suite is not required solely to cross that boundary.
+7. Report cleanup separately from merge and acceptance. Refresh the base and
+   check for changes to applicable instructions before the next delivery. Reuse
+   current context and checks under their original scope.
 
 Never replace ownership checks with broad recursive deletion, `git reset --hard`,
 `git clean -fdx`, forced worktree removal, or indiscriminate cache pruning. Git
@@ -804,7 +830,9 @@ Use existing PRs, issues, review records, and CI timings when a workflow problem
 warrants revisiting the policy. Consider lead time, review latency and cost or token
 use, agent idle time, repeated work, defects caught before merge, regressions after
 merge, rework, integration failures, and accepted milestone progress where the
-records support those conclusions. Leave unmeasured effects uncertain and add
+records support those conclusions. Use native usage records when they are
+available and attributable to the work. Elapsed PR time includes work and waiting
+and cannot establish AI consumption. Leave unmeasured effects uncertain and add
 instrumentation only for a concrete, substantial need.
 
 ## Research behind the agent workflow

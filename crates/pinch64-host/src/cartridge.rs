@@ -156,8 +156,20 @@ impl CartridgeSession {
     pub fn reset(&mut self) {
         let save = self.save().map(Box::from);
         // The image booted once with this save layout, so it boots again.
+        self.cold_boot(save).expect("a booted image boots again");
+    }
+
+    /// Cold-boot the same image with `save` as the committed save bytes, as
+    /// inserting the cartridge with another save would; reset otherwise. A
+    /// `save` the declared board does not accept (another size, or none
+    /// declared) is refused and leaves the session unchanged.
+    pub fn reset_with_save(&mut self, save: Box<[u8]>) -> Result<(), CartridgeLoadError> {
+        self.cold_boot(Some(save))
+    }
+
+    fn cold_boot(&mut self, save: Option<Box<[u8]>>) -> Result<(), CartridgeLoadError> {
         let cartridge = CartridgeImage::from_bytes(self.image.clone()).expect("a loaded image");
-        self.machine = Self::start(cartridge, save).expect("a booted image boots again");
+        self.machine = Self::start(cartridge, save)?;
         self.halted = None;
         #[cfg(feature = "rdp")]
         if let Some(renderer) = self.renderer.as_mut() {
@@ -166,6 +178,7 @@ impl CartridgeSession {
                 self.halted = Some(Halt::Render(error));
             }
         }
+        Ok(())
     }
 
     /// Canonical SHA-256 of the cartridge, independent of the dump's byte order.

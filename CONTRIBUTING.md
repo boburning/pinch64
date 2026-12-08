@@ -9,9 +9,9 @@ Project #3 and the issues record what is implemented and what remains.
 Use [Issues](https://github.com/boburning/pinch64/issues) and
 [Project #3](https://github.com/users/boburning/projects/3) for priorities,
 dependencies, and current status. Check for an existing work package before
-creating another. Keep cohesive hardware/capability work together rather than
-opening a PR for each game. An issue should state its outcome, stable work-package
-ID, scope, dependencies, acceptance criteria, and evidence needed for closure.
+creating another. Follow the [work tracking and integration guide](docs/DEVELOPMENT.md#work-tracking-and-integration)
+for cohesive delivery. An issue should state its outcome, stable work-package ID,
+scope, dependencies, acceptance criteria, and evidence needed for closure.
 
 1. Read [AGENTS.md](AGENTS.md), the issue, and relevant
    [documentation](docs/README.md). Choose Ready work whose prerequisites are met.
