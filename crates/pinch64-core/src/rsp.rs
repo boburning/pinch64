@@ -285,17 +285,10 @@ impl Rsp {
             0 => {
                 let rd = ((word >> 11) & 31) as usize;
                 match word & 63 {
-                    0x08 if self.resume_pc.is_none()
-                        && word & 0x001f_ffc0 == 0
-                        && left & 3 == 0 =>
-                    {
+                    0x08 if self.resume_pc.is_none() && word & 0x001f_ffc0 == 0 => {
                         next_slot = Some(left as u16 & Self::PC_MASK);
                     }
-                    0x09 if self.resume_pc.is_none()
-                        && word & 0x001f_07c0 == 0
-                        && rd != rs
-                        && left & 3 == 0 =>
-                    {
+                    0x09 if self.resume_pc.is_none() && word & 0x001f_07c0 == 0 => {
                         next_slot = Some(left as u16 & Self::PC_MASK);
                         self.write_register(rd, u32::from(link_pc));
                     }

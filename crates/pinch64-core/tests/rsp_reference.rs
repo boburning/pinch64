@@ -339,6 +339,57 @@ fn rsp_calls_latch_jump_targets_and_expose_links_in_delay_slots() {
 }
 
 #[test]
+fn rsp_register_jumps_mask_target_bits_and_latch_an_aliased_source() {
+    // Pinned RSP JR/JALR hardware tests use an address with high and low
+    // bits outside the IMEM PC, including JALR with the same src and dst.
+    for (jump, target, slot, slot_result, result) in [
+        (0x0020_0008, 0xf026, 0x3401_0018, 0, 0x18), // JR, slot rewrites r1
+        (
+            0x0020_2809,
+            0xf027,
+            0xac05_0000,
+            0x10,
+            0xffff_ffff_ffff_f027,
+        ), // JALR r5,r1, slot stores r5
+        (0x0020_0809, 0xf024, 0xac01_0000, 0x10, 0x10), // JALR r1,r1
+    ] {
+        let mut words = [0x0000_000d; 11]; // unselected PCs break early
+        words[..4].copy_from_slice(&[0x3c01_ffff, 0x3421_0000 | target, jump, slot]);
+        words[9] = 0xac01_0004; // $024: sw r1, 4(zero)
+        let mut machine = load(&words);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(3),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: 3,
+            }),
+            "jump {jump:08x}",
+        );
+        let snapshot = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            assert_eq!(
+                machine.run_rsp(3),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: 3,
+                })
+            );
+            run_cpu(&mut machine, DONE);
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(3), Some(0x2c));
+            assert_eq!(cpu.register(4), Some(slot_result));
+            assert_eq!(cpu.register(5), Some(result));
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+        }
+    }
+}
+
+#[test]
 fn rsp_jump_and_link_wraps_the_return_address_at_the_end_of_imem() {
     let mut words = [0; 1024];
     words[..5].copy_from_slice(&[

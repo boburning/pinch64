@@ -1111,9 +1111,10 @@ the order of guest accesses through its run requests.
 
 The RSP executes J, JAL, JR and JALR with one delay slot and targets
 within IMEM. JAL and JALR expose the wrapped 12-bit return address in
-their delay slot. Register jumps sample the target before the delay
-slot. The profile covers aligned register targets and distinct source
-and destination registers for JALR. BEQ, BNE, BLEZ, BGTZ, BLTZ and BGEZ
+their delay slot. JR and JALR select target bits 11:2 before the slot.
+JALR samples its original source even when it is also the link
+destination, as in the [pinned RSP register-jump probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_jr_jalr.rs).
+BEQ, BNE, BLEZ, BGTZ, BLTZ and BGEZ
 use the same pending-slot state. BLTZAL and BGEZAL sample the sign before
 writing the wrapped return address to r31 on both paths, including when
 r31 is the source. Control transfers inside a pending delay slot remain
