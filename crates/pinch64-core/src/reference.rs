@@ -1068,11 +1068,27 @@ impl Machine {
         link: Option<usize>,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        let slot = self.delay_slot(target.0, unsupported)?;
+        let (link_address, flow) = if let Some(slot) = self.cpu.delay_slot
+            && self.cop0.is_some()
+            && slot.resume_pc.0 != self.cpu.pc.0.wrapping_add(4)
+        {
+            // The VR4300 discards an unconditional jump in a live slot,
+            // but a linking jump uses the already scheduled next PC plus four.
+            (
+                slot.resume_pc.0.wrapping_add(4),
+                InstructionFlow::Sequential,
+            )
+        } else {
+            let slot = self.delay_slot(target.0, unsupported)?;
+            (
+                self.cpu.pc.0.wrapping_add(8),
+                InstructionFlow::Delayed(slot),
+            )
+        };
         if let Some(register) = link {
-            self.write_register(register, self.cpu.pc.0.wrapping_add(8));
+            self.write_register(register, link_address);
         }
-        Ok(InstructionFlow::Delayed(slot))
+        Ok(flow)
     }
 
     fn delay_slot(
