@@ -1090,9 +1090,12 @@ until the next cold boot, instead of returning the no-error value. A data
 cache fill of a line that no chip answers fills with zeros, and a dirty
 line's writeback to such space is discarded. Both also count as
 unanswered accesses, including a writeback after the line's chip moved
-to another ID. Create Dirty Exclusive for such a line, instruction cache
-fills, reverse-endian accesses, instruction fetch, and accesses during
-MI Repeat or Upper mode stay uncovered and stop with an unsupported exit.
+to another ID. Cached accesses, including LL/SC and reverse-endian ones,
+use these lines like any other, and MI Upper does not gate them, as for
+answered RAM. Create Dirty Exclusive for such a line, instruction cache
+fills, instruction fetch, uncached reverse-endian accesses, uncached
+accesses during MI Upper, and any access during MI Repeat stay uncovered
+and stop with an unsupported exit.
 The reference always reads zero; the page's unverified report of stray
 nonzero reads in some regions is not modeled. The reference requires a selected range for a new PI, AI or SI
 transfer. Raw chip bytes and RI registers survive

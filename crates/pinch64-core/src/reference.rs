@@ -1983,7 +1983,9 @@ impl Machine {
             .line(address, physical, &mut self.ram, layout)
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
         if unanswered {
-            // Only the RI chip map leaves an access unanswered.
+            // `line` borrows the cache, so record through the RI field rather
+            // than `record_unacknowledged`. Only the RI chip map leaves an
+            // access unanswered.
             self.ri
                 .as_mut()
                 .expect("an RI chip map")

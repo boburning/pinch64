@@ -552,7 +552,18 @@ mod tests {
             0x3c0e_a470, // t6 = RI registers
             0x8dc2_0008, // lw v0, RI_CURRENT_LOAD
         ];
-        for program in [&fill[..], &writeback] {
+        // The same moved-chip line written back by eviction on a fill from
+        // chip 2, by Create Dirty Exclusive there, or by Index Writeback.
+        let moved = &writeback[..6];
+        let ri_read = &writeback[7..];
+        let chip_2 = 0x3c0c_8020; // t4 = cached chip ID 2, same cache index
+        let victims = [
+            [chip_2, 0x8d84_0080], // lw a0 fills from chip 2
+            [chip_2, 0xbd8d_0080], // cache Create Dirty Exclusive D
+            [chip_2, 0xbd21_0080], // cache Index Writeback Invalidate D
+        ]
+        .map(|victim| [moved, &victim, ri_read].concat());
+        for program in [&fill[..], &writeback, &victims[0], &victims[1], &victims[2]] {
             let mut machine = handoff_with_probe(program);
             let length = program.len() as u64;
             assert_eq!(
