@@ -28,9 +28,13 @@
 //! the modeled work has already finished. FLUSH is a status flag set and cleared by
 //! its write bits; what it does to a transfer is not qualified, so a write that
 //! would start, extend or leave unfetched a transfer while FLUSH is set stops as
-//! unsupported. Reading DPC_CURRENT or DPC_STATUS while FREEZE holds an unfetched
-//! transfer also stops: hardware may fetch ahead of execution there, and how far
-//! is not qualified. Counter reads, writes to DPC_CURRENT or the counters,
+//! unsupported. While FREEZE holds an unfetched transfer, hardware may fetch ahead
+//! of execution, and how far is not qualified. Reading DPC_CURRENT or DPC_STATUS
+//! there stops, and so do writes whose outcome depends on that progress: a START
+//! while an END waits behind the held transfer, an incremental END below the held
+//! end, and an XBUS change. CBUF_READY also reads 1 before any transfer; the pinned
+//! cases show it only from a transfer's start on, so that value is extrapolated
+//! (as in ares). Counter reads, writes to DPC_CURRENT or the counters,
 //! simultaneous set/clear requests, and an END below CURRENT (incremental) or below
 //! START (new transfer) have no qualified behavior and stop as unsupported
 //! accesses. Counter clears are accepted without a visible effect.
@@ -266,9 +270,14 @@ impl Dpc {
     ) -> bool {
         let mut cursor = self.cursor;
         let (mut xbus, mut freeze, mut flush) = (self.xbus, self.freeze, self.flush);
+        // FREEZE holds a transfer whose fetch-ahead is not qualified: a write whose
+        // outcome depends on how far hardware fetched stops.
+        let held = freeze && cursor.current < cursor.run_end;
         match register {
-            // A START written while one is pending is ignored.
-            0x00 if cursor.start_pending => return true,
+            // A START written while one is pending is ignored. With an END pending
+            // behind a held transfer, hardware may already have started that
+            // transfer and so latch this START instead.
+            0x00 if cursor.start_pending => return !cursor.end_pending,
             0x00 => {
                 cursor.start = value & ADDRESS_MASK;
                 cursor.start_pending = true;
@@ -277,7 +286,7 @@ impl Dpc {
                 cursor.end = value & ADDRESS_MASK;
                 if !cursor.start_pending {
                     // Shrinking an incremental transfer below CURRENT is undocumented.
-                    if cursor.end < cursor.current {
+                    if cursor.end < cursor.current || held && cursor.end < cursor.run_end {
                         return false;
                     }
                     cursor.run_end = cursor.end;
@@ -308,6 +317,10 @@ impl Dpc {
                         (false, false) => {}
                     }
                 }
+                // The held commands may already come from the old source.
+                if held && xbus != self.xbus {
+                    return false;
+                }
             }
             _ => return false,
         }
@@ -326,7 +339,8 @@ impl Dpc {
         // What FLUSH does to a transfer is not qualified.
         let starts = self.cursor.start_pending && !cursor.start_pending;
         if flush
-            && (starts || !data.is_empty() || cursor.current < cursor.run_end || cursor.end_pending)
+            // END_PENDING implies an unfetched transfer, so it needs no clause.
+            && (starts || !data.is_empty() || cursor.current < cursor.run_end)
         {
             return false;
         }

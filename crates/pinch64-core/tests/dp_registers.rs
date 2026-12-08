@@ -332,6 +332,69 @@ fn current_and_status_reads_stop_while_freeze_holds_unfetched_commands() {
 }
 
 #[test]
+fn writes_that_depend_on_frozen_fetch_progress_stop_before_effects() {
+    // How far hardware fetches a held transfer is not qualified, so writes whose
+    // outcome depends on it stop.
+    let held = |p: &mut Program| {
+        p.commands(T0, 0x1000, &[SET_FILL_COLOR, SET_FILL_COLOR]);
+        p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+        p.store(T1, 0x00, 0x1000);
+        p.store(T1, 0x04, 0x1010);
+    };
+    // A START while a second transfer waits: latched if the held one was fetched.
+    let mut third_start = Program::new();
+    held(&mut third_start);
+    third_start.store(T1, 0x00, 0x2000);
+    third_start.store(T1, 0x04, 0x2008);
+    third_start.store(T1, 0x00, 0x3000);
+    assert_unsupported_store(&third_start, 0xffff_ffff_a410_0000);
+
+    // Shrinking the held end may fall below a fetched-ahead CURRENT.
+    let mut shrink = Program::new();
+    held(&mut shrink);
+    shrink.store(T1, 0x04, 0x1008);
+    assert_unsupported_store(&shrink, 0xffff_ffff_a410_0004);
+
+    // The held commands may already come from the old source.
+    let mut source = Program::new();
+    held(&mut source);
+    source.store(T1, 0x0c, 1 << 1); // SET_XBUS
+    assert_unsupported_store(&source, 0xffff_ffff_a410_000c);
+}
+
+#[test]
+fn flush_is_part_of_the_state_and_leaves_reset() {
+    // One program stores a DPC_STATUS value the host seeds in RDRAM, so the two
+    // machines differ only in the DPC once the seed is reset.
+    let mut p = Program::new();
+    let value = p.lw(T0, 0x100);
+    p.sw(u32::from(value), 0x0c, T1);
+    p.li(u32::from(value), 0); // the seed must not stay in a register either
+    let run_with = |seed: u8| {
+        let mut machine = p.unrendered_machine();
+        machine
+            .record_test_write(PhysicalAddress(0x103), seed)
+            .unwrap();
+        retire_all(&mut machine, &p);
+        machine
+            .record_test_write(PhysicalAddress(0x103), 0)
+            .unwrap();
+        machine
+    };
+    let mut flushed = run_with(1 << 5); // SET_FLUSH
+    let mut idle = run_with(0);
+    assert_ne!(flushed.state_digest(), idle.state_digest());
+    // Beside FREEZE, which already leaves reset, FLUSH still changes the digest.
+    let frozen = run_with(1 << 3);
+    assert_ne!(
+        run_with(1 << 5 | 1 << 3).state_digest(),
+        frozen.state_digest()
+    );
+    assert!(!flushed.set_rdp_output(RdpOutput::Host), "FLUSH left reset");
+    assert!(idle.set_rdp_output(RdpOutput::Host));
+}
+
+#[test]
 fn a_start_written_while_one_is_pending_is_ignored() {
     // nemu64-test StartIsValidFlag, run with START 0x1238 and 0 under FREEZE.
     for start in [0x1238, 0] {
