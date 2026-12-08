@@ -890,6 +890,11 @@ storage for a later cold launch. Device registers and pending operations
 start in their cold state. The caller owns any file I/O. See the
 [homebrew save declaration](https://n64brew.dev/wiki/ROM_Header?oldid=5943).
 
+The production IPL3 EEPROM cases copy controller reply bytes into the
+last EEPROM block. They restore while programming is pending, then import
+the committed record into a new cold machine. The restarted guest reads
+the saved reply and skips polling the controller and programming the block.
+
 A matching cartridge contributes the PI Domain 1 timing fields from its
 header. The core copies the authenticated IPL3 bytes to SP DMEM at offset
 `0x40` and starts CPU execution at `0xFFFFFFFFA4000040`. Status starts
