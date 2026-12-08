@@ -484,8 +484,8 @@ indexed instruction bytes and ignores reserved fields. Index Invalidate
 and Hit Invalidate retain the tag and bytes while clearing validity.
 Index tag operations translate as loads, select the virtual index
 without comparing physical tags, and accept cacheable operands.
-Other instruction-cache PState values and D-cache tag operations remain
-uncovered. See NEC §5.4.8 and CACHE instructions, the
+Other instruction-cache PState values remain uncovered. See NEC §5.4.8
+and CACHE instructions, the
 [pinned COP0 tag probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs)
 and the [pinned I-cache tag probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/icache_cache.rs).
 
@@ -502,13 +502,27 @@ invalidates either a dirty or clean valid line. A direct uncached
 operand also selects the index. The pinned Nemu index probe shows
 that a clean line leaves a newer RAM value intact, even though the
 NEC CACHE table describes a writeback for every valid line.
+Data-cache Index Load Tag uses the translated virtual index and exposes
+the stored physical tag in bits 27:8. Valid clean and dirty lines both
+read PState 11. Invalid lines read 00. Index Store Tag accepts PState 00
+for initialization, installs the specified physical tag and clears
+validity without writing RAM or fetching a replacement line. These tag
+operations require cacheable operands. Valid stores and Create Dirty
+Exclusive remain uncovered. NEC's clean/dirty rules for those
+operations differ from the pinned ares and Gopher64 interpreters, which
+retain the previous dirty latch for Index Store Tag and do not set it
+on a cache miss for Create Dirty Exclusive. The pinned Nemu readback
+tests observe validity, which cannot distinguish the hidden dirty latch.
+
 Uncached access and physical inspection see RAM, including writes from
 eviction or cache maintenance. Two virtual indices can cache independent
 copies of one physical line. Their writebacks still use the same physical
 address, as in the pinned CacheLineIndexPtagConflict probe. Additional
 CACHE operations and physical cache transfer timing remain uncovered. See NEC §11.2–5, the CACHE operation table,
-the [pinned D-cache visibility probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/dcache_cache.rs)
-and the [pinned mapped-alias probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/dcache.rs).
+the [pinned D-cache visibility probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/dcache_cache.rs),
+the [pinned mapped-alias probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/dcache.rs),
+[ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
+and [Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs).
 
 LL and LLD on cacheable RDRAM load through the data cache, latch LLBit,
 and write physical bits 31:4 to LLAddr. LL sign-extends the loaded word.
@@ -551,7 +565,7 @@ their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and
 §6.4.8 and the [pinned exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v14` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v15` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC and ErrorEPC
 (u64 each), Count offset (u32), Compare (u32), WatchLo (u32),
 WatchHi (one byte), HI (u64) and LO
@@ -567,11 +581,11 @@ and FCSR (BE u32). Config and LLAddr (BE u32 each) follow, then LLBit
 contributes a Valid byte, its physical tag (BE u32), and 32 guest-order
 bytes. The reference includes invalid instruction lines because the
 guest can inspect their tag or make their bytes visible by updating
-their state. The data cache follows in index order with a Valid byte per
-line. A valid data line contributes a Dirty byte, its physical tag
-(BE u32), and its 16 guest-order bytes. Invalid data-cache tags and data
-are omitted under the currently covered operations. An unallocated
-cache encodes like 512 reset lines.
+their state. Each data-cache line follows in index order with a Valid
+byte and a physical tag (BE u32), including for invalid lines. A valid
+data line contributes a Dirty byte and its 16 guest-order bytes. The
+covered D-cache operations cannot expose payload or dirty bits in an
+invalid data line. An unallocated cache encodes like 512 reset lines.
 Snapshots preserve both caches and every register, including unused odd
 registers under the FR-clear view.
 
@@ -786,7 +800,7 @@ NEC U10504EJ7V0UM00 §6.3.6, and
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask, mutable SP local memory, scalar and vector state, SP status and semaphore, and any
 pending branch. The fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v26` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v27` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
