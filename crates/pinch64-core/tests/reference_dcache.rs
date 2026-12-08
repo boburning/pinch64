@@ -152,7 +152,7 @@ fn hit_writeback_and_invalidation_distinguish_dirty_clean_and_mismatched_lines()
         0xad0b_0000, // sw t3, 0(t0)
         0xbd59_0000, // cache Hit_Write_Back_D, 0(t2) (miss)
         0x8d22_0000, // lw v0, 0(t1)
-        0xbd19_0001, // cache Hit_Write_Back_D, 1(t0) (hit, byte offset)
+        0xbd19_0004, // cache Hit_Write_Back_D, 4(t0) (hit inside the line)
         0x8d23_0000, // lw v1, 0(t1)
         0x340b_ccdd, // ori t3, zero, $ccdd
         0xad2b_0000, // sw t3, 0(t1) (uncached patch)
@@ -302,7 +302,7 @@ fn dcache_index_tags_report_validity_and_initialize_without_a_writeback() {
     // and select the same index even though their physical tags differ.
     let before = [
         0x8d02_0000, // lw v0, 0(t0), install a clean line
-        0xbd45_0003, // cache Index_Load_Tag_D, 3(t2), same virtual index
+        0xbd45_0004, // cache Index_Load_Tag_D, 4(t2), same virtual index
         0,
         0x4004_e000, // mfc0 a0, TagLo, valid PFN 2
         0x340b_7788, // ori t3, zero, $7788

@@ -196,7 +196,8 @@ addressing, big-endian memory, BEV and ERL clear, and uncached KSEG0
 window. Guest code at physical `0x180` is the general exception handler
 at `0xFFFFFFFF80000180`. This preparation supplies test RAM directly.
 
-An alignment exception updates BadVAddr and ExcCode without retiring or
+An alignment exception updates BadVAddr and ExcCode, clears Cause.CE
+as in the pinned address-error cases, and stops before retiring or
 committing the faulting instruction. Entry sets EXL and consumes any pending
 delay slot. EPC records the branch PC when BD is set. A nested entry preserves
 EPC and BD. `AddressErrorDelivered` returns at the vector before handler
@@ -568,9 +569,13 @@ and Table 5-6. A cacheable instruction fetch
 in RDRAM uses the direct-mapped 16 KiB instruction cache. Its 32-byte lines
 are virtually indexed by bits 13:5 and physically tagged by bits 31:12.
 Uncached writes update RAM without changing an already cached line.
-CACHE Index Invalidate and Hit Invalidate translate the address as a
-load and use the virtual index. Hit Invalidate also compares the physical
-tag. CACHE Fill I reads an entire RDRAM line and installs it immediately.
+Modeled CACHE operations require word alignment and translate the operand
+as a load. A misaligned operand takes AdEL before translation or cache
+effects, using the normal BadVAddr, Context, XContext and EPC/BD rules.
+See the [pinned CACHE address-error cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/address_error_exception/mod.rs#L437-L554).
+Index Invalidate and Hit Invalidate use the virtual index. Hit Invalidate
+also compares the physical tag. CACHE Fill I reads an entire RDRAM line
+and installs it immediately.
 Hit Write Back I writes the full matching valid instruction line to RAM.
 A miss leaves RAM unchanged. An uncovered cache operation stops before
 changing a cache line. Cache fills for uncovered instructions or

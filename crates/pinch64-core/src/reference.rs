@@ -325,7 +325,7 @@ impl Machine {
                 ) =>
             {
                 let TranslatedAddress { physical, cached } =
-                    self.access_address(address, 1, Access::Load)?;
+                    self.access_address(address, 4, Access::Load)?;
                 if self.mi_repeat_active() && matches!(rt, 1 | 0x0d | 0x14 | 0x15 | 0x18 | 0x19) {
                     return Err(unsupported);
                 }
