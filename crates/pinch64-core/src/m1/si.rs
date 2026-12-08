@@ -32,19 +32,19 @@ pub(crate) struct Si {
     interrupt: bool,
     controller: ControllerState,
     sampled_at: Option<GuestTime>,
-    eeprom: Option<Box<Eeprom>>,
+    eeprom: Option<Eeprom>,
 }
 
 impl Si {
-    pub(crate) fn with_eeprom(contents: [u8; 512]) -> Self {
+    pub(crate) fn with_eeprom(contents: Box<[u8]>) -> Self {
         Self {
-            eeprom: Some(Box::new(Eeprom::new(contents))),
+            eeprom: Some(Eeprom::new(contents)),
             ..Self::default()
         }
     }
 
-    pub(crate) fn eeprom_contents(&self) -> Option<&[u8; 512]> {
-        self.eeprom.as_ref().map(|eeprom| eeprom.contents())
+    pub(crate) fn eeprom_contents(&self) -> Option<&[u8]> {
+        self.eeprom.as_ref().map(Eeprom::contents)
     }
 
     pub(crate) fn register(address: PhysicalAddress) -> Option<u32> {

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::GuestTime;
+use crate::{
+    GuestTime,
+    cartridge::{EEPROM_4K_BYTES, EEPROM_16K_BYTES},
+};
 use std::ops::Range;
 
 use super::PIF_BYTES;
 
 const BLOCK_BYTES: usize = 8;
-const BLOCKS: u8 = 64;
 const WRITE_TICKS: u64 = (crate::m1::CPU_HZ * 6 / 1_000) as u64;
 
 #[derive(Clone)]
@@ -18,19 +20,20 @@ struct Write {
 
 #[derive(Clone)]
 pub(super) struct Eeprom {
-    bytes: [u8; 512],
+    bytes: Box<[u8]>,
     pending: Option<Write>,
 }
 
 impl Eeprom {
-    pub(super) fn new(bytes: [u8; 512]) -> Self {
+    pub(super) fn new(bytes: Box<[u8]>) -> Self {
+        debug_assert!(matches!(bytes.len(), EEPROM_4K_BYTES | EEPROM_16K_BYTES));
         Self {
             bytes,
             pending: None,
         }
     }
 
-    pub(super) fn contents(&self) -> &[u8; 512] {
+    pub(super) fn contents(&self) -> &[u8] {
         &self.bytes
     }
 
@@ -63,9 +66,16 @@ impl Eeprom {
     pub(super) fn exchange(&mut self, packet: &mut [u8], time: GuestTime) -> bool {
         let busy = if self.pending.is_some() { 0x80 } else { 0 };
         match packet[2] {
-            0x00 | 0xff => packet[3..6].copy_from_slice(&[0x00, 0x80, busy]),
+            0x00 | 0xff => {
+                let id = if self.bytes.len() == EEPROM_16K_BYTES {
+                    0xc0
+                } else {
+                    0x80
+                };
+                packet[3..6].copy_from_slice(&[0x00, id, busy]);
+            }
             0x04 => {
-                let block = packet[3] % BLOCKS;
+                let block = self.block(packet[3]);
                 if busy == 0 {
                     packet[4..].copy_from_slice(&self.bytes[Self::range(block)]);
                 } else {
@@ -79,7 +89,7 @@ impl Eeprom {
                     };
                     self.pending = Some(Write {
                         due: GuestTime::from_retired(due),
-                        block: packet[3] % BLOCKS,
+                        block: self.block(packet[3]),
                         bytes: packet[4..12].try_into().expect("EEPROM write block"),
                     });
                 }
@@ -98,13 +108,19 @@ impl Eeprom {
     }
 
     pub(super) fn encode(&self, output: &mut Vec<u8>) {
-        output.extend(self.bytes);
+        output.push(u8::from(self.bytes.len() == EEPROM_16K_BYTES));
+        output.extend_from_slice(&self.bytes);
         output.push(u8::from(self.pending.is_some()));
         if let Some(write) = &self.pending {
             output.extend(write.due.retired().to_be_bytes());
             output.push(write.block);
             output.extend(write.bytes);
         }
+    }
+
+    fn block(&self, address: u8) -> u8 {
+        let address_mask = (self.bytes.len() / BLOCK_BYTES - 1) as u8;
+        address & address_mask
     }
 
     fn range(block: u8) -> Range<usize> {

@@ -17,25 +17,27 @@ fn authenticated_ipl3_profiles_pick_up_eeprom_from_each_image_byte_order() {
         ),
         (Machine::start_pal_7101_ipl3, 0),
     ] {
-        for unit in [1, 2, 4] {
-            let mut bytes = LIBDRAGON.to_vec();
-            // The known IPL3 payload remains identical after writing the
-            // ED marker and save declaration before the authenticated area.
-            bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, 0x10]);
-            for chunk in bytes.chunks_exact_mut(unit) {
-                chunk.reverse();
+        for (save, size) in [(0x10, 512), (0x20, 2048)] {
+            for unit in [1, 2, 4] {
+                let mut bytes = LIBDRAGON.to_vec();
+                // The save declaration precedes the authenticated IPL3 area.
+                bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, save]);
+                for chunk in bytes.chunks_exact_mut(unit) {
+                    chunk.reverse();
+                }
+                let image = CartridgeImage::from_bytes(bytes).unwrap();
+                let mut machine = start(image).unwrap();
+                let cpu = machine.observe_cpu();
+                assert_eq!(cpu.pc, IPL3_ENTRY);
+                assert_eq!(cpu.time.retired(), 0);
+                assert_eq!(cpu.register(20), Some(tv));
+                let blank = vec![0xff; size];
+                assert_eq!(machine.cartridge_eeprom_bytes(), Some(blank.as_slice()));
+                let snapshot = machine.snapshot();
+                machine = Machine::new(VirtualAddress(0));
+                machine.restore(&snapshot);
+                assert_eq!(machine.cartridge_eeprom_bytes(), Some(blank.as_slice()));
             }
-            let image = CartridgeImage::from_bytes(bytes).unwrap();
-            let mut machine = start(image).unwrap();
-            let cpu = machine.observe_cpu();
-            assert_eq!(cpu.pc, IPL3_ENTRY);
-            assert_eq!(cpu.time.retired(), 0);
-            assert_eq!(cpu.register(20), Some(tv));
-            assert_eq!(machine.cartridge_eeprom(), Some(&[0xff; 512]));
-            let snapshot = machine.snapshot();
-            machine = Machine::new(VirtualAddress(0));
-            machine.restore(&snapshot);
-            assert_eq!(machine.cartridge_eeprom(), Some(&[0xff; 512]));
         }
     }
 }
