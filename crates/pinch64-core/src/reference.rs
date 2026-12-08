@@ -1229,6 +1229,10 @@ impl Machine {
         Err(ExecutionExit::UnsupportedAddress { address, access })
     }
 
+    fn has_cartridge_register_window(&self, physical: PhysicalAddress) -> bool {
+        self.cartridge.is_some() && matches!(physical.0 >> 20, 0x43 | 0x45..=0x48)
+    }
+
     fn write_word(&mut self, address: VirtualAddress, value: u32) -> Result<(), ExecutionExit> {
         let access = Access::Store;
         let mapped = self.data_address(address, 4, access)?;
@@ -1236,6 +1240,16 @@ impl Machine {
         if cached || Self::ram_range(self.ram.len(), physical, 4).is_some() {
             return self.write_ram_bytes(address, mapped, &value.to_be_bytes());
         }
+        self.write_uncached_word(address, physical, value)
+    }
+
+    fn write_uncached_word(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        value: u32,
+    ) -> Result<(), ExecutionExit> {
+        let access = Access::Store;
         if let (Some(mi), Some(ri)) = (self.mi.as_mut(), self.ri.as_mut())
             && ri.write_broadcast_delay(physical, value, mi.repeat_length())
         {
@@ -1377,8 +1391,12 @@ impl Machine {
                     .expect("aligned PI lane"));
             }
         }
-        if matches!(WIDTH, 1 | 2) && !mapped.cached && Si::is_pif_address(mapped.physical) {
-            // SI returns an aligned word, including for byte and halfword loads.
+        if matches!(WIDTH, 1 | 2)
+            && !mapped.cached
+            && (Si::is_pif_address(mapped.physical)
+                || self.has_cartridge_register_window(mapped.physical))
+        {
+            // SI and on-chip registers return an aligned word.
             let aligned = PhysicalAddress(mapped.physical.0 & !3);
             let bytes = self
                 .read_uncached_word(address, aligned, Access::Load)?
@@ -1386,7 +1404,7 @@ impl Machine {
             let lane = (mapped.physical.0 & 3) as usize;
             return Ok(bytes[lane..lane + WIDTH]
                 .try_into()
-                .expect("aligned SI lane"));
+                .expect("aligned RCP word lane"));
         }
         Ok(self
             .read_ram_bytes(address, mapped, WIDTH)?
@@ -1423,16 +1441,14 @@ impl Machine {
         let mapped = self.data_address(address, WIDTH, Access::Store)?;
         if matches!(WIDTH, 1 | 2)
             && !mapped.cached
-            && Si::is_pif_address(mapped.physical)
-            && let Some(si) = &mut self.cartridge_si
+            && ((Si::is_pif_address(mapped.physical) && self.cartridge_si.is_some())
+                || self.has_cartridge_register_window(mapped.physical))
         {
             let aligned = PhysicalAddress(mapped.physical.0 & !3);
             let lane = (mapped.physical.0 & 3) as usize;
-            // SysAD shifts the full source into its lane. SI writes the whole word.
+            // SysAD shifts the full low GPR word into its lane.
             let word = (value as u32) << (8 * (4 - WIDTH - lane));
-            if si.write_pif_word(aligned, word, self.cpu.time) {
-                return Ok(());
-            }
+            return self.write_uncached_word(address, aligned, word);
         }
         self.write_ram_bytes(address, mapped, &value.to_be_bytes()[8 - WIDTH..])
     }

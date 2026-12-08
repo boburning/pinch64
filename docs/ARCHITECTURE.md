@@ -1190,6 +1190,15 @@ applying array changes at issue. The reference publishes on completion.
 PIO addresses outside the covered modes, wrapped bursts, other chip
 variants, retail board selection and physical PI I/O timing remain open.
 
+In the cartridge profile, uncached byte and halfword accesses to supported
+MI, AI, PI, RI and SI register words use the on-chip RCP lane rules. A
+load extracts its big-endian lane from an aligned word. A store shifts
+the low 32 bits of the source into its lane and presents the resulting
+full word to the device. Register validation, side effects and nominal
+deadlines use the established word path. See the
+[physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763#Physical_Memory_Map_accesses)
+and [pinned ares RCP mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp).
+
 Aligned CPU word loads of MI_VERSION return the common console revision value
 `0x02020102` at physical `0x04300004`. MI_INTERRUPT at `0x04300008`
 reports the PI completion source in bit 4. MI_MASK at `0x0430000c`
@@ -1201,8 +1210,8 @@ while masked. When enabled it drives the RCP interrupt in COP0 Cause.IP2
 at the next guest boundary. The same level feeds the CPU exception check
 and Cause reads. A guest clears the PI source with PI_STATUS bit 1,
 including while servicing the interrupt. The MI mask is initialized to
-zero. The cartridge profile also connects SI. Writes to the source register
-and nonword MI accesses remain outside this profile.
+zero. The cartridge profile also connects SI. The source register is
+read-only.
 See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753),
 the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763),
 NEC U10504EJ7V0UM00 §6.3.6, and

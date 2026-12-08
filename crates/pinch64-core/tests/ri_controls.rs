@@ -131,10 +131,11 @@ fn current_load_latches_the_configured_source_and_ignores_store_data() {
 }
 
 #[test]
-fn uncovered_current_load_readback_and_narrow_ri_reads_exit_before_effects() {
+fn uncovered_current_load_readback_exits_before_effects() {
     for (word, offset, access) in [
         (0x8d02_0008, 8, Access::Load),  // lw v0, RI_CURRENT_LOAD(t0)
-        (0x9102_000c, 12, Access::Load), // lbu v0, RI_SELECT(t0)
+        (0x9102_000b, 11, Access::Load), // lbu v0, low byte of RI_CURRENT_LOAD
+        (0xdd02_0008, 8, Access::Load),  // ld v0, unqualified RI access width
     ] {
         let mut machine = load(&[0x3c08_a470, word]);
         assert_eq!(run(&mut machine, 1).retired, 1);

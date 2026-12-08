@@ -98,10 +98,123 @@ fn programs_both_pi_domains_and_restores_mirrored_registers() {
 }
 
 #[test]
+fn narrow_rcp_register_access_uses_aligned_words_and_full_shifted_stores() {
+    // N64brew Memory Map rev. 5763. RCP reads an aligned word and
+    // accepts the entire shifted low GPR word when storing a narrow value.
+    let program = [
+        0x3c08_a460, // lui t0, $a460 (PI)
+        0x3c09_1234, // lui t1, $1234
+        0x3529_5678, // ori t1, t1, $5678
+        0xa109_0003, // sb t1, 3(t0), PI_DRAM_ADDR receives $12345678
+        0x8d04_0000, // lw a0, PI_DRAM_ADDR (24-bit/even field)
+        0xa109_0001, // sb t1, 1(t0), PI_DRAM_ADDR receives $56780000
+        0x9105_0001, // lbu a1, lane 1 of PI_DRAM_ADDR
+        0xa509_0002, // sh t1, 2(t0), PI_DRAM_ADDR receives $12345678
+        0x8506_0002, // lh a2, low halfword of PI_DRAM_ADDR
+        0x3409_00e9, // ori t1, zero, $e9
+        0xa109_0017, // sb t1, $17(t0), PI_BSD_DOM1_LAT
+        0x8107_0017, // lb a3, latency as a signed byte
+        0x9510_0016, // lhu s0, latency as an unsigned halfword
+        0x3c0c_a430, // lui t4, $a430 (MI)
+        0x9591_0004, // lhu s1, high halfword of MI_VERSION
+        0x9192_0007, // lbu s2, low byte of MI_VERSION
+        0x3409_0200, // ori t1, zero, $200 (set PI interrupt mask)
+        0xa589_000e, // sh t1, low halfword of MI_INTR_MASK
+        0x9193_000f, // lbu s3, MI_INTR_MASK low byte
+        0x3c0c_a470, // lui t4, $a470 (RI)
+        0x3409_00aa, // ori t1, zero, $aa
+        0xa189_000f, // sb t1, RI_SELECT low byte
+        0x8194_000f, // lb s4, RI_SELECT as a signed byte
+        0x3c0c_a450, // lui t4, $a450 (AI)
+        0x3409_0001, // ori t1, zero, 1
+        0xa189_000b, // sb t1, AI_CONTROL low byte (enable)
+        0x9195_000c, // lbu s5, AI_STATUS high byte
+    ];
+    let mut machine = load(&program);
+    assert_eq!(
+        run(
+            &mut machine,
+            Some(4 * program.len() as u64),
+            program.len() as u64
+        ),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: program.len() as u64,
+        }
+    );
+    let cpu = machine.observe_cpu();
+    for (register, expected) in [
+        (4, 0x345678),
+        (5, 0x78),
+        (6, 0x5678),
+        (7, 0xffff_ffff_ffff_ffe9),
+        (16, 0xe9),
+        (17, 0x0202),
+        (18, 0x02),
+        (19, 0x10),
+        (20, 0xffff_ffff_ffff_ffaa),
+        (21, 0x02),
+    ] {
+        assert_eq!(cpu.register(register), Some(expected), "r{register}");
+    }
+}
+
+#[test]
+fn narrow_register_writes_start_and_acknowledge_guest_pi_and_si_dma() {
+    let program = [
+        0x3c08_a460, // lui t0, $a460 (PI)
+        0x3409_0200, // ori t1, zero, $200
+        0xad09_0000, // sw t1, PI_DRAM_ADDR
+        0x3c09_1000, // lui t1, $1000
+        0x3529_1000, // ori t1, t1, $1000, source is this program
+        0xad09_0004, // sw t1, PI_CART_ADDR
+        0x3409_0007, // ori t1, zero, 7
+        0xa509_000e, // sh t1, PI_WR_LEN low halfword
+        0x9102_0013, // poll: lbu v0, PI_STATUS low byte
+        0x3049_0008, // andi t1, v0, 8
+        0x1120_fffd, // beq t1, zero, poll
+        0,
+        0x3c0a_a430, // lui t2, $a430 (MI)
+        0x9150_000b, // lbu s0, MI_INTR low byte
+        0x3409_0002, // ori t1, zero, 2
+        0xa109_0013, // sb t1, PI_STATUS low byte (acknowledge)
+        0x9151_000b, // lbu s1, MI_INTR
+        0x3c08_a480, // lui t0, $a480 (SI)
+        0x3409_0300, // ori t1, zero, $300
+        0xad09_0000, // sw t1, SI_DRAM_ADDR
+        0x3c09_1fc0, // lui t1, $1fc0
+        0x3529_07c0, // ori t1, t1, $07c0
+        0xad09_0010, // sw t1, SI_PIF_ADDR_WR64B (raw zero frame)
+        0x9112_001b, // lbu s2, SI_STATUS low byte while pending
+        0x9513_001a, // lhu s3, SI_STATUS low halfword after completion
+        0x9154_000b, // lbu s4, MI_INTR
+        0xa500_001a, // sh zero, SI_STATUS low halfword (acknowledge)
+        0x9155_000b, // lbu s5, MI_INTR
+    ];
+    let mut machine = load(&program);
+    assert_eq!(
+        run(&mut machine, Some(4 * program.len() as u64), 600).exit,
+        ExecutionExit::ReachedPc
+    );
+    let cpu = machine.observe_cpu();
+    for (register, expected) in [
+        (2, 8),
+        (16, 0x10),
+        (17, 0),
+        (18, 1),
+        (19, 0x1000),
+        (20, 2),
+        (21, 0),
+    ] {
+        assert_eq!(cpu.register(register), Some(expected), "r{register}");
+    }
+}
+
+#[test]
 fn unsupported_pi_source_and_cpu_narrow_access_preserve_state() {
     for (word, offset, access) in [
         (0xad00_000c, 0x0c, Access::Store), // sw zero, PI_WR_LEN, no cartridge source programmed
-        (0x9102_0014, 0x14, Access::Load),  // lbu v0, PI_BSD_DOM1_LAT
+        (0x9102_0037, 0x37, Access::Load),  // lbu v0, uncovered PI register lane
     ] {
         let mut machine = load(&[0x3c08_a460, word]);
         assert_eq!(run(&mut machine, None, 1).retired, 1);
