@@ -563,29 +563,34 @@ fn tiny_sums_follow_guest_flush_rules_and_invalid_uses_guest_nan() {
 
 #[test]
 fn arithmetic_fpe_replaces_cause_and_keeps_the_aliased_destination() {
-    for (instruction, operands, control, cause) in [
-        (0x4602_0080, [0x3f80_0000, 0x3380_0000], 0x80, 0x1000), // enabled Inexact
-        (0x4602_0080, [0x7f7f_ffff, 0x7380_0000], 0x201, 0x5000), // directed enabled Overflow
-        (0x4602_0081, [0x0080_0001, 0x0080_0000], 0, 0x2_0000),  // FS clear
+    for (instruction, operands, control, cause, masked_flags) in [
+        (0x4602_0080, [0x3f80_0000, 0x3380_0000], 0x80, 0x1000, 0), // enabled Inexact
+        (0x4602_0080, [0x7f7f_ffff, 0x7380_0000], 0x201, 0x5000, 0x04), // only Overflow enabled
+        (0x4602_0080, [0x7f7f_ffff, 0x7380_0000], 0x081, 0x5000, 0x10), // only Inexact enabled
+        (0x4602_0080, [0x7f7f_ffff, 0x7380_0000], 0x281, 0x5000, 0), // both enabled
+        (0x4602_0081, [0x0080_0001, 0x0080_0000], 0, 0x2_0000, 0),  // FS clear
         (
             0x4602_0081,
             [0x0080_0001, 0x0080_0000],
             0x0100_0100,
             0x2_0000,
+            0,
         ), // Underflow enabled
         (
             0x4622_0081,
             [0x0010_0000_0000_0001, 0x0010_0000_0000_0000],
             0x0100_0080,
-            0x2_0000, // Inexact enabled, even with FS set
+            0x2_0000,
+            0, // Inexact enabled, even with FS set
         ),
         (
             0x4622_0080,
             [0x7ff8_0000_0000_0001, 0x7ff0_0000_0000_0001],
             0x800,
-            0x2_0000, // low-leading NaN takes E before Invalid
+            0x2_0000,
+            0, // low-leading NaN takes E before Invalid
         ),
-        (0x4602_0080, [0x7fc0_0001, 1], 0x0100_0800, 0x2_0000), // subnormal also takes E
+        (0x4602_0080, [0x7fc0_0001, 1], 0x0100_0800, 0x2_0000, 0), // subnormal also takes E
     ] {
         let words = sign_program(instruction, 0x0080_0040 | control);
         let mut machine = load(&words, operands);
@@ -606,7 +611,7 @@ fn arithmetic_fpe_replaces_cause_and_keeps_the_aliased_destination() {
         let handled = machine.observe_cpu();
         assert_eq!(
             handled.register(5),
-            Some(u64::from(0x0080_0040 | control | cause))
+            Some(u64::from(0x0080_0040 | control | cause | masked_flags))
         );
         assert_eq!(handled.register(6), Some(0x3c));
         assert_eq!(handled.register(7), Some(cpu.pc.0));

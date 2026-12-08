@@ -316,8 +316,9 @@ other computations. For FR clear, fs uses its even alias and ft and fd
 name their exact raw registers. Single results clear the high word.
 Either unimplemented operand takes E before a masked or enabled
 Invalid is evaluated. An Invalid result uses the guest default NaN
-when the exception is masked. The result and its sticky flags commit
-only when an exception is masked. The condition bit is preserved.
+when the exception is masked. Any enabled cause prevents the result
+write. Each masked cause adds its sticky flag, including when another
+cause delivers FPE. The condition bit is preserved.
 
 A tiny result with FS clear or Underflow or Inexact enabled takes E.
 With FS set and both enables clear, the reference flushes the result

@@ -293,12 +293,10 @@ impl Cop1 {
     }
 
     fn signal_flags(&mut self, flags: u32) -> bool {
+        let enables = (self.fcsr >> 7) & Self::ENABLE_MASK;
         self.fcsr |= flags << 12;
-        if self.fcsr & (flags << 7) != 0 {
-            return true;
-        }
-        self.fcsr |= flags << 2;
-        false
+        self.fcsr |= (flags & !enables) << 2;
+        flags & enables != 0
     }
 
     fn ordered_rank(bits: u64, sign: u64) -> i64 {
