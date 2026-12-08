@@ -447,6 +447,15 @@ repository change.
 - Two first drafts failed where they encoded an undocumented or conflicting
   claim; the fixtures were narrowed and the questions are listed below. The
   failures show that the comparisons detect output differences.
+- Guest-submission fixtures (`tests/guest_submission.rs`, a dev-dependency on
+  `pinch64-core`) run a cartridge test program that points DPC_START and
+  DPC_END at a recorded command list. They feed the machine's command capture to
+  the renderer unchanged, and require the FILL rectangle's inclusive edges and
+  alternating halves in the renderer's RDRAM. A second fixture frames one
+  command per opcode, padded to `command_doublewords`; the machine's framing
+  must reproduce exactly those 64 commands. Both tables derive from the same
+  N64brew page, so that check shows agreement between the two framers, not
+  hardware behavior.
 
 **Reused upstream facilities.** Evaluated by building upstream `1cecd04` with its
 own CMake and submodules (Granite `cf71dee71fb00110749a9a3fcbd87b0297e49b6a`,
@@ -492,9 +501,11 @@ standalone subset Pinch64 compiles.
 
 **Open gaps for M2-05.**
 
-- *Machine integration.* `pinch64-core` has no DP command registers, XBUS/DMEM
-  command source, MI DP interrupt or RDP completion event. Its RAM is in guest
-  byte order, while upstream addresses RDRAM as little-endian 32-bit words
+- *Machine integration.* `pinch64-core` frames guest commands through its DPC
+  registers and raises the MI DP interrupt at SYNC_FULL (#269), but no session
+  renders that capture yet, and RDP output does not reach the machine's RDRAM
+  ([proposal](https://github.com/boburning/pinch64/issues/30#issuecomment-7522159511)).
+  The machine's RAM is in guest byte order, while upstream addresses RDRAM as little-endian 32-bit words
   (guest byte `a` at host byte `a ^ 3`; the crate builds only for little-endian
   hosts). Zero-copy import needs
   a canonical word layout or an explicit copy at synchronization points; the
