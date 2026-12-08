@@ -8,7 +8,9 @@ For dependency or infrastructure changes, explain the concrete need, existing
 capability inspected, selected approach, work removed or made safer, and affected
 ownership/compatibility boundary. Identify consequential features/native inputs,
 retained patches with their removal conditions, and superseded paths removed.
-Keep this proportional to the change; see [the dependency workflow](https://github.com/boburning/pinch64/blob/main/docs/DEPENDENCIES.md#agent-workflow).
+For updates, add the relevant upstream references, integrity and compatibility
+findings, and any material opportunity deferred. Keep the evidence proportional
+under the [dependency maintenance policy](https://github.com/boburning/pinch64/blob/main/docs/DEPENDENCIES.md#updates-and-verification).
 
 For a material tradeoff, identify the protected contract, credible baseline,
 measured benefit/costs or remaining uncertainty, decision, and fallback or

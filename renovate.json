@@ -1,7 +1,15 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", "customManagers:githubActionsVersions"],
-  "enabledManagers": ["cargo", "rust-toolchain", "github-actions", "git-submodules", "custom.regex"],
+  "enabledManagers": [
+    "cargo",
+    "rust-toolchain",
+    "github-actions",
+    "git-submodules",
+    "gradle",
+    "gradle-wrapper",
+    "custom.regex"
+  ],
   "git-submodules": {
     "enabled": true
   },
@@ -21,17 +29,45 @@
     "enabled": true,
     "automerge": false
   },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update each pinned CI release archive's tag and SHA-256 together.",
+      "managerFilePatterns": [".github/workflows/ci.yml"],
+      "matchStrings": [
+        "# renovate: release-asset=(?<depName>[^\\s]+)\\s+[A-Z_]+_VERSION: \"(?<currentValue>[^\\s\"]+)\"\\s+[A-Z_]+_LINUX_X64_SHA256: (?<currentDigest>[a-f0-9]{64})\\b"
+      ],
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver-coerced"
+    }
+  ],
   "packageRules": [
     {
-      "groupName": "GitHub Actions",
       "matchManagers": ["github-actions"],
       "pinDigests": true
     },
     {
-      "description": "The CI Renovate validator releases daily; update it monthly to a release at least three days old.",
+      "description": "Allow timestamped releases to age before proposing ordinary updates.",
+      "matchDatasources": ["crate", "npm", "github-tags", "github-release-attachments", "github-runners", "rust-version", "gradle-version", "maven"],
+      "minimumReleaseAge": "3 days",
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "The SDL Rust wrapper and its explicitly pinned native binding must agree.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["sdl3", "sdl3-sys"],
+      "groupName": "SDL Rust bindings"
+    },
+    {
+      "description": "Keep the app's AndroidX Lifecycle modules on the same release.",
+      "matchManagers": ["gradle"],
+      "matchPackageNames": ["androidx.lifecycle:lifecycle-runtime-ktx", "androidx.lifecycle:lifecycle-viewmodel-ktx"],
+      "groupName": "AndroidX Lifecycle"
+    },
+    {
+      "description": "Limit routine updates of the fast-releasing CI Renovate validator to once a month.",
       "matchManagers": ["custom.regex"],
       "matchDepNames": ["renovate"],
-      "minimumReleaseAge": "3 days",
       "schedule": ["before 6am on the first day of the month"]
     }
   ]
