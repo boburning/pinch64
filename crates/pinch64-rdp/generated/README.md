@@ -8,7 +8,11 @@ It was produced by Granite's `slangmosh` at
 (`parallel-rdp/shaders/slangmosh.json`, `--strip -O --namespace RDP`). Its
 SHA-256 is `16d1f6c503980077dbbe5baadcaa18659a7cd6e60e56fffa6d490a467a47bf60`.
 The inputs are paraLLEl-RDP's GLSL shaders (MIT, Copyright (c) 2020 Themaister)
-and Granite's shader include files (MIT, Copyright (c) Hans-Kristian Arntzen).
+and Granite's shader include files (MIT, Copyright (c) 2017-2023 Hans-Kristian
+Arntzen). Their notices accompany the bank in
+[LICENSE-parallel-rdp](LICENSE-parallel-rdp) and
+[LICENSE-Granite](LICENSE-Granite), copied from the export's `LICENSE` and
+Granite's `LICENSE` at the revisions above.
 The reproduction steps and the reason this file replaces the export's own bank
 are in [docs/DEPENDENCIES.md](../../../docs/DEPENDENCIES.md#parallel-rdp-integration).
 Regenerate it whenever the paraLLEl-RDP pin changes.

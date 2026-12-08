@@ -353,10 +353,13 @@ commit when pinned). The submodule is unpatched.
   ```
 
   This used CMake 4.2.3 and GCC 15.2.0; the SPIR-V comes from Granite's pinned
-  glslang and SPIRV-Tools, not from the host compiler.
+  glslang and SPIRV-Tools, not from the host compiler. The hash has been
+  reproduced on that one host only; another host's reproduction is unverified.
 - **Licenses.** paraLLEl-RDP and the Granite subset (`vulkan/`, `util/`) are MIT;
   volk is MIT (notice at the end of `volk.h`); the Khronos headers are
-  Apache-2.0. Notices stay in the submodule files. A redistributed binary must
+  Apache-2.0. Notices stay in the submodule files, except for the committed
+  shader bank: its paraLLEl-RDP and Granite MIT notices sit beside it in
+  `crates/pinch64-rdp/generated/`. A redistributed binary must
   carry these notices; packaging (M5-05) owns that.
 - **Build.** `cc` compiles C++17 (C for volk), with upstream warnings suppressed
   and `VK_USE_PLATFORM_WIN32_KHR` on Windows as `config.mk` specifies. Linux
@@ -416,8 +419,7 @@ repository change.
   fixture failed: after NOP 0x01 host access did not complete. FILL fixtures
   check inclusive rectangle edges, alternating 16-bit fill halves, fractional
   upper-left rounding, scissor upper-left clipping, every pixel of the
-  framebuffer plus
-  guard rows, host RDRAM writes ordered between two command batches, and
+  framebuffer plus guard rows, host RDRAM writes ordered between two command batches, and
   rejection of a truncated command before submission. VI
   fixtures scan a 640×200 RGBA5551 window in REPLICATE mode, a FILL drawn into
   the scanned framebuffer, and a steady TYPE 0 frame. Expectations come from
@@ -469,9 +471,13 @@ standalone subset Pinch64 compiles.
   images. That build defines `PARALLEL_RDP_SHADER_DIR` and compiles the GLSL at
   run time through Granite's shader manager. It therefore did not execute the
   baked bank that Pinch64 compiles in. Both come from the same GLSL and Granite
-  revision, but the runtime path does not apply the bank's `--strip -O`
-  options. The run qualifies upstream's sources on this device, not Pinch64's
-  SPIR-V or behavior.
+  revision at the same optimization level (Granite's default
+  `GRANITE_SHADER_COMPILER_OPTIMIZE`), but the runtime path keeps the debug
+  information that the bank's `--strip` removes, so its SPIR-V still differs.
+  The run qualifies upstream's sources on this device, not Pinch64's SPIR-V or
+  behavior. The regenerated bank also differs from the export's previous bank
+  in executed SPIR-V, not only in header layout: the export's modules kept debug
+  names and their sizes differ. The change is qualified by the Pinch64 fixtures.
 
 - `rdp-validate-dump` and `rdp-replayer` replay the upstream dump format, which
   records RDRAM and hidden-RDRAM updates, RDP commands, VI register writes, frame

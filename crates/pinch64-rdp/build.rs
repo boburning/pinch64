@@ -30,8 +30,9 @@ fn main() {
             config.display()
         )
     });
-    // Cargo scans a directory recursively, covering headers, the shader bank, COMMIT
-    // and sources added to the wildcard directory by a pin update.
+    // Cargo scans a directory recursively, covering headers, COMMIT and sources
+    // added to the wildcard directory by a pin update. The compiled shader bank
+    // is the committed one below, not the export's.
     println!("cargo:rerun-if-changed={}", upstream.display());
     println!("cargo:rerun-if-changed=generated/slangmosh.hpp");
     println!("cargo:rerun-if-changed=native/shim.cpp");
