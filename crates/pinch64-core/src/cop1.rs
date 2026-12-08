@@ -142,6 +142,12 @@ impl Cop1 {
     const FCSR_WRITABLE: u32 = 0x0183_ffff;
     const ENABLE_MASK: u32 = 0x1f;
     const UNIMPLEMENTED_CAUSE: u32 = 1 << 17;
+    const ROUNDING_MODES: [Round; 4] = [
+        Round::NearestTiesToEven,
+        Round::TowardZero,
+        Round::TowardPositive,
+        Round::TowardNegative,
+    ];
     const CONDITION: u32 = 1 << 23;
     const CAUSES: u32 = 0x3f << 12;
     const FLUSH: u32 = 1 << 24;
@@ -273,6 +279,64 @@ impl Cop1 {
         false
     }
 
+    /// Convert a floating-point operand to a signed word or long.
+    pub(crate) fn convert_to_fixed(
+        &mut self,
+        destination: usize,
+        source: usize,
+        full: bool,
+        single: bool,
+        function: u32,
+    ) -> bool {
+        let long = matches!(function, 0x08..=0x0b | 0x25);
+        let round = if function >= 0x24 {
+            self.rounding_mode()
+        } else {
+            Self::ROUNDING_MODES[(function & 3) as usize]
+        };
+        let format = FloatFormat::for_width(single);
+        let bits = format.bits(self.read_doubleword(source, full));
+        let magnitude = bits & !format.sign;
+        let limit = match (single, long) {
+            (true, false) => 0x4f00_0000,            // +2^31 as binary32
+            (false, false) => 0x41e0_0000_0000_0000, // +2^31 as binary64
+            (true, true) => 0x5a00_0000,             // +2^53 as binary32
+            (false, true) => 0x4340_0000_0000_0000,  // +2^53 as binary64
+        };
+        self.fcsr &= !Self::CAUSES;
+        // The word source range includes the negative endpoint. The long
+        // range excludes both endpoints, including the representable -2^53.
+        // Infinity and either guest NaN have magnitudes above these bounds.
+        if format.is_subnormal(bits)
+            || magnitude > limit
+            || (magnitude == limit && (long || bits == magnitude))
+        {
+            self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
+            return true;
+        }
+        let width = if long { 64 } else { 32 };
+        let result = if single {
+            Single::from_bits(u128::from(bits)).to_i128_r(width, round, &mut false)
+        } else {
+            Double::from_bits(u128::from(bits)).to_i128_r(width, round, &mut false)
+        };
+        // Rounding can still put an in-range word source outside the result range.
+        if result.status.contains(Status::INVALID_OP) {
+            self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
+            return true;
+        }
+        if result.status.contains(Status::INEXACT) && self.signal_flags(Self::INEXACT) {
+            return true;
+        }
+        // A word result replaces the entire raw destination and clears its high word.
+        self.registers[destination] = if long {
+            result.value as u64
+        } else {
+            u64::from(result.value as u32)
+        };
+        false
+    }
+
     /// Execute an arithmetic operation with guest rounding and exceptions.
     pub(crate) fn binary_operation(
         &mut self,
@@ -291,12 +355,7 @@ impl Cop1 {
             self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
             return true;
         }
-        let round = [
-            Round::NearestTiesToEven,
-            Round::TowardZero,
-            Round::TowardPositive,
-            Round::TowardNegative,
-        ][(self.fcsr & 3) as usize];
+        let round = self.rounding_mode();
         let mut sum = if format.is_nan(left) || format.is_nan(right) {
             Status::INVALID_OP.and(format.default_nan())
         } else if single {
@@ -335,6 +394,10 @@ impl Cop1 {
         }
         self.registers[destination] = sum.value;
         false
+    }
+
+    fn rounding_mode(&self) -> Round {
+        Self::ROUNDING_MODES[(self.fcsr & 3) as usize]
     }
 
     fn signal_flags(&mut self, flags: u32) -> bool {

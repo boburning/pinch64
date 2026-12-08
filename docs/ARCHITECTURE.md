@@ -331,6 +331,23 @@ is signed infinity. The numerical helper owns no guest state. See the
 NEC VR4300 instruction definitions and §7.2.4, §8.2.4–6, and the
 [pinned arithmetic cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
 
+CVT, ROUND, TRUNC, CEIL and FLOOR convert S/D operands to signed W/L.
+CVT obeys FCSR.RM. The four explicit rounding opcodes use nearest-even,
+toward zero, toward positive and toward negative, respectively. The
+word source range includes −2^31 and excludes +2^31. Rounding must
+also fit the signed word result. Long conversion requires a source
+strictly between −2^53 and +2^53. A subnormal, infinity, NaN or
+out-of-range conversion takes E. Fractional conversions in range
+record Inexact. An enabled exception preserves the full destination.
+A word result clears its high word. With FR clear, the source uses the
+even alias and the destination uses its exact raw register.
+See NEC Table 8-2, the conversion instruction restrictions and the
+[pinned Nemu conversion cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
+The source range check also follows the
+[pinned ares cross-check](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-fpu.cpp#L369-L411).
+The fractional boundary just below −2^31 has no discriminating
+hardware fixture in those Nemu cases.
+
 Big-endian LWL/LWR, LDL/LDR, SWL/SWR and SDL/SDR merge the selected byte
 lanes of canonical RAM and the register. LWL and complete LWR sign-extend
 the new word. Partial LWR preserves the upper 32 register bits, consistent

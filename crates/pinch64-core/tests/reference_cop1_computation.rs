@@ -447,7 +447,7 @@ fn add_and_sub_round_under_each_guest_mode() {
     for (instruction, operands, answers) in cases {
         for (rm, answer) in answers.into_iter().enumerate() {
             let initial_fcsr = 0x0080_4040 | rm as u32; // C, sticky Invalid, stale Overflow cause
-            let machine = run_binary(instruction, operands, initial_fcsr);
+            let machine = run_result(instruction, operands, initial_fcsr);
             let cpu = machine.observe_cpu();
             assert_eq!(
                 cpu.register(9),
@@ -463,7 +463,7 @@ fn add_and_sub_round_under_each_guest_mode() {
     }
 }
 
-fn run_binary(instruction: u32, operands: [u64; 2], fcsr: u32) -> Machine {
+fn run_result(instruction: u32, operands: [u64; 2], fcsr: u32) -> Machine {
     let words = result_program(instruction, fcsr);
     let mut machine = load(&words, operands);
     let stop = VirtualAddress(ENTRY + 4 * words.len() as u64);
@@ -506,7 +506,7 @@ fn directed_finite_saturation_distinguishes_inexact_and_overflow() {
         ),
     ];
     for (instruction, operands, expected, status) in cases {
-        let machine = run_binary(instruction, operands, 1);
+        let machine = run_result(instruction, operands, 1);
         let cpu = machine.observe_cpu();
         assert_eq!(cpu.register(9), Some(expected), "operands {operands:016x?}");
         assert_eq!(
@@ -540,7 +540,7 @@ fn tiny_sums_follow_guest_flush_rules_and_invalid_uses_guest_nan() {
         ),
     ] {
         for (rm, expected) in outcomes.into_iter().enumerate() {
-            let machine = run_binary(instruction, operands, 0x0100_0000 | rm as u32);
+            let machine = run_result(instruction, operands, 0x0100_0000 | rm as u32);
             let cpu = machine.observe_cpu();
             assert_eq!(cpu.register(9), Some(expected));
             assert_eq!(cpu.register(5), Some(0x0100_300c | rm as u64));
@@ -555,7 +555,7 @@ fn tiny_sums_follow_guest_flush_rules_and_invalid_uses_guest_nan() {
             0x7ff7_ffff_ffff_ffff,
         ),
     ] {
-        let machine = run_binary(instruction, operands, 0);
+        let machine = run_result(instruction, operands, 0);
         assert_eq!(machine.observe_cpu().register(9), Some(nan));
         assert_eq!(machine.observe_cpu().register(5), Some(0x0001_0040));
     }
@@ -753,7 +753,7 @@ fn mul_div_set_the_guest_flags_for_signed_zero_and_all_range_boundaries() {
         ),
     ];
     for (instruction, operands, control, result, fcsr) in cases {
-        let machine = run_binary(instruction, operands, control);
+        let machine = run_result(instruction, operands, control);
         let cpu = machine.observe_cpu();
         assert_eq!(
             cpu.register(9),
@@ -812,4 +812,173 @@ fn mul_div_exceptions_preserve_the_operand_aliased_as_destination() {
         assert_eq!(handled.register(7), Some(cpu.pc.0));
         assert_eq!(handled.register(9), Some(operands[1]));
     }
+}
+
+#[test]
+fn fixed_point_conversions_obey_current_and_opcode_selected_rounding() {
+    // NEC CVT/ROUND/TRUNC/CEIL/FLOOR and pinned nemu64-test ConvertToW/L.
+    // Four expected signed values are ordered by the FCSR rounding-mode bits.
+    for (single, double, rounded) in [
+        (2.5f32, 2.5f64, [2, 2, 3, 2]),
+        (-3.5f32, -3.5f64, [-4, -3, -3, -4]),
+    ] {
+        for (format, bits) in [
+            (0x4600_0080, u64::from(single.to_bits())),
+            (0x4620_0080, double.to_bits()),
+        ] {
+            for (cvt, fixed, word) in [(0x24, 0x0c, true), (0x25, 0x08, false)] {
+                let expected_bits = |value: i64| {
+                    if word {
+                        u64::from(value as u32)
+                    } else {
+                        value as u64
+                    }
+                };
+                for (mode, value) in rounded.into_iter().enumerate() {
+                    // Condition, stale Overflow cause, and sticky Invalid.
+                    let control = 0x0080_4040 | mode as u32;
+                    let converted =
+                        run_result(format | cvt, [bits, 0x1122_3344_5566_7788], control);
+                    let fixed_mode = (mode as u32 + 1) & 3;
+                    let rounded_explicitly = run_result(
+                        format | fixed | mode as u32,
+                        [bits, 0x1122_3344_5566_7788],
+                        0x0080_4040 | fixed_mode,
+                    );
+                    for (machine, rm) in
+                        [(converted, mode as u32), (rounded_explicitly, fixed_mode)]
+                    {
+                        let cpu = machine.observe_cpu();
+                        assert_eq!(cpu.register(9), Some(expected_bits(value)));
+                        assert_eq!(cpu.register(5), Some(u64::from(0x0080_1044 | rm)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn fixed_point_conversion_range_checks_distinguish_word_and_long() {
+    for (instruction, input, rm, result, inexact) in [
+        (0x4620_00a4, 2147483647.4f64.to_bits(), 0, 0x7fff_ffff, true),
+        (
+            0x4620_00a4,
+            (-2147483648f64).to_bits(),
+            0,
+            0x8000_0000,
+            false,
+        ),
+        (0x4620_00a4, (-0.0f64).to_bits(), 3, 0, false),
+        (
+            0x4620_00a5,
+            9007199254740991f64.to_bits(),
+            0,
+            0x001f_ffff_ffff_ffff,
+            false,
+        ),
+        (
+            0x4620_00a5,
+            (-9007199254740991f64).to_bits(),
+            0,
+            0xffe0_0000_0000_0001,
+            false,
+        ),
+        (0x4600_00a5, 0x59ff_ffff, 0, 9007198717870080, false),
+    ] {
+        let machine = run_result(instruction, [input, u64::MAX], rm);
+        let cpu = machine.observe_cpu();
+        assert_eq!(
+            cpu.register(9),
+            Some(result),
+            "word {instruction:08x}, input {input:016x}"
+        );
+        assert_eq!(
+            cpu.register(5),
+            Some(u64::from(rm | (u32::from(inexact) * 0x1004)))
+        );
+    }
+}
+
+#[test]
+fn fixed_point_conversion_exceptions_preserve_raw_destination_in_delay_slot() {
+    let prior_destination = 0x1122_3344_5566_7788;
+    const E: u32 = 0x2_0000;
+    for (instruction, input, control, cause) in [
+        (0x4600_00a4, 0x4020_0000, 0x80, 0x1000), // CVT.W.S +2.5, enabled Inexact
+        (0x4600_0088, 0xc060_0000, 0x80, 0x1000), // ROUND.L.S -3.5, enabled Inexact
+        (0x4620_00a4, 2147483647.4f64.to_bits(), 2, E), // Rounds to +2^31
+        (0x4620_00a4, (-2147483649f64).to_bits(), 1, E),
+        (0x4620_00a5, 9007199254740992f64.to_bits(), 0, E), // +2^53
+        (0x4620_00a5, (-9007199254740992f64).to_bits(), 0, E), // -2^53
+        (0x4600_008f, 0x7f80_0000, 0, E),                   // FLOOR.W.S infinity
+        (0x4600_00a5, 0x7fc0_0001, 0x800, E),               // signaling NaN, Invalid enabled
+        (0x4620_00a4, 0x7ff0_0000_0000_0001, 0, E),         // quiet NaN
+        (0x4600_0089, 1, 0x0100_0000, E),                   // subnormal, FS set
+    ] {
+        let fcsr = 0x0080_4040 | control;
+        let mut words = result_program(instruction, fcsr);
+        let slot = words.len() - 3;
+        words.insert(slot, 0x1000_0001); // beq zero, zero, +1
+        let branch_pc = ENTRY + 4 * slot as u64;
+        let mut machine = load(&words, [input, prior_destination]);
+        assert_eq!(
+            run(&mut machine, None, slot as u64 + 1).retired,
+            slot as u64 + 1
+        );
+        let before = machine.observe_cpu();
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::FloatingPointExceptionDelivered,
+                retired: 0
+            },
+            "word {instruction:08x}, input {input:016x}",
+        );
+        let delivered = machine.observe_cpu();
+        assert_eq!(delivered.pc, VECTOR);
+        assert_eq!(delivered.time, before.time);
+        assert_eq!(delivered.registers(), before.registers());
+        assert_eq!(run(&mut machine, None, 4).retired, 4);
+        let handler = machine.observe_cpu();
+        assert_eq!(
+            handler.register(5),
+            Some(u64::from(0x0080_0040 | control | cause))
+        );
+        assert_eq!(handler.register(6), Some(0xffff_ffff_8000_003c));
+        assert_eq!(handler.register(7), Some(branch_pc));
+        assert_eq!(handler.register(9), Some(prior_destination));
+    }
+}
+
+#[test]
+fn fr_clear_fixed_point_conversion_reads_even_source_and_writes_exact_destination() {
+    // Pinned nemu64-test HalfModeWithOddRegisters seeds different raw source
+    // registers, converts in FR-clear mode, then observes the exact destination.
+    let words = [
+        PREPARE.as_slice(),
+        &[
+            0x44a2_0800, // dmtc1 v0, f1
+            0x44a2_1000, // dmtc1 v0, f2
+            0x44a2_1800, // dmtc1 v0, f3
+            0x3c04_2000, // lui a0, $2000 (CU1, FR clear)
+            0x4084_6000, // mtc0 a0, Status
+            0,
+            0,
+            0x4600_08e4, // cvt.w.s f3, f1 (reads low word of f0)
+            0x3c04_2400, // lui a0, $2400 (CU1 and FR)
+            0x4084_6000, // mtc0 a0, Status
+            0,
+            0,
+            0x4429_1000, // dmfc1 t1, f2
+            0x442a_1800, // dmfc1 t2, f3
+        ],
+    ]
+    .concat();
+    let untouched = 0x1122_3344_4170_0000;
+    let mut machine = load(&words, [0x8765_4321_bf80_0000, untouched]);
+    let result = run(&mut machine, None, words.len() as u64);
+    assert_eq!(result.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(machine.observe_cpu().register(9), Some(untouched));
+    assert_eq!(machine.observe_cpu().register(10), Some(0xffff_ffff));
 }
