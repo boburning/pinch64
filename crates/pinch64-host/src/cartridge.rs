@@ -227,8 +227,10 @@ impl CartridgeSession {
     /// created, the session halts with the error until the next reset.
     pub fn reset(&mut self) {
         let save = self.save().map(Box::from);
+        let pak = self.pak_copy();
         // The image booted once with this save layout, so it boots again.
-        self.cold_boot(save).expect("a booted image boots again");
+        self.cold_boot(save, pak)
+            .expect("a booted image boots again");
     }
 
     /// Cold-boot the same image with `save` as the committed save bytes, as inserting
@@ -236,12 +238,31 @@ impl CartridgeSession {
     /// keeps its contents. A `save` the declared board does not accept (another size,
     /// or none declared) is refused and leaves the session unchanged.
     pub fn reset_with_save(&mut self, save: Box<[u8]>) -> Result<(), CartridgeLoadError> {
-        self.cold_boot(Some(save))
+        let pak = self.pak_copy();
+        self.cold_boot(Some(save), pak)
     }
 
-    fn cold_boot(&mut self, save: Option<Box<[u8]>>) -> Result<(), CartridgeLoadError> {
+    /// Cold-boot the same image with the committed save and a Controller Pak
+    /// holding `pak` in port 1, as plugging another Pak in before power-on
+    /// would; a session without a Pak gains one, and keeps it across resets.
+    pub fn reset_with_controller_pak(&mut self, pak: ControllerPak) {
+        let save = self.save().map(Box::from);
+        // The image booted once with this save layout, and a Pak never
+        // changes whether it boots.
+        self.cold_boot(save, Some(pak))
+            .expect("a booted image boots again");
+    }
+
+    fn pak_copy(&self) -> Option<ControllerPak> {
+        self.controller_pak().map(|pak| Box::new(*pak))
+    }
+
+    fn cold_boot(
+        &mut self,
+        save: Option<Box<[u8]>>,
+        pak: Option<ControllerPak>,
+    ) -> Result<(), CartridgeLoadError> {
         let cartridge = CartridgeImage::from_bytes(self.image.clone()).expect("a loaded image");
-        let pak = self.controller_pak().map(|pak| Box::new(*pak));
         self.machine = Self::start(cartridge, save, self.hardware, pak)?;
         self.halted = None;
         #[cfg(feature = "rdp")]

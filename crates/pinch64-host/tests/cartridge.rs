@@ -904,3 +904,39 @@ fn without_a_controller_pak_nothing_is_stored() {
     session.reset();
     assert_eq!(session.controller_pak(), None);
 }
+
+#[test]
+fn reset_with_controller_pak_inserts_those_contents() {
+    let guest = Guest::default().write_sram().pak_counter().video().idle();
+    let mut session = guest.boot();
+    assert_eq!(session.controller_pak(), None);
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    let save = session.save().unwrap().to_vec();
+    let mut loaded = Box::new([0; CONTROLLER_PAK_BYTES]);
+    loaded[PAK_COUNTER] = 41;
+    session.reset_with_controller_pak(loaded.clone());
+    assert_eq!(retired(&session), 0);
+    assert_eq!(session.save(), Some(save.as_slice()));
+    let booted = CartridgeSession::boot_with_controller_pak(
+        guest.image(),
+        Some(save.into()),
+        LaunchHardware::default(),
+        loaded,
+    )
+    .unwrap();
+    assert_eq!(
+        booted.machine().state_digest(),
+        session.machine().state_digest()
+    );
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    assert_eq!(pak_byte(&session), Some(42));
+    // Another Pak replaces it.
+    session.reset_with_controller_pak(Box::new([0; CONTROLLER_PAK_BYTES]));
+    assert_eq!(pak_byte(&session), Some(0));
+}
