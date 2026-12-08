@@ -37,7 +37,10 @@ use pinch64_core::{AudioBatch, VideoError, VideoFrame};
 use crate::retro::{self, RetroPad};
 use crate::save::{self, SaveMemory};
 use crate::sys;
-use pinch64_host::{self as host, CartridgeField, CartridgeSession, FieldOutcome, Session};
+use pinch64_host::{
+    self as host, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession, FieldOutcome,
+    LaunchHardware, Session,
+};
 
 #[derive(Clone, Copy)]
 struct Callbacks {
@@ -94,6 +97,7 @@ impl Cartridge {
         if let Some(blank) = session.save() {
             save_memory.publish(blank);
         }
+        save_memory.publish_pak(session.controller_pak().expect("controller 1 holds a Pak"));
         Self {
             session,
             save_memory,
@@ -101,28 +105,37 @@ impl Cartridge {
         }
     }
 
-    /// Before the first run, cold-boot again with a save the frontend loaded
-    /// into save memory; nothing has run yet, so this is the boot it would
-    /// have been with that save inserted.
+    /// Before the first run, cold-boot again with a save and a Controller Pak
+    /// the frontend loaded into save memory; nothing has run yet, so this is
+    /// the boot it would have been with them inserted.
     fn start(&mut self) {
         if std::mem::replace(&mut self.started, true) {
             return;
         }
-        let Some(loaded) = self.save_memory.board() else {
-            return;
-        };
-        if self.session.save() != Some(loaded.as_slice()) {
+        if let Some(loaded) = self.save_memory.board()
+            && self.session.save() != Some(loaded.as_slice())
+        {
             self.session
                 .reset_with_save(loaded.into_boxed_slice())
                 .expect("save memory holds the declared board's size");
         }
+        let pak = self.save_memory.pak();
+        if self.session.controller_pak() != Some(&*pak) {
+            self.session.reset_with_controller_pak(pak);
+        }
     }
 
-    /// Store the committed save in save memory, for the frontend to persist.
+    /// Store the committed save and Controller Pak in save memory, for the
+    /// frontend to persist.
     fn publish_save(&mut self) {
         if let Some(save) = self.session.save() {
             self.save_memory.publish(save);
         }
+        let pak = self
+            .session
+            .controller_pak()
+            .expect("controller 1 holds a Pak");
+        self.save_memory.publish_pak(pak);
     }
 }
 
@@ -833,9 +846,16 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     // call (module contract).
     let path = (!game.path.is_null()).then(|| unsafe { CStr::from_ptr(game.path) });
     let content = if is_cartridge(path, program) {
-        CartridgeSession::boot(program.to_vec(), None)
-            .map(|session| Content::Cartridge(Box::new(Cartridge::new(session))))
-            .map_err(|error| format!("the cartridge was not loaded: {error}"))
+        // Controller 1 holds a new, unformatted Pak until the frontend loads
+        // a save file (`save` module).
+        CartridgeSession::boot_with_controller_pak(
+            program.to_vec(),
+            None,
+            LaunchHardware::default(),
+            Box::new([0; CONTROLLER_PAK_BYTES]),
+        )
+        .map(|session| Content::Cartridge(Box::new(Cartridge::new(session))))
+        .map_err(|error| format!("the cartridge was not loaded: {error}"))
     } else {
         Session::load(program)
             .map(|session| Content::Program(Box::new(session)))

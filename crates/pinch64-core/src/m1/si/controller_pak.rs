@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-pub(crate) const CONTROLLER_PAK_BYTES: usize = 32 * 1024;
+/// Bytes of Controller Pak memory: 32 KiB of battery-backed SRAM.
+pub const CONTROLLER_PAK_BYTES: usize = 32 * 1024;
 const BLOCK_BYTES: usize = 32;
 const ADDRESS_MASK: u16 = !0x1f;
 const DATA_START: usize = 5;

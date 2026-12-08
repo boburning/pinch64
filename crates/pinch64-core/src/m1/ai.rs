@@ -112,8 +112,17 @@ impl Ai {
             }
             0x10 => {
                 let rate = (value & 0x3fff) as u16;
-                if self.transfer.is_some() && (self.cartridge.is_none() || rate != self.dac_rate) {
-                    return false;
+                if let Some(dma) = &self.transfer {
+                    let Some(fifo) = &self.cartridge else {
+                        return false;
+                    };
+                    // An unstarted nonempty buffer takes its phase from the
+                    // initial enable. A zero-length entry already has a deadline.
+                    if rate != self.dac_rate
+                        && (self.enabled || fifo.paused || dma.next_address == dma.end)
+                    {
+                        return false;
+                    }
                 }
                 self.dac_rate = rate;
             }

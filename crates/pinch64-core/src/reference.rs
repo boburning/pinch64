@@ -610,14 +610,15 @@ impl Machine {
                 return self.execute_tlb_operation(operation, unsupported);
             }
             return match operation {
-                0x4200_0010 => Ok(Self::reserved_instruction(instruction)), // obsolete RFE
+                Cop0::RFE => Ok(Self::reserved_instruction(instruction)),
                 Cop0::ERET => self.execute_exception_return(unsupported),
                 _ => Ok(InstructionFlow::Sequential),
             };
         }
+        if Cop0::control_nop(instruction) {
+            return Ok(InstructionFlow::Sequential);
+        }
         match (instruction >> 21) & 31 {
-            2 | 6 if instruction & 0x7ff == 0 => return Ok(InstructionFlow::Sequential), // CFC0/CTC0
-            8 if rt <= 3 => return Ok(InstructionFlow::Sequential), // BC0 selector family
             3 | 7 | 9..=15 => return Ok(Self::reserved_instruction(instruction)),
             _ => {}
         }

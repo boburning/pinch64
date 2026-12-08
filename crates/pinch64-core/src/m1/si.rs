@@ -5,7 +5,7 @@ mod eeprom;
 mod joybus;
 
 use crate::{GuestTime, PhysicalAddress, ri::RdramMap};
-pub(crate) use controller_pak::CONTROLLER_PAK_BYTES;
+pub use controller_pak::CONTROLLER_PAK_BYTES;
 use controller_pak::ControllerPak;
 use eeprom::Eeprom;
 

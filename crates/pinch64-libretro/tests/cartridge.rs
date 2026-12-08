@@ -14,7 +14,9 @@
 //! (`libretro/libretro_memory.h` at `8623e490`): EEPROM `0x800`, four
 //! Controller Paks of `0x8000`, SRAM `0x8000`, FlashRAM `0x20000`, with SRAM
 //! and FlashRAM stored as little-endian host words (`^S8`), so each 32-bit
-//! word's bytes are reversed from cartridge order.
+//! word's bytes are reversed from cartridge order. Controller 1 always holds a
+//! Controller Pak, kept bytewise in the first Pak region, and new as all
+//! zeros.
 
 use pinch64_libretro::retro;
 use std::ffi::{c_char, c_uint, c_void};
@@ -24,6 +26,14 @@ const COMPAT_IPL3: &[u8; 4096] =
     include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
 /// Mupen64Plus-Next's `sizeof(save_memory_data)`.
 const SAVE_MEMORY_BYTES: usize = 0x800 + 4 * 0x8000 + 0x8000 + 0x2_0000;
+/// Its `mempack[0]` member: Controller Pak 1.
+const PAK: std::ops::Range<usize> = 0x800..0x8800;
+/// The Pak byte the pak guest counts in: the first of its last 32-byte block,
+/// address 0x7fe0 with CRC5 0x0c (N64brew Joybus rev. 5942).
+const PAK_COUNTER: usize = PAK.start + 0x7fe0;
+/// PIF frames for the pak guest: status, read and write, then the reply.
+const PAK_FRAMES: u32 = 0xe00;
+const PIF_REPLY: u32 = 0xf00;
 /// Its `sram` member.
 const SRAM: std::ops::Range<usize> = 0x2_0800..0x2_8800;
 /// RDRAM buffer for the SRAM word, after the guest code at 0x400.
@@ -59,6 +69,8 @@ struct Parts {
     count: bool,
     /// Fill a 640-pixel 16-bit framebuffer at `FB` through the RDP.
     fill: bool,
+    /// Add one to the first byte of the Controller Pak's last block.
+    pak: bool,
 }
 
 fn build(parts: Parts) -> Vec<u8> {
@@ -123,10 +135,22 @@ fn build(parts: Parts) -> Vec<u8> {
         code.extend(store(0x00, RDP_LIST));
         code.extend(store(0x04, RDP_LIST + 4 * list.len() as u32));
     }
+    if parts.pak {
+        code.extend(count_pak());
+    }
     code.extend([0x1000_ffff, 0]); // idle
     assert!(0x400 + 4 * code.len() as u32 <= BUFFER);
     code.resize(((RDP_LIST - 0x400) / 4) as usize, 0);
     code.extend(list);
+    if parts.pak {
+        code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
+        code.extend(pif_frame(&[1, 3, 0], 3)); // controller status
+        code.extend(pif_frame(&[3, 33, 2, 0x7f, 0xec], 33)); // read the block
+        let mut write = [0; 37];
+        write[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
+        code.extend(pif_frame(&write, 1)); // write it back
+        code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
+    }
     let mut rom = COMPAT_IPL3.to_vec();
     rom[0x10..0x14].copy_from_slice(&(4 * code.len() as u32).to_be_bytes());
     if parts.count {
@@ -137,10 +161,78 @@ fn build(parts: Parts) -> Vec<u8> {
     rom
 }
 
+/// A PIF frame for channel 0: `packet`, `reply` bytes, the end marker and the
+/// PIF configure bit, as big-endian words.
+fn pif_frame(packet: &[u8], reply: usize) -> Vec<u32> {
+    let mut frame = [0; 64];
+    frame[..packet.len()].copy_from_slice(packet);
+    frame[packet.len() + reply] = 0xfe;
+    frame[63] = 1;
+    frame
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect()
+}
+
+/// Exchange the PIF frame at `frame`, storing the reply at `PIF_REPLY`.
+fn pif_exchange(frame: u32) -> Vec<u32> {
+    let wait = [
+        0x8d0b_0018, // poll SI_STATUS busy bits
+        0x316b_0003,
+        0x1560_fffd,
+        0,
+        0xad00_0018, // acknowledge SI
+    ];
+    let mut code = vec![
+        0x3c08_a480, // lui t0, SI
+        0x3c0a_1fc0, // t2 = PIF RAM
+        0x354a_07c0,
+        0x3409_0000 | frame, // t1 = frame
+        0xad09_0000,         // SI_DRAM_ADDR
+        0xad0a_0010,         // SI_PIF_ADDR_WR64B
+    ];
+    code.extend(wait);
+    code.extend([
+        0x3409_0000 | PIF_REPLY,
+        0xad09_0000, // SI_DRAM_ADDR
+        0xad0a_0004, // SI_PIF_ADDR_RD64B
+    ]);
+    code.extend(wait);
+    code
+}
+
+/// Ask controller 1 for its status, read the Pak block at 0x7fe0, and write
+/// it back with its first byte plus one and the rest zero.
+fn count_pak() -> Vec<u32> {
+    let (status, read, write) = (PAK_FRAMES, PAK_FRAMES + 0x40, PAK_FRAMES + 0x80);
+    let mut code = pif_exchange(status);
+    code.extend(pif_exchange(read));
+    code.extend([
+        0x3c0d_a000,                   // t5 = uncached RDRAM
+        0x91ae_0000 | (PIF_REPLY + 5), // lbu t6, the block's first byte
+        0x25ce_0001,                   // addiu t6, t6, 1
+        0xa1ae_0000 | (write + 5),     // sb t6, into the write frame
+    ]);
+    code.extend(pif_exchange(write));
+    code
+}
+
+/// Whether save memory is as nothing loaded leaves it, outside `skip`:
+/// Controller Pak 1 new (all zeros), the rest erased.
+fn fresh_except(save: &[u8], skip: std::ops::Range<usize>) -> bool {
+    save.iter()
+        .enumerate()
+        .all(|(at, &byte)| skip.contains(&at) || byte == if PAK.contains(&at) { 0 } else { 0xff })
+}
+
 fn counter() -> Vec<u8> {
     build(Parts {
         count: true,
         fill: false,
+        pak: false,
     })
 }
 
@@ -318,8 +410,8 @@ fn a_save_the_frontend_loads_is_the_one_the_guest_reads() {
     let save = core.save_ram();
     assert_eq!(save.len(), SAVE_MEMORY_BYTES);
     assert!(
-        save.iter().all(|&byte| byte == 0xff),
-        "erased before a load"
+        fresh_except(save, 0..0),
+        "a new Pak and erased before a load"
     );
     // The frontend loads its save file between load and the first run: a
     // file another core wrote, with Controller Pak and EEPROM bytes this
@@ -345,9 +437,7 @@ fn without_a_save_file_the_guest_starts_from_erased_sram() {
     core.run(RUNS);
     // 0xffff_ffff + 1 wraps to zero; the rest stays erased.
     assert_eq!(core.first_word(), 0);
-    let save = core.save_ram();
-    assert!(save[..SRAM.start].iter().all(|&byte| byte == 0xff));
-    assert!(save[SRAM.start + 4..].iter().all(|&byte| byte == 0xff));
+    assert!(fresh_except(core.save_ram(), SRAM.start..SRAM.start + 4));
     // Reset before ever running applies a loaded save too.
     drop(core);
     let mut core = Core::load(&counter()).unwrap();
@@ -381,15 +471,62 @@ fn byte_swapped_dumps_load_as_the_same_cartridge() {
 }
 
 #[test]
-fn an_image_without_a_save_board_exposes_no_save_memory() {
+fn an_image_without_a_save_board_still_keeps_the_controller_pak() {
     let mut core = Core::load(&build(Parts {
         count: false,
         fill: false,
+        pak: false,
     }))
     .unwrap();
-    assert!(core.save_ram().is_empty());
+    assert_eq!(core.save_ram().len(), SAVE_MEMORY_BYTES);
+    assert!(fresh_except(core.save_ram(), 0..0));
     core.run(RUNS);
-    assert!(core.save_ram().is_empty());
+    assert!(fresh_except(core.save_ram(), 0..0));
+}
+
+/// The Pak guest, on an image that declares no save board.
+fn pak_counter() -> Vec<u8> {
+    build(Parts {
+        count: false,
+        fill: false,
+        pak: true,
+    })
+}
+
+#[test]
+fn the_controller_pak_lives_in_the_first_pak_region() {
+    // Nothing loaded: a new all-zero Pak, which the guest counts in.
+    let mut core = Core::load(&pak_counter()).unwrap();
+    core.run(RUNS);
+    assert_eq!(core.save_ram()[PAK_COUNTER], 1);
+    assert!(fresh_except(core.save_ram(), PAK_COUNTER..PAK_COUNTER + 1));
+    // A console reset keeps the Pak.
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(core.save_ram()[PAK_COUNTER], 2);
+    drop(core);
+
+    // A file another core wrote: its Pak 1 is the one the guest reads, and
+    // the other regions are kept as loaded.
+    let mut core = Core::load(&pak_counter()).unwrap();
+    let file: Vec<u8> = (0..SAVE_MEMORY_BYTES).map(|i| (i % 251) as u8).collect();
+    core.save_ram().copy_from_slice(&file);
+    core.save_ram()[PAK_COUNTER] = 41;
+    core.run(RUNS);
+    let save = core.save_ram();
+    assert_eq!(save[PAK_COUNTER], 42);
+    // The guest wrote the rest of that block as zeros.
+    assert!(save[PAK_COUNTER + 1..PAK.end].iter().all(|&byte| byte == 0));
+    assert_eq!(save[..PAK_COUNTER], file[..PAK_COUNTER]);
+    assert_eq!(save[PAK.end..], file[PAK.end..]);
+    drop(core);
+
+    // A reset before the first run applies a loaded Pak too.
+    let mut core = Core::load(&pak_counter()).unwrap();
+    core.save_ram()[PAK_COUNTER] = 7;
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(core.save_ram()[PAK_COUNTER], 8);
 }
 
 /// An idle guest whose header declares libdragon save type `code`.
@@ -397,6 +534,7 @@ fn declaring(code: u8) -> Vec<u8> {
     let mut image = build(Parts {
         count: false,
         fill: false,
+        pak: false,
     });
     image[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', code << 4]);
     image
@@ -466,6 +604,7 @@ fn a_drawing_guest_halts_until_reset_and_offers_no_states() {
     let mut core = Core::load(&build(Parts {
         count: true,
         fill: true,
+        pak: false,
     }))
     .unwrap();
     // The guest counts, then submits RDP work; with no renderer it halts.

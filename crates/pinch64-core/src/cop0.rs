@@ -86,6 +86,7 @@ impl Cop0 {
     // COP0 CO decodes the low function field and ignores bits 24:6.
     pub(crate) const CO_FUNCTION_MASK: u32 = 0xfe00_003f;
     pub(crate) const ERET: u32 = 0x4200_0018;
+    pub(crate) const RFE: u32 = 0x4200_0010;
 
     pub(crate) const BOOTSTRAP_STATUS: u32 = Self::BEV | Self::ERL;
     const BEV: u32 = 1 << 22;
@@ -118,6 +119,12 @@ impl Cop0 {
     const PROCESSOR_REVISION_ID: u32 = 0x0b22;
     const CONTEXT_PTE_BASE: u64 = !0x007f_ffff;
     const XCONTEXT_PTE_BASE: u64 = !0x0000_0001_ffff_ffff;
+
+    pub(crate) fn control_nop(word: u32) -> bool {
+        // CFC0 and CTC0 have no control register effects. The four BC0
+        // selectors leave the next instruction sequential.
+        matches!(word & 0xffe0_07ff, 0x4040_0000 | 0x40c0_0000) || word & 0xfffc_0000 == 0x4100_0000
+    }
 
     fn count_ticks(time: GuestTime) -> u32 {
         // One nominal PClock per retirement in the kernel test profile.

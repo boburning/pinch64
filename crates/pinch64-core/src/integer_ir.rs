@@ -22,6 +22,8 @@ enum Action {
         right: Operand,
     },
     SoftwareException(SoftwareException),
+    Sync,
+    Cop0Nop,
     ConditionalTrap {
         condition: usize,
         left: Operand,
@@ -565,6 +567,7 @@ impl IntegerOp {
                     SoftwareException::Breakpoint,
                 )));
             }
+            0 if has_cop0 && word == 0x0000_000f => return Some(Self(Action::Sync)),
             0 if has_cop0 && matches!(function, 0x30..=0x34 | 0x36) => {
                 return Some(Self(Action::ConditionalTrap {
                     condition: (function & 7) as usize,
@@ -698,6 +701,9 @@ impl IntegerOp {
                 if let Some(operation) = TlbOperation::decode(operation) {
                     return Some(Self(Action::Tlb(operation)));
                 }
+                if Cop0::control_nop(word) || (word & 0x0200_0000 != 0 && operation != Cop0::RFE) {
+                    return Some(Self(Action::Cop0Nop));
+                }
                 return Some(Self(Action::MoveCop0 {
                     gpr: rt,
                     transfer: Cop0Move::decode(word)?,
@@ -826,6 +832,7 @@ impl IntegerOp {
                 value: operation.evaluate(left.evaluate(registers), right.evaluate(registers)),
             },
             Action::SoftwareException(exception) => IntegerEffect::SoftwareException(exception),
+            Action::Sync | Action::Cop0Nop => IntegerEffect::Sequential,
             Action::ConditionalTrap {
                 condition,
                 left,

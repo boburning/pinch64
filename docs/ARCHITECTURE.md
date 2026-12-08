@@ -748,9 +748,11 @@ the pinned ares and Gopher64 interpreters. NEC mentions a reset on
 cache invalidation without specifying the mechanism and leaves
 success after intervening misses unguaranteed. Reservation behavior
 across those boundaries and external device interactions remains
-unqualified. Uncached linked accesses are unavailable. SYNC retires
-without a memory or cache effect, as specified for the in-order VR4300
-CPU. Device event ordering remains separate. See NEC §5.4.7 and the LL/LLD, SC/SCD and ERET operation
+unqualified. Uncached linked accesses are unavailable. Reference and
+integer IR retire canonical SYNC without a memory or cache effect, as
+specified for the in-order VR4300. Pending device events retain their
+scheduled retirement boundaries. See NEC §5.4.7 and the SYNC, LL/LLD,
+SC/SCD and ERET operation
 descriptions, the
 [pinned LL/SC tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/ll_sc.rs),
 [COP0 LLAddr readback](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs),
@@ -1442,13 +1444,21 @@ that routed value into the destination. The low three bits of the encoded
 source-register field select the destination lane. VNOP retires without
 changing vector state.
 
-The reserved encodings 0x12, 0x16–0x1b, 0x2e–0x2f and 0x38–0x3e clear the
-destination and write the wrapped sum of VS and the routed VT to the low
-accumulator. They preserve the upper accumulator slices and the flags. VNULL
-retires without changing vector state. VSUM (0x1c), V30 and V31 stay
-unsupported. Their pinned hardware tests place three NOPs before the operation
-and note that with fewer, an earlier multiply seems able to write the
-accumulator. The interpreter does not model that window.
+The reserved encodings 0x12, 0x16–0x1c, 0x1e–0x1f, 0x2e–0x2f and 0x38–0x3e
+clear the destination and write the wrapped sum of VS and the routed VT to
+the low accumulator. They preserve the upper accumulator slices and flags.
+VNULL retires without changing vector state.
+
+The published PureMetal revision 1.0 hardware checksums match the modeled
+results for VSUM (0x1c), V30 (0x1e) and V31 (0x1f), including cases separated
+from the seed multiplies and cases issued just after VMUDH and VMADN. The
+pinned Nemu cases qualify the same values with three NOPs and report failures
+with fewer in their sequence. The interpreter models the arithmetic effects
+at retirement. The Nemu short-spacing discrepancy and other pipeline timing
+remain unqualified.
+[PureMetal probe](https://github.com/ajtaji/PureMetal-N64-Demo-Cartridges/tree/366c9afe65f5b56a2d928abc095d050f617b5aef/RspFuzz) ·
+[Published hardware checksums](https://github.com/ajtaji/PureMetal-N64-Demo-Cartridges/blob/366c9afe65f5b56a2d928abc095d050f617b5aef/screenshots/rsp-fuzz.png) ·
+[Pinned Nemu arithmetic tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_vector_arithmetic.rs)
 
 LBV/LSV/LLV/LDV and SBV/SSV/SLV/SDV move one, two, four or eight
 sequential DMEM bytes. Their signed displacement is scaled by the
@@ -2029,10 +2039,13 @@ in bits 31 and 0, BUSY in bit 30, and DMA enable in bit 25. The
 cartridge register always reads one at bits 24 and 20. Reading AI_LEN and its covered mirrors reports the active remaining bytes rounded
 up to eight, consistent with the nominal 64-bit transfer view. A length write
 to an empty queue and promotion of a queued buffer assert the MI AI source
-in bit 2, as in the pinned ares comparator. A buffer submitted while DMA is
-gated waits for AI_CONTROL to enable memory reads. An enable write during
-playback preserves phase. This permits libdragon's length-before-control
-submission. Disabling DMA during an active cartridge transfer keeps the
+in bit 2, as in the pinned ares comparator. A nonempty buffer submitted
+while DMA is gated waits for AI_CONTROL to enable memory reads. If the
+head has yet to acquire a phase, AI_DACRATE can set the rate for both
+queued buffers. The next enable establishes the phase at that rate. A
+buffer promoted from a scheduled zero-length predecessor already has a
+phase, even before the first enable. An enable write during playback
+preserves phase. This permits libdragon's length-before-control submission. Disabling DMA during an active cartridge transfer keeps the
 address, remaining data and queued buffer. The DAC phase continues on the
 nominal clock. Re-enabling DMA resumes at the next sample deadline on
 that phase without consuming RAM during the pause. A write to AI_STATUS
@@ -2143,30 +2156,37 @@ in `cartridge_ipl3` covers both region clocks after a normal IPL3 boot.
 
 `pinch64_host::CartridgeSession` is the adapters' shared entry to normal
 cartridge play. `boot` authenticates the image and starts the guest's own IPL3
-through `Machine::start_cartridge_ipl3[_with_save]`; image and boot errors,
-including a save whose size does not match the declared board, are returned
-unchanged. Its identity is the core's normalized-image SHA-256, so byte-swapped
-dumps match. `run_field` holds one controller state on port 1 and runs to the
-next field start with `Machine::run_to_field` and at most
-`CARTRIDGE_FIELD_BUDGET` (2,000,000) retirements, longer than any standard
-field, so a blank VI ends the request with `NoField`. Exceptions the guest's own
-handlers take (interrupts, TLB, address, software and coprocessor exceptions)
-continue inside the request. The core charges no time for exception entry, so
-the session charges each machine stop at least one retirement against the
-request, and consecutive deliveries that retire nothing and leave the full state
-digest unchanged halt with `Halt::Stalled` instead of looping. Any other stop
-halts the session with the machine's exit until reset or restore. `take_audio`
-drains guest PCM, and `save` exposes the committed EEPROM, SRAM or FlashRAM
-bytes for the adapter's single persistence owner. `reset_with_save` cold-boots
-with bytes the adapter supplies, refusing a size the board does not accept
-without a change; the libretro adapter uses it for the save its frontend loads
-before play. `reset` cold-boots the same image with the committed save and gives
-an attached renderer fresh RDP state and no frame. Without a renderer,
-`snapshot` returns a `CartridgeSnapshot` of the machine tagged with the
-cartridge identity and launch hardware; `restore` refuses another cartridge's
-snapshot, a snapshot taken with other launch hardware, or a session with a
-renderer (`RestoreError`), leaving the session unchanged, and otherwise
-clears any halt.
+through `Machine::start_cartridge_ipl3[_with_save]`, or with
+`boot_with_controller_pak` through `start_cartridge_ipl3_with_controller_pak`,
+which inserts a Controller Pak with the adapter's contents in port 1's
+controller; image and boot errors, including a save whose size does not match
+the declared board, are returned unchanged. Its identity is the core's
+normalized-image SHA-256, so byte-swapped dumps match. `run_field` holds one
+controller state on port 1 and runs to the next field start with
+`Machine::run_to_field` and at most `CARTRIDGE_FIELD_BUDGET` (2,000,000)
+retirements, longer than any standard field, so a blank VI ends the request with
+`NoField`. Exceptions the guest's own handlers take (interrupts, TLB, address,
+software and coprocessor exceptions) continue inside the request. The core
+charges no time for exception entry, so the session charges each machine stop at
+least one retirement against the request, and consecutive deliveries that retire
+nothing and leave the full state digest unchanged halt with `Halt::Stalled`
+instead of looping. Any other stop halts the session with the machine's exit
+until reset or restore. `take_audio` drains guest PCM, and `save` exposes the
+committed EEPROM, SRAM or FlashRAM bytes for the adapter's single persistence
+owner, and `controller_pak` the committed Pak contents. Every reset keeps an
+inserted Pak with its committed contents, as a console reset does;
+`reset_with_controller_pak` instead cold-boots with the committed save and the
+Pak contents the adapter supplies in port 1, inserting a Pak if there was none,
+and the libretro adapter uses it for the Pak its frontend loads before play.
+`reset_with_save` cold-boots with bytes the adapter supplies, refusing a size
+the board does not accept without a change; the libretro adapter uses it for the
+save its frontend loads before play. `reset` cold-boots the same image with the
+committed save and gives an attached renderer fresh RDP state and no frame.
+Without a renderer, `snapshot` returns a `CartridgeSnapshot` of the machine
+tagged with the cartridge identity and launch hardware; `restore` refuses
+another cartridge's snapshot, a snapshot taken with other launch hardware, or a
+session with a renderer (`RestoreError`), leaving the session unchanged, and
+otherwise clears any halt.
 
 With the `rdp` feature an attached `Renderer` selects `RdpOutput::Host` before
 the guest first uses the RDP. At each `RdpOutputPending` it copies the session's RDRAM
@@ -2267,6 +2287,10 @@ effective width and usability checks. An accepted CTC1 write commits
 FCSR before any resulting floating-point exception.
 COP1 memory transfers use the same raw register views, translated bus
 and cache rules in both paths. CU1 is checked before address checks.
+
+Integer IR uses the live COP0 usability check for CFC0, CTC0, BC0 and
+the accepted unallocated CO functions. These instructions retire
+sequentially and preserve register, latch and branch state.
 
 COP0 moves through MFC0, DMFC0, MTC0 and DMTC0 use the current register
 state and guest clock before retirement. Cause reads include live interrupt

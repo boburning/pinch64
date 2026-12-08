@@ -20,6 +20,14 @@
 //! bytes reversed; EEPROM is copied bytewise. Regions the cartridge does not
 //! use are kept as the frontend loaded them, so another core's data survives.
 //!
+//! Controller 1 always holds a Controller Pak, as in Mupen64Plus-Next by
+//! default, kept bytewise in the first Pak region; Paks 2–4 are kept as
+//! loaded. Every cartridge therefore has save memory, with or without a save
+//! board. A new Pak (no file loaded) is all zeros: unformatted, where
+//! Mupen64Plus-Next writes a formatted file system. Pinch64 does not invent
+//! file-system contents; most games offer to initialize such a Pak, and a
+//! file another core formatted keeps its formatted Pak.
+//!
 //! The banked 96 KiB and linear 128 KiB SRAM boards do not fit that layout.
 //! Their bytes follow it, at `0x48800` in cartridge byte order, so a file of
 //! another N64 core still loads into its own place and is kept: Pinch64 starts
@@ -29,9 +37,11 @@
 
 use std::ops::Range;
 
-use pinch64_core::Machine;
+use pinch64_core::{CONTROLLER_PAK_BYTES, Machine};
 
 const EEPROM: Range<usize> = 0x0_0000..0x0_0800;
+/// Controller Pak 1, the one in controller 1.
+const PAK: Range<usize> = 0x0_0800..0x0_8800;
 const SRAM: Range<usize> = 0x2_0800..0x2_8800;
 const FLASHRAM: Range<usize> = 0x2_8800..0x4_8800;
 /// Size of the combined layout.
@@ -40,7 +50,7 @@ pub const COMBINED_BYTES: usize = 0x4_8800;
 /// Where a cartridge's save board lives in save memory.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Layout {
-    /// No save board: no save memory.
+    /// No save board: save memory holds only the Controller Paks.
     None,
     /// In the combined layout at `offset`, `len` bytes, words byte-reversed
     /// when `swapped`.
@@ -88,8 +98,7 @@ impl Layout {
     /// Size of save memory.
     pub fn size(self) -> usize {
         match self {
-            Self::None => 0,
-            Self::Combined { .. } => COMBINED_BYTES,
+            Self::None | Self::Combined { .. } => COMBINED_BYTES,
             Self::Appended { len } => COMBINED_BYTES + len,
         }
     }
@@ -137,13 +146,9 @@ impl SaveMemory {
         }
     }
 
-    /// The address the frontend uses, or null when there is none.
+    /// The address the frontend uses.
     pub fn as_ptr(&mut self) -> *mut u8 {
-        if self.len == 0 {
-            core::ptr::null_mut()
-        } else {
-            self.data
-        }
+        self.data
     }
 
     pub fn len(&self) -> usize {
@@ -153,6 +158,28 @@ impl SaveMemory {
     /// The board's bytes, in cartridge byte order, as the frontend left them.
     pub fn board(&self) -> Option<Vec<u8>> {
         let (range, swapped) = self.layout.region()?;
+        let mut bytes = self.read(range);
+        if swapped {
+            reverse_words(&mut bytes);
+        }
+        Some(bytes)
+    }
+
+    /// Controller Pak 1's bytes, as the frontend left them.
+    pub fn pak(&self) -> Box<[u8; CONTROLLER_PAK_BYTES]> {
+        self.read(PAK)
+            .into_boxed_slice()
+            .try_into()
+            .expect("the Pak region holds one Pak")
+    }
+
+    /// Store Controller Pak 1's committed bytes.
+    pub fn publish_pak(&mut self, pak: &[u8; CONTROLLER_PAK_BYTES]) {
+        self.write(PAK.start, pak);
+    }
+
+    fn read(&self, range: Range<usize>) -> Vec<u8> {
+        assert!(range.start <= range.end && range.end <= self.len);
         let mut bytes = vec![0; range.len()];
         // SAFETY: `range` lies within the `len` bytes this owns.
         unsafe {
@@ -162,10 +189,19 @@ impl SaveMemory {
                 range.len(),
             );
         }
-        if swapped {
-            reverse_words(&mut bytes);
+        bytes
+    }
+
+    fn write(&mut self, offset: usize, bytes: &[u8]) {
+        assert!(
+            offset
+                .checked_add(bytes.len())
+                .is_some_and(|end| end <= self.len)
+        );
+        // SAFETY: the range lies within the `len` bytes this owns.
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.data.add(offset), bytes.len());
         }
-        Some(bytes)
     }
 
     /// Store the board's committed bytes, in cartridge byte order; the rest of
@@ -179,10 +215,7 @@ impl SaveMemory {
         if swapped {
             reverse_words(&mut bytes);
         }
-        // SAFETY: `range` lies within the `len` bytes this owns.
-        unsafe {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.data.add(range.start), range.len());
-        }
+        self.write(range.start, &bytes);
     }
 }
 

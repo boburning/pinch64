@@ -292,9 +292,7 @@ impl VectorUnit {
             0x03 | 0x0b => self.quantize(function, element, vs, vt),
             0x04..=0x07 | 0x0c..=0x0f => self.multiply_partial(function, element, vs, vt),
             0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
-            // VSUM (0x1c), V30 and V31 stay unqualified: pinned hardware tests
-            // report an interaction with earlier multiplies.
-            0x12 | 0x16..=0x1b | 0x2e | 0x2f | 0x38..=0x3e => {
+            0x12 | 0x16..=0x1c | 0x1e | 0x1f | 0x2e | 0x2f | 0x38..=0x3e => {
                 self.write_low_sum(element, vs, vt);
                 [0; 16]
             }
