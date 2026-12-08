@@ -483,15 +483,9 @@ fn a_state_save_the_run_does_not_reach_is_an_error() {
     let state = scratch("unreached.state");
     let _ = std::fs::remove_file(&state);
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
-            .env("SDL_VIDEO_DRIVER", "offscreen")
-            .env("SDL_AUDIO_DRIVER", "dummy")
-            .args(["--scale", "1", "--no-pacing", "--state"])
-            .arg(&state)
-            .args(args)
-            .arg(program_path())
-            .output()
-            .unwrap()
+        let mut all = vec!["--state".as_ref(), state.as_os_str()];
+        all.extend(args.iter().map(std::ffi::OsStr::new));
+        run_desktop(&all)
     };
     // Beyond the last field run: the boundary before field 5 is never reached.
     let output = run(&["--frames", "4", "--save-state-at", "5"]);
@@ -556,26 +550,52 @@ fn run_desktop(args: &[&std::ffi::OsStr]) -> std::process::Output {
 fn a_state_saved_through_a_symlink_replaces_the_file_it_names() {
     let target = scratch("linked-target.state");
     let link = scratch("linked.state");
+    let plain = scratch("unlinked.state");
     let _ = std::fs::remove_file(&link);
     std::fs::write(&target, b"an older state").unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
+    for state in [&link, &plain] {
+        let output = run_desktop(&[
+            "--frames".as_ref(),
+            "2".as_ref(),
+            "--save-state-at".as_ref(),
+            "2".as_ref(),
+            "--state".as_ref(),
+            state.as_os_str(),
+        ]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    // The same field's state, saved without a link.
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        std::fs::read(&plain).unwrap()
+    );
+    assert!(!target.with_added_extension("partial").exists());
+}
+
+#[test]
+fn a_failed_state_write_leaves_no_temporary_file() {
+    // A directory cannot be replaced by the saved file.
+    let state = scratch("directory.state");
+    std::fs::create_dir_all(&state).unwrap();
     let output = run_desktop(&[
         "--frames".as_ref(),
-        "2".as_ref(),
+        "1".as_ref(),
         "--save-state-at".as_ref(),
-        "2".as_ref(),
+        "1".as_ref(),
         "--state".as_ref(),
-        link.as_os_str(),
+        state.as_os_str(),
     ]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
-    // pinch64-host's state envelope begins with this magic.
-    assert!(std::fs::read(&target).unwrap().starts_with(b"P64HSv1\0"));
-    assert!(!target.with_added_extension("partial").exists());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("cannot save state"), "{stderr}");
+    assert!(state.is_dir());
+    assert!(!state.with_added_extension("partial").exists());
 }
 
 #[test]

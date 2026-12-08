@@ -214,23 +214,29 @@ fn run(options: &Options) -> Result<(), String> {
                     let changed = command(key, &mut session, &mut slot, options, &mut sound);
                     // A reset or restored state resumes a halted guest.
                     reported.halt &= !changed;
+                    let stopped: Vec<&str> = [
+                        (options.record.is_some(), "recording"),
+                        (trace.is_some(), "trace"),
+                        (
+                            options.save_state_at.is_some() && !saved,
+                            "scheduled state save",
+                        ),
+                    ]
+                    .into_iter()
+                    .filter_map(|(on, name)| on.then_some(name))
+                    .collect();
                     if changed
                         && replayable
-                        && (options.record.is_some()
-                            || trace.is_some()
-                            || options.save_state_at.is_some())
+                        && let Some((last, rest)) = stopped.split_last()
                     {
                         replayable = false;
                         recorded_until = Some(fields);
-                        let pending_save = options.save_state_at.is_some() && !saved;
-                        eprintln!(
-                            "reset or state load: the recording{} stop before field {fields}",
-                            if pending_save {
-                                ", trace and scheduled state save"
-                            } else {
-                                " and trace"
-                            }
-                        );
+                        let (names, verb) = if rest.is_empty() {
+                            (last.to_string(), "stops")
+                        } else {
+                            (format!("{} and {last}", rest.join(", ")), "stop")
+                        };
+                        eprintln!("reset or state load: the {names} {verb} before field {fields}");
                     }
                 }
                 _ => {}
@@ -443,27 +449,49 @@ struct Reported {
 }
 
 /// Write a state file through a temporary file and a rename, so a failed
-/// write leaves the previous state in place. The data is flushed to disk
-/// before the rename, and on Unix the rename itself after it. A symlinked
-/// path keeps its link: the file it names is replaced.
+/// write leaves the previous state in place and no temporary file behind. The
+/// data is flushed to disk before the rename, and on Unix the rename itself
+/// after it; a failure of that last step is reported but does not fail the
+/// save, which has already replaced the file. A symlinked path keeps its link:
+/// the file it names is replaced.
 fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let path = match std::fs::canonicalize(path) {
-        Ok(target) => target,
-        // A new file, or a dangling link, is written at the path given.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.to_owned(),
-        Err(e) => return Err(e),
+    let resolved;
+    let path = if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        match std::fs::canonicalize(path) {
+            Ok(target) => {
+                resolved = target;
+                &resolved
+            }
+            // A dangling link is replaced by the new file.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => path,
+            Err(e) => return Err(e),
+        }
+    } else {
+        path
     };
     let partial = path.with_added_extension("partial");
-    let mut file = std::fs::File::create(&partial)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&partial, &path)?;
+    let written = std::fs::File::create(&partial).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&partial, path)
+    });
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&partial);
+        return Err(e);
+    }
     #[cfg(unix)]
     {
         let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
-        std::fs::File::open(dir.unwrap_or(Path::new(".")))?.sync_all()?;
+        if let Err(e) =
+            std::fs::File::open(dir.unwrap_or(Path::new("."))).and_then(|d| d.sync_all())
+        {
+            eprintln!(
+                "state saved to {}, but its directory could not be synced: {e}",
+                path.display()
+            );
+        }
     }
     Ok(())
 }
