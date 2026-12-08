@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! RDP command interface (DPC) registers, command DMA and the MI DP interrupt.
+//!
+//! Expectations come from N64brew "Reality Display Processor/Interface" rev. 5765
+//! (<https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765>):
+//! START latches a pending start, END starts it or extends the last transfer,
+//! CURRENT equals END after a transfer, FREEZE suspends the DMA but still
+//! updates the pending bits, and PIPE_BUSY spans from the DMA start to SYNC_FULL.
+//! Command lengths come from "Reality Display Processor/Commands" rev. 5947, and
+//! the DP interrupt is MI source 5 with ClearDP at MI_MODE bit 11
+//! (<https://n64brew.dev/wiki/MIPS_Interface?oldid=5753>).
+
+use pinch64_core::{
+    Access, CartridgeImage, ExecutionExit, Machine, RdpCapture, RunReport, RunRequest,
+    VirtualAddress,
+};
+
+const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
+
+// Register numbers used by the programs.
+const T0: u32 = 8; // RDRAM (KSEG1)
+const T1: u32 = 9; // DPC registers
+const T2: u32 = 10; // MI registers
+const T3: u32 = 11; // scratch value
+const SP_DMEM: u32 = 12;
+
+const STATUS_FREEZE: u32 = 1 << 1;
+const STATUS_PIPE_BUSY: u32 = 1 << 5;
+const STATUS_END_PENDING: u32 = 1 << 9;
+const STATUS_START_PENDING: u32 = 1 << 10;
+
+/// A small program builder. Loads place their result in successive result
+/// registers starting at r16 so the test can inspect them afterwards.
+#[derive(Default)]
+struct Program {
+    words: Vec<u32>,
+    next_result: u32,
+}
+
+impl Program {
+    fn new() -> Self {
+        let mut program = Self {
+            words: Vec::new(),
+            next_result: 16,
+        };
+        program.lui(T0, 0xa000);
+        program.lui(T1, 0xa410);
+        program.lui(T2, 0xa430);
+        program.lui(SP_DMEM, 0xa400);
+        program
+    }
+
+    fn lui(&mut self, rt: u32, imm: u16) {
+        self.words.push(0x3c00_0000 | rt << 16 | u32::from(imm));
+    }
+
+    fn li(&mut self, rt: u32, value: u32) {
+        self.lui(rt, (value >> 16) as u16);
+        self.words
+            .push(0x3400_0000 | rt << 21 | rt << 16 | (value & 0xffff));
+    }
+
+    fn sw(&mut self, rt: u32, offset: u16, base: u32) {
+        self.words
+            .push(0xac00_0000 | base << 21 | rt << 16 | u32::from(offset));
+    }
+
+    fn store(&mut self, base: u32, offset: u16, value: u32) {
+        self.li(T3, value);
+        self.sw(T3, offset, base);
+    }
+
+    /// Store 64-bit command doublewords at an RDRAM or DMEM offset.
+    fn commands(&mut self, base: u32, offset: u16, commands: &[[u32; 2]]) {
+        for (index, [high, low]) in commands.iter().enumerate() {
+            let at = offset + index as u16 * 8;
+            self.store(base, at, *high);
+            self.store(base, at + 4, *low);
+        }
+    }
+
+    /// Load a word into the next result register and return that register.
+    fn lw(&mut self, base: u32, offset: u16) -> u8 {
+        let rt = self.next_result;
+        self.next_result += 1;
+        self.words
+            .push(0x8c00_0000 | base << 21 | rt << 16 | u32::from(offset));
+        rt as u8
+    }
+
+    /// mfc0 into the next result register from Cause.
+    fn cause(&mut self) -> u8 {
+        let rt = self.next_result;
+        self.next_result += 1;
+        self.words.push(0x4000_6800 | rt << 16);
+        rt as u8
+    }
+
+    fn machine(&self) -> Machine {
+        let mut image = vec![0; 0x1000];
+        image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        image.extend(self.words.iter().flat_map(|word| word.to_be_bytes()));
+        Machine::load_cartridge_test_program(CartridgeImage::from_bytes(image).unwrap(), ENTRY)
+            .unwrap()
+    }
+}
+
+fn run(machine: &mut Machine, budget: usize) -> RunReport {
+    machine.run(RunRequest {
+        stop_at: None,
+        instruction_budget: budget as u64,
+        event_at: None,
+    })
+}
+
+fn retire_all(machine: &mut Machine, program: &Program) {
+    let budget = program.words.len();
+    assert_eq!(
+        run(machine, budget),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: budget as u64
+        }
+    );
+}
+
+fn reg(machine: &Machine, register: u8) -> u32 {
+    machine.observe_cpu().register(register).unwrap() as u32
+}
+
+const SET_FILL_COLOR: [u32; 2] = [0x3700_0000, 0x1234_5678];
+const FILL_RECTANGLE: [u32; 2] = [0x3605_0028, 0x0000_0000];
+const TEXTURE_RECTANGLE: [[u32; 2]; 2] = [[0x2400_0028, 0x0100_0000], [0x0000_0000, 0x0400_0400]];
+const SYNC_FULL: [u32; 2] = [0x2900_0000, 0x0000_0000];
+
+fn command(doublewords: &[[u32; 2]]) -> Box<[u32]> {
+    doublewords.iter().flatten().copied().collect()
+}
+
+#[test]
+fn end_write_runs_the_pending_transfer_and_sync_full_raises_dp() {
+    let mut p = Program::new();
+    p.commands(
+        T0,
+        0x1000,
+        &[
+            SET_FILL_COLOR,
+            FILL_RECTANGLE,
+            TEXTURE_RECTANGLE[0],
+            TEXTURE_RECTANGLE[1],
+            SYNC_FULL,
+        ],
+    );
+    p.store(T1, 0x00, 0x1000); // DPC_START
+    let pending_status = p.lw(T1, 0x0c);
+    let pending_current = p.lw(T1, 0x08);
+    p.store(T1, 0x04, 0x1028); // DPC_END: five doublewords
+    let start = p.lw(T1, 0x00);
+    let end = p.lw(T1, 0x04);
+    let current = p.lw(T1, 0x08);
+    let status = p.lw(T1, 0x2c); // DPC_STATUS through the first 0x20 mirror
+    let mi_intr = p.lw(T2, 0x08);
+    p.store(T2, 0x00, 0x800); // MI_MODE ClearDP
+    let cleared = p.lw(T2, 0x08);
+
+    let mut machine = p.machine();
+    retire_all(&mut machine, &p);
+    assert_eq!(reg(&machine, pending_status), STATUS_START_PENDING);
+    assert_eq!(reg(&machine, pending_current), 0);
+    assert_eq!(reg(&machine, start), 0x1000);
+    assert_eq!(reg(&machine, end), 0x1028);
+    assert_eq!(reg(&machine, current), 0x1028);
+    // SYNC_FULL ended PIPE_BUSY; nothing is pending.
+    assert_eq!(reg(&machine, status), 0);
+    assert_eq!(reg(&machine, mi_intr), 1 << 5);
+    assert_eq!(reg(&machine, cleared), 0);
+
+    let digest = machine.state_digest();
+    assert_eq!(
+        machine.take_rdp_commands(),
+        Some(RdpCapture {
+            commands: vec![
+                command(&[SET_FILL_COLOR]),
+                command(&[FILL_RECTANGLE]),
+                command(&TEXTURE_RECTANGLE),
+                command(&[SYNC_FULL]),
+            ],
+            incomplete: false,
+        })
+    );
+    assert_eq!(machine.state_digest(), digest, "draining is host-only");
+    assert_eq!(machine.take_rdp_commands(), Some(RdpCapture::default()));
+}
+
+#[test]
+fn a_command_crossing_end_waits_for_an_incremental_end_and_survives_restore() {
+    let mut p = Program::new();
+    p.commands(T0, 0x2000, &[TEXTURE_RECTANGLE[0], TEXTURE_RECTANGLE[1]]);
+    p.store(T1, 0x00, 0x2000);
+    p.store(T1, 0x04, 0x2008); // only the first half of the rectangle
+    let split = p.words.len();
+    let current = p.lw(T1, 0x08);
+    let status = p.lw(T1, 0x0c);
+    p.store(T1, 0x04, 0x2010); // no START pending: extends the last transfer
+    let resumed = p.lw(T1, 0x08);
+    let resumed_status = p.lw(T1, 0x0c);
+
+    let mut machine = p.machine();
+    assert_eq!(run(&mut machine, split).retired, split as u64);
+    // The half-fetched command is not yet delivered to the host.
+    assert_eq!(machine.take_rdp_commands(), Some(RdpCapture::default()));
+    let saved = machine.snapshot();
+    let mut terminal = None;
+    for _ in 0..2 {
+        let remaining = p.words.len() - split;
+        assert_eq!(run(&mut machine, remaining).retired, remaining as u64);
+        assert_eq!(reg(&machine, current), 0x2008);
+        assert_eq!(reg(&machine, status), STATUS_PIPE_BUSY);
+        assert_eq!(reg(&machine, resumed), 0x2010);
+        assert_eq!(reg(&machine, resumed_status), STATUS_PIPE_BUSY);
+        assert_eq!(
+            machine.take_rdp_commands().unwrap().commands,
+            vec![command(&TEXTURE_RECTANGLE)]
+        );
+        let digest = machine.state_digest();
+        assert_eq!(*terminal.get_or_insert(digest), digest);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&saved);
+    }
+}
+
+#[test]
+fn freeze_holds_the_transfer_while_start_and_end_stay_pending() {
+    let mut p = Program::new();
+    p.commands(T0, 0x3000, &[SET_FILL_COLOR, SYNC_FULL]);
+    p.store(T1, 0x0c, 0x3c0 | 1 << 3); // clear all counters, SET_FREEZE
+    p.store(T1, 0x00, 0x3000);
+    p.store(T1, 0x04, 0x3010);
+    let frozen_status = p.lw(T1, 0x0c);
+    let frozen_current = p.lw(T1, 0x08);
+    let frozen_intr = p.lw(T2, 0x08);
+    p.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+    let status = p.lw(T1, 0x0c);
+    let current = p.lw(T1, 0x08);
+    let intr = p.lw(T2, 0x08);
+
+    let mut machine = p.machine();
+    retire_all(&mut machine, &p);
+    assert_eq!(
+        reg(&machine, frozen_status),
+        STATUS_FREEZE | STATUS_END_PENDING | STATUS_START_PENDING
+    );
+    assert_eq!(reg(&machine, frozen_current), 0);
+    assert_eq!(reg(&machine, frozen_intr), 0);
+    assert_eq!(reg(&machine, status), 0);
+    assert_eq!(reg(&machine, current), 0x3010);
+    assert_eq!(reg(&machine, intr), 1 << 5);
+    assert_eq!(
+        machine.take_rdp_commands().unwrap().commands,
+        vec![command(&[SET_FILL_COLOR]), command(&[SYNC_FULL])]
+    );
+}
+
+#[test]
+fn xbus_fetches_commands_from_dmem() {
+    let mut p = Program::new();
+    p.commands(SP_DMEM, 0x0100, &[FILL_RECTANGLE, SYNC_FULL]);
+    // Different RDRAM contents at the same offsets show which source was read.
+    p.commands(T0, 0x0100, &[SET_FILL_COLOR, SET_FILL_COLOR]);
+    p.store(T1, 0x0c, 1 << 1); // SET_XBUS
+    p.store(T1, 0x00, 0x0100);
+    p.store(T1, 0x04, 0x0110);
+    let status = p.lw(T1, 0x0c);
+
+    let mut machine = p.machine();
+    retire_all(&mut machine, &p);
+    assert_eq!(reg(&machine, status), 1);
+    assert_eq!(
+        machine.take_rdp_commands().unwrap().commands,
+        vec![command(&[FILL_RECTANGLE]), command(&[SYNC_FULL])]
+    );
+}
+
+#[test]
+fn sync_full_reaches_cause_ip2_only_through_the_mi_mask() {
+    let mut p = Program::new();
+    p.commands(T0, 0x0400, &[SYNC_FULL]);
+    p.store(T1, 0x00, 0x0400);
+    p.store(T1, 0x04, 0x0408);
+    let masked = p.cause();
+    p.store(T2, 0x0c, 2 << 10); // MI_MASK set DP
+    let unmasked = p.cause();
+    p.store(T2, 0x00, 0x800); // ClearDP
+    let cleared = p.cause();
+
+    let mut machine = p.machine();
+    retire_all(&mut machine, &p);
+    assert_eq!(reg(&machine, masked) & 0x400, 0);
+    assert_eq!(reg(&machine, unmasked) & 0x400, 0x400);
+    assert_eq!(reg(&machine, cleared) & 0x400, 0);
+}
+
+fn assert_unsupported_store(p: &Program, address: u64) {
+    let mut machine = p.machine();
+    let before_budget = p.words.len() - 1;
+    retire_all_but_last(&mut machine, before_budget);
+    machine.take_rdp_commands();
+    let digest = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(address),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), digest, "no effect before the stop");
+    assert_eq!(machine.take_rdp_commands(), Some(RdpCapture::default()));
+}
+
+fn retire_all_but_last(machine: &mut Machine, budget: usize) {
+    assert_eq!(run(machine, budget).retired, budget as u64);
+}
+
+#[test]
+fn unqualified_controls_and_out_of_range_transfers_stop_before_effects() {
+    // SET_FLUSH has no qualified behavior in this model.
+    let mut flush = Program::new();
+    flush.store(T1, 0x0c, 1 << 5);
+    assert_unsupported_store(&flush, 0xffff_ffff_a410_000c);
+
+    // Setting and clearing FREEZE together is undocumented.
+    let mut both = Program::new();
+    both.store(T1, 0x0c, 0b1100);
+    assert_unsupported_store(&both, 0xffff_ffff_a410_000c);
+
+    // A transfer reaching past the 4 MiB cartridge-profile RDRAM.
+    let mut outside = Program::new();
+    outside.store(T1, 0x00, 0x003f_fff8);
+    outside.store(T1, 0x04, 0x0040_0008);
+    assert_unsupported_store(&outside, 0xffff_ffff_a410_0004);
+
+    // DPC_CLOCK needs cycle timing.
+    let mut clock = Program::new();
+    clock.lw(T1, 0x10);
+    let mut machine = clock.machine();
+    retire_all_but_last(&mut machine, clock.words.len() - 1);
+    assert_eq!(
+        run(&mut machine, 1).exit,
+        ExecutionExit::UnsupportedAddress {
+            address: VirtualAddress(0xffff_ffff_a410_0010),
+            access: Access::Load,
+        }
+    );
+}
+
+#[test]
+fn an_empty_pending_transfer_is_promoted_when_freeze_clears() {
+    // Interface rev. 5765: START = END is a valid zero-byte transfer, and FREEZE
+    // only defers it. Once it runs, nothing is pending and CURRENT equals END.
+    let mut p = Program::new();
+    p.commands(T0, 0x2000, &[SYNC_FULL]);
+    p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    p.store(T1, 0x00, 0x1000);
+    p.store(T1, 0x04, 0x1000);
+    p.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+    let status = p.lw(T1, 0x0c);
+    let current = p.lw(T1, 0x08);
+    p.store(T1, 0x00, 0x2000);
+    p.store(T1, 0x04, 0x2008);
+    let after_status = p.lw(T1, 0x0c);
+    let after_current = p.lw(T1, 0x08);
+
+    let mut machine = p.machine();
+    retire_all(&mut machine, &p);
+    // The empty transfer started, so PIPE_BUSY is set until SYNC_FULL.
+    assert_eq!(reg(&machine, status), STATUS_PIPE_BUSY);
+    assert_eq!(reg(&machine, current), 0x1000);
+    assert_eq!(reg(&machine, after_status), 0);
+    assert_eq!(reg(&machine, after_current), 0x2008);
+}
+
+#[test]
+fn a_pending_transfer_follows_a_frozen_incremental_one() {
+    // A frozen incremental extension keeps the transfer running; a new START and
+    // END then wait as pending and run after it once FREEZE clears.
+    let mut p = Program::new();
+    p.commands(T0, 0x1000, &[SET_FILL_COLOR, FILL_RECTANGLE]);
+    p.commands(T0, 0x3000, &[SYNC_FULL]);
+    p.store(T1, 0x00, 0x1000);
+    p.store(T1, 0x04, 0x1008);
+    p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    p.store(T1, 0x04, 0x1010); // incremental, held by FREEZE
+    p.store(T1, 0x00, 0x3000);
+    p.store(T1, 0x04, 0x3008);
+    let frozen_status = p.lw(T1, 0x0c);
+    let frozen_current = p.lw(T1, 0x08);
+    p.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+    let status = p.lw(T1, 0x0c);
+    let current = p.lw(T1, 0x08);
+
+    let mut machine = p.machine();
+    retire_all(&mut machine, &p);
+    assert_eq!(
+        reg(&machine, frozen_status),
+        STATUS_FREEZE | STATUS_PIPE_BUSY | STATUS_END_PENDING | STATUS_START_PENDING
+    );
+    assert_eq!(reg(&machine, frozen_current), 0x1008);
+    assert_eq!(reg(&machine, status), 0);
+    assert_eq!(reg(&machine, current), 0x3008);
+    assert_eq!(
+        machine.take_rdp_commands().unwrap().commands,
+        vec![
+            command(&[SET_FILL_COLOR]),
+            command(&[FILL_RECTANGLE]),
+            command(&[SYNC_FULL])
+        ]
+    );
+}
+
+#[test]
+fn ends_before_current_or_start_stop_before_effects() {
+    // The interface page only describes START <= CURRENT <= END.
+    let mut below_current = Program::new();
+    below_current.commands(T0, 0x1000, &[SET_FILL_COLOR, SET_FILL_COLOR]);
+    below_current.store(T1, 0x00, 0x1000);
+    below_current.store(T1, 0x04, 0x1010);
+    below_current.store(T1, 0x04, 0x1008); // incremental END below CURRENT
+    assert_unsupported_store(&below_current, 0xffff_ffff_a410_0004);
+
+    let mut below_start = Program::new();
+    below_start.store(T1, 0x00, 0x1008);
+    below_start.store(T1, 0x04, 0x1000);
+    assert_unsupported_store(&below_start, 0xffff_ffff_a410_0004);
+
+    let mut start_after_pending_end = Program::new();
+    start_after_pending_end.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    start_after_pending_end.store(T1, 0x00, 0x1000);
+    start_after_pending_end.store(T1, 0x04, 0x1008);
+    start_after_pending_end.store(T1, 0x00, 0x1010); // START beyond the pending END
+    assert_unsupported_store(&start_after_pending_end, 0xffff_ffff_a410_0000);
+}

@@ -555,6 +555,13 @@ impl Machine {
         {
             sources |= MipsInterface::AI_INTERRUPT;
         }
+        if self
+            .dp
+            .as_ref()
+            .is_some_and(crate::dp::Dpc::interrupt_pending)
+        {
+            sources |= MipsInterface::DP_INTERRUPT;
+        }
         sources
     }
 
@@ -1247,6 +1254,13 @@ impl Machine {
             return Ok(value);
         }
         if access == Access::Load
+            && let Some(dp) = &self.dp
+            && let Some(register) = crate::dp::Dpc::register(physical.0)
+            && let Some(value) = dp.read(register)
+        {
+            return Ok(value);
+        }
+        if access == Access::Load
             && let Some(ri) = &self.ri
             && let Some(value) = ri.read_word(physical).or_else(|| {
                 if self.mi_repeat_active() {
@@ -1343,7 +1357,38 @@ impl Machine {
         if let Some(mi) = self.mi.as_mut()
             && mi.write_word(physical, value)
         {
+            // MI_MODE ClearDP (N64brew MIPS Interface rev. 5753, bit 11).
+            if physical.0 & 0xfff0_000f == 0x0430_0000
+                && value & 0x800 != 0
+                && let Some(dp) = self.dp.as_mut()
+            {
+                dp.clear_interrupt();
+            }
             return Ok(());
+        }
+        if let Some(register) = crate::dp::Dpc::register(physical.0)
+            && self.dp.is_some()
+        {
+            let layout = self.rdram_map();
+            let (ram, rsp) = (&self.ram, self.rsp.as_ref());
+            let fetch = |address: u32, xbus: bool| -> Option<[u8; 8]> {
+                if xbus {
+                    rsp.map(|rsp| rsp.dmem_doubleword(address))
+                } else {
+                    let range = layout.range(PhysicalAddress(address), 8)?;
+                    let mut bytes = [0; 8];
+                    layout.copy_read(ram, range, &mut bytes);
+                    Some(bytes)
+                }
+            };
+            if self
+                .dp
+                .as_mut()
+                .expect("checked")
+                .write(register, value, fetch)
+            {
+                return Ok(());
+            }
         }
         if let Some(ri) = self.ri.as_mut()
             && ri.write_word(physical, value)
