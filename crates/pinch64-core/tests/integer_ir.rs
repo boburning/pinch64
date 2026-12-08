@@ -73,6 +73,66 @@ fn runs_integer_immediates_with_full_width_sources_and_zero_register() {
 }
 
 #[test]
+fn runs_register_logic_and_comparisons_with_full_width_inputs_and_aliases() {
+    // NEC U10504EJ7V0UM00 Chapter 16. Logical operators consume all
+    // 64 bits. The same input pair compares differently under SLT and SLTU. The
+    // low words reverse both comparisons, and both inputs share a high AND bit.
+    let words = [
+        0x3c08_a000, // lui t0, $a000
+        0x3508_1200, // ori t0, t0, $1200
+        0xdd09_0000, // ld t1, 0(t0)
+        0xdd0a_0008, // ld t2, 8(t0)
+        0x012a_8024, // and s0, t1, t2
+        0x012a_8825, // or s1, t1, t2
+        0x012a_9026, // xor s2, t1, t2
+        0x012a_9827, // nor s3, t1, t2
+        0x012a_a02a, // slt s4, t1, t2
+        0x012a_a82b, // sltu s5, t1, t2
+        0x0129_b024, // and s6, t1, t1
+        0x0009_b825, // or s7, zero, t1
+        0x0129_2026, // xor a0, t1, t1
+        0x0000_2827, // nor a1, zero, zero
+        0x0129_302a, // slt a2, t1, t1
+        0x012a_4825, // or t1, t1, t2, destination also an input
+        0x0120_5024, // and t2, t1, zero
+        0x012a_0026, // xor zero, t1, t2, discard
+    ];
+    let mut bytes = encode(&words);
+    bytes.resize(0x200, 0);
+    bytes.extend(0x8000_0001_25a5_f0ffu64.to_be_bytes());
+    bytes.extend(0x0f0f_55ff_8000_ffffu64.to_be_bytes());
+    let mut reference = Machine::load_kernel_test_program(LOAD, ENTRY, &bytes).unwrap();
+    let mut ir = Machine::new(VirtualAddress(0));
+    ir.restore(&reference.snapshot());
+    let bounds = request(words.len() as u64);
+    let result = ir.run_integer_ir(bounds);
+    assert_eq!(result.run, reference.run(bounds));
+    assert_eq!(result.run.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(result.ir_retired, words.len() as u64 - 2); // the two loads fall back
+    let cpu = ir.observe_cpu();
+    assert_eq!(cpu.register(0), Some(0));
+    assert_eq!(cpu.register(4), Some(0));
+    assert_eq!(cpu.register(5), Some(u64::MAX));
+    assert_eq!(cpu.register(6), Some(0));
+    assert_eq!(cpu.register(9), Some(0x8f0f_55ff_a5a5_ffff));
+    assert_eq!(cpu.register(10), Some(0));
+    assert_eq!(
+        &cpu.registers()[16..24],
+        &[
+            0x0000_0001_0000_f0ff,
+            0x8f0f_55ff_a5a5_ffff,
+            0x8f0f_55fe_a5a5_0f00,
+            0x70f0_aa00_5a5a_0000,
+            1,
+            0,
+            0x8000_0001_25a5_f0ff,
+            0x8000_0001_25a5_f0ff,
+        ]
+    );
+    assert_eq!(ir.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn compares_execution_across_a_pending_branch_and_a_reference_store() {
     let words = [
         0x3c08_a000, // lui t0, $a000
@@ -123,21 +183,23 @@ fn compares_execution_across_a_pending_branch_and_a_reference_store() {
 
 #[test]
 fn uncovered_encodings_and_precise_exception_fallback_keep_reference_effects() {
-    let malformed_lui = 0x3c28_8000; // LUI with a nonzero rs field
-    let mut machine = Machine::load_test_program(LOAD, ENTRY, &encode(&[malformed_lui])).unwrap();
-    let before = machine.state_digest();
-    let exit = machine.run_integer_ir(request(1));
-    assert_eq!(
-        exit.run,
-        RunReport {
-            exit: ExecutionExit::UnsupportedInstruction {
-                word: malformed_lui,
-            },
-            retired: 0,
-        }
-    );
-    assert_eq!(exit.ir_retired, 0);
-    assert_eq!(machine.state_digest(), before);
+    for word in [
+        0x3c28_8000, // LUI with nonzero rs
+        0x012a_9867, // NOR with nonzero shift field
+    ] {
+        let mut machine = Machine::load_test_program(LOAD, ENTRY, &encode(&[word])).unwrap();
+        let before = machine.state_digest();
+        let exit = machine.run_integer_ir(request(1));
+        assert_eq!(
+            exit.run,
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word },
+                retired: 0,
+            }
+        );
+        assert_eq!(exit.ir_retired, 0);
+        assert_eq!(machine.state_digest(), before);
+    }
 
     let words = [
         0x3408_0001, // ori t0, zero, 1

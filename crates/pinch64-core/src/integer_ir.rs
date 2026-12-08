@@ -3,66 +3,136 @@
 /// A lowered VR4300 instruction with one possible GPR write and no bus effects.
 pub(crate) struct IntegerOp {
     output: usize,
-    input: usize,
     expression: Expression,
 }
 
-enum Expression {
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Operand {
     Constant(u64),
-    Input,
-    SignedLessThan(i64),
-    UnsignedLessThan(u64),
-    And(u64),
-    Or(u64),
-    Xor(u64),
+    Register(usize),
+}
+
+impl Operand {
+    fn register(index: usize) -> Self {
+        if index == 0 {
+            Self::Constant(0)
+        } else {
+            Self::Register(index)
+        }
+    }
+
+    fn evaluate(self, registers: &[u64; 32]) -> u64 {
+        match self {
+            Self::Constant(value) => value,
+            Self::Register(index) => registers[index],
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Binary {
+    SignedLessThan,
+    UnsignedLessThan,
+    And,
+    Or,
+    Xor,
+    Nor,
+}
+
+impl Binary {
+    fn evaluate(self, left: u64, right: u64) -> u64 {
+        match self {
+            Self::SignedLessThan => u64::from((left as i64) < (right as i64)),
+            Self::UnsignedLessThan => u64::from(left < right),
+            Self::And => left & right,
+            Self::Or => left | right,
+            Self::Xor => left ^ right,
+            Self::Nor => !(left | right),
+        }
+    }
+}
+
+enum Expression {
+    Value(Operand),
+    Binary(Binary, Operand, Operand),
 }
 
 impl Expression {
-    fn evaluate(&self, input: u64) -> u64 {
-        match *self {
-            Self::Constant(value) => value,
-            Self::Input => input,
-            Self::SignedLessThan(limit) => u64::from((input as i64) < limit),
-            Self::UnsignedLessThan(limit) => u64::from(input < limit),
-            Self::And(mask) => input & mask,
-            Self::Or(mask) => input | mask,
-            Self::Xor(mask) => input ^ mask,
+    fn simplify(operation: Binary, left: Operand, right: Operand) -> Self {
+        use Binary::{And, Or, SignedLessThan, UnsignedLessThan, Xor};
+        use Operand::Constant;
+        match (operation, left, right) {
+            (_, Constant(left), Constant(right)) => {
+                Self::Value(Constant(operation.evaluate(left, right)))
+            }
+            (And, Constant(0), _) | (And, _, Constant(0)) => Self::Value(Constant(0)),
+            (Or | Xor, Constant(0), input) | (Or | Xor, input, Constant(0)) => Self::Value(input),
+            (And | Or, left, right) if left == right => Self::Value(left),
+            (Xor | SignedLessThan | UnsignedLessThan, left, right) if left == right => {
+                Self::Value(Constant(0))
+            }
+            _ => Self::Binary(operation, left, right),
+        }
+    }
+
+    fn evaluate(self, registers: &[u64; 32]) -> u64 {
+        match self {
+            Self::Value(operand) => operand.evaluate(registers),
+            Self::Binary(operation, left, right) => {
+                operation.evaluate(left.evaluate(registers), right.evaluate(registers))
+            }
         }
     }
 }
 
 impl IntegerOp {
     pub(crate) fn lower(word: u32) -> Option<Self> {
-        let input = ((word >> 21) & 31) as usize;
-        let output = ((word >> 16) & 31) as usize;
+        let rs = ((word >> 21) & 31) as usize;
+        let rt = ((word >> 16) & 31) as usize;
         let immediate = word as u16;
-        let signed = i64::from(immediate as i16);
-        let unsigned = u64::from(immediate);
-        let expression = match word >> 26 {
-            0x0a => Expression::SignedLessThan(signed),
-            0x0b => Expression::UnsignedLessThan(signed as u64),
-            0x0c => Expression::And(unsigned),
-            0x0d => Expression::Or(unsigned),
-            0x0e => Expression::Xor(unsigned),
-            0x0f if input == 0 => Expression::Constant((i64::from(immediate as i16) << 16) as u64),
+        let signed = Operand::Constant(i64::from(immediate as i16) as u64);
+        let unsigned = Operand::Constant(u64::from(immediate));
+        let (output, operation, right) = match word >> 26 {
+            0 if word & 0x7c0 == 0 => {
+                let operation = match word & 63 {
+                    0x24 => Binary::And,
+                    0x25 => Binary::Or,
+                    0x26 => Binary::Xor,
+                    0x27 => Binary::Nor,
+                    0x2a => Binary::SignedLessThan,
+                    0x2b => Binary::UnsignedLessThan,
+                    _ => return None,
+                };
+                (
+                    ((word >> 11) & 31) as usize,
+                    operation,
+                    Operand::register(rt),
+                )
+            }
+            0x0a => (rt, Binary::SignedLessThan, signed),
+            0x0b => (rt, Binary::UnsignedLessThan, signed),
+            0x0c => (rt, Binary::And, unsigned),
+            0x0d => (rt, Binary::Or, unsigned),
+            0x0e => (rt, Binary::Xor, unsigned),
+            0x0f if rs == 0 => {
+                return Some(Self {
+                    output: rt,
+                    expression: Expression::Value(Operand::Constant(
+                        (i64::from(immediate as i16) << 16) as u64,
+                    )),
+                });
+            }
             _ => return None,
-        };
-        let expression = match expression {
-            _ if input == 0 => Expression::Constant(expression.evaluate(0)),
-            Expression::And(0) => Expression::Constant(0),
-            Expression::Or(0) | Expression::Xor(0) => Expression::Input,
-            expression => expression,
         };
         Some(Self {
             output,
-            input,
-            expression,
+            expression: Expression::simplify(operation, Operand::register(rs), right),
         })
     }
 
     pub(crate) fn write(self, registers: &mut [u64; 32]) {
         if self.output != 0 {
-            registers[self.output] = self.expression.evaluate(registers[self.input]);
+            registers[self.output] = self.expression.evaluate(registers);
         }
     }
 }
