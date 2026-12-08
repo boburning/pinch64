@@ -660,7 +660,7 @@ fn a_halted_session_is_traced_and_recorded_per_request() {
     let trace = std::fs::read_to_string(&trace).unwrap();
     let lines: Vec<Vec<&str>> = trace.lines().map(|l| l.split(' ').collect()).collect();
     assert_eq!(lines.len(), 3);
-    assert_eq!(lines[1][1], lines[2][1], "{trace}");
+    assert!(lines.iter().all(|line| line[1] == lines[0][1]), "{trace}");
     assert!(lines.iter().all(|line| line[2] == "-"), "{trace}");
     let recording = std::fs::read_to_string(&record).unwrap();
     assert!(

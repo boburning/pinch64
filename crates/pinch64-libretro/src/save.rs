@@ -179,7 +179,7 @@ impl SaveMemory {
     }
 
     fn read(&self, range: Range<usize>) -> Vec<u8> {
-        assert!(range.end <= self.len);
+        assert!(range.start <= range.end && range.end <= self.len);
         let mut bytes = vec![0; range.len()];
         // SAFETY: `range` lies within the `len` bytes this owns.
         unsafe {
@@ -193,7 +193,11 @@ impl SaveMemory {
     }
 
     fn write(&mut self, offset: usize, bytes: &[u8]) {
-        assert!(offset + bytes.len() <= self.len);
+        assert!(
+            offset
+                .checked_add(bytes.len())
+                .is_some_and(|end| end <= self.len)
+        );
         // SAFETY: the range lies within the `len` bytes this owns.
         unsafe {
             core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.data.add(offset), bytes.len());

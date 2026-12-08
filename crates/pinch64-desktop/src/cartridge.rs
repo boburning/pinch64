@@ -481,4 +481,28 @@ mod tests {
     fn a_halted_request_still_waits() {
         assert_eq!(pace_for(0), Duration::from_secs(1) / 60);
     }
+    #[test]
+    fn two_spellings_of_one_file_resolve_alike() {
+        let dir = std::env::temp_dir().join(format!("pinch64-resolved-{}", std::process::id()));
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        // A file that does not exist yet: through `..` and directly.
+        let missing = dir.join("new.pak");
+        assert_eq!(
+            resolved(&sub.join("..").join("new.pak")),
+            resolved(&missing)
+        );
+        assert_ne!(resolved(&sub.join("new.pak")), resolved(&missing));
+        // An existing file, and a link to it.
+        let existing = dir.join("game.sav");
+        std::fs::write(&existing, [0]).unwrap();
+        assert_eq!(resolved(&sub.join("../game.sav")), resolved(&existing));
+        #[cfg(unix)]
+        {
+            let link = sub.join("link.sav");
+            std::os::unix::fs::symlink(&existing, &link).unwrap();
+            assert_eq!(resolved(&link), resolved(&existing));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
