@@ -1,7 +1,8 @@
 # pinch64-libretro
 
-Thin libretro adapter for the M1 direct-load diagnostic
-([M1-03](https://github.com/boburning/pinch64/issues/23)). It builds
+Thin libretro adapter for cartridge images
+([#31](https://github.com/boburning/pinch64/issues/31)) and the M1 direct-load
+diagnostic ([M1-03](https://github.com/boburning/pinch64/issues/23)). It builds
 `pinch64_libretro` as a `cdylib`.
 
 The guest machine, guest time and snapshot contents belong to `pinch64-core`.
@@ -9,13 +10,16 @@ This crate only translates between the core and libretro callbacks:
 
 | libretro | Adapter behaviour |
 | --- | --- |
-| `retro_load_game` | Direct-loads the content bytes as a diagnostic program at RDRAM `0x1000`, entry `0xFFFFFFFF_A0001000` (`cases/m1-input-video-audio`'s environment). Loading is labelled as a diagnostic, not cartridge boot. A program that does not load is refused with its reason logged through the frontend's log interface. |
+| Content | Content whose first word is the cartridge header's in any of the three dump byte orders (`.z64`, `.v64`, `.n64`) is a cartridge image; anything else (`.bin`) is a diagnostic program. |
+| Cartridges | `pinch64-host`'s cartridge session: the core authenticates the image and runs the guest's own IPL3, and each `retro_run` runs to the next VI field start. An image or boot the core refuses is refused with its reason logged. A guest that stops is logged once, with the reason, and stays stopped until `retro_reset`, which cold-boots the image keeping the committed save. Video needs the paraLLEl-RDP renderer, which this adapter does not attach yet (Vulkan negotiation is M3-06): every cartridge run passes the black nominal frame, and a guest that uses the RDP stops with the core's unsupported-access report. The announced timing is the nominal NTSC field rate, and the region is NTSC. States are not offered: `retro_serialize_size` is 0, and a state load is refused and logged. |
+| Save memory | For a cartridge that declares EEPROM, SRAM or FlashRAM, `RETRO_MEMORY_SAVE_RAM` is the committed save, at the board's size; the frontend persists it, and the adapter writes no save file. It reads all ones (erased) until the frontend writes the save file it loaded into it. The first `retro_run` or `retro_reset` then cold-boots with those bytes, which is the boot the console would have done with that save inserted, as nothing has run yet. After every run and reset the memory holds the guest's committed save again. Writes the frontend makes later are overwritten, not applied. Its address stays fixed until unload. Diagnostic programs and images without a save board expose no memory. |
+| `retro_load_game` | Direct-loads a diagnostic program the content bytes as a diagnostic program at RDRAM `0x1000`, entry `0xFFFFFFFF_A0001000` (`cases/m1-input-video-audio`'s environment). Loading is labelled as a diagnostic, not cartridge boot. A program that does not load is refused with its reason logged through the frontend's log interface. |
 | `retro_run` | Polls input once, holds it on controller port 1, and runs the guest to the next field boundary. It then passes guest PCM through and presents the latest scanout. A guest that stops for any other reason (a fault, or a field that does not finish) is logged once and keeps presenting its last frame until reset or a state load. |
 | Video | Big-endian RGBA5551 is expanded to `RETRO_PIXEL_FORMAT_XRGB8888` by bit replication, and alpha is dropped. Every run passes one frame: a new scanout, otherwise the previous frame again, or black of the nominal size before the first. The maximum size starts at 640×480. Before presenting a larger scanout, the core announces a maximum that fits it with `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO`; if the frontend refuses, such frames are not presented (the previous frame is passed again), and this is logged once. A frame the core passed is not changed until the core passes another, and its memory is not freed before load, unload or deinit: frontends such as RetroArch keep the pointer of the last frame they drew to redraw it, and RetroArch's run-ahead runs the core with video suspended, so the core cannot tell which frame was kept. For the same reason the core sends no dupes (null frames), whose geometry could belong to a frame the frontend did not keep. |
 | Audio | Guest stereo PCM goes through `audio_sample_batch` unresampled, the guest's first halfword as left. The guest rate (`clock_hz / clocks_per_sample`) is announced with `RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO` once audio arrives. Before that, `retro_get_system_av_info` reports a provisional 32 kHz. |
 | Input | RetroPad → N64: B→A, Y→B, L2→Z, Start, D-pad, L, R. The left stick becomes the signed stick byte (Y inverted). The right stick past half deflection gives the C buttons. Input descriptors are announced. |
 | `retro_serialize*` | Fixed size per loaded content (a larger frontend buffer is accepted and zero-filled): `pinch64-host`'s state envelope (an 8-byte magic, the loaded program's SHA-256, a little-endian `u32` length, the core's `m1_snapshot_bytes`), zero-padded to its capacity. Restore rejects state saved from another program, bad magic, oversize lengths, non-zero padding and core-rejected snapshots, without changing the session, and logs the reason through the frontend's log interface. A desktop state file for the same program restores too. |
-| `retro_reset` | Reloads the program into a fresh machine. |
+| `retro_reset` | Reloads the program into a fresh machine, or cold-boots the cartridge with its committed save. |
 
 Frontends call back into the core from inside callbacks. RetroArch 1.18 calls
 `retro_set_environment` and `retro_get_system_av_info` while handling
@@ -43,8 +47,15 @@ In RetroArch 1.18.0, state saves and loads need `core_info_savestate_bypass` (or
 core info file declaring save states, which this crate does not ship). Its
 state files wrap this core's buffer in a `RASTATE` `MEM ` block.
 
-Not provided: save RAM or memory maps, cheats, special content, core options,
-hardware rendering or Vulkan negotiation, and frontend-independent pacing. The
+`tests/cartridge.rs` drives cartridge content through the C entry points with
+authored images booted by libdragon's compatibility IPL3: a save loaded into
+save memory is the one the guest counts from, reset keeps it, all three dump
+byte orders load, a damaged image is refused, and a drawing guest stops until
+reset.
+
+Not provided: cartridge video, cartridge states, PAL timing, memory maps other
+than save memory, cheats, special content, core options, hardware rendering or
+Vulkan negotiation, and frontend-independent pacing. The
 frontend owns pacing, presentation, audio buffering and state files.
 
 ## Pinned libretro interface
@@ -79,7 +90,7 @@ echo "469b0fbe2919ca9f5372b48a94ff8af51f70ee00c364798ec70670ecf6b7f9da  ${TMPDIR
 ```
 
 ```bash
-bindgen "${TMPDIR:-/tmp}/libretro.h" --use-core --ctypes-prefix core::ffi --no-doc-comments --allowlist-var 'RETRO_API_VERSION|RETRO_ENVIRONMENT_SET_PIXEL_FORMAT|RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS|RETRO_ENVIRONMENT_GET_LOG_INTERFACE|RETRO_DEVICE_JOYPAD|RETRO_DEVICE_ANALOG|RETRO_DEVICE_ID_JOYPAD_.*|RETRO_DEVICE_INDEX_ANALOG_LEFT|RETRO_DEVICE_ID_ANALOG_[XY]|RETRO_REGION_NTSC|RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO|RETRO_DEVICE_INDEX_ANALOG_RIGHT' --allowlist-type 'retro_pixel_format|retro_input_descriptor|retro_log_callback|retro_log_level' --allowlist-function 'retro_(set_environment|set_video_refresh|set_audio_sample|set_audio_sample_batch|set_input_poll|set_input_state|init|deinit|api_version|get_system_info|get_system_av_info|set_controller_port_device|reset|run|serialize_size|serialize|unserialize|cheat_reset|cheat_set|load_game|load_game_special|unload_game|get_region|get_memory_data|get_memory_size)' --rustified-enum retro_pixel_format --rustified-enum retro_log_level -o "${TMPDIR:-/tmp}/sys.rs"
+bindgen "${TMPDIR:-/tmp}/libretro.h" --use-core --ctypes-prefix core::ffi --no-doc-comments --allowlist-var 'RETRO_API_VERSION|RETRO_ENVIRONMENT_SET_PIXEL_FORMAT|RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS|RETRO_ENVIRONMENT_GET_LOG_INTERFACE|RETRO_DEVICE_JOYPAD|RETRO_DEVICE_ANALOG|RETRO_DEVICE_ID_JOYPAD_.*|RETRO_DEVICE_INDEX_ANALOG_LEFT|RETRO_DEVICE_ID_ANALOG_[XY]|RETRO_REGION_NTSC|RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO|RETRO_DEVICE_INDEX_ANALOG_RIGHT|RETRO_MEMORY_SAVE_RAM' --allowlist-type 'retro_pixel_format|retro_input_descriptor|retro_log_callback|retro_log_level' --allowlist-function 'retro_(set_environment|set_video_refresh|set_audio_sample|set_audio_sample_batch|set_input_poll|set_input_state|init|deinit|api_version|get_system_info|get_system_av_info|set_controller_port_device|reset|run|serialize_size|serialize|unserialize|cheat_reset|cheat_set|load_game|load_game_special|unload_game|get_region|get_memory_data|get_memory_size)' --rustified-enum retro_pixel_format --rustified-enum retro_log_level -o "${TMPDIR:-/tmp}/sys.rs"
 ```
 
 ```bash

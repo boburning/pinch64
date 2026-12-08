@@ -31,7 +31,7 @@ use pinch64_core::{AudioBatch, VideoError, VideoFrame};
 
 use crate::retro::{self, RetroPad};
 use crate::sys;
-use pinch64_host::{self as host, FieldOutcome, Session};
+use pinch64_host::{self as host, CartridgeField, CartridgeSession, FieldOutcome, Session};
 
 #[derive(Clone, Copy)]
 struct Callbacks {
@@ -55,8 +55,73 @@ const NO_CALLBACKS: Callbacks = Callbacks {
 
 static CALLBACKS: Mutex<Callbacks> = Mutex::new(NO_CALLBACKS);
 
+/// The loaded content: a direct-load diagnostic program or a cartridge image.
+enum Content {
+    Program(Session),
+    Cartridge(Cartridge),
+}
+
+/// A booted cartridge and the save memory the frontend persists.
+struct Cartridge {
+    session: CartridgeSession,
+    /// `RETRO_MEMORY_SAVE_RAM`: the committed EEPROM, SRAM or FlashRAM bytes,
+    /// copied after every run; empty when the image declares no save board.
+    /// Its allocation never moves while the content is loaded, because the
+    /// frontend writes the save file it loaded into this memory after
+    /// `retro_load_game` and reads it back to write that file.
+    save_ram: Box<[u8]>,
+    /// The first run has applied what the frontend loaded into `save_ram`.
+    started: bool,
+}
+
+impl Cartridge {
+    fn new(session: CartridgeSession) -> Self {
+        let save_ram = session.save().map(Box::from).unwrap_or_default();
+        Self {
+            session,
+            save_ram,
+            started: false,
+        }
+    }
+
+    /// Before the first run, cold-boot again with a save the frontend loaded
+    /// into `save_ram`; nothing has run yet, so this is the boot it would
+    /// have been with that save inserted.
+    fn start(&mut self) {
+        if std::mem::replace(&mut self.started, true) {
+            return;
+        }
+        if self
+            .session
+            .save()
+            .is_some_and(|save| *save != *self.save_ram)
+        {
+            self.session
+                .reset_with_save(self.save_ram.clone())
+                .expect("save RAM has the declared board's size");
+        }
+    }
+
+    /// Mirror the committed save into `save_ram`, for the frontend to persist.
+    fn publish_save(&mut self) {
+        if let Some(save) = self.session.save() {
+            self.save_ram.copy_from_slice(save);
+        }
+    }
+}
+
+/// Whether `bytes` start with the cartridge header's first word in one of the
+/// three dump byte orders (.z64, .v64, .n64), which `pinch64-core` accepts.
+/// Other content is a direct-load diagnostic program.
+fn is_cartridge(bytes: &[u8]) -> bool {
+    matches!(
+        bytes.get(..4),
+        Some([0x80, 0x37, 0x12, 0x40] | [0x37, 0x80, 0x40, 0x12] | [0x40, 0x12, 0x37, 0x80])
+    )
+}
+
 struct Frontend {
-    session: Option<Session>,
+    content: Option<Content>,
     /// The latest scanout, converted; it becomes `shown` once presented.
     pending: Vec<u32>,
     /// The frame passed to the frontend on every run, replaced only when a new
@@ -94,7 +159,7 @@ struct Frontend {
 }
 
 static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
-    session: None,
+    content: None,
     pending: Vec::new(),
     shown: Vec::new(),
     presented: None,
@@ -198,13 +263,13 @@ const BASE_HEIGHT: c_uint = 240;
 const MAX_WIDTH: c_uint = 640;
 const MAX_HEIGHT: c_uint = 480;
 const PROVISIONAL_SAMPLE_RATE: f64 = 32_000.0;
-const LIBRARY_NAME: &CStr = c"Pinch64 (M1 direct-load diagnostic)";
+const LIBRARY_NAME: &CStr = c"Pinch64";
 const LIBRARY_VERSION: &CStr =
     match CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()) {
         Ok(version) => version,
         Err(_) => panic!("the package version contains a NUL"),
     };
-const EXTENSIONS: &CStr = c"bin";
+const EXTENSIONS: &CStr = c"z64|n64|v64|bin";
 
 // The exported signatures must match the declarations generated from the pinned
 // header. Building this array fails to compile if any of them differ.
@@ -336,7 +401,7 @@ pub unsafe extern "C" fn retro_init() {}
 pub unsafe extern "C" fn retro_deinit() {
     *callbacks() = NO_CALLBACKS;
     let mut state = frontend();
-    state.session = None;
+    state.content = None;
     state.release_frames();
 }
 
@@ -396,10 +461,17 @@ pub unsafe extern "C" fn retro_set_controller_port_device(_port: c_uint, _device
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_reset() {
     let mut state = frontend();
-    if let Some(session) = state.session.as_mut() {
-        session.reset();
-        state.reported_halt = false;
+    match state.content.as_mut() {
+        Some(Content::Program(session)) => session.reset(),
+        Some(Content::Cartridge(cartridge)) => {
+            // A console reset keeps the cartridge's committed save.
+            cartridge.start();
+            cartridge.session.reset();
+            cartridge.publish_save();
+        }
+        None => return,
     }
+    state.reported_halt = false;
 }
 
 #[unsafe(no_mangle)]
@@ -409,36 +481,53 @@ pub unsafe extern "C" fn retro_run() {
     let (audio, audio_gap, halted, fresh) = {
         let mut guard = frontend();
         let state = &mut *guard;
-        let Some(session) = state.session.as_mut() else {
-            return;
+        let input = retro::controller(pad);
+        // A halted guest keeps presenting its last frame until reset (or, for
+        // a program, a state load) resumes it.
+        let (halt, audio, fresh) = match state.content.as_mut() {
+            None => return,
+            Some(Content::Program(session)) => {
+                let outcome = session.run_field(input);
+                let halt = matches!(outcome, FieldOutcome::Halted(_)).then(|| {
+                    "Pinch64: the guest stopped (a fault, or a field that did not finish); reset or a state load resumes it\n"
+                        .to_owned()
+                });
+                let audio = session.take_audio();
+                // A new scanout, converted into `pending` and checked to hold
+                // width × height pixels rather than trusted from its producer.
+                let fresh = match session.video() {
+                    Ok(Some(frame)) => {
+                        convert(frame, &mut state.pending, &mut state.retired);
+                        let whole = state.pending.len()
+                            == usize::from(frame.width) * usize::from(frame.height);
+                        whole.then_some((frame.width, frame.height))
+                    }
+                    Ok(None) | Err(VideoError::UnsupportedMode | VideoError::OutsideRam) => None,
+                };
+                (halt, audio, fresh)
+            }
+            Some(Content::Cartridge(cartridge)) => {
+                cartridge.start();
+                let outcome = cartridge.session.run_field(input);
+                cartridge.publish_save();
+                let halt = match outcome {
+                    CartridgeField::Halted(halt) => Some(format!(
+                        "Pinch64: the guest stopped ({halt:?}); reset resumes it\n"
+                    )),
+                    CartridgeField::Field | CartridgeField::NoField => None,
+                };
+                // No renderer yet: cartridge fields pass the black frame.
+                (halt, cartridge.session.take_audio(), None)
+            }
         };
-        // A halted guest (a fault or a budget stop outside a field boundary)
-        // keeps presenting its last frame; reset or a state load resumes it.
-        let outcome = session.run_field(retro::controller(pad));
-        let halted = matches!(outcome, FieldOutcome::Halted(_))
-            && !std::mem::replace(&mut state.reported_halt, true);
-        let audio = session.take_audio();
+        let halted = halt.filter(|_| !std::mem::replace(&mut state.reported_halt, true));
         let audio_gap = audio.as_ref().is_some_and(|batch| batch.incomplete)
             && !std::mem::replace(&mut state.reported_audio_gap, true);
-        // A new scanout, converted into `pending` and checked to hold
-        // width × height pixels rather than trusted from its producer.
-        let fresh = match session.video() {
-            Ok(Some(frame)) => {
-                convert(frame, &mut state.pending, &mut state.retired);
-                let whole =
-                    state.pending.len() == usize::from(frame.width) * usize::from(frame.height);
-                whole.then_some((frame.width, frame.height))
-            }
-            Ok(None) | Err(VideoError::UnsupportedMode | VideoError::OutsideRam) => None,
-        };
         (audio, audio_gap, halted, fresh)
     };
 
-    if halted {
-        warn(
-            callbacks.log,
-            c"Pinch64: the guest stopped (a fault, or a field that did not finish); reset or a state load resumes it\n",
-        );
+    if let Some(message) = halted {
+        warn_text(&message);
     }
     if audio_gap {
         warn(
@@ -618,7 +707,12 @@ fn submit_audio(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_serialize_size() -> usize {
-    frontend().session.as_ref().map_or(0, retro::state_size)
+    // Cartridge machines have no serialized state yet: 0 tells the frontend
+    // that this content offers none.
+    match frontend().content.as_ref() {
+        Some(Content::Program(session)) => retro::state_size(session),
+        Some(Content::Cartridge(_)) | None => 0,
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -628,10 +722,10 @@ pub unsafe extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool
     }
     // SAFETY: the frontend passes a writable buffer of `size` bytes (module contract).
     let out = unsafe { core::slice::from_raw_parts_mut(data.cast::<u8>(), size) };
-    frontend()
-        .session
-        .as_ref()
-        .is_some_and(|session| retro::save_state(session, out))
+    match frontend().content.as_ref() {
+        Some(Content::Program(session)) => retro::save_state(session, out),
+        Some(Content::Cartridge(_)) | None => false,
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -643,8 +737,14 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     let input = unsafe { core::slice::from_raw_parts(data.cast::<u8>(), size) };
     let result = {
         let mut state = frontend();
-        let Some(session) = state.session.as_mut() else {
-            return false;
+        let session = match state.content.as_mut() {
+            Some(Content::Program(session)) => session,
+            Some(Content::Cartridge(_)) => {
+                drop(state);
+                warn_text("Pinch64: cartridges have no states yet\n");
+                return false;
+            }
+            None => return false,
         };
         let result = session.restore_state(input);
         if result.is_ok() {
@@ -703,10 +803,19 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     } {
         callbacks().log = log.log;
     }
-    match Session::load(program) {
-        Ok(session) => {
+    let content = if is_cartridge(program) {
+        CartridgeSession::boot(program.to_vec(), None)
+            .map(|session| Content::Cartridge(Cartridge::new(session)))
+            .map_err(|error| format!("the cartridge was not loaded: {error}"))
+    } else {
+        Session::load(program)
+            .map(Content::Program)
+            .map_err(|error| format!("the program was not loaded: {error}"))
+    };
+    match content {
+        Ok(content) => {
             let mut state = frontend();
-            state.session = Some(session);
+            state.content = Some(content);
             state.reported_audio_gap = false;
             state.reported_halt = false;
             state.release_frames();
@@ -716,7 +825,7 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
             true
         }
         Err(error) => {
-            warn_text(&format!("Pinch64: the program was not loaded: {error}\n"));
+            warn_text(&format!("Pinch64: {error}\n"));
             false
         }
     }
@@ -805,7 +914,7 @@ pub unsafe extern "C" fn retro_load_game_special(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_unload_game() {
     let mut state = frontend();
-    state.session = None;
+    state.content = None;
     announce_rate(None);
     announce_max(None);
     state.release_frames();
@@ -816,15 +925,29 @@ pub unsafe extern "C" fn retro_get_region() -> c_uint {
     sys::RETRO_REGION_NTSC
 }
 
-/// No save RAM or other memory regions are exposed in M1.
+/// A cartridge's committed save as `RETRO_MEMORY_SAVE_RAM`, which the frontend
+/// persists; no other memory is exposed. The pointer stays valid until the
+/// content is unloaded (see [`Cartridge::save_ram`]).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn retro_get_memory_data(_id: c_uint) -> *mut c_void {
-    core::ptr::null_mut()
+pub unsafe extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
+    match frontend().content.as_mut() {
+        Some(Content::Cartridge(cartridge))
+            if id == sys::RETRO_MEMORY_SAVE_RAM && !cartridge.save_ram.is_empty() =>
+        {
+            cartridge.save_ram.as_mut_ptr().cast()
+        }
+        _ => core::ptr::null_mut(),
+    }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn retro_get_memory_size(_id: c_uint) -> usize {
-    0
+pub unsafe extern "C" fn retro_get_memory_size(id: c_uint) -> usize {
+    match frontend().content.as_ref() {
+        Some(Content::Cartridge(cartridge)) if id == sys::RETRO_MEMORY_SAVE_RAM => {
+            cartridge.save_ram.len()
+        }
+        _ => 0,
+    }
 }
 
 #[cfg(test)]

@@ -396,6 +396,47 @@ fn reset_and_reboot_keep_the_committed_save() {
 }
 
 #[test]
+fn reset_with_save_boots_with_those_bytes_or_changes_nothing() {
+    let guest = Guest::default().write_sram().video().idle();
+    let mut session = guest.boot();
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    let before = session.machine().state_digest();
+    // The board declares 32 KiB, so 16 KiB is refused without a change.
+    assert!(matches!(
+        session.reset_with_save(vec![0; 16 * 1024].into()),
+        Err(CartridgeLoadError::Boot(Ipl3BootError::SaveSizeMismatch {
+            expected: 32768,
+            actual: 16384
+        }))
+    ));
+    assert_eq!(session.machine().state_digest(), before);
+
+    let loaded: Box<[u8]> = (0..32 * 1024).map(|i| (i % 251) as u8).collect();
+    session.reset_with_save(loaded.clone()).unwrap();
+    assert_eq!(retired(&session), 0);
+    assert_eq!(session.save(), Some(&loaded[..]));
+    let booted = CartridgeSession::boot(guest.image(), Some(loaded)).unwrap();
+    assert_eq!(
+        booted.machine().state_digest(),
+        session.machine().state_digest()
+    );
+
+    let plain = Guest::default().idle().boot();
+    let mut plain_after = Guest::default().idle().boot();
+    assert!(matches!(
+        plain_after.reset_with_save(vec![0; 32].into()),
+        Err(CartridgeLoadError::Boot(Ipl3BootError::SaveNotDeclared))
+    ));
+    assert_eq!(
+        plain_after.machine().state_digest(),
+        plain.machine().state_digest()
+    );
+}
+
+#[test]
 fn restoring_a_snapshot_replays_the_same_fields() {
     let mut session = Guest::default().video().poll_controller().boot();
     let input = ControllerState {
