@@ -925,8 +925,9 @@ fixture checks restoration with the high input or output still live.
 | Case | Comparator limit or result |
 | --- | --- |
 | [SP semaphore](https://github.com/boburning/pinch64/pull/107) | After clearing the semaphore and reading it twice, pinned Lightning returns 0 twice. Its RSP read path leaves the semaphore clear. The hardware test expects the first read to return 0 and the second read to return 1. |
-| [LFV element 1](https://github.com/boburning/pinch64/pull/131) | Pinned Lightning subtracts the selector for the first temporary lane. The pinned hardware-test model adds it, but its fixture bytes equal their DMEM index, so both rules store the same bit and the hardware run does not decide between them. With the earlier #131 fixture, the discriminator read `0xa0005880` from Lightning and `0xa0805880` from Pinch64. The #131 candidate now uses odd source bytes, so both rules produce `0xa0805880` and its assertion does not choose between them. |
-| Byte stores at the end of DMEM | The pinned SLV, SHV, SFV, STV and SWV helpers omit the 12-bit DMEM address mask (`& 0xfff`) on some byte addresses. The native probes keep those stores inside DMEM. Separate Pinch64 fixtures exercise bank crossing through canonical byte access for [SLV](https://github.com/boburning/pinch64/pull/102), [SHV](https://github.com/boburning/pinch64/pull/128) and [STV](https://github.com/boburning/pinch64/pull/129). The [SWV candidate](https://github.com/boburning/pinch64/pull/133) also tests the crossing. |
+| [LFV element 1](https://github.com/boburning/pinch64/pull/131) | Pinned Lightning subtracts the selector for the first temporary lane. The pinned hardware-test model adds it, but its fixture bytes equal their DMEM index, so both rules store the same bit and the hardware run does not decide between them. With the earlier #131 fixture, the discriminator read `0xa0005880` from Lightning and `0xa0805880` from Pinch64. The merged #131 fixture uses odd source bytes, so both rules produce `0xa0805880` and its assertion does not choose between them. |
+| Byte stores at the end of DMEM | The pinned SLV, SHV, SFV, STV and SWV helpers omit the 12-bit DMEM address mask (`& 0xfff`) on some byte addresses. The native probes keep those stores inside DMEM. Separate Pinch64 fixtures exercise bank crossing through canonical byte access for [SLV](https://github.com/boburning/pinch64/pull/102), [SHV](https://github.com/boburning/pinch64/pull/128) and [STV](https://github.com/boburning/pinch64/pull/129). The [SWV fixture](https://github.com/boburning/pinch64/pull/133) also tests the crossing. |
+| [Branch in a jump's delay slot](https://github.com/boburning/pinch64/pull/304) | When an unconditional `J` has a conditional branch in its delay slot, pinned Lightning drops the second branch inside one compiled block but keeps it across a block boundary. Its result for that pattern depends on code position, so compare it only after the hardware behavior is established. |
 | [LWV instruction encoding](https://github.com/boburning/pinch64/pull/133) | The Lightning decoder skips the operation and the pinned hardware test expects an unchanged vector. The unused upstream `RSP_LWV` helper performs a strided load. |
 
 The probes cover instruction results and selected exits. Separate native
@@ -950,27 +951,28 @@ still the upstream head. It ran on Linux x86-64 with GCC/G++ 13.3.0, CMake
 `jit_region` flushes the register cache and checks the budget. At zero it
 returns with PC at the next instruction to execute, which has not run. A pending
 branch is stored in `has_delay_slot` and `branch_target`, which is the existing
-block-end handoff. The patch and probe are kept on
+block-end handoff. The patch and spike probe are kept on
 [M3-01](https://github.com/boburning/pinch64/issues/32#issuecomment-7527896984)
 (`budget.patch` SHA-256
 `58e5aa4cacbdf444f14cf54f30bd3ccfc9689ab01f5a38d69f97c53b5b17b1aa`, `probe.cpp`
 SHA-256 `56e808a0381ebcf9708f54cd4bad1ea06d020e690a29242b146a17a610a5feca`).
+The review probe, the position probe and the unpatched timing program are kept
+in a [later comment](https://github.com/boburning/pinch64/issues/32#issuecomment-7528281127)
+with their hashes and build command.
 Its default budget never resets, so an integration must set it on every entry.
 
 | Contract | Spike result |
 | --- | --- |
 | Bounded execution | A two-word infinite loop returned after exactly 1,000 instructions. |
-| Pending delay slot | A scalar 14-instruction program that retires 49 instructions, with taken and untaken branches, a `JR` and `BREAK`, ran with every budget from 1 to 50. Thirty stops fell inside a delay slot. Every run matched the unbudgeted final state and retired count. |
-| Restore | At every stop, the probe saved PC, delay-slot state, scalar and CP2 registers, divider latches, DMEM, IMEM and CP0 values. It then restored them into a new CPU without native code or host pointers and continued. All runs matched. |
-| DMA and status | `RSP_MFC0` and `RSP_MTC0` can return an exit mode. In the standalone build, only an RD_LEN write (DMA read) and a status write that leaves HALT set or the interrupt line asserted exit. Other CP0 writes and all reads complete in place against external register storage, and a WR_LEN write is stored without a transfer. The Mupen integration build performs these effects in place instead. Ordered DMA phases and register effects would need more patching or callbacks. None of this was built, and the upstream semaphore read-and-set remains disabled. |
+| Pending delay slot | A scalar 14-instruction program that retires 49 instructions, with taken and untaken branches, a `JR` and `BREAK`, ran with every budget from 1 to 50. Thirty stops had a taken branch pending. Every run matched the final state and retired count of the same build with an unlimited budget. A review probe stopped 2,421 times over budgets 1 to 406. It covered a delay slot across a block boundary, a local branch into a jump's delay slot, nonzero vector and divider state, and RD_LEN and status-write exits; those matched. It also found one divergence: after a stop between an unconditional `J` and a conditional branch in its delay slot, the resumed path keeps the second branch, which the inline path drops. Unpatched upstream already differs this way by code position. Hardware behavior for this pattern is not established here. |
+| Restore | At every stop, the probe saved PC, delay-slot state, scalar and CP2 registers, divider latches, DMEM, IMEM and CP0 values. It then restored them into a new CPU without native code or host pointers and continued. Apart from the delay-slot divergence above, all runs matched. |
+| DMA and status | `RSP_MFC0` and `RSP_MTC0` can return an exit mode. In the standalone build, only an RD_LEN write (DMA read) and a status write that leaves HALT set or the interrupt line asserted exit. Other CP0 writes and all reads complete in place against external register storage, and a WR_LEN write is stored without a transfer. The Mupen integration build differs: it performs DMA in place, still exits when a DMA read dirties IMEM, can force HALT after repeated SP_STATUS reads, and submits the RDP list synchronously on a CMD_END write. Ordered DMA phases and register effects would need more patching or callbacks. None of this was built, and the upstream semaphore read-and-set remains disabled. |
 | Cost | A three-instruction scalar loop of 50,331,650 instructions ran at about 1,030 million instructions per second unpatched and about 340 with the check. Pinch64's release interpreter ran the same loop at about 96 to 136 through `run_rsp(1_000_000)` in an uncommitted test, across six runs. |
 
 The timing is one tight scalar loop on a shared cloud host, not a workload.
-The spike probe leaves CP2 state at zero and has no CP0 exits. A separate
-review probe also passed every budget with back-to-back branches, a local branch
-into a jump's delay slot, nonzero vector and divider state, and an RD_LEN exit
-inside a delay slot. Vector-heavy microcode was not timed. A cheaper check, such as a reserved budget
-register or per-segment checks with a stepping fallback, was not built. CP2
+The spike probe leaves CP2 state at zero and has no CP0 exits. Vector-heavy
+microcode was not timed. A cheaper check, such as a reserved budget register or
+per-segment checks with a stepping fallback, was not built. CP2
 flags and accumulators use paraLLEl-RSP's host SIMD layout. Pinch64 would still
 convert them to canonical state. Integration would also add a maintained fork,
 C++ and GNU Lightning native inputs, FFI and executable-memory unsafe code, and
