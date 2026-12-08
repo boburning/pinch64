@@ -461,8 +461,8 @@ repository change.
   returns every changed byte run with `Machine::complete_rdp`. The guest then
   continues and loads framebuffer words. The capture must equal the submitted words.
   DPC_CURRENT must equal DPC_END, MI_INTR must show DP, and DPC_STATUS must
-  clear every bit that Interface rev. 5765 documents; CBUF_READY and DMA_BUSY
-  are undocumented and unasserted. The sentinel framebuffer and guard rows are
+  read CBUF_READY alone, as the pinned nemu64-test StatusFlagsDuringRun case
+  expects after SYNC_FULL. The sentinel framebuffer and guard rows are
   seeded into the machine, not the renderer. The renderer's RDRAM must hold
   the FILL rectangle's inclusive edges and alternating halves, with sentinel
   guard rows. The guest's loads must return the corner pixel pair and the

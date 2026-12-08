@@ -181,11 +181,11 @@ fn guest_submitted_fill_reaches_machine_rdram_before_the_guest_continues() {
     // The capture is the submitted list, word for word and in order.
     let submitted: Vec<&[u32]> = list.iter().map(|command| &command[..]).collect();
     assert_eq!(commands, boxed(&submitted));
-    // Interface rev. 5765 documents every DPC_STATUS bit except CBUF_READY (7) and
-    // DMA_BUSY (8) as clear after SYNC_FULL with nothing pending; those two read
-    // as "?" there and are left to the machine's model. MI_INTR bit 5 is DP.
-    const UNDOCUMENTED_STATUS: u32 = 0x180;
-    assert_eq!(readback.status & !UNDOCUMENTED_STATUS, 0);
+    // After SYNC_FULL with nothing pending only CBUF_READY (bit 7) remains, as in
+    // the pinned nemu64-test StatusFlagsDuringRun case
+    // (<https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rdp/mod.rs#L237-L350>).
+    // MI_INTR bit 5 is DP.
+    assert_eq!(readback.status, 1 << 7);
     assert_ne!(readback.mi_interrupt & 1 << 5, 0);
     assert_eq!(
         readback.probes,

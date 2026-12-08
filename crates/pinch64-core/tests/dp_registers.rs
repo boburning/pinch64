@@ -7,6 +7,12 @@
 //! START latches a pending start, END starts it or extends the last transfer,
 //! CURRENT equals END after a transfer, FREEZE suspends the DMA but still
 //! updates the pending bits, and PIPE_BUSY spans from the DMA start to SYNC_FULL.
+//! The pinned nemu64-test RDP cases
+//! (<https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rdp/mod.rs>)
+//! settle what that page leaves open: a START written while START_VALID is
+//! ignored, END under FREEZE still starts the pending transfer, a started
+//! transfer reads CBUF_READY | PIPE_BUSY | START_GCLK, and after SYNC_FULL only
+//! CBUF_READY (plus XBUS when selected) remains.
 //! Command lengths come from "Reality Display Processor/Commands" rev. 5947, and
 //! the DP interrupt is MI source 5 with ClearDP at MI_MODE bit 11
 //! (<https://n64brew.dev/wiki/MIPS_Interface?oldid=5753>).
@@ -29,7 +35,12 @@ const T3: u32 = 11; // scratch value
 const SP_DMEM: u32 = 12;
 
 const STATUS_FREEZE: u32 = 1 << 1;
+const STATUS_FLUSH: u32 = 1 << 2;
+const STATUS_START_GCLK: u32 = 1 << 3;
 const STATUS_PIPE_BUSY: u32 = 1 << 5;
+const STATUS_CBUF_READY: u32 = 1 << 7;
+/// A started transfer before SYNC_FULL (nemu64-test StatusFlagsDuringRun).
+const STATUS_RUNNING: u32 = STATUS_CBUF_READY | STATUS_PIPE_BUSY | STATUS_START_GCLK;
 const STATUS_END_PENDING: u32 = 1 << 9;
 const STATUS_START_PENDING: u32 = 1 << 10;
 
@@ -194,13 +205,16 @@ fn end_write_runs_the_pending_transfer_and_sync_full_raises_dp() {
 
     let mut machine = p.machine();
     retire_all(&mut machine, &p);
-    assert_eq!(reg(&machine, pending_status), STATUS_START_PENDING);
+    assert_eq!(
+        reg(&machine, pending_status),
+        STATUS_CBUF_READY | STATUS_START_PENDING
+    );
     assert_eq!(reg(&machine, pending_current), 0);
     assert_eq!(reg(&machine, start), 0x1000);
     assert_eq!(reg(&machine, end), 0x1028);
     assert_eq!(reg(&machine, current), 0x1028);
-    // SYNC_FULL ended PIPE_BUSY; nothing is pending.
-    assert_eq!(reg(&machine, status), 0);
+    // SYNC_FULL ended PIPE_BUSY and START_GCLK; nothing is pending.
+    assert_eq!(reg(&machine, status), STATUS_CBUF_READY);
     assert_eq!(reg(&machine, mi_intr), 1 << 5);
     assert_eq!(reg(&machine, cleared), 0);
 
@@ -244,9 +258,9 @@ fn a_command_crossing_end_waits_for_an_incremental_end_and_survives_restore() {
         let remaining = p.words.len() - split;
         assert_eq!(run(&mut machine, remaining).retired, remaining as u64);
         assert_eq!(reg(&machine, current), 0x2008);
-        assert_eq!(reg(&machine, status), STATUS_PIPE_BUSY);
+        assert_eq!(reg(&machine, status), STATUS_RUNNING);
         assert_eq!(reg(&machine, resumed), 0x2010);
-        assert_eq!(reg(&machine, resumed_status), STATUS_PIPE_BUSY);
+        assert_eq!(reg(&machine, resumed_status), STATUS_RUNNING);
         assert_eq!(
             machine.take_rdp_commands().unwrap().commands,
             vec![command(&TEXTURE_RECTANGLE)]
@@ -259,14 +273,16 @@ fn a_command_crossing_end_waits_for_an_incremental_end_and_survives_restore() {
 }
 
 #[test]
-fn freeze_holds_the_transfer_while_start_and_end_stay_pending() {
+fn freeze_defers_the_fetch_of_a_transfer_that_end_still_starts() {
+    // nemu64-test StartIsValidFlag: END under FREEZE clears START_VALID without
+    // setting END_VALID. The commands wait for CLR_FREEZE.
     let mut p = Program::new();
     p.commands(T0, 0x3000, &[SET_FILL_COLOR, SYNC_FULL]);
     p.store(T1, 0x0c, 0x3c0 | 1 << 3); // clear all counters, SET_FREEZE
     p.store(T1, 0x00, 0x3000);
     p.store(T1, 0x04, 0x3010);
-    let frozen_status = p.lw(T1, 0x0c);
-    let frozen_current = p.lw(T1, 0x08);
+    let frozen_start = p.lw(T1, 0x00);
+    let frozen_end = p.lw(T1, 0x04);
     let frozen_intr = p.lw(T2, 0x08);
     p.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
     let status = p.lw(T1, 0x0c);
@@ -275,19 +291,232 @@ fn freeze_holds_the_transfer_while_start_and_end_stay_pending() {
 
     let mut machine = p.machine();
     retire_all(&mut machine, &p);
-    assert_eq!(
-        reg(&machine, frozen_status),
-        STATUS_FREEZE | STATUS_END_PENDING | STATUS_START_PENDING
-    );
-    assert_eq!(reg(&machine, frozen_current), 0);
+    assert_eq!(reg(&machine, frozen_start), 0x3000);
+    assert_eq!(reg(&machine, frozen_end), 0x3010);
     assert_eq!(reg(&machine, frozen_intr), 0);
-    assert_eq!(reg(&machine, status), 0);
+    assert_eq!(reg(&machine, status), STATUS_CBUF_READY);
     assert_eq!(reg(&machine, current), 0x3010);
     assert_eq!(reg(&machine, intr), 1 << 5);
     assert_eq!(
         machine.take_rdp_commands().unwrap().commands,
         vec![command(&[SET_FILL_COLOR]), command(&[SYNC_FULL])]
     );
+}
+
+#[test]
+fn current_and_status_reads_stop_while_freeze_holds_unfetched_commands() {
+    // Hardware may fetch ahead of a frozen RDP (nemu64-test's FREEZE TODO), so
+    // CURRENT and the buffer and busy bits are not qualified there.
+    for offset in [0x08, 0x0c, 0x28, 0x2c] {
+        let mut p = Program::new();
+        p.commands(T0, 0x3000, &[SET_FILL_COLOR, SYNC_FULL]);
+        p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+        p.store(T1, 0x00, 0x3000);
+        p.store(T1, 0x04, 0x3010);
+        p.lw(T1, offset);
+        let mut machine = p.machine();
+        retire_all_but_last(&mut machine, p.words.len() - 1);
+        let digest = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a410_0000 | u64::from(offset)),
+                    access: Access::Load,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), digest, "no effect before the stop");
+    }
+}
+
+#[test]
+fn writes_that_depend_on_frozen_fetch_progress_stop_before_effects() {
+    // How far hardware fetches a held transfer is not qualified, so writes whose
+    // outcome depends on it stop.
+    let held = |p: &mut Program| {
+        p.commands(T0, 0x1000, &[SET_FILL_COLOR, SET_FILL_COLOR]);
+        p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+        p.store(T1, 0x00, 0x1000);
+        p.store(T1, 0x04, 0x1010);
+    };
+    // A START while a second transfer waits: latched if the held one was fetched.
+    let mut third_start = Program::new();
+    held(&mut third_start);
+    third_start.store(T1, 0x00, 0x2000);
+    third_start.store(T1, 0x04, 0x2008);
+    third_start.store(T1, 0x00, 0x3000);
+    assert_unsupported_store(&third_start, 0xffff_ffff_a410_0000);
+
+    // Shrinking the held end may fall below a fetched-ahead CURRENT.
+    let mut shrink = Program::new();
+    held(&mut shrink);
+    shrink.store(T1, 0x04, 0x1008);
+    assert_unsupported_store(&shrink, 0xffff_ffff_a410_0004);
+
+    // The held commands may already come from the old source.
+    let mut source = Program::new();
+    held(&mut source);
+    source.store(T1, 0x0c, 1 << 1); // SET_XBUS
+    assert_unsupported_store(&source, 0xffff_ffff_a410_000c);
+
+    // Also when the same write releases FREEZE: the commands were held before it.
+    let mut release = Program::new();
+    held(&mut release);
+    release.store(T1, 0x0c, 1 << 2 | 1 << 1); // CLR_FREEZE, SET_XBUS
+    assert_unsupported_store(&release, 0xffff_ffff_a410_000c);
+
+    // Lowering the END of the waiting transfer: hardware may already run it.
+    let mut pending_shrink = Program::new();
+    held(&mut pending_shrink);
+    pending_shrink.store(T1, 0x00, 0x2000);
+    pending_shrink.store(T1, 0x04, 0x2010);
+    pending_shrink.store(T1, 0x04, 0x2008);
+    assert_unsupported_store(&pending_shrink, 0xffff_ffff_a410_0004);
+
+    // Writes with one outcome under either reading are accepted: an XBUS
+    // change with nothing held, the held END rewritten unchanged, and the
+    // waiting END extended and rewritten unchanged.
+    let mut accepted = Program::new();
+    accepted.commands(T0, 0x1000, &[SET_FILL_COLOR, SET_FILL_COLOR]);
+    accepted.commands(T0, 0x2000, &[SET_FILL_COLOR, SYNC_FULL]);
+    accepted.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    accepted.store(T1, 0x0c, 1 << 1); // SET_XBUS, nothing held
+    accepted.store(T1, 0x0c, 1); // CLR_XBUS
+    accepted.store(T1, 0x00, 0x1000);
+    accepted.store(T1, 0x04, 0x1010);
+    accepted.store(T1, 0x04, 0x1010); // the held END, unchanged
+    accepted.store(T1, 0x00, 0x2000);
+    accepted.store(T1, 0x04, 0x2008);
+    accepted.store(T1, 0x04, 0x2010); // the waiting END, extended
+    accepted.store(T1, 0x04, 0x2010); // and rewritten unchanged
+    accepted.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+    let status = accepted.lw(T1, 0x0c);
+    let current = accepted.lw(T1, 0x08);
+    let mut machine = accepted.machine();
+    retire_all(&mut machine, &accepted);
+    assert_eq!(reg(&machine, status), STATUS_CBUF_READY);
+    assert_eq!(reg(&machine, current), 0x2010);
+    assert_eq!(machine.take_rdp_commands().unwrap().commands.len(), 4);
+}
+
+#[test]
+fn flush_is_part_of_the_state_and_leaves_reset() {
+    // One program stores a DPC_STATUS value the host seeds in RDRAM, so the two
+    // machines differ only in the DPC once the seed is reset.
+    let mut p = Program::new();
+    let value = p.lw(T0, 0x100);
+    p.sw(u32::from(value), 0x0c, T1);
+    p.li(u32::from(value), 0); // the seed must not stay in a register either
+    let run_with = |seed: u8| {
+        let mut machine = p.unrendered_machine();
+        machine
+            .record_test_write(PhysicalAddress(0x103), seed)
+            .unwrap();
+        retire_all(&mut machine, &p);
+        machine
+            .record_test_write(PhysicalAddress(0x103), 0)
+            .unwrap();
+        machine
+    };
+    let mut flushed = run_with(1 << 5); // SET_FLUSH
+    let mut idle = run_with(0);
+    assert_ne!(flushed.state_digest(), idle.state_digest());
+    // Beside FREEZE, which already leaves reset, FLUSH still changes the digest.
+    let frozen = run_with(1 << 3);
+    assert_ne!(
+        run_with(1 << 5 | 1 << 3).state_digest(),
+        frozen.state_digest()
+    );
+    assert!(!flushed.set_rdp_output(RdpOutput::Host), "FLUSH left reset");
+    assert!(idle.set_rdp_output(RdpOutput::Host));
+}
+
+#[test]
+fn a_start_written_while_one_is_pending_is_ignored() {
+    // nemu64-test StartIsValidFlag, run with START 0x1238 and 0 under FREEZE.
+    for start in [0x1238, 0] {
+        let mut p = Program::new();
+        let current_before = p.lw(T1, 0x08);
+        p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+        p.store(T1, 0x00, start);
+        let status1 = p.lw(T1, 0x0c);
+        let start1 = p.lw(T1, 0x00);
+        p.store(T1, 0x00, 0x0012_3450);
+        let status2 = p.lw(T1, 0x0c);
+        let start2 = p.lw(T1, 0x00);
+        let current2 = p.lw(T1, 0x08);
+        p.store(T1, 0x04, start);
+        let status3 = p.lw(T1, 0x0c);
+        let start3 = p.lw(T1, 0x00);
+        let current3 = p.lw(T1, 0x08);
+        p.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+
+        let mut machine = p.machine();
+        retire_all(&mut machine, &p);
+        let pending = STATUS_START_PENDING | STATUS_END_PENDING;
+        assert_eq!(reg(&machine, status1) & pending, STATUS_START_PENDING);
+        assert_eq!(reg(&machine, start1), start);
+        assert_eq!(reg(&machine, status2) & pending, STATUS_START_PENDING);
+        assert_eq!(reg(&machine, start2), start, "the second START is ignored");
+        assert_eq!(reg(&machine, current2), reg(&machine, current_before));
+        assert_eq!(reg(&machine, status3) & pending, 0);
+        assert_eq!(reg(&machine, start3), start);
+        assert_eq!(reg(&machine, current3), start);
+    }
+}
+
+#[test]
+fn start_and_end_mask_their_addresses_under_freeze() {
+    // nemu64-test StartAndEndMasking: each START = END pair is an empty
+    // transfer. One program per value keeps the earlier pairs in its history.
+    let values = [0xfff, 0xff_ffff, 0x12ff_ffff, 0x1280_0000, 0xffff_ffff, 0];
+    for count in 1..=values.len() {
+        let mut p = Program::new();
+        p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+        for &value in &values[..count] {
+            p.store(T1, 0x00, value);
+            p.store(T1, 0x04, value);
+        }
+        let reads = [p.lw(T1, 0x00), p.lw(T1, 0x08), p.lw(T1, 0x04)];
+        p.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+        let status = p.lw(T1, 0x0c);
+
+        let mut machine = p.machine();
+        retire_all(&mut machine, &p);
+        let value = values[count - 1];
+        for register in reads {
+            assert_eq!(reg(&machine, register), value & 0x00ff_fff8, "{value:#x}");
+        }
+        assert_eq!(reg(&machine, status), STATUS_RUNNING);
+    }
+}
+
+#[test]
+fn flush_is_a_status_flag_that_its_write_bits_set_and_clear() {
+    // Interface rev. 5765: write bit 5 sets FLUSH, bit 4 clears it, and status
+    // bit 2 reads it. On an idle DPC nothing is left for it to discard.
+    let mut p = Program::new();
+    p.commands(T0, 0x1000, &[SYNC_FULL]);
+    p.store(T1, 0x0c, 1 << 5 | 1 << 3); // SET_FLUSH, SET_FREEZE
+    let flushed = p.lw(T1, 0x0c);
+    p.store(T1, 0x0c, 1 << 4 | 1 << 2); // CLR_FLUSH, CLR_FREEZE
+    let cleared = p.lw(T1, 0x0c);
+    p.store(T1, 0x00, 0x1000);
+    p.store(T1, 0x04, 0x1008);
+    let ran = p.lw(T1, 0x0c);
+    let current = p.lw(T1, 0x08);
+
+    let mut machine = p.machine();
+    retire_all(&mut machine, &p);
+    assert_eq!(
+        reg(&machine, flushed),
+        STATUS_CBUF_READY | STATUS_FLUSH | STATUS_FREEZE
+    );
+    assert_eq!(reg(&machine, cleared), STATUS_CBUF_READY);
+    assert_eq!(reg(&machine, ran), STATUS_CBUF_READY);
+    assert_eq!(reg(&machine, current), 0x1008);
 }
 
 #[test]
@@ -303,7 +532,7 @@ fn xbus_fetches_commands_from_dmem() {
 
     let mut machine = p.machine();
     retire_all(&mut machine, &p);
-    assert_eq!(reg(&machine, status), 1);
+    assert_eq!(reg(&machine, status), STATUS_CBUF_READY | 1);
     assert_eq!(
         machine.take_rdp_commands().unwrap().commands,
         vec![command(&[FILL_RECTANGLE]), command(&[SYNC_FULL])]
@@ -358,10 +587,48 @@ fn retire_all_but_last(machine: &mut Machine, budget: usize) {
 
 #[test]
 fn unqualified_controls_and_out_of_range_transfers_stop_before_effects() {
-    // SET_FLUSH has no qualified behavior in this model.
-    let mut flush = Program::new();
-    flush.store(T1, 0x0c, 1 << 5);
-    assert_unsupported_store(&flush, 0xffff_ffff_a410_000c);
+    // What FLUSH does is not qualified: it is held only by an idle DPC, and
+    // START and END writes stop while it is set.
+    let mut flush_start = Program::new();
+    flush_start.store(T1, 0x0c, 1 << 5); // SET_FLUSH
+    flush_start.store(T1, 0x00, 0x1000);
+    assert_unsupported_store(&flush_start, 0xffff_ffff_a410_0000);
+
+    let mut flush_latched = Program::new();
+    flush_latched.store(T1, 0x00, 0x1000);
+    flush_latched.store(T1, 0x0c, 1 << 5);
+    assert_unsupported_store(&flush_latched, 0xffff_ffff_a410_000c);
+
+    let mut flush_busy = Program::new();
+    flush_busy.commands(T0, 0x1000, &[SET_FILL_COLOR]);
+    flush_busy.store(T1, 0x00, 0x1000);
+    flush_busy.store(T1, 0x04, 0x1008); // PIPE_BUSY until a SYNC_FULL
+    flush_busy.store(T1, 0x0c, 1 << 5);
+    assert_unsupported_store(&flush_busy, 0xffff_ffff_a410_000c);
+
+    // After a SYNC_FULL (PIPE_BUSY clear), a frozen extension leaves commands
+    // unfetched.
+    let mut flush_held = Program::new();
+    flush_held.commands(T0, 0x1000, &[SYNC_FULL, SET_FILL_COLOR]);
+    flush_held.store(T1, 0x00, 0x1000);
+    flush_held.store(T1, 0x04, 0x1008);
+    flush_held.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    flush_held.store(T1, 0x04, 0x1010);
+    flush_held.store(T1, 0x0c, 1 << 5);
+    assert_unsupported_store(&flush_held, 0xffff_ffff_a410_000c);
+
+    // A flush might discard the fetched half of an unfinished command. Its
+    // words set PIPE_BUSY again after the SYNC_FULL.
+    let mut flush_partial = Program::new();
+    flush_partial.commands(T0, 0x2000, &[SYNC_FULL, TEXTURE_RECTANGLE[0]]);
+    flush_partial.store(T1, 0x00, 0x2000);
+    flush_partial.store(T1, 0x04, 0x2010);
+    flush_partial.store(T1, 0x0c, 1 << 5);
+    assert_unsupported_store(&flush_partial, 0xffff_ffff_a410_000c);
+
+    let mut flush_both = Program::new();
+    flush_both.store(T1, 0x0c, 0b11_0000);
+    assert_unsupported_store(&flush_both, 0xffff_ffff_a410_000c);
 
     // Setting and clearing FREEZE together is undocumented.
     let mut both = Program::new();
@@ -389,9 +656,9 @@ fn unqualified_controls_and_out_of_range_transfers_stop_before_effects() {
 }
 
 #[test]
-fn an_empty_pending_transfer_is_promoted_when_freeze_clears() {
-    // Interface rev. 5765: START = END is a valid zero-byte transfer, and FREEZE
-    // only defers it. Once it runs, nothing is pending and CURRENT equals END.
+fn an_empty_transfer_started_under_freeze_reads_as_running() {
+    // Interface rev. 5765: START = END is a valid zero-byte transfer. END starts
+    // it even under FREEZE (nemu64-test StartIsValidFlag); CURRENT equals END.
     let mut p = Program::new();
     p.commands(T0, 0x2000, &[SYNC_FULL]);
     p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
@@ -407,10 +674,10 @@ fn an_empty_pending_transfer_is_promoted_when_freeze_clears() {
 
     let mut machine = p.machine();
     retire_all(&mut machine, &p);
-    // The empty transfer started, so PIPE_BUSY is set until SYNC_FULL.
-    assert_eq!(reg(&machine, status), STATUS_PIPE_BUSY);
+    // The empty transfer started, so PIPE_BUSY and START_GCLK hold until SYNC_FULL.
+    assert_eq!(reg(&machine, status), STATUS_RUNNING);
     assert_eq!(reg(&machine, current), 0x1000);
-    assert_eq!(reg(&machine, after_status), 0);
+    assert_eq!(reg(&machine, after_status), STATUS_CBUF_READY);
     assert_eq!(reg(&machine, after_current), 0x2008);
 }
 
@@ -427,20 +694,17 @@ fn a_pending_transfer_follows_a_frozen_incremental_one() {
     p.store(T1, 0x04, 0x1010); // incremental, held by FREEZE
     p.store(T1, 0x00, 0x3000);
     p.store(T1, 0x04, 0x3008);
-    let frozen_status = p.lw(T1, 0x0c);
-    let frozen_current = p.lw(T1, 0x08);
+    let frozen_start = p.lw(T1, 0x00);
+    let frozen_end = p.lw(T1, 0x04);
     p.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
     let status = p.lw(T1, 0x0c);
     let current = p.lw(T1, 0x08);
 
     let mut machine = p.machine();
     retire_all(&mut machine, &p);
-    assert_eq!(
-        reg(&machine, frozen_status),
-        STATUS_FREEZE | STATUS_PIPE_BUSY | STATUS_END_PENDING | STATUS_START_PENDING
-    );
-    assert_eq!(reg(&machine, frozen_current), 0x1008);
-    assert_eq!(reg(&machine, status), 0);
+    assert_eq!(reg(&machine, frozen_start), 0x3000);
+    assert_eq!(reg(&machine, frozen_end), 0x3008);
+    assert_eq!(reg(&machine, status), STATUS_CBUF_READY);
     assert_eq!(reg(&machine, current), 0x3008);
     assert_eq!(
         machine.take_rdp_commands().unwrap().commands,
@@ -467,12 +731,14 @@ fn ends_before_current_or_start_stop_before_effects() {
     below_start.store(T1, 0x04, 0x1000);
     assert_unsupported_store(&below_start, 0xffff_ffff_a410_0004);
 
-    let mut start_after_pending_end = Program::new();
-    start_after_pending_end.store(T1, 0x0c, 1 << 3); // SET_FREEZE
-    start_after_pending_end.store(T1, 0x00, 0x1000);
-    start_after_pending_end.store(T1, 0x04, 0x1008);
-    start_after_pending_end.store(T1, 0x00, 0x1010); // START beyond the pending END
-    assert_unsupported_store(&start_after_pending_end, 0xffff_ffff_a410_0000);
+    let mut pending_end_below_start = Program::new();
+    pending_end_below_start.commands(T0, 0x1000, &[SET_FILL_COLOR]);
+    pending_end_below_start.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    pending_end_below_start.store(T1, 0x00, 0x1000);
+    pending_end_below_start.store(T1, 0x04, 0x1008); // held by FREEZE
+    pending_end_below_start.store(T1, 0x00, 0x1018);
+    pending_end_below_start.store(T1, 0x04, 0x1010); // would wait behind it
+    assert_unsupported_store(&pending_end_below_start, 0xffff_ffff_a410_0004);
 }
 
 #[test]
@@ -485,7 +751,7 @@ fn without_a_renderer_an_rdram_command_stops_its_transfer_before_effects() {
     let status = state.lw(T1, 0x0c);
     let mut machine = state.unrendered_machine();
     retire_all(&mut machine, &state);
-    assert_eq!(reg(&machine, status), 0);
+    assert_eq!(reg(&machine, status), STATUS_CBUF_READY);
     assert!(!machine.rdp_output_pending());
 
     // FILL_RECTANGLE writes RDRAM: the END store has no effect at all.
