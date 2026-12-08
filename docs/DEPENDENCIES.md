@@ -882,6 +882,26 @@ assembly tests were left unexecuted. The assembly test build names the
 | State and invalidation | `CPUState` exposes scalar/vector state, flags, accumulators, reciprocal input/output, PC and branch control. It also contains pointers to memory and external registers, scratch fields and dirty-code state. Canonical state needs its own explicit fields and memory visibility. The upstream IMEM scan and native block cache can be inspected through the external comparator. A guest restore must supply the guest bytes/state and rebuild all compiled artifacts. |
 | Debugging and tests | Reuse the raw runner and local trace for focused input comparisons. The fuzzer hashes the host CP2 representation after invoking shared vector functions directly. Those hashes and shared agreement do not provide independent guest flag/accumulator evidence. Derive focused expected fields before comparing them and use hardware observations where the contract is disputed. |
 
+The evaluated static libraries include C++ RSP decoder/JIT, disassembler,
+scalar and vector helpers and C GNU Lightning objects from
+`lightning/lib`. The debug configuration also includes `debug_rsp.cpp`
+and `debug_jit.cpp`. The Linux runner's dynamic dependency closure includes the C++ runtime,
+GCC support, libc and libm. CMake links `dl` on non-Windows hosts. It did not build the
+Mupen glue, LLVM alternative, Windows mmap shim or Android path in this
+experiment. The x86 SIMD path ran. The source's bundled `SSE2NEON.h`
+applies to ARM and has its own MIT notice.
+
+The top-level dual MIT/LGPLv3 offer covers the upstream project. The
+bundled Lightning tree (2.2.1 in its `configure.ac`) has separate
+GPLv3/LGPLv3 terms and file notices. Preserve the CEN64 notices in
+`rsp/vfunctions.cpp`, `rsp/reciprocal.cpp`, `rsp/reciprocal.h` and
+`rsp/pipeline.h`. Audit the CEN64-derived COP0/COP2, Ares-derived
+load/store pipeline and CXD4-derived
+Mupen glue credited in `CREDITS.txt` before adopting or redistributing
+any of those files. Keep the Windows mmap shim's separate notice when
+that path is evaluated. Pinch64 adds none of these inputs to its build
+through this evaluation.
+
 #### Later guest comparisons
 
 Later guest comparisons used the same archive and the first CMake
@@ -904,7 +924,7 @@ fixture checks restoration with the high input or output still live.
 | Case | Comparator limit or result |
 | --- | --- |
 | [SP semaphore](https://github.com/boburning/pinch64/pull/107) | After clearing the semaphore and reading it twice, pinned Lightning returns 0 twice. Its RSP read path leaves the semaphore clear. The hardware test expects the first read to return 0 and the second read to return 1. |
-| [LFV element 1](https://github.com/boburning/pinch64/pull/131) | Pinned Lightning subtracts the selector for the first temporary lane. The pinned hardware-test model adds it, but its fixture bytes equal their DMEM index, so both rules store the same bit and the hardware run does not decide between them. The discriminator reads `0xa0005880` from Lightning and `0xa0805880` from the #131 candidate. |
+| [LFV element 1](https://github.com/boburning/pinch64/pull/131) | Pinned Lightning subtracts the selector for the first temporary lane. The pinned hardware-test model adds it, but its fixture bytes equal their DMEM index, so both rules store the same bit and the hardware run does not decide between them. With the earlier #131 fixture, the discriminator read `0xa0005880` from Lightning and `0xa0805880` from Pinch64. The #131 candidate now uses odd source bytes and asserts neither value. |
 | Byte stores at the end of DMEM | The pinned SLV, SHV, SFV, STV and SWV helpers omit the 12-bit DMEM address mask (`& 0xfff`) on some byte addresses. The native probes keep those stores inside DMEM. Separate Pinch64 fixtures exercise bank crossing through canonical byte access for [SLV](https://github.com/boburning/pinch64/pull/102), [SHV](https://github.com/boburning/pinch64/pull/128) and [STV](https://github.com/boburning/pinch64/pull/129). The [SWV candidate](https://github.com/boburning/pinch64/pull/133) also tests the crossing. |
 | [LWV instruction encoding](https://github.com/boburning/pinch64/pull/133) | The Lightning decoder skips the operation and the pinned hardware test expects an unchanged vector. The unused upstream `RSP_LWV` helper performs a strided load. |
 
@@ -912,26 +932,6 @@ The probes cover instruction results and selected exits. Separate native
 Pinch64 cases cover snapshot replay. Physical N64 execution, RSP scheduling,
 SP DMA timing, and command delivery still need evidence. The existing decision to use
 paraLLEl-RSP as an external comparator applies to this revision.
-
-The evaluated static libraries include C++ RSP decoder/JIT, disassembler,
-scalar and vector helpers and C GNU Lightning objects from
-`lightning/lib`. The debug configuration also includes `debug_rsp.cpp`
-and `debug_jit.cpp`. The Linux runner's dynamic dependency closure includes the C++ runtime,
-GCC support, libc and libm. CMake links `dl` on non-Windows hosts. It did not build the
-Mupen glue, LLVM alternative, Windows mmap shim or Android path in this
-experiment. The x86 SIMD path ran. The source's bundled `SSE2NEON.h`
-applies to ARM and has its own MIT notice.
-
-The top-level dual MIT/LGPLv3 offer covers the upstream project. The
-bundled Lightning tree (2.2.1 in its `configure.ac`) has separate
-GPLv3/LGPLv3 terms and file notices. Preserve the CEN64 notices in
-`rsp/vfunctions.cpp`, `rsp/reciprocal.cpp`, `rsp/reciprocal.h` and
-`rsp/pipeline.h`. Audit the CEN64-derived COP0/COP2, Ares-derived
-load/store pipeline and CXD4-derived
-Mupen glue credited in `CREDITS.txt` before adopting or redistributing
-any of those files. Keep the Windows mmap shim's separate notice when
-that path is evaluated. Pinch64 adds none of these inputs to its build
-through this evaluation.
 
 ## Versions, provenance, and patches
 
