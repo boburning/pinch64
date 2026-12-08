@@ -5,7 +5,7 @@ use crate::cop0::{Cop0, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
-use crate::integer_ir::{IntegerFlow, IntegerOp};
+use crate::integer_ir::{IntegerEffect, IntegerOp};
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
@@ -124,25 +124,33 @@ impl Machine {
         let prior_slot = self.cpu.delay_slot;
         let next_pc = VirtualAddress(pc.0.wrapping_add(4));
         let mut used_ir = false;
-        let flow =
-            if INTEGER_IR && let Some(op) = IntegerOp::lower(instruction, self.cop0.is_some()) {
-                used_ir = true;
-                match op.execute(&mut self.cpu.gpr) {
-                    IntegerFlow::Sequential => Ok(InstructionFlow::Sequential),
-                    IntegerFlow::Branch {
-                        taken,
-                        likely,
-                        displacement,
-                    } => self.conditional_branch(
-                        taken,
-                        likely,
-                        i64::from(displacement),
-                        ExecutionExit::UnsupportedInstruction { word: instruction },
-                    ),
-                }
-            } else {
-                self.execute(instruction)
-            };
+        let flow = if INTEGER_IR && let Some(op) = IntegerOp::lower(instruction, self.cop0.as_ref())
+        {
+            used_ir = true;
+            match op.execute(&mut self.cpu.gpr) {
+                IntegerEffect::Sequential => Ok(InstructionFlow::Sequential),
+                IntegerEffect::Branch {
+                    taken,
+                    likely,
+                    displacement,
+                } => self.conditional_branch(
+                    taken,
+                    likely,
+                    i64::from(displacement),
+                    ExecutionExit::UnsupportedInstruction { word: instruction },
+                ),
+                IntegerEffect::LoadWord {
+                    output,
+                    address,
+                    unsigned,
+                } => self.load_word_value(address, unsigned).map(|value| {
+                    self.write_register(output, value);
+                    InstructionFlow::Sequential
+                }),
+            }
+        } else {
+            self.execute(instruction)
+        };
         if let Some(line) = replaced_line
             && matches!(
                 flow,
@@ -376,8 +384,7 @@ impl Machine {
                     u64::from(halfword)
                 }
             }
-            0x23 => sign_extend_word(self.read_word(address)?),
-            0x27 => u64::from(self.read_word(address)?),
+            0x23 | 0x27 => self.load_word_value(address, opcode == 0x27)?,
             0x28 => {
                 self.write_data::<1>(address, target)?;
                 return Ok(InstructionFlow::Sequential);
@@ -1095,6 +1102,19 @@ impl Machine {
         Ok(DelaySlot {
             branch_pc: self.cpu.pc,
             resume_pc: VirtualAddress(resume_pc),
+        })
+    }
+
+    fn load_word_value(
+        &mut self,
+        address: VirtualAddress,
+        unsigned: bool,
+    ) -> Result<u64, ExecutionExit> {
+        let word = self.read_word(address)?;
+        Ok(if unsigned {
+            u64::from(word)
+        } else {
+            sign_extend_word(word)
         })
     }
 

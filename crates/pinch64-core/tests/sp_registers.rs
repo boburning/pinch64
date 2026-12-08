@@ -134,3 +134,36 @@ fn unmodeled_pc_group_offsets_and_doubleword_reads_stay_precise() {
         assert_eq!(machine.state_digest(), start);
     }
 }
+
+#[test]
+fn mixed_word_load_to_zero_acquires_the_semaphore_before_restore() {
+    let mut reference = fixture(&[
+        0x3c08_a407,
+        0x3508_ffe0, // t0 = mirrored SP register block
+        0x8d00_001c, // lw zero, SP_SEMAPHORE (acquire and discard result)
+        0x9d10_001c, // lwu s0, SP_SEMAPHORE
+        0xad00_001c, // sw zero, SP_SEMAPHORE (release)
+        0x8d11_001c, // lw s1, SP_SEMAPHORE
+    ]);
+    let mut ir = Machine::new(VirtualAddress(0));
+    ir.restore(&reference.snapshot());
+    let request = RunRequest {
+        stop_at: None,
+        instruction_budget: 3,
+        event_at: None,
+    };
+    let acquired = ir.run_integer_ir(request);
+    assert_eq!(acquired.run, run(&mut reference, 3));
+    assert_eq!(acquired.run.exit, ExecutionExit::BudgetExhausted);
+    assert_eq!(ir.state_digest(), reference.state_digest());
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&ir.snapshot());
+    let result = restored.run_integer_ir(request);
+    assert_eq!(result.run, run(&mut reference, 3));
+    assert_eq!(restored.observe_cpu().register(0), Some(0));
+    assert_eq!(restored.observe_cpu().register(16), Some(1));
+    assert_eq!(restored.observe_cpu().register(17), Some(0));
+    assert_eq!(restored.state_digest(), reference.state_digest());
+    assert_eq!(acquired.ir_retired, 3);
+    assert_eq!(result.ir_retired, 2);
+}

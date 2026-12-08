@@ -528,3 +528,58 @@ fn documented_doubleword_restrictions_depend_on_the_effective_address_mode() {
         Some(0x9abc_def0)
     );
 }
+
+#[test]
+fn mixed_lwu_observes_user_and_supervisor_doubleword_restrictions() {
+    const LWU: u32 = 0x9c91_0000; // lwu s1, 0(a0)
+    for (status, allowed) in [
+        (USER, false),
+        (USER | (1 << 5), true), // UX
+        (SUPERVISOR, false),
+        (SUPERVISOR | (1 << 6), true), // SX
+    ] {
+        let mut reference = load(
+            status,
+            0x4000,
+            true,
+            &[
+                0x3404_400c, // ori a0, zero, $400c
+                0x8c90_0000, // lw s0, 0(a0)
+                LWU,
+                0x8910_4567, // source word
+            ],
+        );
+        let mut ir = Machine::new(VirtualAddress(0));
+        ir.restore(&reference.snapshot());
+        let request = RunRequest {
+            stop_at: None,
+            instruction_budget: 2,
+            event_at: None,
+        };
+        let before = ir.run_integer_ir(request);
+        assert_eq!(before.run, run(&mut reference, 2));
+        assert_eq!(ir.observe_cpu().register(16), Some(0xffff_ffff_8910_4567));
+        let result = ir.run_integer_ir(RunRequest {
+            instruction_budget: 1,
+            ..request
+        });
+        assert_eq!(result.run, run(&mut reference, 1));
+        if allowed {
+            assert_eq!(result.run.exit, ExecutionExit::BudgetExhausted);
+            assert_eq!(ir.observe_cpu().register(17), Some(0x8910_4567));
+        } else {
+            assert_eq!(
+                result.run,
+                RunReport {
+                    exit: ExecutionExit::ReservedInstructionDelivered { word: LWU },
+                    retired: 0,
+                }
+            );
+            assert_eq!(ir.observe_cpu().pc, GENERAL);
+            assert_eq!(ir.observe_cpu().register(17), Some(0));
+        }
+        assert_eq!(ir.state_digest(), reference.state_digest());
+        assert_eq!(before.ir_retired, 2);
+        assert_eq!(result.ir_retired, u64::from(allowed));
+    }
+}
