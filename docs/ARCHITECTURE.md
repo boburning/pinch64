@@ -930,6 +930,11 @@ RI_SELECT bits 7:0. RI_MODE starts with both STOP gates set. RI_CONFIG
 and RI_SELECT start at zero. The zero selector follows the libdragon
 cold-start gate and the ares power-on state. The model latches the
 programmed fields and observes the same values through all mirrors.
+RI_REFRESH at offset `0x10` starts at zero and retains bits 22:0, including
+the clean and dirty delay bytes, bank, enable, optimize and four-chip
+multibank mask. Libdragon programs and reads it after chip discovery.
+The reference returns the programmed bank bit. VI-driven bank changes,
+refresh stalls and their timing remain outside this register coverage.
 A word store to RI_CURRENT_LOAD applies the manual six-bit CONFIG
 input or selects the automatic source, regardless of the store data.
 The applied source is separate from later writes to CONFIG. The
@@ -1430,6 +1435,7 @@ representing the initial unprogrammed phase. If chip registers differ
 from reset, the `RICH` marker and a zero precede the DeviceId, Mode and
 RefRow in chain order as BE u32 values. Nonzero RasInterval state adds
 `RIRA`, a zero byte, and the two BE u32 RasInterval values in chain order.
+Nonzero RI_REFRESH adds `RIRF`, a zero byte and the BE u32 register value.
 The cartridge fingerprint then
 appends the SI, EEPROM and Controller Pak fields described below, followed
 by the cartridge AI fields and then the parallel save
