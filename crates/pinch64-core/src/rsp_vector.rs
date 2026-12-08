@@ -118,7 +118,7 @@ impl VectorUnit {
         let vt = ((word >> 16) & 31) as usize;
         let value = match function {
             0x00 | 0x01 | 0x08 | 0x09 => self.multiply_fraction(function, element, vs, vt),
-            0x04..=0x07 => self.multiply_partial(function, element, vs, vt),
+            0x04..=0x07 | 0x0c..=0x0f => self.multiply_partial(function, element, vs, vt),
             0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
             0x13 => self.apply_sign(element, vs, vt),
             0x1d => match element {
@@ -193,22 +193,11 @@ impl VectorUnit {
             let a = i64::from(i16::from_be_bytes([left[byte], left[byte + 1]]));
             let b = i64::from(i16::from_be_bytes([right[selected], right[selected + 1]]));
             let initial = if accumulate {
-                let [high, middle, low] = &self.accumulator;
-                i64::from_be_bytes([
-                    high[byte],
-                    high[byte + 1],
-                    middle[byte],
-                    middle[byte + 1],
-                    low[byte],
-                    low[byte + 1],
-                    0,
-                    0,
-                ]) >> 16
+                Self::read_accumulator_lane(&self.accumulator, byte)
             } else {
                 0x8000 // VMULF/VMULU round once when seeding the accumulator.
             };
-            // Wrap to 48 bits, then sign-extend the stored result for saturation.
-            let accumulator = ((initial + 2 * a * b) << 16) >> 16;
+            let accumulator = Self::wrap_accumulator(initial + 2 * a * b);
             Self::write_accumulator_lane(&mut self.accumulator, byte, accumulator);
 
             let middle = accumulator >> 16;
@@ -234,6 +223,8 @@ impl VectorUnit {
         vs: usize,
         vt: usize,
     ) -> [u8; 16] {
+        let accumulate = function & 8 != 0;
+        let format = function & 7;
         let left = &self.registers[vs];
         let right = &self.registers[vt];
         let mut result = [0; 16];
@@ -242,30 +233,55 @@ impl VectorUnit {
             let selected = 2 * Self::source_lane(element, lane);
             let a = u16::from_be_bytes([left[byte], left[byte + 1]]);
             let b = u16::from_be_bytes([right[selected], right[selected + 1]]);
-            let (accumulator, output) = match function {
-                0x04 => {
-                    let high = (i64::from(a) * i64::from(b)) >> 16;
-                    (high, high as u16)
-                }
-                0x05 => {
-                    let product = i64::from(a as i16) * i64::from(b);
-                    (product, (product >> 16) as u16)
-                }
-                0x06 => {
-                    let product = i64::from(a) * i64::from(b as i16);
-                    (product, product as u16)
-                }
-                0x07 => {
-                    let product = i64::from(a as i16) * i64::from(b as i16);
-                    let clamped = product.clamp(i64::from(i16::MIN), i64::from(i16::MAX));
-                    (product << 16, clamped as u16)
-                }
+            let product = match format {
+                0x04 => (i64::from(a) * i64::from(b)) >> 16,
+                0x05 => i64::from(a as i16) * i64::from(b),
+                0x06 => i64::from(a) * i64::from(b as i16),
+                0x07 => (i64::from(a as i16) * i64::from(b as i16)) << 16,
                 _ => unreachable!("qualified vector partial product"),
+            };
+            let accumulator = if accumulate {
+                let prior = Self::read_accumulator_lane(&self.accumulator, byte);
+                Self::wrap_accumulator(prior + product)
+            } else {
+                product
+            };
+            let middle = accumulator >> 16;
+            let output = if matches!(format, 0x04 | 0x06) {
+                // The low slice is valid when the high slice sign extends the middle.
+                if middle < i64::from(i16::MIN) {
+                    0
+                } else if middle > i64::from(i16::MAX) {
+                    u16::MAX
+                } else {
+                    accumulator as u16
+                }
+            } else {
+                middle.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as u16
             };
             Self::write_accumulator_lane(&mut self.accumulator, byte, accumulator);
             result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
         }
         result
+    }
+
+    fn wrap_accumulator(value: i64) -> i64 {
+        // Discard bits above bit 47 and sign-extend the stored value.
+        (value << 16) >> 16
+    }
+
+    fn read_accumulator_lane(accumulator: &[[u8; 16]; 3], byte: usize) -> i64 {
+        let [high, middle, low] = accumulator;
+        i64::from_be_bytes([
+            high[byte],
+            high[byte + 1],
+            middle[byte],
+            middle[byte + 1],
+            low[byte],
+            low[byte + 1],
+            0,
+            0,
+        ]) >> 16
     }
 
     fn write_accumulator_lane(accumulator: &mut [[u8; 16]; 3], byte: usize, lane: i64) {
