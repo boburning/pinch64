@@ -349,11 +349,21 @@ sign-extends the result. VAND/VNAND, VOR/VNOR and VXOR/VNXOR route the
 second operand by the element selector and write the destination and
 low accumulator with the same result. VSAR selects high, middle or low
 for elements 8, 9 or 10 and returns zero for the other selectors. These
-instructions do not change vector flags. LQV/LRV and SQV/SRV share the
-DMEM byte port and use a signed displacement scaled by 16. The transfers
-select bytes within one aligned 16-byte block, with loads truncating at
-the vector end and stores wrapping the vector source selector. Other
-vector instructions remain uncovered. See
+instructions do not change vector flags.
+
+VADDC and VSUBC write their wrapping result to the destination and low
+accumulator. VCO records
+carry for VADDC, and borrow and nonzero difference for VSUBC. VADD and
+VSUB consume the incoming low VCO bit per lane, write a signed saturated
+destination, preserve the low 16 bits of the unsaturated result in the
+low accumulator, and clear VCO. CFC2 and CTC2 access VCO through the
+control register aliases. Other vector flags and arithmetic remain
+uncovered.
+
+LQV/LRV and SQV/SRV share the DMEM byte port and use a signed
+displacement scaled by 16. The transfers select bytes within one
+aligned 16-byte block, with loads truncating at the vector end and
+stores wrapping the vector source selector. See
 [RSP CPU Core revision 5539](https://n64brew.dev/wiki/Reality_Signal_Processor/CPU_Core?oldid=5539)
 and the pinned paraLLEl-RSP comparison.
 
@@ -373,12 +383,13 @@ and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
 SP local memory, scalar and vector state, and any pending branch. The fingerprint
 uses the kernel test field order with 4 MiB of RAM and tag
-`pinch64/cartridge-test-state/v11` plus a zero byte. It appends the
+`pinch64/cartridge-test-state/v12` plus a zero byte. It appends the
 canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM
 and IMEM in guest byte order, RSP PC (BE u16), SP_STATUS (one byte), the 32
 scalar registers (BE u32s), a one-byte pending-slot flag and, if pending, the
 BE u16 slot resume PC. The 32 vector registers and the high, middle and low
-accumulator slices follow, each as sixteen bytes in guest lane order.
+accumulator slices follow, each as sixteen bytes in guest lane order,
+followed by VCO (BE u16).
 It appends the eight PI values as individual bytes in
 ascending register address order.
 

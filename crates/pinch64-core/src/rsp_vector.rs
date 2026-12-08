@@ -8,9 +8,18 @@ pub(crate) struct VectorUnit {
     registers: [[u8; 16]; 32],
     // High, middle, then low accumulator slices, each in vector lane order.
     accumulator: [[u8; 16]; 3],
+    vco: u16,
 }
 
 impl VectorUnit {
+    pub(crate) fn read_vco(&self) -> u32 {
+        self.vco as i16 as i32 as u32
+    }
+
+    pub(crate) fn write_vco(&mut self, value: u32) {
+        self.vco = value as u16;
+    }
+
     pub(crate) fn read_scalar(&self, register: usize, byte: usize) -> u32 {
         let vector = &self.registers[register];
         i16::from_be_bytes([vector[byte], vector[(byte + 1) & 15]]) as i32 as u32
@@ -71,24 +80,19 @@ impl VectorUnit {
         let function = word & 63;
         let element = ((word >> 21) & 15) as usize;
         let vd = ((word >> 6) & 31) as usize;
+        let vs = ((word >> 11) & 31) as usize;
+        let vt = ((word >> 16) & 31) as usize;
         let value = match function {
+            0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
             0x1d => match element {
                 8..=10 => self.accumulator[element - 8],
                 _ => [0; 16],
             },
             0x28..=0x2d => {
-                let vs = ((word >> 11) & 31) as usize;
-                let vt = ((word >> 16) & 31) as usize;
                 let left = &self.registers[vs];
                 let right = &self.registers[vt];
                 let result = std::array::from_fn(|byte| {
-                    let lane = byte / 2;
-                    let selected_lane = match element {
-                        0 | 1 => lane,
-                        2 | 3 => (lane & !1) | (element & 1),
-                        4..=7 => (lane & !3) | (element & 3),
-                        _ => element & 7,
-                    };
+                    let selected_lane = Self::source_lane(element, byte / 2);
                     let a = left[byte];
                     let b = right[2 * selected_lane + byte % 2];
                     match function {
@@ -110,6 +114,63 @@ impl VectorUnit {
         true
     }
 
+    fn source_lane(element: usize, lane: usize) -> usize {
+        match element {
+            0 | 1 => lane,
+            2 | 3 => (lane & !1) | (element & 1),
+            4..=7 => (lane & !3) | (element & 3),
+            _ => element & 7,
+        }
+    }
+
+    fn add_sub(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> [u8; 16] {
+        let left = &self.registers[vs];
+        let right = &self.registers[vt];
+        let incoming = self.vco;
+        let mut outgoing = 0;
+        let mut accumulator = [0; 16];
+        let mut result = [0; 16];
+        for lane in 0..8 {
+            let byte = 2 * lane;
+            let selected = 2 * Self::source_lane(element, lane);
+            let a = u16::from_be_bytes([left[byte], left[byte + 1]]);
+            let b = u16::from_be_bytes([right[selected], right[selected + 1]]);
+            let (raw, output) = match function {
+                0x14 => {
+                    let (sum, carry) = a.overflowing_add(b);
+                    outgoing |= u16::from(carry) << lane;
+                    (sum, sum)
+                }
+                0x15 => {
+                    let (difference, borrow) = a.overflowing_sub(b);
+                    outgoing |= u16::from(borrow) << lane;
+                    outgoing |= u16::from(difference != 0) << (lane + 8);
+                    (difference, difference)
+                }
+                0x10 | 0x11 => {
+                    let a = i32::from(a as i16);
+                    let b = i32::from(b as i16);
+                    let carry_or_borrow = i32::from((incoming >> lane) & 1);
+                    let wide = if function == 0x10 {
+                        a + b + carry_or_borrow
+                    } else {
+                        a - b - carry_or_borrow
+                    };
+                    (
+                        wide as u16,
+                        wide.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as u16,
+                    )
+                }
+                _ => unreachable!("qualified vector add or subtract function"),
+            };
+            accumulator[byte..byte + 2].copy_from_slice(&raw.to_be_bytes());
+            result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
+        }
+        self.vco = outgoing;
+        self.accumulator[2] = accumulator;
+        result
+    }
+
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
         for vector in &self.registers {
             hash.update(vector);
@@ -117,5 +178,6 @@ impl VectorUnit {
         for slice in &self.accumulator {
             hash.update(slice);
         }
+        hash.update(self.vco.to_be_bytes());
     }
 }

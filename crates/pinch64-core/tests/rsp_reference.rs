@@ -723,3 +723,108 @@ fn rsp_quad_transfers_obey_dmem_boundaries_and_vector_element_rules() {
         }
     }
 }
+
+#[test]
+fn vco_transfers_sign_extend_and_respect_control_register_aliases() {
+    let words = [
+        0x3401_80ff, // ori r1, zero, $80ff
+        0x48c1_2000, // ctc2 r1, control register 4 (VCO)
+        0x4844_e000, // cfc2 r4, control register 28 (VCO)
+        0xac04_0000, // sw r4, 0(zero)
+        0x0000_000d, // break
+    ];
+    let mut machine = load(&words);
+    run_upload(&mut machine, words.len());
+    assert_eq!(
+        machine.run_rsp(words.len() as u64),
+        Some(RspRunReport {
+            exit: RspExit::Break,
+            retired: words.len() as u64
+        })
+    );
+    run_cpu(&mut machine, DONE);
+    assert_eq!(
+        machine.observe_cpu().register(4),
+        Some(0xffff_ffff_ffff_80ff)
+    );
+}
+
+#[test]
+fn vector_add_sub_preserves_carry_borrow_and_unclamped_accumulator() {
+    // Pinned nemu64-test vector arithmetic expectations and the
+    // paraLLEl-RSP comparator. The packed result is VCO:accumulator-low.
+    for (function, element, input_flags, lane, result, packed) in [
+        (0x14, 0, 0xffff, 2, 0x8000u16, 0x0011_8000u32), // VADDC carries in lanes 0, 4
+        (0x15, 0, 0xffff, 1, 0xffff, 0x0f02_ffff),       // VSUBC borrows in 1, nonzero in 0–3
+        (0x10, 0, 0xff05, 2, 0x7fff, 0x0000_8001),       // VADD upper saturation with carry
+        (0x10, 0, 0xff05, 4, 0x8000, 0x0000_0000),       // VADD lower saturation
+        (0x11, 0, 0xff09, 3, 0x8000, 0x0000_7ffe),       // VSUB lower saturation with borrow
+        (0x10, 11, 0x0001, 0, 0x0001, 0x0000_0001),      // VADD using broadcast lane 3
+    ] {
+        let left = [
+            0xffff, 0x0000, 0x7fff, 0x8000, 0x8000, 0x7fff, 0x0001, 0x1234,
+        ];
+        let right = [
+            0x0001, 0x0001, 0x0001, 0x0001, 0x8000, 0x7fff, 0x0001, 0x1234,
+        ];
+        let mut words = Vec::new();
+        for (register, values) in [(1, left), (2, right)] {
+            for (lane, value) in values.into_iter().enumerate() {
+                words.extend([0x3401_0000 | value, mtc2(1, register, 2 * lane as u32)]);
+            }
+        }
+        words.extend([
+            0x3401_0000 | input_flags,
+            0x48c1_0000, // ctc2 r1, VCO
+        ]);
+        let before_operation = words.len() as u64;
+        words.extend([
+            vector_op(function, element, 2, 1, 2), // alias destination with Vt
+            vector_op(0x1d, 10, 3, 0, 0),          // vsar v3, accumulator low
+            mfc2(4, 2, lane * 2),
+            mfc2(5, 3, lane * 2),
+            0x4846_0000, // cfc2 r6, VCO
+            0x30a5_ffff, // andi r5, r5, $ffff
+            0x0006_3400, // sll r6, r6, 16
+            0x00a6_2825, // or r5, r5, r6
+            0xac04_0000, // sw r4, 0(zero)
+            0xac05_0004, // sw r5, 4(zero)
+            0x0000_000d, // break
+        ]);
+        let mut machine = load(&words);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(before_operation),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: before_operation
+            })
+        );
+        let snapshot = machine.snapshot();
+        let digest = machine.state_digest();
+        for _ in 0..2 {
+            assert_eq!(
+                machine.run_rsp(11),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: 11
+                }),
+                "function {function:02x}, lane {lane}"
+            );
+            run_cpu(&mut machine, DONE);
+            assert_eq!(
+                machine.observe_cpu().register(4),
+                Some(result as i16 as i64 as u64),
+                "result function {function:02x}, lane {lane}"
+            );
+            assert_eq!(
+                machine.observe_cpu().register(5),
+                Some(packed as i32 as i64 as u64),
+                "VCO and accumulator function {function:02x}, lane {lane}"
+            );
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.state_digest(), digest);
+        }
+    }
+}
