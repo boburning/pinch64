@@ -83,6 +83,11 @@ pub enum ExecutionExit {
         address: VirtualAddress,
         access: Access,
     },
+    /// A data watch selected the general exception vector before the access.
+    WatchpointDelivered {
+        address: VirtualAddress,
+        access: Access,
+    },
     /// COP0 recorded an integer overflow and selected the general exception vector.
     /// The faulting instruction did not retire. Resume with a new run request.
     ArithmeticOverflowDelivered,

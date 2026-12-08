@@ -359,7 +359,7 @@ fn cause_writes_only_change_the_software_interrupt_bits() {
 }
 
 #[test]
-fn inactive_watch_registers_read_back_and_reject_enabling() {
+fn inactive_watch_registers_read_back_and_reject_a_watch_above_32_bits() {
     // NEC §6.3.8 gives the physical address fields and §6.4.17 makes
     // clear that reads/writes with both enables clear cannot match.
     let mut machine = load(
@@ -374,7 +374,7 @@ fn inactive_watch_registers_read_back_and_reject_enabling() {
             0x4002_9000, // mfc0 v0, WatchLo
             0x4003_9800, // mfc0 v1, WatchHi
             0x3508_0003, // ori t0, t0, 3 (R/W enables)
-            0x4088_9000, // mtc0 t0, WatchLo, requested enable is uncovered
+            0x4088_9000, // mtc0 t0, WatchLo, enabling with nonzero WatchHi is unsupported
         ],
         &[],
     );

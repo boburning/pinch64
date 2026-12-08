@@ -203,6 +203,7 @@ pub fn classify_exit(exit: ExecutionExit) -> Outcome {
         ExecutionExit::BudgetExhausted => Outcome::TimedOut,
         ExecutionExit::AddressError { .. }
         | ExecutionExit::AddressErrorDelivered { .. }
+        | ExecutionExit::WatchpointDelivered { .. }
         | ExecutionExit::TlbFaultDelivered { .. }
         | ExecutionExit::SoftwareExceptionDelivered { .. }
         | ExecutionExit::ReservedInstructionDelivered { .. }
@@ -243,6 +244,10 @@ fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
         ),
         ExecutionExit::AddressErrorDelivered { address, access } => (
             "address_error_delivered",
+            Some(format!("{access:?} at {}", hex64(address.0))),
+        ),
+        ExecutionExit::WatchpointDelivered { address, access } => (
+            "watchpoint_delivered",
             Some(format!("{access:?} at {}", hex64(address.0))),
         ),
         ExecutionExit::ArithmeticOverflowDelivered => ("arithmetic_overflow_delivered", None),
@@ -474,6 +479,7 @@ impl Execution {
                 self.exit,
                 ExecutionExit::AddressError { .. }
                     | ExecutionExit::AddressErrorDelivered { .. }
+                    | ExecutionExit::WatchpointDelivered { .. }
                     | ExecutionExit::ArithmeticOverflowDelivered
                     | ExecutionExit::Cop0UnusableDelivered
                     | ExecutionExit::Cop1UnusableDelivered

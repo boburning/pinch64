@@ -1092,7 +1092,7 @@ impl Machine {
 
     fn read_word(&mut self, address: VirtualAddress) -> Result<u32, ExecutionExit> {
         let access = Access::Load;
-        let TranslatedAddress { physical, cached } = self.access_address(address, 4, access)?;
+        let TranslatedAddress { physical, cached } = self.data_address(address, 4, access)?;
         if cached {
             let line = self.cached_data_line(address, physical, access)?;
             return Ok(u32::from_be_bytes(line.read(physical)));
@@ -1179,7 +1179,7 @@ impl Machine {
 
     fn write_word(&mut self, address: VirtualAddress, value: u32) -> Result<(), ExecutionExit> {
         let access = Access::Store;
-        let mapped = self.access_address(address, 4, access)?;
+        let mapped = self.data_address(address, 4, access)?;
         let TranslatedAddress { physical, cached } = mapped;
         if cached || Self::ram_range(self.ram.len(), physical, 4).is_some() {
             return self.write_ram_bytes(address, mapped, &value.to_be_bytes());
@@ -1239,7 +1239,7 @@ impl Machine {
     ) -> Result<(TranslatedAddress, Range<usize>), ExecutionExit> {
         // Translate the original byte address before choosing its aligned
         // memory lanes. COP0 needs that address if translation faults.
-        let TranslatedAddress { physical, cached } = self.access_address(address, 1, access)?;
+        let TranslatedAddress { physical, cached } = self.data_address(address, 1, access)?;
         if access == Access::Store && self.mi_repeat_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
@@ -1278,7 +1278,7 @@ impl Machine {
         &mut self,
         address: VirtualAddress,
     ) -> Result<[u8; WIDTH], ExecutionExit> {
-        let mapped = self.access_address(address, WIDTH, Access::Load)?;
+        let mapped = self.data_address(address, WIDTH, Access::Load)?;
         if matches!(WIDTH, 1 | 2)
             && !mapped.cached
             && let Some(rom) = &self.cartridge
@@ -1323,7 +1323,7 @@ impl Machine {
         address: VirtualAddress,
         bytes: [u8; WIDTH],
     ) -> Result<(), ExecutionExit> {
-        let mapped = self.access_address(address, WIDTH, Access::Store)?;
+        let mapped = self.data_address(address, WIDTH, Access::Store)?;
         self.write_ram_bytes(address, mapped, &bytes)
     }
 
@@ -1359,6 +1359,9 @@ impl Machine {
         // Translation and alignment precede checking LLBit, even for a
         // conditional store that will fail without accessing the cache.
         let TranslatedAddress { physical, cached } = self.access_address(address, width, access)?;
+        if access == Access::Load || self.cop0.as_ref().is_some_and(|cop0| cop0.ll_bit) {
+            self.check_data_watch(address, physical, access)?;
+        }
         if !cached || Self::ram_range(self.ram.len(), physical, width).is_none() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
@@ -1389,6 +1392,40 @@ impl Machine {
         let start = PhysicalAddress(physical.0 & !(dcache::LINE_BYTES as u32 - 1));
         Self::ram_range(self.ram.len(), start, dcache::LINE_BYTES)
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })
+    }
+
+    fn data_address(
+        &mut self,
+        address: VirtualAddress,
+        width: usize,
+        access: Access,
+    ) -> Result<TranslatedAddress, ExecutionExit> {
+        let mapped = self.access_address(address, width, access)?;
+        self.check_data_watch(address, mapped.physical, access)?;
+        Ok(mapped)
+    }
+
+    fn check_data_watch(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        access: Access,
+    ) -> Result<(), ExecutionExit> {
+        let Some(cop0) = self
+            .cop0
+            .as_mut()
+            .filter(|cop0| cop0.watch_matches(physical, access))
+        else {
+            return Ok(());
+        };
+        if cop0.exception_level() {
+            // NEC §6.4.17 postpones delivery at EXL. No deferred state is modeled.
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
+        }
+        cop0.enter_general_exception(&self.cpu, 23);
+        self.cpu.pc = cop0.general_vector();
+        self.cpu.delay_slot = None;
+        Err(ExecutionExit::WatchpointDelivered { address, access })
     }
 
     fn access_address(

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{Access, CpuObservation, GuestTime, TlbFault, VirtualAddress, tlb::Tlb};
+use crate::{
+    Access, CpuObservation, GuestTime, PhysicalAddress, TlbFault, VirtualAddress, tlb::Tlb,
+};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum OperatingMode {
@@ -138,9 +140,10 @@ impl Cop0 {
                 self.config = Self::CONFIG_FIXED | (value & 15);
             }
             17 => self.ll_addr = value,
-            // Watch match and deferred delivery are not modeled yet.
-            18 if value & 3 == 0 => self.watch_lo = value & !7,
-            19 => self.watch_hi = value as u8 & 0xf,
+            18 if self.watch_hi == 0 || value & 3 == 0 => self.watch_lo = value & !4,
+            19 if self.watch_lo & 3 == 0 || value & 0xf == 0 => {
+                self.watch_hi = value as u8 & 0xf;
+            }
             _ => return self.tlb.write_word(register, source),
         }
         true
@@ -199,6 +202,19 @@ impl Cop0 {
 
     pub(crate) fn error_level(&self) -> bool {
         self.status & Self::ERL != 0
+    }
+
+    pub(crate) fn exception_level(&self) -> bool {
+        self.status & Self::EXL != 0
+    }
+
+    pub(crate) fn watch_matches(&self, physical: PhysicalAddress, access: Access) -> bool {
+        let enable = match access {
+            Access::Store => 1,
+            Access::Load => 2,
+            Access::Fetch => return false,
+        };
+        self.watch_lo & enable != 0 && self.watch_lo & !7 == physical.0 & !7
     }
 
     pub(crate) fn enter_nmi(&mut self, restart: VirtualAddress) {
@@ -337,7 +353,7 @@ impl Cop0 {
         access: Access,
         fault: TlbFault,
     ) -> VirtualAddress {
-        let vector = if fault == TlbFault::Miss && self.status & Self::EXL == 0 {
+        let vector = if fault == TlbFault::Miss && !self.exception_level() {
             let offset = if self.extended_addressing(self.operating_mode()) {
                 0x80
             } else {
@@ -367,7 +383,7 @@ impl Cop0 {
     }
 
     pub(crate) fn enter_general_exception(&mut self, cpu: &crate::CpuObservation, code: u32) {
-        if self.status & Self::EXL == 0 {
+        if !self.exception_level() {
             self.epc = cpu.delay_slot.map_or(cpu.pc, |slot| slot.branch_pc);
             self.cause = (self.cause & !Self::BD) | (u32::from(cpu.delay_slot.is_some()) << 31);
         }
