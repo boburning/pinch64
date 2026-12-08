@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::machine::HiLo;
-use crate::pi::PiDomains;
+use crate::cartridge::{EEPROM_16K_BYTES, ParallelSave, SRAM_BYTES, SaveConfiguration};
+use crate::flash::{FLASH_BYTES, Flash};
+use crate::m1::{Ai, CONTROLLER_PAK_BYTES, Si};
+use crate::machine::{HiLo, PIF_ROM_BYTES};
+use crate::mi::MipsInterface;
+use crate::pi::Pi;
+use crate::ri::RdramInterface;
 use crate::rsp::{Rsp, RspRunReport};
 use crate::{CartridgeImage, CpuObservation, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+
+const BOOTSTRAP_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_bfc0_0000);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TestLoadError {
@@ -26,6 +33,9 @@ pub struct TestWrite {
 pub enum TestWriteError {
     WrongTime,
     OutsideRam,
+    /// The boundary is inside a tick whose host-rendered RDP submission has not
+    /// finished; the tick's device and DMA progress is still to run.
+    UnfinishedTick,
 }
 
 /// In-memory subset snapshot, valid for this core build's test environment.
@@ -34,13 +44,22 @@ pub struct Snapshot {
     cpu: CpuObservation,
     hi_lo: HiLo,
     cop1: crate::cop1::Cop1,
+    cop2_latch: u64,
     ram: Box<[u8]>,
     devices: Option<crate::m1::Devices>,
     cop0: Option<crate::cop0::Cop0>,
     icache: Option<Box<crate::icache::InstructionCache>>,
+    dcache: Option<Box<crate::dcache::DataCache>>,
     cartridge: Option<Arc<CartridgeImage>>,
+    cartridge_save: Option<ParallelSave>,
+    pif_rom: Option<Arc<[u8; PIF_ROM_BYTES]>>,
     rsp: Option<Rsp>,
-    pi_domains: Option<PiDomains>,
+    pi: Option<Pi>,
+    cartridge_si: Option<Si>,
+    cartridge_ai: Option<Ai>,
+    mi: Option<MipsInterface>,
+    dp: Option<crate::dp::Dpc>,
+    ri: Option<RdramInterface>,
 }
 
 impl Machine {
@@ -81,8 +100,45 @@ impl Machine {
         )
     }
 
+    /// Start a bootstrap CPU test with a supplied 0x7c0-byte PIF ROM image.
+    ///
+    /// The entry is the reset vector and the test starts with BEV and ERL set.
+    /// The image supplies execution bytes only. Live PIF and CIC behavior is absent.
+    pub fn load_bootstrap_test_program(program: &[u8]) -> Result<Self, TestLoadError> {
+        let rom: [u8; PIF_ROM_BYTES] = program
+            .try_into()
+            .map_err(|_| TestLoadError::InvalidProgram)?;
+        let mut machine = Self::with_ram(BOOTSTRAP_ENTRY, Self::M0_RAM_BYTES);
+        machine.cop0 = Some(crate::cop0::Cop0 {
+            status: crate::cop0::Cop0::BOOTSTRAP_STATUS,
+            ..crate::cop0::Cop0::default()
+        });
+        machine.pif_rom = Some(Arc::new(rom));
+        Ok(machine)
+    }
+
+    /// Deliver a VR4300 NMI at the current instruction boundary in the supplied-ROM test.
+    /// Returns whether the supplied-ROM exception was delivered.
+    pub fn deliver_bootstrap_nmi(&mut self) -> bool {
+        if self.pif_rom.is_none() {
+            return false;
+        }
+        let restart = self
+            .cpu
+            .delay_slot
+            .take()
+            .map_or(self.cpu.pc, |slot| slot.branch_pc);
+        self.cop0
+            .as_mut()
+            .expect("bootstrap COP0")
+            .enter_nmi(restart);
+        self.cpu.pc = BOOTSTRAP_ENTRY;
+        true
+    }
+
     /// Start an uncached kernel test directly in an attached cartridge image.
     /// The entry must select an aligned word in the ROM via KSEG0 or KSEG1.
+    /// Supported homebrew save declarations enable blank EEPROM or SRAM.
     pub fn load_cartridge_test_program(
         cartridge: CartridgeImage,
         entry: VirtualAddress,
@@ -93,18 +149,164 @@ impl Machine {
         if !physical.0.is_multiple_of(4) || cartridge.read_word(physical).is_none() {
             return Err(TestLoadError::InvalidEntry);
         }
-        let mut machine = Self::with_ram(entry, Self::BASE_RDRAM_BYTES);
-        machine.cop0 = Some(crate::cop0::Cop0::default());
-        machine.cartridge = Some(Arc::new(cartridge));
-        machine.rsp = Some(Rsp::default());
-        machine.pi_domains = Some(PiDomains::default());
+        Ok(Self::cartridge_profile(cartridge, entry, false, None))
+    }
+
+    /// Start a cartridge test with caller-owned contents for a port-1 Controller Pak.
+    pub fn load_cartridge_test_program_with_controller_pak(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+        contents: Box<[u8; CONTROLLER_PAK_BYTES]>,
+    ) -> Result<Self, TestLoadError> {
+        let mut machine = Self::load_cartridge_test_program(cartridge, entry)?;
+        machine
+            .cartridge_si
+            .as_mut()
+            .expect("cartridge SI")
+            .attach_controller_pak(contents);
         Ok(machine)
     }
 
-    /// Run the cartridge test's scalar RSP for at most this many retirements.
-    /// Other profiles do not expose an RSP test execution entry point.
+    /// Observe committed port-1 Controller Pak contents without advancing the guest.
+    pub fn cartridge_controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        self.cartridge_si.as_ref()?.controller_pak_contents()
+    }
+
+    /// Start a cartridge test with a 4-Kibit EEPROM restored from caller-owned bytes.
+    pub fn load_cartridge_test_program_with_eeprom(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+        eeprom: [u8; 512],
+    ) -> Result<Self, TestLoadError> {
+        Self::load_cartridge_eeprom(cartridge, entry, Box::new(eeprom))
+    }
+
+    /// Start a cartridge test with a 16-Kibit EEPROM restored from caller-owned bytes.
+    pub fn load_cartridge_test_program_with_eeprom_16k(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+        eeprom: [u8; EEPROM_16K_BYTES],
+    ) -> Result<Self, TestLoadError> {
+        Self::load_cartridge_eeprom(cartridge, entry, Box::new(eeprom))
+    }
+
+    fn load_cartridge_eeprom(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+        eeprom: Box<[u8]>,
+    ) -> Result<Self, TestLoadError> {
+        let mut machine = Self::load_cartridge_test_program(cartridge, entry)?;
+        machine.cartridge_save = None;
+        machine.cartridge_si = Some(Si::cartridge(Some(eeprom)));
+        Ok(machine)
+    }
+
+    /// Observe the committed 4-Kibit cartridge EEPROM without advancing the guest.
+    pub fn cartridge_eeprom(&self) -> Option<&[u8; 512]> {
+        self.cartridge_eeprom_bytes()?.try_into().ok()
+    }
+
+    /// Observe the committed cartridge EEPROM in block order at either capacity.
+    pub fn cartridge_eeprom_bytes(&self) -> Option<&[u8]> {
+        self.cartridge_si.as_ref()?.eeprom_contents()
+    }
+
+    /// Start a cartridge test with caller-owned contents for a 32-KiB SRAM board.
+    pub fn load_cartridge_test_program_with_sram(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+        sram: Box<[u8; SRAM_BYTES]>,
+    ) -> Result<Self, TestLoadError> {
+        let mut machine = Self::load_cartridge_test_program(cartridge, entry)?;
+        machine.cartridge_si = Some(Si::cartridge(None));
+        machine.cartridge_save = Some(ParallelSave::Sram(sram));
+        Ok(machine)
+    }
+
+    /// Observe the committed 32-KiB SRAM without advancing the guest.
+    pub fn cartridge_sram(&self) -> Option<&[u8; SRAM_BYTES]> {
+        self.cartridge_sram_bytes()?.try_into().ok()
+    }
+
+    /// Observe committed SRAM bytes for a later launch.
+    ///
+    /// Contents use address order, with the three banked windows packed in order.
+    pub fn cartridge_sram_bytes(&self) -> Option<&[u8]> {
+        match self.cartridge_save.as_ref()? {
+            ParallelSave::Sram(bytes) => Some(bytes),
+            ParallelSave::Flash(_) => None,
+        }
+    }
+
+    /// Start a cartridge test with byte-addressed Matsushita FlashRAM.
+    pub fn load_cartridge_test_program_with_flashram(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+        contents: Box<[u8; FLASH_BYTES]>,
+    ) -> Result<Self, TestLoadError> {
+        let mut machine = Self::load_cartridge_test_program(cartridge, entry)?;
+        machine.cartridge_si = Some(Si::cartridge(None));
+        machine.cartridge_save = Some(ParallelSave::Flash(Box::new(Flash::new(contents))));
+        Ok(machine)
+    }
+
+    /// Observe committed FlashRAM bytes without advancing the guest.
+    pub fn cartridge_flashram(&self) -> Option<&[u8; FLASH_BYTES]> {
+        match self.cartridge_save.as_ref()? {
+            ParallelSave::Flash(flash) => Some(flash.contents()),
+            ParallelSave::Sram(_) => None,
+        }
+    }
+
+    pub(crate) fn cartridge_profile(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+        pal: bool,
+        save_contents: Option<Box<[u8]>>,
+    ) -> Self {
+        let mut machine = Self::with_ram(entry, Self::BASE_RDRAM_BYTES);
+        machine.cop0 = Some(crate::cop0::Cop0::default());
+        let mut eeprom = None;
+        if let Some(save) = cartridge.configured_save() {
+            let contents =
+                save_contents.unwrap_or_else(|| vec![0xff; save.byte_count()].into_boxed_slice());
+            match save {
+                SaveConfiguration::Eeprom(_) => eeprom = Some(contents),
+                SaveConfiguration::Sram(_) => {
+                    machine.cartridge_save = Some(ParallelSave::Sram(contents));
+                }
+                SaveConfiguration::Flash => {
+                    let data = contents.try_into().expect("validated FlashRAM capacity");
+                    machine.cartridge_save = Some(ParallelSave::Flash(Box::new(Flash::new(data))));
+                }
+            }
+        }
+        machine.cartridge_si = Some(Si::cartridge(eeprom));
+        machine.cartridge_ai = Some(Ai::cartridge(pal));
+        machine.cartridge = Some(Arc::new(cartridge));
+        machine.rsp = Some(Rsp::default());
+        machine.pi = Some(Pi::default());
+        machine.mi = Some(MipsInterface::default());
+        machine.dp = Some(crate::dp::Dpc::default());
+        machine.ri = Some(RdramInterface::default());
+        machine
+    }
+
+    /// Run the cartridge test's RSP for at most this many retirements.
+    /// Other profiles do not expose an RSP test execution entry point, and none
+    /// is available inside a tick whose host-rendered RDP submission has not
+    /// finished, since that tick's SP DMA progress is still to run.
     pub fn run_rsp(&mut self, instruction_budget: u64) -> Option<RspRunReport> {
-        Some(self.rsp.as_mut()?.run(instruction_budget))
+        if self
+            .dp
+            .as_ref()
+            .is_some_and(crate::dp::Dpc::tick_unfinished)
+        {
+            return None;
+        }
+        let (rsp, mut dpc) = self.rsp_with_dpc()?;
+        rsp.manually_clocked()
+            .then(|| rsp.run(instruction_budget, &mut dpc))
     }
 
     fn load_words(
@@ -154,8 +356,16 @@ impl Machine {
         if record.at != self.cpu.time {
             return Err(TestWriteError::WrongTime);
         }
-        let range =
-            Self::ram_range(self.ram.len(), record.address, 1).ok_or(TestWriteError::OutsideRam)?;
+        if self
+            .dp
+            .as_ref()
+            .is_some_and(crate::dp::Dpc::tick_unfinished)
+        {
+            return Err(TestWriteError::UnfinishedTick);
+        }
+        let range = self
+            .rdram_range(record.address, 1)
+            .ok_or(TestWriteError::OutsideRam)?;
         self.ram[range.start] = record.value;
         Ok(())
     }
@@ -165,13 +375,22 @@ impl Machine {
             cpu: self.cpu,
             hi_lo: self.hi_lo,
             cop1: self.cop1,
+            cop2_latch: self.cop2_latch,
             ram: self.ram.clone(),
             devices: self.devices.clone(),
             cop0: self.cop0,
             icache: self.icache.clone(),
+            dcache: self.dcache.clone(),
             cartridge: self.cartridge.clone(),
+            cartridge_save: self.cartridge_save.clone(),
+            pif_rom: self.pif_rom.clone(),
             rsp: self.rsp.clone(),
-            pi_domains: self.pi_domains,
+            pi: self.pi,
+            cartridge_si: self.cartridge_si.clone(),
+            cartridge_ai: self.cartridge_ai.clone(),
+            mi: self.mi,
+            dp: self.dp.clone(),
+            ri: self.ri,
         }
     }
 
@@ -179,22 +398,33 @@ impl Machine {
         self.cpu = snapshot.cpu;
         self.hi_lo = snapshot.hi_lo;
         self.cop1 = snapshot.cop1;
+        self.cop2_latch = snapshot.cop2_latch;
         self.ram.clone_from(&snapshot.ram);
         self.devices.clone_from(&snapshot.devices);
         self.cop0 = snapshot.cop0;
         self.icache.clone_from(&snapshot.icache);
+        self.dcache.clone_from(&snapshot.dcache);
         self.cartridge.clone_from(&snapshot.cartridge);
+        self.cartridge_save.clone_from(&snapshot.cartridge_save);
+        self.pif_rom.clone_from(&snapshot.pif_rom);
         self.rsp.clone_from(&snapshot.rsp);
-        self.pi_domains = snapshot.pi_domains;
+        self.pi = snapshot.pi;
+        self.cartridge_si.clone_from(&snapshot.cartridge_si);
+        self.cartridge_ai.clone_from(&snapshot.cartridge_ai);
+        self.mi = snapshot.mi;
+        self.dp.clone_from(&snapshot.dp);
+        self.ri = snapshot.ri;
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
-        let tag: &[u8] = if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v20\0"
+        let tag: &[u8] = if self.pif_rom.is_some() {
+            b"pinch64/bootstrap-test-state/v5\0"
+        } else if self.cartridge.is_some() {
+            b"pinch64/cartridge-test-state/v48\0"
         } else if self.cop0.is_some() {
-            b"pinch64/kernel-test-state/v10\0"
+            b"pinch64/kernel-test-state/v19\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
             b"pinch64/m0-state/v1\0"
         } else {
@@ -225,10 +455,13 @@ impl Machine {
             hash.update(cop0.status.to_be_bytes());
             hash.update(cop0.cause.to_be_bytes());
             hash.update(cop0.epc.0.to_be_bytes());
+            hash.update(cop0.error_epc.0.to_be_bytes());
             hash.update(cop0.count_offset.to_be_bytes());
             hash.update(cop0.compare.to_be_bytes());
             hash.update(cop0.watch_lo.to_be_bytes());
             hash.update([cop0.watch_hi]);
+            hash.update([cop0.parity_error]);
+            hash.update(cop0.write_latch.to_be_bytes());
             hash.update(self.hi_lo.hi.to_be_bytes());
             hash.update(self.hi_lo.lo.to_be_bytes());
             cop0.tlb.hash_state(&mut hash);
@@ -238,8 +471,13 @@ impl Machine {
                 hash.update(register.to_be_bytes());
             }
             hash.update(self.cop1.fcsr().to_be_bytes());
+            hash.update(self.cop2_latch.to_be_bytes());
             hash.update(cop0.config.to_be_bytes());
+            hash.update(cop0.ll_addr.to_be_bytes());
+            hash.update([u8::from(cop0.ll_bit)]);
+            hash.update(cop0.tag_lo.to_be_bytes());
             crate::icache::InstructionCache::hash_state(self.icache.as_deref(), &mut hash);
+            crate::dcache::DataCache::hash_state(self.dcache.as_deref(), &mut hash);
         }
         if let Some(cartridge) = &self.cartridge {
             hash.update(cartridge.sha256());
@@ -247,8 +485,53 @@ impl Machine {
         if let Some(rsp) = &self.rsp {
             rsp.hash_state(&mut hash);
         }
-        if let Some(domains) = &self.pi_domains {
-            hash.update(domains.fields());
+        if let Some(pi) = &self.pi {
+            pi.hash_state(&mut hash);
+        }
+        if let Some(mi) = &self.mi {
+            hash.update(mi.state_bytes());
+            if mi.upper() {
+                hash.update(b"MIUP\0");
+            }
+        }
+        if let Some(ri) = &self.ri {
+            ri.hash_state(&mut hash);
+        }
+        if let Some(dp) = &self.dp {
+            dp.hash_state(&mut hash);
+        }
+        if self.cartridge.is_some() {
+            hash.update([u8::from(self.cartridge_si.is_some())]);
+            if let Some(si) = &self.cartridge_si {
+                let mut bytes = Vec::new();
+                si.encode_cartridge(&mut bytes);
+                hash.update(bytes);
+            }
+            hash.update([u8::from(self.cartridge_ai.is_some())]);
+            if let Some(ai) = &self.cartridge_ai {
+                let mut bytes = Vec::new();
+                ai.encode_cartridge(&mut bytes);
+                hash.update(bytes);
+            }
+            match &self.cartridge_save {
+                None => hash.update([0]),
+                Some(ParallelSave::Sram(sram)) => {
+                    hash.update([match sram.len() {
+                        SRAM_BYTES => 1,
+                        crate::cartridge::BANKED_SRAM_BYTES => 3,
+                        crate::cartridge::LINEAR_SRAM_BYTES => 4,
+                        _ => unreachable!("validated SRAM capacity"),
+                    }]);
+                    hash.update(sram.as_ref());
+                }
+                Some(ParallelSave::Flash(flash)) => {
+                    hash.update([2]);
+                    flash.hash_state(&mut hash);
+                }
+            }
+        }
+        if let Some(rom) = &self.pif_rom {
+            hash.update(rom.as_slice());
         }
         hash.finalize().into()
     }

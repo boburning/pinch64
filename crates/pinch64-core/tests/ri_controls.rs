@@ -1,0 +1,551 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use pinch64_core::{
+    Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
+    VirtualAddress,
+};
+
+const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
+
+fn load(words: &[u32]) -> Machine {
+    let mut image = vec![0; 0x1000 + 4 * words.len()];
+    image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    for (bytes, word) in image[0x1000..].as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        *bytes = word.to_be_bytes();
+    }
+    Machine::load_cartridge_test_program(CartridgeImage::from_bytes(image).unwrap(), ENTRY).unwrap()
+}
+
+fn run(machine: &mut Machine, budget: u64) -> RunReport {
+    machine.run(RunRequest {
+        stop_at: None,
+        instruction_budget: budget,
+        event_at: None,
+    })
+}
+
+#[test]
+fn ri_cold_controls_read_back_programming_through_the_documented_mirrors() {
+    // N64brew RI rev. 5302: MODE holds STOP_R, STOP_T and OP_MODE.
+    // CONFIG holds AutoCC and CC[5:0]; SELECT holds only TX/RX timings.
+    // Libdragon tests SELECT=0 on cold boot. It later programs 0x14.
+    let initial = [
+        0x3c08_a470, // lui t0, $a470
+        0x3c0a_a47f, // lui t2, $a47f
+        0x354a_ffe0, // ori t2, t2, $ffe0, final RI mirror
+        0x8d02_000c, // lw v0, RI_SELECT(t0), cold
+        0x8d03_0000, // lw v1, RI_MODE(t0), both stop gates
+        0x8d04_0004, // lw a0, RI_CONFIG(t0)
+        0x3409_ff42, // ori t1, zero, $ff42, configuration with undefined bits
+        0xad49_0004, // sw t1, RI_CONFIG mirror(t2)
+        0x3409_ff14, // ori t1, zero, $ff14, selector with undefined bits
+        0xad09_000c, // sw t1, RI_SELECT(t0)
+        0x3409_aaae, // ori t1, zero, $aaae, standard mode
+        0xad49_0000, // sw t1, RI_MODE mirror(t2)
+    ];
+    let after = [
+        0x8d05_0004, // lw a1, RI_CONFIG(t0)
+        0x8d46_000c, // lw a2, RI_SELECT mirror(t2)
+        0x8d07_0000, // lw a3, RI_MODE(t0)
+        0xad00_0000, // sw zero, RI_MODE(t0), program reset mode
+        0x8d4b_0000, // lw t3, RI_MODE mirror(t2)
+        0x8d4c_000c, // lw t4, RI_SELECT mirror(t2), retained
+    ];
+    let mut machine = load(&[initial.as_slice(), &after].concat());
+    assert_eq!(
+        run(&mut machine, initial.len() as u64),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: initial.len() as u64,
+        }
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0));
+    assert_eq!(cpu.register(3), Some(0x0c));
+    assert_eq!(cpu.register(4), Some(0));
+    let snapshot = machine.snapshot();
+    let saved = machine.state_digest();
+    for _ in 0..2 {
+        assert_eq!(
+            run(&mut machine, after.len() as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let cpu = machine.observe_cpu();
+        for (register, expected) in [(5, 0x42), (6, 0x14), (7, 0x0e), (11, 0), (12, 0x14)] {
+            assert_eq!(cpu.register(register), Some(expected), "r{register}");
+        }
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        assert_eq!(machine.state_digest(), saved);
+    }
+}
+
+#[test]
+fn ri_refresh_reads_programmed_fields_through_mirrors_and_replays() {
+    // N64brew RI rev. 5302 defines bits 22:0. A two-chip libdragon
+    // initialization enables optimized automatic refresh with mask 3,
+    // dirty delay 54 and clean delay 52.
+    let prefix = [
+        0x3c08_a470, // lui t0, $a470
+        0x3c0a_a47f, // lui t2, $a47f
+        0x354a_ffe0, // ori t2, t2, $ffe0, final RI mirror
+        0x8d02_0010, // lw v0, RI_REFRESH(t0), cold
+        0x3c09_001e, // lui t1, $001e
+        0x3529_3634, // ori t1, t1, $3634
+        0xad09_0010, // sw t1, RI_REFRESH(t0)
+        0x8d43_0010, // lw v1, RI_REFRESH mirror(t2)
+    ];
+    let suffix = [
+        0x8d4b_0010, // lw t3, read saved RI_REFRESH before changing it
+        0x3c09_ffff, // lui t1, $ffff, including undefined bits
+        0x3529_cafe, // ori t1, t1, $cafe
+        0xad49_0010, // sw t1, RI_REFRESH mirror(t2)
+        0x8d04_0010, // lw a0, RI_REFRESH(t0)
+        0x9145_0011, // lbu a1, byte containing the bank and enable fields
+        0x9506_0012, // lhu a2, the two delay fields
+        0xa506_0012, // sh a2, the zero-extended delays are the full device word
+        0x8d07_0010, // lw a3, RI_REFRESH(t0)
+    ];
+    let mut machine = load(&[prefix.as_slice(), &suffix].concat());
+    assert_eq!(
+        run(&mut machine, prefix.len() as u64),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: prefix.len() as u64,
+        }
+    );
+    assert_eq!(machine.observe_cpu().register(2), Some(0));
+    assert_eq!(machine.observe_cpu().register(3), Some(0x001e_3634));
+    let snapshot = machine.snapshot();
+    let mut end = None;
+    for _ in 0..2 {
+        assert_eq!(
+            run(&mut machine, suffix.len() as u64),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: suffix.len() as u64,
+            }
+        );
+        let cpu = machine.observe_cpu();
+        for (register, expected) in [
+            (4, 0x007f_cafe),
+            (5, 0x7f),
+            (6, 0xcafe),
+            (7, 0xcafe),
+            (11, 0x001e_3634),
+        ] {
+            assert_eq!(cpu.register(register), Some(expected), "r{register}");
+        }
+        let digest = machine.state_digest();
+        assert_eq!(*end.get_or_insert(digest), digest);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+    }
+}
+
+#[test]
+fn current_load_reads_mode_and_select_bits_through_ri_mirrors() {
+    // N64brew RI rev. 5302 and pinned ares describe the mixed readback.
+    let prefix = [
+        0x3c08_a470, // t0 = RI base
+        0x3c0a_a47f,
+        0x354a_ffe0, // t2 = final RI mirror
+        0x8d02_0008, // v0 = reset value with STOP_R set
+        0x3409_0014,
+        0xad49_000c, // program TSEL[0] through the mirror
+        0x8d43_0008, // v1 = STOP_R | TSEL[0] | 6
+    ];
+    let suffix = [
+        0x3409_0002,
+        0xad09_0000, // clear STOP_R
+        0x9144_000b, // lbu a0, low lane of the mirrored register
+        0xad00_000c, // clear TSEL[0]
+        0x9505_000a, // lhu a1, low halfword of the base register
+        0x3409_0008,
+        0xad49_0000, // set STOP_R with TSEL[0] still clear
+        0x3409_007e,
+        0xad49_0008, // the write still strobes RI_CONFIG, regardless of data
+        0x8d06_0008, // a2 = readback derived from mode and select, not the store value
+    ];
+    let mut machine = load(&[prefix.as_slice(), &suffix].concat());
+    let retired = prefix.len() as u64;
+    assert_eq!(
+        run(&mut machine, retired),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired
+        }
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0x0e));
+    assert_eq!(cpu.register(3), Some(0x1e));
+    let snapshot = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
+        machine.restore(&snapshot);
+        let retired = suffix.len() as u64;
+        assert_eq!(
+            run(&mut machine, retired),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired
+            }
+        );
+        let cpu = machine.observe_cpu();
+        for (register, expected) in [(4, 0x16), (5, 0x06), (6, 0x0e)] {
+            assert_eq!(cpu.register(register), Some(expected), "r{register}");
+        }
+        let current = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(current), current);
+    }
+}
+
+#[test]
+fn current_load_latches_the_configured_source_and_ignores_store_data() {
+    let words = [
+        0x3c08_a470, // lui t0, $a470
+        0x3c0c_a000, // lui t4, $a000
+        0x3c0b_a47f, // lui t3, $a47f
+        0x356b_ffe0, // ori t3, t3, $ffe0, final RI mirror
+        0x8d89_0100, // lw t1, config
+        0x8d8a_0104, // lw t2, ignored command data
+        0xad09_0004, // sw t1, RI_CONFIG(t0)
+        0xad6a_0008, // sw t2, RI_CURRENT_LOAD mirror(t3)
+        0xad00_0004, // sw zero, RI_CONFIG(t0)
+        0x0000_4825, // or t1, zero, zero
+        0x0000_5025, // or t2, zero, zero
+    ];
+    let digest = |config, data| {
+        let mut machine = load(&words);
+        for (offset, byte) in [(0x103, config), (0x107, data)] {
+            machine
+                .record_test_write(PhysicalAddress(offset), byte)
+                .unwrap();
+        }
+        assert_eq!(run(&mut machine, 8).retired, 8);
+        let snapshot = machine.snapshot();
+        let loaded = machine.state_digest();
+        let mut complete = None;
+        for _ in 0..2 {
+            assert_eq!(run(&mut machine, 3).retired, 3);
+            for offset in [0x103, 0x107] {
+                machine
+                    .record_test_write(PhysicalAddress(offset), 0)
+                    .unwrap();
+            }
+            // Guest RAM, registers and staging CONFIG now match across runs.
+            let fingerprint = machine.state_digest();
+            assert_eq!(*complete.get_or_insert(fingerprint), fingerprint);
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.state_digest(), loaded);
+        }
+        complete.unwrap()
+    };
+    let manual = digest(0x0c, 0);
+    assert_eq!(manual, digest(0x0c, 0x8a));
+    assert_ne!(manual, digest(0x2d, 0));
+    let automatic = digest(0x40, 0);
+    assert_eq!(automatic, digest(0x7f, 0xed));
+    assert_ne!(manual, automatic);
+}
+
+#[test]
+fn doubleword_current_load_read_exits_before_effects() {
+    let mut machine = load(&[0x3c08_a470, 0xdd02_0008]); // ld v0, RI_CURRENT_LOAD(t0)
+    assert_eq!(run(&mut machine, 1).retired, 1);
+    let before = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a470_0008),
+                access: Access::Load,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+}
+
+const DELAY_SETUP: [u32; 14] = [
+    0x3c08_a470, // lui t0, $a470, RI
+    0x3c09_a430, // lui t1, $a430, MI
+    0x3c0a_a3f8, // lui t2, $a3f8, broadcast
+    0x340b_0040, // configure AutoCC
+    0xad0b_0004,
+    0xad00_0008, // strobe RI_CURRENT_LOAD
+    0x340b_0014, // select the documented receive/transmit modes
+    0xad0b_000c,
+    0x340b_000e, // select standard mode
+    0xad0b_0000,
+    0x340b_010f, // arm 16-byte MI Repeat
+    0xad2b_0000,
+    0x3c0c_1808, // half-rotated Delay word at the VR4300 bus boundary
+    0x358c_2838,
+];
+
+#[test]
+fn delay_broadcast_programs_the_cold_bus_and_consumes_repeat_after_restore() {
+    let mut machine = load(
+        &[
+            DELAY_SETUP.as_slice(),
+            &[
+                0xad4c_0488, // broadcast Delay in a register mirror
+                0x8d22_0000, // read MI_MODE after the broadcast
+                0x3c0c_2838, // unrotated write once WriteDelay is one cycle
+                0x358c_1808,
+                0xad4c_0008,
+            ],
+        ]
+        .concat(),
+    );
+    assert_eq!(run(&mut machine, 14).retired, 14);
+    let before = machine.snapshot();
+    let mut after = None;
+    for _ in 0..2 {
+        assert_eq!(run(&mut machine, 5).retired, 5);
+        assert_eq!(machine.observe_cpu().register(2), Some(0x0f));
+        let digest = machine.state_digest();
+        assert_eq!(*after.get_or_insert(digest), digest);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&before);
+    }
+}
+
+#[test]
+fn uncovered_delay_writes_preserve_repeat_and_the_bus_state() {
+    for (setup_index, replacement, store, address) in [
+        (10, 0x340b_010e, 0xad4c_0008, 0xffff_ffff_a3f8_0008), // repeat too short
+        (5, 0, 0xad4c_0008, 0xffff_ffff_a3f8_0008),            // current unloaded
+        (2, 0x3c0a_a3f0, 0xad4c_0008, 0xffff_ffff_a3f0_0008),  // unicast
+        (2, DELAY_SETUP[2], 0xad4c_0208, 0xffff_ffff_a3f8_0208), // row space
+    ] {
+        let mut setup = DELAY_SETUP;
+        setup[setup_index] = replacement;
+        let mut machine = load(&[setup.as_slice(), &[store]].concat());
+        assert_eq!(run(&mut machine, 14).retired, 14);
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(address),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+}
+
+#[test]
+fn cold_chip_discovery_replays_the_sin_sout_chain_and_upper_mode() {
+    // The pinned libdragon sequence assigns all chips ID 511, then remaps
+    // and enables the first disabled chip and repeats with the next one.
+    let discover_first = [
+        0xad4c_0008, // finish the earlier broadcast Delay setup
+        0x3c0d_fc80,
+        0x35ad_0300, // DeviceId = 511 in bus byte order
+        0xad4d_0004, // broadcast DeviceId
+        0x3c0d_4400, // CCI multiplier and AutoSkip; DeviceEnable clear
+        0xad4d_000c, // broadcast Mode
+        0x3c0d_0608,
+        0x35ad_0300,
+        0xad4d_0014, // broadcast a RefRow pattern, instead of IPL3's zero
+        0x3c0e_a3f7,
+        0x35ce_fc00, // direct select 511 (odd ID bit ignored for 2 MiB)
+        0x3c0f_a3f0, // direct select 0
+        0x8df0_000c, // odd device register without Upper reads zero
+        0x240d_2000,
+        0xad2d_0000, // enable MI Upper
+        0x8d31_0000,
+        0x8dd2_000c, // disabled chip does not supply a Mode value
+        0xad20_0000, // writing a zero command does not clear Upper
+        0xadc0_0004, // move first disabled chip to device 0
+        0x3c10_5600, // also write read-only SkipValue, which stays zero
+        0xadf0_000c, // enable device 0, making the next disabled chip selectable
+    ];
+    let discover_second = [
+        0x8df2_000c, // device 0 Mode, digital fields plus documented inversion
+        0x8df3_0014, // broadcast RefRow retained on first chip
+        0x3c14_0800, // DeviceId = 2
+        0xadd4_0004, // move the remaining disabled chip from 511 to 2
+        0x3c14_4600,
+        0xadf4_080c, // enable device 2
+        0x8df5_0404, // select 1 aliases 0 on a 2-MiB device
+        0x8df6_0c04, // select 3 aliases 2
+        0x8df7_0c14, // broadcast RefRow retained on second chip
+        0x8df8_100c, // absent device 4 reads zero
+        0xadc0_0004, // no third chip remains at ID 511
+        0x8df9_0c04, // second chip ID unchanged
+        0x240d_1000,
+        0xad2d_0000, // clear MI Upper
+        0x8dfa_000c, // odd Mode read again sees no data
+        0x8d3b_0000, // MI Upper readback cleared
+    ];
+    let words = [DELAY_SETUP.as_slice(), &discover_first, &discover_second].concat();
+    let mut machine = load(&words);
+    let initial = (DELAY_SETUP.len() + discover_first.len()) as u64;
+    assert_eq!(
+        run(&mut machine, initial).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let cpu = machine.observe_cpu();
+    for (reg, value) in [(17, 0x200), (18, 0)] {
+        assert_eq!(cpu.register(reg), Some(value), "r{reg}");
+    }
+    let programmed = machine.snapshot();
+    let digest = machine.state_digest();
+    let mut finished = None;
+    for _ in 0..2 {
+        assert_eq!(
+            run(&mut machine, discover_second.len() as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let cpu = machine.observe_cpu();
+        for (reg, value) in [
+            (18, 0xffff_ffff_86c0_c0c0),
+            (19, 0x0608_0300),
+            (21, 0),
+            (22, 0x0800_0000),
+            (23, 0x0608_0300),
+            (24, 0),
+            (25, 0x0800_0000),
+            (26, 0),
+            (27, 0),
+        ] {
+            assert_eq!(cpu.register(reg), Some(value), "r{reg}");
+        }
+        let end = machine.state_digest();
+        assert_eq!(*finished.get_or_insert(end), end);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&programmed);
+        assert_eq!(machine.state_digest(), digest);
+    }
+}
+
+#[test]
+fn unqualified_chip_traffic_stops_before_changing_state() {
+    let configured = [
+        0xad4c_0008, // apply Delay and consume Repeat
+        0x3c0d_4600,
+        0xad4d_000c, // enable both devices for the negative decoder probes
+        0x3c0e_a3f0,
+        0x3c0f_a000,
+        0x240d_2000,
+        0xad2d_0000, // MI Upper enabled
+        0x3c0d_46c0, // contains unsupported per-device current data
+    ];
+    for (word, access, address) in [
+        (0xadcd_000c, Access::Store, 0xffff_ffff_a3f0_000c), // current control
+        (0x8d42_000c, Access::Load, 0xffff_ffff_a3f8_000c),  // broadcast read
+        (0x91c2_000c, Access::Load, 0xffff_ffff_a3f0_000c),  // narrow read
+        (0x8dc2_0204, Access::Load, 0xffff_ffff_a3f0_0204),  // Row space
+        (0x8de2_0004, Access::Load, 0xffff_ffff_a000_0004),  // ordinary RAM in Upper
+        (0xade0_0004, Access::Store, 0xffff_ffff_a000_0004),
+    ] {
+        let mut machine = load(&[DELAY_SETUP.as_slice(), &configured, &[word]].concat());
+        assert_eq!(
+            run(&mut machine, (DELAY_SETUP.len() + configured.len()) as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let digest = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(address),
+                    access
+                },
+                retired: 0
+            }
+        );
+        assert_eq!(machine.state_digest(), digest);
+    }
+}
+
+#[test]
+fn device_description_and_per_chip_ras_register_follow_address_and_lane_selection() {
+    // N64brew RDRAM rev. 5944 makes DeviceType and DeviceManufacturer
+    // read-only and gives RAS four reversed five-bit fields. The pinned
+    // Nemu and ares observations ground the NEC profile values.
+    let setup = [
+        0xad4c_0008, // qualify physical chip-register communication with Delay
+        0x3c0e_a3f0,
+        0x3c0f_a3f7,
+        0x35ef_fc00, // highest device select (511)
+        0x8dd0_0000, // reset chip is disabled
+        0x3c0d_fc80,
+        0x35ad_0300,
+        0xad4d_0004, // assign 511 to both chips
+        0xade0_0004, // claim first chip as device 0
+        0x3c0d_4600,
+        0xadcd_000c, // enable first chip
+        0x3c0d_0800,
+        0xaded_0004, // claim next chip as device 2
+        0x3c0d_4600,
+        0xadcd_080c, // enable second chip
+        0x240d_0102,
+        0xad4d_0018, // broadcast a distinct RAS value to both devices
+        0x3c0d_f0fc,
+        0x35ad_aac4,
+        0xadcd_0018, // first device retains the four five-bit fields only
+        0xadcd_0000, // type write ignored
+        0xad4d_0024, // manufacturer broadcast write ignored
+    ];
+    let readback = [
+        0x8dd1_0400, // DeviceType of 0 through odd select 1, even lane
+        0x8dd2_0c40, // DeviceType of 2 through select 3 and word mirror
+        0x8dd3_0000, // first device type unaffected by the store
+        0x8dd4_0018, // RAS on device 0
+        0x8dd5_0818, // RAS on device 2
+        0x8dd6_0024, // DeviceManufacturer is on the odd 32-bit lane
+        0x240d_2000,
+        0xad2d_0000, // MI Upper exposes odd chip registers
+        0x8dd7_0024,
+        0x8dd8_0824,
+        0x8dd9_1000, // absent device type
+        0x8dda_1024, // absent device manufacturer
+    ];
+    let mut machine = load(&[DELAY_SETUP.as_slice(), &setup, &readback].concat());
+    let initial = (DELAY_SETUP.len() + setup.len()) as u64;
+    assert_eq!(
+        run(&mut machine, initial),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: initial
+        }
+    );
+    assert_eq!(machine.observe_cpu().register(16), Some(0));
+    let snapshot = machine.snapshot();
+    let before = machine.state_digest();
+    let mut terminal = None;
+    for _ in 0..2 {
+        assert_eq!(
+            run(&mut machine, readback.len() as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let cpu = machine.observe_cpu();
+        for (reg, value) in [
+            (17, 0xffff_ffff_b419_0010),
+            (18, 0xffff_ffff_b419_0010),
+            (19, 0xffff_ffff_b419_0010),
+            (20, 0x101c_0a04),
+            (21, 0x0102),
+            (22, 0),
+            (23, 0x0500),
+            (24, 0x0500),
+            (25, 0),
+            (26, 0),
+        ] {
+            assert_eq!(cpu.register(reg), Some(value), "r{reg}");
+        }
+        let end = machine.state_digest();
+        assert_eq!(*terminal.get_or_insert(end), end);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        assert_eq!(machine.state_digest(), before);
+    }
+}

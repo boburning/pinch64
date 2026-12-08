@@ -33,5 +33,7 @@ sdl3-sys = { version = "=0.7.4", features = [
 ] }
 
 [dev-dependencies]
-# The replay test drives the libretro core through its C entry points.
+# The replay test drives the libretro core through its C entry points and the
+# Android adapter's JNI-free instance.
+pinch64-android = { path = "../pinch64-android" }
 pinch64-libretro = { path = "../pinch64-libretro" }

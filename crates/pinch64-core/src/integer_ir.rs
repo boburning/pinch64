@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use crate::{Access, VirtualAddress, cop0::Cop0};
+
+/// A lowered VR4300 instruction. The machine applies any bus operation.
+pub(crate) struct IntegerOp(Action);
+
+enum Action {
+    Write {
+        output: usize,
+        expression: Expression,
+    },
+    CheckedWord {
+        output: usize,
+        operation: CheckedWord,
+        left: Operand,
+        right: Operand,
+    },
+    Branch {
+        condition: Expression,
+        take_when_true: bool,
+        likely: bool,
+        link: bool,
+        displacement: i16,
+    },
+    Load {
+        output: usize,
+        base: Operand,
+        displacement: i16,
+        width: LoadWidth,
+        unsigned: bool,
+    },
+    Merge {
+        register: usize,
+        base: Operand,
+        displacement: i16,
+        transfer: MergeTransfer,
+    },
+}
+
+pub(crate) enum IntegerEffect {
+    Sequential,
+    CheckedWord {
+        output: usize,
+        value: Option<u64>,
+    },
+    Branch {
+        taken: bool,
+        likely: bool,
+        link: bool,
+        displacement: i16,
+    },
+    Load {
+        output: usize,
+        address: VirtualAddress,
+        width: LoadWidth,
+        unsigned: bool,
+    },
+    Merge {
+        register: usize,
+        address: VirtualAddress,
+        transfer: MergeTransfer,
+    },
+}
+
+pub(crate) enum CheckedWord {
+    Add,
+    Subtract,
+}
+
+impl CheckedWord {
+    pub(crate) fn evaluate(self, left: u64, right: u64) -> Option<u64> {
+        let left = left as i32;
+        let right = right as i32;
+        let result = match self {
+            Self::Add => left.checked_add(right),
+            Self::Subtract => left.checked_sub(right),
+        };
+        result.map(|value| value as i64 as u64)
+    }
+}
+
+pub(crate) enum LoadWidth {
+    Byte,
+    Halfword,
+    Word,
+}
+
+pub(crate) struct MergeTransfer {
+    pub(crate) access: Access,
+    pub(crate) width: usize,
+    pub(crate) left: bool,
+}
+
+impl MergeTransfer {
+    pub(crate) fn decode(opcode: u32) -> Option<Self> {
+        let (access, width, left) = match opcode {
+            0x1a => (Access::Load, 8, true),
+            0x1b => (Access::Load, 8, false),
+            0x22 => (Access::Load, 4, true),
+            0x26 => (Access::Load, 4, false),
+            0x2a => (Access::Store, 4, true),
+            0x2c => (Access::Store, 8, true),
+            0x2d => (Access::Store, 8, false),
+            0x2e => (Access::Store, 4, false),
+            _ => return None,
+        };
+        Some(Self {
+            access,
+            width,
+            left,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Operand {
+    Constant(u64),
+    Register(usize),
+}
+
+impl Operand {
+    fn register(index: usize) -> Self {
+        if index == 0 {
+            Self::Constant(0)
+        } else {
+            Self::Register(index)
+        }
+    }
+
+    fn evaluate(self, registers: &[u64; 32]) -> u64 {
+        match self {
+            Self::Constant(value) => value,
+            Self::Register(index) => registers[index],
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Binary {
+    Equal,
+    SignedLessThan,
+    UnsignedLessThan,
+    And,
+    Or,
+    Xor,
+    Nor,
+    WordAdd,
+    WordSubtract,
+    WordShiftLeft,
+    WordShiftRightLogical,
+    WordShiftRightArithmetic,
+}
+
+impl Binary {
+    fn evaluate(self, left: u64, right: u64) -> u64 {
+        match self {
+            Self::Equal => u64::from(left == right),
+            Self::SignedLessThan => u64::from((left as i64) < (right as i64)),
+            Self::UnsignedLessThan => u64::from(left < right),
+            Self::And => left & right,
+            Self::Or => left | right,
+            Self::Xor => left ^ right,
+            Self::Nor => !(left | right),
+            Self::WordAdd => (left as i32).wrapping_add(right as i32) as i64 as u64,
+            Self::WordSubtract => (left as i32).wrapping_sub(right as i32) as i64 as u64,
+            Self::WordShiftLeft => ((left as u32) << (right & 31)) as i32 as i64 as u64,
+            Self::WordShiftRightLogical => ((left as u32) >> (right & 31)) as i32 as i64 as u64,
+            // VR4300 SRA takes bits above bit 31 before sign-extending the result.
+            Self::WordShiftRightArithmetic => ((left as i64) >> (right & 31)) as i32 as i64 as u64,
+        }
+    }
+}
+
+enum Expression {
+    Value(Operand),
+    Binary(Binary, Operand, Operand),
+}
+
+impl Expression {
+    fn simplify(operation: Binary, left: Operand, right: Operand) -> Self {
+        use Binary::{And, Equal, Or, SignedLessThan, UnsignedLessThan, Xor};
+        use Operand::Constant;
+        match (operation, left, right) {
+            (_, Constant(left), Constant(right)) => {
+                Self::Value(Constant(operation.evaluate(left, right)))
+            }
+            (And, Constant(0), _) | (And, _, Constant(0)) => Self::Value(Constant(0)),
+            (Or | Xor, Constant(0), input) | (Or | Xor, input, Constant(0)) => Self::Value(input),
+            (And | Or, left, right) if left == right => Self::Value(left),
+            (Equal, left, right) if left == right => Self::Value(Constant(1)),
+            (Xor | SignedLessThan | UnsignedLessThan, left, right) if left == right => {
+                Self::Value(Constant(0))
+            }
+            _ => Self::Binary(operation, left, right),
+        }
+    }
+
+    fn evaluate(self, registers: &[u64; 32]) -> u64 {
+        match self {
+            Self::Value(operand) => operand.evaluate(registers),
+            Self::Binary(operation, left, right) => {
+                operation.evaluate(left.evaluate(registers), right.evaluate(registers))
+            }
+        }
+    }
+}
+
+impl IntegerOp {
+    pub(crate) fn lower(word: u32, cop0: Option<&Cop0>) -> Option<Self> {
+        let has_cop0 = cop0.is_some();
+        let opcode = word >> 26;
+        let rs = ((word >> 21) & 31) as usize;
+        let rt = ((word >> 16) & 31) as usize;
+        let shift = (word >> 6) & 31;
+        let function = word & 63;
+        let immediate = word as u16;
+        let signed = Operand::Constant(i64::from(immediate as i16) as u64);
+        let unsigned = Operand::Constant(u64::from(immediate));
+        let (output, operation, right) = match opcode {
+            0 if has_cop0 && matches!(function, 0 | 2 | 3 | 4 | 6 | 7) => {
+                let immediate_count = Operand::Constant(u64::from(shift));
+                let register_count = Operand::register(rs);
+                let (operation, count) = match (function, rs, shift) {
+                    (0, 0, _) => (Binary::WordShiftLeft, immediate_count),
+                    (2, 0, _) => (Binary::WordShiftRightLogical, immediate_count),
+                    (3, 0, _) => (Binary::WordShiftRightArithmetic, immediate_count),
+                    (4, _, 0) => (Binary::WordShiftLeft, register_count),
+                    (6, _, 0) => (Binary::WordShiftRightLogical, register_count),
+                    (7, _, 0) => (Binary::WordShiftRightArithmetic, register_count),
+                    _ => return None,
+                };
+                return Some(Self(Action::Write {
+                    output: ((word >> 11) & 31) as usize,
+                    expression: Expression::simplify(operation, Operand::register(rt), count),
+                }));
+            }
+            0 if shift == 0 => {
+                let operation = match function {
+                    0x20 | 0x22 if has_cop0 => {
+                        return Some(Self(Action::CheckedWord {
+                            output: ((word >> 11) & 31) as usize,
+                            operation: if function == 0x20 {
+                                CheckedWord::Add
+                            } else {
+                                CheckedWord::Subtract
+                            },
+                            left: Operand::register(rs),
+                            right: Operand::register(rt),
+                        }));
+                    }
+                    0x21 if has_cop0 => Binary::WordAdd,
+                    0x23 if has_cop0 => Binary::WordSubtract,
+                    0x24 => Binary::And,
+                    0x25 => Binary::Or,
+                    0x26 => Binary::Xor,
+                    0x27 => Binary::Nor,
+                    0x2a => Binary::SignedLessThan,
+                    0x2b => Binary::UnsignedLessThan,
+                    _ => return None,
+                };
+                (
+                    ((word >> 11) & 31) as usize,
+                    operation,
+                    Operand::register(rt),
+                )
+            }
+            0x01 if matches!(rt, 0..=3 | 0x10..=0x13) => {
+                let link = rt & 0x10 != 0;
+                if link && rs == 31 && (rt != 0x11 || !has_cop0) {
+                    return None;
+                }
+                return Some(Self(Action::Branch {
+                    condition: Expression::simplify(
+                        Binary::SignedLessThan,
+                        Operand::register(rs),
+                        Operand::Constant(0),
+                    ),
+                    take_when_true: rt & 1 == 0,
+                    likely: rt & 2 != 0,
+                    link,
+                    displacement: immediate as i16,
+                }));
+            }
+            0x04 | 0x05 | 0x14 | 0x15 => {
+                return Some(Self(Action::Branch {
+                    condition: Expression::simplify(
+                        Binary::Equal,
+                        Operand::register(rs),
+                        Operand::register(rt),
+                    ),
+                    take_when_true: opcode & 1 == 0,
+                    likely: opcode & 0x10 != 0,
+                    link: false,
+                    displacement: immediate as i16,
+                }));
+            }
+            0x06 | 0x07 | 0x16 | 0x17 if rt == 0 => {
+                return Some(Self(Action::Branch {
+                    condition: Expression::simplify(
+                        Binary::SignedLessThan,
+                        Operand::Constant(0),
+                        Operand::register(rs),
+                    ),
+                    take_when_true: opcode & 1 != 0,
+                    likely: opcode & 0x10 != 0,
+                    link: false,
+                    displacement: immediate as i16,
+                }));
+            }
+            0x08 if has_cop0 => {
+                return Some(Self(Action::CheckedWord {
+                    output: rt,
+                    operation: CheckedWord::Add,
+                    left: Operand::register(rs),
+                    right: signed,
+                }));
+            }
+            // The portable profiles retain their reference operand restrictions.
+            0x09 if has_cop0 => (rt, Binary::WordAdd, signed),
+            0x0a => (rt, Binary::SignedLessThan, signed),
+            0x0b => (rt, Binary::UnsignedLessThan, signed),
+            0x0c => (rt, Binary::And, unsigned),
+            0x0d => (rt, Binary::Or, unsigned),
+            0x0e => (rt, Binary::Xor, unsigned),
+            0x0f if rs == 0 => {
+                return Some(Self(Action::Write {
+                    output: rt,
+                    expression: Expression::Value(Operand::Constant(
+                        (i64::from(immediate as i16) << 16) as u64,
+                    )),
+                }));
+            }
+            0x20 | 0x21 | 0x23..=0x25 | 0x27
+                if opcode != 0x27 || !cop0.is_some_and(Cop0::restrict_doubleword_operations) =>
+            {
+                return Some(Self(Action::Load {
+                    output: rt,
+                    base: Operand::register(rs),
+                    displacement: immediate as i16,
+                    width: match opcode & 3 {
+                        0 => LoadWidth::Byte,
+                        1 => LoadWidth::Halfword,
+                        _ => LoadWidth::Word,
+                    },
+                    unsigned: opcode & 4 != 0,
+                }));
+            }
+            _ => {
+                let transfer = MergeTransfer::decode(opcode)?;
+                if !has_cop0
+                    || (transfer.width == 8
+                        && cop0.is_some_and(Cop0::restrict_doubleword_operations))
+                {
+                    return None;
+                }
+                return Some(Self(Action::Merge {
+                    register: rt,
+                    base: Operand::register(rs),
+                    displacement: immediate as i16,
+                    transfer,
+                }));
+            }
+        };
+        Some(Self(Action::Write {
+            output,
+            expression: Expression::simplify(operation, Operand::register(rs), right),
+        }))
+    }
+
+    pub(crate) fn execute(self, registers: &mut [u64; 32]) -> IntegerEffect {
+        match self.0 {
+            Action::Write { output, expression } => {
+                if output != 0 {
+                    registers[output] = expression.evaluate(registers);
+                }
+                IntegerEffect::Sequential
+            }
+            Action::CheckedWord {
+                output,
+                operation,
+                left,
+                right,
+            } => IntegerEffect::CheckedWord {
+                output,
+                value: operation.evaluate(left.evaluate(registers), right.evaluate(registers)),
+            },
+            Action::Branch {
+                condition,
+                take_when_true,
+                likely,
+                link,
+                displacement,
+            } => IntegerEffect::Branch {
+                taken: (condition.evaluate(registers) != 0) == take_when_true,
+                likely,
+                link,
+                displacement,
+            },
+            Action::Load {
+                output,
+                base,
+                displacement,
+                width,
+                unsigned,
+            } => IntegerEffect::Load {
+                output,
+                address: VirtualAddress(
+                    base.evaluate(registers)
+                        .wrapping_add_signed(i64::from(displacement)),
+                ),
+                width,
+                unsigned,
+            },
+            Action::Merge {
+                register,
+                base,
+                displacement,
+                transfer,
+            } => IntegerEffect::Merge {
+                register,
+                address: VirtualAddress(
+                    base.evaluate(registers)
+                        .wrapping_add_signed(i64::from(displacement)),
+                ),
+                transfer,
+            },
+        }
+    }
+}

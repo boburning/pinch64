@@ -362,7 +362,7 @@ fn run(options: &Options) -> Result<(), String> {
         let note = if run == 0 {
             "no field was run: no screenshot was taken"
         } else {
-            "--screenshot is only taken after --frames fields or at the end of a replayed recording"
+            "no screenshot was taken: the run ended before --frames fields or the end of a replayed recording"
         };
         eprintln!("{note}");
     }
@@ -456,6 +456,7 @@ struct Reported {
 /// keeps its link: the file it names is replaced.
 fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    let shown = path;
     let resolved;
     let path = if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         match std::fs::canonicalize(path) {
@@ -479,7 +480,7 @@ fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             drop(file);
             std::fs::rename(&partial, path)
         });
-    // Only a temporary file this call created is removed.
+    // Only the temporary file this call opened (and truncated) is removed.
     if let Err(e) = written {
         let _ = std::fs::remove_file(&partial);
         return Err(e);
@@ -491,8 +492,8 @@ fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             std::fs::File::open(dir.unwrap_or(Path::new("."))).and_then(|d| d.sync_all())
         {
             eprintln!(
-                "state saved to {}, but its directory could not be synced: {e}",
-                path.display()
+                "state saved to {}, but the directory of the file it names could not be synced: {e}",
+                shown.display()
             );
         }
     }

@@ -1,0 +1,577 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! RDP command interface (DPC) registers and command DMA.
+//!
+//! Register behavior follows N64brew "Reality Display Processor/Interface",
+//! revision 5765 (<https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765>).
+//! Writing DPC_START latches a pending start. Writing DPC_END either extends the
+//! current or last transfer (no start pending), starts the pending transfer (idle),
+//! or marks the end pending behind the running one. DPC_CURRENT follows the fetch
+//! and equals DPC_END once a transfer finishes. FREEZE suspends the DMA without
+//! blocking register writes. Command lengths follow N64brew "Reality Display
+//! Processor/Commands", revision 5947, as in the `pinch64-rdp` fixtures.
+//!
+//! Timing model: command DMA and execution take no guest time. A transfer runs to
+//! its end within the register write that allows it, and a SYNC_FULL raises the MI
+//! DP interrupt at that same boundary. This is a modeling simplification, not a
+//! hardware timing claim. PIPE_BUSY follows its documented span (from the start of
+//! a transfer, even an empty one, until SYNC_FULL). The per-command and DMA activity bits
+//! (GCLK, TMEM_BUSY, CMD_BUSY, CBUF_READY, DMA_BUSY) read 0 because the modeled
+//! work has already finished. Counter reads, writes to DPC_CURRENT or the counters,
+//! SET_FLUSH, simultaneous set/clear requests, and an END below CURRENT (incremental)
+//! or below START (new transfer) have no qualified behavior and stop as unsupported
+//! accesses. Counter clears are accepted without a visible effect.
+//!
+//! Framed commands are captured for the host renderer, like AI PCM capture. The
+//! capture never stalls the guest: past its host budget it is marked incomplete.
+//! Draining it does not change guest state or the state digest.
+//!
+//! RDRAM effects: in the zero-time model a command that reads or writes RDRAM
+//! (triangles, rectangles, TLUT/block/tile loads) has its effect within the
+//! submitting store. Without a host renderer ([`RdpOutput::Unavailable`], the
+//! default) a transfer that would complete such a command stops as unsupported
+//! before any effect. With [`RdpOutput::Host`] the store retires and `run`
+//! stops with
+//! [`ExecutionExit::RdpOutputPending`](crate::ExecutionExit::RdpOutputPending)
+//! until the host applies the RDRAM writes with
+//! [`Machine::complete_rdp`](crate::Machine::complete_rdp). The rest of the
+//! store's tick (timers, device and DMA progress, the RSP clock) is deferred
+//! until then, so the renderer sees and changes RDRAM exactly as the store left
+//! it, before any same-tick DMA.
+
+/// Host budget for captured commands between drains, in 64-bit command words.
+/// One pass over the 8 MiB RDRAM expansion fits.
+const CAPTURE_DOUBLEWORDS: usize = 1 << 20;
+
+const ADDRESS_MASK: u32 = 0x00ff_fff8;
+const SYNC_FULL: u32 = 0x29;
+
+/// Command doublewords per opcode: triangles carry 4 edge doublewords plus 8
+/// shade, 8 texture and 2 depth doublewords selected by opcode bits 2..0;
+/// texture rectangles carry 2; all others 1.
+fn command_doublewords(opcode: u32) -> usize {
+    match opcode {
+        0x08..=0x0f => {
+            4 + usize::from(opcode & 4 != 0) * 8
+                + usize::from(opcode & 2 != 0) * 8
+                + usize::from(opcode & 1 != 0) * 2
+        }
+        0x24 | 0x25 => 2,
+        _ => 1,
+    }
+}
+
+/// Whether a command reads or writes RDRAM (Commands rev. 5947): the triangles,
+/// the texture and fill rectangles, and the TLUT, block and tile loads.
+fn accesses_rdram(opcode: u32) -> bool {
+    matches!(
+        opcode,
+        0x08..=0x0f | 0x24 | 0x25 | 0x30 | 0x33 | 0x34 | 0x36
+    )
+}
+
+/// Whether framing `data` after `partial` completes a command that accesses RDRAM.
+fn completes_rdram_access(partial: &[u32], data: &[[u8; 8]]) -> bool {
+    let mut words = partial.len();
+    let mut opcode = partial.first().map_or(0, |word| word >> 24 & 0x3f);
+    for bytes in data {
+        if words == 0 {
+            opcode = u32::from(bytes[0]) & 0x3f;
+        }
+        words += 2;
+        if words == command_doublewords(opcode) * 2 {
+            if accesses_rdram(opcode) {
+                return true;
+            }
+            words = 0;
+        }
+    }
+    false
+}
+
+/// Who applies the RDRAM effects of submitted commands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RdpOutput {
+    /// No renderer: completing a command that accesses RDRAM stops as unsupported.
+    #[default]
+    Unavailable,
+    /// The host renders each submission and returns its RDRAM writes before the
+    /// guest continues.
+    Host,
+}
+
+/// RDRAM bytes a renderer wrote, at a physical address, in guest byte order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RdpWrite<'a> {
+    pub address: u32,
+    pub bytes: &'a [u8],
+}
+
+/// Why [`Machine::complete_rdp`](crate::Machine::complete_rdp) applied nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RdpCompletionError {
+    /// No submission is waiting for its RDRAM effects.
+    NotPending,
+    /// A write reaches physical memory that no RDRAM backs at this boundary.
+    Unmapped { address: u32 },
+}
+
+/// One framed RDP command: two words per 64-bit command doubleword, high word first.
+pub type RdpCommand = Box<[u32]>;
+
+/// Commands the guest submitted since the previous drain, in submission order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RdpCapture {
+    pub commands: Vec<RdpCommand>,
+    /// Later commands exceeded the host budget and were not captured. The guest
+    /// consumed them normally; a renderer must not present this capture as complete.
+    pub incomplete: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Cursor {
+    start: u32,
+    end: u32,
+    current: u32,
+    /// End of the running or last transfer; `end` may hold a pending value.
+    run_end: u32,
+    start_pending: bool,
+    end_pending: bool,
+}
+
+impl Cursor {
+    /// The next doubleword address to fetch, advancing past it, or `None` when idle.
+    fn next(&mut self) -> Option<u32> {
+        if self.current >= self.run_end && self.start_pending && self.end_pending {
+            // The finished transfer gives way to the pending one.
+            self.current = self.start;
+            self.run_end = self.end;
+            self.start_pending = false;
+            self.end_pending = false;
+        }
+        (self.current < self.run_end).then(|| {
+            let address = self.current;
+            self.current += 8;
+            address
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Dpc {
+    cursor: Cursor,
+    xbus: bool,
+    freeze: bool,
+    pipe_busy: bool,
+    interrupt: bool,
+    /// Words of a command whose remaining doublewords have not been fetched yet.
+    partial: Vec<u32>,
+    capture: RdpCapture,
+    captured_doublewords: usize,
+    output: RdpOutput,
+    stage: OutputStage,
+}
+
+/// Progress of a host-rendered submission's RDRAM effects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum OutputStage {
+    #[default]
+    Idle,
+    /// The effects await the host. A CPU store's tick is unfinished and its rest
+    /// is owed; an RSP store comes last in its tick, so nothing is owed.
+    Pending { tail_owed: bool },
+    /// The effects are applied; the rest of the CPU store's tick has not run yet.
+    Applied,
+}
+
+/// The processor whose store reached the DPC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Submitter {
+    /// A CPU store, before the rest of its tick.
+    Cpu,
+    /// An RSP COP0 move, the last work of its tick.
+    Rsp,
+}
+
+impl Dpc {
+    /// The register offset for a physical address in the DPC window. The eight
+    /// registers mirror every 0x20 bytes through 0x041F_FFFF.
+    pub(crate) fn register(physical: u32) -> Option<u32> {
+        (physical & 0xfff0_0000 == 0x0410_0000).then_some(physical & 0x1c)
+    }
+
+    pub(crate) fn read(&self, register: u32) -> Option<u32> {
+        let cursor = &self.cursor;
+        match register {
+            0x00 => Some(cursor.start),
+            0x04 => Some(cursor.end),
+            0x08 => Some(cursor.current),
+            0x0c => Some(self.status()),
+            // DPC_CLOCK and the busy counters need cycle timing this model lacks.
+            _ => None,
+        }
+    }
+
+    fn status(&self) -> u32 {
+        u32::from(self.xbus)
+            | u32::from(self.freeze) << 1
+            | u32::from(self.pipe_busy) << 5
+            | u32::from(self.cursor.end_pending) << 9
+            | u32::from(self.cursor.start_pending) << 10
+    }
+
+    /// Applies a register write and runs the DMA it allows. `fetch` reads one
+    /// command doubleword at an RDRAM address or, with `xbus`, a DMEM address.
+    /// Returns `false` with no effect for an unsupported write or a transfer that
+    /// would read outside the available memory.
+    pub(crate) fn write(
+        &mut self,
+        register: u32,
+        value: u32,
+        mut fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
+        submitter: Submitter,
+    ) -> bool {
+        let mut cursor = self.cursor;
+        let (mut xbus, mut freeze) = (self.xbus, self.freeze);
+        match register {
+            0x00 => {
+                cursor.start = value & ADDRESS_MASK;
+                cursor.start_pending = true;
+                // A transfer ending before its start is undocumented.
+                if cursor.end_pending && cursor.end < cursor.start {
+                    return false;
+                }
+            }
+            0x04 => {
+                cursor.end = value & ADDRESS_MASK;
+                if !cursor.start_pending {
+                    // Shrinking an incremental transfer below CURRENT is undocumented.
+                    if cursor.end < cursor.current {
+                        return false;
+                    }
+                    cursor.run_end = cursor.end;
+                } else if cursor.end < cursor.start {
+                    return false; // as above, for a new transfer
+                } else if cursor.current < cursor.run_end || freeze {
+                    cursor.end_pending = true;
+                } else {
+                    cursor.current = cursor.start;
+                    cursor.run_end = cursor.end;
+                    cursor.start_pending = false;
+                    cursor.end_pending = false;
+                }
+            }
+            0x0c => {
+                // Bit 5 sets FLUSH, which has no qualified behavior here. Bits 9..6
+                // clear cycle counters that this model does not keep and whose
+                // reads stop as unsupported, so the clears have no visible effect.
+                if value & 0x20 != 0 {
+                    return false;
+                }
+                for (clear, set, bit) in [(1, 2, &mut xbus), (4, 8, &mut freeze)] {
+                    match (value & clear != 0, value & set != 0) {
+                        (true, true) => return false,
+                        (true, false) => *bit = false,
+                        (false, true) => *bit = true,
+                        (false, false) => {}
+                    }
+                }
+                // Bit 4 clears FLUSH, which this model never sets.
+            }
+            _ => return false,
+        }
+        // Read the whole transfer before any effect so a failing fetch leaves none.
+        // The planned cursor also carries any pending transfer it promoted, even
+        // one that fetches nothing.
+        let mut data = Vec::new();
+        if !freeze {
+            while let Some(address) = cursor.next() {
+                match fetch(address, xbus) {
+                    Some(bytes) => data.push(bytes),
+                    None => return false,
+                }
+            }
+        }
+        let rdram_access = completes_rdram_access(&self.partial, &data);
+        if rdram_access && self.output == RdpOutput::Unavailable {
+            return false;
+        }
+        debug_assert_eq!(
+            self.stage,
+            OutputStage::Idle,
+            "the run loop finishes a submission's tick before another store"
+        );
+        if rdram_access {
+            self.stage = OutputStage::Pending {
+                tail_owed: submitter == Submitter::Cpu,
+            };
+        }
+        // PIPE_BUSY becomes 1 as soon as a transfer starts, including an empty one.
+        if self.cursor.start_pending && !cursor.start_pending {
+            self.pipe_busy = true;
+        }
+        self.cursor = cursor;
+        self.xbus = xbus;
+        self.freeze = freeze;
+        for bytes in data {
+            self.receive(bytes);
+        }
+        true
+    }
+
+    fn receive(&mut self, bytes: [u8; 8]) {
+        self.pipe_busy = true;
+        let [high, low] = [0, 4]
+            .map(|at| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]));
+        self.partial.extend([high, low]);
+        let opcode = self.partial[0] >> 24 & 0x3f;
+        let doublewords = command_doublewords(opcode);
+        if self.partial.len() < doublewords * 2 {
+            return;
+        }
+        let command = std::mem::take(&mut self.partial).into_boxed_slice();
+        if opcode == SYNC_FULL {
+            self.pipe_busy = false;
+            self.interrupt = true;
+        }
+        if !self.capture.incomplete
+            && self.captured_doublewords + doublewords <= CAPTURE_DOUBLEWORDS
+        {
+            self.captured_doublewords += doublewords;
+            self.capture.commands.push(command);
+        } else {
+            self.capture.incomplete = true;
+        }
+    }
+
+    pub(crate) fn interrupt_pending(&self) -> bool {
+        self.interrupt
+    }
+
+    /// MI_MODE ClearDP.
+    pub(crate) fn clear_interrupt(&mut self) {
+        self.interrupt = false;
+    }
+
+    pub(crate) fn output_pending(&self) -> bool {
+        matches!(self.stage, OutputStage::Pending { .. })
+    }
+
+    /// Whether a submission has not finished: its output is pending, or applied
+    /// with the rest of its CPU store's tick still to run.
+    pub(crate) fn tick_unfinished(&self) -> bool {
+        self.stage != OutputStage::Idle
+    }
+
+    /// Ends a completed submission; true if the rest of its tick is still owed.
+    pub(crate) fn finish_applied_output(&mut self) -> bool {
+        let applied = self.stage == OutputStage::Applied;
+        if applied {
+            self.stage = OutputStage::Idle;
+        }
+        applied
+    }
+
+    fn take_capture(&mut self) -> RdpCapture {
+        self.captured_doublewords = 0;
+        std::mem::take(&mut self.capture)
+    }
+
+    /// Appends the DPC state to the cartridge fingerprint when it differs from
+    /// reset. The output mode is included because it decides whether a later
+    /// store completes or stops. The host capture is excluded.
+    pub(crate) fn hash_state(&self, hash: &mut sha2::Sha256) {
+        use sha2::Digest;
+        let c = &self.cursor;
+        let host = self.output == RdpOutput::Host;
+        if *c == Cursor::default()
+            && !(self.xbus || self.freeze || self.pipe_busy || self.interrupt || host)
+            && self.partial.is_empty()
+            && self.stage == OutputStage::Idle
+        {
+            return;
+        }
+        hash.update(b"DPCS\0");
+        for word in [c.start, c.end, c.current, c.run_end] {
+            hash.update(word.to_be_bytes());
+        }
+        let flags = [
+            c.start_pending,
+            c.end_pending,
+            self.xbus,
+            self.freeze,
+            self.pipe_busy,
+            self.interrupt,
+            host,
+        ];
+        let packed = flags
+            .iter()
+            .enumerate()
+            .fold(0u8, |byte, (bit, &flag)| byte | u8::from(flag) << bit);
+        let stage = match self.stage {
+            OutputStage::Idle => 0,
+            OutputStage::Pending { tail_owed: true } => 1,
+            OutputStage::Applied => 2,
+            OutputStage::Pending { tail_owed: false } => 3,
+        };
+        hash.update([packed, stage, self.partial.len() as u8]);
+        for word in &self.partial {
+            hash.update(word.to_be_bytes());
+        }
+    }
+}
+
+impl crate::Machine {
+    /// Commands the guest submitted to the RDP since the previous call, in order.
+    /// Draining does not change guest state or its digest. Returns `None` for a
+    /// profile without the RDP command interface.
+    pub fn take_rdp_commands(&mut self) -> Option<RdpCapture> {
+        Some(self.dp.as_mut()?.take_capture())
+    }
+
+    /// Selects who applies RDP RDRAM effects. Accepted only before the DPC leaves
+    /// its reset state; returns `false` otherwise or without a DPC.
+    pub fn set_rdp_output(&mut self, output: RdpOutput) -> bool {
+        let Some(dp) = self.dp.as_mut() else {
+            return false;
+        };
+        let at_reset = dp.cursor == Cursor::default()
+            && !(dp.xbus || dp.freeze || dp.pipe_busy || dp.interrupt)
+            && dp.stage == OutputStage::Idle
+            && dp.partial.is_empty()
+            && dp.capture == RdpCapture::default();
+        if at_reset {
+            dp.output = output;
+        }
+        at_reset
+    }
+
+    /// Whether a submission's RDRAM effects await [`Machine::complete_rdp`].
+    pub fn rdp_output_pending(&self) -> bool {
+        self.dp.as_ref().is_some_and(Dpc::output_pending)
+    }
+
+    /// The RDRAM map the RDP uses: the one its submitting store saw when it
+    /// fetched the commands. A CPU store fetched before its tick advanced the
+    /// clock; an RSP store fetched at the current time.
+    fn rdp_rdram_map(&self) -> crate::ri::RdramMap {
+        let mut time = self.cpu.time;
+        if self
+            .dp
+            .as_ref()
+            .is_some_and(|dp| dp.stage == OutputStage::Pending { tail_owed: true })
+        {
+            time = crate::GuestTime::from_retired(time.retired() - 1);
+        }
+        self.ri
+            .as_ref()
+            .map_or(crate::ri::RdramMap::Linear(self.ram.len()), |ri| {
+                ri.memory_map(self.ram.len(), time)
+            })
+    }
+
+    /// Reads physical RDRAM in guest byte order as the RDP sees it: while a
+    /// submission is pending, as its store left it. Returns `false`, leaving
+    /// `output` unspecified, when any byte is not backed by RDRAM. Reading has
+    /// no guest effect.
+    pub fn read_rdram_for_rdp(&self, physical: u32, output: &mut [u8]) -> bool {
+        let layout = self.rdp_rdram_map();
+        let Some(range) = layout.range(crate::PhysicalAddress(physical), output.len()) else {
+            return false;
+        };
+        layout.copy_read(&self.ram, range, output);
+        true
+    }
+
+    /// Applies a pending submission's RDRAM writes, in order, and lets the guest
+    /// continue; after a CPU store, the next `run` first finishes its tick.
+    /// Nothing is applied on error.
+    ///
+    /// The writes must be the effects of every command the guest submitted:
+    /// a host whose drained capture was `incomplete` cannot produce them and
+    /// must not complete the submission.
+    pub fn complete_rdp(&mut self, writes: &[RdpWrite<'_>]) -> Result<(), RdpCompletionError> {
+        if !self.rdp_output_pending() {
+            return Err(RdpCompletionError::NotPending);
+        }
+        let layout = self.rdp_rdram_map();
+        let ranges = writes
+            .iter()
+            .map(|write| {
+                layout
+                    .range(crate::PhysicalAddress(write.address), write.bytes.len())
+                    .ok_or(RdpCompletionError::Unmapped {
+                        address: write.address,
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (write, range) in writes.iter().zip(ranges) {
+            self.ram[range].copy_from_slice(write.bytes);
+        }
+        let dp = self.dp.as_mut().expect("pending");
+        dp.stage = match dp.stage {
+            OutputStage::Pending { tail_owed: true } => OutputStage::Applied,
+            _ => OutputStage::Idle,
+        };
+        Ok(())
+    }
+
+    /// The RSP and the DPC it reaches through COP0 $c8–$c15, if the profile has an RSP.
+    pub(crate) fn rsp_with_dpc(&mut self) -> Option<(&mut crate::rsp::Rsp, DpcBus<'_>)> {
+        let layout = self.rdram_map();
+        let rsp = self.rsp.as_mut()?;
+        Some((
+            rsp,
+            DpcBus {
+                dp: self.dp.as_mut(),
+                ram: &self.ram,
+                layout,
+            },
+        ))
+    }
+}
+
+/// The machine-owned DPC as the RSP reaches it, with RDRAM for command fetches.
+pub(crate) struct DpcBus<'a> {
+    dp: Option<&'a mut Dpc>,
+    ram: &'a [u8],
+    layout: crate::ri::RdramMap,
+}
+
+impl crate::rsp::DpcPort for DpcBus<'_> {
+    fn read(&mut self, register: u32) -> Option<u32> {
+        self.dp.as_ref()?.read(register)
+    }
+
+    fn write(&mut self, register: u32, value: u32, dmem: &crate::sp_memory::SpLocalMemory) -> bool {
+        let (ram, layout) = (self.ram, self.layout);
+        let Some(dp) = self.dp.as_mut() else {
+            return false;
+        };
+        let fetch =
+            |address: u32, xbus: bool| fetch_doubleword(address, xbus, Some(dmem), ram, layout);
+        dp.write(register, value, fetch, Submitter::Rsp)
+    }
+
+    fn output_pending(&self) -> bool {
+        self.dp.as_ref().is_some_and(|dp| dp.output_pending())
+    }
+}
+
+/// One command doubleword from RDRAM through the RI map or, with `xbus`, from
+/// DMEM with wrapping offsets; `None` outside RDRAM or without SP memory.
+pub(crate) fn fetch_doubleword(
+    address: u32,
+    xbus: bool,
+    dmem: Option<&crate::sp_memory::SpLocalMemory>,
+    ram: &[u8],
+    layout: crate::ri::RdramMap,
+) -> Option<[u8; 8]> {
+    if xbus {
+        return Some(dmem?.read_dmem::<8>(address));
+    }
+    let range = layout.range(crate::PhysicalAddress(address), 8)?;
+    let mut bytes = [0; 8];
+    layout.copy_read(ram, range, &mut bytes);
+    Some(bytes)
+}

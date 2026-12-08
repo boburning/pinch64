@@ -176,14 +176,11 @@ predicates, with no new hardware measurement.
 The reference shift cases in `cargo test --locked -p pinch64-core
 --test reference_shifts` cover the word and doubleword variable count masks,
 sign extension, arithmetic fill and the extended immediate encodings.
-MIPS IV rev. 3.2 Appendix A declares non-sign-extended inputs undefined for
-the variable word-right shifts. The VR4300 manual's scalar shift figures
-describe 32-bit intermediates, and the
-[nemu64-test shift cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/shifts.rs)
-include immediate SRA behavior with upper bits differing that the simplified
-word description does not establish. The covered right-shift input is a
-sign-extended word. Nonword cases retain an unsupported exit pending
-dedicated VR4300 qualification.
+The COP0-enabled cases exercise non-sign-extended right-shift operands
+using the VR4300 hardware probes for immediate shifts and the pinned ares
+comparator for variable shifts. Separate portable diagnostic cases
+exercise precise unsupported exits for those operands.
+[Reference CPU behavior](ARCHITECTURE.md#kernel-address-error-test-profile)
 
 The COP0 address-error test profile exercises exception entry, guest handler
 fetch and ERET with `cargo test --locked -p pinch64-core --test cop0_address_error`.
@@ -204,12 +201,18 @@ samples only when Count is below the past target. Pinch64's directed case
 reads Cause directly after writing a past Compare value.
 
 The kernel and cartridge profiles also cover word and doubleword
-multiply, plus full-width HI/LO transfers. `reference_multiply` checks
+multiply, plus full-width HI/LO transfers. `reference_hi_lo` checks
 signed and unsigned product halves, sign extension of each word half,
-zero-register destinations, and restore before product readback.
-Expected values follow MIPS IV rev. 3.2 Appendix A. The reference
-boundary makes the complete product available after retirement and
-does not model multiply pipeline latency or undefined hazard sequences.
+zero-register destinations, and restore before product readback. For
+non-sign-extended inputs, the pinned VR4300 tests show MULT takes the
+64-bit RS and the signed low 35 bits of RT. MULTU takes the low unsigned
+word of each input. The reference keeps the low 64 product bits and
+sign-extends each HI/LO word. The pinned ares implementation uses the
+same operand widths. The reference makes the complete product available
+after retirement. Multiply latency and pipeline hazards remain
+unqualified.
+[Pinned VR4300 multiply probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/mul.rs) ·
+[Pinned ares multiply](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L634-L647)
 
 ### Cartridge image inspection
 

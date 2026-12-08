@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::cop0::Cop0;
+use crate::cartridge::{CartridgeImage, ParallelSave};
+use crate::cop0::{Cop0, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
+use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
-use crate::tlb::Translation;
+use crate::integer_ir::{CheckedWord, IntegerEffect, IntegerOp, LoadWidth, MergeTransfer};
+use crate::m1::{Ai, Si};
+use crate::mi::MipsInterface;
+use crate::pi::Pi;
+use crate::tlb::{TranslatedAddress, Translation};
 use crate::{
-    Access, DelaySlot, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
-    SoftwareException, VirtualAddress,
+    Access, DelaySlot, ExecutionExit, IntegerIrReport, Machine, PhysicalAddress, RunReport,
+    RunRequest, SoftwareException, VirtualAddress,
 };
 use std::ops::Range;
 
@@ -14,47 +20,101 @@ enum InstructionFlow {
     Sequential,
     Delayed(DelaySlot),
     Redirect(VirtualAddress),
-    GeneralException { code: u32, exit: ExecutionExit },
+    GeneralException {
+        code: u32,
+        coprocessor_error: u32,
+        exit: ExecutionExit,
+    },
 }
 
 impl Machine {
     /// Execute covered instructions until the first requested stop or fault.
     pub fn run(&mut self, request: RunRequest) -> RunReport {
+        self.run_engine::<false>(request).run
+    }
+
+    /// Run a request using integer IR where covered and reference execution otherwise.
+    pub fn run_integer_ir(&mut self, request: RunRequest) -> IntegerIrReport {
+        self.run_engine::<true>(request)
+    }
+
+    fn run_engine<const INTEGER_IR: bool>(&mut self, request: RunRequest) -> IntegerIrReport {
         let start = self.cpu.time.retired();
-        loop {
+        let mut ir_retired = 0;
+        let exit = loop {
+            if self.rdp_output_pending() {
+                break ExecutionExit::RdpOutputPending;
+            }
+            if self
+                .dp
+                .as_mut()
+                .is_some_and(crate::dp::Dpc::finish_applied_output)
+            {
+                // The deferred rest of the submitting store's tick. Its RSP tick
+                // can submit again, so check for that before anything else.
+                self.advance_tick(self.cpu.time);
+                if let Err(exit) = self.advance_rsp_clock() {
+                    break exit;
+                }
+                continue;
+            }
             let retired = self.cpu.time.retired() - start;
             if let Some(exit) = request.boundary(&self.cpu, retired) {
-                return RunReport { exit, retired };
+                break exit;
             }
-            if let Some(cop0) = self.cop0.as_mut()
-                && cop0.interrupt_ready()
+            if let Some((rsp, mut dpc)) = self.rsp_with_dpc()
+                && let Err(exit) = rsp.retry_cpu_clock_tick(&mut dpc)
             {
+                break exit;
+            }
+            if self.rdp_output_pending() {
+                continue;
+            }
+            if self.cop0.as_ref().is_some_and(Cop0::tlb_shut_down) {
+                break ExecutionExit::TlbShutdown;
+            }
+            let rcp_interrupt = self.rcp_interrupt_requested();
+            if let Some(cop0) = self.cop0.as_mut()
+                && cop0.interrupt_ready(rcp_interrupt)
+            {
+                cop0.set_coprocessor_error(0);
                 cop0.enter_general_exception(&self.cpu, 0);
-                self.cpu.pc = Cop0::GENERAL_VECTOR;
+                self.cpu.pc = cop0.general_vector();
                 self.cpu.delay_slot = None;
-                return RunReport {
-                    exit: ExecutionExit::InterruptDelivered,
-                    retired,
-                };
+                break ExecutionExit::InterruptDelivered;
             }
-            if let Err(exit) = self.step() {
-                let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
-                    (exit, self.cop0.as_mut())
-                else {
-                    return RunReport { exit, retired };
-                };
-                cop0.enter_address_error(&self.cpu, address, access);
-                self.cpu.pc = Cop0::GENERAL_VECTOR;
-                self.cpu.delay_slot = None;
-                return RunReport {
-                    exit: ExecutionExit::AddressErrorDelivered { address, access },
-                    retired,
-                };
+            match self.step::<INTEGER_IR>() {
+                Ok(used_ir) => ir_retired += u64::from(used_ir),
+                Err(exit) => {
+                    let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
+                        (exit, self.cop0.as_mut())
+                    else {
+                        break exit;
+                    };
+                    cop0.enter_address_error(&self.cpu, address, access);
+                    self.cpu.pc = cop0.general_vector();
+                    self.cpu.delay_slot = None;
+                    break ExecutionExit::AddressErrorDelivered { address, access };
+                }
             }
+            if self.rdp_output_pending() {
+                // The tick's tail waits for the host's RDP output.
+                continue;
+            }
+            if let Err(exit) = self.advance_rsp_clock() {
+                break exit;
+            }
+        };
+        IntegerIrReport {
+            run: RunReport {
+                exit,
+                retired: self.cpu.time.retired() - start,
+            },
+            ir_retired,
         }
     }
 
-    fn step(&mut self) -> Result<(), ExecutionExit> {
+    fn step<const INTEGER_IR: bool>(&mut self) -> Result<bool, ExecutionExit> {
         let time = self
             .cpu
             .time
@@ -64,7 +124,47 @@ impl Machine {
         let (instruction, replaced_line) = self.fetch_instruction(pc)?;
         let prior_slot = self.cpu.delay_slot;
         let next_pc = VirtualAddress(pc.0.wrapping_add(4));
-        let flow = self.execute(instruction);
+        let mut used_ir = false;
+        let flow = if INTEGER_IR && let Some(op) = IntegerOp::lower(instruction, self.cop0.as_ref())
+        {
+            used_ir = true;
+            match op.execute(&mut self.cpu.gpr) {
+                IntegerEffect::Sequential => Ok(InstructionFlow::Sequential),
+                IntegerEffect::CheckedWord { output, value } => {
+                    Ok(self.write_arithmetic_result(output, value))
+                }
+                IntegerEffect::Branch {
+                    taken,
+                    likely,
+                    link,
+                    displacement,
+                } => self.conditional_branch_with_link(
+                    taken,
+                    likely,
+                    i64::from(displacement),
+                    link,
+                    ExecutionExit::UnsupportedInstruction { word: instruction },
+                ),
+                IntegerEffect::Load {
+                    output,
+                    address,
+                    width,
+                    unsigned,
+                } => self
+                    .load_integer_value(address, width, unsigned)
+                    .map(|value| {
+                        self.write_register(output, value);
+                        InstructionFlow::Sequential
+                    }),
+                IntegerEffect::Merge {
+                    register,
+                    address,
+                    transfer,
+                } => self.execute_merge(address, register, transfer),
+            }
+        } else {
+            self.execute(instruction)
+        };
         if let Some(line) = replaced_line
             && matches!(
                 flow,
@@ -83,16 +183,18 @@ impl Machine {
             }
             InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
             InstructionFlow::Redirect(target) => (target, None),
-            InstructionFlow::GeneralException { code, exit } => {
+            InstructionFlow::GeneralException {
+                code,
+                coprocessor_error,
+                exit,
+            } => {
                 let cop0 = self
                     .cop0
                     .as_mut()
                     .expect("exception instructions require COP0");
-                if exit == ExecutionExit::Cop1UnusableDelivered {
-                    cop0.set_cop1_error();
-                }
+                cop0.set_coprocessor_error(coprocessor_error);
                 cop0.enter_general_exception(&self.cpu, code);
-                self.cpu.pc = Cop0::GENERAL_VECTOR;
+                self.cpu.pc = cop0.general_vector();
                 self.cpu.delay_slot = None;
                 return Err(exit);
             }
@@ -100,13 +202,49 @@ impl Machine {
         self.cpu.pc = pc;
         self.cpu.delay_slot = delay_slot;
         self.cpu.time = time;
+        if !self.rdp_output_pending() {
+            self.advance_tick(time);
+        }
+        Ok(used_ir)
+    }
+
+    /// Clocks a CPU-clocked RSP for the tick at the current time. Its DPC moves
+    /// can submit RDP commands, which the next loop iteration holds for.
+    fn advance_rsp_clock(&mut self) -> Result<(), ExecutionExit> {
+        let time = self.cpu.time;
+        match self.rsp_with_dpc() {
+            Some((rsp, mut dpc)) => rsp.advance_cpu_clock(time, &mut dpc),
+            None => Ok(()),
+        }
+    }
+
+    /// Advances timers, devices and DMA to `time` after the instruction there.
+    fn advance_tick(&mut self, time: crate::GuestTime) {
         if let Some(cop0) = self.cop0.as_mut() {
             cop0.advance(time);
         }
         if let Some(devices) = self.devices.as_mut() {
             devices.advance(time, &mut self.ram);
         }
-        Ok(())
+        let layout = self.rdram_map();
+        if let Some(si) = self.cartridge_si.as_mut() {
+            si.advance(time, &mut self.ram, layout);
+        }
+        if let Some(ai) = self.cartridge_ai.as_mut() {
+            ai.advance(time.retired(), &self.ram, layout);
+        }
+        if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref()) {
+            pi.advance(
+                time,
+                &mut self.ram,
+                cartridge,
+                self.cartridge_save.as_mut(),
+                layout,
+            );
+        }
+        if let Some(rsp) = &mut self.rsp {
+            rsp.advance_dma(&mut self.ram, layout);
+        }
     }
 
     // MIPS IV Instruction Set, rev. 3.2, Appendix A. Evaluate any fallible
@@ -122,6 +260,23 @@ impl Machine {
         let address = VirtualAddress(base.wrapping_add_signed(signed));
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
 
+        if let Some(cop0) = &self.cop0 {
+            if matches!(opcode, 0x10 | 0x2f) && !cop0.cop0_usable() {
+                return Ok(InstructionFlow::GeneralException {
+                    code: 11,
+                    coprocessor_error: 0,
+                    exit: ExecutionExit::Cop0UnusableDelivered,
+                });
+            }
+            if matches!(
+                opcode,
+                0x18..=0x1b | 0x27 | 0x2c | 0x2d | 0x34 | 0x37 | 0x3c | 0x3f
+            ) && cop0.restrict_doubleword_operations()
+            {
+                return Ok(Self::reserved_instruction(instruction));
+            }
+        }
+
         let value = match opcode {
             0 => {
                 return self.special(instruction, rs, base, target);
@@ -133,17 +288,23 @@ impl Machine {
                 let taken = match rt {
                     0x00 | 0x02 | 0x10 | 0x12 => (base as i64) < 0, // BLTZ family
                     0x01 | 0x03 | 0x11 | 0x13 => (base as i64) >= 0, // BGEZ family
+                    4..=7 | 13 | 15 | 20..=31 if self.cop0.is_some() => {
+                        return Ok(Self::reserved_instruction(instruction));
+                    }
                     _ => return Err(unsupported),
                 };
                 let link = rt & 0x10 != 0;
-                if link && rs == 31 {
+                // Pinned VR4300 BGEZAL samples its input before linking, even with RA as rs.
+                if link && rs == 31 && (rt != 0x11 || self.cop0.is_none()) {
                     return Err(unsupported);
                 }
-                let flow = self.conditional_branch(taken, rt & 2 != 0, signed, unsupported)?;
-                if link {
-                    self.write_register(31, self.cpu.pc.0.wrapping_add(8));
-                }
-                return Ok(flow);
+                return self.conditional_branch_with_link(
+                    taken,
+                    rt & 2 != 0,
+                    signed,
+                    link,
+                    unsupported,
+                );
             }
             0x02 | 0x03 => {
                 let pc = self.cpu.pc.0;
@@ -165,15 +326,11 @@ impl Machine {
                 return self.conditional_branch(base as i64 > 0, false, signed, unsupported);
             }
             0x08 if self.cop0.is_some() => {
-                let word = word_operand(base).ok_or(unsupported)? as i32;
-                let value = word
-                    .checked_add(i32::from(immediate as i16))
-                    .map(|result| result as i64 as u64);
+                let value = CheckedWord::Add.evaluate(base, signed as u64);
                 return Ok(self.write_arithmetic_result(rt, value));
             }
-            0x09 => {
-                let word = word_operand(base).ok_or(unsupported)?;
-                sign_extend_word(word.wrapping_add_signed(i32::from(immediate as i16)))
+            0x09 if self.cop0.is_some() || word_operand(base).is_some() => {
+                sign_extend_word((base as u32).wrapping_add_signed(i32::from(immediate as i16)))
             }
             0x0a => u64::from((base as i64) < signed),
             0x0b => u64::from(base < signed as u64),
@@ -187,15 +344,24 @@ impl Machine {
                 if !cop0.cop1_usable() {
                     return Ok(InstructionFlow::GeneralException {
                         code: 11,
+                        coprocessor_error: 1,
                         exit: ExecutionExit::Cop1UnusableDelivered,
                     });
                 }
                 let full = cop0.full_fpr_width();
                 if opcode == 0x11 {
+                    if matches!(instruction & 0xffe0_07ff, 0x4420_0000 | 0x44a0_0000)
+                        && cop0.restrict_doubleword_operations()
+                    {
+                        return Ok(Self::reserved_instruction(instruction));
+                    }
                     return self.cop1_instruction(instruction, rt, target, full, unsupported);
                 }
                 self.cop1_memory(opcode, rt, address, full)?;
                 return Ok(InstructionFlow::Sequential);
+            }
+            0x12 | 0x32 | 0x36 | 0x3a | 0x3e => {
+                return self.cop2_instruction(instruction, rt, unsupported);
             }
             0x14 => return self.conditional_branch(base == target, true, signed, unsupported),
             0x15 => return self.conditional_branch(base != target, true, signed, unsupported),
@@ -212,80 +378,243 @@ impl Machine {
                 return Ok(self.write_arithmetic_result(rt, value));
             }
             0x19 if self.cop0.is_some() => base.wrapping_add_signed(signed),
-            0x1a | 0x1b | 0x22 | 0x26 if self.cop0.is_some() => {
-                let width = if opcode >= 0x20 { 4 } else { 8 };
-                let left = matches!(opcode, 0x1a | 0x22);
-                let (memory, register) = self.merge_ranges(address, width, left, Access::Load)?;
-                let loads_word_sign = width == 4 && register.start == 4;
-                let mut bytes = target.to_be_bytes();
-                bytes[register].copy_from_slice(&self.ram[memory]);
-                let value = u64::from_be_bytes(bytes);
-                if loads_word_sign {
-                    sign_extend_word(value as u32)
-                } else {
-                    value
-                }
+            0x1a | 0x1b | 0x22 | 0x26 | 0x2a | 0x2c..=0x2e if self.cop0.is_some() => {
+                let transfer = MergeTransfer::decode(opcode).expect("decoded merge instruction");
+                return self.execute_merge(address, rt, transfer);
             }
-            0x20 | 0x24 => {
-                let range = self.access_range(address, 1, Access::Load)?;
-                let byte = self.ram[range.start];
-                if opcode == 0x20 {
-                    byte as i8 as i64 as u64
-                } else {
-                    u64::from(byte)
-                }
-            }
-            0x21 | 0x25 => {
-                let range = self.access_range(address, 2, Access::Load)?;
-                let bytes = self.ram[range].try_into().expect("checked halfword range");
-                let halfword = u16::from_be_bytes(bytes);
-                if opcode == 0x21 {
-                    halfword as i16 as i64 as u64
-                } else {
-                    u64::from(halfword)
-                }
-            }
-            0x23 => sign_extend_word(self.read_word(address, Access::Load)?),
-            0x27 => u64::from(self.read_word(address, Access::Load)?),
+            0x20 | 0x24 => self.load_integer_value(address, LoadWidth::Byte, opcode == 0x24)?,
+            0x21 | 0x25 => self.load_integer_value(address, LoadWidth::Halfword, opcode == 0x25)?,
+            0x23 | 0x27 => self.load_integer_value(address, LoadWidth::Word, opcode == 0x27)?,
             0x28 => {
-                let range = self.access_range(address, 1, Access::Store)?;
-                self.ram[range.start] = target as u8;
+                self.write_data::<1>(address, target)?;
                 return Ok(InstructionFlow::Sequential);
             }
             0x29 => {
-                let range = self.access_range(address, 2, Access::Store)?;
-                self.ram[range].copy_from_slice(&(target as u16).to_be_bytes());
-                return Ok(InstructionFlow::Sequential);
-            }
-            0x2a | 0x2c..=0x2e if self.cop0.is_some() => {
-                let width = if matches!(opcode, 0x2a | 0x2e) { 4 } else { 8 };
-                let left = matches!(opcode, 0x2a | 0x2c);
-                let (memory, register) = self.merge_ranges(address, width, left, Access::Store)?;
-                self.ram[memory].copy_from_slice(&target.to_be_bytes()[register]);
+                self.write_data::<2>(address, target)?;
                 return Ok(InstructionFlow::Sequential);
             }
             0x2b => {
                 self.write_word(address, target as u32)?;
                 return Ok(InstructionFlow::Sequential);
             }
-            0x2f if self.cached_kseg0(address) && matches!(rt, 0 | 0x10) => {
-                let physical = address.direct_physical(true).expect("cached direct alias");
-                self.icache.as_mut().expect("cache configured").invalidate(
-                    address,
-                    physical,
-                    rt == 0,
-                );
+            0x2f if self.cop0.is_some()
+                && matches!(
+                    rt,
+                    0 | 1 | 4 | 5 | 8 | 9 | 0x0d | 0x10 | 0x11 | 0x14 | 0x15 | 0x18 | 0x19
+                ) =>
+            {
+                let TranslatedAddress { physical, cached } =
+                    self.access_address(address, 4, Access::Load)?;
+                if self.mi_repeat_active() && matches!(rt, 1 | 0x0d | 0x14 | 0x15 | 0x18 | 0x19) {
+                    return Err(unsupported);
+                }
+                // The covered direct uncached aliases also select a D-cache index.
+                let direct_index =
+                    rt == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
+                let kseg1_instruction_cache =
+                    matches!(rt, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
+                if !cached && !direct_index && !kseg1_instruction_cache {
+                    return Err(unsupported);
+                }
+                let layout = self.rdram_map();
+                match rt {
+                    0 => {
+                        self.icache
+                            .get_or_insert_with(Box::default)
+                            .write_indexed_tag(address, physical.0 >> 12, false);
+                    }
+                    0x10 => {
+                        if let Some(cache) = &mut self.icache {
+                            cache.hit_invalidate(address, physical);
+                        }
+                    }
+                    1 => {
+                        if let Some(cache) = &mut self.dcache {
+                            cache.index_write_back_invalidate(
+                                address,
+                                physical,
+                                &mut self.ram,
+                                layout,
+                            );
+                        }
+                    }
+                    4 | 5 => {
+                        let tag_lo = if rt == 4 {
+                            self.icache
+                                .as_ref()
+                                .map_or(0, |cache| cache.read_indexed_tag(address))
+                        } else {
+                            self.dcache
+                                .as_ref()
+                                .map_or(0, |cache| cache.read_indexed_tag(address))
+                        };
+                        self.cop0
+                            .as_mut()
+                            .expect("cache operation requires COP0")
+                            .tag_lo = tag_lo;
+                    }
+                    8 | 9 => {
+                        let tag_lo = self
+                            .cop0
+                            .as_ref()
+                            .expect("cache operation requires COP0")
+                            .tag_lo;
+                        // Index Store Tag uses PState bit 1 as validity on both caches.
+                        let valid = tag_lo & 0x80 != 0;
+                        let tag = (tag_lo >> 8) & 0x000f_ffff;
+                        if rt == 8 {
+                            self.icache
+                                .get_or_insert_with(Box::default)
+                                .write_indexed_tag(address, tag, valid);
+                        } else {
+                            let backing = dcache::DataCache::indexed_backing_address(address, tag);
+                            if valid && layout.range(backing, dcache::LINE_BYTES).is_none() {
+                                return Err(unsupported);
+                            }
+                            self.dcache
+                                .get_or_insert_with(Box::default)
+                                .write_indexed_tag(address, tag, valid);
+                        }
+                    }
+                    0x0d => {
+                        self.data_line_range(address, physical, Access::Store)?;
+                        self.dcache
+                            .get_or_insert_with(Box::default)
+                            .create_dirty_exclusive(address, physical, &mut self.ram, layout);
+                    }
+                    0x14 => {
+                        let range = self.instruction_line_range(address, physical, Access::Load)?;
+                        let mut data = [0; LINE_BYTES];
+                        layout.copy_read(&self.ram, range, &mut data);
+                        self.icache
+                            .get_or_insert_with(Box::default)
+                            .fill(address, physical, data);
+                    }
+                    0x18 => {
+                        if let Some(data) = self
+                            .icache
+                            .as_ref()
+                            .and_then(|cache| cache.line_bytes(address, physical))
+                        {
+                            let range =
+                                self.instruction_line_range(address, physical, Access::Store)?;
+                            self.ram[range].copy_from_slice(data);
+                        }
+                    }
+                    _ => {
+                        if let Some(cache) = &mut self.dcache {
+                            cache.hit_operation(
+                                address,
+                                physical,
+                                rt != 0x11,
+                                rt != 0x19,
+                                &mut self.ram,
+                                layout,
+                            );
+                        }
+                    }
+                }
                 return Ok(InstructionFlow::Sequential);
             }
+            0x30 | 0x34 if self.cop0.is_some() => {
+                let access = Access::Load;
+                let width = if opcode == 0x30 { 4 } else { 8 };
+                let physical = self.linked_address(address, width, access)?;
+                let line = self.cached_data_line(address, physical, access)?;
+                let value = if width == 4 {
+                    sign_extend_word(u32::from_be_bytes(line.read(physical)))
+                } else {
+                    u64::from_be_bytes(line.read(physical))
+                };
+                let cop0 = self
+                    .cop0
+                    .as_mut()
+                    .expect("linked instruction requires COP0");
+                cop0.ll_addr = physical.0 >> 4;
+                cop0.ll_bit = true;
+                value
+            }
             0x37 => self.read_doubleword(address)?,
+            0x38 | 0x3c if self.cop0.is_some() => {
+                let access = Access::Store;
+                let width = if opcode == 0x38 { 4 } else { 8 };
+                let physical = self.linked_address(address, width, access)?;
+                let linked = self
+                    .cop0
+                    .as_ref()
+                    .expect("linked instruction requires COP0")
+                    .ll_bit;
+                if linked {
+                    let line = self.cached_data_line(address, physical, access)?;
+                    line.write(physical, &target.to_be_bytes()[8 - width..]);
+                }
+                u64::from(linked)
+            }
             0x3f => {
                 self.write_doubleword(address, target)?;
                 return Ok(InstructionFlow::Sequential);
+            }
+            0x13 | 0x1c..=0x1f | 0x33 | 0x3b if self.cop0.is_some() => {
+                return Ok(Self::reserved_instruction(instruction));
             }
             _ => return Err(unsupported),
         };
         self.write_register(rt, value);
         Ok(InstructionFlow::Sequential)
+    }
+
+    fn mi_interrupt_sources(&self) -> u8 {
+        let mut sources = 0;
+        if self
+            .rsp
+            .as_ref()
+            .is_some_and(crate::rsp::Rsp::interrupt_pending)
+        {
+            sources |= MipsInterface::SP_INTERRUPT;
+        }
+        if self
+            .pi
+            .as_ref()
+            .is_some_and(crate::pi::Pi::interrupt_pending)
+        {
+            sources |= MipsInterface::PI_INTERRUPT;
+        }
+        if self
+            .cartridge_si
+            .as_ref()
+            .is_some_and(Si::interrupt_pending)
+        {
+            sources |= MipsInterface::SI_INTERRUPT;
+        }
+        if self
+            .cartridge_ai
+            .as_ref()
+            .is_some_and(Ai::interrupt_pending)
+        {
+            sources |= MipsInterface::AI_INTERRUPT;
+        }
+        if self
+            .dp
+            .as_ref()
+            .is_some_and(crate::dp::Dpc::interrupt_pending)
+        {
+            sources |= MipsInterface::DP_INTERRUPT;
+        }
+        sources
+    }
+
+    fn rcp_interrupt_requested(&self) -> bool {
+        self.mi
+            .as_ref()
+            .is_some_and(|mi| mi.interrupt_requested(self.mi_interrupt_sources()))
+    }
+
+    fn mi_repeat_active(&self) -> bool {
+        self.mi.as_ref().is_some_and(MipsInterface::repeating)
+    }
+
+    fn mi_upper_active(&self) -> bool {
+        self.mi.as_ref().is_some_and(MipsInterface::upper)
     }
 
     fn cop0_instruction(
@@ -294,34 +623,98 @@ impl Machine {
         rt: usize,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
+        let rcp_interrupt = self.rcp_interrupt_requested();
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
+        if instruction & 0x0200_0000 != 0 {
+            // COP0 CO decodes the low function field and ignores bits 24:6.
+            let operation = instruction & 0xfe00_003f;
+            return match operation {
+                0x4200_0010 => Ok(Self::reserved_instruction(instruction)), // obsolete RFE
+                0x4200_0018 if self.cpu.delay_slot.is_none() => {
+                    Ok(InstructionFlow::Redirect(cop0.exception_return()))
+                }
+                0x4200_0018 => Err(unsupported),
+                0x4200_0001 | 0x4200_0002 | 0x4200_0006 | 0x4200_0008 => cop0
+                    .tlb
+                    .execute(operation)
+                    .then_some(InstructionFlow::Sequential)
+                    .ok_or(unsupported),
+                _ => Ok(InstructionFlow::Sequential),
+            };
+        }
+        match (instruction >> 21) & 31 {
+            2 | 6 if instruction & 0x7ff == 0 => return Ok(InstructionFlow::Sequential), // CFC0/CTC0
+            8 if rt <= 3 => return Ok(InstructionFlow::Sequential), // BC0 selector family
+            3 | 7 | 9..=15 => return Ok(Self::reserved_instruction(instruction)),
+            _ => {}
+        }
         let register = (instruction >> 11) & 31;
-        match instruction & 0xffe0_07ff {
+        let operation = instruction & 0xffe0_07ff;
+        if matches!(operation, 0x4020_0000 | 0x40a0_0000) && cop0.restrict_doubleword_operations() {
+            return Ok(Self::reserved_instruction(instruction));
+        }
+        match operation {
             0x4000_0000 => {
-                let value = cop0.read_word(register, self.cpu.time).ok_or(unsupported)?;
+                let value = cop0
+                    .read_word(register, self.cpu.time, rcp_interrupt)
+                    .ok_or(unsupported)?;
                 self.write_register(rt, sign_extend_word(value));
             }
             0x4020_0000 => {
-                let value = cop0.read_doubleword(register).ok_or(unsupported)?;
+                let value = cop0
+                    .read_doubleword(register, self.cpu.time, rcp_interrupt)
+                    .ok_or(unsupported)?;
                 self.write_register(rt, value);
             }
-            0x4080_0000 => {
-                if !cop0.write_word(register, self.cpu.gpr[rt], self.cpu.time) {
+            0x4080_0000 | 0x40a0_0000 => {
+                let source = self.cpu.gpr[rt];
+                let accepted = if operation == 0x4080_0000 {
+                    cop0.write_word(register, source, self.cpu.time)
+                } else {
+                    cop0.write_doubleword(register, source, self.cpu.time)
+                };
+                if !accepted {
                     return Err(unsupported);
                 }
-                if register == 16 && cop0.cached_kseg0() && self.icache.is_none() {
-                    self.icache = Some(Box::default());
-                }
+                cop0.write_latch = source;
             }
-            0x40a0_0000 => {
-                if !cop0.write_doubleword(register, self.cpu.gpr[rt]) {
-                    return Err(unsupported);
-                }
+            _ => return Err(unsupported),
+        }
+        Ok(InstructionFlow::Sequential)
+    }
+
+    fn cop2_instruction(
+        &mut self,
+        instruction: u32,
+        rt: usize,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let cop0 = self.cop0.as_ref().ok_or(unsupported)?;
+        if !cop0.cop2_usable() {
+            return Ok(InstructionFlow::GeneralException {
+                code: 11,
+                coprocessor_error: 2,
+                exit: ExecutionExit::Cop2UnusableDelivered,
+            });
+        }
+
+        let operation = instruction & 0xffe0_07ff;
+        if matches!(operation, 0x4820_0000 | 0x48a0_0000) && cop0.restrict_doubleword_operations() {
+            return Ok(Self::reserved_instruction(instruction));
+        }
+        match operation {
+            0x4800_0000 | 0x4840_0000 => {
+                self.write_register(rt, sign_extend_word(self.cop2_latch as u32));
             }
-            _ if instruction == 0x4200_0018 && self.cpu.delay_slot.is_none() => {
-                return Ok(InstructionFlow::Redirect(cop0.exception_return()));
+            0x4820_0000 => self.write_register(rt, self.cop2_latch),
+            0x4880_0000 | 0x48a0_0000 | 0x48c0_0000 => self.cop2_latch = self.cpu.gpr[rt],
+            0x4860_0000 | 0x48e0_0000 => {
+                return Ok(InstructionFlow::GeneralException {
+                    code: 10,
+                    coprocessor_error: 2,
+                    exit: ExecutionExit::ReservedInstructionDelivered { word: instruction },
+                });
             }
-            _ if cop0.tlb.execute(instruction) => {}
             _ => return Err(unsupported),
         }
         Ok(InstructionFlow::Sequential)
@@ -352,16 +745,20 @@ impl Machine {
             0x44c0_0000 if fs == 0 => {} // FCR0 is read only.
             0x44c0_0000 if fs == 31 => {
                 if self.cop1.write_fcsr(value as u32) {
-                    return Ok(InstructionFlow::GeneralException {
-                        code: 15,
-                        exit: ExecutionExit::FloatingPointExceptionDelivered,
-                    });
+                    return Ok(Self::floating_point_exception());
                 }
             }
             _ if instruction & 0xfffc_0000 == 0x4500_0000 => {
                 let taken = self.cop1.condition() == (rt & 1 != 0);
                 let displacement = i64::from(instruction as i16);
                 return self.conditional_branch(taken, rt & 2 != 0, displacement, unsupported);
+            }
+            _ if matches!(instruction & 0xffff_003f, 0x4600_0004 | 0x4620_0004) => {
+                let fd = ((instruction >> 6) & 31) as usize;
+                let single = instruction & 0x0020_0000 == 0;
+                if self.cop1.square_root(fd, fs, full, single) {
+                    return Ok(Self::floating_point_exception());
+                }
             }
             _ if matches!(instruction & 0xffff_003f, 0x4600_0006 | 0x4620_0006) => {
                 let fd = ((instruction >> 6) & 31) as usize;
@@ -375,10 +772,7 @@ impl Machine {
                     return Err(unsupported);
                 }
                 if self.cop1.compare(fs, rt, full, single, instruction & 15) {
-                    return Ok(InstructionFlow::GeneralException {
-                        code: 15,
-                        exit: ExecutionExit::FloatingPointExceptionDelivered,
-                    });
+                    return Ok(Self::floating_point_exception());
                 }
             }
             _ if matches!(
@@ -390,10 +784,40 @@ impl Machine {
                 let single = instruction & 0x0020_0000 == 0;
                 let negate = instruction & 2 != 0;
                 if self.cop1.sign_operation(fd, fs, full, single, negate) {
-                    return Ok(InstructionFlow::GeneralException {
-                        code: 15,
-                        exit: ExecutionExit::FloatingPointExceptionDelivered,
-                    });
+                    return Ok(Self::floating_point_exception());
+                }
+            }
+            _ if matches!(
+                instruction & 0xffdf_003f,
+                0x4600_0008..=0x4600_000f | 0x4600_0024 | 0x4600_0025
+            ) =>
+            {
+                let fd = ((instruction >> 6) & 31) as usize;
+                let single = instruction & 0x0020_0000 == 0;
+                if self
+                    .cop1
+                    .convert_to_fixed(fd, fs, full, single, instruction & 63)
+                {
+                    return Ok(Self::floating_point_exception());
+                }
+            }
+            _ if instruction & 0xffdf_003e == 0x4680_0020 => {
+                let fd = ((instruction >> 6) & 31) as usize;
+                let long = instruction & 0x0020_0000 != 0;
+                let single = instruction & 1 == 0;
+                if self.cop1.convert_from_fixed(fd, fs, full, long, single) {
+                    return Ok(Self::floating_point_exception());
+                }
+            }
+            _ if instruction & 0xffdf_003e == 0x4600_0020 => {
+                let fd = ((instruction >> 6) & 31) as usize;
+                let source_single = instruction & 0x0020_0000 == 0;
+                let destination_single = instruction & 1 == 0;
+                if self
+                    .cop1
+                    .convert_precision(fd, fs, full, source_single, destination_single)
+                {
+                    return Ok(Self::floating_point_exception());
                 }
             }
             _ if matches!(instruction & 0xffe0_003c, 0x4600_0000 | 0x4620_0000) => {
@@ -409,13 +833,27 @@ impl Machine {
                     .cop1
                     .binary_operation(fd, fs, rt, full, single, operation)
                 {
-                    return Ok(InstructionFlow::GeneralException {
-                        code: 15,
-                        exit: ExecutionExit::FloatingPointExceptionDelivered,
-                    });
+                    return Ok(Self::floating_point_exception());
                 }
             }
-            _ => return Err(unsupported),
+            _ => {
+                // Reserve fail-atomic stops for unsupported forms of valid operations.
+                let function = instruction & 63;
+                let unimplemented = match (instruction >> 21) & 31 {
+                    3 | 7 | 9..=15 | 18..=19 | 22..=31 => true,
+                    8 => rt > 3,
+                    16 | 17 => {
+                        !matches!(function, 0..=15 | 0x20 | 0x21 | 0x24 | 0x25 | 0x30..=0x3f)
+                    }
+                    20 | 21 => !matches!(function, 0x20 | 0x21),
+                    _ => false,
+                };
+                if !unimplemented {
+                    return Err(unsupported);
+                }
+                self.cop1.signal_unimplemented();
+                return Ok(Self::floating_point_exception());
+            }
         }
         Ok(InstructionFlow::Sequential)
     }
@@ -429,7 +867,7 @@ impl Machine {
     ) -> Result<(), ExecutionExit> {
         match opcode {
             0x31 => {
-                let word = self.read_word(address, Access::Load)?;
+                let word = self.read_word(address)?;
                 self.cop1.write_word(ft, full, word);
                 Ok(())
             }
@@ -457,31 +895,33 @@ impl Machine {
         let word_count = (left & 31) as u32;
         let doubleword_count = (left & 63) as u32;
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
+        if matches!(
+            funct,
+            0x14 | 0x16 | 0x17 | 0x1c..=0x1f | 0x2c..=0x2f | 0x38 | 0x3a | 0x3b | 0x3c | 0x3e | 0x3f
+        ) && self
+            .cop0
+            .as_ref()
+            .is_some_and(Cop0::restrict_doubleword_operations)
+        {
+            return Ok(Self::reserved_instruction(instruction));
+        }
+        if self.cop0.is_none() && matches!(funct, 2 | 3 | 6 | 7) && word_operand(right).is_none() {
+            // Preserve the portable diagnostic's original input boundary.
+            return Err(unsupported);
+        }
         let value = match funct {
             0 if rs == 0 => sign_extend_word((right as u32) << shift),
-            2 if rs == 0 => {
-                let word = word_operand(right).ok_or(unsupported)?;
-                sign_extend_word(word >> shift)
-            }
-            3 if rs == 0 => {
-                let word = word_operand(right).ok_or(unsupported)?;
-                sign_extend_word(((word as i32) >> shift) as u32)
-            }
+            2 if rs == 0 => sign_extend_word((right as u32) >> shift),
+            3 if rs == 0 => sign_extend_word(((right as i64) >> shift) as u32),
             0x04 if shift == 0 => sign_extend_word((right as u32) << word_count),
-            0x06 if shift == 0 => {
-                let word = word_operand(right).ok_or(unsupported)?;
-                sign_extend_word(word >> word_count)
-            }
-            0x07 if shift == 0 => {
-                let word = word_operand(right).ok_or(unsupported)?;
-                sign_extend_word(((word as i32) >> word_count) as u32)
-            }
+            0x06 if shift == 0 => sign_extend_word((right as u32) >> word_count),
+            0x07 if shift == 0 => sign_extend_word(((right as i64) >> word_count) as u32),
             0x08 if instruction & 0x001f_ffc0 == 0 => {
                 return self
                     .delay_slot(left, unsupported)
                     .map(InstructionFlow::Delayed);
             }
-            0x09 if instruction & 0x001f_07c0 == 0 && rs != rd => {
+            0x09 if instruction & 0x001f_07c0 == 0 && (rs != rd || self.cop0.is_some()) => {
                 let delay = self.delay_slot(left, unsupported)?;
                 self.write_register(rd, self.cpu.pc.0.wrapping_add(8));
                 return Ok(InstructionFlow::Delayed(delay));
@@ -492,6 +932,10 @@ impl Machine {
             0x0d if self.cop0.is_some() => {
                 return Ok(Self::software_exception(SoftwareException::Breakpoint));
             }
+            0x0f if instruction == 0x0000_000f && self.cop0.is_some() => {
+                // NEC SYNC: the VR4300 already orders its CPU accesses.
+                return Ok(InstructionFlow::Sequential);
+            }
             0x10..=0x13 | 0x18..=0x1f if self.cop0.is_some() => {
                 return self.hi_lo_instruction(instruction, rd, left, right, unsupported);
             }
@@ -499,26 +943,21 @@ impl Machine {
             0x16 if shift == 0 => right >> doubleword_count,
             0x17 if shift == 0 => ((right as i64) >> doubleword_count) as u64,
             0x20 | 0x22 if shift == 0 && self.cop0.is_some() => {
-                let left = word_operand(left).ok_or(unsupported)? as i32;
-                let right = word_operand(right).ok_or(unsupported)? as i32;
-                let value = if funct == 0x20 {
-                    left.checked_add(right)
+                let operation = if funct == 0x20 {
+                    CheckedWord::Add
                 } else {
-                    left.checked_sub(right)
+                    CheckedWord::Subtract
                 };
-                return Ok(
-                    self.write_arithmetic_result(rd, value.map(|result| result as i64 as u64))
-                );
+                return Ok(self.write_arithmetic_result(rd, operation.evaluate(left, right)));
             }
-            0x21 if shift == 0 => {
-                let left = word_operand(left).ok_or(unsupported)?;
-                let right = word_operand(right).ok_or(unsupported)?;
-                sign_extend_word(left.wrapping_add(right))
+            0x21 if shift == 0
+                && (self.cop0.is_some()
+                    || (word_operand(left).is_some() && word_operand(right).is_some())) =>
+            {
+                sign_extend_word((left as u32).wrapping_add(right as u32))
             }
             0x23 if shift == 0 && self.cop0.is_some() => {
-                let left = word_operand(left).ok_or(unsupported)?;
-                let right = word_operand(right).ok_or(unsupported)?;
-                sign_extend_word(left.wrapping_sub(right))
+                sign_extend_word((left as u32).wrapping_sub(right as u32))
             }
             0x24 if shift == 0 => left & right,
             0x25 if shift == 0 => left | right,
@@ -547,6 +986,11 @@ impl Machine {
             0x3c if rs == 0 => right << (shift + 32),
             0x3e if rs == 0 => right >> (shift + 32),
             0x3f if rs == 0 => ((right as i64) >> (shift + 32)) as u64,
+            1 | 5 | 0x0a | 0x0b | 0x0e | 0x15 | 0x28 | 0x29 | 0x35 | 0x37 | 0x39 | 0x3d
+                if self.cop0.is_some() =>
+            {
+                return Ok(Self::reserved_instruction(instruction));
+            }
             _ => return Err(unsupported),
         };
         self.write_register(rd, value);
@@ -568,12 +1012,12 @@ impl Machine {
             0x11 if instruction & 0x001f_ffc0 == 0 => self.hi_lo.hi = left,
             0x13 if instruction & 0x001f_ffc0 == 0 => self.hi_lo.lo = left,
             0x18 | 0x19 if instruction & 0x0000_ffc0 == 0 => {
-                let left = word_operand(left).ok_or(unsupported)?;
-                let right = word_operand(right).ok_or(unsupported)?;
                 let product = if funct == 0x18 {
-                    (i64::from(left as i32) * i64::from(right as i32)) as u64
+                    // The VR4300 uses full RS and a signed 35-bit RT.
+                    let multiplier = ((right << 29) as i64) >> 29;
+                    (left as i64).wrapping_mul(multiplier) as u64
                 } else {
-                    u64::from(left) * u64::from(right)
+                    u64::from(left as u32) * u64::from(right as u32)
                 };
                 self.hi_lo.hi = sign_extend_word((product >> 32) as u32);
                 self.hi_lo.lo = sign_extend_word(product as u32);
@@ -590,16 +1034,14 @@ impl Machine {
             0x1a | 0x1b | 0x1e | 0x1f if instruction & 0x0000_ffc0 == 0 => {
                 let word = matches!(funct, 0x1a | 0x1b);
                 let signed = matches!(funct, 0x1a | 0x1e);
-                let (dividend, divisor) = if word {
-                    let dividend = word_operand(left).ok_or(unsupported)?;
-                    let divisor = word_operand(right).ok_or(unsupported)?;
-                    if signed {
+                let (dividend, divisor) = match funct {
+                    0x1a => {
+                        let dividend = word_operand(left).ok_or(unsupported)?;
+                        let divisor = word_operand(right).ok_or(unsupported)?;
                         (sign_extend_word(dividend), sign_extend_word(divisor))
-                    } else {
-                        (u64::from(dividend), u64::from(divisor))
                     }
-                } else {
-                    (left, right)
+                    0x1b => (u64::from(left as u32), u64::from(right as u32)),
+                    _ => (left, right),
                 };
                 let (quotient, remainder) = divide(dividend, divisor, signed);
                 if word {
@@ -613,6 +1055,21 @@ impl Machine {
             _ => return Err(unsupported),
         }
         Ok(InstructionFlow::Sequential)
+    }
+
+    fn conditional_branch_with_link(
+        &mut self,
+        taken: bool,
+        likely: bool,
+        offset: i64,
+        link: bool,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let flow = self.conditional_branch(taken, likely, offset, unsupported)?;
+        if link {
+            self.write_register(31, self.cpu.pc.0.wrapping_add(8));
+        }
+        Ok(flow)
     }
 
     fn conditional_branch(
@@ -651,9 +1108,51 @@ impl Machine {
         })
     }
 
+    fn load_integer_value(
+        &mut self,
+        address: VirtualAddress,
+        width: LoadWidth,
+        unsigned: bool,
+    ) -> Result<u64, ExecutionExit> {
+        Ok(match width {
+            LoadWidth::Byte => {
+                let [byte] = self.read_data(address)?;
+                if unsigned {
+                    u64::from(byte)
+                } else {
+                    byte as i8 as i64 as u64
+                }
+            }
+            LoadWidth::Halfword => {
+                let halfword = u16::from_be_bytes(self.read_data(address)?);
+                if unsigned {
+                    u64::from(halfword)
+                } else {
+                    halfword as i16 as i64 as u64
+                }
+            }
+            LoadWidth::Word => {
+                let word = self.read_word(address)?;
+                if unsigned {
+                    u64::from(word)
+                } else {
+                    sign_extend_word(word)
+                }
+            }
+        })
+    }
+
     fn write_register(&mut self, index: usize, value: u64) {
         if index != 0 {
             self.cpu.gpr[index] = value;
+        }
+    }
+
+    fn floating_point_exception() -> InstructionFlow {
+        InstructionFlow::GeneralException {
+            code: 15,
+            coprocessor_error: 0,
+            exit: ExecutionExit::FloatingPointExceptionDelivered,
         }
     }
 
@@ -664,6 +1163,7 @@ impl Machine {
         } else {
             InstructionFlow::GeneralException {
                 code: 12,
+                coprocessor_error: 0,
                 exit: ExecutionExit::ArithmeticOverflowDelivered,
             }
         }
@@ -694,7 +1194,16 @@ impl Machine {
         };
         InstructionFlow::GeneralException {
             code,
+            coprocessor_error: 0,
             exit: ExecutionExit::SoftwareExceptionDelivered { exception },
+        }
+    }
+
+    fn reserved_instruction(word: u32) -> InstructionFlow {
+        InstructionFlow::GeneralException {
+            code: 10,
+            coprocessor_error: 0,
+            exit: ExecutionExit::ReservedInstructionDelivered { word },
         }
     }
 
@@ -706,50 +1215,109 @@ impl Machine {
         &mut self,
         address: VirtualAddress,
     ) -> Result<(u32, Option<InstructionLine>), ExecutionExit> {
-        if !self.cached_kseg0(address) {
+        let access = Access::Fetch;
+        let mapped = self.access_address(address, 4, access)?;
+        let TranslatedAddress { physical, cached } =
+            self.memory_lane(address, mapped, 4, access)?;
+        if !cached {
             return self
-                .read_word(address, Access::Fetch)
+                .read_uncached_word(address, physical, access)
                 .map(|word| (word, None));
         }
-        let physical = self.access_address(address, 4, Access::Fetch)?;
-        let cache = self.icache.as_mut().expect("cache configured");
-        if let Some(word) = cache.read(address, physical) {
+        if let Some(word) = self
+            .icache
+            .as_ref()
+            .and_then(|cache| cache.read(address, physical))
+        {
             return Ok((word, None));
         }
-        let start = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
-        let range = Self::ram_range(self.ram.len(), start, LINE_BYTES).ok_or(
-            ExecutionExit::UnsupportedAddress {
-                address,
-                access: Access::Fetch,
-            },
-        )?;
-        let data = self.ram[range]
-            .try_into()
-            .expect("checked cache line range");
+        let range = self.instruction_line_range(address, physical, access)?;
+        let mut data = [0; LINE_BYTES];
+        self.rdram_map().copy_read(&self.ram, range, &mut data);
         let word = InstructionCache::instruction(&data, physical);
-        let previous = cache.fill(address, physical, data);
+        let previous = self
+            .icache
+            .get_or_insert_with(Box::default)
+            .fill(address, physical, data);
         Ok((word, Some(previous)))
     }
 
-    fn read_word(&mut self, address: VirtualAddress, access: Access) -> Result<u32, ExecutionExit> {
-        let physical = self.access_address(address, 4, access)?;
-        if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
-            let bytes = self.ram[range].try_into().expect("checked word range");
+    fn instruction_line_range(
+        &self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        access: Access,
+    ) -> Result<Range<usize>, ExecutionExit> {
+        if self.mi_repeat_active() {
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
+        }
+        let start = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
+        self.rdram_range(start, LINE_BYTES)
+            .ok_or(ExecutionExit::UnsupportedAddress { address, access })
+    }
+
+    fn read_word(&mut self, address: VirtualAddress) -> Result<u32, ExecutionExit> {
+        let access = Access::Load;
+        let TranslatedAddress { physical, cached } = self.data_address(address, 4, access)?;
+        if cached {
+            let line = self.cached_data_line(address, physical, access)?;
+            return Ok(u32::from_be_bytes(line.read(physical)));
+        }
+        self.read_uncached_word(address, physical, access)
+    }
+
+    fn read_uncached_word(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        access: Access,
+    ) -> Result<u32, ExecutionExit> {
+        let layout = self.rdram_map();
+        if let Some(range) = layout.range(physical, 4) {
+            if self.mi_repeat_active() || self.mi_upper_active() {
+                return Err(ExecutionExit::UnsupportedAddress { address, access });
+            }
+            let mut bytes = [0; 4];
+            layout.copy_read(&self.ram, range, &mut bytes);
             return Ok(u32::from_be_bytes(bytes));
         }
-        if let Some(value) = self
-            .cartridge
-            .as_ref()
-            .and_then(|rom| rom.read_word(physical))
+        let cartridge_word = if access == Access::Fetch {
+            if self
+                .pi
+                .as_ref()
+                .is_some_and(|pi| pi.rom_fetch_blocked(physical))
+            {
+                return Err(ExecutionExit::UnsupportedAddress { address, access });
+            }
+            self.cartridge
+                .as_ref()
+                .and_then(|rom| rom.read_word(physical))
+        } else {
+            self.read_cartridge_data_word(physical)
+        };
+        if let Some(word) = cartridge_word {
+            return Ok(word);
+        }
+        if access == Access::Load
+            && let Some(word) = self.read_pi_open_bus(physical)
+        {
+            return Ok(word);
+        }
+        if let Some(rom) = &self.pif_rom
+            && let Some(offset) = physical.0.checked_sub(0x1fc0_0000)
+            && let Some(word) = rom.get(offset as usize..offset as usize + 4)
+        {
+            return Ok(u32::from_be_bytes(
+                word.try_into().expect("checked PIF ROM word"),
+            ));
+        }
+        if access == Access::Load
+            && let Some(value) = self
+                .mi
+                .as_ref()
+                .and_then(|mi| mi.read_word(physical, self.mi_interrupt_sources()))
         {
             return Ok(value);
-        }
-        // MI_VERSION repeats every 16 bytes within the 1 MiB MI window.
-        if access == Access::Load
-            && self.cartridge.is_some()
-            && physical.0 & 0xfff0_000f == 0x0430_0004
-        {
-            return Ok(0x0202_0102);
         }
         if let Some(value) = self
             .rsp
@@ -764,10 +1332,39 @@ impl Machine {
             return Ok(value);
         }
         if access == Access::Load
-            && let Some(value) = self
-                .pi_domains
-                .as_ref()
-                .and_then(|pi| pi.read_word(physical))
+            && let Some(value) = self.pi.as_ref().and_then(|pi| pi.read_word(physical))
+        {
+            return Ok(value);
+        }
+        if access == Access::Load
+            && let Some(dp) = &self.dp
+            && let Some(register) = crate::dp::Dpc::register(physical.0)
+            && let Some(value) = dp.read(register)
+        {
+            return Ok(value);
+        }
+        if access == Access::Load
+            && let Some(ri) = &self.ri
+            && let Some(value) = ri.read_word(physical).or_else(|| {
+                if self.mi_repeat_active() {
+                    return None;
+                }
+                ri.read_chip_word(physical, self.mi_upper_active())
+            })
+        {
+            return Ok(value);
+        }
+        if access == Access::Load
+            && let Some(ai) = self.cartridge_ai.as_ref()
+            && let Some(value) = Ai::register(physical).and_then(|register| ai.read(register))
+        {
+            return Ok(value);
+        }
+        if access == Access::Load
+            && let Some(si) = self.cartridge_si.as_ref()
+            && let Some(value) = Si::register(physical)
+                .and_then(|register| si.read(register))
+                .or_else(|| si.read_pif_word(physical))
         {
             return Ok(value);
         }
@@ -782,22 +1379,114 @@ impl Machine {
         Err(ExecutionExit::UnsupportedAddress { address, access })
     }
 
+    fn uses_rcp_word_lanes(&self, physical: PhysicalAddress) -> bool {
+        self.cartridge.is_some()
+            && (crate::sp_memory::SpLocalMemory::in_cpu_aperture(physical)
+                || crate::rsp::Rsp::register_address(physical).is_some()
+                || matches!(physical.0 >> 20, 0x43 | 0x45..=0x48))
+    }
+
     fn write_word(&mut self, address: VirtualAddress, value: u32) -> Result<(), ExecutionExit> {
         let access = Access::Store;
-        let physical = self.access_address(address, 4, access)?;
-        if let Some(range) = Self::ram_range(self.ram.len(), physical, 4) {
-            self.ram[range].copy_from_slice(&value.to_be_bytes());
-            return Ok(());
+        let mapped = self.data_address(address, 4, access)?;
+        let TranslatedAddress { physical, cached } = mapped;
+        if cached || self.rdram_range(physical, 4).is_some() {
+            return self.write_ram_bytes(address, mapped, &value.to_be_bytes());
+        }
+        self.write_uncached_word(address, physical, value)
+    }
+
+    fn write_uncached_word(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        value: u32,
+    ) -> Result<(), ExecutionExit> {
+        let access = Access::Store;
+        if let (Some(mi), Some(ri)) = (self.mi.as_mut(), self.ri.as_mut()) {
+            if ri.write_broadcast_delay(physical, value, mi.repeat_length()) {
+                mi.consume_repeat();
+                return Ok(());
+            }
+            if !mi.repeating() && ri.write_chip_word(physical, value) {
+                return Ok(());
+            }
         }
         if let Some(rsp) = self.rsp.as_mut()
             && (rsp.write_local_word(physical, value) || rsp.write_reg(physical, value))
         {
             return Ok(());
         }
-        if let Some(pi) = self.pi_domains.as_mut()
-            && pi.write_word(physical, value)
+        let layout = self.rdram_map();
+        if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
+            && pi.write_word(
+                physical,
+                value,
+                self.cpu.time,
+                layout,
+                cartridge,
+                self.cartridge_save.as_ref(),
+            )
         {
             return Ok(());
+        }
+        if let Some(pi) = self.pi.as_mut().filter(|pi| pi.dma_idle())
+            && let Some(ParallelSave::Flash(flash)) = self.cartridge_save.as_mut()
+            && flash.write_word(physical, value, self.cpu.time)
+        {
+            pi.advance_pio_cursor(physical);
+            return Ok(());
+        }
+        if let Some(mi) = self.mi.as_mut()
+            && mi.write_word(physical, value)
+        {
+            // MI_MODE ClearDP (N64brew MIPS Interface rev. 5753, bit 11).
+            if physical.0 & 0xfff0_000f == 0x0430_0000
+                && value & 0x800 != 0
+                && let Some(dp) = self.dp.as_mut()
+            {
+                dp.clear_interrupt();
+            }
+            return Ok(());
+        }
+        if let Some(register) = crate::dp::Dpc::register(physical.0)
+            && self.dp.is_some()
+        {
+            let layout = self.rdram_map();
+            let (ram, rsp) = (&self.ram, self.rsp.as_ref());
+            let dmem = rsp.map(crate::rsp::Rsp::local_memory);
+            let fetch = |address: u32, xbus: bool| {
+                crate::dp::fetch_doubleword(address, xbus, dmem, ram, layout)
+            };
+            if self.dp.as_mut().expect("checked").write(
+                register,
+                value,
+                fetch,
+                crate::dp::Submitter::Cpu,
+            ) {
+                return Ok(());
+            }
+        }
+        if let Some(ri) = self.ri.as_mut()
+            && ri.write_word(physical, value)
+        {
+            return Ok(());
+        }
+        if let Some(ai) = self.cartridge_ai.as_mut()
+            && let Some(register) = Ai::register(physical)
+            && ai.write(register, value, self.cpu.time.retired(), layout)
+        {
+            return Ok(());
+        }
+        if let Some(si) = self.cartridge_si.as_mut() {
+            let written = if let Some(register) = Si::register(physical) {
+                si.write(register, value, self.cpu.time, &self.ram, layout)
+            } else {
+                si.write_pif_word(physical, value, self.cpu.time)
+            };
+            if written {
+                return Ok(());
+            }
         }
         if let Some(devices) = self.devices.as_mut()
             && devices.write(physical.0, value, self.cpu.time, &self.ram)
@@ -807,16 +1496,46 @@ impl Machine {
         Err(ExecutionExit::UnsupportedAddress { address, access })
     }
 
-    fn merge_ranges(
+    fn execute_merge(
+        &mut self,
+        address: VirtualAddress,
+        register: usize,
+        transfer: MergeTransfer,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let (mapped, lanes) =
+            self.merge_location(address, transfer.width, transfer.left, transfer.access)?;
+        let mut bytes = self.cpu.gpr[register].to_be_bytes();
+        if transfer.access == Access::Load {
+            let loads_word_sign = transfer.width == 4 && lanes.start == 4;
+            self.read_ram_bytes(address, mapped, &mut bytes[lanes])?;
+            let value = u64::from_be_bytes(bytes);
+            self.write_register(
+                register,
+                if loads_word_sign {
+                    sign_extend_word(value as u32)
+                } else {
+                    value
+                },
+            );
+        } else {
+            self.write_ram_bytes(address, mapped, &bytes[lanes])?;
+        }
+        Ok(InstructionFlow::Sequential)
+    }
+
+    fn merge_location(
         &mut self,
         address: VirtualAddress,
         width: usize,
         left: bool,
         access: Access,
-    ) -> Result<(Range<usize>, Range<usize>), ExecutionExit> {
+    ) -> Result<(TranslatedAddress, Range<usize>), ExecutionExit> {
         // Translate the original byte address before choosing its aligned
         // memory lanes. COP0 needs that address if translation faults.
-        let physical = self.access_address(address, 1, access)?;
+        let TranslatedAddress { physical, cached } = self.data_address(address, 1, access)?;
+        if access == Access::Store && self.mi_repeat_active() {
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
+        }
         let offset = physical.0 as usize & (width - 1);
         let (start, length, register_start) = if left {
             (physical, width - offset, 8 - width)
@@ -827,17 +1546,26 @@ impl Machine {
                 7 - offset,
             )
         };
-        let memory = Self::ram_range(self.ram.len(), start, length)
-            .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
-        Ok((memory, register_start..register_start + length))
+        Ok((
+            TranslatedAddress {
+                physical: start,
+                cached,
+            },
+            register_start..register_start + length,
+        ))
     }
 
     fn read_doubleword(&mut self, address: VirtualAddress) -> Result<u64, ExecutionExit> {
-        let range = self.access_range(address, 8, Access::Load)?;
-        let bytes = self.ram[range]
-            .try_into()
-            .expect("checked doubleword range");
-        Ok(u64::from_be_bytes(bytes))
+        Ok(u64::from_be_bytes(self.read_data(address)?))
+    }
+
+    fn read_pi_open_bus(&mut self, physical: PhysicalAddress) -> Option<u32> {
+        let pi = self.pi.as_mut().filter(|pi| pi.dma_idle())?;
+        crate::pi::Pi::open_bus_window_end(physical.0, self.cartridge_save.is_some())?;
+        pi.advance_pio_cursor(physical);
+        // With no selected device the address latch supplies both halfwords.
+        let latched = u32::from(physical.0 as u16);
+        Some((latched << 16) | latched)
     }
 
     fn write_doubleword(
@@ -845,20 +1573,270 @@ impl Machine {
         address: VirtualAddress,
         value: u64,
     ) -> Result<(), ExecutionExit> {
-        let range = self.access_range(address, 8, Access::Store)?;
-        self.ram[range].copy_from_slice(&value.to_be_bytes());
+        self.write_data::<8>(address, value)
+    }
+
+    fn read_cartridge_data_word(&mut self, address: PhysicalAddress) -> Option<u32> {
+        if let Some(word) = self
+            .pi
+            .as_mut()
+            .and_then(|pi| pi.take_pio_write_latch(address, self.cartridge_save.as_mut()))
+        {
+            return Some(word);
+        }
+        if let Some(word) = self.cartridge.as_ref()?.read_word(address) {
+            if let Some(pi) = self.pi.as_mut() {
+                pi.advance_pio_cursor(address);
+            }
+            return Some(word);
+        }
+        let pi = self.pi.as_mut()?;
+        match self.cartridge_save.as_ref()? {
+            ParallelSave::Sram(sram) => pi.read_sram_word(address, sram),
+            ParallelSave::Flash(flash) if pi.dma_idle() => {
+                let word = flash.read_word(address)?;
+                pi.advance_pio_cursor(address);
+                Some(word)
+            }
+            ParallelSave::Flash(_) => None,
+        }
+    }
+
+    fn read_data<const WIDTH: usize>(
+        &mut self,
+        address: VirtualAddress,
+    ) -> Result<[u8; WIDTH], ExecutionExit> {
+        let mapped = self.data_address(address, WIDTH, Access::Load)?;
+        if matches!(WIDTH, 1 | 2) && !mapped.cached {
+            // PI starts its two halfwords at the halfword-aligned address.
+            // The CPU still extracts a lane using the original address.
+            let aligned = PhysicalAddress(mapped.physical.0 & !1);
+            if let Some(word) = self
+                .read_cartridge_data_word(aligned)
+                .or_else(|| self.read_pi_open_bus(aligned))
+            {
+                let word = word.to_be_bytes();
+                let lane = (mapped.physical.0 & 3) as usize;
+                return Ok(word[lane..lane + WIDTH]
+                    .try_into()
+                    .expect("aligned PI lane"));
+            }
+        }
+        if matches!(WIDTH, 1 | 2)
+            && !mapped.cached
+            && (Si::is_pif_address(mapped.physical) || self.uses_rcp_word_lanes(mapped.physical))
+        {
+            // SI and supported on-chip RCP addresses return an aligned word.
+            let aligned = PhysicalAddress(mapped.physical.0 & !3);
+            let bytes = self
+                .read_uncached_word(address, aligned, Access::Load)?
+                .to_be_bytes();
+            let lane = (mapped.physical.0 & 3) as usize;
+            return Ok(bytes[lane..lane + WIDTH]
+                .try_into()
+                .expect("aligned RCP word lane"));
+        }
+        let mut bytes = [0; WIDTH];
+        self.read_ram_bytes(address, mapped, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn read_ram_bytes(
+        &mut self,
+        address: VirtualAddress,
+        mapped: TranslatedAddress,
+        bytes: &mut [u8],
+    ) -> Result<(), ExecutionExit> {
+        let access = Access::Load;
+        let TranslatedAddress { physical, cached } = mapped;
+        if cached {
+            let line = self.cached_data_line(address, physical, access)?;
+            bytes.copy_from_slice(line.read_bytes(physical, bytes.len()));
+            return Ok(());
+        }
+        if self.mi_repeat_active() || self.mi_upper_active() {
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
+        }
+        let layout = self.rdram_map();
+        let range = layout
+            .range(physical, bytes.len())
+            .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
+        layout.copy_read(&self.ram, range, bytes);
         Ok(())
     }
 
-    fn access_range(
+    fn write_data<const WIDTH: usize>(
+        &mut self,
+        address: VirtualAddress,
+        value: u64,
+    ) -> Result<(), ExecutionExit> {
+        let mapped = self.data_address(address, WIDTH, Access::Store)?;
+        let cartridge_pio = self.cartridge.is_some()
+            && (CartridgeImage::in_rom_aperture(mapped.physical)
+                || Pi::sram_pio_word(
+                    PhysicalAddress(mapped.physical.0 & !1),
+                    self.cartridge_save.as_ref(),
+                ));
+        if WIDTH == 8
+            && !mapped.cached
+            && (cartridge_pio || self.uses_rcp_word_lanes(mapped.physical))
+        {
+            // The RCP accepts the upper word placed on SysAD first.
+            return self.write_uncached_word(address, mapped.physical, (value >> 32) as u32);
+        }
+        if matches!(WIDTH, 1 | 2)
+            && !mapped.cached
+            && ((Si::is_pif_address(mapped.physical) && self.cartridge_si.is_some())
+                || cartridge_pio
+                || self.uses_rcp_word_lanes(mapped.physical))
+        {
+            // The PI bus starts at the addressed halfword. On-chip
+            // word-only registers align down to a full word.
+            let address_mask = if cartridge_pio { !1 } else { !3 };
+            let aligned = PhysicalAddress(mapped.physical.0 & address_mask);
+            let lane = (mapped.physical.0 & 3) as usize;
+            // SysAD shifts the full low GPR word into its lane.
+            let word = (value as u32) << (8 * (4 - WIDTH - lane));
+            return self.write_uncached_word(address, aligned, word);
+        }
+        self.write_ram_bytes(address, mapped, &value.to_be_bytes()[8 - WIDTH..])
+    }
+
+    fn write_ram_bytes(
+        &mut self,
+        address: VirtualAddress,
+        mapped: TranslatedAddress,
+        bytes: &[u8],
+    ) -> Result<(), ExecutionExit> {
+        let access = Access::Store;
+        let TranslatedAddress { physical, cached } = mapped;
+        if cached {
+            self.cached_data_line(address, physical, access)?
+                .write(physical, bytes);
+        } else if self.mi_upper_active() {
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
+        } else if self.mi_repeat_active() {
+            let layout = self.rdram_map();
+            if !self.mi.as_mut().expect("MI Repeat active").write_repeat(
+                physical,
+                bytes,
+                &mut self.ram,
+                layout,
+            ) {
+                return Err(ExecutionExit::UnsupportedAddress { address, access });
+            }
+        } else {
+            let range = self
+                .rdram_range(physical, bytes.len())
+                .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
+            self.ram[range].copy_from_slice(bytes);
+        }
+        Ok(())
+    }
+
+    fn linked_address(
         &mut self,
         address: VirtualAddress,
         width: usize,
         access: Access,
-    ) -> Result<Range<usize>, ExecutionExit> {
-        let physical = self.access_address(address, width, access)?;
-        Self::ram_range(self.ram.len(), physical, width)
+    ) -> Result<PhysicalAddress, ExecutionExit> {
+        // Translation and alignment precede checking LLBit, even for a
+        // conditional store that will fail without accessing the cache.
+        let mapped = self.access_address(address, width, access)?;
+        if access == Access::Load || self.cop0.as_ref().is_some_and(|cop0| cop0.ll_bit) {
+            self.check_data_watch(address, mapped.physical, access)?;
+        }
+        let TranslatedAddress { physical, cached } =
+            self.memory_lane(address, mapped, width, access)?;
+        if !cached || !self.rdram_map().contains_cached_address(physical, width) {
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
+        }
+        Ok(physical)
+    }
+
+    fn cached_data_line(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        access: Access,
+    ) -> Result<&mut DataLine, ExecutionExit> {
+        if self.mi_repeat_active() {
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
+        }
+        let layout = self.rdram_map();
+        let cache = self.dcache.get_or_insert_with(Box::default);
+        cache
+            .line(address, physical, &mut self.ram, layout)
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })
+    }
+
+    fn data_line_range(
+        &self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        access: Access,
+    ) -> Result<Range<usize>, ExecutionExit> {
+        let start = PhysicalAddress(physical.0 & !(dcache::LINE_BYTES as u32 - 1));
+        self.rdram_range(start, dcache::LINE_BYTES)
+            .ok_or(ExecutionExit::UnsupportedAddress { address, access })
+    }
+
+    fn data_address(
+        &mut self,
+        address: VirtualAddress,
+        width: usize,
+        access: Access,
+    ) -> Result<TranslatedAddress, ExecutionExit> {
+        let mapped = self.access_address(address, width, access)?;
+        self.check_data_watch(address, mapped.physical, access)?;
+        self.memory_lane(address, mapped, width, access)
+    }
+
+    fn memory_lane(
+        &self,
+        address: VirtualAddress,
+        mut mapped: TranslatedAddress,
+        width: usize,
+        access: Access,
+    ) -> Result<TranslatedAddress, ExecutionExit> {
+        if self.cop0.as_ref().is_some_and(Cop0::reverse_endian) {
+            let layout = self.rdram_map();
+            let memory = if mapped.cached {
+                layout.contains_cached_address(mapped.physical, width)
+            } else {
+                layout.range(mapped.physical, width).is_some()
+            };
+            if !memory {
+                return Err(ExecutionExit::UnsupportedAddress { address, access });
+            }
+            // Check the original virtual address before steering the physical
+            // byte lanes of the translated 64-bit bus word.
+            mapped.physical.0 ^= 8 - width as u32;
+        }
+        Ok(mapped)
+    }
+
+    fn check_data_watch(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        access: Access,
+    ) -> Result<(), ExecutionExit> {
+        let Some(cop0) = self
+            .cop0
+            .as_mut()
+            .filter(|cop0| cop0.watch_matches(physical, access))
+        else {
+            return Ok(());
+        };
+        if cop0.exception_level() {
+            // NEC §6.4.17 postpones delivery at EXL. No deferred state is modeled.
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
+        }
+        cop0.enter_general_exception(&self.cpu, 23);
+        self.cpu.pc = cop0.general_vector();
+        self.cpu.delay_slot = None;
+        Err(ExecutionExit::WatchpointDelivered { address, access })
     }
 
     fn access_address(
@@ -866,21 +1844,71 @@ impl Machine {
         address: VirtualAddress,
         width: usize,
         access: Access,
-    ) -> Result<crate::PhysicalAddress, ExecutionExit> {
+    ) -> Result<TranslatedAddress, ExecutionExit> {
         if !address.0.is_multiple_of(width as u64) {
             return Err(ExecutionExit::AddressError { address, access });
         }
         let unsupported = ExecutionExit::UnsupportedAddress { address, access };
-        if access != Access::Fetch && self.cached_kseg0(address) {
-            return Err(unsupported);
-        }
-        if let Some(physical) = address.direct_physical(self.cop0.is_some()) {
-            return Ok(physical);
+        let (mode, extended) = self
+            .cop0
+            .as_ref()
+            .map_or((OperatingMode::Kernel, false), Cop0::address_mode);
+        if mode == OperatingMode::Kernel
+            && let Some(physical) = address.direct_physical(self.cop0.is_some())
+        {
+            return Ok(TranslatedAddress {
+                physical,
+                cached: self.cached_kseg0(address),
+            });
         }
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
+        if cop0.error_level() && address.0 < 0x8000_0000 {
+            return Ok(TranslatedAddress {
+                physical: PhysicalAddress(address.0 as u32),
+                cached: false,
+            });
+        }
+        if !extended && address.0 != address.0 as i32 as i64 as u64 {
+            return Err(ExecutionExit::AddressError { address, access });
+        }
+        if mode != OperatingMode::Kernel {
+            // NEC Tables 5-1 and 5-2. User and supervisor mappings always use the TLB.
+            let lower_end = if extended {
+                0x0000_00ff_ffff_ffff
+            } else {
+                0x7fff_ffff
+            };
+            let supervisor_segment = mode == OperatingMode::Supervisor
+                && (matches!(address.0, 0xffff_ffff_c000_0000..=0xffff_ffff_dfff_ffff)
+                    || extended
+                        && matches!(address.0, 0x4000_0000_0000_0000..=0x4000_00ff_ffff_ffff));
+            if address.0 > lower_end && !supervisor_segment {
+                return Err(ExecutionExit::AddressError { address, access });
+            }
+        } else if extended {
+            // NEC Table 5-4. Compatibility KSEG0/1 were translated above.
+            match address.0 {
+                0x0000_0000_0000_0000..=0x0000_00ff_ffff_ffff
+                | 0x4000_0000_0000_0000..=0x4000_00ff_ffff_ffff
+                | 0xc000_0000_0000_0000..=0xc000_00ff_7fff_ffff
+                | 0xffff_ffff_c000_0000..=u64::MAX => {}
+                unmapped @ 0x8000_0000_0000_0000..=0xbfff_ffff_ffff_ffff
+                    if unmapped & 0x07ff_ffff_0000_0000 == 0 =>
+                {
+                    return Ok(TranslatedAddress {
+                        physical: PhysicalAddress(unmapped as u32),
+                        cached: (unmapped >> 59) & 7 != 2,
+                    });
+                }
+                _ => return Err(ExecutionExit::AddressError { address, access }),
+            }
+        }
         match cop0.tlb.translate(address, access) {
-            Translation::Mapped(physical) => Ok(physical),
-            Translation::Uncovered => Err(unsupported),
+            Translation::Mapped(mapped) => Ok(mapped),
+            Translation::MultipleMatches => {
+                cop0.shut_down_tlb();
+                Err(ExecutionExit::TlbShutdown)
+            }
             Translation::Fault(fault) => {
                 self.cpu.pc = cop0.enter_tlb_fault(&self.cpu, address, access, fault);
                 self.cpu.delay_slot = None;
