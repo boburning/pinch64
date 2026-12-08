@@ -123,7 +123,6 @@ const DEVICE_ANALOG: c_uint = 5;
 const INDEX_ANALOG_LEFT: c_uint = 0;
 const INDEX_ANALOG_RIGHT: c_uint = 1;
 const ID_ANALOG_X: c_uint = 0;
-const ENVIRONMENT_GET_CAN_DUPE: c_uint = 3;
 const ENVIRONMENT_SET_PIXEL_FORMAT: c_uint = 10;
 const ENVIRONMENT_SET_INPUT_DESCRIPTORS: c_uint = 11;
 const ENVIRONMENT_SET_SYSTEM_AV_INFO: c_uint = 32;
@@ -139,22 +138,19 @@ static PAD: Mutex<retro::RetroPad> = Mutex::new(retro::RetroPad {
 static VIDEO: Mutex<Option<(u16, u16, Vec<u32>)>> = Mutex::new(None);
 static AUDIO: Mutex<Vec<[i16; 2]>> = Mutex::new(Vec::new());
 
-unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
-    match command {
-        ENVIRONMENT_GET_CAN_DUPE => {
-            // SAFETY: the core passes a writable `bool`.
-            unsafe { data.cast::<bool>().write(true) };
-            true
-        }
+unsafe extern "C" fn environment(command: c_uint, _data: *mut c_void) -> bool {
+    matches!(
+        command,
         ENVIRONMENT_SET_PIXEL_FORMAT
-        | ENVIRONMENT_SET_INPUT_DESCRIPTORS
-        | ENVIRONMENT_SET_SYSTEM_AV_INFO => true,
-        _ => false,
-    }
+            | ENVIRONMENT_SET_INPUT_DESCRIPTORS
+            | ENVIRONMENT_SET_SYSTEM_AV_INFO
+    )
 }
 
-/// Keeps the frame the core presents in a run; a dupe (null frame) or no call
-/// leaves nothing, as the trace records a field without a new scanout.
+/// Keeps the frame the core presents in a run. The core passes one every run,
+/// the previous frame again after a field without a new scanout, which the
+/// desktop trace records as `-`; the fixture scans out every field. A null
+/// frame, which the core does not send, or no call leaves nothing.
 unsafe extern "C" fn video(data: *const c_void, width: c_uint, height: c_uint, pitch: usize) {
     if data.is_null() {
         return;
