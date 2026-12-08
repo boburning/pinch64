@@ -1670,8 +1670,8 @@ policy are outside these tests. See the
 ### Cartridge audio DMA
 
 Uncached AI words use the `0x04500000–0x045fffff` register region with
-32-byte mirrors. AI accepts a positive aligned length in the
-18-bit length field. The DRAM address uses bits 23:3. A second length
+32-byte mirrors. AI uses bits 17:3 of the length write and bits 23:3 of
+the DRAM address. A second length
 write queues the programmed address and length. While full, writes to
 the address and length registers are ignored. AI_STATUS reports FULL
 in bits 31 and 0, BUSY in bit 30, and DMA enable in bit 25. The
@@ -1685,7 +1685,10 @@ submission. Disabling DMA during an active cartridge transfer keeps the
 address, remaining data and queued buffer. The DAC phase continues on the
 nominal clock. Re-enabling DMA resumes at the next sample deadline on
 that phase without consuming RAM during the pause. A write to AI_STATUS
-acknowledges the interrupt. An empty queue after completion raises no new IRQ.
+acknowledges the interrupt. A zero-length entry retires at the next
+nominal sample deadline even with DMA gated. It occupies a FIFO slot
+without reading RDRAM, emitting PCM or consuming an address carry.
+An empty queue after completion raises no new IRQ.
 
 AI samples physical RDRAM at the modeled frame boundary and presents signed
 big-endian 16-bit stereo PCM through the existing capture API. The field clock
@@ -1696,10 +1699,10 @@ uses the cumulative frame count across contiguous buffers. The nominal
 retirement order reads AI samples after SI and before PI completion on a
 shared tick. Real RCP arbitration and DAC clock pins remain outside the model.
 If a DMA ends at an 8 KiB boundary, the delayed carry adds 8 KiB to the
-next physical buffer address. Requests must fit installed RDRAM after the
-carry. The profile covers enabled transfers with stable configuration and
-the 16-bit PCM path. Rate changes while active, forwarding zero-length requests, and physical bit-clock controls beyond the modeled
-`AI_BITRATE=15` write remain uncovered.
+next physical buffer address. Nonempty transfers must fit installed RDRAM
+after the carry. The profile covers transfers with stable configuration and
+the 16-bit PCM path. Rate changes while active and physical bit-clock
+controls beyond the modeled `AI_BITRATE=15` write remain uncovered.
 
 The in-memory cartridge snapshot retains active and queued DMA state, the
 clock phase, delayed carry, IRQ and any undrained capture. The fingerprint
