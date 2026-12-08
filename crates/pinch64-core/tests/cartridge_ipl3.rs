@@ -1822,3 +1822,71 @@ fn production_ipl3_reads_a_cold_controller_pak_and_cartridge_save_together() {
     }
     assert_eq!(machine.state_digest(), replay.state_digest());
 }
+
+/// Reads the RDRAM size the production IPL3 leaves at DMEM 0 (the word the
+/// pinned nemu64-test entry point reads), stores it at 7 MiB, then copies
+/// the readback to 0x2000.
+const RDRAM_SIZE_PROBE: [u32; 10] = [
+    0x0000_000d, // BREAK if execution starts at the segment base
+    0x3c08_a400, // lui t0, $a400 (DMEM)
+    0x8d09_0000, // lw t1, 0(t0)
+    0x3c0a_a070, // lui t2, $a070 (uncached 7 MiB)
+    0xad49_0000, // sw t1, 0(t2)
+    0x8d4b_0000, // lw t3, 0(t2)
+    0x3c0c_a000, // lui t4, $a000
+    0xad8b_2000, // sw t3, $2000(t4)
+    0x1000_ffff, // b .
+    0,
+];
+
+#[test]
+fn production_ipl3_discovers_and_maps_the_expansion_pak() {
+    let rom = production_ipl3_rom(&RDRAM_SIZE_PROBE);
+    let mut machine =
+        Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom.clone()).unwrap()).unwrap();
+    machine.install_expansion_pak().unwrap();
+    let result = machine.run(RunRequest {
+        stop_at: Some(VirtualAddress(0xffff_ffff_8000_2420)),
+        instruction_budget: 3_000_000,
+        event_at: None,
+    });
+    assert_eq!(result.exit, ExecutionExit::ReachedPc);
+    assert_eq!(
+        machine.observe_word(PhysicalAddress(0x0070_0000)),
+        Some(0x0080_0000)
+    );
+    assert_eq!(
+        machine.observe_word(PhysicalAddress(0x2000)),
+        Some(0x0080_0000)
+    );
+    assert_eq!(
+        machine.install_expansion_pak(),
+        Err(pinch64_core::ExpansionPakError::NotCold)
+    );
+
+    // The same image on the base console sees 4 MiB and stops at the store.
+    let mut base = Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+    let result = base.run(RunRequest {
+        stop_at: Some(VirtualAddress(0xffff_ffff_8000_2420)),
+        instruction_budget: 3_000_000,
+        event_at: None,
+    });
+    assert_eq!(
+        result.exit,
+        ExecutionExit::UnsupportedAddress {
+            address: VirtualAddress(0xffff_ffff_a070_0000),
+            access: pinch64_core::Access::Store,
+        }
+    );
+    assert_eq!(base.observe_cpu().register(9), Some(0x0040_0000));
+    assert_ne!(machine.state_digest(), base.state_digest());
+}
+
+#[test]
+fn expansion_pak_needs_a_cold_cartridge_machine() {
+    let mut machine = Machine::new(VirtualAddress(0xffff_ffff_a000_0000));
+    assert_eq!(
+        machine.install_expansion_pak(),
+        Err(pinch64_core::ExpansionPakError::NoCartridge)
+    );
+}

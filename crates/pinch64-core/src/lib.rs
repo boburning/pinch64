@@ -47,4 +47,5 @@ pub use is_viewer::{IsViewerAttachError, IsViewerOutput};
 pub use m1::{AudioBatch, ControllerState, SnapshotError, VideoError, VideoFrame};
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 
+pub use ri::ExpansionPakError;
 pub use rsp::{RspExit, RspRunReport};

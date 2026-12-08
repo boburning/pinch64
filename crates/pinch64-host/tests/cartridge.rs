@@ -12,7 +12,7 @@ use pinch64_core::{
 };
 use pinch64_host::{
     CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession, Halt,
-    RestoreError,
+    LaunchHardware, RestoreError,
 };
 
 const COMPAT_IPL3: &[u8; 4096] =
@@ -530,6 +530,68 @@ fn restore_clears_a_halt_and_refuses_another_cartridge() {
     assert_eq!(retired(&session), at);
 }
 
+/// Stores a marker at 7 MiB and sends "ok" through the IS-Viewer.
+fn expansion_and_viewer_guest() -> Guest {
+    Guest::default()
+        .tap(|code| {
+            code.extend([
+                0x3c08_a070, // lui t0, $a070 (uncached 7 MiB)
+                0x3c09_1234, // lui t1, $1234
+                0xad09_0000, // sw t1, 0(t0)
+                0x3c08_b3ff, // lui t0, $b3ff (IS-Viewer)
+                0x3c09_6f6b, // lui t1, "ok"
+                0xad09_0020, // sw t1, $20(t0)
+                0x3c0a_a460, // lui t2, PI
+                0x8d4b_0010, // lw t3, PI_STATUS
+                0x316b_0003, // andi t3, t3, 3
+                0x1560_fffd, // bnez t3, the PI_STATUS load
+                0,
+                0x240c_0002, // addiu t4, zero, 2
+                0xad0c_0014, // sw t4, $14(t0): send two bytes
+            ]);
+        })
+        .idle()
+}
+
+#[test]
+fn launch_hardware_adds_rdram_and_the_viewer_and_survives_reset() {
+    let hardware = LaunchHardware {
+        expansion_pak: true,
+        is_viewer: true,
+    };
+    let image = expansion_and_viewer_guest().image();
+    let mut session = CartridgeSession::boot_with_hardware(image.clone(), None, hardware).unwrap();
+    assert_eq!(session.hardware(), hardware);
+    for _ in 0..2 {
+        // Discovering four devices keeps the IPL3 busy past the first request.
+        for _ in 0..3 {
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::NoField
+            );
+        }
+        assert_eq!(
+            session.machine().observe_word(PhysicalAddress(0x0070_0000)),
+            Some(0x1234_0000)
+        );
+        let output = session.take_is_viewer_output();
+        assert_eq!(output.bytes, b"ok");
+        session.reset();
+        assert_eq!(session.hardware(), hardware);
+    }
+
+    // The default console has neither: the 7 MiB store stops the guest.
+    let mut base = CartridgeSession::boot(image, None).unwrap();
+    assert!(matches!(
+        base.run_field(ControllerState::default()),
+        CartridgeField::Halted(Halt::Machine(ExecutionExit::UnsupportedAddress {
+            address: VirtualAddress(0xffff_ffff_a070_0000),
+            access: Access::Store,
+        }))
+    ));
+    assert!(base.take_is_viewer_output().bytes.is_empty());
+}
+
 #[cfg(feature = "rdp")]
 mod rendered {
     use super::*;
@@ -577,6 +639,27 @@ mod rendered {
         );
         let [r, g, b, _] = session.frame().unwrap().pixel(320, 120);
         assert_eq!([r >> 3, g >> 3, b >> 3], [0, 31, 0]);
+    }
+
+    #[test]
+    fn the_renderer_rdram_size_follows_the_expansion_pak() {
+        let image = Guest::default().video().idle().image();
+        let expanded = LaunchHardware {
+            expansion_pak: true,
+            is_viewer: false,
+        };
+        let mut session =
+            CartridgeSession::boot_with_hardware(image.clone(), None, expanded).unwrap();
+        assert!(!session.attach_renderer(Renderer::new().unwrap()));
+        assert!(session.attach_renderer(Renderer::with_expansion_pak().unwrap()));
+        // Four-device discovery can take more than one request.
+        let first_field = (0..4)
+            .map(|_| session.run_field(ControllerState::default()))
+            .find(|field| *field != CartridgeField::NoField);
+        assert_eq!(first_field, Some(CartridgeField::Field));
+        assert!(session.frame().is_some());
+        let mut base = CartridgeSession::boot(image, None).unwrap();
+        assert!(!base.attach_renderer(Renderer::with_expansion_pak().unwrap()));
     }
 
     #[test]

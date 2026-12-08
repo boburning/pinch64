@@ -10,8 +10,8 @@
 //! that draws through the RDP stops with the core's explicit unsupported exit.
 
 use pinch64_core::{
-    AudioBatch, CartridgeImage, CartridgeImageError, ControllerState, ExecutionExit, Ipl3BootError,
-    Machine, Snapshot,
+    AudioBatch, CartridgeImage, CartridgeImageError, ControllerState, ExecutionExit,
+    ExpansionPakError, Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine, Snapshot,
 };
 
 #[cfg(feature = "rdp")]
@@ -31,6 +31,8 @@ pub const CARTRIDGE_FIELD_BUDGET: u64 = 2_000_000;
 pub enum CartridgeLoadError {
     Image(CartridgeImageError),
     Boot(Ipl3BootError),
+    ExpansionPak(ExpansionPakError),
+    IsViewer(IsViewerAttachError),
 }
 
 impl std::fmt::Display for CartridgeLoadError {
@@ -38,8 +40,20 @@ impl std::fmt::Display for CartridgeLoadError {
         match self {
             Self::Image(error) => write!(formatter, "cartridge image: {error}"),
             Self::Boot(error) => write!(formatter, "cartridge boot: {error}"),
+            Self::ExpansionPak(error) => write!(formatter, "Expansion Pak: {error}"),
+            Self::IsViewer(error) => write!(formatter, "IS-Viewer: {error}"),
         }
     }
+}
+
+/// Console hardware chosen at launch, beyond what the cartridge declares.
+/// A reset keeps the same choices.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LaunchHardware {
+    /// Four 2 MiB RDRAM devices (8 MiB) instead of two.
+    pub expansion_pak: bool,
+    /// An IS-Viewer 64 development board whose text the host drains.
+    pub is_viewer: bool,
 }
 
 impl std::error::Error for CartridgeLoadError {}
@@ -113,6 +127,7 @@ impl std::error::Error for RestoreError {}
 pub struct CartridgeSession {
     image: Vec<u8>,
     cartridge_sha256: [u8; 32],
+    hardware: LaunchHardware,
     machine: Machine,
     halted: Option<Halt>,
     #[cfg(feature = "rdp")]
@@ -123,14 +138,24 @@ impl CartridgeSession {
     /// Authenticate and cold-boot `image`. `save` restores committed bytes for the
     /// save board the image declares, and must match its capacity exactly.
     pub fn boot(image: Vec<u8>, save: Option<Box<[u8]>>) -> Result<Self, CartridgeLoadError> {
+        Self::boot_with_hardware(image, save, LaunchHardware::default())
+    }
+
+    /// [`Self::boot`] with additional console hardware.
+    pub fn boot_with_hardware(
+        image: Vec<u8>,
+        save: Option<Box<[u8]>>,
+        hardware: LaunchHardware,
+    ) -> Result<Self, CartridgeLoadError> {
         let cartridge =
             CartridgeImage::from_bytes(image.clone()).map_err(CartridgeLoadError::Image)?;
         // The identity covers the normalized bytes, so byte-swapped dumps match.
         let cartridge_sha256 = cartridge.sha256();
-        let machine = Self::start(cartridge, save)?;
+        let machine = Self::start(cartridge, save, hardware)?;
         Ok(Self {
             image,
             cartridge_sha256,
+            hardware,
             machine,
             halted: None,
             #[cfg(feature = "rdp")]
@@ -141,12 +166,24 @@ impl CartridgeSession {
     fn start(
         cartridge: CartridgeImage,
         save: Option<Box<[u8]>>,
+        hardware: LaunchHardware,
     ) -> Result<Machine, CartridgeLoadError> {
-        match save {
+        let mut machine = match save {
             Some(contents) => Machine::start_cartridge_ipl3_with_save(cartridge, contents),
             None => Machine::start_cartridge_ipl3(cartridge),
         }
-        .map_err(CartridgeLoadError::Boot)
+        .map_err(CartridgeLoadError::Boot)?;
+        if hardware.expansion_pak {
+            machine
+                .install_expansion_pak()
+                .map_err(CartridgeLoadError::ExpansionPak)?;
+        }
+        if hardware.is_viewer {
+            machine
+                .attach_is_viewer()
+                .map_err(CartridgeLoadError::IsViewer)?;
+        }
+        Ok(machine)
     }
 
     /// Cold-boot the same image again, keeping the committed save bytes, as a
@@ -157,7 +194,8 @@ impl CartridgeSession {
         let save = self.save().map(Box::from);
         // The image booted once with this save layout, so it boots again.
         let cartridge = CartridgeImage::from_bytes(self.image.clone()).expect("a loaded image");
-        self.machine = Self::start(cartridge, save).expect("a booted image boots again");
+        self.machine =
+            Self::start(cartridge, save, self.hardware).expect("a booted image boots again");
         self.halted = None;
         #[cfg(feature = "rdp")]
         if let Some(renderer) = self.renderer.as_mut() {
@@ -266,6 +304,16 @@ impl CartridgeSession {
         self.machine.take_audio()
     }
 
+    /// Drain the IS-Viewer text sent so far. Empty without the board.
+    pub fn take_is_viewer_output(&mut self) -> IsViewerOutput {
+        self.machine.take_is_viewer_output()
+    }
+
+    /// The console hardware chosen at boot.
+    pub fn hardware(&self) -> LaunchHardware {
+        self.hardware
+    }
+
     /// Committed bytes of the cartridge's save board, for the adapter to store.
     /// `None` when the image declares no supported save.
     pub fn save(&self) -> Option<&[u8]> {
@@ -319,9 +367,18 @@ impl CartridgeSession {
 impl CartridgeSession {
     /// Attach a renderer before the guest first uses the RDP. Submissions then
     /// wait for its RDRAM effects, and each field start is scanned out. Returns
-    /// `false`, dropping the renderer, if one is attached or the RDP is in use.
+    /// `false`, dropping the renderer, if one is attached, the RDP is in use, or
+    /// its RDRAM size does not match the session's Expansion Pak choice.
     pub fn attach_renderer(&mut self, renderer: Renderer) -> bool {
-        if self.renderer.is_some() || !self.machine.set_rdp_output(pinch64_core::RdpOutput::Host) {
+        let rdram_bytes = if self.hardware.expansion_pak {
+            pinch64_rdp::RDRAM_EXPANDED_BYTES
+        } else {
+            pinch64_rdp::RDRAM_BASE_BYTES
+        };
+        if self.renderer.is_some()
+            || renderer.rdram_bytes() != rdram_bytes
+            || !self.machine.set_rdp_output(pinch64_core::RdpOutput::Host)
+        {
             return false;
         }
         self.renderer = Some(renderer);

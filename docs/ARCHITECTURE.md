@@ -1059,7 +1059,17 @@ remain outside this reference model.
 The base profile stops outside the installed window. It has its own
 cartridge devices, and the M1 loader explicitly attaches its diagnostic
 devices to the same RAM capacity. This test setup assumes RDRAM is
-available and leaves initialization and the Expansion Pak to later slices.
+available and leaves initialization to later slices.
+
+A cold cartridge launch may install the Expansion Pak before the first
+retired instruction. The RI chain then has four 2 MiB devices instead of
+two, all with the same device type, manufacturer and reset state, and RAM
+grows to 8 MiB. Guest boot code discovers, numbers and enables the extra
+devices through the same broadcast and per-device registers; the core does
+not pre-map them. This follows the [pinned ares four-device chain](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/rdram.cpp).
+The production libdragon IPL3 reports 8 MiB at DMEM 0 on this chain.
+Hosts choose it per session (`LaunchHardware` in `pinch64-host`), and a
+renderer must use the matching 8 MiB RDRAM size.
 See [RDRAM revision 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944).
 
 The cartridge profile exposes the digital RDRAM interface controls at
@@ -1699,7 +1709,9 @@ RefRow in chain order as BE u32 values. Nonzero RasInterval state adds
 `RIRA`, a zero byte, and the two BE u32 RasInterval values in chain order.
 Nonzero RI_REFRESH adds `RIRF`, a zero byte and the BE u32 register value.
 The cold chip-address map adds `RIDM` and a zero byte. The map derives
-from the saved RI and chip registers.
+from the saved RI and chip registers. An installed Expansion Pak adds
+`RIXP` and a zero byte; its chip fields follow the two base devices in
+chain order, and RAM is 8 MiB.
 If the DPC differs from reset or uses `RdpOutput::Host`, `DPCS` and a zero
 byte precede DPC_START, DPC_END, DPC_CURRENT and the running transfer's end
 (BE u32 each). A flags byte follows with START_PENDING, END_PENDING, XBUS,

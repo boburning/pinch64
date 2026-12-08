@@ -311,6 +311,18 @@ cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \
   --instruction-budget 4000000000 --is-viewer --until-output "Finished in"
 ```
 
+`cartridge run` boots the image as a normal session, the same driver the
+desktop and libretro adapters use. It services guest exceptions and, with
+`--renderer` in a build with the `rdp` feature, renders RDP submissions on
+a Vulkan device (lavapipe works). `--fields N` bounds the field requests.
+`--expansion-pak` and `--is-viewer` choose launch hardware, and
+`--until-output TEXT` stops once the IS-Viewer text contains `TEXT`.
+
+```sh
+cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run ROM.z64 \
+  --fields 6000 --expansion-pak --is-viewer --renderer --until-output "Finished in"
+```
+
 The native test `production_ipl3_loads_and_executes_a_big_endian_mips_elf`
 uses the pinned production IPL3 with an authored single-segment ELF.
 The ELF entry differs from both the cartridge header entry and the start

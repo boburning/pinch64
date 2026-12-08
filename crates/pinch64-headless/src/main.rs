@@ -43,6 +43,13 @@ enum CartridgeAction {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
     },
+    /// Boot a cartridge as a normal session and run it field by field.
+    ///
+    /// Guest exceptions and, with `--renderer`, RDP submissions are serviced
+    /// as in the desktop and libretro adapters. Exit 0 when every requested
+    /// field ran without a halt or, with `--until-output`, only when the
+    /// text appears. A halt or a missing text exits 1.
+    Run(RunArgs),
     /// Authenticate and execute a bounded cold IPL3 diagnostic.
     ///
     /// With a stop PC, exit 0 only when that PC is reached. Without a stop
@@ -66,6 +73,9 @@ enum CartridgeAction {
         /// Attach an IS-Viewer 64 board and report the text the guest sends.
         #[arg(long)]
         is_viewer: bool,
+        /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
+        #[arg(long)]
+        expansion_pak: bool,
         /// Stop successfully once the IS-Viewer text contains this string.
         ///
         /// Checked between slices of at most 1,000,000 instructions, so
@@ -78,6 +88,31 @@ enum CartridgeAction {
         )]
         until_output: Option<String>,
     },
+}
+
+#[derive(clap::Args)]
+struct RunArgs {
+    /// A raw z64, v64 or n64 image.
+    image: PathBuf,
+    /// Maximum field requests. A request ends at a VI field start or after
+    /// the session's per-request retirement limit while the VI is blank.
+    #[arg(long, value_name = "N")]
+    fields: u64,
+    /// Install the Expansion Pak (four 2 MiB RDRAM devices, 8 MiB).
+    #[arg(long)]
+    expansion_pak: bool,
+    /// Attach an IS-Viewer 64 board and report the text the guest sends.
+    #[arg(long)]
+    is_viewer: bool,
+    /// Stop successfully once the IS-Viewer text contains this string.
+    #[arg(long, value_name = "TEXT", requires = "is_viewer")]
+    until_output: Option<String>,
+    /// Render RDP submissions on a Vulkan device (needs the `rdp` feature).
+    #[arg(long)]
+    renderer: bool,
+    /// Output encoding.
+    #[arg(long, value_enum, default_value_t = Format::Text)]
+    format: Format,
 }
 
 #[derive(Subcommand)]
@@ -131,6 +166,7 @@ fn main() -> ExitCode {
         }) => run_cases(manifests, format, instruction_budget, trace_budget, skip),
         Some(Command::Cartridge { action }) => {
             let result = match action {
+                CartridgeAction::Run(args) => run_cartridge(args),
                 CartridgeAction::Inspect { image } => {
                     inspect_cartridge(&image).map(|()| ExitCode::SUCCESS)
                 }
@@ -141,6 +177,7 @@ fn main() -> ExitCode {
                     format,
                     engine,
                     is_viewer,
+                    expansion_pak,
                     until_output,
                 } => boot_cartridge(
                     &image,
@@ -151,7 +188,10 @@ fn main() -> ExitCode {
                     },
                     format,
                     engine,
-                    is_viewer,
+                    BootBoard {
+                        is_viewer,
+                        expansion_pak,
+                    },
                 ),
             };
             match result {
@@ -209,6 +249,11 @@ struct BootLimits {
     until_output: Option<String>,
 }
 
+struct BootBoard {
+    is_viewer: bool,
+    expansion_pak: bool,
+}
+
 const OUTPUT_CHECK_SLICE: u64 = 1_000_000;
 
 fn boot_cartridge(
@@ -216,12 +261,21 @@ fn boot_cartridge(
     limits: BootLimits,
     format: Format,
     engine: BootEngine,
-    is_viewer: bool,
+    board: BootBoard,
 ) -> Result<ExitCode, String> {
+    let BootBoard {
+        is_viewer,
+        expansion_pak,
+    } = board;
     let image = read_cartridge(path)?;
     let cartridge_sha256 = result::lower_hex(&image.sha256());
     let mut machine = Machine::start_cartridge_ipl3(image)
         .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    if expansion_pak {
+        machine
+            .install_expansion_pak()
+            .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
+    }
     if is_viewer {
         machine
             .attach_is_viewer()
@@ -345,6 +399,140 @@ fn boot_cartridge(
     } else {
         ExitCode::FAILURE
     })
+}
+
+fn run_cartridge(args: RunArgs) -> Result<ExitCode, String> {
+    use pinch64_host::{CartridgeField, CartridgeSession, LaunchHardware};
+    let bytes = case::read_bounded(
+        &args.image,
+        CARTRIDGE_ROM_MAX_BYTES as u64,
+        "cartridge image",
+    )
+    .map_err(|error| error.to_string())?;
+    let hardware = LaunchHardware {
+        expansion_pak: args.expansion_pak,
+        is_viewer: args.is_viewer,
+    };
+    let mut session = CartridgeSession::boot_with_hardware(bytes, None, hardware)
+        .map_err(|error| format!("{}: {error}", args.image.display()))?;
+    if args.renderer {
+        attach_renderer(&mut session, args.expansion_pak)?;
+    }
+    let mut output = IsViewerOutput::default();
+    let mut found_output = false;
+    let (mut requests, mut fields) = (0u64, 0u64);
+    let mut halt = None;
+    while requests < args.fields {
+        let field = session.run_field(pinch64_core::ControllerState::default());
+        requests += 1;
+        let drained = session.take_is_viewer_output();
+        let overlap = match &args.until_output {
+            Some(text) => output
+                .bytes
+                .len()
+                .saturating_sub(text.len().saturating_sub(1)),
+            None => output.bytes.len(),
+        };
+        output.bytes.extend_from_slice(&drained.bytes);
+        output.dropped += drained.dropped;
+        if let Some(text) = &args.until_output {
+            found_output = contains_bytes(&output.bytes[overlap..], text.as_bytes());
+        }
+        match field {
+            CartridgeField::Field => fields += 1,
+            CartridgeField::NoField => {}
+            CartridgeField::Halted(reason) => {
+                halt = Some(format!("{reason:?}"));
+                break;
+            }
+        }
+        if found_output {
+            break;
+        }
+    }
+    let machine = session.machine();
+    let cpu = machine.observe_cpu();
+    let pc = result::hex64(cpu.pc.0);
+    let retired = cpu.time.retired();
+    let state_digest = result::lower_hex(&machine.state_digest());
+    let cartridge_sha256 = result::lower_hex(&session.cartridge_sha256());
+    match args.format {
+        Format::Text => {
+            println!("Cartridge SHA-256 {cartridge_sha256}");
+            println!("Requests {requests}");
+            println!("Fields {fields}");
+            println!("PC {pc}");
+            println!("Retired {retired}");
+            println!("Halt {}", halt.as_deref().unwrap_or("none"));
+            println!("State digest {state_digest}");
+            if args.is_viewer {
+                println!("IS-Viewer bytes {}", output.bytes.len());
+                println!("IS-Viewer dropped {}", output.dropped);
+                if args.until_output.is_some() {
+                    println!("Output found {found_output}");
+                }
+                println!("--- IS-Viewer output ---");
+                print!("{}", String::from_utf8_lossy(&output.bytes));
+            }
+        }
+        Format::Json => {
+            let mut json = serde_json::json!({
+                "cartridge_sha256": cartridge_sha256,
+                "requests": requests,
+                "fields": fields,
+                "pc": pc,
+                "retired": retired,
+                "halt": halt,
+                "state_digest": state_digest,
+            });
+            if args.is_viewer {
+                json["is_viewer"] = serde_json::json!({
+                    "output": String::from_utf8_lossy(&output.bytes),
+                    "bytes": output.bytes.len(),
+                    "dropped": output.dropped,
+                });
+                if args.until_output.is_some() {
+                    json["is_viewer"]["output_found"] = found_output.into();
+                }
+            }
+            println!("{json}");
+        }
+    }
+    let completed = if args.until_output.is_some() {
+        found_output
+    } else {
+        halt.is_none()
+    };
+    Ok(if completed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+#[cfg(feature = "rdp")]
+fn attach_renderer(
+    session: &mut pinch64_host::CartridgeSession,
+    expansion_pak: bool,
+) -> Result<(), String> {
+    let renderer = if expansion_pak {
+        pinch64_host::Renderer::with_expansion_pak()
+    } else {
+        pinch64_host::Renderer::new()
+    }
+    .map_err(|error| format!("renderer: {error}"))?;
+    if session.attach_renderer(renderer) {
+        Ok(())
+    } else {
+        Err(String::from("renderer: the session did not accept it"))
+    }
+}
+
+#[cfg(not(feature = "rdp"))]
+fn attach_renderer(_: &mut pinch64_host::CartridgeSession, _: bool) -> Result<(), String> {
+    Err(String::from(
+        "--renderer needs a build with the `rdp` feature",
+    ))
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
