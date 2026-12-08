@@ -942,24 +942,34 @@ integration only if measured audio or graphics microcode needs more throughput
 than the Pinch64 path provides. Then it compares a Pinch64 compiled RSP path with
 a patched Lightning backend.
 
-A disposable out-of-tree spike on December 8, 2026 used the same pinned commit,
-which was still the upstream head. It ran on Linux x86-64 with the Release
-CMake configuration and `PARALLEL_RSP_DEBUG_JIT=OFF`. A local patch of about 40
-lines added `CPUState::budget` and a `MODE_BUDGET` return. Before each
-instruction, `jit_region` flushes the register cache and checks the budget. At
-zero it returns with PC at the next instruction. A pending branch is stored in
-`has_delay_slot` and `branch_target`, which is the existing block-end handoff.
+An out-of-tree spike on December 8, 2026 used the same pinned commit, which was
+still the upstream head. It ran on Linux x86-64 with GCC/G++ 13.3.0, CMake
+3.28.3, GNU binutils 2.42 and glibc 2.39, the Release CMake configuration and
+`PARALLEL_RSP_DEBUG_JIT=OFF`. A local patch of about 40 lines added
+`CPUState::budget` and a `MODE_BUDGET` return. Before each instruction,
+`jit_region` flushes the register cache and checks the budget. At zero it
+returns with PC at the next instruction to execute, which has not run. A pending
+branch is stored in `has_delay_slot` and `branch_target`, which is the existing
+block-end handoff. The patch and probe are kept on
+[M3-01](https://github.com/boburning/pinch64/issues/32#issuecomment-7527896984)
+(`budget.patch` SHA-256
+`58e5aa4cacbdf444f14cf54f30bd3ccfc9689ab01f5a38d69f97c53b5b17b1aa`, `probe.cpp`
+SHA-256 `56e808a0381ebcf9708f54cd4bad1ea06d020e690a29242b146a17a610a5feca`).
+Its default budget never resets, so an integration must set it on every entry.
 
 | Contract | Spike result |
 | --- | --- |
 | Bounded execution | A two-word infinite loop returned after exactly 1,000 instructions. |
-| Pending delay slot | A 49-instruction program with taken and untaken branches, a `JR` and `BREAK` ran with every budget from 1 to 50. Thirty stops fell inside a delay slot. Every run matched the unbudgeted final state and retired count. |
+| Pending delay slot | A scalar 14-instruction program that retires 49 instructions, with taken and untaken branches, a `JR` and `BREAK`, ran with every budget from 1 to 50. Thirty stops fell inside a delay slot. Every run matched the unbudgeted final state and retired count. |
 | Restore | At every stop, the probe saved PC, delay-slot state, scalar and CP2 registers, divider latches, DMEM, IMEM and CP0 values. It then restored them into a new CPU without native code or host pointers and continued. All runs matched. |
-| DMA and status | `RSP_MFC0` and `RSP_MTC0` can already return an exit mode. An adapter could route them to Pinch64's SP register model. This was not built, and the upstream semaphore read-and-set remains disabled. |
-| Cost | A three-instruction scalar loop of 50,331,650 instructions ran at about 1,030 million instructions per second unpatched and about 340 with the check. Pinch64's release interpreter ran the same loop at about 96 through `run_rsp`. |
+| DMA and status | `RSP_MFC0` and `RSP_MTC0` can return an exit mode, but today only an RD_LEN write (DMA read) and status writes that halt or raise an interrupt exit. Other CP0 writes and all reads complete in place against external register storage, and standalone DMA writes do nothing. Ordered DMA phases and register effects would need more patching or callbacks. None of this was built, and the upstream semaphore read-and-set remains disabled. |
+| Cost | A three-instruction scalar loop of 50,331,650 instructions ran at about 1,030 million instructions per second unpatched and about 340 with the check. Pinch64's release interpreter ran the same loop at about 96 to 136 through `run_rsp(1_000_000)` in an uncommitted test, across six runs. |
 
 The timing is one tight scalar loop on a shared cloud host, not a workload.
-Vector-heavy microcode was not timed. A cheaper check, such as a reserved budget
+The committed probe leaves CP2 state at zero and has no CP0 exits. A separate
+review probe also passed every budget with back-to-back branches, a local branch
+into a jump's delay slot, nonzero vector and divider state, and an RD_LEN exit
+inside a delay slot. Vector-heavy microcode was not timed. A cheaper check, such as a reserved budget
 register or per-segment checks with a stepping fallback, was not built. CP2
 flags and accumulators use paraLLEl-RSP's host SIMD layout. Pinch64 would still
 convert them to canonical state. Integration would also add a maintained fork,
