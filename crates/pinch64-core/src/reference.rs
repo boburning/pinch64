@@ -133,6 +133,9 @@ impl Machine {
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref()) {
             pi.advance(time, &mut self.ram, cartridge, self.cartridge_save.as_mut());
         }
+        if let Some(rsp) = &mut self.rsp {
+            rsp.advance_dma(&mut self.ram);
+        }
         Ok(())
     }
 

@@ -26,6 +26,7 @@ mod ri;
 mod rsp;
 mod rsp_divider;
 mod rsp_vector;
+mod sp_dma;
 mod sp_memory;
 mod tlb;
 

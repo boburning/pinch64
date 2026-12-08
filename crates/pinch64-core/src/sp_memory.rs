@@ -65,6 +65,11 @@ impl SpLocalMemory {
         }
     }
 
+    pub(crate) fn dma_beat(&mut self, address: u16) -> &mut [u8] {
+        let offset = usize::from(address);
+        &mut self.0[offset..offset + 8]
+    }
+
     pub(crate) fn bytes(&self) -> &[u8] {
         self.0.as_slice()
     }
