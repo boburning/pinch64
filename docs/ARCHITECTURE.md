@@ -220,6 +220,11 @@ their instruction width. The word operations retain the reference guard
 for sign-extended inputs. See NEC VR4300 U10504EJ7V0UM00 §6.4.15 and
 the individual instruction definitions.
 
+SLTI and SLTIU sign-extend the 16-bit immediate before comparing the full
+GPR, using signed and unsigned ordering respectively. XORI zero-extends
+its immediate and preserves the source's upper 48 bits. See NEC VR4300
+U10504EJ7V0UM00 pp. 506–507 and 543.
+
 SYSCALL, BREAK and taken integer conditional traps deliver Cause.Sys,
 Cause.Bp or Cause.Tr through the same general vector. False trap
 conditions retire normally, including comparisons that use a

@@ -156,8 +156,11 @@ impl Machine {
                 let word = word_operand(base).ok_or(unsupported)?;
                 sign_extend_word(word.wrapping_add_signed(i32::from(immediate as i16)))
             }
+            0x0a => u64::from((base as i64) < signed),
+            0x0b => u64::from(base < signed as u64),
             0x0c => base & u64::from(immediate),
             0x0d => base | u64::from(immediate),
+            0x0e => base ^ u64::from(immediate),
             0x0f if rs == 0 => sign_extend_word(u32::from(immediate) << 16),
             0x10 => return self.cop0_instruction(instruction, rt, unsupported),
             0x14 => return self.conditional_branch(base == target, true, signed, unsupported),
