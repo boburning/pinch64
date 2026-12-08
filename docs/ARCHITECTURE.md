@@ -504,6 +504,11 @@ low-precision operands and clears VCO and VCE. VCR uses one's-complement
 limits, sets both VCC halves, and clears VCO and VCE. All three write
 the selected lane to the destination and the low accumulator.
 
+VMOV routes the source into the low accumulator and copies one lane from
+that routed value into the destination. The low three bits of the encoded
+source-register field select the destination lane. VNOP retires without
+changing vector state.
+
 LBV/LSV/LLV/LDV and SBV/SSV/SLV/SDV move one, two, four or eight
 sequential DMEM bytes. Their signed displacement is scaled by the
 transfer width. Bytes wrap within DMEM. A load stops at the end of the

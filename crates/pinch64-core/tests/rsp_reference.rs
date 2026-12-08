@@ -884,6 +884,135 @@ fn vector_logic_routes_elements_and_restores_the_accumulator() {
 }
 
 #[test]
+fn vector_move_writes_one_lane_and_vnop_preserves_vector_state() {
+    // SGI RSP Programmer's Guide pp. 75–76 and pinned nemu64-test
+    // VMOV register/element combinations and VNOP expectations.
+    let source = [
+        0x1010, 0x2121, 0x3232, 0x4343, 0x5454, 0x6565, 0x7676, 0x8000,
+    ];
+    let initial = [
+        0xaaaa, 0xbbbb, 0xcccc, 0xdddd, 0xeeee, 0xffff, 0x1111, 0x2222,
+    ];
+    for (element, destination, lane_field, selected, accumulator) in [
+        (
+            2,
+            2,
+            29,
+            [
+                0xaaaau16, 0xbbbb, 0xcccc, 0xdddd, 0xeeee, 0x5454, 0x1111, 0x2222,
+            ],
+            [
+                0x1010u16, 0x1010, 0x3232, 0x3232, 0x5454, 0x5454, 0x7676, 0x7676,
+            ],
+        ),
+        (
+            15,
+            1,
+            16,
+            [
+                0x8000, 0x2121, 0x3232, 0x4343, 0x5454, 0x6565, 0x7676, 0x8000,
+            ],
+            [0x8000; 8],
+        ),
+        (
+            5,
+            2,
+            31,
+            [
+                0xaaaa, 0xbbbb, 0xcccc, 0xdddd, 0xeeee, 0xffff, 0x1111, 0x6565,
+            ],
+            [
+                0x2121, 0x2121, 0x2121, 0x2121, 0x6565, 0x6565, 0x6565, 0x6565,
+            ],
+        ),
+    ] {
+        let mut words = Vec::new();
+        for (register, values) in [(1, source), (2, initial)] {
+            for (lane, value) in values.into_iter().enumerate() {
+                words.extend([0x3401_0000 | value, mtc2(1, register, 2 * lane as u32)]);
+            }
+        }
+        words.extend([
+            vector_op(0, 8, 7, 1, 1), // seed nonzero upper accumulator slices
+            0x3401_81a5,
+            0x48c1_0000, // VCO
+            0x3401_8103,
+            0x48c1_0800, // VCC
+            0x3401_00fe,
+            0x48c1_1000, // VCE
+            vector_op(0x33, element, destination, lane_field, 1),
+        ]);
+        let checkpoint = words.len() as u64;
+        words.extend([
+            vector_op(0x37, 14, destination, 31, 1), // VNOP ignores the operand fields
+            vector_op(0x1d, 10, 3, 0, 0),
+            0xe800_2000 | (destination << 16), // sqv vd, 0(zero)
+            0xe803_2001,                       // sqv low accumulator, $10(zero)
+            0x4844_0000,                       // cfc2 r4, VCO
+            0x4845_0800,                       // cfc2 r5, VCC
+            0x4846_1000,                       // cfc2 r6, VCE
+            0xac04_0020,
+            0xac05_0024,
+            0xac06_0028,
+            vector_op(0x1d, 8, 3, 0, 0),
+            mfc2(7, 3, 14),
+            0xac07_002c,
+            vector_op(0x1d, 9, 3, 0, 0),
+            mfc2(7, 3, 14),
+            0xac07_0030,
+            0x0000_000d,
+        ]);
+        let registers: [u8; 13] = std::array::from_fn(|i| 4 + i as u8 + u8::from(i >= 11));
+        let readback: [u32; 13] =
+            std::array::from_fn(|i| 0x8de0_0000 | (u32::from(registers[i]) << 16) | (i as u32 * 4));
+        let mut machine = load_with_readback(&words, &readback);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(checkpoint),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: checkpoint
+            })
+        );
+        let snapshot = machine.snapshot();
+        for attempt in 0..2 {
+            if attempt == 1 {
+                machine = Machine::new(VirtualAddress(0));
+                machine.restore(&snapshot);
+            }
+            assert_eq!(
+                machine.run_rsp(17),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: 17
+                })
+            );
+            run_cpu(&mut machine, ENTRY + 0x50 + 4 * readback.len() as u64);
+            let cpu = machine.observe_cpu();
+            for (vector, lanes) in [selected, accumulator].into_iter().enumerate() {
+                for (pair, [hi, lo]) in lanes.as_chunks::<2>().0.iter().enumerate() {
+                    let word = (u32::from(*hi) << 16) | u32::from(*lo);
+                    assert_eq!(
+                        cpu.register(registers[4 * vector + pair]),
+                        Some(word as i32 as i64 as u64),
+                        "element {element}, vector {vector}, pair {pair}"
+                    );
+                }
+            }
+            for (i, word) in [0xffff_81a5u32, 0xffff_8103, 0xfe, 0xffff_ffff, 0xffff_eff0]
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(
+                    cpu.register(registers[8 + i]),
+                    Some(word as i32 as i64 as u64)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn unqualified_cop2_encodings_preserve_vector_state_and_the_pending_slot() {
     for word in [
         vector_op(0x0f, 0, 1, 1, 1), // VMADH

@@ -146,6 +146,18 @@ impl VectorUnit {
                 self.accumulator[2] = result;
                 result
             }
+            0x33 => {
+                let source = &self.registers[vt];
+                let routed: [u8; 16] = std::array::from_fn(|byte| {
+                    source[2 * Self::source_lane(element, byte / 2) + byte % 2]
+                });
+                let byte = 2 * (vs & 7);
+                let mut result = self.registers[vd];
+                result[byte..byte + 2].copy_from_slice(&routed[byte..byte + 2]);
+                self.accumulator[2] = routed;
+                result
+            }
+            0x37 => return true,
             _ => return false,
         };
         self.registers[vd] = value;
