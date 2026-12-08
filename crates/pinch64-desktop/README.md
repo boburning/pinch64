@@ -52,7 +52,8 @@ Fields are counted from 0, and `#` starts a comment.
 A recording starts with two identity lines: `program SHA256` (the loaded
 program) and `start fresh` or `start state SHA256 FIELD` (the state file
 restored before field `FIELD`; the SHA-256 is of the state envelope, so a
-libretro state and the same desktop state file match). A replay refuses a script
+libretro state and the same desktop state file match); cartridges use
+`start boot` lines, [below](#cartridges). A replay refuses a script
 whose identity lines name another program or start; hand-written scripts may
 omit them. A recording ends with `end FIELD`, the first field it does not
 cover, and a replay stops there rather than holding the last input into fields
@@ -96,12 +97,16 @@ field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 [Replay and restore](#replay-and-restore-m1-05), with one field per request
 (blank and halted requests included). A recording's `program` line is the
 cartridge's canonical SHA-256, so it replays from any dump byte order. Its
-start is the save file read at boot: `start save SHA256` (that file's bytes),
-or `start fresh` when there was none. A run with `--save` replaces the file as
+start is the save file read at boot: `start boot save SHA256` (that file's
+bytes), or `start boot` when there was none. A save file that holds a blank
+board still counts as a save file. Cartridge and direct-load starts never
+match, so neither mode replays the other's recordings, even for the same file. A run with `--save` replaces the file as
 the guest saves, so to replay a recording again, put the starting save file
 back first; a replay with another save is refused. The trace's scanout is the
-renderer's image at each field start, so it is `-` without `--features rdp`,
-and traces compare only between runs with the same renderer and device.
+renderer's image at each field start, so it is `-` without `--features rdp` or
+a usable Vulkan device. Traces compare only between runs with the same
+renderer and device: the renderer writes RDRAM, which the state digest covers,
+and without one a guest that draws stops.
 F1 and F7 end the recording and the trace, as for the diagnostic. `--state`,
 `--restore` and `--save-state-at` do not apply to cartridges yet: cartridge
 states exist only in memory.

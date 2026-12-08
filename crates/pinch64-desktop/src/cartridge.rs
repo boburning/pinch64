@@ -13,7 +13,7 @@
 //! `--input`, `--record` and `--trace` work as for the diagnostic, with one
 //! field per request. A recording names the cartridge by its canonical
 //! SHA-256, so it replays on any dump byte order, and its start by the save
-//! file read at boot: `start save SHA256`, or `start fresh` without one.
+//! file read at boot: `start boot save SHA256`, or `start boot` without one.
 
 use crate::{
     Options, Pacer, Reported, Sound, VIEW, input, load_script, script, timeline_left, write_state,
@@ -83,11 +83,8 @@ pub fn run(options: &Options) -> Result<(), String> {
         .collect();
     // Boot refuses a save file for an image without a save board, so an
     // existing file is always the board's starting contents.
-    let start = match &existing {
-        Some(bytes) => script::Start::Save {
-            sha256: host::sha256_hex(bytes),
-        },
-        None => script::Start::Fresh,
+    let start = script::Start::Boot {
+        save: existing.as_deref().map(host::sha256_hex),
     };
     let script = options
         .input
@@ -321,9 +318,12 @@ pub fn run(options: &Options) -> Result<(), String> {
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     if options.screenshot.is_some() && !screenshot_taken {
-        eprintln!(
+        let note = if run == 0 {
+            "no field was run: no screenshot was taken"
+        } else {
             "no screenshot was taken: the run ended before --frames fields or the end of a replayed recording"
-        );
+        };
+        eprintln!("{note}");
     }
     Ok(())
 }
