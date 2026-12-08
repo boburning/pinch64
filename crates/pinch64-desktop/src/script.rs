@@ -6,26 +6,107 @@
 //! field index: each line `FIELD BUTTONS X Y` holds that state from that field
 //! on. `BUTTONS` is `0x`-prefixed hexadecimal; `X` and `Y` are signed stick
 //! bytes. `#` starts a comment. Field indices must increase strictly.
-//! Recording writes the same format, one line per change.
+//!
+//! Two optional lines, before the first change, say what the sequence applies
+//! to, and a replay checks them: `program SHA256` names the loaded program, and
+//! `start fresh` or `start state SHA256 FIELD` the starting point (a fresh
+//! direct load at field 0, or a state file restored before field `FIELD`).
+//! An optional last line `end FIELD` says that the sequence covers only the
+//! fields before `FIELD`; a replay stops there instead of holding the last
+//! state into fields that were never recorded. Recording writes the identity
+//! lines, one line per change, and the end.
 
 use pinch64_core::ControllerState;
 use std::fmt::Write as _;
 
+/// Where a sequence starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// A fresh direct load, at field 0.
+    Fresh,
+    /// The state file with this SHA-256, restored before this field.
+    State { sha256: String, field: u64 },
+}
+
+impl Start {
+    pub fn field(&self) -> u64 {
+        match self {
+            Self::Fresh => 0,
+            Self::State { field, .. } => *field,
+        }
+    }
+}
+
+impl std::fmt::Display for Start {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Fresh => write!(f, "start fresh"),
+            Self::State { sha256, field } => write!(f, "start state {sha256} {field}"),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Script {
+    program: Option<String>,
+    start: Option<Start>,
     changes: Vec<(u64, ControllerState)>,
+    end: Option<u64>,
+}
+
+fn sha256(text: &str) -> Option<String> {
+    (text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    .then(|| text.to_owned())
 }
 
 impl Script {
     pub fn parse(text: &str) -> Result<Self, String> {
+        let (mut program, mut start) = (None, None);
         let mut changes: Vec<(u64, ControllerState)> = Vec::new();
+        let mut end = None;
         for (index, raw) in text.lines().enumerate() {
             let line = raw.split('#').next().unwrap_or("").trim();
             if line.is_empty() {
                 continue;
             }
-            let bad = || format!("line {}: expected `FIELD 0xBUTTONS X Y`: {raw}", index + 1);
+            if end.is_some() {
+                return Err(format!("line {}: nothing may follow `end`", index + 1));
+            }
             let fields: Vec<&str> = line.split_whitespace().collect();
+            if let ["end", field] = fields[..] {
+                let field: u64 = field
+                    .parse()
+                    .map_err(|_| format!("line {}: malformed end line: {raw}", index + 1))?;
+                if changes.last().is_some_and(|(last, _)| *last >= field) {
+                    return Err(format!("line {}: the end precedes a change", index + 1));
+                }
+                end = Some(field);
+                continue;
+            }
+            if matches!(fields.first(), Some(&("program" | "start"))) {
+                let bad = || format!("line {}: malformed identity line: {raw}", index + 1);
+                if !changes.is_empty() {
+                    return Err(format!("line {}: identity lines come first", index + 1));
+                }
+                match fields[..] {
+                    ["program", id] if program.is_none() => {
+                        program = Some(sha256(id).ok_or_else(bad)?);
+                    }
+                    ["start", "fresh"] if start.is_none() => start = Some(Start::Fresh),
+                    ["start", "state", id, field] if start.is_none() => {
+                        start = Some(Start::State {
+                            sha256: sha256(id).ok_or_else(bad)?,
+                            field: field.parse().map_err(|_| bad())?,
+                        });
+                    }
+                    _ => return Err(bad()),
+                }
+                continue;
+            }
+            let bad = || format!("line {}: expected `FIELD 0xBUTTONS X Y`: {raw}", index + 1);
             let [field, buttons, x, y] = fields[..] else {
                 return Err(bad());
             };
@@ -47,7 +128,38 @@ impl Script {
             }
             changes.push((field, state));
         }
-        Ok(Self { changes })
+        if let (Some(end), Some(start)) = (end, &start)
+            && end < start.field()
+        {
+            return Err(format!("the end {end} precedes the start `{start}`"));
+        }
+        Ok(Self {
+            program,
+            start,
+            changes,
+            end,
+        })
+    }
+
+    /// The first field the sequence does not cover, if it says.
+    pub fn end(&self) -> Option<u64> {
+        self.end
+    }
+
+    /// Refuse to replay a sequence declared for another program or start.
+    pub fn check(&self, program: &str, start: &Start) -> Result<(), String> {
+        if self.program.as_deref().is_some_and(|id| id != program) {
+            return Err(format!(
+                "the input script is for program {}, not the loaded {program}",
+                self.program.as_deref().unwrap_or_default()
+            ));
+        }
+        match &self.start {
+            Some(declared) if declared != start => Err(format!(
+                "the input script declares `{declared}`, but this run is `{start}`"
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// The state held during `field`: the latest change at or before it, or
@@ -59,14 +171,21 @@ impl Script {
     }
 }
 
-/// Builds a script from the states actually used, one line per change.
-#[derive(Default)]
+/// Builds a script from the states actually used: the identity lines, then
+/// one line per change.
 pub struct Recorder {
     text: String,
     last: Option<ControllerState>,
 }
 
 impl Recorder {
+    pub fn new(program: &str, start: &Start) -> Self {
+        Self {
+            text: format!("program {program}\n{start}\n"),
+            last: None,
+        }
+    }
+
     pub fn record(&mut self, field: u64, state: ControllerState) {
         if self.last != Some(state) {
             let ControllerState { buttons, x, y } = state;
@@ -75,8 +194,10 @@ impl Recorder {
         }
     }
 
-    pub fn text(&self) -> &str {
-        &self.text
+    /// The script, covering the fields before `end`.
+    pub fn finish(mut self, end: u64) -> String {
+        let _ = writeln!(self.text, "end {end}");
+        self.text
     }
 }
 
@@ -122,14 +243,64 @@ mod tests {
             state(0x4021, -128, 127),
             state(0x4021, -128, 127),
         ];
-        let mut recorder = Recorder::default();
+        let program = "ab".repeat(32);
+        let mut recorder = Recorder::new(&program, &Start::Fresh);
         for (field, input) in used.iter().enumerate() {
             recorder.record(field as u64, *input);
         }
-        assert_eq!(recorder.text().lines().count(), 3);
-        let script = Script::parse(recorder.text()).unwrap();
+        let text = recorder.finish(used.len() as u64);
+        // Identity, three changes, and the end.
+        assert_eq!(text.lines().count(), 2 + 3 + 1);
+        let script = Script::parse(&text).unwrap();
         for (field, input) in used.iter().enumerate() {
             assert_eq!(script.state_at(field as u64), *input);
+        }
+        assert_eq!(script.end(), Some(5));
+        assert_eq!(script.check(&program, &Start::Fresh), Ok(()));
+    }
+
+    #[test]
+    fn a_sequence_replays_only_for_its_program_and_start() {
+        let (program, state) = ("ab".repeat(32), "cd".repeat(32));
+        let start = Start::State {
+            sha256: state.clone(),
+            field: 3,
+        };
+        let script = Script::parse(&format!(
+            "program {program}\nstart state {state} 3\n3 0x0 0 0\n"
+        ))
+        .unwrap();
+        assert_eq!(script.check(&program, &start), Ok(()));
+        assert!(script.check(&"00".repeat(32), &start).is_err());
+        assert!(script.check(&program, &Start::Fresh).is_err());
+        let later = Start::State {
+            sha256: state,
+            field: 4,
+        };
+        assert!(script.check(&program, &later).is_err());
+        // A recording stopped before its first field covers nothing.
+        let empty = Script::parse(&format!("start state {} 3\nend 3", "cd".repeat(32))).unwrap();
+        assert_eq!(empty.end(), Some(3));
+        // Without identity lines, a hand-written sequence is not checked.
+        assert_eq!(
+            Script::parse("0 0x0 0 0")
+                .unwrap()
+                .check(&program, &Start::Fresh),
+            Ok(())
+        );
+        for text in [
+            "program abc",
+            "start later",
+            "start fresh\nstart fresh",
+            "0 0x0 0 0\nstart fresh",
+            &format!("start state {program} x"),
+            "end x",
+            "end 2\n3 0x0 0 0",
+            "end 2\nend 3",
+            "2 0x0 0 0\nend 2",
+            &format!("start state {state} 3\nend 2", state = "cd".repeat(32)),
+        ] {
+            assert!(Script::parse(text).is_err(), "{text:?}");
         }
     }
 }

@@ -196,6 +196,60 @@ fn envelope(data: &[u8]) -> Result<&[u8], StateError> {
     Ok(&data[..STATE_HEADER + length])
 }
 
+/// Identity of saved state for replay scripts: the SHA-256 of its envelope,
+/// so a desktop state file and the same state padded by libretro match.
+pub fn state_sha256(data: &[u8]) -> Result<String, StateError> {
+    envelope(data).map(sha256_hex)
+}
+
+/// Lowercase hexadecimal SHA-256 of `bytes`, the identity replay scripts and
+/// traces use for programs and state files.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes).into())
+}
+
+fn hex(bytes: &[u8; 32]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// One line of a replay trace: what an adapter observed at the end of guest
+/// field `field`. Both adapters write this format, so traces compare as text.
+///
+/// `FIELD DIGEST VIDEO AUDIO`, where `DIGEST` is the core's canonical
+/// `state_digest`, `VIDEO` is `WxH:` and the SHA-256 of the XRGB8888 pixels
+/// of the field's new scanout (little-endian `u32`, row-major), or `-` when
+/// the field produced none (a frontend may still show an earlier frame),
+/// and `AUDIO` is `FRAMES:` and the SHA-256 of the guest PCM delivered during
+/// the field (interleaved little-endian `i16`, first halfword first), or `-`.
+pub fn trace_line(
+    field: u64,
+    digest: &[u8; 32],
+    video: Option<(u16, u16, &[u32])>,
+    pcm: &[[i16; 2]],
+) -> String {
+    let video = video.map_or_else(
+        || "-".to_owned(),
+        |(width, height, pixels)| {
+            let bytes: Vec<u8> = pixels
+                .iter()
+                .flat_map(|pixel| pixel.to_le_bytes())
+                .collect();
+            format!("{width}x{height}:{}", sha256_hex(&bytes))
+        },
+    );
+    let audio = if pcm.is_empty() {
+        "-".to_owned()
+    } else {
+        let bytes: Vec<u8> = pcm
+            .as_flattened()
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect();
+        format!("{}:{}", pcm.len(), sha256_hex(&bytes))
+    };
+    format!("{field} {} {video} {audio}", hex(digest))
+}
+
 /// Expand big-endian RGBA5551 pixels to XRGB8888 by bit replication. Alpha is
 /// dropped: libretro's XRGB8888 has no alpha channel.
 pub fn to_xrgb8888(frame: &VideoFrame, out: &mut Vec<u32>) {
@@ -260,6 +314,61 @@ mod tests {
         padded.resize(session.state_capacity(), 0);
         session.restore_state(&padded).unwrap();
         assert_eq!(observe(&mut session, 4), first);
+    }
+
+    #[test]
+    fn a_fresh_session_restored_from_state_has_its_digest() {
+        // Replay traces read the digest of libretro's serialized state this way.
+        let mut session = Session::load(FIXTURE).unwrap();
+        let mut probe = Session::load(FIXTURE).unwrap();
+        for input in [SAMPLE_1, SAMPLE_2, SAMPLE_2, SAMPLE_2] {
+            assert_eq!(session.run_field(input), FieldOutcome::Field);
+            session.take_audio();
+            probe.restore_state(&session.save_state()).unwrap();
+            assert_eq!(
+                probe.machine().state_digest(),
+                session.machine().state_digest()
+            );
+        }
+    }
+
+    #[test]
+    fn state_identity_ignores_libretro_padding_but_not_content() {
+        let mut session = Session::load(FIXTURE).unwrap();
+        let saved = session.save_state();
+        let mut padded = saved.clone();
+        padded.resize(session.state_capacity(), 0);
+        let identity = state_sha256(&saved).unwrap();
+        assert_eq!(identity, sha256_hex(&saved));
+        assert_eq!(state_sha256(&padded).unwrap(), identity);
+
+        assert_eq!(session.run_field(SAMPLE_1), FieldOutcome::Field);
+        assert_ne!(state_sha256(&session.save_state()).unwrap(), identity);
+        let mut trailing = padded;
+        *trailing.last_mut().unwrap() = 1;
+        assert_eq!(state_sha256(&trailing), Err(StateError::Format));
+        assert_eq!(state_sha256(b"P64HSv1"), Err(StateError::Format));
+    }
+
+    #[test]
+    fn trace_lines_name_digest_new_scanout_and_delivered_pcm() {
+        let digest = [0xab; 32];
+        assert_eq!(
+            trace_line(7, &digest, None, &[]),
+            format!("7 {} - -", "ab".repeat(32))
+        );
+        // The hashed bytes: one red XRGB8888 pixel as a little-endian u32, and
+        // the halfwords 4096 then 2048 as little-endian i16.
+        let line = trace_line(0, &digest, Some((1, 1, &[0x00ff_0000])), &[[4096, 2048]]);
+        let fields: Vec<&str> = line.split(' ').collect();
+        assert_eq!(
+            fields[2],
+            format!("1x1:{}", sha256_hex(&[0x00, 0x00, 0xff, 0x00]))
+        );
+        assert_eq!(
+            fields[3],
+            format!("1:{}", sha256_hex(&[0x00, 0x10, 0x00, 0x08]))
+        );
     }
 
     #[test]
