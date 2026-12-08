@@ -15,6 +15,7 @@ impl MipsInterface {
     pub(crate) const SP_INTERRUPT: u8 = 1;
     pub(crate) const SI_INTERRUPT: u8 = 1 << 1;
     pub(crate) const AI_INTERRUPT: u8 = 1 << 2;
+    pub(crate) const VI_INTERRUPT: u8 = 1 << 3;
     pub(crate) const PI_INTERRUPT: u8 = 1 << 4;
     pub(crate) const DP_INTERRUPT: u8 = 1 << 5;
 

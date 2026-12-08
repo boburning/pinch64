@@ -1611,9 +1611,9 @@ The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, execution clock, SP DMA
 cursor, progress and queued state, the DPC registers, partial command,
-host command capture, RDP output mode and submission stage, and cartridge SI, AI and save state when present. The
+host command capture, RDP output mode and submission stage, and cartridge SI, AI, VI and save state when present. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v48` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v49` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1653,7 +1653,7 @@ in half CPU ticks (BE u64 each).
 The MI mask
 and packed Repeat flag and count follow, one byte each. When Upper is
 set, the bytes `MIUP` and a zero follow. Cause.IP2 is derived from the
-stored SP, PI, SI, AI and DP flags and the MI mask.
+stored SP, PI, SI, AI, VI and DP flags and the MI mask.
 The RI registers follow as individual bytes in MODE, CONFIG, SELECT
 order. The next RI byte is the applied current source. Values 0–63
 represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.
@@ -1675,7 +1675,8 @@ an RSP move. Then the partial command's word count (one
 byte) and its words (BE u32) follow. The host command capture is excluded.
 The cartridge fingerprint then
 appends the SI, EEPROM and Controller Pak fields described below, followed
-by the cartridge AI fields and then the parallel save
+by the cartridge AI fields, the VI fields described under
+[cartridge video interface](#cartridge-video-interface), and then the parallel save
 board type (0 absent, 1 single-window SRAM, 2 FlashRAM, 3 banked SRAM,
 4 contiguous 128 KiB SRAM). Each SRAM type appends its full storage in
 ascending window/address order. FlashRAM appends all committed 128 KiB, the page buffer,
@@ -1902,6 +1903,61 @@ the fingerprint, as in M1. See
 [N64brew Audio Interface rev. 5924](https://n64brew.dev/wiki/Audio_Interface?oldid=5924),
 [pinned ares AI](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ai/ai.cpp),
 and [pinned libdragon audio](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/audio.c).
+
+### Cartridge video interface
+
+Uncached VI words use the `0x04400000–0x044fffff` region with 64-byte
+mirrors. Offsets `0x00`–`0x34` are VI_CTRL through VI_Y_SCALE. Offsets
+`0x38` and `0x3c` and non-word accesses remain explicit unsupported exits.
+Each register keeps the field widths of the pinned ares comparator: CTRL
+bits 15:0, ORIGIN 23:0, WIDTH 11:0, V_INTR and V_SYNC 9:0, BURST 29:0,
+H_SYNC 11:0 and 20:16, H_SYNC_LEAP, X_SCALE and Y_SCALE 11:0 and 27:16,
+and H_VIDEO, V_VIDEO and V_BURST 9:0 and 25:16. CTRL also keeps bit 16,
+libdragon's documented dedither enable, which ares drops. That readback is
+unqualified. A VI_V_CURRENT store only acknowledges the interrupt.
+VI_V_CURRENT reads the current line in bits 9:1 and the field in bit 0.
+Power-on values are zero except V_INTR, which is 0x100 as in the comparator.
+Values left by the console's earlier boot stages are not established.
+
+The line counter follows the comparator's whole-line model in video clocks,
+48,681,818 Hz for direct tests and authenticated NTSC entry and 49,656,530 Hz
+for authenticated PAL entry. Ceiling conversion of the cumulative clock count
+to nominal CPU ticks places each line start. A line starts after the
+instruction at that tick, so a read on that tick still sees the previous
+line. Guest time zero is the clock origin. A blank VI (CTRL type 0) holds the
+line at zero and checks the type every 0x800 clocks. The comparator calls that
+interval arbitrary, so the phase at which output starts is unqualified. An
+active line start increments the 9-bit line. When the half-line (line × 2 +
+field) exceeds V_SYNC, the line wraps to zero, the field toggles when V_SYNC is
+even, and the five-step leap counter advances. The line at half the V_VIDEO
+start is the field start. V_INTR raises the MI VI source (bit 3) on the line
+the comparator selects: half of V_INTR when V_SYNC or V_INTR is odd, otherwise
+by half-line and field. Line 1 lasts the H_SYNC_LEAP half chosen by the H_SYNC
+leap pattern bit for the current leap step. Other lines last H_SYNC + 1
+clocks. A duration is fixed when its line starts, so timing writes take effect
+on the next line. RI refresh coupling, the scanout fetch and analog timing are
+outside the model.
+
+`Machine::run_to_field` stops with `EventDue` just after the tick of a field
+start. RDRAM and `Machine::video_registers` then hold what a field-start
+scanout reads. It reaches the boundary by running to each scheduled line start
+with ordinary run requests, so stopping there does not change guest behavior.
+A blank VI, or one whose V_VIDEO start lies past the field's last line, never
+reaches a field start, so the budget then ends the call. The
+host renderer owns scanout, filtering and presentation.
+
+The in-memory snapshot copies the VI. The fingerprint appends a VI presence
+byte after the AI fields. When present it appends CTRL, ORIGIN, WIDTH, V_INTR,
+BURST, V_SYNC, H_SYNC, H_SYNC_LEAP, H_VIDEO, V_VIDEO, V_BURST, X_SCALE and
+Y_SCALE, then the video clock (BE u32 each). The line (BE u16), field, leap
+step and interrupt (one byte each) follow, then the video clock count at the
+next line start (BE u64). The latest field-start tick is host pacing state and
+is excluded. See
+[pinned ares VI](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/vi/vi.cpp)
+and [pinned libdragon VI presets](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/vi.h).
+`cargo test --locked -p pinch64-core --test cartridge_vi` runs the directed
+cases, and `production_ipl3_guest_video_fields_follow_the_destination_clock`
+in `cartridge_ipl3` covers both region clocks after a normal IPL3 boot.
 
 ### M1 direct-load diagnostic
 

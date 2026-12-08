@@ -240,6 +240,9 @@ impl Machine {
         if let Some(ai) = self.cartridge_ai.as_mut() {
             ai.advance(time.retired(), &self.ram, layout);
         }
+        if let Some(vi) = self.vi.as_mut() {
+            vi.advance(time.retired());
+        }
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref()) {
             pi.advance(
                 time,
@@ -592,6 +595,13 @@ impl Machine {
             .is_some_and(Ai::interrupt_pending)
         {
             sources |= MipsInterface::AI_INTERRUPT;
+        }
+        if self
+            .vi
+            .as_ref()
+            .is_some_and(crate::vi::Vi::interrupt_pending)
+        {
+            sources |= MipsInterface::VI_INTERRUPT;
         }
         if self
             .dp
@@ -1370,6 +1380,12 @@ impl Machine {
             return Ok(value);
         }
         if access == Access::Load
+            && let Some(vi) = self.vi.as_ref()
+            && let Some(register) = crate::vi::Vi::register(physical)
+        {
+            return Ok(vi.read(register));
+        }
+        if access == Access::Load
             && let Some(si) = self.cartridge_si.as_ref()
             && let Some(value) = Si::register(physical)
                 .and_then(|register| si.read(register))
@@ -1485,6 +1501,12 @@ impl Machine {
             && let Some(register) = Ai::register(physical)
             && ai.write(register, value, self.cpu.time.retired(), layout)
         {
+            return Ok(());
+        }
+        if let Some(vi) = self.vi.as_mut()
+            && let Some(register) = crate::vi::Vi::register(physical)
+        {
+            vi.write(register, value);
             return Ok(());
         }
         if let Some(si) = self.cartridge_si.as_mut() {

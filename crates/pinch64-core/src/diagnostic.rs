@@ -91,6 +91,7 @@ pub struct Snapshot {
     pi: Option<Pi>,
     cartridge_si: Option<Si>,
     cartridge_ai: Option<Ai>,
+    vi: Option<crate::vi::Vi>,
     mi: Option<MipsInterface>,
     dp: Option<crate::dp::Dpc>,
     ri: Option<RdramInterface>,
@@ -317,6 +318,7 @@ impl Machine {
         }
         machine.cartridge_si = Some(Si::cartridge(eeprom));
         machine.cartridge_ai = Some(Ai::cartridge(pal));
+        machine.vi = Some(crate::vi::Vi::cartridge(pal));
         machine.cartridge = Some(Arc::new(cartridge));
         machine.rsp = Some(Rsp::default());
         machine.pi = Some(Pi::default());
@@ -422,6 +424,7 @@ impl Machine {
             pi: self.pi,
             cartridge_si: self.cartridge_si.clone(),
             cartridge_ai: self.cartridge_ai.clone(),
+            vi: self.vi.clone(),
             mi: self.mi,
             dp: self.dp.clone(),
             ri: self.ri,
@@ -445,6 +448,7 @@ impl Machine {
         self.pi = snapshot.pi;
         self.cartridge_si.clone_from(&snapshot.cartridge_si);
         self.cartridge_ai.clone_from(&snapshot.cartridge_ai);
+        self.vi.clone_from(&snapshot.vi);
         self.mi = snapshot.mi;
         self.dp.clone_from(&snapshot.dp);
         self.ri = snapshot.ri;
@@ -456,7 +460,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v5\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v48\0"
+            b"pinch64/cartridge-test-state/v49\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v19\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
@@ -546,6 +550,10 @@ impl Machine {
                 let mut bytes = Vec::new();
                 ai.encode_cartridge(&mut bytes);
                 hash.update(bytes);
+            }
+            hash.update([u8::from(self.vi.is_some())]);
+            if let Some(vi) = &self.vi {
+                vi.hash_state(&mut hash);
             }
             match &self.cartridge_save {
                 None => hash.update([0]),
