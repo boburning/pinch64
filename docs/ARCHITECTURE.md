@@ -607,8 +607,9 @@ zero initial values in this profile. DMEM below offset 0x40 and the
 initial IMEM contents are zero in the reference handoff.
 
 The handoff shares the existing cartridge CPU, memory, PI and snapshot
-state. The fixture reaches the real libdragon IPL3 and stops at its first
-RI_SELECT access, ahead of cold RDRAM calibration. The boot protocol's
+state. The libdragon fixture reads the cold RI selector, programs
+AutoCC and executes its guest wait loop. It stops before the first
+RI_CURRENT_LOAD command, ahead of analog current application. The boot protocol's
 serial PIF/CIC exchanges, analog RDRAM calibration, later boot stages
 and normal frontend launch are separate. See
 [N64brew IPL stages](https://n64brew.dev/wiki/Initial_Program_Load?oldid=5596),
@@ -638,6 +639,20 @@ cartridge devices, and the M1 loader explicitly attaches its diagnostic
 devices to the same RAM capacity. This test setup assumes RDRAM is
 available and leaves initialization and the Expansion Pak to later slices.
 See [RDRAM revision 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944).
+
+The cartridge profile exposes the digital RDRAM interface controls at
+physical `0x04700000` through `0x047FFFFF` in 32-byte mirrors. Aligned
+word loads and stores expose RI_MODE bits 3:0, RI_CONFIG bits 6:0 and
+RI_SELECT bits 7:0. RI_MODE starts with both STOP gates set. RI_CONFIG
+and RI_SELECT start at zero. The zero selector follows the libdragon
+cold-start gate and the ares power-on state. The model latches the
+programmed fields and observes the same values through all mirrors.
+RI_CURRENT_LOAD calibration, RDRAM register transactions and timing
+effects are outside this slice. See
+[RDRAM Interface revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302),
+[Memory Map revision 5763](https://n64brew.dev/wiki/Memory_map?oldid=5763),
+the [libdragon cold path](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/ipl3.c),
+and [ares RI power-on](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ri/ri.cpp).
 
 The cartridge profile includes separate 4 KiB SP DMEM and IMEM banks.
 Uncached aligned CPU word fetches, loads and stores use the same local bytes
@@ -833,9 +848,10 @@ NEC U10504EJ7V0UM00 §6.3.6, and
 [ares MI registers](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/io.cpp).
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
-pending transfer, MI mask, mutable SP local memory, scalar and vector state, SP status and semaphore, and any
-pending branch. The fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v28` plus a zero byte. It appends
+pending transfer, MI mask, RI registers, SP local memory, scalar and
+vector state, SP status and semaphore, and any pending branch. The
+fingerprint uses the kernel test field order with 4 MiB
+of RAM and tag `pinch64/cartridge-test-state/v29` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -853,6 +869,8 @@ buffer lengths in bus bytes (BE u32 each), the start retirement coordinate,
 the cumulative deadline in half CPU ticks (BE u64 each), and a one-byte
 flag for masking an odd last byte from RDRAM. The MI mask follows
 as one byte. Cause.IP2 is derived from the stored PI flag and MI mask.
+The RI registers follow as three individual bytes in MODE, CONFIG,
+SELECT order.
 
 ### M1 direct-load diagnostic
 

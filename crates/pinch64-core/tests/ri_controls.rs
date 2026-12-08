@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use pinch64_core::{
+    Access, CartridgeImage, ExecutionExit, Machine, RunReport, RunRequest, VirtualAddress,
+};
+
+const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
+
+fn load(words: &[u32]) -> Machine {
+    let mut image = vec![0; 0x1000 + 4 * words.len()];
+    image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    for (bytes, word) in image[0x1000..].as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        *bytes = word.to_be_bytes();
+    }
+    Machine::load_cartridge_test_program(CartridgeImage::from_bytes(image).unwrap(), ENTRY).unwrap()
+}
+
+fn run(machine: &mut Machine, budget: u64) -> RunReport {
+    machine.run(RunRequest {
+        stop_at: None,
+        instruction_budget: budget,
+        event_at: None,
+    })
+}
+
+#[test]
+fn ri_cold_controls_read_back_programming_through_the_documented_mirrors() {
+    // N64brew RI rev. 5302: MODE holds STOP_R, STOP_T and OP_MODE.
+    // CONFIG holds AutoCC and CC[5:0]; SELECT holds only TX/RX timings.
+    // Libdragon tests SELECT=0 on cold boot. It later programs 0x14.
+    let initial = [
+        0x3c08_a470, // lui t0, $a470
+        0x3c0a_a47f, // lui t2, $a47f
+        0x354a_ffe0, // ori t2, t2, $ffe0, final RI mirror
+        0x8d02_000c, // lw v0, RI_SELECT(t0), cold
+        0x8d03_0000, // lw v1, RI_MODE(t0), both stop gates
+        0x8d04_0004, // lw a0, RI_CONFIG(t0)
+        0x3409_ff42, // ori t1, zero, $ff42, configuration with undefined bits
+        0xad49_0004, // sw t1, RI_CONFIG mirror(t2)
+        0x3409_ff14, // ori t1, zero, $ff14, selector with undefined bits
+        0xad09_000c, // sw t1, RI_SELECT(t0)
+        0x3409_aaae, // ori t1, zero, $aaae, standard mode
+        0xad49_0000, // sw t1, RI_MODE mirror(t2)
+    ];
+    let after = [
+        0x8d05_0004, // lw a1, RI_CONFIG(t0)
+        0x8d46_000c, // lw a2, RI_SELECT mirror(t2)
+        0x8d07_0000, // lw a3, RI_MODE(t0)
+        0xad00_0000, // sw zero, RI_MODE(t0), program reset mode
+        0x8d4b_0000, // lw t3, RI_MODE mirror(t2)
+        0x8d4c_000c, // lw t4, RI_SELECT mirror(t2), retained
+    ];
+    let mut machine = load(&[initial.as_slice(), &after].concat());
+    assert_eq!(
+        run(&mut machine, initial.len() as u64),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: initial.len() as u64,
+        }
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0));
+    assert_eq!(cpu.register(3), Some(0x0c));
+    assert_eq!(cpu.register(4), Some(0));
+    let snapshot = machine.snapshot();
+    let saved = machine.state_digest();
+    for _ in 0..2 {
+        assert_eq!(
+            run(&mut machine, after.len() as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let cpu = machine.observe_cpu();
+        for (register, expected) in [(5, 0x42), (6, 0x14), (7, 0x0e), (11, 0), (12, 0x14)] {
+            assert_eq!(cpu.register(register), Some(expected), "r{register}");
+        }
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        assert_eq!(machine.state_digest(), saved);
+    }
+}
+
+#[test]
+fn current_control_application_and_narrow_ri_reads_exit_before_effects() {
+    for (word, offset, access) in [
+        (0xad00_0008, 8, Access::Store), // sw zero, RI_CURRENT_LOAD(t0)
+        (0x9102_000c, 12, Access::Load), // lbu v0, RI_SELECT(t0)
+    ] {
+        let mut machine = load(&[0x3c08_a470, word]);
+        assert_eq!(run(&mut machine, 1).retired, 1);
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a470_0000 + offset),
+                    access,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+}

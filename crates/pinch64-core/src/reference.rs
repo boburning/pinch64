@@ -989,6 +989,11 @@ impl Machine {
             return Ok(value);
         }
         if access == Access::Load
+            && let Some(value) = self.ri.as_ref().and_then(|ri| ri.read_word(physical))
+        {
+            return Ok(value);
+        }
+        if access == Access::Load
             && let Some(value) = self
                 .devices
                 .as_ref()
@@ -1023,6 +1028,11 @@ impl Machine {
         }
         if let Some(mi) = self.mi.as_mut()
             && mi.write_word(physical, value)
+        {
+            return Ok(());
+        }
+        if let Some(ri) = self.ri.as_mut()
+            && ri.write_word(physical, value)
         {
             return Ok(());
         }

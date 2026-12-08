@@ -3,6 +3,7 @@
 use crate::machine::HiLo;
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
+use crate::ri::RdramInterface;
 use crate::rsp::{Rsp, RspRunReport};
 use crate::{CartridgeImage, CpuObservation, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 use sha2::{Digest, Sha256};
@@ -44,6 +45,7 @@ pub struct Snapshot {
     rsp: Option<Rsp>,
     pi: Option<Pi>,
     mi: Option<MipsInterface>,
+    ri: Option<RdramInterface>,
 }
 
 impl Machine {
@@ -106,6 +108,7 @@ impl Machine {
         machine.rsp = Some(Rsp::default());
         machine.pi = Some(Pi::default());
         machine.mi = Some(MipsInterface::default());
+        machine.ri = Some(RdramInterface::default());
         machine
     }
 
@@ -182,6 +185,7 @@ impl Machine {
             rsp: self.rsp.clone(),
             pi: self.pi,
             mi: self.mi,
+            ri: self.ri,
         }
     }
 
@@ -198,13 +202,14 @@ impl Machine {
         self.rsp.clone_from(&snapshot.rsp);
         self.pi = snapshot.pi;
         self.mi = snapshot.mi;
+        self.ri = snapshot.ri;
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         let tag: &[u8] = if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v28\0"
+            b"pinch64/cartridge-test-state/v29\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v15\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
@@ -269,6 +274,9 @@ impl Machine {
         }
         if let Some(mi) = &self.mi {
             hash.update([mi.mask()]);
+        }
+        if let Some(ri) = &self.ri {
+            hash.update(ri.state_bytes());
         }
         hash.finalize().into()
     }
