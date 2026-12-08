@@ -32,7 +32,10 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.93
-exceptions = []
+# rustc_apfloat's Apache-2.0 terms are compatible with GPLv3. The LLVM
+# exception grants additional permissions. Scope the expression to the
+# evaluated crate version and preserve upstream notices.
+exceptions = [{ crate = "rustc_apfloat@0.2.3", allow = ["Apache-2.0 WITH LLVM-exception"] }]
 
 [licenses.private]
 # Check unpublished crates against the same allow-list. GPL-3.0-or-later for the

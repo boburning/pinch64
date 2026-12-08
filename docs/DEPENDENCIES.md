@@ -86,6 +86,7 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 | Direct dependency | Owner | Purpose | Enabled features | License | Upstream |
 | --- | --- | --- | --- | --- | --- |
 | `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
+| `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 ADD/SUB with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-headless` | Typed case manifests and results | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_json` | `pinch64-headless` | `pinch64-case` and `pinch64-result` JSON | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
@@ -93,7 +94,9 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-desktop` | Feature selection only: leaves unused SDL subsystems out of the native build | `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-hidapi`, `-joystick`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
 | `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; unified with the SDL build's `cc`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
-- **Core boundary.** `pinch64-core` depends only on `sha2`. Its transitives are
+- **Core boundary.** `pinch64-core` depends on `sha2` and `rustc_apfloat`.
+  The latter brings `smallvec` with `const_generics` and `union`, and
+  shares the existing `bitflags` version. The `sha2` transitives are
   `digest`, `block-buffer`, `crypto-common`, `hybrid-array`, `typenum`,
   `cfg-if` and, on AArch64, x86 and x86-64 only, `cpufeatures`. On AArch64
   Linux (GNU and musl), Android and Apple targets, `cpufeatures` adds `libc` for
@@ -135,7 +138,7 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 - **Proc-macro inputs (headless and desktop).** `clap_derive` and `serde_derive` run at
   build time through `syn`, `quote`, `proc-macro2` and `unicode-ident`.
 - **Build scripts (core and headless graph).** `libc`, `proc-macro2`, `quote`,
-  `serde`, `serde_core`, `serde_json` and `zmij` have build scripts. Each was inspected:
+  `serde`, `serde_core`, `serde_json`, `zmij` and `rustc_apfloat` have build scripts. Each was inspected:
   - `quote`, `zmij`, `serde` and `serde_core` query the compiler version.
     `serde`, `serde_core` and `serde_json` also generate a Rust `private.rs`,
     and `serde_json` a `private_test.rs`, in their build output directory.
@@ -143,7 +146,9 @@ This section adds what they do not record. It was assessed on the M0-04 graph
     detect proc-macro features.
   - `libc` reads target configuration. It runs `freebsd-version` or `emcc` only
     for FreeBSD or Emscripten targets, which no adopted target selects.
-  - All of them emit `cfg` flags. None compiles C, links a native library, or
+  - `rustc_apfloat` validates the advertised LLVM source revision in its
+    crate version against the source header. It runs no native build tools.
+  - None compiles C, links a native library, or
     declares `links`, and no crate ships a precompiled native library. The
     desktop adapter's SDL build is an exception, described below.
   - `pinch64-rdp`'s own build script also compiles native code. It reads the
@@ -157,9 +162,15 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   `--workspace` and `-p pinch64-rdp` include it.
 - **Licenses.** Every package is `MIT OR Apache-2.0`, except `memchr`
   (`Unlicense OR MIT`), `zmij` (`MIT`), `unicode-ident` (adds `Unicode-3.0`),
-  `sdl3` (`MIT`), `sdl3-sys` and `sdl3-src` (`Zlib`) and `rpkg-config` (adds
-  `Zlib`). `r-efi` (UEFI targets only, via `cc` → `jobserver` → `getrandom`)
+  `sdl3` (`MIT`), `sdl3-sys` and `sdl3-src` (`Zlib`), `rpkg-config` (adds
+  `Zlib`) and `rustc_apfloat` (`Apache-2.0 WITH LLVM-exception`).
+  `r-efi` (UEFI targets only, via `cc` → `jobserver` → `getrandom`)
   offers `MIT OR Apache-2.0 OR LGPL-2.1-or-later`.
+  The APFloat allowance is scoped to the adopted crate version.
+  [Apache-2.0 is compatible with GPLv3](https://www.gnu.org/licenses/license-list.html#apache2).
+  The [LLVM exception](https://spdx.org/licenses/LLVM-exception.html)
+  grants additional permissions for embedded code and GPLv2 linking.
+  Preserve its license and notices with redistribution.
   The workspace crates are GPL-3.0-or-later by contributor policy. No `[patch]`
   or Cargo git source exists. The one derived file is
   `crates/pinch64-libretro/src/sys.rs`: bindgen declarations generated from the
@@ -187,7 +198,8 @@ as the single advisory, license, source and ban check. It covers:
   keeping path dependencies inside the workspace is contributor policy.
 
 Duplicate versions warn for investigation rather than being banned by count.
-The configuration has no exceptions. Install the tool with
+The only license exception is the scoped APFloat expression above.
+Install the tool with
 `cargo install --locked cargo-deny@0.22.3` (MIT OR Apache-2.0) and run:
 
 ```sh
@@ -491,7 +503,7 @@ exception status are C globals in the evaluated build. `THREAD_LOCAL`
 can make those fields thread-local, which still shares state between guest
 machines on the same thread. A runtime integration would need to set the
 controls and reset/capture status for every call with explicit ownership.
-Neither helper enters Pinch64's dependency graph at this stage.
+Neither helper entered Pinch64's dependency graph during this evaluation.
 
 Evaluated inputs on Linux x86_64:
 
@@ -575,6 +587,28 @@ Hardware measurements remain outstanding.
   takes a guest exception. E has no enable or sticky flag. Include the raw
   FPR and control bits in guest snapshots when their implementation arrives.
 
+
+### First COP1 numerical runtime use
+
+The binary32 and binary64 ADD/SUB paths adopt the evaluated
+`rustc_apfloat` 0.2.3+llvm-462a31f5a5ab in `pinch64-core`. They use
+`Single`, `Double`, `Quad`, the `Float`/conversion interfaces, and
+per-call `Round` and `Status`. The Apache-2.0 with LLVM exception
+crate uses no native compiler input. Its Rust build script validates
+source revision metadata. SoftFloat remains an external comparator.
+
+The guest supplies operand classification, NaN results, rounding mode,
+exception mapping and denormal flush rules. APFloat matches SoftFloat
+result bits in all 48 directed overflow-boundary probes, but reports
+only Inexact for eight cases that saturate to the largest finite
+result and require Overflow. The saturation path checks the same sum
+after exact promotion to the upstream Quad type. Its wider exponent
+range retains the target limit. Toward-zero rounding cannot carry a
+result across the exactly representable limit. The corrected status
+matches all 48 SoftFloat probes, including cases below the limit.
+This extra operation runs only when APFloat reported Inexact and
+returned the largest finite magnitude. See the scoped evidence in
+[M2-01](https://github.com/boburning/pinch64/issues/26#issuecomment-7501599587).
 
 ### IPL2 bootcode checksum
 

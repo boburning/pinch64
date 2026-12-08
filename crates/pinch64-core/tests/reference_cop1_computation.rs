@@ -407,3 +407,256 @@ fn fr_clear_sign_instructions_read_even_source_and_write_exact_destination() {
     assert_eq!(cpu.register(6), Some(0x4010_0000_4080_0000));
     assert_eq!(cpu.register(7), Some(0x3ff0_0000_bf80_0000));
 }
+
+#[test]
+fn add_and_sub_round_under_each_guest_mode() {
+    // Exactly halfway cases from 1 + 2^-p and -1 - 2^-p for p=24 or 53.
+    // Each result row lists nearest-even, toward zero, +infinity, -infinity.
+    let cases = [
+        (
+            0x4602_0080,
+            [0x3f80_0000, 0x3380_0000],
+            [0x3f80_0000, 0x3f80_0000, 0x3f80_0001, 0x3f80_0000],
+        ),
+        (
+            0x4602_0081,
+            [0xbf80_0000, 0x3380_0000],
+            [0xbf80_0000, 0xbf80_0000, 0xbf80_0000, 0xbf80_0001],
+        ),
+        (
+            0x4622_0080,
+            [0x3ff0_0000_0000_0000, 0x3ca0_0000_0000_0000],
+            [
+                0x3ff0_0000_0000_0000,
+                0x3ff0_0000_0000_0000,
+                0x3ff0_0000_0000_0001,
+                0x3ff0_0000_0000_0000,
+            ],
+        ),
+        (
+            0x4622_0081,
+            [0xbff0_0000_0000_0000, 0x3ca0_0000_0000_0000],
+            [
+                0xbff0_0000_0000_0000,
+                0xbff0_0000_0000_0000,
+                0xbff0_0000_0000_0000,
+                0xbff0_0000_0000_0001,
+            ],
+        ),
+    ];
+    for (instruction, operands, answers) in cases {
+        for (rm, answer) in answers.into_iter().enumerate() {
+            let initial_fcsr = 0x0080_4040 | rm as u32; // C, sticky Invalid, stale Overflow cause
+            let machine = run_sum(instruction, operands, initial_fcsr);
+            let cpu = machine.observe_cpu();
+            assert_eq!(
+                cpu.register(9),
+                Some(answer),
+                "word {instruction:08x}, RM {rm}"
+            );
+            assert_eq!(
+                cpu.register(5),
+                Some(0x0080_1044 | rm as u64), // Inexact cause/flag, previous Invalid flag
+                "word {instruction:08x}, RM {rm}"
+            );
+        }
+    }
+}
+
+fn run_sum(instruction: u32, operands: [u64; 2], fcsr: u32) -> Machine {
+    let words = sign_program(instruction, fcsr);
+    let mut machine = load(&words, operands);
+    let stop = VirtualAddress(ENTRY + 4 * words.len() as u64);
+    assert_eq!(
+        run(&mut machine, Some(stop), words.len() as u64),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: words.len() as u64
+        },
+        "word {instruction:08x}, operands {operands:016x?}, fcsr {fcsr:08x}"
+    );
+    machine
+}
+
+#[test]
+fn directed_finite_saturation_distinguishes_inexact_and_overflow() {
+    // Both positive results round to the largest finite input with RM=1.
+    // The full-ULP sum reaches the first out-of-range power of two.
+    let cases = [
+        (0x4602_0080, [0x7f7f_ffff, 0x7300_0000], 0x7f7f_ffff, 0x1004),
+        (0x4602_0080, [0x7f7f_ffff, 0x7380_0000], 0x7f7f_ffff, 0x5014),
+        (0x4602_0081, [0xff7f_ffff, 0x7380_0000], 0xff7f_ffff, 0x5014),
+        (
+            0x4622_0080,
+            [0x7fef_ffff_ffff_ffff, 0x7c90_0000_0000_0000],
+            0x7fef_ffff_ffff_ffff,
+            0x1004,
+        ),
+        (
+            0x4622_0080,
+            [0x7fef_ffff_ffff_ffff, 0x7ca0_0000_0000_0000],
+            0x7fef_ffff_ffff_ffff,
+            0x5014,
+        ),
+        (
+            0x4622_0081,
+            [0xffef_ffff_ffff_ffff, 0x7ca0_0000_0000_0000],
+            0xffef_ffff_ffff_ffff,
+            0x5014,
+        ),
+    ];
+    for (instruction, operands, expected, status) in cases {
+        let machine = run_sum(instruction, operands, 1);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(9), Some(expected), "operands {operands:016x?}");
+        assert_eq!(
+            cpu.register(5),
+            Some(status | 1),
+            "operands {operands:016x?}"
+        );
+    }
+}
+
+#[test]
+fn tiny_sums_follow_guest_flush_rules_and_invalid_uses_guest_nan() {
+    // Adjacent normal inputs differ by the minimum subnormal. With FS
+    // set, rounding toward the sign produces minimum normal and the
+    // other rounding modes produce signed zero.
+    for (instruction, operands, outcomes) in [
+        (
+            0x4602_0081,
+            [0x0080_0001, 0x0080_0000],
+            [0, 0, 0x0080_0000, 0],
+        ),
+        (
+            0x4622_0081,
+            [0x0010_0000_0000_0000, 0x0010_0000_0000_0001],
+            [
+                0x8000_0000_0000_0000,
+                0x8000_0000_0000_0000,
+                0x8000_0000_0000_0000,
+                0x8010_0000_0000_0000,
+            ],
+        ),
+    ] {
+        for (rm, expected) in outcomes.into_iter().enumerate() {
+            let machine = run_sum(instruction, operands, 0x0100_0000 | rm as u32);
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(9), Some(expected));
+            assert_eq!(cpu.register(5), Some(0x0100_300c | rm as u64));
+        }
+    }
+    for (instruction, operands, nan) in [
+        (0x4602_0080, [0x7f80_0000, 0xff80_0000], 0x7fbf_ffff),
+        (0x4602_0081, [0x7fc0_0001, 0x3f80_0000], 0x7fbf_ffff),
+        (
+            0x4622_0081,
+            [0x7ff0_0000_0000_0000, 0x7ff0_0000_0000_0000],
+            0x7ff7_ffff_ffff_ffff,
+        ),
+    ] {
+        let machine = run_sum(instruction, operands, 0);
+        assert_eq!(machine.observe_cpu().register(9), Some(nan));
+        assert_eq!(machine.observe_cpu().register(5), Some(0x0001_0040));
+    }
+}
+
+#[test]
+fn arithmetic_fpe_replaces_cause_and_keeps_the_aliased_destination() {
+    for (instruction, operands, control, cause, masked_flags) in [
+        (0x4602_0080, [0x3f80_0000, 0x3380_0000], 0x80, 0x1000, 0), // enabled Inexact
+        (0x4602_0080, [0x7f7f_ffff, 0x7380_0000], 0x201, 0x5000, 0x04), // only Overflow enabled
+        (0x4602_0080, [0x7f7f_ffff, 0x7380_0000], 0x081, 0x5000, 0x10), // only Inexact enabled
+        (0x4602_0080, [0x7f7f_ffff, 0x7380_0000], 0x281, 0x5000, 0), // both enabled
+        (0x4602_0081, [0x0080_0001, 0x0080_0000], 0, 0x2_0000, 0),  // FS clear
+        (
+            0x4602_0081,
+            [0x0080_0001, 0x0080_0000],
+            0x0100_0100,
+            0x2_0000,
+            0,
+        ), // Underflow enabled
+        (
+            0x4622_0081,
+            [0x0010_0000_0000_0001, 0x0010_0000_0000_0000],
+            0x0100_0080,
+            0x2_0000,
+            0, // Inexact enabled, even with FS set
+        ),
+        (
+            0x4622_0080,
+            [0x7ff8_0000_0000_0001, 0x7ff0_0000_0000_0001],
+            0x800,
+            0x2_0000,
+            0, // low-leading NaN takes E before Invalid
+        ),
+        (0x4602_0080, [0x7fc0_0001, 1], 0x0100_0800, 0x2_0000, 0), // subnormal also takes E
+    ] {
+        let words = sign_program(instruction, 0x0080_0040 | control);
+        let mut machine = load(&words, operands);
+        let before = words.len() as u64 - 3;
+        assert_eq!(run(&mut machine, None, before).retired, before);
+        let cpu = machine.observe_cpu();
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::FloatingPointExceptionDelivered,
+                retired: 0
+            },
+            "word {instruction:08x}, operands {operands:016x?}"
+        );
+        assert_eq!(machine.observe_cpu().pc, VECTOR);
+        assert_eq!(machine.observe_cpu().time, cpu.time);
+        assert_eq!(run(&mut machine, None, 4).retired, 4);
+        let handled = machine.observe_cpu();
+        assert_eq!(
+            handled.register(5),
+            Some(u64::from(0x0080_0040 | control | cause | masked_flags))
+        );
+        assert_eq!(handled.register(6), Some(0x3c));
+        assert_eq!(handled.register(7), Some(cpu.pc.0));
+        assert_eq!(handled.register(9), Some(operands[1]));
+    }
+}
+
+#[test]
+fn fr_clear_add_reads_even_fs_and_exact_ft_and_fd_at_both_widths() {
+    // The pinned UpperBitsOf32BitOperationHalf and 64-bit cases distinguish
+    // odd fs from odd ft. Results are stored in the named raw destination.
+    for (instruction, operands, expected) in [
+        (
+            0x4601_08c0,
+            [0x1234_5678_3f80_0000, 0x8765_4321_4000_0000],
+            0x4040_0000,
+        ),
+        (
+            0x4621_08c0,
+            [0x3ff0_0000_0000_0000, 0x4000_0000_0000_0000],
+            0x4008_0000_0000_0000,
+        ),
+    ] {
+        let words = [
+            PREPARE.as_slice(),
+            &[
+                0x44a2_0800, // dmtc1 v0, f1 (full mode)
+                0x3c04_2000, // lui a0, $2000 (CU1, FR clear)
+                0x4084_6000, // mtc0 a0, Status
+                0,
+                0,
+                instruction, // add.{s,d} f3, f1, f1 (reads f0 and f1)
+                0x3c04_2400, // lui a0, $2400 (CU1 and FR)
+                0x4084_6000, // mtc0 a0, Status
+                0,
+                0,
+                0x4429_1800, // dmfc1 t1, f3
+            ],
+        ]
+        .concat();
+        let mut machine = load(&words, operands);
+        assert_eq!(
+            run(&mut machine, None, words.len() as u64).retired,
+            words.len() as u64
+        );
+        assert_eq!(machine.observe_cpu().register(9), Some(expected));
+    }
+}
