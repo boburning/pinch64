@@ -237,7 +237,7 @@ impl Cop0 {
             crate::Access::Store => 5,
         };
         self.enter_general_exception(cpu, code);
-        self.bad_vaddr = address;
+        self.record_address_fault(address);
     }
 
     fn exception_vector(&self, offset: u64) -> VirtualAddress {
@@ -276,13 +276,17 @@ impl Cop0 {
             (_, Access::Load | Access::Fetch) => 2,
         };
         self.enter_general_exception(cpu, code);
-        self.bad_vaddr = address;
+        self.record_address_fault(address);
         self.tlb.record_fault_address(address);
+        vector
+    }
+
+    fn record_address_fault(&mut self, address: VirtualAddress) {
+        self.bad_vaddr = address;
         self.context = (self.context & Self::CONTEXT_PTE_BASE) | ((address.0 & 0xffff_e000) >> 9);
         let region = (address.0 >> 62) << 31;
         let bad_vpn2 = (address.0 & 0xff_ffff_e000) >> 9;
         self.xcontext = (self.xcontext & Self::XCONTEXT_PTE_BASE) | region | bad_vpn2;
-        vector
     }
 
     pub(crate) fn enter_general_exception(&mut self, cpu: &crate::CpuObservation, code: u32) {

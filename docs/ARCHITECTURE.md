@@ -210,6 +210,16 @@ and WatchHi support readback and address-field writes. Attempts to enable
 watch matching exit before effects until active and postponed Watch
 exception behavior is modeled.
 
+In 32-bit kernel mode an address whose upper half fails to sign-extend
+bit 31 raises AdEL or AdES before translation or bus access. Address
+errors update Context and XContext with the failed address's page
+fields and preserve the configured PTE bases, including on nested
+entry. These effects follow the [pinned VR4300 probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/address_error_exception/mod.rs)
+and are corroborated by [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp).
+NEC §6.4.7 leaves the Context and EntryHi VPN fields undefined. The
+reference retains EntryHi on address errors pending evidence for the
+physical device and updates it for TLB faults as specified.
+
 ErrorEPC initially reads zero in the direct profiles. MTC0 and DMTC0
 write the full register. MFC0 sign-extends its low word and DMFC0 reads
 all 64 bits. While software sets Status.ERL, the low 2 GiB address range

@@ -1327,7 +1327,7 @@ impl Machine {
                 _ => return Err(ExecutionExit::AddressError { address, access }),
             }
         } else if address.0 != address.0 as i32 as i64 as u64 {
-            return Err(unsupported);
+            return Err(ExecutionExit::AddressError { address, access });
         }
         match cop0.tlb.translate(address, access) {
             Translation::Mapped(mapped) => Ok(mapped),

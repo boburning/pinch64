@@ -118,6 +118,120 @@ fn delay_slot_store_traps_and_handler_returns_through_epc() {
 }
 
 #[test]
+fn non_sign_extended_kernel_addresses_update_the_contexts_before_bus_access() {
+    // Pinned nemu64-test LW/SWAddressNotSignExtended. The low word names
+    // ordinary installed RAM, but the full register is not a 32-bit VA.
+    let prefix = [
+        0x3c0c_0180, // lui t4, $0180, Context PTE base
+        0x40ac_2000, // dmtc0 t4, Context
+        0x340d_0005, // ori t5, zero, 5
+        0x000d_687c, // dsll32 t5, t5, 1, XContext PTE base = $a00000000
+        0x40ad_a000, // dmtc0 t5, XContext
+        0x3c01_a000, // lui at, $a000
+        0x3421_2220, // ori at, at, $2220
+        0x0001_083c, // dsll32 at, at, 0
+        0x0001_083e, // dsrl32 at, at, 0, clears the sign extension
+        0x2402_002a, // addiu v0, zero, 42
+        0x1000_0001, // beq zero, zero, +1
+    ];
+    let handler = [
+        0x4028_4000, // dmfc0 t0, BadVAddr
+        READ_COP0[1],
+        READ_COP0[2],
+        READ_COP0[3],
+        0x402c_2000, // dmfc0 t4, Context
+        0x402d_a000, // dmfc0 t5, XContext
+    ];
+    for (word, access, cause) in [
+        (0x8c22_0000, Access::Load, 0xffff_ffff_8000_0010),
+        (0xac22_0000, Access::Store, 0xffff_ffff_8000_0014),
+    ] {
+        let mut machine = load(ENTRY, &[prefix.as_slice(), &[word]].concat(), &handler);
+        machine
+            .record_test_write(PhysicalAddress(0x2220), 0xab)
+            .unwrap();
+        reached(&mut machine, ENTRY + 44, 11, 11);
+        let before = machine.snapshot();
+        for _ in 0..2 {
+            delivered(&mut machine, 0x0000_0000_a000_2220, access, 0);
+            assert_eq!(
+                machine.observe_word(PhysicalAddress(0x2220)),
+                Some(0xab00_0000)
+            );
+            reached(&mut machine, VECTOR + 24, 6, 6);
+            assert_eq!(
+                cop0_registers(&machine),
+                [0x0000_0000_a000_2220, cause, ENTRY + 40, 2]
+            );
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(2), Some(42));
+            assert_eq!(cpu.register(12), Some(0x01d0_0010));
+            assert_eq!(cpu.register(13), Some(0x0000_000a_0050_0010));
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&before);
+        }
+    }
+}
+
+#[test]
+fn non_sign_extended_jump_target_faults_after_the_committed_delay_slot() {
+    let mut machine = load(
+        ENTRY,
+        &[
+            0x3c01_a000, // lui at, $a000
+            0x3421_2220, // ori at, at, $2220
+            0x0001_083c, // dsll32 at, at, 0
+            0x0001_083e, // dsrl32 at, at, 0
+            0x0020_0008, // jr at
+            0x2402_002a, // addiu v0, zero, 42, executes before the bad fetch
+        ],
+        &[
+            0x4028_4000, // dmfc0 t0, BadVAddr
+            READ_COP0[1],
+            0x402a_7000, // dmfc0 t2, EPC
+            READ_COP0[3],
+        ],
+    );
+    delivered(&mut machine, 0x0000_0000_a000_2220, Access::Fetch, 6);
+    reached(&mut machine, VECTOR + 16, 4, 4);
+    assert_eq!(
+        cop0_registers(&machine),
+        [0x0000_0000_a000_2220, 0x10, 0x0000_0000_a000_2220, 2]
+    );
+    assert_eq!(machine.observe_cpu().register(2), Some(42));
+}
+
+#[test]
+fn nested_alignment_errors_record_the_latest_page_and_keep_the_outer_restart_point() {
+    let handler = [
+        0x8c20_6001, // lw zero, $6001(at), nested alignment fault
+        READ_COP0[0],
+        READ_COP0[1],
+        READ_COP0[2],
+        READ_COP0[3],
+        0x402c_2000, // dmfc0 t4, Context
+        0x402d_a000, // dmfc0 t5, XContext
+    ];
+    let mut machine = load(ENTRY, &[0x3c01_a000, 0x1000_0001, 0xac20_2001], &handler);
+    delivered(&mut machine, 0xffff_ffff_a000_2001, Access::Store, 2);
+    delivered(&mut machine, 0xffff_ffff_a000_6001, Access::Load, 0);
+    // A NOP at the handler entry lets the handler report the nested frame.
+    for offset in 0x180..0x184 {
+        machine
+            .record_test_write(PhysicalAddress(offset), 0)
+            .unwrap();
+    }
+    reached(&mut machine, VECTOR + 28, 7, 7);
+    assert_eq!(
+        cop0_registers(&machine),
+        [0xffff_ffff_a000_6001, 0xffff_ffff_8000_0010, ENTRY + 4, 2]
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(12), Some(0x0050_0030));
+    assert_eq!(cpu.register(13), Some(0x0000_0001_ffd0_0030));
+}
+
+#[test]
 fn a_second_address_error_preserves_restart_pc_and_branch_bit() {
     let handler = [
         READ_COP0.as_slice(),
