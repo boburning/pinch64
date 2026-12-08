@@ -2,7 +2,7 @@
 
 use rustc_apfloat::{
     Float, FloatConvert, Round, Status, StatusAnd,
-    ieee::{Double, Quad, Single},
+    ieee::{Double, IeeeFloat, Semantics, Single},
 };
 
 /// Raw floating-point register storage. FR changes which slices are named by
@@ -13,12 +13,48 @@ pub(crate) struct Cop1 {
     fcsr: u32,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum BinaryOperation {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+}
+
+impl BinaryOperation {
+    fn round<F: Float>(self, left: F, right: F, mode: Round) -> StatusAnd<F> {
+        match self {
+            Self::Add => left.add_r(right, mode),
+            Self::Subtract => left.sub_r(right, mode),
+            Self::Multiply => left.mul_r(right, mode),
+            Self::Divide => left.div_r(right, mode),
+        }
+    }
+}
+
+// An IEEE exponent range wide enough for any finite binary32/binary64
+// product or quotient, with each original significand precision intact.
+struct ExtendedSingle;
+
+impl Semantics for ExtendedSingle {
+    const BITS: usize = 1 + 15 + 23;
+    const EXP_BITS: usize = 15;
+}
+
+struct ExtendedDouble;
+
+impl Semantics for ExtendedDouble {
+    const BITS: usize = 1 + 15 + 52;
+    const EXP_BITS: usize = 15;
+}
+
 struct FloatFormat {
     sign: u64,
     infinity: u64,
     min_normal: u64,
     leading_fraction: u64,
-    overflow_in_quad: u128,
+    min_normal_extended: u128,
+    overflow_extended: u128,
 }
 
 impl FloatFormat {
@@ -29,7 +65,8 @@ impl FloatFormat {
                 infinity: 0x7f80_0000,
                 min_normal: 0x0080_0000,
                 leading_fraction: 1 << 22,
-                overflow_in_quad: (16383 + 128) << 112,
+                min_normal_extended: (16383 - 126) << 23,
+                overflow_extended: (16383 + 128) << 23,
             }
         } else {
             Self {
@@ -37,7 +74,8 @@ impl FloatFormat {
                 infinity: 0x7ff0_0000_0000_0000,
                 min_normal: 0x0010_0000_0000_0000,
                 leading_fraction: 1 << 51,
-                overflow_in_quad: (16383 + 1024) << 112,
+                min_normal_extended: (16383 - 1022) << 52,
+                overflow_extended: (16383 + 1024) << 52,
             }
         }
     }
@@ -63,33 +101,39 @@ impl FloatFormat {
         self.infinity | (self.leading_fraction - 1)
     }
 
-    fn rounded_add<F: Float + FloatConvert<Quad>>(
+    fn rounded_binary<F: Float + FloatConvert<W>, W: Float>(
         &self,
         left: u64,
         right: u64,
         round: Round,
+        operation: BinaryOperation,
     ) -> StatusAnd<u64> {
         let left = F::from_bits(u128::from(left));
         let right = F::from_bits(u128::from(right));
-        let mut sum = left.add_r(right, round).map(|value| value.to_bits() as u64);
-        if sum.status == Status::INEXACT && sum.value & !self.sign == self.infinity - 1 {
-            // APFloat can omit Overflow for directed finite saturation.
-            // The wider format represents both inputs and the exact power of
-            // two at the target limit. Rounding toward zero in that format
-            // cannot move a sum to the other side of that limit.
-            let wide_left: StatusAnd<Quad> = left.convert(&mut false);
-            let wide_right: StatusAnd<Quad> = right.convert(&mut false);
-            let magnitude = wide_left
-                .value
-                .add_r(wide_right.value, Round::TowardZero)
+        let mut result = operation
+            .round(left, right, round)
+            .map(|value| value.to_bits() as u64);
+        let magnitude = result.value & !self.sign;
+        if result.status == Status::INEXACT
+            && (magnitude == self.infinity - 1 || magnitude == self.min_normal)
+        {
+            // Distinguish results inside the normal range from results whose
+            // exponent packed to a finite endpoint. The operands promote
+            // exactly and the extended operation uses the original precision.
+            let wide_left: StatusAnd<W> = left.convert(&mut false);
+            let wide_right: StatusAnd<W> = right.convert(&mut false);
+            let wide_magnitude = operation
+                .round(wide_left.value, wide_right.value, round)
                 .value
                 .to_bits()
-                & !(1 << 127);
-            if magnitude >= self.overflow_in_quad {
-                sum.status |= Status::OVERFLOW;
+                & !(1 << (W::BITS - 1));
+            if wide_magnitude >= self.overflow_extended {
+                result.status |= Status::OVERFLOW;
+            } else if wide_magnitude < self.min_normal_extended {
+                result.status |= Status::UNDERFLOW;
             }
         }
-        sum
+        result
     }
 }
 
@@ -104,6 +148,7 @@ impl Cop1 {
     const INEXACT: u32 = 1;
     const UNDERFLOW: u32 = 1 << 1;
     const OVERFLOW: u32 = 1 << 2;
+    const DIVIDE_BY_ZERO: u32 = 1 << 3;
     const INVALID: u32 = 1 << 4;
 
     pub(crate) fn fcsr(&self) -> u32 {
@@ -228,15 +273,15 @@ impl Cop1 {
         false
     }
 
-    /// Execute ADD or SUB with the guest rounding and exception controls.
-    pub(crate) fn add_sub(
+    /// Execute an arithmetic operation with guest rounding and exceptions.
+    pub(crate) fn binary_operation(
         &mut self,
         destination: usize,
         fs: usize,
         ft: usize,
         full: bool,
         single: bool,
-        subtract: bool,
+        operation: BinaryOperation,
     ) -> bool {
         let format = FloatFormat::for_width(single);
         let left = format.bits(self.read_doubleword(fs, full));
@@ -254,19 +299,18 @@ impl Cop1 {
         ][(self.fcsr & 3) as usize];
         let mut sum = if format.is_nan(left) || format.is_nan(right) {
             Status::INVALID_OP.and(format.default_nan())
+        } else if single {
+            format
+                .rounded_binary::<Single, IeeeFloat<ExtendedSingle>>(left, right, round, operation)
         } else {
-            let right = if subtract { right ^ format.sign } else { right };
-            if single {
-                format.rounded_add::<Single>(left, right, round)
-            } else {
-                format.rounded_add::<Double>(left, right, round)
-            }
+            format
+                .rounded_binary::<Double, IeeeFloat<ExtendedDouble>>(left, right, round, operation)
         };
 
         let flags = if sum.status.contains(Status::INVALID_OP) {
             sum.value = format.default_nan();
             Self::INVALID
-        } else if format.is_subnormal(sum.value) {
+        } else if format.is_subnormal(sum.value) || sum.status.contains(Status::UNDERFLOW) {
             if self.fcsr & Self::FLUSH == 0
                 || self.fcsr & ((Self::UNDERFLOW | Self::INEXACT) << 7) != 0
             {
@@ -284,6 +328,7 @@ impl Cop1 {
         } else {
             (u32::from(sum.status.contains(Status::INEXACT)) * Self::INEXACT)
                 | (u32::from(sum.status.contains(Status::OVERFLOW)) * Self::OVERFLOW)
+                | (u32::from(sum.status.contains(Status::DIV_BY_ZERO)) * Self::DIVIDE_BY_ZERO)
         };
         if self.signal_flags(flags) {
             return true;
