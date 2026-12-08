@@ -324,15 +324,22 @@ cargo test --locked -p pinch64-core --test cartridge_ipl3 \
   production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai
 ```
 
-The native test `authentic_cartridge_guest_reads_committed_sram_after_cold_restart`
-boots an authored compatibility payload with a declared SRAM board. The guest
-reads and fills blank SRAM through PI. A new authenticated machine imports the
-caller-owned committed bytes and the guest recovers them through the same DMA
-path without repeating the write.
+The SRAM cold-restart cases boot an authored compatibility payload with
+the declared 32-KiB board, 96-KiB banked board, or 128-KiB contiguous
+board. The guest reads and fills blank SRAM through PI. The banked case
+uses the third window at `0x08080000`. The contiguous case uses
+`0x08010000`. Both addresses map to raw byte offset 65,536 in the
+respective save. A fresh authenticated machine imports the caller's
+committed bytes and reads the record through the same DMA path without
+repeating the write.
 
 ```sh
 cargo test --locked -p pinch64-core --test cartridge_ipl3 \
   authentic_cartridge_guest_reads_committed_sram_after_cold_restart
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  authentic_cartridge_guest_reads_third_sram_bank_after_cold_restart
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  authentic_cartridge_guest_reads_contiguous_sram_after_cold_restart
 ```
 
 The native test `production_ipl3_guest_reads_programmed_flashram_after_cold_restart`
