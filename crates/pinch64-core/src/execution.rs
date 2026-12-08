@@ -89,6 +89,9 @@ pub enum ExecutionExit {
     /// A pending enabled interrupt selected the general exception vector.
     /// No guest instruction was attempted at this boundary.
     InterruptDelivered,
+    /// A CP0 operation with CU0 clear outside kernel mode selected the general vector.
+    /// The core recorded Cause.CpU and CE=0 before an operand access.
+    Cop0UnusableDelivered,
     /// A COP1 instruction with CU1 clear selected the general vector.
     /// The core recorded Cause.CpU and CE=1 without retiring the instruction.
     Cop1UnusableDelivered,

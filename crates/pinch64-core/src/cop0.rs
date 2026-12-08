@@ -2,6 +2,13 @@
 
 use crate::{Access, CpuObservation, GuestTime, TlbFault, VirtualAddress, tlb::Tlb};
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum OperatingMode {
+    Kernel,
+    Supervisor,
+    User,
+}
+
 /// COP0 register subset for the 32-bit kernel test profile.
 #[derive(Clone, Copy)]
 pub(crate) struct Cop0 {
@@ -54,6 +61,9 @@ impl Cop0 {
     const IE: u32 = 1;
     const EXL: u32 = 1 << 1;
     const ERL: u32 = 1 << 2;
+    const KSU: u32 = 3 << 3;
+    const UX: u32 = 1 << 5;
+    const SX: u32 = 1 << 6;
     const KX: u32 = 1 << 7;
     const CU0: u32 = 1 << 28;
     const CU1: u32 = 1 << 29;
@@ -124,10 +134,14 @@ impl Cop0 {
                     | Self::IE
                     | Self::EXL
                     | Self::ERL
+                    | Self::KSU
+                    | Self::UX
+                    | Self::SX
                     | Self::KX
                     | Self::BEV
                     | Self::INTERRUPT_MASK)
-                == 0 =>
+                == 0
+                && value & Self::KSU != Self::KSU =>
             {
                 self.status = value;
             }
@@ -157,6 +171,10 @@ impl Cop0 {
         self.status & Self::CU1 != 0
     }
 
+    pub(crate) fn cop0_usable(&self) -> bool {
+        self.operating_mode() == OperatingMode::Kernel || self.status & Self::CU0 != 0
+    }
+
     pub(crate) fn cop2_usable(&self) -> bool {
         self.status & Self::CU2 != 0
     }
@@ -169,8 +187,31 @@ impl Cop0 {
         self.cause = (self.cause & !Self::CE) | (coprocessor << 28);
     }
 
-    pub(crate) fn extended_kernel_addressing(&self) -> bool {
-        self.status & Self::KX != 0
+    pub(crate) fn operating_mode(&self) -> OperatingMode {
+        match self.status & (Self::KSU | Self::EXL | Self::ERL) {
+            0x08 => OperatingMode::Supervisor,
+            0x10 => OperatingMode::User,
+            _ => OperatingMode::Kernel,
+        }
+    }
+
+    fn extended_addressing(&self, mode: OperatingMode) -> bool {
+        let bit = match mode {
+            OperatingMode::Kernel => Self::KX,
+            OperatingMode::Supervisor => Self::SX,
+            OperatingMode::User => Self::UX,
+        };
+        self.status & bit != 0
+    }
+
+    pub(crate) fn address_mode(&self) -> (OperatingMode, bool) {
+        let mode = self.operating_mode();
+        (mode, self.extended_addressing(mode))
+    }
+
+    pub(crate) fn restrict_doubleword_operations(&self) -> bool {
+        let (mode, extended) = self.address_mode();
+        mode != OperatingMode::Kernel && !extended
     }
 
     pub(crate) fn error_level(&self) -> bool {
@@ -275,7 +316,7 @@ impl Cop0 {
         fault: TlbFault,
     ) -> VirtualAddress {
         let vector = if fault == TlbFault::Miss && self.status & Self::EXL == 0 {
-            let offset = if self.extended_kernel_addressing() {
+            let offset = if self.extended_addressing(self.operating_mode()) {
                 0x80
             } else {
                 0
