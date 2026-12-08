@@ -388,7 +388,7 @@ here.
 - The command byte's value after the exchange. It is not compared.
 - Exact SI, VI and AI busy/latency durations, and therefore the retired count
   at `done`. The input change point above states the one bound it relies on.
-- The NTSC VI clock to the hertz (two values above).
+- The NTSC VI clock to the hertz (the documentation-derived `clock_hz` above).
 - Whether bits outside the type and AA fields of `VI_CTRL` affect the digital
   image. The program writes pixel advance 0, not libdragon's default
   `0b0011 << 12`, because M1's VI subset does not model that field. Its effect

@@ -88,6 +88,7 @@ pub(crate) struct HiLo {
 pub struct Machine {
     pub(crate) cpu: CpuObservation,
     pub(crate) hi_lo: HiLo,
+    pub(crate) cop1: crate::cop1::Cop1,
     pub(crate) ram: Box<[u8]>,
     pub(crate) devices: Option<crate::m1::Devices>,
     pub(crate) cop0: Option<crate::cop0::Cop0>,
@@ -114,6 +115,7 @@ impl Machine {
                 gpr: [0; 32],
             },
             hi_lo: HiLo::default(),
+            cop1: crate::cop1::Cop1::default(),
             ram: vec![0; ram_bytes].into_boxed_slice(),
             devices: None,
             cop0: None,

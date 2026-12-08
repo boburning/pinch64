@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Host-side support shared by the Pinch64 adapters.
+//!
+//! The guest machine, its time and its state belong to `pinch64-core`. This crate
+//! holds the small amount of adapter logic that the desktop and libretro adapters
+//! would otherwise duplicate: the M1 direct-load session (load, reset, one guest
+//! field per request, halting), its saved-state envelope, and the RGBA5551 →
+//! XRGB8888 host conversion. It has no host-platform dependencies. Pacing,
+//! presentation, audio buffering, input devices and where state is stored stay
+//! with each adapter.
+
+#![forbid(unsafe_code)]
+
+use pinch64_core::{
+    AudioBatch, ControllerState, ExecutionExit, Machine, PhysicalAddress, RunReport, SnapshotError,
+    TestLoadError, VideoError, VideoFrame, VirtualAddress,
+};
+use sha2::{Digest, Sha256};
+
+/// The M1 direct-test-load convention used by `cases/m1-input-video-audio`: the
+/// program is copied to this RDRAM address and entered through KSEG1. This is a
+/// diagnostic loader, not cartridge boot.
+pub const LOAD_AT: PhysicalAddress = PhysicalAddress(0x0000_1000);
+/// Entry PC for [`LOAD_AT`].
+pub const ENTRY: VirtualAddress = VirtualAddress(0xFFFF_FFFF_A000_1000);
+
+/// Retirement limit for one `retro_run`. The core stops at the next field
+/// boundary well before this; the limit only bounds a request whose boundary
+/// never arrives, which is then reported instead of looping forever.
+pub const FIELD_BUDGET: u64 = 8_000_000;
+
+/// Nominal guest fields per second, from the core's M1 profile. Adapters use it
+/// to describe and pace output; guest fields still end where `run_to_field`
+/// reports them.
+pub fn field_rate() -> f64 {
+    let (clocks_per_second, clocks_per_field) = Machine::m1_nominal_field_rate();
+    f64::from(clocks_per_second) / f64::from(clocks_per_field)
+}
+
+/// Saved-state envelope: this magic, the SHA-256 of the loaded program, the
+/// little-endian `u32` length of the core snapshot, then the snapshot bytes.
+/// The core snapshot carries its own format tag and checks its own contents.
+const STATE_MAGIC: &[u8; 8] = b"P64HSv1\0";
+const STATE_HEADER: usize = STATE_MAGIC.len() + 32 + 4;
+
+/// Why saved state was not restored. The session is unchanged in every case.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StateError {
+    /// Not a saved-state envelope, a snapshot longer than the program's
+    /// capacity, or non-zero bytes after the snapshot.
+    Format,
+    /// Saved from a different program than the one loaded.
+    OtherProgram,
+    /// The core rejected the snapshot.
+    Snapshot(SnapshotError),
+}
+
+/// How the most recent field request ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FieldOutcome {
+    /// The guest reached the next field boundary.
+    Field,
+    /// The guest stopped for another reason; the session stays halted until reset or restore.
+    Halted(ExecutionExit),
+}
+
+/// One loaded diagnostic program and its instance-owned machine.
+pub struct Session {
+    program: Vec<u8>,
+    program_id: [u8; 32],
+    machine: Machine,
+    halted: Option<ExecutionExit>,
+    snapshot_capacity: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LoadError {
+    Load(TestLoadError),
+    /// The loaded profile does not offer M1 snapshots.
+    NoSnapshotProfile,
+}
+
+impl Session {
+    pub fn load(program: &[u8]) -> Result<Self, LoadError> {
+        let machine = Machine::load_m1_program(LOAD_AT, ENTRY, program).map_err(LoadError::Load)?;
+        let snapshot_capacity = machine
+            .m1_snapshot_capacity()
+            .ok_or(LoadError::NoSnapshotProfile)?;
+        Ok(Self {
+            program: program.to_vec(),
+            program_id: Sha256::digest(program).into(),
+            machine,
+            halted: None,
+            snapshot_capacity,
+        })
+    }
+
+    /// Direct-load the same program into a fresh machine. The diagnostic has no
+    /// cartridge boot, so this is its reset.
+    pub fn reset(&mut self) {
+        // The program loaded once, so loading it again into a fresh machine cannot fail.
+        self.machine = Machine::load_m1_program(LOAD_AT, ENTRY, &self.program)
+            .expect("a program that loaded once loads again");
+        self.halted = None;
+    }
+
+    /// Hold `input` on controller port 1 and run to the next guest field boundary.
+    pub fn run_field(&mut self, input: ControllerState) -> FieldOutcome {
+        if let Some(exit) = self.halted {
+            return FieldOutcome::Halted(exit);
+        }
+        self.machine.set_controller(input);
+        let report = self
+            .machine
+            .run_to_field(FIELD_BUDGET)
+            .expect("an M1 session always has diagnostic devices");
+        self.outcome(report)
+    }
+
+    fn outcome(&mut self, report: RunReport) -> FieldOutcome {
+        match report.exit {
+            ExecutionExit::EventDue { .. } => FieldOutcome::Field,
+            exit => {
+                self.halted = Some(exit);
+                FieldOutcome::Halted(exit)
+            }
+        }
+    }
+
+    pub fn video(&self) -> Result<Option<&VideoFrame>, VideoError> {
+        self.machine.video_frame()
+    }
+
+    pub fn take_audio(&mut self) -> Option<AudioBatch> {
+        self.machine.take_audio()
+    }
+
+    pub fn machine(&self) -> &Machine {
+        &self.machine
+    }
+
+    /// Upper bound of [`Self::save_state`]'s length, fixed for the loaded
+    /// program, as libretro's fixed-size state requires.
+    pub fn state_capacity(&self) -> usize {
+        STATE_HEADER + self.snapshot_capacity
+    }
+
+    /// The current state in the saved-state envelope, bound to the loaded program.
+    pub fn save_state(&self) -> Vec<u8> {
+        let snapshot = self
+            .machine
+            .m1_snapshot_bytes()
+            .expect("an M1 session always has diagnostic devices");
+        let length = u32::try_from(snapshot.len()).expect("snapshot capacity fits in u32");
+        let mut state = Vec::with_capacity(STATE_HEADER + snapshot.len());
+        state.extend_from_slice(STATE_MAGIC);
+        state.extend_from_slice(&self.program_id);
+        state.extend_from_slice(&length.to_le_bytes());
+        state.extend_from_slice(&snapshot);
+        state
+    }
+
+    /// Restore state written by [`Self::save_state`], optionally followed by
+    /// zero padding (libretro pads to at least [`Self::state_capacity`]). An
+    /// accepted state clears a halt; a rejected one leaves the session
+    /// unchanged.
+    pub fn restore_state(&mut self, data: &[u8]) -> Result<(), StateError> {
+        let envelope = envelope(data)?;
+        if envelope.len() > self.state_capacity() {
+            return Err(StateError::Format);
+        }
+        if envelope[STATE_MAGIC.len()..][..32] != self.program_id {
+            return Err(StateError::OtherProgram);
+        }
+        self.machine
+            .restore_m1_bytes(&envelope[STATE_HEADER..])
+            .map_err(StateError::Snapshot)?;
+        self.halted = None;
+        Ok(())
+    }
+}
+
+/// The envelope of saved state, without the zero padding a fixed-size
+/// (libretro) state adds after it.
+fn envelope(data: &[u8]) -> Result<&[u8], StateError> {
+    let rest = data
+        .strip_prefix(STATE_MAGIC.as_slice())
+        .ok_or(StateError::Format)?;
+    let (_program_id, rest) = rest.split_first_chunk::<32>().ok_or(StateError::Format)?;
+    let (length, rest) = rest.split_first_chunk::<4>().ok_or(StateError::Format)?;
+    let length = usize::try_from(u32::from_le_bytes(*length)).map_err(|_| StateError::Format)?;
+    if length > rest.len() || rest[length..].iter().any(|&byte| byte != 0) {
+        return Err(StateError::Format);
+    }
+    Ok(&data[..STATE_HEADER + length])
+}
+
+/// Expand big-endian RGBA5551 pixels to XRGB8888 by bit replication. Alpha is
+/// dropped: libretro's XRGB8888 has no alpha channel.
+pub fn to_xrgb8888(frame: &VideoFrame, out: &mut Vec<u32>) {
+    out.clear();
+    out.extend(frame.rgba5551_be.as_chunks::<2>().0.iter().map(|pixel| {
+        let value = u16::from_be_bytes(*pixel);
+        let expand = |shift: u16| {
+            let channel = u32::from((value >> shift) & 0x1f);
+            (channel << 3) | (channel >> 2)
+        };
+        (expand(11) << 16) | (expand(6) << 8) | expand(1)
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURE: &[u8] = include_bytes!("../../../cases/m1-input-video-audio/program.bin");
+    /// Samples 1 and 2 of cases/m1-input-video-audio/README.md.
+    const SAMPLE_1: ControllerState = ControllerState {
+        buttons: 0x8800,
+        x: 32,
+        y: -16,
+    };
+    const SAMPLE_2: ControllerState = ControllerState {
+        buttons: 0x4021,
+        x: 0,
+        y: 127,
+    };
+
+    /// What an adapter observes after each field.
+    fn observe(
+        session: &mut Session,
+        fields: usize,
+    ) -> Vec<([u8; 32], Option<VideoFrame>, Option<AudioBatch>)> {
+        (0..fields)
+            .map(|_| {
+                assert_eq!(session.run_field(SAMPLE_2), FieldOutcome::Field);
+                let video = session.video().unwrap().cloned();
+                let audio = session.take_audio();
+                (session.machine().state_digest(), video, audio)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn restored_state_reproduces_the_continuation() {
+        let mut session = Session::load(FIXTURE).unwrap();
+        assert_eq!(session.run_field(SAMPLE_1), FieldOutcome::Field);
+        let saved = session.save_state();
+        assert!(saved.len() <= session.state_capacity());
+        let first = observe(&mut session, 4);
+        assert!(first.iter().any(|(_, video, _)| video.is_some()));
+        assert!(first.iter().any(|(_, _, audio)| audio.is_some()));
+
+        session.restore_state(&saved).unwrap();
+        assert_eq!(observe(&mut session, 4), first);
+
+        // Zero padding up to the capacity is accepted, as libretro pads.
+        let mut padded = saved.clone();
+        padded.resize(session.state_capacity(), 0);
+        session.restore_state(&padded).unwrap();
+        assert_eq!(observe(&mut session, 4), first);
+    }
+
+    #[test]
+    fn state_of_another_program_is_rejected_without_change() {
+        let saved = Session::load(FIXTURE).unwrap().save_state();
+        // The same program with one extra NOP after its end: a different program.
+        let other_program = [FIXTURE, &[0; 4]].concat();
+        let mut other = Session::load(&other_program).unwrap();
+        let before = other.machine().state_digest();
+        assert_eq!(other.restore_state(&saved), Err(StateError::OtherProgram));
+        assert_eq!(other.machine().state_digest(), before);
+    }
+
+    #[test]
+    fn damaged_state_is_rejected_without_change() {
+        let mut session = Session::load(FIXTURE).unwrap();
+        let saved = session.save_state();
+        assert_eq!(session.run_field(SAMPLE_1), FieldOutcome::Field);
+        let before = session.machine().state_digest();
+        let length_at = STATE_MAGIC.len() + 32;
+        let mut bad_magic = saved.clone();
+        bad_magic[0] ^= 1;
+        let mut long_length = saved.clone();
+        long_length[length_at..length_at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut nonzero_padding = saved.clone();
+        nonzero_padding.push(1);
+        // A declared snapshot longer than any this program saves, present in full.
+        let mut too_long = saved[..STATE_HEADER].to_vec();
+        let longest = session.state_capacity() - STATE_HEADER;
+        too_long[length_at..length_at + 4]
+            .copy_from_slice(&u32::try_from(longest + 1).unwrap().to_le_bytes());
+        too_long.resize(STATE_HEADER + longest + 1, 1);
+        let mut bad_snapshot = saved.clone();
+        bad_snapshot[STATE_HEADER] ^= 1;
+        for (damaged, expected) in [
+            (&bad_magic, StateError::Format),
+            (&saved[..saved.len() - 1].to_vec(), StateError::Format),
+            (&long_length, StateError::Format),
+            (&nonzero_padding, StateError::Format),
+            (&too_long, StateError::Format),
+            (
+                &bad_snapshot,
+                StateError::Snapshot(SnapshotError::Incompatible),
+            ),
+        ] {
+            assert_eq!(session.restore_state(damaged), Err(expected));
+            assert_eq!(session.machine().state_digest(), before);
+        }
+        // Zero padding beyond the capacity is still padding: a frontend may
+        // hand over a buffer larger than it was asked for.
+        let mut padded = saved.clone();
+        padded.resize(session.state_capacity() + 64, 0);
+        session.restore_state(&padded).unwrap();
+        assert_ne!(session.machine().state_digest(), before);
+    }
+
+    fn frame(pixels: &[u16]) -> VideoFrame {
+        VideoFrame {
+            width: pixels.len() as u16,
+            height: 1,
+            rgba5551_be: pixels.iter().flat_map(|p| p.to_be_bytes()).collect(),
+        }
+    }
+
+    #[test]
+    fn pixels_expand_by_bit_replication() {
+        // Expected values from cases/m1-input-video-audio/README.md.
+        let mut out = Vec::new();
+        to_xrgb8888(
+            &frame(&[0x8801, 0x4021, 0xF801, 0x07C1, 0x003F, 0x0000, 0xFFFF]),
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            [
+                0x8C_00_00, 0x42_00_84, 0xFF_00_00, 0x00_FF_00, 0x00_00_FF, 0, 0xFF_FF_FF
+            ]
+        );
+    }
+}

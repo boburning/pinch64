@@ -9,15 +9,27 @@ pub(crate) struct VectorUnit {
     // High, middle, then low accumulator slices, each in vector lane order.
     accumulator: [[u8; 16]; 3],
     vco: u16,
+    vcc: u16,
 }
 
 impl VectorUnit {
-    pub(crate) fn read_vco(&self) -> u32 {
-        self.vco as i16 as i32 as u32
+    pub(crate) fn read_control(&self, register: usize) -> Option<u32> {
+        let flags = match register & 3 {
+            0 => self.vco,
+            1 => self.vcc,
+            _ => return None,
+        };
+        Some(flags as i16 as i32 as u32)
     }
 
-    pub(crate) fn write_vco(&mut self, value: u32) {
-        self.vco = value as u16;
+    pub(crate) fn write_control(&mut self, register: usize, value: u32) -> Option<()> {
+        let flags = match register & 3 {
+            0 => &mut self.vco,
+            1 => &mut self.vcc,
+            _ => return None,
+        };
+        *flags = value as u16;
+        Some(())
     }
 
     pub(crate) fn read_scalar(&self, register: usize, byte: usize) -> u32 {
@@ -34,6 +46,36 @@ impl VectorUnit {
         }
     }
 
+    pub(crate) fn load_bytes(
+        &mut self,
+        memory: &SpLocalMemory,
+        register: usize,
+        first: usize,
+        address: u32,
+        width: usize,
+    ) {
+        let count = width.min(16 - first);
+        for (index, byte) in self.registers[register][first..first + count]
+            .iter_mut()
+            .enumerate()
+        {
+            *byte = memory.read_dmem::<1>(address.wrapping_add(index as u32))[0];
+        }
+    }
+
+    pub(crate) fn store_bytes(
+        &self,
+        memory: &mut SpLocalMemory,
+        register: usize,
+        first: usize,
+        address: u32,
+        width: usize,
+    ) {
+        let vector = &self.registers[register];
+        let bytes: [u8; 16] = std::array::from_fn(|index| vector[(first + index) & 15]);
+        memory.write_dmem(address, &bytes[..width]);
+    }
+
     pub(crate) fn load_quad(
         &mut self,
         memory: &SpLocalMemory,
@@ -47,14 +89,9 @@ impl VectorUnit {
             let count = offset.saturating_sub(element);
             (address & !15, 16 - count, count)
         } else {
-            (address, element, (16 - offset).min(16 - element))
+            (address, element, 16 - offset)
         };
-        for (index, byte) in self.registers[register][first..first + count]
-            .iter_mut()
-            .enumerate()
-        {
-            *byte = memory.read_dmem::<1>(start.wrapping_add(index as u32))[0];
-        }
+        self.load_bytes(memory, register, first, start, count);
     }
 
     pub(crate) fn store_quad(
@@ -71,9 +108,7 @@ impl VectorUnit {
         } else {
             (address, element, 16 - offset)
         };
-        let vector = &self.registers[register];
-        let bytes: [u8; 16] = std::array::from_fn(|index| vector[(first + index) & 15]);
-        memory.write_dmem(start, &bytes[..count]);
+        self.store_bytes(memory, register, first, start, count);
     }
 
     pub(crate) fn execute(&mut self, word: u32) -> bool {
@@ -83,11 +118,13 @@ impl VectorUnit {
         let vs = ((word >> 11) & 31) as usize;
         let vt = ((word >> 16) & 31) as usize;
         let value = match function {
+            0x00 | 0x01 | 0x08 | 0x09 => self.multiply_fraction(function, element, vs, vt),
             0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
             0x1d => match element {
                 8..=10 => self.accumulator[element - 8],
                 _ => [0; 16],
             },
+            0x20..=0x23 | 0x27 => self.select(function, element, vs, vt),
             0x28..=0x2d => {
                 let left = &self.registers[vs];
                 let right = &self.registers[vt];
@@ -121,6 +158,61 @@ impl VectorUnit {
             4..=7 => (lane & !3) | (element & 3),
             _ => element & 7,
         }
+    }
+
+    fn multiply_fraction(
+        &mut self,
+        function: u32,
+        element: usize,
+        vs: usize,
+        vt: usize,
+    ) -> [u8; 16] {
+        let accumulate = function & 8 != 0;
+        let unsigned_result = function & 1 != 0;
+        let left = &self.registers[vs];
+        let right = &self.registers[vt];
+        let mut result = [0; 16];
+        for lane in 0..8 {
+            let byte = 2 * lane;
+            let selected = 2 * Self::source_lane(element, lane);
+            let a = i64::from(i16::from_be_bytes([left[byte], left[byte + 1]]));
+            let b = i64::from(i16::from_be_bytes([right[selected], right[selected + 1]]));
+            let initial = if accumulate {
+                let [high, middle, low] = &self.accumulator;
+                i64::from_be_bytes([
+                    high[byte],
+                    high[byte + 1],
+                    middle[byte],
+                    middle[byte + 1],
+                    low[byte],
+                    low[byte + 1],
+                    0,
+                    0,
+                ]) >> 16
+            } else {
+                0x8000 // VMULF/VMULU round once when seeding the accumulator.
+            };
+            // Discard overflow into bit 48 and align bit 47 with the host sign bit.
+            let accumulator = (initial + 2 * a * b) << 16;
+            let [hi0, hi1, mid0, mid1, lo0, lo1, _, _] = accumulator.to_be_bytes();
+            self.accumulator[0][byte..byte + 2].copy_from_slice(&[hi0, hi1]);
+            self.accumulator[1][byte..byte + 2].copy_from_slice(&[mid0, mid1]);
+            self.accumulator[2][byte..byte + 2].copy_from_slice(&[lo0, lo1]);
+
+            let middle = accumulator >> 32;
+            let output = if unsigned_result {
+                // The unsigned destination maps positive signed-range overflow to 0xffff.
+                match middle {
+                    ..0 => 0,
+                    0..=0x7fff => middle as u16,
+                    _ => u16::MAX,
+                }
+            } else {
+                middle.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as u16
+            };
+            result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
+        }
+        result
     }
 
     fn add_sub(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> [u8; 16] {
@@ -171,6 +263,38 @@ impl VectorUnit {
         result
     }
 
+    fn select(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> [u8; 16] {
+        let left = &self.registers[vs];
+        let right = &self.registers[vt];
+        let mut condition = 0;
+        let mut result = [0; 16];
+        for lane in 0..8 {
+            let byte = 2 * lane;
+            let selected = 2 * Self::source_lane(element, lane);
+            let a = i16::from_be_bytes([left[byte], left[byte + 1]]);
+            let b = i16::from_be_bytes([right[selected], right[selected + 1]]);
+            let high = self.vco & (1 << (lane + 8)) != 0;
+            let low = self.vco & (1 << lane) != 0;
+            let take_left = match function {
+                0x20 => a < b || (a == b && high && low),    // VLT
+                0x21 => a == b && !high,                     // VEQ
+                0x22 => a != b || high,                      // VNE
+                0x23 => a > b || (a == b && !(high && low)), // VGE
+                0x27 => self.vcc & (1 << lane) != 0,         // VMRG
+                _ => unreachable!("qualified vector comparison or merge"),
+            };
+            condition |= u16::from(take_left) << lane;
+            let value = if take_left { a } else { b };
+            result[byte..byte + 2].copy_from_slice(&value.to_be_bytes());
+        }
+        if function != 0x27 {
+            self.vcc = condition;
+        }
+        self.vco = 0;
+        self.accumulator[2] = result;
+        result
+    }
+
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
         for vector in &self.registers {
             hash.update(vector);
@@ -179,5 +303,6 @@ impl VectorUnit {
             hash.update(slice);
         }
         hash.update(self.vco.to_be_bytes());
+        hash.update(self.vcc.to_be_bytes());
     }
 }

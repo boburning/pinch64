@@ -26,6 +26,8 @@ pub(crate) struct Rsp {
     vector: VectorUnit,
     halted: bool,
     broke: bool,
+    signals: u8,
+    semaphore: bool,
 }
 
 impl Default for Rsp {
@@ -38,13 +40,18 @@ impl Default for Rsp {
             vector: VectorUnit::default(),
             halted: true,
             broke: false,
+            signals: 0,
+            semaphore: false,
         }
     }
 }
 
 impl Rsp {
     const PC_MASK: u16 = 0x0ffc;
+    // Eight clear/set pairs in SP_STATUS writes, starting with signal 0.
+    const SIGNAL_COMMANDS: u32 = 0xffff << 9;
     const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
+    const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
     const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
 
     pub(crate) fn read_local_word(&self, address: PhysicalAddress) -> Option<u32> {
@@ -57,13 +64,29 @@ impl Rsp {
         self.halted && self.memory.write_word(address, value)
     }
 
-    fn status(&self) -> u8 {
-        u8::from(self.halted) | u8::from(self.broke) << 1
+    fn status(&self) -> u16 {
+        u16::from(self.halted) | (u16::from(self.broke) << 1) | (u16::from(self.signals) << 7)
     }
 
-    pub(crate) fn read_reg(&self, address: PhysicalAddress) -> Option<u32> {
+    fn write_signals(&mut self, commands: u32) {
+        for signal in 0..8 {
+            let pair = (commands >> (9 + 2 * signal)) & 3;
+            match pair {
+                1 => self.signals &= !(1 << signal),
+                2 => self.signals |= 1 << signal,
+                _ => {}
+            }
+        }
+    }
+
+    fn read_semaphore(&mut self) -> u32 {
+        u32::from(std::mem::replace(&mut self.semaphore, true))
+    }
+
+    pub(crate) fn read_reg(&mut self, address: PhysicalAddress) -> Option<u32> {
         match address {
             Self::SP_STATUS => Some(u32::from(self.status())),
+            Self::SP_SEMAPHORE => Some(self.read_semaphore()),
             Self::SP_PC if self.halted => Some(u32::from(self.pc)),
             _ => None,
         }
@@ -71,7 +94,7 @@ impl Rsp {
 
     pub(crate) fn write_reg(&mut self, address: PhysicalAddress, value: u32) -> bool {
         match address {
-            Self::SP_STATUS if value & !7 == 0 => {
+            Self::SP_STATUS if value & !(Self::SIGNAL_COMMANDS | 7) == 0 => {
                 match value & 3 {
                     1 => self.halted = false,
                     2 => self.halted = true,
@@ -80,7 +103,9 @@ impl Rsp {
                 if value & 4 != 0 {
                     self.broke = false;
                 }
+                self.write_signals(value);
             }
+            Self::SP_SEMAPHORE => self.semaphore = false,
             Self::SP_PC if self.halted => {
                 self.pc = value as u16 & Self::PC_MASK;
                 self.resume_pc = None;
@@ -128,6 +153,7 @@ impl Rsp {
         let offset = i32::from(word as i16);
         let address = left.wrapping_add_signed(offset);
         let slot_pc = pc.wrapping_add(4) & Self::PC_MASK;
+        let link_pc = slot_pc.wrapping_add(4) & Self::PC_MASK;
         let mut next_slot = None;
         let mut broke = false;
 
@@ -135,15 +161,51 @@ impl Rsp {
             0 if word & 63 == 0x0d => broke = true,
             0 => {
                 let rd = ((word >> 11) & 31) as usize;
-                let value = Self::scalar_alu(word, left, right).ok_or(unsupported)?;
-                self.write_register(rd, value);
+                match word & 63 {
+                    0x08 if self.resume_pc.is_none()
+                        && word & 0x001f_ffc0 == 0
+                        && left & 3 == 0 =>
+                    {
+                        next_slot = Some(left as u16 & Self::PC_MASK);
+                    }
+                    0x09 if self.resume_pc.is_none()
+                        && word & 0x001f_07c0 == 0
+                        && rd != rs
+                        && left & 3 == 0 =>
+                    {
+                        next_slot = Some(left as u16 & Self::PC_MASK);
+                        self.write_register(rd, u32::from(link_pc));
+                    }
+                    _ => {
+                        let value = Self::scalar_alu(word, left, right).ok_or(unsupported)?;
+                        self.write_register(rd, value);
+                    }
+                }
             }
-            4 | 5 if self.resume_pc.is_none() => {
-                let taken = (left == right) == (opcode == 4);
+            2 | 3 if self.resume_pc.is_none() => {
+                next_slot = Some((word << 2) as u16 & Self::PC_MASK);
+                if opcode == 3 {
+                    self.write_register(31, u32::from(link_pc));
+                }
+            }
+            1 | 4..=7 if self.resume_pc.is_none() => {
+                let signed = left as i32;
+                let taken = match (opcode, rt) {
+                    (1, 0 | 16) => signed < 0,
+                    (1, 1 | 17) => signed >= 0,
+                    (4, _) => left == right,
+                    (5, _) => left != right,
+                    (6, 0) => signed <= 0,
+                    (7, 0) => signed > 0,
+                    _ => return Err(unsupported),
+                };
+                if opcode == 1 && rt >= 16 {
+                    self.write_register(31, u32::from(link_pc));
+                }
                 let resume = if taken {
                     slot_pc.wrapping_add((offset * 4) as u16)
                 } else {
-                    slot_pc.wrapping_add(4)
+                    link_pc
                 };
                 next_slot = Some(resume & Self::PC_MASK);
             }
@@ -154,6 +216,16 @@ impl Rsp {
             0x0d => self.write_register(rt, left | immediate),
             0x0e => self.write_register(rt, left ^ immediate),
             0x0f if rs == 0 => self.write_register(rt, immediate << 16),
+            0x10 if word & 0x7ff == 0 => match ((word >> 11) & 31, rs) {
+                (4, 0) => self.write_register(rt, u32::from(self.status())),
+                (4, 4) if right & !Self::SIGNAL_COMMANDS == 0 => self.write_signals(right),
+                (7, 0) => {
+                    let value = self.read_semaphore();
+                    self.write_register(rt, value);
+                }
+                (7, 4) => self.semaphore = false,
+                _ => return Err(unsupported),
+            },
             0x12 if rs & 16 != 0 => {
                 if !self.vector.execute(word) {
                     return Err(unsupported);
@@ -165,10 +237,14 @@ impl Rsp {
                 match rs {
                     0 => self.write_register(rt, self.vector.read_scalar(vector, byte)),
                     4 => self.vector.write_scalar(vector, byte, right),
-                    2 if vector & 3 == 0 => {
-                        self.write_register(rt, self.vector.read_vco());
+                    2 => {
+                        let value = self.vector.read_control(vector).ok_or(unsupported)?;
+                        self.write_register(rt, value);
                     }
-                    6 if vector & 3 == 0 => self.vector.write_vco(right),
+                    6 => self
+                        .vector
+                        .write_control(vector, right)
+                        .ok_or(unsupported)?,
                     _ => return Err(unsupported),
                 }
             }
@@ -193,17 +269,35 @@ impl Rsp {
                 .memory
                 .write_dmem(address, &(right as u16).to_be_bytes()),
             0x2b => self.memory.write_dmem(address, &right.to_be_bytes()),
-            0x32 | 0x3a if matches!((word >> 11) & 31, 4 | 5) => {
+            0x32 | 0x3a => {
+                let subtype = (word >> 11) & 31;
                 let offset = ((word << 25) as i32) >> 25; // signed seven-bit displacement
-                let address = left.wrapping_add_signed(offset * 16);
+                let width = 1usize << subtype.min(4);
+                let address = left.wrapping_add_signed(offset * width as i32);
                 let element = ((word >> 7) & 15) as usize;
-                let right = word & (1 << 11) != 0;
-                if opcode == 0x32 {
-                    self.vector
-                        .load_quad(&self.memory, rt, element, address, right);
-                } else {
-                    self.vector
-                        .store_quad(&mut self.memory, rt, element, address, right);
+                match (opcode, subtype) {
+                    (0x32, 0..=3) => {
+                        self.vector
+                            .load_bytes(&self.memory, rt, element, address, width);
+                    }
+                    (0x3a, 0..=3) => {
+                        self.vector
+                            .store_bytes(&mut self.memory, rt, element, address, width);
+                    }
+                    (0x32, 4 | 5) => {
+                        self.vector
+                            .load_quad(&self.memory, rt, element, address, subtype == 5);
+                    }
+                    (0x3a, 4 | 5) => {
+                        self.vector.store_quad(
+                            &mut self.memory,
+                            rt,
+                            element,
+                            address,
+                            subtype == 5,
+                        );
+                    }
+                    _ => return Err(unsupported),
                 }
             }
             _ => return Err(unsupported),
@@ -251,7 +345,8 @@ impl Rsp {
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
         hash.update(self.memory.bytes());
         hash.update(self.pc.to_be_bytes());
-        hash.update([self.status()]);
+        hash.update(self.status().to_be_bytes());
+        hash.update([u8::from(self.semaphore)]);
         for value in self.registers {
             hash.update(value.to_be_bytes());
         }
