@@ -46,8 +46,8 @@ creating new milestone or PC-release requirements.
   visibility, and resumable operations.
 - Reference CPU/RSP behavior and executable semantic IR before acceleration.
   Cranelift is the first CPU native backend candidate.
-- paraLLEl-RDP and its existing shaders as the initial renderer; evaluate
-  paraLLEl-RSP against the same timing, state, and inspection contracts.
+- paraLLEl-RDP and its existing shaders as the initial renderer. Retain
+  paraLLEl-RSP as a comparator under D18.
 - SDL3 desktop services, an initial egui interface, a Kotlin Android shell, and
   thin frontend adapters around the same core.
 - Optional compiled-code reuse and known-code preparation after native execution
@@ -65,7 +65,7 @@ and [full implementation plan](docs/IMPLEMENTATION_PLAN.md) for their boundaries
 
 ## Roadmap
 
-The approved plan contains 40 work packages. GitHub Issues and the linked Project
+The approved plan contains 41 work packages. GitHub Issues and the linked Project
 own assignment, dependencies, evidence, and current status.
 
 | Milestone | Intended outcome | Packages |
@@ -74,7 +74,7 @@ own assignment, dependencies, evidence, and current status.
 | M1 | PC desktop/libretro diagnostics and early portable host boundaries | 5 |
 | M2 | Coherent machine and reproducible gameplay | 6 |
 | M3 | Qualified accelerated execution and rendering | 9 |
-| M4 | Complete desktop/libretro workflows, followed by Android | 8 |
+| M4 | Complete desktop/libretro workflows, followed by Android | 9 |
 | M5 | Compatibility evidence, performance qualification, and packages | 5 |
 | M6 | Optional enhancement and hardware expansion | 2 |
 
