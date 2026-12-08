@@ -38,7 +38,7 @@ jobs:
     steps:
       - name: Report the Project credential's scope and expiry
         # Reads only response headers, never the token, so a too-broad or
-        # expiring credential is visible before it stops synchronization.
+        # soon-expiring credential is visible before it stops synchronization.
         shell: bash
         env:
           PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
@@ -59,8 +59,10 @@ jobs:
           if [[ "${scopes}" != "project" ]]; then
             echo "::warning::PROJECT_TOKEN should be a classic token with only the project scope."
           fi
+          # A token without an expiry is accepted (#52); only a reported
+          # expiry is checked.
           if [[ -z "${expiry}" ]]; then
-            echo "::warning::PROJECT_TOKEN reports no expiry date."
+            true
           elif ! expires_at="$(date -d "${expiry}" +%s)"; then
             echo "::warning::Cannot read the PROJECT_TOKEN expiry '${expiry}'."
           elif (( expires_at - $(date +%s) < 14 * 86400 )); then
