@@ -939,4 +939,12 @@ fn reset_with_controller_pak_inserts_those_contents() {
     // Another Pak replaces it.
     session.reset_with_controller_pak(Box::new([0; CONTROLLER_PAK_BYTES]));
     assert_eq!(pak_byte(&session), Some(0));
+    // A plain reset keeps the replacement, and the guest counts in it.
+    session.reset();
+    assert_eq!(pak_byte(&session), Some(0));
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    assert_eq!(pak_byte(&session), Some(1));
 }

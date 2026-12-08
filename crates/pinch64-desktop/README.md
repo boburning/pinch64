@@ -92,14 +92,14 @@ field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 | Video | Built with `--features rdp`, a paraLLEl-RDP renderer draws guest RDP work and scans out each field start, presented like the diagnostic's image. Without the feature, or when no Vulkan device is usable (reported at start), a guest that draws stops with the core's unsupported-access report. |
 | Pacing | Guest time: each request is paced to the nominal 93.75 MHz ticks it retired, so the field rate follows the guest's own VI timing (PAL or NTSC). A blank VI ends each request after `pinch64-host`'s field budget. A halted session retires nothing and waits one nominal 60 Hz period per request. `--frames` counts requests, including blank and halted ones. |
 | Controller Pak | `--controller-pak FILE` inserts a Controller Pak in controller 1, with the file as its 32 KiB memory, owned and written like the save file. An existing file must hold exactly 32,768 bytes, or boot is refused and the file kept. A missing file is a new Pak whose memory is all zeros. It holds no file system, so most games that use it report it as unformatted or damaged and offer to initialize it; this adapter does not invent one. `--save` and `--controller-pak` must name different files. Without the option, controller 1 has no Pak. |
-| Keys | As above. F1 cold-boots the same image with the current committed save and Controller Pak. F5/F7 save and load one in-memory state, which includes the save board and the Pak, so a load also restores both files at the next write; they are unavailable while the renderer is attached. |
+| Keys | As above. F1 cold-boots the same image with the current committed save and Controller Pak. F5/F7 save and load one in-memory state, which includes the save board and the Pak, so a load also restores both files at the end of the next field; they are unavailable while the renderer is attached. |
 
 `--input`, `--record` and `--trace` work as in [Automation](#automation) and
 [Replay and restore](#replay-and-restore-m1-05), with one field per request
 (blank and halted requests included). A recording's `program` line is the
 cartridge's canonical SHA-256, so it replays from any dump byte order. Its start
-is `start boot`, followed by `save SHA256` for a save file read at boot and `pak
-SHA256` for an inserted Controller Pak's starting memory (a new, all-zero Pak
+is `start boot`, followed by `save SHA256` for a save file read at boot and
+`pak SHA256` for an inserted Controller Pak's starting memory (a new, all-zero Pak
 included). A save file that holds a blank board still counts as a save file.
 Cartridge and direct-load starts never match, so neither mode replays the
 other's recordings, even for the same file. A run replaces the save and Pak
@@ -120,7 +120,9 @@ drawing guest that is rendered (`--features rdp`, checked on lavapipe) or stops
 with a report, and recordings that replay to the same trace from either dump
 byte order, from a blank board and from a save file, and are refused with
 another save. A guest that counts in its Controller Pak checks the Pak file
-across three boots, a refused Pak size, and the `pak` identity.
+across five boots, the `pak` and `save … pak …` identities, a Pak recording
+refused without its Pak, a refused Pak size, a Pak file that is also the save
+file, and `--controller-pak` without `--cartridge`.
 
 ## Replay and restore (M1-05)
 
