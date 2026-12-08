@@ -232,7 +232,6 @@ fn rdram_row_boundary_splits_the_first_block_and_reset_discards_the_tail() {
 fn unsupported_dma_requests_exit_before_arming_or_publishing() {
     for (index, word) in [
         (9, 0x3409_0782),  // destination not 8-byte aligned
-        (14, 0x3409_008e), // length 143 is not even
         (14, 0x3409_0091), // length 146 exceeds the ROM image
         (9, 0x3c09_0040),  // destination 0x00400000 is beyond installed RDRAM
     ] {
@@ -439,4 +438,121 @@ fn unmasked_pi_completion_interrupts_the_pending_branch_slot() {
         assert_eq!(cpu.register(19), Some(0xffff_ffff_8000_0000));
         machine.restore(&snapshot);
     }
+}
+
+#[test]
+fn odd_pi_writes_match_hardware_bytes_cursors_and_length_only_followup() {
+    const WAIT_AND_READ: [u32; 7] = [
+        0x8d02_0010, // poll: lw v0, PI_STATUS(t0)
+        0x3049_0008, // andi t1, v0, 8
+        0x1120_fffd, // beq t1, zero, poll
+        0,
+        0x8d04_0000, // lw a0, PI_DRAM_ADDR(t0)
+        0x8d05_0004, // lw a1, PI_CART_ADDR(t0)
+        0x8d06_000c, // lw a2, PI_WR_LEN(t0)
+    ];
+    // Decoded from rasky/n64_pi_dma_test at fea460b0. Three aligned
+    // offsets exercise a shortened first row, the full 128-byte buffer,
+    // and the extra byte from a subsequent buffer. The captured test
+    // performs a second eight-byte transfer by only writing WR_LEN.
+    for (dram, length, written, next_cart, next_dram) in [
+        (0x780, 1, 1, 2u32, 0x788),
+        (0x780, 125, 125, 126, 0x800),
+        (0x780, 127, 128, 128, 0x800),
+        (0x780, 129, 130, 130, 0x808),
+        (0x788, 119, 119, 120, 0x800),
+        (0x788, 121, 122, 122, 0x808),
+        (0x7f8, 7, 7, 8, 0x800),
+        (0x7f8, 9, 10, 10, 0x808),
+    ] {
+        let mut start = START;
+        start[9] = 0x3409_0000 | dram;
+        start[14] = 0x3409_0000 | (length - 1);
+        let followup = [
+            0x3409_0002, // ori t1, zero, 2
+            0xad09_0010, // sw t1, PI_STATUS(t0), acknowledge first completion
+            0x3409_0007, // ori t1, zero, 7 (eight bytes)
+            0xad09_000c, // sw t1, PI_WR_LEN(t0), keep previous cursors
+        ];
+        let program = [start.as_slice(), &WAIT_AND_READ, &followup, &WAIT_AND_READ].concat();
+        let mut machine = fixture(&program);
+        for offset in 0..DMA_BYTES as u32 {
+            machine
+                .record_test_write(PhysicalAddress(dram + offset), 0xaa)
+                .unwrap();
+        }
+        complete(&mut machine, START.len() as u64);
+        let snapshot = machine.snapshot();
+        let pending = machine.state_digest();
+        let stop_at = |machine: &mut Machine, index| {
+            machine.run(RunRequest {
+                stop_at: Some(VirtualAddress(ENTRY + index as u64 * 4)),
+                instruction_budget: 4000,
+                event_at: None,
+            })
+        };
+        let mut expected = [0xaa; DMA_BYTES];
+        for (byte, value) in expected[..written as usize].iter_mut().zip(0..) {
+            *byte = value;
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                stop_at(&mut machine, start.len() + WAIT_AND_READ.len()).exit,
+                ExecutionExit::ReachedPc
+            );
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(4), Some(u64::from(next_dram)));
+            assert_eq!(cpu.register(5), Some(0x1000_1800 + u64::from(next_cart)));
+            assert_eq!(cpu.register(6), Some(0x7f));
+            assert_eq!(
+                machine
+                    .observe_bytes(PhysicalAddress(dram), DMA_BYTES)
+                    .unwrap(),
+                expected,
+                "first transfer, dst {dram:#x}, len {length}"
+            );
+            assert_eq!(
+                stop_at(&mut machine, program.len()).exit,
+                ExecutionExit::ReachedPc
+            );
+            let mut after_followup = expected;
+            let start = (next_dram - dram) as usize;
+            for (byte, value) in after_followup[start..start + 8]
+                .iter_mut()
+                .zip(next_cart as u8..)
+            {
+                *byte = value;
+            }
+            assert_eq!(
+                machine
+                    .observe_bytes(PhysicalAddress(dram), DMA_BYTES)
+                    .unwrap(),
+                after_followup,
+                "length-only followup, dst {dram:#x}, len {length}"
+            );
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.state_digest(), pending);
+        }
+    }
+}
+
+#[test]
+fn odd_pi_request_needs_the_full_last_source_halfword() {
+    let mut program = START;
+    program[14] = 0x3409_0000; // length one
+    let mut machine = fixture_with_payload(&program, &[0x5a]);
+    complete(&mut machine, 15);
+    let before = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a460_000c),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
 }

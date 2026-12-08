@@ -7,18 +7,22 @@ const DOMAIN_FIELD_MASKS: [u8; 4] = [0xff, 0xff, 0xf, 0x3];
 const BUFFER_BYTES: u32 = 128;
 const RDRAM_ROW_BYTES: u32 = 0x800;
 
+fn bytes_to_row_end(dram: u32) -> u32 {
+    RDRAM_ROW_BYTES - (dram & (RDRAM_ROW_BYTES - 1))
+}
+
 #[derive(Clone, Copy)]
 struct WriteDma {
     remaining: u32,
     block: u32,
     start: GuestTime,
     half_ticks: u64,
+    mask_final_byte: bool,
 }
 
 impl WriteDma {
     fn schedule_block(&mut self, dram: u32, cart: u32, domain: &[u8; 8], first: bool) {
-        let row_remaining = RDRAM_ROW_BYTES - (dram & (RDRAM_ROW_BYTES - 1));
-        self.block = self.remaining.min(BUFFER_BYTES).min(row_remaining);
+        self.block = self.remaining.min(BUFFER_BYTES).min(bytes_to_row_end(dram));
 
         let [lat, pwd, pgs, rls, ..] = *domain;
         let page_shift = u32::from(pgs) + 2;
@@ -108,21 +112,27 @@ impl Pi {
             0x04 => self.cart = word & !1,
             0x0c => {
                 let length = (word & 0x00ff_ffff) + 1;
-                let end = self.dram as usize + length as usize;
+                let bus_bytes = length.next_multiple_of(2);
+                let end = self.dram as usize + bus_bytes as usize;
                 if !self.dram.is_multiple_of(8)
-                    || !length.is_multiple_of(2)
                     || end > ram_bytes
                     || cartridge
-                        .read_bytes(PhysicalAddress(self.cart), length as usize)
+                        .read_bytes(PhysicalAddress(self.cart), bus_bytes as usize)
                         .is_none()
                 {
                     return false;
                 }
                 let mut transfer = WriteDma {
-                    remaining: length,
+                    remaining: bus_bytes,
                     block: 0,
                     start: time,
                     half_ticks: 0,
+                    // A short first buffer masks the extra byte only if it
+                    // contains the whole transfer. The PI still fetches the
+                    // complete halfword and advances the cartridge cursor.
+                    mask_final_byte: bus_bytes != length
+                        && bus_bytes < BUFFER_BYTES
+                        && bus_bytes <= bytes_to_row_end(self.dram),
                 };
                 transfer.schedule_block(self.dram, self.cart, &self.domains, true);
                 self.pending = Some(transfer);
@@ -157,7 +167,8 @@ impl Pi {
         let bytes = cartridge
             .read_bytes(PhysicalAddress(self.cart), length)
             .expect("validated PI DMA source");
-        ram[start..start + length].copy_from_slice(bytes);
+        let published = length - usize::from(transfer.mask_final_byte);
+        ram[start..start + published].copy_from_slice(&bytes[..published]);
         self.dram += transfer.block;
         self.cart += transfer.block;
         transfer.remaining -= transfer.block;
@@ -183,6 +194,7 @@ impl Pi {
                 hash.update(transfer.block.to_be_bytes());
                 hash.update(transfer.start.retired().to_be_bytes());
                 hash.update(transfer.half_ticks.to_be_bytes());
+                hash.update([u8::from(transfer.mask_final_byte)]);
             }
             None => hash.update([0]),
         }
