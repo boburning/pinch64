@@ -730,8 +730,8 @@ configuration above on Linux x86-64. They used CMake 4.2.3, G++ 15.2.0,
 GNU binutils 2.46 and glibc 2.43. The probes linked `libparallel-rsp.a`
 and the bundled `liblightning.a`. They checked named DMEM words, the final
 PC and the HALT and BROKE bits. Expected values came from the programmer's
-guide and the pinned [nemu64-test cases](https://github.com/thelemmy/nemu64-test/tree/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp).
-Its codeload archive SHA-256 is
+guide, the pinned [n64-systemtest cases](https://github.com/lemmy-64/n64-systemtest/tree/196f5421173220eb2f63a7a99c64795dc0ea0698/src/tests/rsp), and the pinned
+[nemu64-test cases](https://github.com/thelemmy/nemu64-test/tree/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp). The nemu64-test codeload archive SHA-256 is
 `1e2b25b6ddbc223231ca8da2e5f1769b3e518cf9cff02657443a9b93ce9b3e7c`.
 
 The [divider comparison](https://github.com/boburning/pinch64/pull/127)
@@ -745,7 +745,7 @@ fixture checks restoration with the high input or output still live.
 | --- | --- |
 | [SP semaphore](https://github.com/boburning/pinch64/pull/107) | After clearing the semaphore and reading it twice, pinned Lightning returns 0 twice. Its RSP read path leaves the semaphore clear. The hardware test expects the first read to set the semaphore and the second read to return 1. |
 | [LFV element 1](https://github.com/boburning/pinch64/pull/131) | Pinned Lightning subtracts the selector for the first temporary lane. The pinned hardware test adds it. The discriminator reads `0xa0005880` from Lightning and `0xa0805880` from Pinch64. |
-| Byte stores at the end of DMEM | The pinned SLV, SHV, SFV, STV and SWV helpers omit byte masking for some addresses. The native probes keep those stores inside DMEM. Pinch64 fixtures exercise bank crossing for SLV, SHV, STV and SWV through the canonical byte access. |
+| Byte stores at the end of DMEM | The pinned SLV, SHV, SFV, STV and SWV helpers omit byte masking for some addresses. The native probes keep those stores inside DMEM. Separate Pinch64 fixtures exercise bank crossing through canonical byte access for [SLV](https://github.com/boburning/pinch64/pull/102), [SHV](https://github.com/boburning/pinch64/pull/128) and [STV](https://github.com/boburning/pinch64/pull/129). The [SWV candidate](https://github.com/boburning/pinch64/pull/133) also tests the crossing. |
 | LWV instruction encoding | The Lightning decoder skips the operation and the pinned hardware test expects an unchanged vector. The unused upstream `RSP_LWV` helper performs a strided load. |
 
 The probes cover instruction results and selected exits. Separate native
