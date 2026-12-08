@@ -483,6 +483,72 @@ checks that every field and a second process give the same digests.
 Without a renderer, the RDP guest halts at the DPC_END store and the command
 exits with status 1.
 
+## Decompilation-assisted diagnostics
+
+1. Reproduce on an exact normalized image with declared boot hardware, region,
+   input, save state, rendering capability and requested/actual execution path.
+   Use [headless field runs](#headless-cartridge-field-runs) or the
+   [desktop cartridge replay](../crates/pinch64-desktop/README.md#cartridges)
+   to bracket the first broken frame, event, or unsupported boundary. Use a
+   bounded [case trace](../cases/README.md) on a reduced case. Field reports do
+   not provide an instruction-by-instruction retail trace.
+2. At that boundary, inspect guest registers, memory, event order and actual
+   instruction words in the relevant address space. Associate a PC with a symbol
+   only after confirming the image and mapping. Match an overlay to its loaded
+   extent and generation. Use `readelf -Ws`, `nm` or `addr2line` on a local
+   matching ELF when available. Keep raw PCs, timing and effects available.
+   A nonmatching decompilation or native port can suggest intent. Check the
+   original instructions and bus effects before using it to explain the run.
+3. Identify the earliest wrong observation that would change the game path.
+   For example, compare the accessory packet, reply flags and data CRC before
+   debugging the later retry loop. A driver call or symbol helps pose the
+   question. Hardware measurements, documented behavior and independent probes
+   establish expectations. Use matched trace windows to distinguish CPU effects,
+   DMA publication, IRQ order and a read waiting for stale data or output.
+4. Reduce to a first-party or cleared fixture where practical. Record the exact
+   trigger, independent expected values, relevant guest times, the known limits,
+   and one control that would catch an overbroad fix. Fix the shared behavior.
+   Rerun the original scenario and the reduced case with the applicable
+   backends, comparing precise exits and canonical state as well as output.
+   Keep private ROMs, saves, maps and raw retail dumps out of shared evidence.
+
+When a real unresolved case motivates an importer, capture what the raw trace
+and ordinary tools can localize before consulting the proposed map. Keep the
+same image, inputs and divergence target. Then record what validated annotation
+resolved, false or ambiguous labels, time spent obtaining and checking it, and
+time to an independently checked divergence or focused reproducer. Raw-first
+notes show what changed in one investigation. Compare independent, matched
+investigations when claiming a time savings that could otherwise reflect prior
+knowledge or order effects. Keep a useful annotation method if the evidence
+supports it. Defer an importer if ordinary diagnostics suffice. This evaluation
+can use the existing work package and tools when a case arises.
+
+### Worked annotation with the existing diagnostic
+
+Use the [M1 fixture](../cases/m1-input-video-audio/README.md) to exercise the
+same source-to-trace workflow without a private ROM. Run from the repo root in
+an isolated working session. The trace and label can be read manually or with
+`jq`.
+
+```bash
+cargo run --locked -p pinch64-headless -- case run --format json --trace-budget 4 \
+  cases/m1-input-video-audio/case.json > m1.trace.json
+jq '.cases[0] | {outcome, backend, trace, completion}' m1.trace.json
+sha256sum cases/m1-input-video-audio/program.bin
+od -An -v -t x1 -N 16 cases/m1-input-video-audio/program.bin
+```
+
+The committed 664-byte fixture has SHA-256
+`7666cb24626b25b80eff4ce7c6c172fe33a4c1d123d295f0fa9076ddb6f53040`.
+Its declared KSEG1 load base maps `0xFFFFFFFFA0001000` to file offset zero,
+where `3c11a440` implements the first LUI at `start` in the checked-in source.
+The next three words match the next three setup instructions. The reported
+completion PC `0xFFFFFFFFA0001288` maps to `done`. This is an annotation check
+on a mapped fixture, without a general symbol importer. For a later window use
+`--trace-from-retired` with the existing trace budget. Counts may change when
+the timing model changes. Keep normal comparisons and completion independent
+of the annotation.
+
 ## Compatibility and regressions
 
 ### Compatibility evidence levels
@@ -568,6 +634,17 @@ canonical state and emitted video/audio separately. Run sustained scenarios for
 buffer stability, pacing and data integrity on the scoped host paths. Use the
 same content and input on both released adapters for shared behavior, with
 adapter-specific checks for presentation, device events and persistence.
+
+For an optional metadata experiment, pair a researched exact revision with a
+modified or held-out workload lacking a map. Use the latter's ordinary path
+and independently established expectations. Good hypotheses include a rare RSP
+or synchronization case in [Wonder Project J2](https://github.com/gopher64/gopher64/issues/1427),
+if the selected revision has little usable research. Verify scope first. Rogue
+Squadron and Conker now have research that can assist their difficult paths.
+Prefer their custom microcode, compression or overlay coverage when it adds a
+mechanism missing from the current cohort. Banjo-Tooie can add an unfinished
+AI DMA restore boundary. [Ecosystem evidence](ECOSYSTEM.md#primary-source-comparison)
+records these candidates and their limits. No expanded title matrix is required.
 
 ### Track compatibility changes
 

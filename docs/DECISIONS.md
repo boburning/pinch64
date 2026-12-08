@@ -39,11 +39,19 @@ This is a navigation summary of the accepted [Implementation Plan v1.5 decision 
 | Common contracts | M0-02 | Define exits, state and unfinished operations for the implemented diagnostic subset. |
 | Demand JIT and safe lifetime | M3-02/M3-03 | Actual native execution, correct observations, visibility and transitions on the qualified PC backend; AArch64 native qualification proceeds separately when available. |
 | Persistent reuse | M3-08 / E12 | Optional late-M3 evaluation after safe lifetime; validate artifacts and measure cold/warm benefit. |
-| Preparation of known code | M3-09 / E14 | Optional after qualified reuse; include preparation cost and preserve ordinary execution for missing coverage. |
+| Preparation of known code | M3-09 / E14 | Optional after safe lifetime and the M3-08 disposition. Measure local observed code first. Qualify the incremental value of exact-revision hints before adoption. |
 | Broader static discovery | M6-01 / E15 | Later evaluation after a dependable core and relevant host qualification. |
 | Native exports/alternate runtimes | M6-02 | Separate architecture, runtime ownership, distribution and feature contract. |
 
 Portable state cannot depend on generated host code. ROM identity alone does not validate a translation: guest-visible instructions, mapping/mode, target features and compiler/contract identity matter. A service-replacing native-port runtime does not automatically inherit snapshots, deterministic replay, rewind or libretro support. Persistent caching and preparation can be deferred without blocking M3 or beta.
+
+Reuse research through established diagnostic, loader and compilation boundaries.
+Use external metadata as scoped evidence and preparation hints, with local
+validation against the observed guest instruction view. Avoid a separate
+knowledge runtime. A negative persistent-code result can still leave a viable
+in-memory preparation path through the same scheduler and compiler. Broad
+recognition, profile-guided compilation and enhancements remain qualified
+experiments. See the [ecosystem strategy](ECOSYSTEM.md).
 
 ## D22 delivery boundaries
 

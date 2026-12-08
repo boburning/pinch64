@@ -2323,6 +2323,26 @@ Unknown targets, absent artifacts and rejected optimized assumptions fall back b
 
 D21 stages qualified demand compilation and safe lifetime first, optional persistent reuse next, and optional preparation of known code after that. Broader discovery and native exports are M6 evaluations. A service-replacing runtime with guest execution represented by host threads or call stacks needs its own contract; it does not inherit portable snapshots or mid-game interchangeability.
 
+### Research inputs and prepared code
+
+Use the existing loader for normalized cartridge identity, developer tooling for
+trace annotations and the execution owner for candidate preparation. Keep external
+data optional and outside the guest machine, boot requirements and serialized
+state. Header fields and revision catalogs can locate records. Exact normalized
+identity scopes their use. Only the actual instruction view and runtime mapping
+can establish the scanned words for a translation, particularly after relocation,
+decompression, DMA, cache operations or an overlay replacement.
+
+Names and inferred targets may annotate or prioritize bounded preparation through
+the ordinary decoder and lowering. Never use them to suppress an indirect target,
+change dispatch semantics or authorize a native guest-function replacement.
+Revalidate under the same publication, execution and retirement rules as demand
+compilation. A found symbol alone carries no equivalence claim. Persistent native
+artifacts come from this installation's trusted compilation path and remain
+replaceable. A matching digest of untrusted native code cannot establish safety.
+The guest path stays available when hints or cached work are missing or rejected.
+See [ecosystem findings and experiments](ECOSYSTEM.md#where-research-enters-the-machine).
+
 ## Graphics, restore and persistence
 
 Reuse [paraLLEl-RDP](https://github.com/Themaister/parallel-rdp) and its existing shaders initially. Qualify memory visibility, completion, auxiliary state, VI, resource ownership and snapshots as integration work. Its existence alone does not prove those Pinch64 contracts.
