@@ -1206,14 +1206,6 @@ impl Machine {
             return Ok(word);
         }
         if access == Access::Load
-            && let Some(pi) = self.pi.as_mut().filter(|pi| pi.dma_idle())
-            && let Some(ParallelSave::Flash(flash)) = self.cartridge_save.as_ref()
-            && let Some(word) = flash.read_word(physical)
-        {
-            pi.advance_pio_cursor(physical);
-            return Ok(word);
-        }
-        if access == Access::Load
             && let Some(word) = self.read_pi_open_bus(physical)
         {
             return Ok(word);
@@ -1446,10 +1438,16 @@ impl Machine {
             }
             return Some(word);
         }
-        if let Some(ParallelSave::Sram(sram)) = self.cartridge_save.as_ref() {
-            return self.pi.as_mut()?.read_sram_word(address, sram);
+        let pi = self.pi.as_mut()?;
+        match self.cartridge_save.as_ref()? {
+            ParallelSave::Sram(sram) => pi.read_sram_word(address, sram),
+            ParallelSave::Flash(flash) if pi.dma_idle() => {
+                let word = flash.read_word(address)?;
+                pi.advance_pio_cursor(address);
+                Some(word)
+            }
+            ParallelSave::Flash(_) => None,
         }
-        None
     }
 
     fn read_data<const WIDTH: usize>(
