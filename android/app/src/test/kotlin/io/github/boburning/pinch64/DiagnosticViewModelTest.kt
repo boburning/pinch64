@@ -176,8 +176,10 @@ class DiagnosticViewModelTest {
         val running = launch { model.runFields(ControllerInput()) }
         advanceTimeBy(16 - 1)
         model.noDocumentPicker()
-        assertEquals("No app on this device can choose a document", model.screen.value.status)
         advanceTimeBy(16 * 2)
+        // The message outlives the fields that follow it, and nothing reloads.
+        assertEquals("No app on this device can choose a document", model.screen.value.status)
+        assertEquals(1, sessions.size)
         assertEquals(3, sessions[0].fields)
         assertEquals(emptyList<String>(), log.filter { it.endsWith("released") })
         running.cancel()

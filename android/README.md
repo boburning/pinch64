@@ -24,7 +24,9 @@ burst. Guest time never depends on host time.
   need not be a file. The read belongs to the view model, so a rotation does
   not drop it. It stops at 4 MiB (the base RDRAM size); the core still
   validates what fits. On a device with no document picker (an Automated Test
-  Device emulator image, for one), Open reports that in the status line.
+  Device emulator image, for one), Open reports that in the status line; while
+  the guest is halted or its scanout is not shown, the next field's status
+  replaces it.
 - **Video.** A scanout outside the diagnostic subset is not shown; the status
   line says why, and the previous frame stays until a new one is shown.
 - **State** is the shared envelope, the same bytes as a desktop state file. It
@@ -94,10 +96,21 @@ and the APK packages them.
 
   `NativeLibraryTest` then runs the fixture through the native methods: it checks the README pictures, a restored state's continuation and rejections, including the null handle. Without the property those tests are reported as skipped. This exercises the JNI symbols, marshalling and handle release on Linux. It is not an Android run.
 
+## What has run on Android
+
+Only a launch, on an x86_64 emulator (an Automated Test Device image, API 37,
+4 KB pages) under software emulation (QEMU TCG, no hardware acceleration). The
+x86_64 library loaded, the diagnostic screen appeared, and
+Open on that image, which has no document picker, reported that in the status
+line. The run, its build and its limits are recorded on
+[M1-04](https://github.com/boburning/pinch64/issues/24).
+
 ## What has not run
 
-No Android execution has happened: no emulator (AVD) and no device.
-- Loading, storage, surface, lifecycle and input on Android remain unverified.
+- No program has run on Android: an emulator image with a document picker did not
+  finish booting under software emulation. Program loading, frames, input, state
+  storage, surface handling and lifecycle on Android remain unverified.
+- Nothing has run on ARM64 or on a physical device.
 - So does behaviour on 16 KB pages: the libraries' 16 KB `LOAD` alignment is a link property, not a run.
 - [Android Studio/AVD execution](../docs/TESTING.md#optional-android-development-on-the-pc) is optional.
 - Physical-device qualification belongs to [M4-05](https://github.com/boburning/pinch64/issues/12).
