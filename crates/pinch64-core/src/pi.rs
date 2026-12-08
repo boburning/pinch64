@@ -2,7 +2,7 @@
 
 use crate::{
     CartridgeImage, GuestTime, PhysicalAddress,
-    cartridge::{ParallelSave, SRAM_BYTES},
+    cartridge::{LINEAR_SRAM_BYTES, ParallelSave, SRAM_BYTES},
     flash::Flash,
     machine::RDRAM_ROW_BYTES,
 };
@@ -17,6 +17,10 @@ const SRAM_BANK_STRIDE: usize = 0x40000;
 
 fn sram_range(cart: u32, length: usize, capacity: usize) -> Option<Range<usize>> {
     let offset = usize::try_from(cart.checked_sub(SRAM_BASE)?).ok()?;
+    if capacity == LINEAR_SRAM_BYTES {
+        let end = offset.checked_add(length)?;
+        return (end <= capacity).then_some(offset..end);
+    }
     let bank_start = (offset / SRAM_BANK_STRIDE) * SRAM_BYTES;
     let start_in_bank = offset % SRAM_BANK_STRIDE;
     let end_in_bank = start_in_bank.checked_add(length)?;

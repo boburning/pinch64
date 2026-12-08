@@ -11,6 +11,7 @@ pub(crate) const EEPROM_4K_BYTES: usize = 512;
 pub(crate) const EEPROM_16K_BYTES: usize = 2048;
 pub(crate) const SRAM_BYTES: usize = 32 * 1024;
 pub(crate) const BANKED_SRAM_BYTES: usize = 3 * SRAM_BYTES;
+pub(crate) const LINEAR_SRAM_BYTES: usize = 128 * 1024;
 
 #[derive(Clone)]
 pub(crate) enum ParallelSave {
@@ -132,6 +133,7 @@ impl CartridgeImage {
             3 => Some(DeclaredSave::Sram(SRAM_BYTES)),
             4 => Some(DeclaredSave::Sram(BANKED_SRAM_BYTES)),
             5 => Some(DeclaredSave::Flash),
+            6 => Some(DeclaredSave::Sram(LINEAR_SRAM_BYTES)),
             _ => None,
         }
     }

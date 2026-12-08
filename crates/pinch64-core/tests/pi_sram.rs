@@ -82,10 +82,106 @@ fn load_sram(words: &[u32], initial: u8) -> Machine {
     .unwrap()
 }
 
-fn banked_rom(words: &[u32]) -> Vec<u8> {
+fn declared_sram_rom(words: &[u32], configuration: u8) -> Vec<u8> {
     let mut bytes = image(words).bytes().to_vec();
-    bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x40]);
+    bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', configuration]);
     bytes
+}
+
+#[test]
+fn linear_sram_transfers_cross_internal_boundaries_and_resume_the_pending_tail() {
+    // The SummerCart64 unbanked decode uses a contiguous 128 KiB aperture.
+    // A transfer at $7ff8 crosses both a PI timing page and the 32 KiB
+    // boundary inside the first 128-byte buffer.
+    const START: usize = 0x7ff8;
+    const FIRST_VISIBLE: u64 = REQUEST - 1 + (2 * 20 + 64 * 5) * 3 / 2;
+    let mut program = WRITE.to_vec();
+    program[2] = 0x3631_7ff8; // ori s1, s1, $7ff8
+    program.resize(COMPLETE as usize, 0);
+    program.extend([
+        0x3408_0002, // ori t0, zero, 2
+        0xae08_0010, // sw t0, PI_STATUS, acknowledge
+        0x3408_0700, // ori t0, zero, $700
+        0xae08_0000, // sw t0, PI_DRAM_ADDR
+        0xae11_0004, // sw s1, PI_CART_ADDR
+        0x3408_0087, // ori t0, zero, 135
+        0xae08_000c, // sw t0, PI_WR_LEN (cartridge to RDRAM)
+    ]);
+    let end_of_read = program.len() as u64 - REQUEST + COMPLETE;
+    program.resize(end_of_read as usize, 0);
+    // 1 Mibit, plus independent low configuration flags.
+    let mut rom = declared_sram_rom(&program, 0x62);
+    for chunk in rom.as_chunks_mut::<4>().0 {
+        chunk.reverse();
+    }
+    let mut machine =
+        Machine::load_cartridge_test_program(CartridgeImage::from_bytes(rom).unwrap(), ENTRY)
+            .unwrap();
+    assert!(machine.cartridge_sram().is_none());
+    assert_eq!(
+        machine.cartridge_sram_bytes(),
+        Some(&[0xff; 128 * 1024][..])
+    );
+    let payload: [u8; LENGTH] = std::array::from_fn(|i| (0x40 + i) as u8);
+    fill_input(&mut machine, &payload);
+
+    run(&mut machine, FIRST_VISIBLE - 1);
+    assert_eq!(
+        &machine.cartridge_sram_bytes().unwrap()[START..START + LENGTH],
+        &[0xff; LENGTH]
+    );
+    run(&mut machine, 1);
+    let partial = machine.cartridge_sram_bytes().unwrap();
+    assert_eq!(&partial[START..START + 128], &payload[..128]);
+    assert_eq!(&partial[START + 128..START + LENGTH], &[0xff; 8]);
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        run(candidate, end_of_read - FIRST_VISIBLE);
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(OUTPUT), LENGTH),
+            Some(payload.as_slice())
+        );
+        let committed = candidate.cartridge_sram_bytes().unwrap();
+        assert_eq!(&committed[START..START + LENGTH], &payload);
+        assert_eq!(committed[START - 1], 0xff);
+        assert_eq!(committed[START + LENGTH], 0xff);
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn linear_sram_rejects_overruns_and_banked_aliases_before_arming_dma() {
+    for (upper, lower, length) in [(0x0801, 0xfffe, 4), (0x0802, 0, 2), (0x0804, 0, 2)] {
+        for length_store_offset in [8, 12] {
+            let mut program = WRITE;
+            program[1] = 0x3c11_0000 | upper;
+            program[2] = 0x3631_0000 | lower;
+            program[14] = 0x3408_0000 | (length - 1);
+            program[15] = 0xae08_0000 | length_store_offset;
+            let rom = declared_sram_rom(&program, 0x60);
+            let mut machine = Machine::load_cartridge_test_program(
+                CartridgeImage::from_bytes(rom).unwrap(),
+                ENTRY,
+            )
+            .unwrap();
+            run(&mut machine, REQUEST - 1);
+            let before = machine.state_digest();
+            assert_eq!(
+                request(&mut machine, 1),
+                RunReport {
+                    exit: ExecutionExit::UnsupportedAddress {
+                        address: VirtualAddress(
+                            0xffff_ffff_a460_0000 + u64::from(length_store_offset)
+                        ),
+                        access: Access::Store,
+                    },
+                    retired: 0,
+                }
+            );
+            assert_eq!(machine.state_digest(), before);
+        }
+    }
 }
 
 #[test]
@@ -117,7 +213,7 @@ fn banked_sram_dma_keeps_independent_windows_and_replays_a_pending_write() {
         program.resize(deadline as usize, 0);
     }
     let finish = program.len() as u64;
-    let mut image_bytes = banked_rom(&program);
+    let mut image_bytes = declared_sram_rom(&program, 0x40);
     for chunk in image_bytes.as_chunks_mut::<4>().0 {
         chunk.reverse();
     }
@@ -180,7 +276,7 @@ fn banked_sram_rejects_holes_a_fourth_bank_and_cross_bank_programming() {
             program[1] = 0x3c11_0000 | upper;
             program[2] = 0x3631_0000 | lower;
             program[15] = 0xae08_0000 | length_store_offset;
-            let image = CartridgeImage::from_bytes(banked_rom(&program)).unwrap();
+            let image = CartridgeImage::from_bytes(declared_sram_rom(&program, 0x40)).unwrap();
             let mut machine = Machine::load_cartridge_test_program(image, ENTRY).unwrap();
             run(&mut machine, REQUEST - 1);
             let before = machine.state_digest();
@@ -243,7 +339,12 @@ fn homebrew_sram_declaration_enables_the_pi_device_in_each_image_byte_order() {
     }
 
     let mut bytes = base.bytes().to_vec();
-    for (id, code) in [(*b"SM", 0x30), (*b"ED", 0x50), (*b"ED", 0x60)] {
+    for (id, code) in [
+        (*b"SM", 0x30),
+        (*b"SM", 0x60),
+        (*b"ED", 0x50),
+        (*b"ED", 0x70),
+    ] {
         bytes[0x3c..0x3e].copy_from_slice(&id);
         bytes[0x3f] = code;
         let cartridge = CartridgeImage::from_bytes(bytes.clone()).unwrap();
