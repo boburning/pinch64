@@ -227,8 +227,10 @@ fn rsp_signed_branches_expose_link_values_in_the_delay_slot() {
     for (branch, source, value, taken, link) in [
         (0x1820_0002, 1, 0x0000_0000u32, true, 0x5a5a), // BLEZ
         (0x1820_0002, 1, 1, false, 0x5a5a),
+        (0x1820_0002, 1, 0x8000_0000, true, 0x5a5a),
         (0x1c20_0002, 1, 0, false, 0x5a5a), // BGTZ
         (0x1c20_0002, 1, 0x7fff_ffff, true, 0x5a5a),
+        (0x1c20_0002, 1, 0xffff_ffff, false, 0x5a5a),
         (0x0420_0002, 1, 0x8000_0000, true, 0x5a5a), // BLTZ
         (0x0420_0002, 1, 0, false, 0x5a5a),
         (0x0421_0002, 1, 0xffff_ffff, false, 0x5a5a), // BGEZ
