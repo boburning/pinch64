@@ -76,6 +76,69 @@ fn complete(machine: &mut Machine, instructions: u64) {
 }
 
 #[test]
+fn dma_loaded_code_becomes_executable_after_guest_instruction_cache_invalidation() {
+    // The PI writes physical RDRAM, while the guest's previously fetched
+    // instruction remains cached. Invalidation then lets the CPU fetch the
+    // new code, as required when boot software loads a stage into RAM.
+    let warm_cache = [
+        0x3c0b_7006, // lui t3, $7006
+        0x356b_e463, // ori t3, t3, $e463
+        0x408b_8000, // mtc0 t3, Config, cached KSEG0
+        0x3c0c_8000, // lui t4, $8000
+        0x358c_0780, // ori t4, t4, $780 (cached destination)
+        0x0180_f809, // jalr ra, t4
+        0,           // delay slot
+        0x0040_8025, // or s0, v0, zero (initial code)
+    ];
+    let mut start = START;
+    start[14] = 0x3409_000b; // transfer the three replacement instructions
+    let transition = [
+        0x0180_f809, // jalr ra, t4
+        0,
+        0x0040_8825, // or s1, v0, zero (still cached)
+        0xbd90_0000, // cache Hit_Invalidate_I, 0(t4)
+        0x0180_f809, // jalr ra, t4
+        0,           // fresh result remains in v0
+    ];
+    let program = [warm_cache.as_slice(), &start, &WAIT_AND_READ, &transition].concat();
+    let old_code = [0x2402_0031_u32, 0x03e0_0008, 0]; // addiu v0, zero, $31; jr ra; nop
+    let new_code = [0x2402_0075_u32, 0x03e0_0008, 0]; // addiu v0, zero, $75; jr ra; nop
+    let replacement: Vec<_> = new_code.into_iter().flat_map(u32::to_be_bytes).collect();
+    let mut machine = fixture_with_payload(&program, &replacement);
+    for (offset, byte) in old_code.into_iter().flat_map(u32::to_be_bytes).enumerate() {
+        machine
+            .record_test_write(PhysicalAddress(DESTINATION.0 + offset as u32), byte)
+            .unwrap();
+    }
+    complete(&mut machine, (warm_cache.len() + 3 + start.len()) as u64);
+    assert_eq!(machine.observe_cpu().register(16), Some(0x31));
+    assert_eq!(machine.observe_word(DESTINATION), Some(old_code[0]));
+    let pending = machine.snapshot();
+    let initial = machine.state_digest();
+    let mut completed = None;
+    for _ in 0..2 {
+        let report = machine.run(RunRequest {
+            stop_at: Some(VirtualAddress(ENTRY + program.len() as u64 * 4)),
+            instruction_budget: 1024,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc);
+        assert_eq!(
+            machine.observe_bytes(DESTINATION, replacement.len()),
+            Some(&replacement[..])
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(17), Some(0x31)); // cached code before invalidation
+        assert_eq!(cpu.register(2), Some(0x75)); // new code after invalidation
+        let digest = machine.state_digest();
+        assert_eq!(*completed.get_or_insert((report, digest)), (report, digest));
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&pending);
+        assert_eq!(machine.state_digest(), initial);
+    }
+}
+
+#[test]
 fn aligned_pi_dma_publishes_blocks_in_order_and_replays_the_pending_tail() {
     // N64brew PI DMA: aligned transfers advance halfword-wise on PI and
     // commit 128-byte internal buffers to RDRAM. The pinned ram780/rom0
