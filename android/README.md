@@ -23,7 +23,10 @@ burst. Guest time never depends on host time.
   (`ACTION_OPEN_DOCUMENT`) and read through `ContentResolver`, so a document
   need not be a file. The read belongs to the view model, so a rotation does
   not drop it. It stops at 4 MiB (the base RDRAM size); the core still
-  validates what fits.
+  validates what fits. On a device with no document picker (an Automated Test
+  Device emulator image, for one), Open reports that in the status line; while
+  the guest is halted or its scanout is not shown, the next field's status
+  replaces it.
 - **Video.** A scanout outside the diagnostic subset is not shown; the status
   line says why, and the previous frame stays until a new one is shown.
 - **State** is the shared envelope, the same bytes as a desktop state file. It
@@ -81,7 +84,7 @@ and the APK packages them.
 - **JVM unit tests** (`./gradlew testDebugUnitTest`):
   - the controller mapping, including hat axes, the trigger and clearing;
   - bounded document reads;
-  - the lifecycle owner's rules, against a recording stand-in session: release, pacing, halts, scanouts that are not shown, document read failures (including a provider's runtime exception), a newer document choice replacing a pending read, and state storage.
+  - the lifecycle owner's rules, against a recording stand-in session: release, pacing, halts, scanouts that are not shown, document read failures (including a provider's runtime exception), a newer document choice replacing a pending read, a missing document picker, and state storage.
   - `AppStateStore` itself is not tested: `AtomicFile` is an Android framework class, and the JVM tests run against stubs.
 - **The real JNI library on the host JVM.** Set the `pinch64.hostLibrary` property to a host build of the library:
 
@@ -93,10 +96,23 @@ and the APK packages them.
 
   `NativeLibraryTest` then runs the fixture through the native methods: it checks the README pictures, a restored state's continuation and rejections, including the null handle. Without the property those tests are reported as skipped. This exercises the JNI symbols, marshalling and handle release on Linux. It is not an Android run.
 
+## What has run on Android
+
+Only a launch and one tap on Open, on an x86_64 emulator (an Automated Test
+Device image, API 37, 4 KB pages, headless, SwiftShader graphics) under software
+emulation (QEMU TCG, no hardware acceleration). The x86_64 library loaded, the
+diagnostic screen appeared, and Open on that image, which has no document picker,
+reported that in the status line. The run, its builds and its limits are recorded
+on [M1-04](https://github.com/boburning/pinch64/issues/24).
+
 ## What has not run
 
-No Android execution has happened: no emulator (AVD) and no device.
-- Loading, storage, surface, lifecycle and input on Android remain unverified.
-- So does behaviour on 16 KB pages: the libraries' 16 KB `LOAD` alignment is a link property, not a run.
+- No program has run on Android. An emulator image with a document picker did
+  not stay stable under software emulation: its system server kept restarting
+  and shared storage did not stay mounted. Program loading, frames, input,
+  state storage, surface handling and lifecycle on Android remain unverified.
+- Nothing has run on ARM64 or on a physical device.
+- Behaviour on 16 KB pages is unverified too: the libraries' 16 KB `LOAD`
+  alignment is a link property, not a run.
 - [Android Studio/AVD execution](../docs/TESTING.md#optional-android-development-on-the-pc) is optional.
 - Physical-device qualification belongs to [M4-05](https://github.com/boburning/pinch64/issues/12).

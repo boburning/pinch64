@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.boburning.pinch64
 
+import android.content.ActivityNotFoundException
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Paint
@@ -66,7 +67,15 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                     isFocusable = false
                     setOnClickListener { action() }
                 })
-            button("Open") { openDocument.launch(arrayOf("*/*")) }
+            button("Open") {
+                // Some devices have no activity for ACTION_OPEN_DOCUMENT (an
+                // Android Automated Test Device image, for one).
+                try {
+                    openDocument.launch(arrayOf("*/*"))
+                } catch (e: ActivityNotFoundException) {
+                    viewModel.noDocumentPicker()
+                }
+            }
             button("Reset") { viewModel.reset() }
             button("Save state") { viewModel.saveState() }
             button("Load state") { viewModel.loadState() }
