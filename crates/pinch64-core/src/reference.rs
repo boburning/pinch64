@@ -1159,8 +1159,10 @@ impl Machine {
             return Ok(value);
         }
         if access == Access::Load
-            && let (Some(si), Some(register)) = (self.cartridge_si.as_ref(), Si::register(physical))
-            && let Some(value) = si.read(register)
+            && let Some(si) = self.cartridge_si.as_ref()
+            && let Some(value) = Si::register(physical)
+                .and_then(|register| si.read(register))
+                .or_else(|| si.read_pif_word(physical))
         {
             return Ok(value);
         }

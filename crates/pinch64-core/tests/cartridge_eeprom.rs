@@ -474,3 +474,83 @@ fn unsupported_packet_stops_before_dma_or_eeprom_changes() {
     );
     assert_eq!(machine.state_digest(), before);
 }
+
+#[test]
+fn direct_pif_readback_observes_the_prepared_packet_without_running_it() {
+    let inspect = [
+        0x3c0b_bfc0, // lui t3, $bfc0
+        0x8d63_07c4, // lw v1, PIF_RAM+4
+        0x8d64_07d0, // lw a0, PIF_RAM+16, pending reply byte
+        0x3c0c_bfcf, // lui t4, $bfcf
+        0x358c_ffc0, // ori t4, t4, $ffc0, highest PIF RAM mirror
+        0x8d85_0010, // lw a1, 16(t4)
+        0x8d06_0018, // lw a2, SI_STATUS
+        0x3c0d_a430, // lui t5, $a430
+        0x8da7_0008, // lw a3, MI_INTR
+        0x8d69_07fc, // lw t1, PIF control byte in the last word
+    ];
+    let program = [&TRANSFER[..9], &inspect, &TRANSFER[9..], &[0x8d70_07d0]].concat();
+    let save = [0x42; 512];
+    let mut machine =
+        Machine::load_cartridge_test_program_with_eeprom(cartridge(&program), ENTRY, save).unwrap();
+    frame(
+        &mut machine,
+        &[10, 1, 5, 0x3f, 1, 2, 3, 4, 5, 6, 7, 8, 0xff],
+    );
+    run(&mut machine, (9 + inspect.len()) as u64);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(3), Some(0x0a01_053f));
+    assert_eq!(cpu.register(4), Some(0xffff_ffff_fffe_ffff));
+    assert_eq!(cpu.register(5), cpu.register(4));
+    assert_eq!(cpu.register(6), Some(0));
+    assert_eq!(cpu.register(7), Some(0));
+    assert_eq!(cpu.register(9), Some(0xffff_ffff_ffff_ff00));
+    assert_eq!(machine.cartridge_eeprom(), Some(&save));
+    assert_eq!(machine.last_controller_sample(), None);
+
+    // The RD64B command, unlike the preceding direct loads, starts programming.
+    run(&mut machine, 5);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY + 16), 1),
+        Some(&[0][..])
+    );
+    assert_eq!(machine.observe_cpu().register(16), Some(0x00fe_ffff));
+    assert_eq!(machine.cartridge_eeprom(), Some(&save));
+}
+
+#[test]
+fn direct_pif_read_during_inflight_si_write_stops_before_readback() {
+    let next_frame = [
+        0x3c0b_bfc0, // lui t3, $bfc0
+        0x8d63_07c4, // lw v1, PIF_RAM+4 from the committed frame
+        0x3409_0200, // ori t1, zero, $200
+        0xad09_0000, // sw t1, SI_DRAM_ADDR
+        0xad0a_0010, // sw t2, SI_PIF_ADDR_WR64B
+        0x8d64_07c4, // lw a0, PIF_RAM+4 while the new frame is pending
+    ];
+    let program = [&TRANSFER[..9], &next_frame].concat();
+    let mut machine =
+        Machine::load_cartridge_test_program_with_eeprom(cartridge(&program), ENTRY, [0; 512])
+            .unwrap();
+    frame(&mut machine, &[1, 3, 0, 0xff, 0xff, 0xff]);
+    run(&mut machine, 11);
+    assert_eq!(machine.observe_cpu().register(3), Some(0x0103_00ff));
+    frame(&mut machine, &[2, 8, 4, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
+    run(&mut machine, 3);
+    let before = machine.state_digest();
+    assert_eq!(
+        machine.run(RunRequest {
+            instruction_budget: 1,
+            stop_at: None,
+            event_at: None,
+        }),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_bfc0_07c4),
+                access: Access::Load,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+}
