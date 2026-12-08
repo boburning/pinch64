@@ -962,8 +962,9 @@ and records that PIF entered its running phase. A WR64B can set both the
 Joybus configure and boot termination bits. Joybus transfers also remain
 available in the waiting phase.
 In the running phase bit 3 is a Joybus flag, not a command. The SI write
-stores it with the control byte, and Joybus configuration later clears only
-bit 0. The SM5 reconstruction tests the flag only with bit 2, which stays
+stores it with the control byte, and RD64B returns it. Joybus configuration
+clears only bit 0, including when the same write sets bit 3. The direct
+cartridge test profile starts in the running phase. The SM5 reconstruction tests the flag only with bit 2, which stays
 unsupported. The [pinned ares HLE](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp)
 also ignores it after termination. The other PIF RAM words become visible
 as the guest initializes them. The [pinned SM5 reconstruction](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c)
@@ -1972,7 +1973,7 @@ written. A complete DMA write initializes all of them. Direct reads
 before that point can see individually initialized words. A write to
 the last word can set control bit 0 to parse a complete, supported frame.
 The PIF clears the bit on completion and remembers the packet ranges.
-A WR64B with control byte zero transfers raw data and preserves any
+A WR64B with a control byte without bit 0 transfers raw data and preserves any
 configured ranges. Without a configured layout, RD64B returns the
 initialized 64 bytes unchanged, without sampling input or advancing a
 save command. With a layout, RD64B can use edits that preserve the
