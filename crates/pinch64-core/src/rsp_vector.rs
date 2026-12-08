@@ -83,6 +83,7 @@ impl VectorUnit {
         let vs = ((word >> 11) & 31) as usize;
         let vt = ((word >> 16) & 31) as usize;
         let value = match function {
+            0x00 | 0x01 => self.multiply_fraction(element, vs, vt, function == 0x01),
             0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
             0x1d => match element {
                 8..=10 => self.accumulator[element - 8],
@@ -121,6 +122,44 @@ impl VectorUnit {
             4..=7 => (lane & !3) | (element & 3),
             _ => element & 7,
         }
+    }
+
+    fn multiply_fraction(
+        &mut self,
+        element: usize,
+        vs: usize,
+        vt: usize,
+        unsigned_result: bool,
+    ) -> [u8; 16] {
+        let left = &self.registers[vs];
+        let right = &self.registers[vt];
+        let mut result = [0; 16];
+        for lane in 0..8 {
+            let byte = 2 * lane;
+            let selected = 2 * Self::source_lane(element, lane);
+            let a = i64::from(i16::from_be_bytes([left[byte], left[byte + 1]]));
+            let b = i64::from(i16::from_be_bytes([right[selected], right[selected + 1]]));
+            // Keep the rounded product before destination saturation in ACC[47:0].
+            let rounded = 2 * a * b + 0x8000;
+            let [_, _, hi0, hi1, mid0, mid1, lo0, lo1] = rounded.to_be_bytes();
+            self.accumulator[0][byte..byte + 2].copy_from_slice(&[hi0, hi1]);
+            self.accumulator[1][byte..byte + 2].copy_from_slice(&[mid0, mid1]);
+            self.accumulator[2][byte..byte + 2].copy_from_slice(&[lo0, lo1]);
+
+            let middle = rounded >> 16;
+            let output = if unsigned_result {
+                // VMULU maps positive signed-range overflow to the full unsigned value.
+                match middle {
+                    ..0 => 0,
+                    0..=0x7fff => middle as u16,
+                    _ => u16::MAX,
+                }
+            } else {
+                middle.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as u16
+            };
+            result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
+        }
+        result
     }
 
     fn add_sub(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> [u8; 16] {
