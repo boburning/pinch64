@@ -325,12 +325,12 @@ fn invalid_dcache_tags_remain_in_the_fingerprint_after_resetting_taglo() {
 }
 
 #[test]
-fn unsupported_dcache_tag_stores_restart_before_effects() {
-    for state in [0x40, 0x80, 0xc0] {
+fn valid_dcache_tag_stores_outside_rdram_restart_before_effects() {
+    for state in [0x80, 0xc0] {
         let instruction = 0xbd09_0000; // cache Index_Store_Tag_D, 0(t0)
         let program = [
             0x8d02_0000,         // lw v0, 0(t0), a valid line
-            0x3403_0300 | state, // ori v1, zero, PFN 3 with uncovered PState
+            0x3403_0400 | state, // ori v1, zero, PFN 4 outside kernel test RAM
             0x4083_e000,         // mtc0 v1, TagLo
             0,
             instruction,
@@ -350,4 +350,149 @@ fn unsupported_dcache_tag_stores_restart_before_effects() {
         );
         assert_eq!(machine.state_digest(), digest);
     }
+}
+
+#[test]
+fn dcache_retag_preserves_hidden_dirty_state_across_all_invalidation_commands() {
+    // Pinned Nemu MoveCacheLine and the three KeepsDirtyFlag cases.
+    for (invalidate, writes_old_tag) in [
+        (0xbd09_0000, false), // Index_Store_Tag with PState 01
+        (0xbd11_0000, false), // Hit_Invalidate
+        (0xbd15_0000, true),  // Hit_Write_Back_Invalidate
+        (0xbd01_0000, true),  // Index_Write_Back_Invalidate
+    ] {
+        let before = [
+            0x3403_1234, // ori v1, zero, $1234
+            0xad03_0000, // sw v1, 0(t0)
+            0x3403_0240, // ori v1, zero, PFN 2 and PState 01
+            0x4083_e000, // mtc0 v1, TagLo
+            invalidate,
+        ];
+        let after = [
+            0x3403_0080, // ori v1, zero, PFN 0 and PState 10
+            0x4083_e000, // mtc0 v1, TagLo
+            0xbd09_0000, // cache Index_Store_Tag_D, 0(t0), keeps dirty
+            0x8d42_0000, // lw v0, 0(t2), stale payload under the new tag
+            0xbd59_0000, // cache Hit_Write_Back_D, 0(t2)
+        ];
+        let mut machine = load(&[before.as_slice(), &after].concat());
+        assert_eq!(run(&mut machine, 15).retired, 15);
+        let old = if writes_old_tag { 0x1234 } else { 0x1122_3344 };
+        assert_eq!(machine.observe_word(DATA), Some(old));
+        let invalidated = machine.snapshot();
+        for _ in 0..2 {
+            assert_eq!(run(&mut machine, 5).retired, 5);
+            assert_eq!(machine.observe_cpu().register(2), Some(0x1234));
+            assert_eq!(machine.observe_word(PhysicalAddress(0x10)), Some(0x1234));
+            assert_eq!(machine.observe_word(DATA), Some(old));
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&invalidated);
+        }
+    }
+}
+
+#[test]
+fn valid_cache_tag_stores_leave_a_clean_line_clean_for_either_pstate() {
+    for state in [0x80, 0xc0] {
+        let mut machine = load(&[
+            0x8d00_0000,         // lw zero, 0(t0), install a clean line
+            0x3403_0000 | state, // ori v1, zero, PFN 0 and valid PState
+            0x4083_e000,         // mtc0 v1, TagLo
+            0xbd09_0000,         // cache Index_Store_Tag_D, 0(t0)
+            0x8d42_0000,         // lw v0, 0(t2), old line contents
+            0xbd59_0000,         // cache Hit_Write_Back_D, 0(t2)
+        ]);
+        assert_eq!(run(&mut machine, 16).retired, 16);
+        assert_eq!(machine.observe_cpu().register(2), Some(0x1122_3344));
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x10)),
+            Some(0x9999_8888)
+        );
+    }
+}
+
+#[test]
+fn create_dirty_exclusive_displaces_a_dirty_victim_without_filling_or_dirtying_the_new_line() {
+    // Pinned Nemu CDE hit/miss cases and ares's no-refill retagging path.
+    let before = [
+        0x3403_cafe, // ori v1, zero, $cafe
+        0xad03_0000, // sw v1, 0(t0), dirty line
+        0xbd0d_0000, // cache Create_Dirty_Exclusive_D, 0(t0), dirty hit
+        0x8d24_0000, // lw a0, 0(t1), main RAM has not changed
+    ];
+    let after = [
+        0xbd4d_0000, // cache Create_Dirty_Exclusive_D, 0(t2), conflict
+        0x8d42_0000, // lw v0, 0(t2), same line payload, new tag
+        0xbd59_0000, // cache Hit_Write_Back_D, 0(t2), clean
+        0x3403_5678, // ori v1, zero, $5678
+        0xad43_0000, // sw v1, 0(t2), now dirty
+        0xbd59_0000, // cache Hit_Write_Back_D, 0(t2)
+    ];
+    let mut machine = load(&[before.as_slice(), &after].concat());
+    assert_eq!(run(&mut machine, 14).retired, 14);
+    assert_eq!(machine.observe_cpu().register(4), Some(0x1122_3344));
+    assert_eq!(run(&mut machine, 3).retired, 3);
+    assert_eq!(machine.observe_word(DATA), Some(0xcafe));
+    assert_eq!(machine.observe_cpu().register(2), Some(0xcafe));
+    assert_eq!(
+        machine.observe_word(PhysicalAddress(0x10)),
+        Some(0x9999_8888)
+    );
+    assert_eq!(run(&mut machine, 3).retired, 3);
+    assert_eq!(machine.observe_word(PhysicalAddress(0x10)), Some(0x5678));
+}
+
+#[test]
+fn create_dirty_exclusive_outside_rdram_does_not_publish_the_victim() {
+    let mut machine = load(&[
+        0x3403_cafe, // ori v1, zero, $cafe
+        0xad03_0000, // sw v1, 0(t0), dirty line
+        0xbd0d_2000, // cache Create_Dirty_Exclusive_D, $2000(t0), outside RAM
+    ]);
+    assert_eq!(run(&mut machine, 12).retired, 12);
+    let before = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_8000_4010),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+    assert_eq!(machine.observe_word(DATA), Some(0x1122_3344));
+}
+
+#[test]
+fn invalid_cache_payload_is_part_of_the_fingerprint_once_retagging_can_expose_it() {
+    let program = [
+        0x8d00_0000, // lw zero, 0(t0) fills a line without changing a register
+        0xbd11_0000, // cache Hit_Invalidate_D, 0(t0)
+        0x3403_02c0, // ori v1, zero, PFN 2 and PState 11
+        0x4083_e000, // mtc0 v1, TagLo
+        0xbd09_0000, // cache Index_Store_Tag_D, 0(t0)
+        0x8d02_0000, // lw v0, 0(t0), retained bytes become visible
+    ];
+    let digests = [0xab, 0xcd].map(|value| {
+        let mut machine = load(&program);
+        machine.record_test_write(DATA, value).unwrap();
+        assert_eq!(run(&mut machine, 12).retired, 12);
+        machine.record_test_write(DATA, 0x11).unwrap();
+        let invalid = machine.state_digest();
+        let snapshot = machine.snapshot();
+        for _ in 0..2 {
+            assert_eq!(run(&mut machine, 4).retired, 4);
+            let word = u32::from_be_bytes([value, 0x22, 0x33, 0x44]);
+            assert_eq!(
+                machine.observe_cpu().register(2),
+                Some(word as i32 as i64 as u64)
+            );
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+        }
+        invalid
+    });
+    assert_ne!(digests[0], digests[1]);
 }

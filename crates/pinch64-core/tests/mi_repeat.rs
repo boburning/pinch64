@@ -161,26 +161,30 @@ fn clear_repeat_and_undefined_transactions_preserve_the_expected_boundary() {
 
 #[test]
 fn armed_repeat_stops_before_an_uncovered_cache_writeback() {
-    let writeback = 0xbdb9_0100; // cache Hit_Writeback_D, $100(t5)
-    let mut machine = load(&[
-        0x400c_8000, // mfc0 t4, Config
-        0x358c_0001, // ori t4, t4, 1, cacheable KSEG0
-        0x408c_8000, // mtc0 t4, Config
-        0x3c0d_8000, // lui t5, $8000
-        0xadab_0100, // sw t3, $100(t5), dirty cache line
-        0x340c_010f, // set Repeat with a length of 16
-        0xad0c_0000, // sw t4, MI_MODE
-        writeback,
-    ]);
-    assert_eq!(run(&mut machine, 7).retired, 7);
-    let before = machine.state_digest();
-    assert_eq!(
-        run(&mut machine, 1),
-        RunReport {
-            exit: ExecutionExit::UnsupportedInstruction { word: writeback },
-            retired: 0,
-        }
-    );
-    assert_eq!(machine.state_digest(), before);
-    assert_eq!(machine.observe_word(PhysicalAddress(0x100)), Some(0));
+    for word in [
+        0xbdb9_0100, // cache Hit_Writeback_D, $100(t5)
+        0xbdad_2100, // cache Create_Dirty_Exclusive_D, $2100(t5), dirty victim
+    ] {
+        let mut machine = load(&[
+            0x400c_8000, // mfc0 t4, Config
+            0x358c_0001, // ori t4, t4, 1, cacheable KSEG0
+            0x408c_8000, // mtc0 t4, Config
+            0x3c0d_8000, // lui t5, $8000
+            0xadab_0100, // sw t3, $100(t5), dirty cache line
+            0x340c_010f, // set Repeat with a length of 16
+            0xad0c_0000, // sw t4, MI_MODE
+            word,
+        ]);
+        assert_eq!(run(&mut machine, 7).retired, 7);
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+        assert_eq!(machine.observe_word(PhysicalAddress(0x100)), Some(0));
+    }
 }
