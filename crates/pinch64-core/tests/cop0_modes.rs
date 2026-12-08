@@ -138,6 +138,9 @@ fn cp0_gate_checks_cu0_before_operands_and_wide_moves() {
     for word in [
         0x4002_6000, // mfc0 v0, Status
         0x4022_7000, // dmfc0 v0, EPC
+        0x4042_6000, // cfc0 v0, Status
+        0x40c2_6000, // ctc0 v0, Status
+        0x4102_0002, // bc0fl +2
         0xbd00_0000, // cache Index_Invalidate_I, 0(t0), protected operand
     ] {
         let mut machine = load(USER, 0x4000, true, &[word]);

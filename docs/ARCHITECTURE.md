@@ -301,6 +301,16 @@ existing validation. See NEC U10504EJ7V0UM00 §6.4.13 and the
 [pinned nemu64-test decode probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/reserved.rs).
 Valid uncovered operations still return an unsupported exit.
 
+The recognized word CFC0 and CTC0 encodings and four standard BC0
+selectors retire sequentially when COP0 is usable. CFC0 preserves its
+destination, CTC0 does not drive the COP0 write latch, and BC0 installs no
+delay slot. The pinned Nemu cases distinguish recognition from RI. The
+pinned ares decoder supplies the no-effect behavior for operands and branch
+flow. The NEC generic branch descriptions give normal coprocessor branch
+semantics. Its generic control-transfer descriptions exclude COP0. See the
+[pinned Nemu selector cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/reserved.rs#L283)
+and [pinned ares decoder](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter.cpp).
+
 With Status.CU2 clear, the COP2 primary opcode and its load and store
 opcodes deliver Cause.CpU with CE=2 before checking a data address.
 With CU2 set, MFC2, CFC2 and DMFC2 read the same CPU latch regardless of
