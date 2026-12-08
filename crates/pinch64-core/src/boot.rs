@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn ipl3_boot_configures_cpu_and_pi_from_the_documented_handoff() {
         let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
-        let machine =
+        let mut machine =
             Machine::start_ntsc_6102_ipl3(CartridgeImage::from_bytes(image.to_vec()).unwrap())
                 .unwrap();
         let cop0 = machine.cop0.unwrap();
@@ -93,7 +93,7 @@ mod tests {
             cop0.read_word(16, machine.cpu.time, false),
             Some(0x7006_e463)
         );
-        let rsp = machine.rsp.unwrap();
+        let rsp = machine.rsp.as_ref().unwrap();
         for (address, word) in [
             (0x0400_003c, 0),
             (0x0400_0040, 0x3044_d236),
@@ -109,5 +109,16 @@ mod tests {
                 Some(value)
             );
         }
+
+        let before_load = machine.run(crate::RunRequest {
+            stop_at: Some(VirtualAddress(0xffff_ffff_a400_0628)),
+            instruction_budget: 4000,
+            event_at: None,
+        });
+        assert_eq!(before_load.exit, crate::ExecutionExit::ReachedPc);
+        let ri = machine.ri.unwrap();
+        // libdragon's cold path sets AutoCC before the RAC load command.
+        assert_eq!(ri.read_word(PhysicalAddress(0x0470_0004)), Some(0x40));
+        assert_eq!(ri.read_word(PhysicalAddress(0x0470_000c)), Some(0));
     }
 }

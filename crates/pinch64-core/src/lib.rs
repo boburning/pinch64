@@ -21,6 +21,7 @@ mod machine;
 mod mi;
 mod pi;
 mod reference;
+mod ri;
 mod rsp;
 mod rsp_divider;
 mod rsp_vector;

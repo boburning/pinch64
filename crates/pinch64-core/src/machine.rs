@@ -102,6 +102,7 @@ pub struct Machine {
     pub(crate) rsp: Option<crate::rsp::Rsp>,
     pub(crate) pi: Option<crate::pi::Pi>,
     pub(crate) mi: Option<crate::mi::MipsInterface>,
+    pub(crate) ri: Option<crate::ri::RdramInterface>,
 }
 
 impl Machine {
@@ -132,6 +133,7 @@ impl Machine {
             rsp: None,
             pi: None,
             mi: None,
+            ri: None,
         }
     }
 

@@ -38,25 +38,25 @@ fn verified_cartridge_enters_and_executes_the_guest_ipl3_from_dmem() {
         let initial = machine.state_digest();
         let mut completed = None;
         for _ in 0..2 {
-            // The pinned libdragon trace runs 42 instructions from DMEM
-            // entry before its first uncovered read of RI_SELECT.
+            // The pinned libdragon cold trace configures AutoCC and
+            // waits before the first unsupported RI_CURRENT_LOAD store.
             assert_eq!(
                 machine.run(RunRequest {
                     stop_at: None,
-                    instruction_budget: 100,
+                    instruction_budget: 4000,
                     event_at: None,
                 }),
                 RunReport {
                     exit: pinch64_core::ExecutionExit::UnsupportedAddress {
-                        address: VirtualAddress(0xffff_ffff_a470_000c),
-                        access: Access::Load,
+                        address: VirtualAddress(0xffff_ffff_a470_0008),
+                        access: Access::Store,
                     },
-                    retired: 42,
+                    retired: 839,
                 }
             );
             assert_eq!(
                 machine.observe_cpu().pc,
-                VirtualAddress(0xffff_ffff_a400_0094)
+                VirtualAddress(0xffff_ffff_a400_0628)
             );
             let digest = machine.state_digest();
             assert_eq!(*completed.get_or_insert(digest), digest);
