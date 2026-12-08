@@ -265,6 +265,28 @@ it, and exercise a selected compatible integration before building substantial
 code around it. Expand combinations only for a concrete risk or existing gate.
 See [dependency updates](DEPENDENCIES.md#updates-and-verification).
 
+## Cold cartridge boot diagnostic
+
+Run the repository's redistributable libdragon IPL3 through the reference core
+and stop before its first SP DMA busy poll.
+
+```sh
+cargo run --locked -p pinch64-headless -- cartridge boot \
+  crates/pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64 \
+  --instruction-budget 4000 --stop-at 0xFFFFFFFFA40003B0 --format json
+```
+
+The command starts at the authenticated CIC-6102/7101 IPL2 handoff. It
+reports the normalized cartridge SHA-256, stop reason, final virtual PC,
+retirement count and machine digest. For this fixture the requested stop
+is reached after 2,404 guest instructions in each of the three supported
+dump byte orders. With `--stop-at`, a successful run reaches the requested
+PC within the budget. With the PC omitted, using the full budget is a
+successful bounded run. An unsupported access, another execution fault
+or an IPL3 authentication error exits with status 1. The command records
+the execution prefix for the supplied image and budget. Gameplay
+qualification uses separate full-machine evidence.
+
 ## Performance and automatic quality
 
 ### Development targets and release qualification
