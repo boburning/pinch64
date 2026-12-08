@@ -246,9 +246,20 @@ COP1 opcode dispatch with CU1 clear delivers Cause.CpU and CE=1 through
 the general vector. It follows the existing bounded EPC, BD and EXL
 contract and leaves the operands and retirement coordinate unchanged.
 The handler can enable CU1 and retry with ERET. Floating-point
-arithmetic, memory and control transfers, and pipeline timing remain
+arithmetic, memory transfers and pipeline timing remain
 uncovered. See NEC VR4300 U10504EJ7V0UM00 §6.4.12 and §7.2.2 and
 the [pinned COP1 register cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs).
+
+CFC1 reads FCR0 as `0x0a00` and CTC1 to it has no effect. CFC1 and CTC1
+access FCSR at control register 31. CTC1 retains only `0x0183ffff`.
+It commits FCSR before delivering FPE when a Cause bit has its
+corresponding Enable set or when unimplemented cause E is set.
+FPE returns at the general vector before retirement, with the same
+EPC, BD and EXL behavior. The handler can read and clear FCSR.
+Reserved control registers remain outside the enabled COP1 profile.
+Pipeline-specific Cause.CE lookahead is outside the nominal clock.
+See NEC §6.4.16, §7.2.3–4 and the
+[pinned FCSR control cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
 
 Big-endian LWL/LWR, LDL/LDR, SWL/SWR and SDL/SDR merge the selected byte
 lanes of canonical RAM and the register. LWL and complete LWR sign-extend
@@ -326,7 +337,7 @@ their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and
 §6.4.8 and the [pinned exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v8` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v9` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC (u64), Count offset
 (u32), Compare (u32), WatchLo (u32), WatchHi (one byte), HI (u64) and LO
 (u64), all big-endian. The offset is relative to the low
@@ -335,7 +346,8 @@ Wired and any pending Wired value (one byte each, pending absent as ff),
 then the staged entry in EntryHi, EntryLo0, EntryLo1 and PageMask order (BE u64
 and three BE u32s). Each slot in index order has a one-byte presence flag
 and, if present, the entry in the same order. Context and XContext follow
-as two BE u64s, then the 32 raw COP1 registers as BE u64s in index order.
+as two BE u64s, then the 32 raw COP1 registers as BE u64s in index order
+and FCSR (BE u32).
 Snapshots preserve every register, including the unused odd registers
 under the FR-clear view.
 
@@ -442,7 +454,7 @@ and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
 SP local memory, scalar and vector state, and any pending branch. The fingerprint
 uses the kernel test field order with 4 MiB of RAM and tag
-`pinch64/cartridge-test-state/v14` plus a zero byte. It appends the
+`pinch64/cartridge-test-state/v15` plus a zero byte. It appends the
 canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM
 and IMEM in guest byte order, RSP PC (BE u16), SP_STATUS (one byte), the 32
 scalar registers (BE u32s), a one-byte pending-slot flag and, if pending, the
