@@ -146,7 +146,7 @@ fn cached_merge_load_beyond_rdram_stops_before_effect() {
 #[test]
 fn uncovered_cached_instruction_does_not_publish_an_instruction_cache_fill() {
     let program = [SETUP.as_slice(), &CALL].concat();
-    let word = 0x4800_0000; // COP2 is uncovered.
+    let word = 0x4002_7800; // PRId read is uncovered.
     let mut machine = load(&program, word);
     assert_eq!(
         run(&mut machine, Some(CACHED_STUB), 16),

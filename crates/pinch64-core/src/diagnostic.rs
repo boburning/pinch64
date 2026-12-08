@@ -36,6 +36,7 @@ pub struct Snapshot {
     cpu: CpuObservation,
     hi_lo: HiLo,
     cop1: crate::cop1::Cop1,
+    cop2_latch: u64,
     ram: Box<[u8]>,
     devices: Option<crate::m1::Devices>,
     cop0: Option<crate::cop0::Cop0>,
@@ -194,6 +195,7 @@ impl Machine {
             cpu: self.cpu,
             hi_lo: self.hi_lo,
             cop1: self.cop1,
+            cop2_latch: self.cop2_latch,
             ram: self.ram.clone(),
             devices: self.devices.clone(),
             cop0: self.cop0,
@@ -212,6 +214,7 @@ impl Machine {
         self.cpu = snapshot.cpu;
         self.hi_lo = snapshot.hi_lo;
         self.cop1 = snapshot.cop1;
+        self.cop2_latch = snapshot.cop2_latch;
         self.ram.clone_from(&snapshot.ram);
         self.devices.clone_from(&snapshot.devices);
         self.cop0 = snapshot.cop0;
@@ -229,11 +232,11 @@ impl Machine {
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         let tag: &[u8] = if self.pif_rom.is_some() {
-            b"pinch64/bootstrap-test-state/v1\0"
+            b"pinch64/bootstrap-test-state/v2\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v32\0"
+            b"pinch64/cartridge-test-state/v33\0"
         } else if self.cop0.is_some() {
-            b"pinch64/kernel-test-state/v15\0"
+            b"pinch64/kernel-test-state/v16\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
             b"pinch64/m0-state/v1\0"
         } else {
@@ -278,6 +281,7 @@ impl Machine {
                 hash.update(register.to_be_bytes());
             }
             hash.update(self.cop1.fcsr().to_be_bytes());
+            hash.update(self.cop2_latch.to_be_bytes());
             hash.update(cop0.config.to_be_bytes());
             hash.update(cop0.ll_addr.to_be_bytes());
             hash.update([u8::from(cop0.ll_bit)]);

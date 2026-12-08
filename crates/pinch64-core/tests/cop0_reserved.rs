@@ -146,8 +146,8 @@ fn legacy_diagnostics_and_unmodeled_valid_instructions_keep_their_existing_exits
         run(&mut legacy, 1).exit,
         ExecutionExit::UnsupportedInstruction { word }
     );
-    for word in [0x4002_7800, 0x4800_0000] {
-        // Valid PRId read and a COP2 operation are outside this CPU implementation.
+    for word in [0x4002_7800, 0x4002_d800] {
+        // Valid PRId and CacheErr reads are outside this CPU implementation.
         let mut machine = load(&[word], &[]);
         let before = machine.state_digest();
         assert_eq!(

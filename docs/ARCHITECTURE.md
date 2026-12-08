@@ -254,6 +254,16 @@ existing validation. See NEC U10504EJ7V0UM00 §6.4.13 and the
 [pinned nemu64-test decode probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/reserved.rs).
 Valid uncovered operations still return an unsupported exit.
 
+With Status.CU2 clear, the COP2 primary opcode and its load and store
+opcodes deliver Cause.CpU with CE=2 before checking a data address.
+With CU2 set, MFC2 and DMFC2 read the same CPU latch regardless of
+register number. MFC2 sign-extends its low word and DMFC2 reads all
+64 bits. MTC2 and DMTC2 both replace the full latch. The DCFC2 and
+DCTC2 encodings deliver RI with CE=2. Other enabled COP2 operations
+remain unsupported, including the uncertain memory transfers. See
+NEC U10504EJ7V0UM00 §6.4.12, [pinned nemu64-test COP2 probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop_unusable/mod.rs)
+and [ares COP2 decoding](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-cop2.cpp).
+
 MTC0 Status accepts CU1 and FR in the kernel and cartridge test profiles.
 With CU1 enabled, MFC1 sign-extends a raw word and MTC1 replaces only that
 word. DMFC1 and DMTC1 transfer the complete 64 bits. With FR set, each
@@ -591,7 +601,7 @@ their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and
 §6.4.8 and the [pinned exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v15` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v16` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC and ErrorEPC
 (u64 each), Count offset (u32), Compare (u32), WatchLo (u32),
 WatchHi (one byte), HI (u64) and LO
@@ -602,7 +612,8 @@ then the staged entry in EntryHi, EntryLo0, EntryLo1 and PageMask order (BE u64
 and three BE u32s). Each slot in index order has a one-byte presence flag
 and, if present, the entry in the same order. Context and XContext follow
 as two BE u64s, then the 32 raw COP1 registers as BE u64s in index order
-and FCSR (BE u32). Config and LLAddr (BE u32 each) follow, then LLBit
+and FCSR (BE u32). The raw COP2 latch follows (BE u64), then Config and
+LLAddr (BE u32 each), LLBit
 (one byte) and TagLo (BE u32). Each indexed instruction cache line
 contributes a Valid byte, its physical tag (BE u32), and 32 guest-order
 bytes. The reference includes invalid instruction lines because the
@@ -635,7 +646,7 @@ exchanges, reset button behavior, or normal cartridge launch.
 
 Snapshots share the test ROM and include the CPU state and RAM. The
 diagnostic fingerprint uses the kernel field order with the distinct
-`pinch64/bootstrap-test-state/v1` tag and the ROM bytes appended in
+`pinch64/bootstrap-test-state/v2` tag and the ROM bytes appended in
 address order.
 
 ### NTSC cartridge IPL3 handoff
@@ -926,7 +937,7 @@ The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, and any pending branch. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v32` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v33` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a

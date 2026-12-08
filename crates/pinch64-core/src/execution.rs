@@ -92,6 +92,9 @@ pub enum ExecutionExit {
     /// A COP1 instruction with CU1 clear selected the general vector.
     /// The core recorded Cause.CpU and CE=1 without retiring the instruction.
     Cop1UnusableDelivered,
+    /// A COP2 instruction with CU2 clear selected the general vector.
+    /// The core recorded Cause.CpU and CE=2 before an operand access.
+    Cop2UnusableDelivered,
     /// COP1 committed its control state and delivered a floating-point exception.
     /// The instruction did not retire.
     FloatingPointExceptionDelivered,
