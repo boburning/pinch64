@@ -9,9 +9,13 @@ const BEFORE_READBACK: u64 = ENTRY + 0x44;
 const DONE: u64 = ENTRY + 0x58;
 
 fn load(microcode: &[u32]) -> Machine {
+    load_with_readback(microcode, &[0x8de4_0000, 0x8de5_0004])
+}
+
+fn load_with_readback(microcode: &[u32], readback: &[u32]) -> Machine {
     // The CPU copies the independent microcode case through the SP interface,
     // writes SP_PC while halted, and releases halt. Readback is guest code.
-    let loader = [
+    let mut loader = vec![
         0x3c08_b000,                          // lui t0, $b000
         0x3508_1100,                          // ori t0, t0, $1100
         0x3c09_a400,                          // lui t1, $a400
@@ -32,10 +36,9 @@ fn load(microcode: &[u32]) -> Machine {
         0x8da2_0010,                          // lw v0, $10(t5) (SP_STATUS)
         0x8d83_0000,                          // lw v1, 0(t4) (SP_PC)
         0x3c0f_a400,                          // lui t7, $a400
-        0x8de4_0000,                          // lw a0, 0(t7) (DMEM result)
-        0x8de5_0004,                          // lw a1, 4(t7)
-        0,
     ];
+    loader.extend_from_slice(readback); // load DMEM result words
+    loader.push(0);
     let mut rom = vec![0; 0x1100 + 4 * microcode.len()];
     rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
     for (offset, words) in [(0x1000, loader.as_slice()), (0x1100, microcode)] {
@@ -523,9 +526,9 @@ fn vector_logic_routes_elements_and_restores_the_accumulator() {
 #[test]
 fn unqualified_cop2_encodings_preserve_vector_state_and_the_pending_slot() {
     for word in [
-        vector_op(0, 0, 1, 1, 1), // VMULF
-        mtc2(1, 1, 0) | 1,        // noncanonical MTC2
-        mfc2(2, 1, 0) | 1,        // noncanonical MFC2
+        vector_op(0x08, 0, 1, 1, 1), // VMACF
+        mtc2(1, 1, 0) | 1,           // noncanonical MTC2
+        mfc2(2, 1, 0) | 1,           // noncanonical MFC2
     ] {
         let words = [
             0x3401_7e12, // ori r1, zero, $7e12
@@ -821,6 +824,125 @@ fn vector_add_sub_preserves_carry_borrow_and_unclamped_accumulator() {
                 machine.observe_cpu().register(5),
                 Some(packed as i32 as i64 as u64),
                 "VCO and accumulator function {function:02x}, lane {lane}"
+            );
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.state_digest(), digest);
+        }
+    }
+}
+
+#[test]
+fn fractional_vector_multiply_rounds_and_restores_all_accumulator_slices() {
+    // Expected values follow SGI's RSP Programmer's Guide, pages 62–63,
+    // and the VMULF/VMULU edge behavior in n64-systemtest (196f542).
+    let left = [0x8000, 0x8000, 1, 1, 1, 0x7fff, 0xe000, 0x4000];
+    let right = [
+        0x8000, 0x7fff, 0x4000, 0xc000, 0xbfff, 0x7fff, 0xffff, 0x4000,
+    ];
+    // 48-bit accumulator lanes, in high:middle:low order.
+    let straight = [
+        0x0000_8000_8000u64,
+        0xffff_8001_8000,
+        0x0000_0001_0000,
+        0,
+        0xffff_ffff_fffe,
+        0x0000_7ffe_8002,
+        0x0000_0000_c000,
+        0x0000_2000_8000,
+    ];
+    let broadcast = [
+        0xffff_c000_8000,
+        0xffff_c000_8000,
+        0x0000_0001_0000,
+        0x0000_0001_0000,
+        0x0000_0001_0000,
+        0x0000_4000_0000,
+        0xffff_f000_8000,
+        0x0000_2000_8000,
+    ];
+    for (function, element, destination, result, accumulator) in [
+        (
+            0,
+            0,
+            1,
+            [0x7fff, 0x8001, 1, 0, 0xffff, 0x7ffe, 0, 0x2000],
+            straight,
+        ),
+        (1, 0, 2, [0xffff, 0, 1, 0, 0, 0x7ffe, 0, 0x2000], straight),
+        (1, 10, 2, [0, 0, 1, 1, 1, 0x4000, 0, 0x2000], broadcast),
+    ] {
+        let mut words = Vec::new();
+        for (register, values) in [(1, left), (2, right)] {
+            for (lane, value) in values.into_iter().enumerate() {
+                words.extend([0x3401_0000 | value, mtc2(1, register, 2 * lane as u32)]);
+            }
+        }
+        words.extend([
+            0x3401_81a5,
+            0x48c1_0000, // ctc2 r1, VCO
+            vector_op(function, element, destination, 1, 2),
+        ]);
+        let before_readback = words.len() as u64;
+        words.extend([
+            vector_op(0x1d, 8, 3, 0, 0),
+            vector_op(0x1d, 9, 4, 0, 0),
+            vector_op(0x1d, 10, 5, 0, 0),
+            0xe804_2002,                       // sqv v4, $20(zero)
+            0xe805_2003,                       // sqv v5, $30(zero)
+            0xe803_2001,                       // sqv v3, $10(zero)
+            0xe800_2000 | (destination << 16), // sqv vd, 0(zero)
+            0x4846_0000,                       // cfc2 r6, VCO
+            0xac06_0040,                       // sw r6, $40(zero)
+            0x0000_000d,                       // break
+        ]);
+        // Keep r15 intact as the register holding the DMEM base.
+        let readback_registers: [u8; 17] =
+            std::array::from_fn(|index| 4 + index as u8 + u8::from(index >= 11));
+        let readback: [u32; 17] = std::array::from_fn(|index| {
+            0x8de0_0000 | (u32::from(readback_registers[index]) << 16) | (index as u32 * 4)
+        });
+        let mut machine = load_with_readback(&words, &readback);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(before_readback),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: before_readback
+            }),
+            "function {function}, element {element}"
+        );
+        let snapshot = machine.snapshot();
+        let digest = machine.state_digest();
+        for _ in 0..2 {
+            assert_eq!(
+                machine.run_rsp(10),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: 10
+                })
+            );
+            run_cpu(&mut machine, ENTRY + 0x50 + 4 * readback.len() as u64);
+            let cpu = machine.observe_cpu();
+            let expected_vectors = [
+                result,
+                accumulator.map(|lane| (lane >> 32) as u16),
+                accumulator.map(|lane| (lane >> 16) as u16),
+                accumulator.map(|lane| lane as u16),
+            ];
+            for (vector, lanes) in expected_vectors.into_iter().enumerate() {
+                for (pair, lanes) in lanes.as_chunks::<2>().0.iter().enumerate() {
+                    let word = (u32::from(lanes[0]) << 16) | u32::from(lanes[1]);
+                    assert_eq!(
+                        cpu.register(readback_registers[4 * vector + pair]),
+                        Some(word as i32 as i64 as u64),
+                        "function {function}, element {element}, vector {vector}, pair {pair}"
+                    );
+                }
+            }
+            assert_eq!(
+                cpu.register(readback_registers[16]),
+                Some(0xffff_ffff_ffff_81a5)
             );
             machine = Machine::new(VirtualAddress(0));
             machine.restore(&snapshot);
