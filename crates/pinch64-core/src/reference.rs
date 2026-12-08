@@ -7,6 +7,7 @@ use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
+use crate::pi::Pi;
 use crate::tlb::{TranslatedAddress, Translation};
 use crate::{
     Access, DelaySlot, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
@@ -1191,7 +1192,7 @@ impl Machine {
             if self
                 .pi
                 .as_ref()
-                .is_some_and(|pi| pi.rom_write_pending(physical))
+                .is_some_and(|pi| pi.rom_fetch_blocked(physical))
             {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
@@ -1435,7 +1436,7 @@ impl Machine {
         if let Some(word) = self
             .pi
             .as_mut()
-            .and_then(|pi| pi.take_rom_write_latch(address))
+            .and_then(|pi| pi.take_pio_write_latch(address, self.cartridge_save.as_mut()))
         {
             return Some(word);
         }
@@ -1520,20 +1521,28 @@ impl Machine {
         value: u64,
     ) -> Result<(), ExecutionExit> {
         let mapped = self.data_address(address, WIDTH, Access::Store)?;
-        let rom_pio = self.cartridge.is_some() && CartridgeImage::in_rom_aperture(mapped.physical);
-        if WIDTH == 8 && !mapped.cached && (rom_pio || self.uses_rcp_word_lanes(mapped.physical)) {
+        let cartridge_pio = self.cartridge.is_some()
+            && (CartridgeImage::in_rom_aperture(mapped.physical)
+                || Pi::sram_pio_word(
+                    PhysicalAddress(mapped.physical.0 & !1),
+                    self.cartridge_save.as_ref(),
+                ));
+        if WIDTH == 8
+            && !mapped.cached
+            && (cartridge_pio || self.uses_rcp_word_lanes(mapped.physical))
+        {
             // The RCP accepts the upper word placed on SysAD first.
             return self.write_uncached_word(address, mapped.physical, (value >> 32) as u32);
         }
         if matches!(WIDTH, 1 | 2)
             && !mapped.cached
             && ((Si::is_pif_address(mapped.physical) && self.cartridge_si.is_some())
-                || rom_pio
+                || cartridge_pio
                 || self.uses_rcp_word_lanes(mapped.physical))
         {
             // The PI bus starts at the addressed halfword. On-chip
             // word-only registers align down to a full word.
-            let address_mask = if rom_pio { !1 } else { !3 };
+            let address_mask = if cartridge_pio { !1 } else { !3 };
             let aligned = PhysicalAddress(mapped.physical.0 & address_mask);
             let lane = (mapped.physical.0 & 3) as usize;
             // SysAD shifts the full low GPR word into its lane.

@@ -117,6 +117,7 @@ impl Dma {
 
 #[derive(Clone, Copy)]
 struct PioWrite {
+    sram_address: Option<PhysicalAddress>,
     word: u32,
     start: GuestTime,
     half_ticks: u64,
@@ -206,15 +207,38 @@ impl Pi {
         self.pending.is_none()
     }
 
-    pub(crate) fn rom_write_pending(&self, address: PhysicalAddress) -> bool {
+    pub(crate) fn rom_fetch_blocked(&self, address: PhysicalAddress) -> bool {
         self.pio_write.is_some() && CartridgeImage::in_rom_aperture(address)
     }
 
-    pub(crate) fn take_rom_write_latch(&mut self, address: PhysicalAddress) -> Option<u32> {
-        if self.rom_write_pending(address) {
-            return self.pio_write.take().map(|transfer| transfer.word);
+    pub(crate) fn sram_pio_word(address: PhysicalAddress, save: Option<&ParallelSave>) -> bool {
+        matches!(save, Some(ParallelSave::Sram(sram)) if sram_range(address.0, 4, sram.len()).is_some())
+    }
+
+    pub(crate) fn take_pio_write_latch(
+        &mut self,
+        address: PhysicalAddress,
+        save: Option<&mut ParallelSave>,
+    ) -> Option<u32> {
+        let transfer = self.pio_write?;
+        if CartridgeImage::in_rom_aperture(address)
+            || transfer.sram_address.is_some() && Self::sram_pio_word(address, save.as_deref())
+        {
+            self.finish_pio_write(transfer, save);
+            return Some(transfer.word);
         }
         None
+    }
+
+    fn finish_pio_write(&mut self, transfer: PioWrite, save: Option<&mut ParallelSave>) {
+        if let Some(address) = transfer.sram_address {
+            let Some(ParallelSave::Sram(sram)) = save else {
+                unreachable!("accepted SRAM PIO must have a save board");
+            };
+            let range = sram_range(address.0, 4, sram.len()).expect("validated SRAM PIO word");
+            sram[range].copy_from_slice(&transfer.word.to_be_bytes());
+        }
+        self.pio_write = None;
     }
 
     pub(crate) fn advance_pio_cursor(&mut self, address: PhysicalAddress) {
@@ -269,13 +293,15 @@ impl Pi {
         cartridge: &CartridgeImage,
         save: Option<&ParallelSave>,
     ) -> bool {
-        if CartridgeImage::in_rom_aperture(physical) {
+        let sram_address = Self::sram_pio_word(physical, save).then_some(physical);
+        if sram_address.is_some() || CartridgeImage::in_rom_aperture(physical) {
             if self.pending.is_some() {
                 return false;
             }
             if self.pio_write.is_none() {
                 self.advance_pio_cursor(physical);
                 self.pio_write = Some(PioWrite {
+                    sram_address,
                     word,
                     start: time,
                     half_ticks: Self::transfer_half_ticks(&self.domains, physical.0, 4, true),
@@ -388,7 +414,7 @@ impl Pi {
         if let Some(transfer) = self.pio_write
             && time.retired() - transfer.start.retired() >= transfer.half_ticks.div_ceil(2)
         {
-            self.pio_write = None;
+            self.finish_pio_write(transfer, save.as_deref_mut());
         }
         let Some(mut transfer) = self.pending else {
             return;
@@ -503,7 +529,12 @@ impl Pi {
             None => hash.update([0]),
         }
         if let Some(transfer) = self.pio_write {
-            hash.update(b"PIPW\0");
+            if let Some(address) = transfer.sram_address {
+                hash.update(b"PISW\0");
+                hash.update(address.0.to_be_bytes());
+            } else {
+                hash.update(b"PIPW\0");
+            }
             hash.update(transfer.word.to_be_bytes());
             hash.update(transfer.start.retired().to_be_bytes());
             hash.update(transfer.half_ticks.to_be_bytes());

@@ -1359,8 +1359,14 @@ retains its reverse starting cursors and handles odd lengths differently.
 CPU word, halfword and byte loads through the idle PI read SRAM using the
 same board ranges as DMA. The complete PI word must fit the selected
 range. The CPU extracts its original lanes and PI_CART_ADDR advances
-past the two bus halfwords. Programmed writes and additional aliases
-remain outside this profile. See
+past the two bus halfwords. Programmed stores place one word in the PI
+latch using the ROM store lane rules. The first accepted store advances
+PI_CART_ADDR, sets IO_BUSY and publishes to SRAM at the nominal Domain 2
+deadline. Further valid stores while busy leave it intact. A covered SRAM
+or ROM data read can consume an SRAM write latch early and commit its word
+at the original store address. A pending ROM store still stops reads of
+configured SRAM before effects. Additional aliases and combined physical
+bus arbitration remain outside this profile. See
 the [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763),
 [libdragon DMA directions](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/dma.c),
 [ares SRAM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp),
@@ -1504,8 +1510,10 @@ remaining requested bytes and
 current buffer's fetched and published byte counts (BE u32 each), the start
 retirement coordinate and the cumulative deadline in half CPU ticks
 (BE u64 each). Direction 5 appends its current open-bus latch (BE u16).
-A pending ROM write appends `PIPW`, a zero, the latched word (BE u32),
-its start retirement and its duration in half CPU ticks (BE u64 each).
+A pending ROM write appends `PIPW` and a zero. A pending SRAM write appends
+`PISW`, a zero and the store's starting physical address (BE u32). Either
+appends the latched word (BE u32), its start retirement and its duration
+in half CPU ticks (BE u64 each).
 The MI mask
 and packed Repeat flag and count follow, one byte each. When Upper is
 set, the bytes `MIUP` and a zero follow. Cause.IP2 is derived from the
