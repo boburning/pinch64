@@ -511,14 +511,11 @@ fn a_populated_sram_window_never_uses_the_unpopulated_read_fallback() {
     assert_eq!(
         run(&mut machine, 2),
         RunReport {
-            exit: ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a800_0124),
-                access: Access::Load,
-            },
-            retired: 1,
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 2,
         },
     );
-    assert_eq!(machine.observe_cpu().register(2), Some(0));
+    assert_eq!(machine.observe_cpu().register(2), Some(0x6161_6161));
 }
 
 #[test]

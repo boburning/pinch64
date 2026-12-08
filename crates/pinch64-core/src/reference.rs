@@ -1187,7 +1187,7 @@ impl Machine {
             layout.copy_read(&self.ram, range, &mut bytes);
             return Ok(u32::from_be_bytes(bytes));
         }
-        let rom_word = if access == Access::Fetch {
+        let cartridge_word = if access == Access::Fetch {
             if self
                 .pi
                 .as_ref()
@@ -1199,9 +1199,9 @@ impl Machine {
                 .as_ref()
                 .and_then(|rom| rom.read_word(physical))
         } else {
-            self.read_rom_data_word(physical)
+            self.read_cartridge_data_word(physical)
         };
-        if let Some(word) = rom_word {
+        if let Some(word) = cartridge_word {
             return Ok(word);
         }
         if access == Access::Load
@@ -1431,7 +1431,7 @@ impl Machine {
         self.write_data::<8>(address, value)
     }
 
-    fn read_rom_data_word(&mut self, address: PhysicalAddress) -> Option<u32> {
+    fn read_cartridge_data_word(&mut self, address: PhysicalAddress) -> Option<u32> {
         if let Some(word) = self
             .pi
             .as_mut()
@@ -1439,11 +1439,16 @@ impl Machine {
         {
             return Some(word);
         }
-        let word = self.cartridge.as_ref()?.read_word(address)?;
-        if let Some(pi) = self.pi.as_mut() {
-            pi.advance_pio_cursor(address);
+        if let Some(word) = self.cartridge.as_ref()?.read_word(address) {
+            if let Some(pi) = self.pi.as_mut() {
+                pi.advance_pio_cursor(address);
+            }
+            return Some(word);
         }
-        Some(word)
+        if let Some(ParallelSave::Sram(sram)) = self.cartridge_save.as_ref() {
+            return self.pi.as_mut()?.read_sram_word(address, sram);
+        }
+        None
     }
 
     fn read_data<const WIDTH: usize>(
@@ -1456,7 +1461,7 @@ impl Machine {
             // The CPU still extracts a lane using the original address.
             let aligned = PhysicalAddress(mapped.physical.0 & !1);
             if let Some(word) = self
-                .read_rom_data_word(aligned)
+                .read_cartridge_data_word(aligned)
                 .or_else(|| self.read_pi_open_bus(aligned))
             {
                 let word = word.to_be_bytes();
