@@ -20,12 +20,11 @@ impl DataLine {
         self.valid && self.tag == physical.0 >> 12
     }
 
-    fn write_back(&mut self, index: usize, ram: &mut [u8]) {
+    fn write_back(&self, index: usize, ram: &mut [u8]) {
         if self.valid && self.dirty {
             let page_offset = (index * LINE_BYTES) & 0xfff;
             let start = ((self.tag as usize) << 12) | page_offset;
             ram[start..start + LINE_BYTES].copy_from_slice(&self.data);
-            self.dirty = false;
         }
     }
 
@@ -90,6 +89,21 @@ impl DataCache {
         line
     }
 
+    pub(crate) fn index_write_back_invalidate(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        ram: &mut [u8],
+    ) {
+        let index = Self::index(address);
+        let line = &mut self.lines[index];
+        if line.valid {
+            line.write_back(index, ram);
+            line.valid = false;
+            line.tag = physical.0 >> 12;
+        }
+    }
+
     pub(crate) fn hit_operation(
         &mut self,
         address: VirtualAddress,
@@ -103,6 +117,7 @@ impl DataCache {
         if line.matches(physical) {
             if write_back {
                 line.write_back(index, ram);
+                line.dirty = false;
             }
             if invalidate {
                 line.valid = false;

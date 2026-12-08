@@ -211,3 +211,38 @@ fn cached_code_patch_needs_data_writeback_and_instruction_invalidation() {
     assert_eq!(machine.observe_cpu().register(2), Some(0x2222));
     assert_eq!(machine.observe_word(DATA), Some(0x3402_2222));
 }
+
+#[test]
+fn index_writeback_invalidates_without_matching_tag_and_writes_only_dirty_data() {
+    // Pinned Nemu checks clean/dirty lines and a direct uncached CACHE
+    // operand. Unlike Hit operations, the virtual index alone selects the line.
+    let program = [
+        0x340b_1234, // ori t3, zero, $1234
+        0xad0b_0000, // sw t3, 0(t0) (dirty line at physical $2010)
+        0x8d02_0010, // lw v0, 16(t0) (clean line at physical $2020)
+        0x340b_5678, // ori t3, zero, $5678
+        0xad2b_0010, // sw t3, 16(t1) (uncached patch under clean line)
+        0x3c0a_a000, // lui t2, $a000
+        0x354a_0010, // ori t2, t2, $10 (same index, different tag)
+        0xbd41_0000, // cache Index_Write_Back_Invalidate_D, 0(t2)
+        0x8d23_0000, // lw v1, 0(t1) (dirty result at the original physical address)
+        0x8d44_0000, // lw a0, 0(t2) (tag-conflict operand untouched)
+        0xbd01_0010, // cache Index_Write_Back_Invalidate_D, 16(t0)
+        0x8d05_0010, // lw a1, 16(t0) (refills the patch)
+        0xbd41_0020, // cache Index_Write_Back_Invalidate_D, $20(t2) (invalid line)
+        0xad20_0000, // sw zero, 0(t1) (patch after invalidation)
+        0x8d06_0000, // lw a2, 0(t0) (refills after the dirty writeback)
+    ];
+    let mut machine = load(&program);
+    assert_eq!(
+        run(&mut machine, (SETUP.len() + program.len()) as u64).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0));
+    assert_eq!(cpu.register(3), Some(0x1234));
+    assert_eq!(cpu.register(4), Some(0xffff_ffff_9999_8888));
+    assert_eq!(cpu.register(5), Some(0x5678));
+    assert_eq!(cpu.register(6), Some(0));
+    assert_eq!(machine.observe_word(PhysicalAddress(0x2020)), Some(0x5678));
+}

@@ -266,10 +266,11 @@ impl Machine {
                 self.write_word(address, target as u32)?;
                 return Ok(InstructionFlow::Sequential);
             }
-            0x2f if self.cop0.is_some() && matches!(rt, 0 | 0x10 | 0x11 | 0x15 | 0x19) => {
+            0x2f if self.cop0.is_some() && matches!(rt, 0 | 1 | 0x10 | 0x11 | 0x15 | 0x19) => {
                 let TranslatedAddress { physical, cached } =
                     self.access_address(address, 1, Access::Load)?;
-                if !cached {
+                // A direct uncached operand still selects the D-cache index.
+                if !cached && !(rt == 1 && address.direct_physical(true).is_some()) {
                     return Err(unsupported);
                 }
                 if matches!(rt, 0 | 0x10) {
@@ -277,7 +278,17 @@ impl Machine {
                         cache.invalidate(address, physical, rt == 0);
                     }
                 } else if let Some(cache) = &mut self.dcache {
-                    cache.hit_operation(address, physical, rt != 0x11, rt != 0x19, &mut self.ram);
+                    if rt == 1 {
+                        cache.index_write_back_invalidate(address, physical, &mut self.ram);
+                    } else {
+                        cache.hit_operation(
+                            address,
+                            physical,
+                            rt != 0x11,
+                            rt != 0x19,
+                            &mut self.ram,
+                        );
+                    }
                 }
                 return Ok(InstructionFlow::Sequential);
             }
