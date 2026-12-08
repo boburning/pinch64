@@ -110,7 +110,17 @@ impl Rsp {
         u32::from(std::mem::replace(&mut self.semaphore, true))
     }
 
-    pub(crate) fn read_reg(&mut self, address: PhysicalAddress) -> Option<u32> {
+    pub(crate) fn register_address(physical: PhysicalAddress) -> Option<PhysicalAddress> {
+        let offset = physical.0 & 0x1c;
+        match physical.0 {
+            0x0404_0000..=0x0407_ffff => Some(PhysicalAddress(Self::SP_REGISTER_BASE + offset)),
+            0x0408_0000..=0x040b_ffff if offset == 0 => Some(Self::SP_PC),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn read_reg(&mut self, physical: PhysicalAddress) -> Option<u32> {
+        let address = Self::register_address(physical)?;
         match address {
             Self::SP_STATUS => Some(u32::from(self.status())),
             Self::SP_SEMAPHORE => Some(self.read_semaphore()),
@@ -121,7 +131,10 @@ impl Rsp {
         }
     }
 
-    pub(crate) fn write_reg(&mut self, address: PhysicalAddress, value: u32) -> bool {
+    pub(crate) fn write_reg(&mut self, physical: PhysicalAddress, value: u32) -> bool {
+        let Some(address) = Self::register_address(physical) else {
+            return false;
+        };
         match address {
             Self::SP_STATUS if value & !(Self::SHARED_STATUS_COMMANDS | 7) == 0 => {
                 match value & 3 {

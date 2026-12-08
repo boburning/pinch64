@@ -995,6 +995,17 @@ CPU local memory access requires a halted RSP in this profile. Cached
 accesses, doubleword reads, CPU merge accesses and simultaneous local
 memory activity remain outside the covered behavior.
 
+The CPU accesses implemented SP DMA, status and semaphore registers
+through 32-byte mirrors in `0x04040000–0x0407ffff`. SP_PC has its own
+32-byte mirrors in `0x04080000–0x040bffff`. Uncached byte and halfword
+reads extract lanes from one aligned register read, so a semaphore read
+acquires it even if the chosen lane does not contain the bit. Uncached
+byte and halfword stores deliver the shifted full low word. An aligned
+doubleword store delivers its high word to a single implemented register.
+IMEM BIST and doubleword reads remain uncovered. See [Memory Map rev. 5763](https://n64brew.dev/wiki/Memory_Map?oldid=5763)
+and the pinned ares [apertures](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/bus.hpp)
+and [register selectors](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/io.cpp).
+
 The RSP starts halted. CPU word accesses to SP_PC and SP_STATUS
 cover PC replacement while halted, set/clear HALT, clear BROKE, and the
 eight signal flags. The RSP reads the same status through MFC0 and can
