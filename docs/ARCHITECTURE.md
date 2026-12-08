@@ -887,10 +887,22 @@ unmapped kernel aliases. Uncached byte and halfword loads use two
 adjacent cartridge halfwords starting at the physical address with bit
 0 cleared. The CPU selects the lane using the original address, so a
 halfword read at word offset 2 takes bytes 4 and 5. The complete four
-bus bytes must be present in the image. Doubleword transactions, ROM
-writes, and direct PI latch and physical timing effects remain outside
-this slice. See the [PI external bus mapping](https://n64brew.dev/wiki/Memory_map?oldid=5763)
+bus bytes must be present in the image for an idle read. See the
+[PI external bus mapping](https://n64brew.dev/wiki/Memory_map?oldid=5763)
 and [pinned ares bus comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/bus.hpp).
+
+Uncached ROM stores enter a one-word PI write latch and set IO_BUSY.
+The CPU shifts the low word for SB or SH and sends the high word for SD.
+The first store holds its value until the next covered ROM data read,
+which returns the latch through the usual CPU lanes and clears IO_BUSY,
+or until the nominal transfer expires. The reference uses the programmed
+domain address, pulse and release clocks for two halfwords. The ROM bytes
+remain immutable. Competing PI register writes while IO_BUSY set ERROR.
+The DMA reset command clears ERROR without consuming the ROM latch.
+ROM fetches with a pending write, ROM doubleword reads and ROM stores
+during DMA stop before effects. The aperture and deadline model do not
+qualify physical CPU stalls or combined bus arbitration. See
+[pinned Nemu ROM write probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cart_memory/write.rs).
 
 The cartridge profile has no 64DD. Its register window
 `0x05000000–0x05ffffff` and IPL window `0x06000000–0x07ffffff` expose
@@ -1427,6 +1439,8 @@ remaining requested bytes and
 current buffer's fetched and published byte counts (BE u32 each), the start
 retirement coordinate and the cumulative deadline in half CPU ticks
 (BE u64 each). Direction 5 appends its current open-bus latch (BE u16).
+A pending ROM write appends `PIPW`, a zero, the latched word (BE u32),
+its start retirement and its duration in half CPU ticks (BE u64 each).
 The MI mask
 and packed Repeat flag and count follow, one byte each. When Upper is
 set, the bytes `MIUP` and a zero follow. Cause.IP2 is derived from the

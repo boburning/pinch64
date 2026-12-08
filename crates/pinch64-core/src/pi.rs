@@ -110,20 +110,15 @@ struct Dma {
 
 impl Dma {
     fn schedule_buffer(&mut self, cart: u32, domain: &[u8; 8], first: bool) {
-        let domain_start = Pi::domain_start(cart);
-        let [lat, pwd, pgs, rls]: [u8; 4] = domain[domain_start..domain_start + 4]
-            .try_into()
-            .expect("four PI timing registers per domain");
-        let page_shift = u32::from(pgs) + 2;
-        let page_start = cart.is_multiple_of(1 << page_shift);
-        let end = cart + self.buffer.fetched - 2;
-        let pages = (end >> page_shift) - (cart >> page_shift) + u32::from(first || page_start);
-        // Two address strobes, domain latency, then one pulse/release pair
-        // per halfword. RCP clocks are three half CPU ticks.
-        let address_clocks = pages * (14 + u32::from(lat) + 1);
-        let transfer_clocks = (u32::from(pwd) + u32::from(rls) + 2) * (self.buffer.fetched / 2);
-        self.half_ticks += u64::from(address_clocks + transfer_clocks) * 3;
+        self.half_ticks += Pi::transfer_half_ticks(domain, cart, self.buffer.fetched, first);
     }
+}
+
+#[derive(Clone, Copy)]
+struct PioWrite {
+    word: u32,
+    start: GuestTime,
+    half_ticks: u64,
 }
 
 /// Cartridge PI registers and pending transfers.
@@ -136,6 +131,7 @@ pub(crate) struct Pi {
     interrupt: bool,
     error: bool,
     pending: Option<Dma>,
+    pio_write: Option<PioWrite>,
 }
 
 impl Default for Pi {
@@ -148,6 +144,7 @@ impl Default for Pi {
             interrupt: false,
             error: false,
             pending: None,
+            pio_write: None,
         }
     }
 }
@@ -179,6 +176,22 @@ impl Pi {
         }
     }
 
+    fn transfer_half_ticks(domain: &[u8; 8], cart: u32, bytes: u32, first: bool) -> u64 {
+        let domain_start = Self::domain_start(cart);
+        let [lat, pwd, pgs, rls]: [u8; 4] = domain[domain_start..domain_start + 4]
+            .try_into()
+            .expect("four PI timing registers per domain");
+        let page_shift = u32::from(pgs) + 2;
+        let page_start = cart.is_multiple_of(1 << page_shift);
+        let end = cart + bytes - 2;
+        let pages = (end >> page_shift) - (cart >> page_shift) + u32::from(first || page_start);
+        // Two address strobes, domain latency, then one pulse/release pair
+        // per halfword. RCP clocks are three half CPU ticks.
+        let address_clocks = pages * (14 + u32::from(lat) + 1);
+        let transfer_clocks = (u32::from(pwd) + u32::from(rls) + 2) * (bytes / 2);
+        u64::from(address_clocks + transfer_clocks) * 3
+    }
+
     pub(crate) fn open_bus_window_end(address: u32, has_parallel_save: bool) -> Option<u32> {
         match address {
             0x0500_0000..=0x05ff_ffff => Some(0x0600_0000), // No 64DD registers.
@@ -190,6 +203,17 @@ impl Pi {
 
     pub(crate) fn dma_idle(&self) -> bool {
         self.pending.is_none()
+    }
+
+    pub(crate) fn rom_write_pending(&self, address: PhysicalAddress) -> bool {
+        self.pio_write.is_some() && CartridgeImage::in_rom_aperture(address)
+    }
+
+    pub(crate) fn take_rom_write_latch(&mut self, address: PhysicalAddress) -> Option<u32> {
+        if self.rom_write_pending(address) {
+            return self.pio_write.take().map(|transfer| transfer.word);
+        }
+        None
     }
 
     fn offset(physical: PhysicalAddress) -> Option<u32> {
@@ -209,6 +233,7 @@ impl Pi {
             0x0c if self.pending.is_none() => Some(u32::from(self.write_length)),
             0x10 => Some(
                 u32::from(self.pending.is_some())
+                    | (u32::from(self.pio_write.is_some()) << 1)
                     | (u32::from(self.error) << 2)
                     | (u32::from(self.interrupt) << 3),
             ),
@@ -226,16 +251,29 @@ impl Pi {
         cartridge: &CartridgeImage,
         save: Option<&ParallelSave>,
     ) -> bool {
+        if CartridgeImage::in_rom_aperture(physical) {
+            if self.pending.is_some() {
+                return false;
+            }
+            if self.pio_write.is_none() {
+                self.pio_write = Some(PioWrite {
+                    word,
+                    start: time,
+                    half_ticks: Self::transfer_half_ticks(&self.domains, physical.0, 4, true),
+                });
+            }
+            return true;
+        }
         let Some(offset @ (0x00 | 0x04 | 0x08 | 0x0c | 0x10 | 0x14..=0x30)) =
             Self::offset(physical)
         else {
             return false;
         };
         let open_bus_end = Self::open_bus_window_end(self.cart, save.is_some());
-        if offset == 0x08 && save.is_none() && open_bus_end.is_none() {
+        if offset == 0x08 && save.is_none() && open_bus_end.is_none() && self.pio_write.is_none() {
             return false;
         }
-        if self.pending.is_some() && offset != 0x10 {
+        if (self.pending.is_some() || self.pio_write.is_some()) && offset != 0x10 {
             self.error = true;
             return true;
         }
@@ -327,6 +365,11 @@ impl Pi {
     ) {
         if let Some(ParallelSave::Flash(flash)) = save.as_deref_mut() {
             flash.advance(time);
+        }
+        if let Some(transfer) = self.pio_write
+            && time.retired() - transfer.start.retired() >= transfer.half_ticks.div_ceil(2)
+        {
+            self.pio_write = None;
         }
         let Some(mut transfer) = self.pending else {
             return;
@@ -430,6 +473,12 @@ impl Pi {
                 }
             }
             None => hash.update([0]),
+        }
+        if let Some(transfer) = self.pio_write {
+            hash.update(b"PIPW\0");
+            hash.update(transfer.word.to_be_bytes());
+            hash.update(transfer.start.retired().to_be_bytes());
+            hash.update(transfer.half_ticks.to_be_bytes());
         }
     }
 }

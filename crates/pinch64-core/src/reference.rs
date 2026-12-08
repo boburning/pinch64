@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::cartridge::ParallelSave;
+use crate::cartridge::{CartridgeImage, ParallelSave};
 use crate::cop0::{Cop0, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
@@ -1175,6 +1175,14 @@ impl Machine {
             let bytes = self.ram[range].try_into().expect("checked word range");
             return Ok(u32::from_be_bytes(bytes));
         }
+        if let Some(pi) = self.pi.as_mut() {
+            if access == Access::Fetch && pi.rom_write_pending(physical) {
+                return Err(ExecutionExit::UnsupportedAddress { address, access });
+            }
+            if let Some(value) = pi.take_rom_write_latch(physical) {
+                return Ok(value);
+            }
+        }
         if let Some(value) = self
             .cartridge
             .as_ref()
@@ -1419,10 +1427,19 @@ impl Machine {
             // The CPU still extracts a lane using the original address.
             let aligned = PhysicalAddress(mapped.physical.0 & !1);
             let open_word = self.read_pi_open_bus(aligned).map(u32::to_be_bytes);
-            if let Some(word) = self
-                .cartridge
+            let latched_word = self
+                .pi
+                .as_mut()
+                .and_then(|pi| pi.take_rom_write_latch(aligned))
+                .map(u32::to_be_bytes);
+            if let Some(word) = latched_word
                 .as_ref()
-                .and_then(|rom| rom.read_bytes(aligned, 4))
+                .map(|word| word.as_slice())
+                .or_else(|| {
+                    self.cartridge
+                        .as_ref()
+                        .and_then(|rom| rom.read_bytes(aligned, 4))
+                })
                 .or(open_word.as_ref().map(|word| word.as_slice()))
             {
                 let lane = (mapped.physical.0 & 3) as usize;
@@ -1478,13 +1495,15 @@ impl Machine {
         value: u64,
     ) -> Result<(), ExecutionExit> {
         let mapped = self.data_address(address, WIDTH, Access::Store)?;
-        if WIDTH == 8 && !mapped.cached && self.uses_rcp_word_lanes(mapped.physical) {
+        let rom_pio = self.cartridge.is_some() && CartridgeImage::in_rom_aperture(mapped.physical);
+        if WIDTH == 8 && !mapped.cached && (rom_pio || self.uses_rcp_word_lanes(mapped.physical)) {
             // The RCP accepts the upper word placed on SysAD first.
             return self.write_uncached_word(address, mapped.physical, (value >> 32) as u32);
         }
         if matches!(WIDTH, 1 | 2)
             && !mapped.cached
             && ((Si::is_pif_address(mapped.physical) && self.cartridge_si.is_some())
+                || rom_pio
                 || self.uses_rcp_word_lanes(mapped.physical))
         {
             let aligned = PhysicalAddress(mapped.physical.0 & !3);
