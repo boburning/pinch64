@@ -823,14 +823,17 @@ fn production_ipl3_guest_reads_programmed_16_kibit_eeprom_after_cold_restart() {
 }
 
 fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
+    use pinch64_core::ControllerState;
+
     const SEGMENT: usize = 0x2400;
     const EXCHANGE: usize = 0x2500;
     const JAL_EXCHANGE: u32 = 0x0c00_0000 | (EXCHANGE as u32 >> 2);
     const READ_FRAME: u32 = 0x2600;
     const WRITE_FRAME: u32 = 0x2640;
     const STATUS_FRAME: u32 = 0x2680;
+    const POLL_FRAME: u32 = 0x26c0;
     const REPLY: u32 = 0x3000;
-    const RECORD: [u8; 8] = [0x23, 0x69, 0x41, 0x58, 0xac, 0xe0, 0x7b, 0x12];
+    const RECORD: [u8; 8] = [0x81, 0x29, 0xa3, 0x46, 0xac, 0xe0, 0x7b, 0x12];
 
     let mut payload = vec![
         0x0000_000d, // trap if execution starts before the ELF entry
@@ -849,12 +852,19 @@ fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
     let program = [
         0x3415_0001, // mark the blank path
         JAL_EXCHANGE,
+        0x3404_0000 | POLL_FRAME,
+        0x89ae_3003, // lwl t6, first byte of the four-byte Joybus reply
+        0x99ae_3006, // lwr t6, last byte of the reply
+        0xadae_2648, // sw t6, first word of the EEPROM block payload
+        JAL_EXCHANGE,
         0x3404_0000 | WRITE_FRAME,
         0x91b4_3010, // write acknowledgement at byte 16
         JAL_EXCHANGE,
         0x3404_0000 | STATUS_FRAME,
-        0x91b6_3008,  // EEPROM device ID byte
-        0x91b2_3009,  // EEPROM status byte during programming
+        0x91b6_3008, // EEPROM device ID byte
+        0x91b2_3009, // EEPROM status byte during programming
+    ];
+    let wait_program = [
         JAL_EXCHANGE, // poll status in a fresh exchange
         0x3404_0000 | STATUS_FRAME,
         0x91b3_3009, // EEPROM status byte
@@ -862,8 +872,13 @@ fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
         0x1580_fffb, // repeat the status exchange if busy
         0,
     ];
-    payload.extend([0x160e_0000 | (program.len() as u32 + 1), 0]); // skip programming if not erased
+    payload.extend([
+        0x160e_0000 | (program.len() as u32 + wait_program.len() as u32 + 1),
+        0,
+    ]); // skip programming if not erased
     payload.extend(program);
+    let busy = VirtualAddress(0xffff_ffff_8000_0000 + (SEGMENT + 4 * payload.len()) as u64);
+    payload.extend(wait_program);
     let end = VirtualAddress(0xffff_ffff_8000_0000 + (SEGMENT + 4 * payload.len()) as u64);
     payload.push(0);
     payload.resize((EXCHANGE - SEGMENT) / 4, 0);
@@ -892,21 +907,23 @@ fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
 
     // Joybus rev. 5942. Four empty channels precede the EEPROM command.
     // Each frame ends with the PIF configure bit at byte 63.
-    let [first_word, second_word] = RECORD.as_chunks::<4>().0.try_into().unwrap();
+    let [_, second_word] = RECORD.as_chunks::<4>().0.try_into().unwrap();
     let last_block = u32::try_from(capacity / RECORD.len() - 1).unwrap();
     let read_frame = [0, 0x0208_0400 | last_block, 0, 0, 0xfe00_0000];
     let write_frame = [
         0,
         0x0a01_0500 | last_block,
-        u32::from_be_bytes(first_word),
+        0, // the guest copies the controller reply here
         u32::from_be_bytes(second_word),
         0xfffe_0000,
     ];
     let status_frame = [0, 0x0103_00ff, 0xffff_fe00];
+    let poll_frame = [0x0104_0100, 0x0000_00fe];
     for (address, packet) in [
         (READ_FRAME, read_frame.as_slice()),
         (WRITE_FRAME, write_frame.as_slice()),
         (STATUS_FRAME, status_frame.as_slice()),
+        (POLL_FRAME, poll_frame.as_slice()),
     ] {
         let start = (address as usize - SEGMENT) / 4;
         payload.resize(start, 0);
@@ -923,8 +940,38 @@ fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
     };
     let cartridge = CartridgeImage::from_bytes(rom.clone()).unwrap();
     let mut first = Machine::start_cartridge_ipl3(cartridge).unwrap();
+    assert!(first.set_controller(ControllerState {
+        buttons: 0x8129,
+        x: -93,
+        y: 70,
+    }));
+    let before_commit = first.run(RunRequest {
+        stop_at: Some(busy),
+        ..request
+    });
+    assert_eq!(
+        before_commit.exit,
+        ExecutionExit::ReachedPc,
+        "{before_commit:?}"
+    );
+    assert_eq!(first.observe_cpu().register(18), Some(0x80));
+    assert!(first.last_controller_sample().is_some());
+    assert!(
+        first
+            .cartridge_eeprom_bytes()
+            .unwrap()
+            .iter()
+            .all(|&byte| byte == 0xff)
+    );
+
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&first.snapshot());
+    assert!(first.set_controller(ControllerState::default()));
+    assert!(replay.set_controller(ControllerState::default()));
     let first_run = first.run(request);
     assert_eq!(first_run.exit, ExecutionExit::ReachedPc, "{first_run:?}");
+    assert_eq!(replay.run(request), first_run);
+    assert_eq!(first.state_digest(), replay.state_digest());
     let cpu = first.observe_cpu();
     assert_eq!(cpu.register(16), Some(u64::MAX));
     assert_eq!(cpu.register(17), Some(0xffff_ffff));
@@ -951,15 +998,16 @@ fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
     let restart = restarted.run(request);
     assert_eq!(restart.exit, ExecutionExit::ReachedPc, "{restart:?}");
     let cpu = restarted.observe_cpu();
-    assert_eq!(cpu.register(16), Some(0x2369_4158));
+    assert_eq!(cpu.register(16), Some(0xffff_ffff_8129_a346));
     assert_eq!(cpu.register(17), Some(0xace0_7b12));
     assert_eq!(cpu.register(21), Some(0));
+    assert_eq!(restarted.last_controller_sample(), None);
     assert_eq!(
         restarted.observe_bytes(PhysicalAddress(REPLY + 8), 8),
         Some(RECORD.as_slice())
     );
     assert_eq!(restarted.cartridge_eeprom_bytes(), Some(committed));
-    assert!(restart.retired < first_run.retired);
+    assert!(restart.retired < before_commit.retired + first_run.retired);
 }
 
 #[test]
