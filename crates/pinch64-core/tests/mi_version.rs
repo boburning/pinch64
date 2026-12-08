@@ -58,11 +58,11 @@ fn reads_retail_mi_version_across_mirrors_and_restore() {
 #[test]
 fn other_mi_accesses_stop_before_effects() {
     for (word, offset, access) in [
-        (0xad00_0004, 4, Access::Store), // sw zero, 4(t0)
-        (0x9502_0004, 4, Access::Load),  // lhu v0, 4(t0)
-        (0x9102_0000, 0, Access::Load),  // lbu v0, 0(t0), nonword MI_MODE
-        (0xad00_0008, 8, Access::Store), // sw zero, 8(t0), read-only MI_INTERRUPT
-        (0x9502_000c, 12, Access::Load), // lhu v0, 12(t0), nonword MI_MASK
+        (0xad00_0004, 4, Access::Store),  // sw zero, 4(t0)
+        (0xa500_0006, 6, Access::Store),  // sh zero, 6(t0), low halfword of MI_VERSION
+        (0xdd02_0000, 0, Access::Load),   // ld v0, 0(t0), unqualified width
+        (0xad00_0008, 8, Access::Store),  // sw zero, 8(t0), read-only MI_INTERRUPT
+        (0xa100_000b, 11, Access::Store), // sb zero, 11(t0), low byte of MI_INTERRUPT
     ] {
         let mut machine = load(&[0x3c08_a430, word]);
         assert_eq!(run(&mut machine, 1).retired, 1);
