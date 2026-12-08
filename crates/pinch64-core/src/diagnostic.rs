@@ -86,6 +86,7 @@ pub struct Snapshot {
     dcache: Option<Box<crate::dcache::DataCache>>,
     cartridge: Option<Arc<CartridgeImage>>,
     cartridge_save: Option<ParallelSave>,
+    is_viewer_ram: Option<Box<[u8]>>,
     pif_rom: Option<Arc<[u8; PIF_ROM_BYTES]>>,
     rsp: Option<Rsp>,
     pi: Option<Pi>,
@@ -419,6 +420,7 @@ impl Machine {
             dcache: self.dcache.clone(),
             cartridge: self.cartridge.clone(),
             cartridge_save: self.cartridge_save.clone(),
+            is_viewer_ram: self.is_viewer.as_ref().map(|viewer| viewer.ram().into()),
             pif_rom: self.pif_rom.clone(),
             rsp: self.rsp.clone(),
             pi: self.pi,
@@ -443,6 +445,15 @@ impl Machine {
         self.dcache.clone_from(&snapshot.dcache);
         self.cartridge.clone_from(&snapshot.cartridge);
         self.cartridge_save.clone_from(&snapshot.cartridge_save);
+        // Emitted IS-Viewer text was already delivered to the host; only
+        // the board's RAM is guest state.
+        match &snapshot.is_viewer_ram {
+            None => self.is_viewer = None,
+            Some(ram) => self
+                .is_viewer
+                .get_or_insert_with(crate::is_viewer::IsViewer::new)
+                .restore_ram(ram),
+        }
         self.pif_rom.clone_from(&snapshot.pif_rom);
         self.rsp.clone_from(&snapshot.rsp);
         self.pi = snapshot.pi;
@@ -460,7 +471,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v5\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v49\0"
+            b"pinch64/cartridge-test-state/v50\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v19\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
@@ -570,6 +581,9 @@ impl Machine {
                     hash.update([2]);
                     flash.hash_state(&mut hash);
                 }
+            }
+            if let Some(viewer) = &self.is_viewer {
+                viewer.hash_state(&mut hash);
             }
         }
         if let Some(rom) = &self.pif_rom {

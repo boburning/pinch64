@@ -4,6 +4,7 @@ use crate::{
     CartridgeImage, GuestTime, PhysicalAddress,
     cartridge::{LINEAR_SRAM_BYTES, ParallelSave, SRAM_BYTES},
     flash::Flash,
+    is_viewer::IsViewer,
     machine::RDRAM_ROW_BYTES,
     ri::RdramMap,
 };
@@ -115,12 +116,29 @@ impl Dma {
     }
 }
 
+/// The device that receives a pending PI bus word store.
+#[derive(Clone, Copy)]
+enum PioTarget {
+    /// Read-only ROM, or an unpopulated part of its aperture.
+    Rom,
+    Sram(PhysicalAddress),
+    IsViewer(PhysicalAddress),
+}
+
 #[derive(Clone, Copy)]
 struct PioWrite {
-    sram_address: Option<PhysicalAddress>,
+    target: PioTarget,
     word: u32,
     start: GuestTime,
     half_ticks: u64,
+}
+
+/// The cartridge-side devices that a CPU store through the PI can select.
+#[derive(Clone, Copy)]
+pub(crate) struct CartridgeBus<'a> {
+    pub(crate) rom: &'a CartridgeImage,
+    pub(crate) save: Option<&'a ParallelSave>,
+    pub(crate) has_is_viewer: bool,
 }
 
 /// Cartridge PI registers and pending transfers.
@@ -219,24 +237,37 @@ impl Pi {
         &mut self,
         address: PhysicalAddress,
         save: Option<&mut ParallelSave>,
+        is_viewer: Option<&mut IsViewer>,
     ) -> Option<u32> {
         let transfer = self.pio_write?;
         if CartridgeImage::in_rom_aperture(address)
-            || transfer.sram_address.is_some() && Self::sram_pio_word(address, save.as_deref())
+            || matches!(transfer.target, PioTarget::Sram(_))
+                && Self::sram_pio_word(address, save.as_deref())
         {
-            self.finish_pio_write(transfer, save);
+            self.finish_pio_write(transfer, save, is_viewer);
             return Some(transfer.word);
         }
         None
     }
 
-    fn finish_pio_write(&mut self, transfer: PioWrite, save: Option<&mut ParallelSave>) {
-        if let Some(address) = transfer.sram_address {
-            let Some(ParallelSave::Sram(sram)) = save else {
-                unreachable!("accepted SRAM PIO must have a save board");
-            };
-            let range = sram_range(address.0, 4, sram.len()).expect("validated SRAM PIO word");
-            sram[range].copy_from_slice(&transfer.word.to_be_bytes());
+    fn finish_pio_write(
+        &mut self,
+        transfer: PioWrite,
+        save: Option<&mut ParallelSave>,
+        is_viewer: Option<&mut IsViewer>,
+    ) {
+        match transfer.target {
+            PioTarget::Rom => {}
+            PioTarget::Sram(address) => {
+                let Some(ParallelSave::Sram(sram)) = save else {
+                    unreachable!("accepted SRAM PIO must have a save board");
+                };
+                let range = sram_range(address.0, 4, sram.len()).expect("validated SRAM PIO word");
+                sram[range].copy_from_slice(&transfer.word.to_be_bytes());
+            }
+            PioTarget::IsViewer(address) => is_viewer
+                .expect("accepted IS-Viewer PIO must have the board")
+                .write_word(address, transfer.word),
         }
         self.pio_write = None;
     }
@@ -295,18 +326,28 @@ impl Pi {
         word: u32,
         time: GuestTime,
         layout: RdramMap,
-        cartridge: &CartridgeImage,
-        save: Option<&ParallelSave>,
+        bus: CartridgeBus<'_>,
     ) -> bool {
-        let sram_address = Self::sram_pio_word(physical, save).then_some(physical);
-        if sram_address.is_some() || CartridgeImage::in_rom_aperture(physical) {
+        let CartridgeBus {
+            rom: cartridge,
+            save,
+            has_is_viewer,
+        } = bus;
+        let target = if Self::sram_pio_word(physical, save) {
+            Some(PioTarget::Sram(physical))
+        } else if has_is_viewer && IsViewer::contains(physical) {
+            Some(PioTarget::IsViewer(physical))
+        } else {
+            CartridgeImage::in_rom_aperture(physical).then_some(PioTarget::Rom)
+        };
+        if let Some(target) = target {
             if self.pending.is_some() {
                 return false;
             }
             if self.pio_write.is_none() {
                 self.advance_pio_cursor(physical);
                 self.pio_write = Some(PioWrite {
-                    sram_address,
+                    target,
                     word,
                     start: time,
                     half_ticks: Self::transfer_half_ticks(&self.domains, physical.0, 4, true),
@@ -411,6 +452,7 @@ impl Pi {
         ram: &mut [u8],
         cartridge: &CartridgeImage,
         mut save: Option<&mut ParallelSave>,
+        is_viewer: Option<&mut IsViewer>,
         layout: RdramMap,
     ) {
         if let Some(ParallelSave::Flash(flash)) = save.as_deref_mut() {
@@ -419,7 +461,7 @@ impl Pi {
         if let Some(transfer) = self.pio_write
             && time.retired() - transfer.start.retired() >= transfer.half_ticks.div_ceil(2)
         {
-            self.finish_pio_write(transfer, save.as_deref_mut());
+            self.finish_pio_write(transfer, save.as_deref_mut(), is_viewer);
         }
         let Some(mut transfer) = self.pending else {
             return;
@@ -534,11 +576,16 @@ impl Pi {
             None => hash.update([0]),
         }
         if let Some(transfer) = self.pio_write {
-            if let Some(address) = transfer.sram_address {
-                hash.update(b"PISW\0");
-                hash.update(address.0.to_be_bytes());
-            } else {
-                hash.update(b"PIPW\0");
+            match transfer.target {
+                PioTarget::Rom => hash.update(b"PIPW\0"),
+                PioTarget::Sram(address) => {
+                    hash.update(b"PISW\0");
+                    hash.update(address.0.to_be_bytes());
+                }
+                PioTarget::IsViewer(address) => {
+                    hash.update(b"PIIW\0");
+                    hash.update(address.0.to_be_bytes());
+                }
             }
             hash.update(transfer.word.to_be_bytes());
             hash.update(transfer.start.retired().to_be_bytes());

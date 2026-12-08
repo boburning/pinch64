@@ -299,6 +299,18 @@ or an IPL3 authentication error exits with status 1. The command records
 the execution prefix for the supplied image and budget. Gameplay
 qualification uses separate full-machine evidence.
 
+`--is-viewer` attaches an IS-Viewer 64 board to the cold launch and
+reports the guest's text after the summary (`is_viewer` in JSON). With
+`--until-output TEXT` the command runs in slices of at most 1,000,000
+instructions, and exits 0 only when the captured text contains `TEXT`
+before the budget or another stop. The board itself is covered by the
+`cartridge_is_viewer` tests.
+
+```sh
+cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \
+  --instruction-budget 4000000000 --is-viewer --until-output "Finished in"
+```
+
 The native test `production_ipl3_loads_and_executes_a_big_endian_mips_elf`
 uses the pinned production IPL3 with an authored single-segment ELF.
 The ELF entry differs from both the cartridge header entry and the start
