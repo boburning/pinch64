@@ -118,6 +118,7 @@ impl VectorUnit {
         let vt = ((word >> 16) & 31) as usize;
         let value = match function {
             0x00 | 0x01 | 0x08 | 0x09 => self.multiply_fraction(function, element, vs, vt),
+            0x02 | 0x0a => self.round_accumulator(function == 0x0a, element, vs, vt),
             0x03 | 0x0b => self.quantize(function, element, vs, vt),
             0x04..=0x07 | 0x0c..=0x0f => self.multiply_partial(function, element, vs, vt),
             0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
@@ -295,6 +296,34 @@ impl VectorUnit {
                 middle.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as u16
             };
             Self::write_accumulator_lane(&mut self.accumulator, byte, accumulator);
+            result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
+        }
+        result
+    }
+
+    fn round_accumulator(
+        &mut self,
+        negative: bool,
+        element: usize,
+        vs: usize,
+        vt: usize,
+    ) -> [u8; 16] {
+        let source = &self.registers[vt];
+        // The encoded VS field selects a shift without reading a register.
+        let shift = (vs & 1) * 16;
+        let mut result = [0; 16];
+        for lane in 0..8 {
+            let byte = 2 * lane;
+            let prior = Self::read_accumulator_lane(&self.accumulator, byte);
+            let accumulator = if (prior < 0) == negative {
+                let selected = 2 * Self::source_lane(element, lane);
+                let operand = i16::from_be_bytes([source[selected], source[selected + 1]]);
+                Self::wrap_accumulator(prior + (i64::from(operand) << shift))
+            } else {
+                prior
+            };
+            Self::write_accumulator_lane(&mut self.accumulator, byte, accumulator);
+            let output = (accumulator >> 16).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as u16;
             result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
         }
         result
