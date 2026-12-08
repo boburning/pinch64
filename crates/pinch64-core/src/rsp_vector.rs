@@ -116,13 +116,14 @@ impl VectorUnit {
         register: usize,
         element: usize,
         address: u32,
-        shift_by_seven: bool,
+        subtype: u32,
     ) {
         let start = address & !7;
         let offset = (address as usize & 7).wrapping_sub(element);
-        let shift = 8 - usize::from(shift_by_seven);
+        let shift = if subtype == 6 { 8 } else { 7 };
+        let stride = if subtype == 8 { 2 } else { 1 };
         for lane in 0..8 {
-            let index = (offset.wrapping_add(lane) & 15) as u32;
+            let index = (offset.wrapping_add(lane * stride) & 15) as u32;
             let [value] = memory.read_dmem(start.wrapping_add(index));
             let byte = 2 * lane;
             self.registers[register][byte..byte + 2]
@@ -147,6 +148,24 @@ impl VectorUnit {
             (lane >> shift) as u8
         });
         memory.write_dmem(address, &bytes);
+    }
+
+    pub(crate) fn store_half_vector(
+        &self,
+        memory: &mut SpLocalMemory,
+        register: usize,
+        element: usize,
+        address: u32,
+    ) {
+        let vector = &self.registers[register];
+        let start = address & !7;
+        let offset = address & 7;
+        for lane in 0..8 {
+            let byte = element + 2 * lane;
+            let pair = u16::from_be_bytes([vector[byte & 15], vector[(byte + 1) & 15]]);
+            let index = (offset + 2 * lane as u32) & 15;
+            memory.write_dmem(start.wrapping_add(index), &[(pair >> 7) as u8]);
+        }
     }
 
     pub(crate) fn execute(&mut self, word: u32) -> bool {
