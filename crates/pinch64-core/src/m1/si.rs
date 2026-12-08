@@ -92,6 +92,15 @@ impl Si {
         }
     }
 
+    pub(crate) fn read_pif_word(&self, physical: PhysicalAddress) -> Option<u32> {
+        if self.pending.is_some() || physical.0 & 0xfff0_0000 != 0x1fc0_0000 {
+            return None;
+        }
+        let offset = (physical.0 & 0x7ff).checked_sub(PIF_RAM_ADDRESS & 0x7ff)? as usize;
+        let word = self.pif.as_ref()?.get(offset..offset + 4)?;
+        Some(u32::from_be_bytes(word.try_into().ok()?))
+    }
+
     pub(crate) fn write(&mut self, register: u32, value: u32, time: GuestTime, ram: &[u8]) -> bool {
         match register {
             0 if self.pending.is_none() => self.dram = value & 0x00ff_ffff,

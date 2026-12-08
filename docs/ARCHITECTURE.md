@@ -1106,8 +1106,16 @@ Controller port 1 returns `05 00 02` on identify. A poll samples the
 held buttons and both axes at the RD64B issuance boundary. The remaining
 controller channels and an absent EEPROM set RX bit 7 and retain the
 prepared response bytes. The controller sample, wire response and DMA
-progress are represented in the cartridge SI state. Controller resets,
-accessories and direct PIF accesses are outside the covered commands.
+progress are represented in the cartridge SI state. Controller resets and
+accessories are outside the covered commands.
+
+An aligned uncached CPU word load can read the committed 64-byte PIF RAM
+at `0x1FC007C0–0x1FC007FF`. The PIF region
+`0x1FC00000–0x1FCFFFFF` mirrors this window using the low 11 address
+bits. The read returns the existing PIF bytes without running Joybus,
+sampling input or raising an SI interrupt. Reads before a frame is
+configured or during a pending SI transfer remain unsupported, as do
+direct CPU writes and the physical serial read latency.
 
 The cartridge profile selects EEPROM when the normalized homebrew header
 has `ED` at ROM offsets `0x3C–0x3D` and the high nibble at `0x3F` is 1
