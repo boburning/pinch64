@@ -335,7 +335,9 @@ impl Machine {
                 // The covered direct uncached aliases also select a D-cache index.
                 let direct_index =
                     rt == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
-                if !cached && !direct_index {
+                let kseg1_instruction_cache =
+                    matches!(rt, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
+                if !cached && !direct_index && !kseg1_instruction_cache {
                     return Err(unsupported);
                 }
                 match rt {
