@@ -1,0 +1,947 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use pinch64_core::{
+    CartridgeImage, ExecutionExit, Ipl3BootError, Machine, PhysicalAddress, RunReport, RunRequest,
+    VirtualAddress,
+};
+
+const LIBDRAGON: &[u8; 4096] = include_bytes!("fixtures/libdragon-ipl3-compat.z64");
+const IPL3_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_0040);
+const SP_CLEAR_REQUESTED: VirtualAddress = VirtualAddress(0xffff_ffff_a400_03d4);
+const FIRST_CHIP_CURRENT_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_04dc);
+
+#[test]
+fn authenticated_ipl3_profiles_select_the_sram_board() {
+    for start in [
+        Machine::start_ntsc_6102_ipl3 as fn(CartridgeImage) -> Result<Machine, Ipl3BootError>,
+        Machine::start_pal_7101_ipl3,
+    ] {
+        for unit in [1, 2, 4] {
+            let mut bytes = LIBDRAGON.to_vec();
+            bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, 0x30]);
+            for chunk in bytes.chunks_exact_mut(unit) {
+                chunk.reverse();
+            }
+            let image = CartridgeImage::from_bytes(bytes).unwrap();
+            let machine = start(image).unwrap();
+            assert_eq!(machine.observe_cpu().pc, IPL3_ENTRY);
+            assert_eq!(machine.observe_cpu().time.retired(), 0);
+            assert_eq!(machine.cartridge_eeprom_bytes(), None);
+            assert!(
+                machine
+                    .cartridge_sram()
+                    .unwrap()
+                    .iter()
+                    .all(|&byte| byte == 0xff)
+            );
+
+            let mut restored = Machine::new(VirtualAddress(0));
+            restored.restore(&machine.snapshot());
+            assert_eq!(restored.state_digest(), machine.state_digest());
+            assert_eq!(restored.cartridge_sram(), machine.cartridge_sram());
+        }
+    }
+}
+
+#[test]
+fn authenticated_ipl3_profiles_pick_up_eeprom_from_each_image_byte_order() {
+    for (start, tv) in [
+        (
+            Machine::start_ntsc_6102_ipl3 as fn(CartridgeImage) -> Result<Machine, Ipl3BootError>,
+            1,
+        ),
+        (Machine::start_pal_7101_ipl3, 0),
+    ] {
+        for (save, size) in [(0x10, 512), (0x20, 2048)] {
+            for unit in [1, 2, 4] {
+                let mut bytes = LIBDRAGON.to_vec();
+                // The save declaration precedes the authenticated IPL3 area.
+                bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, save]);
+                for chunk in bytes.chunks_exact_mut(unit) {
+                    chunk.reverse();
+                }
+                let image = CartridgeImage::from_bytes(bytes).unwrap();
+                let mut machine = start(image).unwrap();
+                let cpu = machine.observe_cpu();
+                assert_eq!(cpu.pc, IPL3_ENTRY);
+                assert_eq!(cpu.time.retired(), 0);
+                assert_eq!(cpu.register(20), Some(tv));
+                let blank = vec![0xff; size];
+                assert_eq!(machine.cartridge_eeprom_bytes(), Some(blank.as_slice()));
+                let snapshot = machine.snapshot();
+                machine = Machine::new(VirtualAddress(0));
+                machine.restore(&snapshot);
+                assert_eq!(machine.cartridge_eeprom_bytes(), Some(blank.as_slice()));
+            }
+        }
+    }
+}
+
+#[test]
+fn authentic_cartridge_guest_reads_committed_sram_after_cold_restart() {
+    // This compatibility payload first reads the configured SRAM. On a
+    // blank board it writes a record. Later boots read the same record.
+    let payload = [
+        0x3c08_a460u32, // t0 = PI registers
+        0x3c09_0800,    // t1 = SRAM
+        0x240a_2000,    // t2 = physical buffer
+        0xad0a_0000,    // PI_DRAM_ADDR
+        0xad09_0004,    // PI_CART_ADDR
+        0x240b_0007,    // t3 = 8 bytes minus one
+        0xad0b_000c,    // PI_WR_LEN reads the SRAM record
+        0x8d0c_0010,    // poll PI_STATUS.DMA_BUSY
+        0x318c_0001,
+        0x1580_fffd,
+        0,
+        0x240c_0002,
+        0xad0c_0010, // clear PI completion interrupt
+        0x3c0d_a000, // t5 = uncached RDRAM
+        0x8db0_2000, // lw s0, first record word
+        0x9db1_2004, // lwu s1, second record word
+        0x0000_7027, // t6 = all ones, erased SRAM
+        0x160e_0010, // if not erased, branch to the final boundary
+        0,
+        0x3c0f_1023,
+        0x35ef_4567,
+        0xadaf_2000,
+        0x3c0f_89ab,
+        0x35ef_cdef,
+        0xadaf_2004,
+        0xad0a_0000,
+        0xad09_0004,
+        0xad0b_0008, // PI_RD_LEN writes the new SRAM record
+        0x8d0c_0010, // poll PI_STATUS.DMA_BUSY
+        0x318c_0001,
+        0x1580_fffd,
+        0,
+        0x240c_0002,
+        0xad0c_0010, // clear PI completion interrupt
+        0,           // final boundary
+    ];
+    let mut rom = LIBDRAGON.to_vec();
+    rom[0x10..0x14].copy_from_slice(&(4 * payload.len() as u32).to_be_bytes());
+    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x30]);
+    rom.extend(payload.into_iter().flat_map(u32::to_be_bytes));
+    let request = RunRequest {
+        stop_at: Some(VirtualAddress(
+            0xffff_ffff_8000_0400 + 4 * (payload.len() - 1) as u64,
+        )),
+        instruction_budget: 2_000_000,
+        event_at: None,
+    };
+
+    let cartridge = CartridgeImage::from_bytes(rom.clone()).unwrap();
+    let mut first = Machine::start_cartridge_ipl3(cartridge).unwrap();
+    let first_run = first.run(request);
+    assert_eq!(first_run.exit, ExecutionExit::ReachedPc);
+    assert_eq!(first.observe_cpu().register(16), Some(u64::MAX));
+    assert_eq!(first.observe_cpu().register(17), Some(0xffff_ffff));
+    let committed = first.cartridge_sram().unwrap();
+    assert_eq!(
+        &committed[..8],
+        &[0x10, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]
+    );
+
+    assert!(committed[8..].iter().all(|&byte| byte == 0xff));
+
+    let cartridge = CartridgeImage::from_bytes(rom).unwrap();
+    let mut restarted =
+        Machine::start_cartridge_ipl3_with_save(cartridge, Box::new(*committed)).unwrap();
+    assert_eq!(restarted.observe_cpu().pc, IPL3_ENTRY);
+    assert_eq!(restarted.observe_cpu().time.retired(), 0);
+    let restart = restarted.run(request);
+    assert_eq!(restart.exit, ExecutionExit::ReachedPc);
+    assert!(restart.retired < first_run.retired);
+    assert_eq!(restarted.observe_cpu().register(16), Some(0x1023_4567));
+    assert_eq!(restarted.observe_cpu().register(17), Some(0x89ab_cdef));
+    assert_eq!(
+        restarted.observe_bytes(PhysicalAddress(0x2000), 8),
+        Some(&committed[..8])
+    );
+    assert_eq!(restarted.cartridge_sram(), Some(committed));
+}
+
+#[test]
+fn verified_cartridge_enters_and_executes_the_guest_ipl3_from_dmem() {
+    // N64brew IPL and PIF, revs. 5596 and 5759. The authenticated payload
+    // starts at ROM + 0x40, enters DMEM at +0x40, with cold NTSC boot flags.
+    for unit in [1, 2, 4] {
+        let mut bytes = LIBDRAGON.to_vec();
+        for chunk in bytes.chunks_exact_mut(unit) {
+            chunk.reverse();
+        }
+        let mut machine =
+            Machine::start_ntsc_6102_ipl3(CartridgeImage::from_bytes(bytes).unwrap()).unwrap();
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, IPL3_ENTRY);
+        assert_eq!(cpu.time.retired(), 0);
+        assert_eq!(cpu.delay_slot, None);
+        for (register, expected) in [
+            (19, 0),                     // cartridge
+            (20, 1),                     // NTSC
+            (21, 0),                     // cold reset
+            (22, 0x3f),                  // IPL3 seed
+            (23, 1),                     // PIF version flag
+            (29, 0xffff_ffff_a400_1ff0), // IPL1 stack handoff
+        ] {
+            assert_eq!(cpu.register(register), Some(expected), "r{register}");
+        }
+
+        let snapshot = machine.snapshot();
+        let initial = machine.state_digest();
+        let mut completed = None;
+        for _ in 0..2 {
+            // The pinned libdragon cold trace applies AutoCC, enables
+            // RX/TX and enters standard mode after two more wait loops.
+            // It broadcasts RDRAM Delay in repeat mode and proceeds to the
+            // callback's first SP DMA busy poll, then starts a full-bank
+            // RDRAM-to-IMEM clear before the callback returns.
+            assert_eq!(
+                machine.run(RunRequest {
+                    stop_at: Some(SP_CLEAR_REQUESTED),
+                    instruction_budget: 4000,
+                    event_at: None,
+                }),
+                RunReport {
+                    exit: ExecutionExit::ReachedPc,
+                    retired: 2413,
+                }
+            );
+            assert_eq!(machine.observe_cpu().pc, SP_CLEAR_REQUESTED);
+            // The unmodified program broadcasts the initial chip registers,
+            // remaps device 0, enables it and reads its Mode via MI Upper.
+            // The current programming callback runs only after that succeeds.
+            assert_eq!(
+                machine.run(RunRequest {
+                    stop_at: Some(FIRST_CHIP_CURRENT_ENTRY),
+                    instruction_budget: 400,
+                    event_at: None,
+                }),
+                RunReport {
+                    exit: ExecutionExit::ReachedPc,
+                    retired: 134,
+                }
+            );
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.pc, FIRST_CHIP_CURRENT_ENTRY);
+            assert_eq!(cpu.register(4), Some(0)); // first chip
+            assert_eq!(cpu.register(5), Some(0)); // manual current control
+            assert_eq!(cpu.register(6), Some(0)); // first requested value
+            let digest = machine.state_digest();
+            assert_eq!(*completed.get_or_insert(digest), digest);
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.state_digest(), initial);
+        }
+    }
+}
+
+fn production_ipl3_with_elf(elf: &[u8]) -> Vec<u8> {
+    // Libdragon scans 256-byte-aligned ROM locations for the ELF. Leave
+    // earlier aligned locations empty to exercise that search.
+    let mut rom = include_bytes!("fixtures/libdragon-ipl3-prod.z64").to_vec();
+    rom.resize(rom.len().next_multiple_of(256) + 2 * 256, 0);
+    rom.extend_from_slice(elf);
+    rom
+}
+
+fn production_ipl3_rom(payload: &[u32]) -> Vec<u8> {
+    let header = [
+        0x7f45_4c46u32,
+        0x0102_0100,
+        0,
+        0,           // ELF32, big-endian, version 1
+        0x0002_0008, // executable for MIPS
+        1,           // version
+        0x8000_2404, // ELF entrypoint after the leading BREAK
+        52,          // program header offset
+        0,           // section header offset
+        0x2000_0000, // MIPS III
+        0x0034_0020, // ELF header size 52, program header entry size 32
+        0x0001_0000, // one program header, no section header entry size
+        0,           // no section headers
+    ];
+    let payload_size = size_of_val(payload) as u32;
+    let program_header = [
+        1u32,        // PT_LOAD
+        0x100,       // segment offset from ELF start
+        0x8000_2400, // virtual and physical load addresses
+        0x8000_2400,
+        payload_size, // file and memory sizes
+        payload_size,
+        5,     // executable and readable
+        0x100, // segment alignment
+    ];
+    let mut elf: Vec<_> = header
+        .into_iter()
+        .chain(program_header)
+        .flat_map(u32::to_be_bytes)
+        .collect();
+    elf.resize(0x100, 0);
+    elf.extend(payload.iter().copied().flat_map(u32::to_be_bytes));
+    production_ipl3_with_elf(&elf)
+}
+
+#[test]
+fn production_ipl3_loads_and_executes_a_big_endian_mips_elf() {
+    let words = [
+        0x0000_000du32, // BREAK if execution incorrectly starts at the segment base
+        0x3c08_a000,    // lui t0, $a000
+        0x2402_2468,    // addiu v0, zero, $2468
+        0xad02_2000,    // sw v0, $2000(t0)
+        0,
+    ];
+    let payload: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
+    let cartridge = CartridgeImage::from_bytes(production_ipl3_rom(&words)).unwrap();
+    assert_eq!(cartridge.header().entry_word, 0x8000_0400);
+    let mut machine = Machine::start_cartridge_ipl3(cartridge).unwrap();
+    assert_eq!(machine.observe_cpu().pc, IPL3_ENTRY);
+    assert_eq!(machine.observe_cpu().time.retired(), 0);
+    let result = machine.run(RunRequest {
+        stop_at: Some(VirtualAddress(0xffff_ffff_8000_2410)),
+        instruction_budget: 2_000_000,
+        event_at: None,
+    });
+    assert_eq!(result.exit, ExecutionExit::ReachedPc);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(0x2400), payload.len()),
+        Some(payload.as_slice())
+    );
+    assert_eq!(machine.observe_word(PhysicalAddress(0x2000)), Some(0x2468));
+}
+
+#[test]
+fn production_ipl3_executes_the_guest_lz4_decoder_and_replays_the_payload() {
+    let elf = include_bytes!("fixtures/libdragon-ipl3-lz4.elf");
+    let words = [
+        0x0000_000du32, // BREAK if execution starts at the load address
+        0x3c08_a000,    // lui t0, $a000, uncached RDRAM
+        0x9d03_29f0,    // lwu v1, first word of the decoded trailer
+        0xad03_2000,    // sw v1, $2000(t0)
+        0,
+    ];
+    let pattern = [0x1029_3847, 0xa1b2_c3d4, 0x5656_5656, 0x6565_6565];
+    let trailer = [0x789a_bcde, 0x1324_3546, 0xa5b6_c7d8, 0x197b_5d3f];
+    let decoded: Vec<_> = words
+        .into_iter()
+        .chain(pattern.into_iter().cycle().take(375))
+        .chain(trailer)
+        .flat_map(u32::to_be_bytes)
+        .collect();
+    let cartridge = CartridgeImage::from_bytes(production_ipl3_with_elf(elf)).unwrap();
+    let mut machine = Machine::start_cartridge_ipl3(cartridge).unwrap();
+    assert_eq!(machine.observe_cpu().pc, IPL3_ENTRY);
+    let request = RunRequest {
+        stop_at: Some(VirtualAddress(0xffff_ffff_8000_2410)),
+        instruction_budget: 2_000_000,
+        event_at: None,
+    };
+    let snapshot = machine.snapshot();
+    let mut completed = None;
+    for _ in 0..2 {
+        let result = machine.run(request);
+        assert_eq!(result.exit, ExecutionExit::ReachedPc, "{result:?}");
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x2400), decoded.len()),
+            Some(decoded.as_slice())
+        );
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x2000)),
+            Some(trailer[0])
+        );
+        let run = (result, machine.state_digest());
+        assert_eq!(*completed.get_or_insert(run), run);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+    }
+}
+
+#[test]
+fn production_ipl3_guest_uses_the_destination_audio_clock() {
+    let mut payload = vec![
+        0x0000_000d, // trap if execution starts at the segment base
+        0x3c08_a450, // t0 = AI registers
+        0x3c09_a000, // t1 = uncached RDRAM
+        0x3c0a_1234,
+        0x354a_fffe,
+        0xad2a_3000, // first stereo frame
+        0x3c0a_8000,
+        0x354a_0003,
+        0xad2a_3004, // second stereo frame
+        0x340a_003f,
+        0xad0a_0010, // AI_DACRATE = 63, so one frame every 64 video clocks
+        0x340a_000f,
+        0xad0a_0014, // AI_BITRATE = 15 for signed 16-bit stereo
+        0x340a_3000,
+        0xad0a_0000, // AI_DRAM_ADDR
+        0x340a_0001,
+        0xad0a_0008, // AI_CONTROL enables DMA
+        0x340a_0008,
+        0xad0a_0004, // AI_LEN queues both frames
+    ];
+    let queued = VirtualAddress(0xffff_ffff_8000_2400 + 4 * payload.len() as u64);
+    // Ceil(n * 64 * 93,750,000 / video_clock) for the two regions below.
+    payload.resize(payload.len() + 247, 0);
+    let frames = [[0x1234, -2], [i16::MIN, 3]];
+    for (destination, television, clock_hz, first_tick, second_tick) in [
+        (b'E', 1, 48_681_818, 124, 247),
+        (b'P', 0, 49_656_530, 121, 242),
+    ] {
+        let mut rom = production_ipl3_rom(&payload);
+        rom[0x3e] = destination;
+        let image = CartridgeImage::from_bytes(rom).unwrap();
+        let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+        assert_eq!(machine.observe_cpu().pc, IPL3_ENTRY);
+        assert_eq!(machine.observe_cpu().register(20), Some(television));
+        let report = machine.run(RunRequest {
+            stop_at: Some(queued),
+            instruction_budget: 2_000_000,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc);
+        assert_ipl3_audio_replay(&mut machine, frames, clock_hz, [first_tick, second_tick]);
+    }
+}
+
+fn assert_ipl3_audio_replay(
+    machine: &mut Machine,
+    frames: [[i16; 2]; 2],
+    clock_hz: u32,
+    [first_tick, second_tick]: [u64; 2],
+) {
+    assert!(machine.audio_samples().is_none());
+    let snapshot = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
+        *machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        let mut elapsed = 0;
+        for (deadline, count) in [
+            (first_tick - 1, 0),
+            (first_tick, 1),
+            (second_tick - 1, 1),
+            (second_tick, 2),
+        ] {
+            let budget = deadline - elapsed;
+            assert_eq!(
+                machine.run(RunRequest {
+                    stop_at: None,
+                    instruction_budget: budget,
+                    event_at: None,
+                }),
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: budget,
+                }
+            );
+            if count == 0 {
+                assert!(machine.audio_samples().is_none());
+            } else {
+                let audio = machine.audio_samples().unwrap();
+                assert_eq!((audio.clock_hz, audio.clocks_per_sample), (clock_hz, 64));
+                assert_eq!(audio.samples, frames[..count]);
+                assert!(!audio.incomplete);
+            }
+            elapsed = deadline;
+        }
+        let current = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(current), current);
+    }
+}
+
+#[test]
+fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
+    const ELF_SEGMENT: u64 = 0xffff_ffff_8000_2400;
+    const UCODE: u32 = 0x2600;
+    const PCM: u32 = 0x3000;
+    let microcode = [
+        0x3c01_1357u32, // lui r1, $1357
+        0x3421_ee01,    // ori r1, r1, $ee01
+        0xac01_0020,    // sw r1, $20(zero), first stereo frame
+        0x3c01_8000,    // lui r1, $8000
+        0x3421_2468,    // ori r1, r1, $2468
+        0xac01_0024,    // sw r1, $24(zero), second stereo frame
+        0x2401_0020,
+        0x4081_0000, // mtc0 r1, SP_MEM_ADDR
+        0x3401_0000 | PCM,
+        0x4081_0800, // mtc0 r1, SP_DRAM_ADDR
+        0x4080_1800, // mtc0 zero, SP_WR_LEN, one eight-byte beat
+        0x0000_000d, // break
+    ];
+    let mut payload = vec![
+        0x0000_000d, // trap if execution starts before the ELF entry
+        0x3c08_a404, // t0 = SP registers
+        0x3c09_a408, // t1 = SP PC register
+        0x3c0a_a000, // t2 = uncached RDRAM
+        0xad20_0000, // install IMEM entry 0 while the RSP is halted
+        0x340b_1000,
+        0xad0b_0000, // SP_MEM_ADDR selects IMEM
+        0x340b_0000 | UCODE,
+        0xad0b_0004, // SP_DRAM_ADDR selects ELF microcode
+        0x340b_0000 | (size_of_val(&microcode) as u32 - 1),
+        0xad0b_0008, // SP_RD_LEN loads IMEM
+        0x8d0b_0018, // poll SP_DMA_BUSY
+        0x1560_fffe,
+        0,
+        0x340b_0005, // clear HALT and BROKE
+        0xad0b_0010, // release the RSP
+    ];
+    let rsp_started = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
+    payload.extend([
+        0x340c_0003, // t4 = expected HALT | BROKE
+        0x8d0b_0010, // poll SP_STATUS
+        0x316b_0003,
+        0x156c_fffd,
+        0,
+        0x8d0b_0018, // poll SP_DMA_BUSY before giving the buffer to AI
+        0x1560_fffe,
+        0,
+        0x8d30_0000, // s0 = final SP PC
+        0x3c0d_a450, // t5 = AI registers
+        0x340b_003f,
+        0xadab_0010, // AI_DACRATE = 63
+        0x340b_000f,
+        0xadab_0014, // AI_BITRATE = 15
+        0x340b_0000 | PCM,
+        0xadab_0000, // AI_DRAM_ADDR
+        0x340b_0001,
+        0xadab_0008, // AI_CONTROL enables DMA
+        0x340b_0008,
+        0xadab_0004, // AI_LEN queues the RSP-produced stereo frames
+    ]);
+    let ai_queued = VirtualAddress(ELF_SEGMENT + 4 * payload.len() as u64);
+    payload.extend([0x1000_ffff, 0]); // stay here while AI drains the buffer
+    payload.resize(((UCODE - 0x2400) / 4) as usize, 0);
+    payload.extend(microcode);
+    let mut rom = production_ipl3_rom(&payload);
+    rom[0x3e] = b'E';
+    let mut machine =
+        Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+    let run = |machine: &mut Machine, stop_at, instruction_budget| {
+        machine.run(RunRequest {
+            stop_at,
+            instruction_budget,
+            event_at: None,
+        })
+    };
+    let started = run(&mut machine, Some(rsp_started), 2_000_000);
+    assert_eq!(started.exit, ExecutionExit::ReachedPc, "{started:?}");
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(PCM), 8),
+        Some(&[0; 8][..])
+    );
+    assert!(machine.audio_samples().is_none());
+    let rsp_pending = machine.snapshot();
+
+    let mut queued_digest = None;
+    for _ in 0..2 {
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&rsp_pending);
+        let queued = run(&mut machine, Some(ai_queued), 1_024);
+        assert_eq!(queued.exit, ExecutionExit::ReachedPc, "{queued:?}");
+        assert_eq!(machine.observe_cpu().register(16), Some(48));
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(PCM), 8),
+            Some(&[0x13, 0x57, 0xee, 0x01, 0x80, 0, 0x24, 0x68][..])
+        );
+        assert!(machine.audio_samples().is_none());
+        let digest = machine.state_digest();
+        assert_eq!(*queued_digest.get_or_insert(digest), digest);
+    }
+
+    // Ceil(n * 64 * 93,750,000 / 48,681,818) gives NTSC deadlines 124 and 247.
+    assert_ipl3_audio_replay(
+        &mut machine,
+        [[0x1357, -4607], [i16::MIN, 0x2468]],
+        48_681_818,
+        [124, 247],
+    );
+}
+
+#[test]
+fn production_ipl3_guest_reads_programmed_flashram_after_cold_restart() {
+    // The selected byte-addressed board's page $123 starts at $9180.
+    // The guest reads through PI and programs a page only on the blank path.
+    let read_page = [
+        0x0000_000d, // trap if execution starts at the segment base
+        0x3c08_a460, // t0 = PI
+        0x3c09_a801, // t1 = FlashRAM command port
+        0x3c0a_a800, // t2 = FlashRAM status port
+        0x340b_0005, // PI Domain 2 timing from N64brew Flash rev. 5773
+        0xad0b_0024,
+        0x340b_000c,
+        0xad0b_0028,
+        0x340b_000f,
+        0xad0b_002c,
+        0x340b_0002,
+        0xad0b_0030,
+        0x340c_3000, // t4 = physical RDRAM buffer
+        0x3c0d_a000, // t5 = uncached RDRAM base
+        0x0000_9025, // s2 = final FlashRAM status if programmed
+        0x0000_9825, // s3 = 1 if the guest enters the program path
+        0x0000_a025, // s4 = first sampled FlashRAM status if programmed
+        0x3c0b_f000, // read array command
+        0xad2b_0000,
+        0xad0c_0000, // PI_DRAM_ADDR
+        0x3c0b_0800,
+        0x356b_9180,
+        0xad0b_0004, // PI_CART_ADDR
+        0x340b_0007,
+        0xad0b_000c, // PI_WR_LEN copies the eight-byte record from FlashRAM
+        0x8d0b_0010, // poll PI_STATUS.DMA_BUSY
+        0x316b_0001,
+        0x1560_fffd,
+        0,
+        0x340b_0002,
+        0xad0b_0010, // acknowledge PI completion
+        0x8db0_3000, // lw s0, first word of record
+        0x9db1_3004, // lwu s1, second word
+        0x0000_7027, // t6 = all ones
+    ];
+    let program_page = [
+        0x3413_0001, // mark that the guest took the blank path
+        0x25a2_3000, // v0 = uncached buffer address
+        0x244b_0080, // t3 = end of the 128-byte page
+        0xac4e_0000, // fill the page with erased bytes
+        0x2442_0004,
+        0x144b_fffd,
+        0,
+        0x3c0b_6345,
+        0x356b_0123,
+        0xadab_3000, // first record word
+        0x3c0b_89ab,
+        0x356b_cdef,
+        0xadab_3004, // second record word
+        0x3c0b_b400, // load page-buffer command
+        0xad2b_0000,
+        0xad0c_0000, // PI_DRAM_ADDR
+        0x3c0b_0800,
+        0xad0b_0004, // PI_CART_ADDR at the start of the page buffer
+        0x340b_007f,
+        0xad0b_0008, // PI_RD_LEN transfers a full page into the flash buffer
+        0x8d0b_0010, // poll PI_STATUS.DMA_BUSY
+        0x316b_0001,
+        0x1560_fffd,
+        0,
+        0x340b_0002,
+        0xad0b_0010, // acknowledge PI completion
+        0x3c0b_a500,
+        0x356b_0123,
+        0xad2b_0000, // program page $123
+        0x8d54_0000, // s4 = busy status before polling
+        0x8d52_0000, // s2 = status while waiting for the program to complete
+        0x324b_0001,
+        0x1560_fffd,
+        0,
+    ];
+    let mut payload = read_page.to_vec();
+    payload.extend([0x160e_0000 | (program_page.len() as u32 + 1), 0]); // bne s0, t6, end
+    payload.extend(program_page);
+    let end = VirtualAddress(0xffff_ffff_8000_2400 + 4 * payload.len() as u64);
+    payload.push(0);
+    let mut rom = production_ipl3_rom(&payload);
+    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x50]);
+    let request = RunRequest {
+        stop_at: Some(end),
+        instruction_budget: 2_000_000,
+        event_at: None,
+    };
+
+    let cartridge = CartridgeImage::from_bytes(rom.clone()).unwrap();
+    let mut first = Machine::start_cartridge_ipl3(cartridge).unwrap();
+    let first_run = first.run(request);
+    assert_eq!(first_run.exit, ExecutionExit::ReachedPc);
+    let cpu = first.observe_cpu();
+    assert_eq!(cpu.register(16), Some(u64::MAX));
+    assert_eq!(cpu.register(17), Some(0xffff_ffff));
+    assert_eq!(cpu.register(18), Some(0x0084_0084));
+    assert_eq!(cpu.register(19), Some(1));
+    assert_eq!(cpu.register(20), Some(0x0001_0001));
+    let record = [0x63, 0x45, 0x01, 0x23, 0x89, 0xab, 0xcd, 0xef];
+    let committed = first.cartridge_flashram().unwrap();
+    assert_eq!(committed[0x9180..0x9188], record);
+    assert!(
+        committed[..0x9180]
+            .iter()
+            .chain(&committed[0x9188..])
+            .all(|&b| b == 0xff)
+    );
+
+    let cartridge = CartridgeImage::from_bytes(rom).unwrap();
+    let mut restarted =
+        Machine::start_cartridge_ipl3_with_save(cartridge, committed.as_slice().into()).unwrap();
+    assert_eq!(restarted.observe_cpu().pc, IPL3_ENTRY);
+    assert_eq!(restarted.observe_cpu().time.retired(), 0);
+    let restart = restarted.run(request);
+    assert_eq!(restart.exit, ExecutionExit::ReachedPc);
+    let cpu = restarted.observe_cpu();
+    assert_eq!(cpu.register(16), Some(0x6345_0123));
+    assert_eq!(cpu.register(17), Some(0x89ab_cdef));
+    assert_eq!(cpu.register(19), Some(0));
+    assert_eq!(
+        restarted.observe_bytes(PhysicalAddress(0x3000), 8),
+        Some(record.as_slice())
+    );
+    assert_eq!(restarted.cartridge_flashram(), Some(committed));
+    assert!(restart.retired < first_run.retired);
+}
+
+#[test]
+fn production_ipl3_guest_reads_programmed_eeprom_after_cold_restart() {
+    check_eeprom_cold_restart(0x10, 512, 0x80);
+}
+
+#[test]
+fn production_ipl3_guest_reads_programmed_16_kibit_eeprom_after_cold_restart() {
+    check_eeprom_cold_restart(0x20, 2048, 0xc0);
+}
+
+fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
+    const SEGMENT: usize = 0x2400;
+    const EXCHANGE: usize = 0x2500;
+    const JAL_EXCHANGE: u32 = 0x0c00_0000 | (EXCHANGE as u32 >> 2);
+    const READ_FRAME: u32 = 0x2600;
+    const WRITE_FRAME: u32 = 0x2640;
+    const STATUS_FRAME: u32 = 0x2680;
+    const REPLY: u32 = 0x3000;
+    const RECORD: [u8; 8] = [0x23, 0x69, 0x41, 0x58, 0xac, 0xe0, 0x7b, 0x12];
+
+    let mut payload = vec![
+        0x0000_000d, // trap if execution starts before the ELF entry
+        0x3c0d_a000, // t5 = uncached RDRAM base
+        0x0000_9025, // s2 = initial write-busy status on the blank path
+        0x0000_9825, // s3 = final EEPROM status
+        0x0000_a025, // s4 = write response code
+        0x0000_a825, // s5 = 1 if the guest takes the blank path
+        0x0000_b025, // s6 = EEPROM ID on the blank path
+        JAL_EXCHANGE,
+        0x3404_0000 | READ_FRAME, // a0 = frame to read the final EEPROM block
+        0x8db0_3008,              // lw s0, first record word
+        0x9db1_300c,              // lwu s1, second record word
+        0x0000_7027,              // t6 = all ones, erased EEPROM
+    ];
+    let program = [
+        0x3415_0001, // mark the blank path
+        JAL_EXCHANGE,
+        0x3404_0000 | WRITE_FRAME,
+        0x91b4_3010, // write acknowledgement at byte 16
+        JAL_EXCHANGE,
+        0x3404_0000 | STATUS_FRAME,
+        0x91b6_3008,  // EEPROM device ID byte
+        0x91b2_3009,  // EEPROM status byte during programming
+        JAL_EXCHANGE, // poll status in a fresh exchange
+        0x3404_0000 | STATUS_FRAME,
+        0x91b3_3009, // EEPROM status byte
+        0x326c_0080, // mask the EEPROM busy bit
+        0x1580_fffb, // repeat the status exchange if busy
+        0,
+    ];
+    payload.extend([0x160e_0000 | (program.len() as u32 + 1), 0]); // skip programming if not erased
+    payload.extend(program);
+    let end = VirtualAddress(0xffff_ffff_8000_0000 + (SEGMENT + 4 * payload.len()) as u64);
+    payload.push(0);
+    payload.resize((EXCHANGE - SEGMENT) / 4, 0);
+    payload.extend([
+        0x3c08_a480, // t0 = SI registers
+        0xad04_0000, // SI_DRAM_ADDR = a0
+        0x3c0a_1fc0,
+        0x354a_07c0, // t2 = physical PIF RAM
+        0xad0a_0010, // SI_PIF_ADDR_WR64B
+        0x8d09_0018, // poll SI busy bits
+        0x3129_0003,
+        0x1520_fffd,
+        0,
+        0xad00_0018,         // acknowledge SI completion
+        0x3409_0000 | REPLY, // t1 = physical response buffer
+        0xad09_0000,         // SI_DRAM_ADDR
+        0xad0a_0004,         // SI_PIF_ADDR_RD64B exchanges the PIF packet
+        0x8d09_0018,         // poll SI busy bits
+        0x3129_0003,
+        0x1520_fffd,
+        0,
+        0xad00_0018, // acknowledge SI completion
+        0x03e0_0008, // jr ra
+        0,
+    ]);
+
+    // Joybus rev. 5942. Four empty channels precede the EEPROM command.
+    // Each frame ends with the PIF configure bit at byte 63.
+    let [first_word, second_word] = RECORD.as_chunks::<4>().0.try_into().unwrap();
+    let last_block = u32::try_from(capacity / RECORD.len() - 1).unwrap();
+    let read_frame = [0, 0x0208_0400 | last_block, 0, 0, 0xfe00_0000];
+    let write_frame = [
+        0,
+        0x0a01_0500 | last_block,
+        u32::from_be_bytes(first_word),
+        u32::from_be_bytes(second_word),
+        0xfffe_0000,
+    ];
+    let status_frame = [0, 0x0103_00ff, 0xffff_fe00];
+    for (address, packet) in [
+        (READ_FRAME, read_frame.as_slice()),
+        (WRITE_FRAME, write_frame.as_slice()),
+        (STATUS_FRAME, status_frame.as_slice()),
+    ] {
+        let start = (address as usize - SEGMENT) / 4;
+        payload.resize(start, 0);
+        payload.extend_from_slice(packet);
+        payload.resize(start + 15, 0);
+        payload.push(1);
+    }
+    let mut rom = production_ipl3_rom(&payload);
+    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', save_code]);
+    let request = RunRequest {
+        stop_at: Some(end),
+        instruction_budget: 2_000_000,
+        event_at: None,
+    };
+    let cartridge = CartridgeImage::from_bytes(rom.clone()).unwrap();
+    let mut first = Machine::start_cartridge_ipl3(cartridge).unwrap();
+    let first_run = first.run(request);
+    assert_eq!(first_run.exit, ExecutionExit::ReachedPc, "{first_run:?}");
+    let cpu = first.observe_cpu();
+    assert_eq!(cpu.register(16), Some(u64::MAX));
+    assert_eq!(cpu.register(17), Some(0xffff_ffff));
+    assert_eq!(cpu.register(18), Some(0x80));
+    assert_eq!(cpu.register(19), Some(0));
+    assert_eq!(cpu.register(20), Some(0));
+    assert_eq!(cpu.register(21), Some(1));
+    assert_eq!(cpu.register(22), Some(device_id));
+    let committed = first.cartridge_eeprom_bytes().unwrap();
+    let last_block_start = capacity - RECORD.len();
+    assert_eq!(committed.len(), capacity);
+    assert_eq!(committed[last_block_start..], RECORD);
+    assert!(
+        committed[..last_block_start]
+            .iter()
+            .all(|&byte| byte == 0xff)
+    );
+
+    let cartridge = CartridgeImage::from_bytes(rom).unwrap();
+    let mut restarted =
+        Machine::start_cartridge_ipl3_with_save(cartridge, committed.into()).unwrap();
+    assert_eq!(restarted.observe_cpu().pc, IPL3_ENTRY);
+    assert_eq!(restarted.observe_cpu().time.retired(), 0);
+    let restart = restarted.run(request);
+    assert_eq!(restart.exit, ExecutionExit::ReachedPc, "{restart:?}");
+    let cpu = restarted.observe_cpu();
+    assert_eq!(cpu.register(16), Some(0x2369_4158));
+    assert_eq!(cpu.register(17), Some(0xace0_7b12));
+    assert_eq!(cpu.register(21), Some(0));
+    assert_eq!(
+        restarted.observe_bytes(PhysicalAddress(REPLY + 8), 8),
+        Some(RECORD.as_slice())
+    );
+    assert_eq!(restarted.cartridge_eeprom_bytes(), Some(committed));
+    assert!(restart.retired < first_run.retired);
+}
+
+#[test]
+fn a_modified_ipl3_is_rejected_even_when_the_cartridge_header_is_valid() {
+    let mut bytes = LIBDRAGON.to_vec();
+    bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, 0x10]);
+    bytes[0x140] ^= 0x80;
+    let cartridge = CartridgeImage::from_bytes(bytes.clone()).unwrap();
+    assert_eq!(cartridge.header().entry_word, 0x8000_0400);
+    let checksum = cartridge.ipl2_checksum(0x3f);
+    assert_ne!(checksum, [0xa5, 0x36, 0xc0, 0xf1, 0xd8, 0x59]);
+    assert!(matches!(
+        Machine::start_ntsc_6102_ipl3(cartridge),
+        Err(Ipl3BootError::ChecksumMismatch { actual }) if actual == checksum
+    ));
+    assert!(matches!(
+        Machine::start_pal_7101_ipl3(CartridgeImage::from_bytes(bytes.clone()).unwrap()),
+        Err(Ipl3BootError::ChecksumMismatch { actual }) if actual == checksum
+    ));
+    assert!(matches!(
+        Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(bytes.clone()).unwrap()),
+        Err(Ipl3BootError::ChecksumMismatch { actual }) if actual == checksum
+    ));
+
+    let direct = Machine::load_cartridge_test_program(
+        CartridgeImage::from_bytes(bytes).unwrap(),
+        VirtualAddress(0xffff_ffff_b000_0040),
+    )
+    .unwrap();
+    assert_eq!(direct.observe_cpu().register(22), Some(0));
+    assert_eq!(direct.observe_word(PhysicalAddress(0)), Some(0));
+    assert_eq!(direct.cartridge_eeprom(), Some(&[0xff; 512]));
+}
+
+#[test]
+fn pal_cic_7101_authenticates_the_shared_ipl3_and_hands_off_pal_television_type() {
+    for unit in [1, 2, 4] {
+        let mut bytes = LIBDRAGON.to_vec();
+        bytes[0x3e] = b'P'; // Europe cartridge header, outside the IPL2 checksum.
+        for chunk in bytes.chunks_exact_mut(unit) {
+            chunk.reverse();
+        }
+        let mut pal =
+            Machine::start_pal_7101_ipl3(CartridgeImage::from_bytes(bytes.clone()).unwrap())
+                .unwrap();
+        let mut ntsc =
+            Machine::start_ntsc_6102_ipl3(CartridgeImage::from_bytes(bytes).unwrap()).unwrap();
+        let cpu = pal.observe_cpu();
+        assert_eq!(cpu.pc, IPL3_ENTRY);
+        assert_eq!(cpu.time.retired(), 0);
+        assert_eq!(cpu.register(20), Some(0), "PAL television flag");
+        assert_eq!(ntsc.observe_cpu().register(20), Some(1));
+        for (register, expected) in [
+            (19, 0),
+            (21, 0),
+            (22, 0x3f),
+            (23, 1),
+            (29, 0xffff_ffff_a400_1ff0),
+        ] {
+            assert_eq!(cpu.register(register), Some(expected), "r{register}");
+        }
+        let initial = pal.snapshot();
+        let limit = RunRequest {
+            stop_at: Some(SP_CLEAR_REQUESTED),
+            instruction_budget: 4000,
+            event_at: None,
+        };
+        let result = pal.run(limit);
+        assert_eq!(result, ntsc.run(limit));
+        assert_eq!(result.exit, ExecutionExit::ReachedPc);
+        assert_eq!(result.retired, 2413);
+        assert_eq!(pal.observe_cpu().pc, SP_CLEAR_REQUESTED);
+        let terminal = pal.state_digest();
+        pal.restore(&initial);
+        assert_eq!(pal.run(limit), result);
+        assert_eq!(pal.state_digest(), terminal);
+    }
+}
+
+#[test]
+fn declared_destination_selects_the_qualified_ipl3_console_profile() {
+    // ROM Header rev. 5943 and the pinned ares country mapping. Ordinary
+    // image revision bits do not act as homebrew region-free flags.
+    for (id, destination, flags, television) in [
+        (*b"SM", b'P', 2, 0), // Europe PAL, normal ROM revision
+        (*b"SM", b'W', 0, 0), // Scandinavia PAL
+        (*b"SM", b'E', 0, 1), // North America NTSC
+        (*b"SM", b'J', 0, 1), // Japan NTSC
+        (*b"ED", b'P', 2, 1), // explicitly region-free, default profile
+        (*b"ED", b'P', 0, 0), // homebrew can request PAL
+        (*b"ED", 0, 0, 1),    // no specified region
+        (*b"SM", 0xab, 0, 1), // unknown destination retains the fallback
+    ] {
+        for unit in [1, 2, 4] {
+            let mut bytes = LIBDRAGON.to_vec();
+            bytes[0x3c..0x3e].copy_from_slice(&id);
+            bytes[0x3e] = destination;
+            bytes[0x3f] = flags;
+            for chunk in bytes.chunks_exact_mut(unit) {
+                chunk.reverse();
+            }
+            let image = CartridgeImage::from_bytes(bytes).unwrap();
+            let machine = Machine::start_cartridge_ipl3(image).unwrap();
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.pc, IPL3_ENTRY);
+            assert_eq!(cpu.time.retired(), 0);
+            assert_eq!(cpu.register(20), Some(television));
+            assert_eq!(cpu.register(22), Some(0x3f));
+        }
+    }
+}

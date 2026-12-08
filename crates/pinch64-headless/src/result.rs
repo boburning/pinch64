@@ -203,13 +203,19 @@ pub fn classify_exit(exit: ExecutionExit) -> Outcome {
         ExecutionExit::BudgetExhausted => Outcome::TimedOut,
         ExecutionExit::AddressError { .. }
         | ExecutionExit::AddressErrorDelivered { .. }
+        | ExecutionExit::WatchpointDelivered { .. }
         | ExecutionExit::TlbFaultDelivered { .. }
+        | ExecutionExit::TlbShutdown
         | ExecutionExit::SoftwareExceptionDelivered { .. }
+        | ExecutionExit::ReservedInstructionDelivered { .. }
         | ExecutionExit::InterruptDelivered
+        | ExecutionExit::Cop0UnusableDelivered
         | ExecutionExit::Cop1UnusableDelivered
+        | ExecutionExit::Cop2UnusableDelivered
         | ExecutionExit::FloatingPointExceptionDelivered
         | ExecutionExit::ArithmeticOverflowDelivered => Outcome::Fail,
         ExecutionExit::UnsupportedInstruction { .. }
+        | ExecutionExit::RspUnsupportedInstruction { .. }
         | ExecutionExit::UnsupportedAddress { .. }
         | ExecutionExit::UnknownTarget
         | ExecutionExit::RejectedAssumption => Outcome::Unsupported,
@@ -218,7 +224,7 @@ pub fn classify_exit(exit: ExecutionExit) -> Outcome {
     }
 }
 
-fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
+pub(crate) fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
     match exit {
         ExecutionExit::EventDue { at } => {
             ("event_due", Some(format!("at retired {}", at.retired())))
@@ -229,6 +235,10 @@ fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
         ExecutionExit::UnsupportedInstruction { word } => (
             "unsupported_instruction",
             Some(format!("word {}", hex32(word))),
+        ),
+        ExecutionExit::RspUnsupportedInstruction { pc, word } => (
+            "rsp_unsupported_instruction",
+            Some(format!("RSP PC 0x{pc:03X}, word {}", hex32(word))),
         ),
         ExecutionExit::UnsupportedAddress { address, access } => (
             "unsupported_address",
@@ -242,15 +252,25 @@ fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
             "address_error_delivered",
             Some(format!("{access:?} at {}", hex64(address.0))),
         ),
+        ExecutionExit::WatchpointDelivered { address, access } => (
+            "watchpoint_delivered",
+            Some(format!("{access:?} at {}", hex64(address.0))),
+        ),
         ExecutionExit::ArithmeticOverflowDelivered => ("arithmetic_overflow_delivered", None),
         ExecutionExit::InterruptDelivered => ("interrupt_delivered", None),
+        ExecutionExit::Cop0UnusableDelivered => ("cop0_unusable_delivered", None),
         ExecutionExit::Cop1UnusableDelivered => ("cop1_unusable_delivered", None),
+        ExecutionExit::Cop2UnusableDelivered => ("cop2_unusable_delivered", None),
         ExecutionExit::FloatingPointExceptionDelivered => {
             ("floating_point_exception_delivered", None)
         }
         ExecutionExit::SoftwareExceptionDelivered { exception } => (
             "software_exception_delivered",
             Some(format!("{exception:?}")),
+        ),
+        ExecutionExit::ReservedInstructionDelivered { word } => (
+            "reserved_instruction_delivered",
+            Some(format!("word {}", hex32(word))),
         ),
         ExecutionExit::TlbFaultDelivered {
             address,
@@ -260,6 +280,7 @@ fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
             "tlb_fault_delivered",
             Some(format!("{fault:?}, {access:?} at {}", hex64(address.0))),
         ),
+        ExecutionExit::TlbShutdown => ("tlb_shutdown", None),
         ExecutionExit::UnknownTarget => ("unknown_target", None),
         ExecutionExit::RejectedAssumption => ("rejected_assumption", None),
     }
@@ -465,12 +486,18 @@ impl Execution {
                 self.exit,
                 ExecutionExit::AddressError { .. }
                     | ExecutionExit::AddressErrorDelivered { .. }
+                    | ExecutionExit::WatchpointDelivered { .. }
                     | ExecutionExit::ArithmeticOverflowDelivered
+                    | ExecutionExit::Cop0UnusableDelivered
                     | ExecutionExit::Cop1UnusableDelivered
+                    | ExecutionExit::Cop2UnusableDelivered
                     | ExecutionExit::FloatingPointExceptionDelivered
                     | ExecutionExit::TlbFaultDelivered { .. }
+                    | ExecutionExit::TlbShutdown
                     | ExecutionExit::SoftwareExceptionDelivered { .. }
+                    | ExecutionExit::ReservedInstructionDelivered { .. }
                     | ExecutionExit::UnsupportedInstruction { .. }
+                    | ExecutionExit::RspUnsupportedInstruction { .. }
                     | ExecutionExit::UnsupportedAddress { .. }
                     | ExecutionExit::UnknownTarget
                     | ExecutionExit::RejectedAssumption
@@ -871,6 +898,22 @@ impl Report {
 mod tests {
     use super::*;
     use pinch64_core::{Access, GuestTime};
+
+    #[test]
+    fn rsp_unsupported_exit_has_its_own_pc_and_opcode() {
+        let exit = ExecutionExit::RspUnsupportedInstruction {
+            pc: 0x14,
+            word: 0xffff_ffff,
+        };
+        assert_eq!(classify_exit(exit), Outcome::Unsupported);
+        assert_eq!(
+            stop_reason(exit),
+            (
+                "rsp_unsupported_instruction",
+                Some("RSP PC 0x014, word 0xFFFFFFFF".into()),
+            )
+        );
+    }
 
     #[test]
     fn only_the_declared_stop_classifies_as_pass() {

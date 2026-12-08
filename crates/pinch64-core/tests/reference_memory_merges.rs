@@ -48,6 +48,20 @@ fn load(instructions: &[u32]) -> Machine {
     Machine::load_kernel_test_program(PhysicalAddress(0), ENTRY, &image(instructions)).unwrap()
 }
 
+fn load_cached(instructions: &[u32]) -> (Machine, u64) {
+    const CACHE_SETUP: [u32; 7] = [
+        0x4009_8000, // mfc0 t1, Config
+        0x3929_0001, // xori t1, t1, 1 (K0=3)
+        0x4089_8000, // mtc0 t1, Config
+        0,
+        0,
+        0x3c08_8000, // lui t0, $8000
+        0x3508_2000, // ori t0, t0, $2000
+    ];
+    let program = [CACHE_SETUP.as_slice(), instructions].concat();
+    (load(&program), 3 + CACHE_SETUP.len() as u64)
+}
+
 fn run(machine: &mut Machine, instruction_budget: u64) -> RunReport {
     machine.run(RunRequest {
         instruction_budget,
@@ -133,6 +147,14 @@ fn load_merges_cover_every_lane_and_preserve_unselected_register_bits() {
                 "word {word:08x}"
             );
             assert_eq!(data(&machine, 0), DATA0);
+            let (mut cached, setup) = load_cached(&[word]);
+            complete(&mut cached, setup + 1);
+            assert_eq!(
+                cached.observe_cpu().register(2),
+                Some(*value),
+                "cached {word:08x}"
+            );
+            assert_eq!(data(&cached, 0), DATA0);
         }
     }
 }
@@ -191,6 +213,23 @@ fn store_merges_cover_every_lane_and_preserve_neighbor_bytes() {
             assert_eq!(data(&machine, 0), *value, "word {word:08x}");
             assert_eq!(data(&machine, 8), DATA1);
             assert_eq!(machine.observe_cpu().register(2), Some(TARGET));
+
+            // As in the pinned Nemu SWL write-back case, dirty merge
+            // bytes stay separate from RAM until an explicit writeback.
+            let (mut cached, setup) = load_cached(&[
+                word,
+                0xdd03_0000, // ld v1, 0(t0) (cached read)
+                0xbd19_0000, // cache Hit_Write_Back_D, 0(t0)
+            ]);
+            complete(&mut cached, setup + 2);
+            assert_eq!(
+                cached.observe_cpu().register(3),
+                Some(*value),
+                "cached {word:08x}"
+            );
+            assert_eq!([data(&cached, 0), data(&cached, 8)], [DATA0, DATA1]);
+            complete(&mut cached, 1);
+            assert_eq!([data(&cached, 0), data(&cached, 8)], [*value, DATA1]);
         }
     }
 }
@@ -288,5 +327,32 @@ fn a_merge_fault_records_the_original_byte_address_before_bus_access() {
         );
         assert_eq!(machine.observe_cpu().register(2), Some(TARGET));
         assert_eq!([data(&machine, 0), data(&machine, 8)], [DATA0, DATA1]);
+    }
+}
+
+#[test]
+fn cached_merge_pair_replays_two_dirty_lines_before_writeback() {
+    // Big-endian SDL/SDR writes the eight bytes across two cache lines.
+    // A snapshot after SDL must retain the dirty first set of lanes.
+    let (mut machine, setup) = load_cached(&[
+        SDL | 13,
+        SDR | 20,
+        0xbd19_0000, // cache Hit_Write_Back_D, 0(t0)
+        0xbd19_0010, // cache Hit_Write_Back_D, $10(t0)
+    ]);
+    complete(&mut machine, setup + 1);
+    let snapshot = machine.snapshot();
+    let saved = machine.state_digest();
+    for _ in 0..2 {
+        complete(&mut machine, 1);
+        assert_eq!([data(&machine, 8), data(&machine, 16)], [DATA1, TARGET]);
+        complete(&mut machine, 2);
+        assert_eq!(
+            [data(&machine, 8), data(&machine, 16)],
+            [0xdead_beef_0111_2233, 0x4480_aabb_ccaa_bbcc]
+        );
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        assert_eq!(machine.state_digest(), saved);
     }
 }

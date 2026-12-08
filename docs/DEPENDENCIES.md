@@ -85,13 +85,14 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 
 | Direct dependency | Owner | Purpose | Enabled features | License | Upstream |
 | --- | --- | --- | --- | --- | --- |
-| `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
-| `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 ADD/SUB/MUL/DIV with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
+| `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
+| `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-headless` | Typed case manifests and results | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_json` | `pinch64-headless` | `pinch64-case` and `pinch64-result` JSON | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
 | `sdl3` 0.23.0 (exact) | `pinch64-desktop` | Window, renderer, keyboard and audio stream of the desktop adapter (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-desktop` | Feature selection only: leaves unused SDL subsystems out of the native build | `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-hidapi`, `-joystick`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
+| `jni` 0.22.4 | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; Cargo also enables it for SDL's `cc` when both crates are in one build, such as `--workspace`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
 - **Core boundary.** `pinch64-core` depends on `sha2` and `rustc_apfloat`.
@@ -135,6 +136,21 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   Check the symbols again when features change. A future binary distribution
   of the desktop adapter must carry SDL's Zlib and the yuv2rgb BSD-3-Clause
   notices. No such distribution exists yet.
+- **JNI (Android adapter only).** `jni` brings `jni-sys`, `combine` (with
+  `bytes` and `memchr`), `simd_cesu8` (with `simdutf8`), `thiserror`, `log` and
+  `cfg-if`, and the proc-macros `jni-macros`, `jni-sys-macros` and
+  `thiserror-impl` (through `syn` 2 and 3, `quote`, `proc-macro2`). Its
+  Windows-only `windows-link`, and the optional `java-locator` and
+  `libloading` of `invocation`, are not built for Linux or Android. Build
+  scripts: `jni`'s only selects its thread-attachment guard from the target OS
+  (it lists `walkdir` as a build dependency but does not use it; `walkdir`
+  brings `same-file` and, on Windows hosts only, `winapi-util` and
+  `windows-sys`);
+  `jni-macros` queries the compiler version through `rustc_version` (with
+  `semver`); `thiserror` probes the compiler. None compiles C or links a
+  native library. `syn` 3 is a second `syn` version, which cargo-deny reports
+  as a duplicate warning. Only `pinch64-android` depends on `jni`, and the
+  crate builds and tests on Linux without an Android SDK.
 - **Proc-macro inputs (headless and desktop).** `clap_derive` and `serde_derive` run at
   build time through `syn`, `quote`, `proc-macro2` and `unicode-ident`.
 - **Build scripts (core and headless graph).** `libc`, `proc-macro2`, `quote`,
@@ -163,7 +179,9 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 - **Licenses.** Every package is `MIT OR Apache-2.0`, except `memchr`
   (`Unlicense OR MIT`), `zmij` (`MIT`), `unicode-ident` (adds `Unicode-3.0`),
   `sdl3` (`MIT`), `sdl3-sys` and `sdl3-src` (`Zlib`), `rpkg-config` (adds
-  `Zlib`) and `rustc_apfloat` (`Apache-2.0 WITH LLVM-exception`).
+  `Zlib`), `combine` and `bytes` (`MIT`), `walkdir`, `same-file` and
+  `winapi-util` (`Unlicense OR MIT`) and `rustc_apfloat`
+  (`Apache-2.0 WITH LLVM-exception`).
   `r-efi` (UEFI targets only, via `cc` → `jobserver` → `getrandom`)
   offers `MIT OR Apache-2.0 OR LGPL-2.1-or-later`.
   The APFloat allowance is scoped to the adopted crate version.
@@ -235,8 +253,13 @@ execution.
 | C++17 compiler (`g++`/`c++`) | Host packages (`build-essential`) | OS distribution | `pinch64-rdp` native build only |
 | paraLLEl-RDP standalone export | Git submodule `third_party/parallel-rdp-standalone` at `388d70f` | github.com | `pinch64-rdp` native build only |
 | Vulkan loader and driver | Runtime packages (`libvulkan1`, `mesa-vulkan-drivers` in CI) | OS distribution or GPU vendor | Running the `pinch64-rdp` fixtures; not needed to build |
+| JDK | 17 or later (OpenJDK 21.0.13 used) | OS distribution | Gradle and AGP for `android/`; Java 17 bytecode |
+| Gradle | Wrapper 9.9.3: `android/gradle/wrapper/gradle-wrapper.properties` pins the distribution's SHA-256; the committed `gradle-wrapper.jar` matches the published `gradle-9.9.3-wrapper.jar.sha256` (`621008af…cdaf8`) | `services.gradle.org` | Building the Android app |
+| Android Gradle plugin, AndroidX, test libraries | AGP 9.5.3 (built-in Kotlin, KGP 2.2.10 by default); `activity-ktx` 1.13.0, `lifecycle-viewmodel-ktx` and `lifecycle-runtime-ktx` 2.11.1; JUnit 4.13.2 and `kotlinx-coroutines-test` 1.9.0 for JVM tests (the coroutines version the AndroidX libraries bring, so the tests run the runtime the APK ships; when the AndroidX libraries bring a newer coroutines version, raise coroutines-test to match). Exact versions in `android/**/build.gradle.kts`; no Gradle lockfile yet | Google Maven (`dl.google.com`), Maven Central (`repo.maven.apache.org`), Gradle Plugin Portal | Building and testing the Android app |
+| Android SDK | Command-line tools 24.0, `platforms;android-37.0`, AGP's default build-tools (36.0.0, which AGP downloaded); NDK r30 `30.0.16248370` (pinned as `ndkVersion`). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries |
+| cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
-| Renovate | Hosted GitHub app | Mend | Update PRs for the `cargo`, `rust-toolchain`, `github-actions` and `git-submodules` managers. The [dashboard](https://github.com/boburning/pinch64/issues/43) confirmed the first three; `git-submodules` (added with `pinch64-rdp`) is unverified until the dashboard lists the paraLLEl-RDP submodule. |
+| Renovate | Hosted GitHub app | Mend | Update PRs for the `cargo`, `rust-toolchain`, `github-actions` and `git-submodules` managers. The Gradle inputs of `android/` are not covered (the `gradle` and `gradle-wrapper` managers are not enabled) and are updated by hand. The [dashboard](https://github.com/boburning/pinch64/issues/43) confirmed the first three; `git-submodules` (added with `pinch64-rdp`) is unverified until the dashboard lists the paraLLEl-RDP submodule. |
 
 ### Fixtures and diagnostic inputs
 
@@ -255,8 +278,12 @@ execution.
   used). That is optional, because the binary is committed and checked against
   its manifest's SHA-256. Unicorn was used once as a comparison and is not a
   dependency.
-- The repository contains no ROMs, IPL/BIOS, SDK, game-derived content or
-  vendored third-party diagnostics.
+- The [libdragon compatibility IPL3 fixture](../crates/pinch64-core/tests/fixtures/README.md)
+  is the unchanged Unlicense test binary from the pinned libdragon release.
+  It exercises the cartridge boot handoff without requiring libdragon or its
+  toolchain at build or test time.
+- The repository contains no proprietary ROMs, Nintendo IPL/BIOS, SDK,
+  or game-derived content.
 
 ### Network: setup versus diagnostics
 
@@ -265,6 +292,10 @@ execution.
   fetches `github.com/rustsec/advisory-db`.
   The graphics crate also needs the submodule from `github.com`
   (`git submodule update --init third_party/parallel-rdp-standalone`).
+  The Android app's build also needs `services.gradle.org` (the Gradle
+  distribution), `dl.google.com` (the Android SDK, NDK and Google Maven),
+  `repo.maven.apache.org` and `plugins.gradle.org`. Only `android/` needs
+  them; the Cargo workspace, including `pinch64-android`, does not.
 - **Diagnostics** need no network. After `cargo fetch --locked`,
   `cargo build --offline` and `cargo test --offline` work, and `pinch64 case run`
   reads only committed files.
@@ -683,6 +714,53 @@ arithmetic results without clipping the target boundary. The extended
 result supplies the missing status using the same rounding mode.
 All 72 boundary probes match the pinned SoftFloat flags after the
 range check. No runtime dependency changed.
+
+COP1 precision conversion reuses APFloat's `FloatConvert::convert_r`. In 240
+boundary comparisons with pinned Berkeley SoftFloat, raw numeric values
+matched and 22 inexact finite-endpoint statuses differed. Twelve
+directed overflows saturated at the largest finite value and ten tiny
+results packed to minimum normal. Narrowing uses the same conditional
+range check as arithmetic, converting again with binary32 significand
+precision and the wider exponent range. It matches all 240 SoftFloat
+values and flags after the check. Widening is exact for the covered
+finite nonzero inputs.
+
+Floating-point to fixed-point conversion reuses APFloat's
+`Float::to_i128_r` with the requested signed width and rounding mode.
+In 288 exact probes against the pinned Berkeley SoftFloat build, both
+helpers agreed on Inexact, Invalid status and each valid integer result.
+The probes include ties, signed zero, tiny values, NaN, infinities and
+both signed endpoints in each width. The guest source policy runs before
+this conversion and maps invalid rounded results to E. Guest-specific
+NaN, subnormal and long-range restrictions come from the VR4300 sources
+cited in the architecture guide.
+
+Fixed-point to floating-point conversion reuses APFloat's `Float::from_i128_r`
+with the selected single or double precision and FCSR rounding mode.
+The helper matched raw result bits and Inexact status from the pinned
+SoftFloat build on all 392 numeric cases. They cover signed word and
+long inputs, ties at 2^24 and 2^53, and both sides of the 2^55 cutoff.
+The VR4300 word extraction, signed long source range, and exception
+behavior remain guest policy. The comparison includes full-width
+integer inputs the guest rejects before calling APFloat.
+
+For SQRT.S/D, evaluate [ieee-apsqrt](https://crates.io/crates/ieee-apsqrt/0.1.1) 0.1.1 alongside the standard-library
+u128::isqrt and the pinned SoftFloat comparator. The exact crate
+SHA-256 is `4328941c554aaeea28ca420cd1f10e932fa38874faf8c75e3ed184c64c5c6cec`. Its only dependency is rustc_apfloat. Its accurate
+path uses widened Newton iteration with a hard iteration cap that
+panics on exhaustion. Both that path and the integer approach matched
+all 53,184 pinned SoftFloat normal-input results and Inexact statuses
+across both widths and all four guest rounding modes. The cases cover
+every normal operand exponent at the significand endpoints and
+neighboring values, plus seeded interior inputs.
+
+The core uses u128::isqrt with exact scaling and remainder. Binary64
+needs at most 106 bits. For floor root q the squared midpoint is
+q² + q + 1/4, so an integer radicand has no rounding tie. The remainder
+determines nearest rounding and Inexact, while the guest class checks
+handle NaNs, negative values and subnormal operands. This uses the
+standard library without a new dependency or an iteration cap in the
+core. SoftFloat and ieee-apsqrt stay outside the runtime graph.
 
 ### IPL2 bootcode checksum
 

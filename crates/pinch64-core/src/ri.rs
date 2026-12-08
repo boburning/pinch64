@@ -1,0 +1,437 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use crate::{GuestTime, Machine, PhysicalAddress};
+use sha2::{Digest, Sha256};
+use std::ops::Range;
+
+#[derive(Clone, Copy)]
+enum CurrentControl {
+    Unloaded,
+    Manual(u8),
+    Automatic,
+}
+
+const DEVICE_ENABLE: u32 = 1 << 25;
+const AUTO_CURRENT_AND_VALUE: u32 = 0x80c0_c0c0;
+const CURRENT_BITS: [u32; 6] = [6, 14, 22, 7, 15, 23];
+// Ares uses powered-chip thresholds in 8..=11 and 14..=17. Use the
+// lower endpoints as fixed reference parameters for both modeled chips.
+const CURRENT_LOW: u8 = 8;
+const CURRENT_STABLE: u8 = 14;
+const CHIP_SHIFT: u32 = 21;
+const CHIP_BYTES: usize = 1 << CHIP_SHIFT;
+const REGISTER_APERTURE: u32 = 0x03f0_0000;
+
+/// Address decoding from the RI state at a memory access.
+#[derive(Clone, Copy)]
+pub(crate) enum RdramMap {
+    Linear(usize),
+    Chips {
+        selected: [Option<u32>; 2],
+        current: [u8; 2],
+        time: GuestTime,
+    },
+}
+
+impl RdramMap {
+    pub(crate) fn range(self, physical: PhysicalAddress, length: usize) -> Option<Range<usize>> {
+        let chips = match self {
+            Self::Linear(bytes) => return Machine::ram_range(bytes, physical, length),
+            Self::Chips { selected, .. } => selected,
+        };
+        if physical.0 >= REGISTER_APERTURE {
+            return None;
+        }
+        let id = physical.0 >> CHIP_SHIFT;
+        let chip = chips.iter().position(|&candidate| candidate == Some(id))?;
+        let offset = physical.0 as usize & (CHIP_BYTES - 1);
+        let end = offset.checked_add(length)?;
+        if (physical.0 as usize).checked_add(length)? > REGISTER_APERTURE as usize {
+            return None;
+        }
+        let extra_chips = end.saturating_sub(1) >> CHIP_SHIFT;
+        let selected = chips.get(chip..=chip + extra_chips)?;
+        if selected
+            .iter()
+            .enumerate()
+            .any(|(offset, &candidate)| candidate != Some(id + offset as u32))
+        {
+            return None;
+        }
+        Some(chip * CHIP_BYTES + offset..chip * CHIP_BYTES + end)
+    }
+
+    pub(crate) fn copy_read(self, ram: &[u8], range: Range<usize>, output: &mut [u8]) {
+        let start = range.start;
+        let last = range.end.saturating_sub(1);
+        output.copy_from_slice(&ram[range]);
+        let Self::Chips { current, time, .. } = self else {
+            return;
+        };
+        if output.is_empty()
+            || current[start >> CHIP_SHIFT] >= CURRENT_STABLE
+                && current[last >> CHIP_SHIFT] >= CURRENT_STABLE
+        {
+            return;
+        }
+        for (offset, byte) in output.iter_mut().enumerate() {
+            let backing = start + offset;
+            let level = current[backing >> CHIP_SHIFT];
+            if level >= CURRENT_STABLE || *byte == 0 {
+                continue;
+            }
+            if level <= CURRENT_LOW {
+                *byte = 0;
+                continue;
+            }
+            let threshold =
+                u16::from(level - CURRENT_LOW) * 256 / u16::from(CURRENT_STABLE - CURRENT_LOW);
+            // Guest time and chip backing give reproducible samples without
+            // a host random source or a separate mutable generator state.
+            let mut hash = Sha256::new();
+            hash.update(b"pinch64/rdram-current/v1\0");
+            hash.update(time.retired().to_be_bytes());
+            hash.update((backing as u32).to_be_bytes());
+            let samples = hash.finalize();
+            for (bit, &sample) in samples[..8].iter().enumerate() {
+                if u16::from(sample) >= threshold {
+                    *byte &= !(1 << bit);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn contains_cached_address(self, physical: PhysicalAddress, length: usize) -> bool {
+        match self {
+            Self::Linear(bytes) => Machine::ram_range(bytes, physical, length).is_some(),
+            // Cache hits do not check which chip currently answers the address.
+            // Misses still resolve the backing for the requested line.
+            Self::Chips { .. } => (physical.0 as usize)
+                .checked_add(length)
+                .is_some_and(|end| end <= REGISTER_APERTURE as usize),
+        }
+    }
+
+    pub(crate) fn covers(self, start: u32, end: u32) -> bool {
+        match self {
+            Self::Linear(bytes) => (end as usize) <= bytes && start <= end,
+            Self::Chips { selected, .. } => {
+                start < end
+                    && end <= REGISTER_APERTURE
+                    && (start >> CHIP_SHIFT..=(end - 1) >> CHIP_SHIFT)
+                        .all(|id| selected.contains(&Some(id)))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ChipRegister {
+    DeviceType,
+    DeviceId,
+    Mode,
+    RefreshRow,
+    RasInterval,
+    DeviceManufacturer,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Chip {
+    device_id: u32,
+    mode: u32,
+    refresh_row: u32,
+    ras_interval: u32,
+}
+
+impl Chip {
+    fn device_number(self) -> u32 {
+        (self.device_id >> 26)
+            | ((self.device_id >> 17) & 0x40)
+            | ((self.device_id >> 1) & 0x7f80)
+            | ((self.device_id << 8) & 0x8000)
+    }
+
+    fn addressed_by(self, select: u32) -> bool {
+        // A 2 MiB device ignores address bit 20, the low device-number bit.
+        (self.device_number() ^ select) & !1 == 0
+    }
+
+    fn enabled(self) -> bool {
+        self.mode & DEVICE_ENABLE != 0
+    }
+
+    fn current(self) -> u8 {
+        let raw = CURRENT_BITS
+            .into_iter()
+            .enumerate()
+            .fold(0, |word, (bit, pin)| {
+                word | (((self.mode >> pin) & 1) as u8) << bit
+            });
+        raw ^ 0x3f
+    }
+
+    fn read(self, register: ChipRegister) -> u32 {
+        match register {
+            ChipRegister::DeviceType => 0xb419_0010, // 2 MiB with the ninth bit
+            ChipRegister::DeviceId => self.device_id,
+            ChipRegister::Mode => self.mode ^ 0xc0c0_c0c0,
+            ChipRegister::RefreshRow => self.refresh_row,
+            ChipRegister::RasInterval => self.ras_interval,
+            ChipRegister::DeviceManufacturer => 0x0000_0500, // NEC in bus byte order
+        }
+    }
+
+    fn write(&mut self, register: ChipRegister, value: u32) {
+        match register {
+            ChipRegister::DeviceId => self.device_id = value & 0xfc80_ff80,
+            // SkipValue (bit 28) reads zero.
+            ChipRegister::Mode => self.mode = value & (0x6f08_0000 | AUTO_CURRENT_AND_VALUE),
+            ChipRegister::RefreshRow => self.refresh_row = value & 0xfe08_0300,
+            ChipRegister::RasInterval => self.ras_interval = value & 0x1f1f_1f1f,
+            ChipRegister::DeviceType | ChipRegister::DeviceManufacturer => {}
+        }
+    }
+}
+
+/// Digital RDRAM-interface controls in the cold cartridge profile.
+#[derive(Clone, Copy)]
+pub(crate) struct RdramInterface {
+    mode: u8,
+    config: u8,
+    select: u8,
+    refresh: u32,
+    current: CurrentControl,
+    broadcast_delay: Option<u32>,
+    route_chip_data: bool,
+    // The current 4 MiB cartridge profile has two 2 MiB devices.
+    chips: [Chip; 2],
+}
+
+impl Default for RdramInterface {
+    fn default() -> Self {
+        Self {
+            mode: 0x0c, // STOP_R and STOP_T are enabled at power-on.
+            config: 0,
+            select: 0,
+            refresh: 0,
+            current: CurrentControl::Unloaded,
+            broadcast_delay: None,
+            route_chip_data: false,
+            chips: [Chip::default(); 2],
+        }
+    }
+}
+
+impl RdramInterface {
+    pub(crate) fn enable_chip_routing(&mut self) {
+        self.route_chip_data = true;
+    }
+
+    pub(crate) fn memory_map(&self, ram_bytes: usize, time: GuestTime) -> RdramMap {
+        if !self.route_chip_data {
+            return RdramMap::Linear(ram_bytes);
+        }
+        let selected = if self.chip_bus_active() {
+            self.chips
+                .map(|chip| chip.enabled().then_some(chip.device_number() >> 1))
+        } else {
+            [None; 2]
+        };
+        RdramMap::Chips {
+            selected,
+            current: self.chips.map(Chip::current),
+            time,
+        }
+    }
+
+    fn chip_bus_active(&self) -> bool {
+        self.broadcast_delay.is_some() && self.mode & 3 == 2 && self.select == 0x14
+    }
+
+    pub(crate) fn read_word(&self, physical: PhysicalAddress) -> Option<u32> {
+        let value = match physical.0 & 0xfff0_001f {
+            0x0470_0000 => u32::from(self.mode),
+            0x0470_0004 => u32::from(self.config),
+            // Mixed CURRENT_LOAD readback, with no missing ACK in this profile.
+            0x0470_0008 => u32::from(0x06 | (self.mode & 0x08) | (self.select & 0x10)),
+            0x0470_000c => u32::from(self.select),
+            0x0470_0010 => self.refresh,
+            _ => return None,
+        };
+        Some(value)
+    }
+
+    pub(crate) fn write_word(&mut self, physical: PhysicalAddress, value: u32) -> bool {
+        match physical.0 & 0xfff0_001f {
+            // Reset after programming Delay requires the device reset timing.
+            0x0470_0000 if self.broadcast_delay.is_none() || value & 3 != 0 => {
+                self.mode = value as u8 & 0x0f;
+            }
+            0x0470_0004 => self.config = value as u8 & 0x7f,
+            0x0470_0008 => {
+                // The store strobes the configured RAC input regardless of its data.
+                self.current = if self.config & 0x40 == 0 {
+                    CurrentControl::Manual(self.config & 0x3f)
+                } else {
+                    CurrentControl::Automatic
+                };
+            }
+            0x0470_000c => self.select = value as u8,
+            0x0470_0010 => {
+                // Delay bytes followed by bank, enable, optimize and the four-bank mask.
+                self.refresh = value & 0x007f_ffff;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub(crate) fn write_broadcast_delay(
+        &mut self,
+        physical: PhysicalAddress,
+        word: u32,
+        repeat_length: Option<u32>,
+    ) -> bool {
+        // Broadcast register space mirrors each 16-word group below Row space.
+        if physical.0 & 0xfff8_023f != 0x03f8_0008
+            || self.mode & 3 != 2
+            || self.select != 0x14
+            || matches!(self.current, CurrentControl::Unloaded)
+        {
+            return false;
+        }
+        let sampled = if self.broadcast_delay.is_none() {
+            if repeat_length.is_none_or(|length| length < 16) {
+                return false;
+            }
+            // At reset the chips sample across repeated 32-bit words.
+            word.rotate_left(16)
+        } else {
+            word
+        };
+        // The modeled steady bus phase requires WriteDelay = 1.
+        if sampled & 0x38 != 0x08 {
+            return false;
+        }
+        self.broadcast_delay = Some(sampled & 0x3838_1838);
+        true
+    }
+
+    fn chip_register(&self, physical: PhysicalAddress) -> Option<ChipRegister> {
+        let address = physical.0;
+        if !self.chip_bus_active()
+            || !(REGISTER_APERTURE..=0x03ff_ffff).contains(&address)
+            || address & 0x200 != 0
+        {
+            return None;
+        }
+        match address & 0x3f {
+            0x00 => Some(ChipRegister::DeviceType),
+            0x04 => Some(ChipRegister::DeviceId),
+            0x0c => Some(ChipRegister::Mode),
+            0x14 => Some(ChipRegister::RefreshRow),
+            0x18 => Some(ChipRegister::RasInterval),
+            0x24 => Some(ChipRegister::DeviceManufacturer),
+            _ => None,
+        }
+    }
+
+    fn selected_chip(&self, physical: PhysicalAddress) -> Option<usize> {
+        let select = (physical.0 >> 10) & 0x1ff;
+        let nearest_disabled = self.chips.iter().position(|chip| !chip.enabled());
+        self.chips.iter().enumerate().position(|(index, chip)| {
+            (chip.enabled() || Some(index) == nearest_disabled) && chip.addressed_by(select)
+        })
+    }
+
+    pub(crate) fn read_chip_word(&self, physical: PhysicalAddress, upper: bool) -> Option<u32> {
+        let register = self.chip_register(physical)?;
+        if physical.0 & 0x0008_0000 != 0 {
+            return None; // Broadcast space is write-only.
+        }
+        if !upper && physical.0 & 4 != 0 {
+            return Some(0); // Only Upper routes an odd-word read.
+        }
+        Some(
+            self.selected_chip(physical)
+                .map(|index| self.chips[index])
+                .filter(|chip| chip.enabled())
+                .map_or(0, |chip| chip.read(register)),
+        )
+    }
+
+    pub(crate) fn write_chip_word(&mut self, physical: PhysicalAddress, value: u32) -> bool {
+        let Some(register) = self.chip_register(physical) else {
+            return false;
+        };
+        if !self.route_chip_data
+            && matches!(register, ChipRegister::Mode)
+            && value & AUTO_CURRENT_AND_VALUE != 0
+        {
+            return false;
+        }
+        if physical.0 & 0x0008_0000 != 0 {
+            for chip in &mut self.chips {
+                chip.write(register, value);
+            }
+        } else if let Some(index) = self.selected_chip(physical) {
+            self.chips[index].write(register, value);
+        }
+        true
+    }
+
+    pub(crate) fn hash_state(&self, hash: &mut Sha256) {
+        let current = match self.current {
+            CurrentControl::Unloaded => 0x80,
+            CurrentControl::Manual(value) => value,
+            CurrentControl::Automatic => 0x40,
+        };
+        let mut state = [self.mode, self.config, self.select, current, 0, 0, 0, 0];
+        state[4..].copy_from_slice(&self.broadcast_delay.unwrap_or_default().to_be_bytes());
+        hash.update(state);
+        if self.chips != [Chip::default(); 2] {
+            hash.update(b"RICH\0");
+            for chip in self.chips {
+                hash.update(chip.device_id.to_be_bytes());
+                hash.update(chip.mode.to_be_bytes());
+                hash.update(chip.refresh_row.to_be_bytes());
+            }
+            if self.chips.iter().any(|chip| chip.ras_interval != 0) {
+                hash.update(b"RIRA\0");
+                for chip in self.chips {
+                    hash.update(chip.ras_interval.to_be_bytes());
+                }
+            }
+        }
+        if self.refresh != 0 {
+            hash.update(b"RIRF\0");
+            hash.update(self.refresh.to_be_bytes());
+        }
+        if self.route_chip_data {
+            hash.update(b"RIDM\0");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broadcast_delay_samples_the_rotated_word_and_keeps_only_programmable_fields() {
+        let mut ri = RdramInterface::default();
+        let delay = PhysicalAddress(0x03f8_0008);
+        assert!(ri.write_word(PhysicalAddress(0x0470_0004), 0x40));
+        assert!(ri.write_word(PhysicalAddress(0x0470_0008), 0));
+        assert!(ri.write_word(PhysicalAddress(0x0470_000c), 0x14));
+        assert!(ri.write_word(PhysicalAddress(0x0470_0000), 0x0e));
+
+        assert!(ri.write_broadcast_delay(delay, 0x1808_2838, Some(16)));
+        assert_eq!(ri.broadcast_delay, Some(0x2838_1808));
+        // Once programmed, the sample is the first word with read-only bits removed.
+        assert!(ri.write_broadcast_delay(delay, 0xc1c7_e7cf, None));
+        assert_eq!(ri.broadcast_delay, Some(0x0000_0008));
+        assert!(!ri.write_word(PhysicalAddress(0x0470_0000), 0));
+        assert_eq!(ri.broadcast_delay, Some(0x0000_0008));
+    }
+}

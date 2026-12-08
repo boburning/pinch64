@@ -110,23 +110,30 @@ impl FloatFormat {
     ) -> StatusAnd<u64> {
         let left = F::from_bits(u128::from(left));
         let right = F::from_bits(u128::from(right));
-        let mut result = operation
+        let result = operation
             .round(left, right, round)
             .map(|value| value.to_bits() as u64);
+        self.correct_packed_range(result, || {
+            let wide_left: StatusAnd<W> = left.convert(&mut false);
+            let wide_right: StatusAnd<W> = right.convert(&mut false);
+            operation
+                .round(wide_left.value, wide_right.value, round)
+                .value
+        })
+    }
+
+    fn correct_packed_range<W: Float>(
+        &self,
+        mut result: StatusAnd<u64>,
+        wide_result: impl FnOnce() -> W,
+    ) -> StatusAnd<u64> {
         let magnitude = result.value & !self.sign;
         if result.status == Status::INEXACT
             && (magnitude == self.infinity - 1 || magnitude == self.min_normal)
         {
-            // Distinguish results inside the normal range from results whose
-            // exponent packed to a finite endpoint. The operands promote
-            // exactly and the extended operation uses the original precision.
-            let wide_left: StatusAnd<W> = left.convert(&mut false);
-            let wide_right: StatusAnd<W> = right.convert(&mut false);
-            let wide_magnitude = operation
-                .round(wide_left.value, wide_right.value, round)
-                .value
-                .to_bits()
-                & !(1 << (W::BITS - 1));
+            // Distinguish results inside the normal range from results
+            // packed to an endpoint using the same significand precision.
+            let wide_magnitude = wide_result().to_bits() & !(1 << (W::BITS - 1));
             if wide_magnitude >= self.overflow_extended {
                 result.status |= Status::OVERFLOW;
             } else if wide_magnitude < self.min_normal_extended {
@@ -142,6 +149,12 @@ impl Cop1 {
     const FCSR_WRITABLE: u32 = 0x0183_ffff;
     const ENABLE_MASK: u32 = 0x1f;
     const UNIMPLEMENTED_CAUSE: u32 = 1 << 17;
+    const ROUNDING_MODES: [Round; 4] = [
+        Round::NearestTiesToEven,
+        Round::TowardZero,
+        Round::TowardPositive,
+        Round::TowardNegative,
+    ];
     const CONDITION: u32 = 1 << 23;
     const CAUSES: u32 = 0x3f << 12;
     const FLUSH: u32 = 1 << 24;
@@ -161,6 +174,10 @@ impl Cop1 {
         let enables = (self.fcsr >> 7) & Self::ENABLE_MASK;
         let causes = (self.fcsr >> 12) & Self::ENABLE_MASK;
         (enables & causes) != 0 || (self.fcsr & Self::UNIMPLEMENTED_CAUSE) != 0
+    }
+
+    pub(crate) fn signal_unimplemented(&mut self) {
+        self.fcsr = (self.fcsr & !Self::CAUSES) | Self::UNIMPLEMENTED_CAUSE;
     }
 
     fn location(register: usize, full: bool) -> (usize, u32) {
@@ -273,6 +290,189 @@ impl Cop1 {
         false
     }
 
+    /// Compute the guest square root and report an enabled FPE.
+    pub(crate) fn square_root(
+        &mut self,
+        destination: usize,
+        source: usize,
+        full: bool,
+        single: bool,
+    ) -> bool {
+        let format = FloatFormat::for_width(single);
+        let bits = format.bits(self.read_doubleword(source, full));
+        self.fcsr &= !Self::CAUSES;
+        if format.unimplemented_input(bits) {
+            self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
+            return true;
+        }
+        let magnitude = bits & !format.sign;
+        let (result, flags) = if format.is_nan(bits) || bits > format.sign {
+            (format.default_nan(), Self::INVALID)
+        } else if magnitude == 0 || magnitude == format.infinity {
+            (bits, 0)
+        } else {
+            let (fraction, bias) = if single { (23, 127) } else { (52, 1023) };
+            let implicit_bit = 1u64 << fraction;
+            let significand = (bits & (implicit_bit - 1)) | implicit_bit;
+            let exponent = (bits >> fraction) as i32 - bias;
+            // Make the exponent even and scale the significand to the square
+            // of the result's units. Binary64 needs at most 106 bits.
+            let radicand = u128::from(significand) << (fraction + (exponent & 1));
+            let root = radicand.isqrt();
+            let remainder = radicand - root * root;
+            let round_up = match self.rounding_mode() {
+                // The squared midpoint is root² + root + 1/4. An integer
+                // radicand cannot land on it, so root is the last lower case.
+                Round::NearestTiesToEven => remainder > root,
+                Round::TowardPositive => remainder != 0,
+                _ => false,
+            };
+            let exponent_bits = ((exponent.div_euclid(2) + bias) as u64) << fraction;
+            // Adding the fraction also carries a rounded significand of 2.0
+            // into the next exponent. Roots of positive normals stay normal.
+            let result = exponent_bits + (root as u64 - implicit_bit) + u64::from(round_up);
+            (result, u32::from(remainder != 0) * Self::INEXACT)
+        };
+        if self.signal_flags(flags) {
+            return true;
+        }
+        self.registers[destination] = result;
+        false
+    }
+
+    /// Convert a floating-point operand to a signed word or long.
+    pub(crate) fn convert_to_fixed(
+        &mut self,
+        destination: usize,
+        source: usize,
+        full: bool,
+        single: bool,
+        function: u32,
+    ) -> bool {
+        let long = matches!(function, 0x08..=0x0b | 0x25);
+        let round = if function >= 0x24 {
+            self.rounding_mode()
+        } else {
+            Self::ROUNDING_MODES[(function & 3) as usize]
+        };
+        let format = FloatFormat::for_width(single);
+        let bits = format.bits(self.read_doubleword(source, full));
+        let magnitude = bits & !format.sign;
+        let limit = match (single, long) {
+            (true, false) => 0x4f00_0000,            // +2^31 as binary32
+            (false, false) => 0x41e0_0000_0000_0000, // +2^31 as binary64
+            (true, true) => 0x5a00_0000,             // +2^53 as binary32
+            (false, true) => 0x4340_0000_0000_0000,  // +2^53 as binary64
+        };
+        self.fcsr &= !Self::CAUSES;
+        // The word source range includes the negative endpoint. The long
+        // range excludes both endpoints, including the representable -2^53.
+        // Infinity and either guest NaN have magnitudes above these bounds.
+        if format.is_subnormal(bits)
+            || magnitude > limit
+            || (magnitude == limit && (long || bits == magnitude))
+        {
+            self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
+            return true;
+        }
+        let width = if long { 64 } else { 32 };
+        let result = if single {
+            Single::from_bits(u128::from(bits)).to_i128_r(width, round, &mut false)
+        } else {
+            Double::from_bits(u128::from(bits)).to_i128_r(width, round, &mut false)
+        };
+        // Rounding can still put an in-range word source outside the result range.
+        if result.status.contains(Status::INVALID_OP) {
+            self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
+            return true;
+        }
+        if result.status.contains(Status::INEXACT) && self.signal_flags(Self::INEXACT) {
+            return true;
+        }
+        // A word result replaces the entire raw destination and clears its high word.
+        self.registers[destination] = if long {
+            result.value as u64
+        } else {
+            u64::from(result.value as u32)
+        };
+        false
+    }
+
+    /// Convert a signed word or long to single or double precision.
+    pub(crate) fn convert_from_fixed(
+        &mut self,
+        destination: usize,
+        source: usize,
+        full: bool,
+        long: bool,
+        single: bool,
+    ) -> bool {
+        let raw = self.read_doubleword(source, full);
+        let value = if long {
+            raw as i64
+        } else {
+            i64::from(raw as i32)
+        };
+        self.fcsr &= !Self::CAUSES;
+        // CVT.S.L and CVT.D.L accept sign-extended 56-bit integers.
+        const LIMIT: i64 = 1 << 55;
+        if !(-LIMIT..LIMIT).contains(&value) {
+            self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
+            return true;
+        }
+        let round = self.rounding_mode();
+        let result = if single {
+            Single::from_i128_r(i128::from(value), round).map(|float| float.to_bits())
+        } else {
+            Double::from_i128_r(i128::from(value), round).map(|float| float.to_bits())
+        };
+        if result.status.contains(Status::INEXACT) && self.signal_flags(Self::INEXACT) {
+            return true;
+        }
+        self.registers[destination] = result.value as u64;
+        false
+    }
+
+    /// Convert between the guest single and double formats.
+    pub(crate) fn convert_precision(
+        &mut self,
+        destination: usize,
+        source: usize,
+        full: bool,
+        source_single: bool,
+        destination_single: bool,
+    ) -> bool {
+        let source_format = FloatFormat::for_width(source_single);
+        let bits = source_format.bits(self.read_doubleword(source, full));
+        if source_single == destination_single || source_format.unimplemented_input(bits) {
+            self.signal_unimplemented();
+            return true;
+        }
+        self.fcsr &= !Self::CAUSES;
+
+        let target_format = FloatFormat::for_width(destination_single);
+        let round = self.rounding_mode();
+        let result = if source_format.is_nan(bits) {
+            Status::INVALID_OP.and(target_format.default_nan())
+        } else if destination_single {
+            let input = Double::from_bits(u128::from(bits));
+            let converted: StatusAnd<Single> = input.convert_r(round, &mut false);
+            target_format.correct_packed_range(
+                converted.map(|value| value.to_bits() as u64),
+                || {
+                    let widened: StatusAnd<IeeeFloat<ExtendedSingle>> =
+                        input.convert_r(round, &mut false);
+                    widened.value
+                },
+            )
+        } else {
+            let converted: StatusAnd<Double> =
+                Single::from_bits(u128::from(bits)).convert_r(round, &mut false);
+            converted.map(|value| value.to_bits() as u64)
+        };
+        self.write_computation_result(destination, &target_format, round, result)
+    }
+
     /// Execute an arithmetic operation with guest rounding and exceptions.
     pub(crate) fn binary_operation(
         &mut self,
@@ -291,13 +491,8 @@ impl Cop1 {
             self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
             return true;
         }
-        let round = [
-            Round::NearestTiesToEven,
-            Round::TowardZero,
-            Round::TowardPositive,
-            Round::TowardNegative,
-        ][(self.fcsr & 3) as usize];
-        let mut sum = if format.is_nan(left) || format.is_nan(right) {
+        let round = self.rounding_mode();
+        let result = if format.is_nan(left) || format.is_nan(right) {
             Status::INVALID_OP.and(format.default_nan())
         } else if single {
             format
@@ -307,34 +502,48 @@ impl Cop1 {
                 .rounded_binary::<Double, IeeeFloat<ExtendedDouble>>(left, right, round, operation)
         };
 
-        let flags = if sum.status.contains(Status::INVALID_OP) {
-            sum.value = format.default_nan();
+        self.write_computation_result(destination, &format, round, result)
+    }
+
+    fn write_computation_result(
+        &mut self,
+        destination: usize,
+        format: &FloatFormat,
+        round: Round,
+        mut result: StatusAnd<u64>,
+    ) -> bool {
+        let flags = if result.status.contains(Status::INVALID_OP) {
+            result.value = format.default_nan();
             Self::INVALID
-        } else if format.is_subnormal(sum.value) || sum.status.contains(Status::UNDERFLOW) {
+        } else if format.is_subnormal(result.value) || result.status.contains(Status::UNDERFLOW) {
             if self.fcsr & Self::FLUSH == 0
                 || self.fcsr & ((Self::UNDERFLOW | Self::INEXACT) << 7) != 0
             {
                 self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
                 return true;
             }
-            let sign = sum.value & format.sign;
-            sum.value = sign;
+            let sign = result.value & format.sign;
+            result.value = sign;
             if (round == Round::TowardPositive && sign == 0)
                 || (round == Round::TowardNegative && sign != 0)
             {
-                sum.value |= format.min_normal;
+                result.value |= format.min_normal;
             }
             Self::UNDERFLOW | Self::INEXACT
         } else {
-            (u32::from(sum.status.contains(Status::INEXACT)) * Self::INEXACT)
-                | (u32::from(sum.status.contains(Status::OVERFLOW)) * Self::OVERFLOW)
-                | (u32::from(sum.status.contains(Status::DIV_BY_ZERO)) * Self::DIVIDE_BY_ZERO)
+            (u32::from(result.status.contains(Status::INEXACT)) * Self::INEXACT)
+                | (u32::from(result.status.contains(Status::OVERFLOW)) * Self::OVERFLOW)
+                | (u32::from(result.status.contains(Status::DIV_BY_ZERO)) * Self::DIVIDE_BY_ZERO)
         };
         if self.signal_flags(flags) {
             return true;
         }
-        self.registers[destination] = sum.value;
+        self.registers[destination] = result.value;
         false
+    }
+
+    fn rounding_mode(&self) -> Round {
+        Self::ROUNDING_MODES[(self.fcsr & 3) as usize]
     }
 
     fn signal_flags(&mut self, flags: u32) -> bool {

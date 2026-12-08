@@ -7,6 +7,32 @@ use std::fmt;
 pub const CARTRIDGE_ROM_MAX_BYTES: usize = 0x0fc0_0000;
 const CARTRIDGE_ROM_BASE: u32 = 0x1000_0000;
 const HEADER_AND_IPL3_BYTES: usize = 0x1000;
+pub(crate) const EEPROM_4K_BYTES: usize = 512;
+pub(crate) const EEPROM_16K_BYTES: usize = 2048;
+pub(crate) const SRAM_BYTES: usize = 32 * 1024;
+pub(crate) const BANKED_SRAM_BYTES: usize = 3 * SRAM_BYTES;
+pub(crate) const LINEAR_SRAM_BYTES: usize = 128 * 1024;
+
+#[derive(Clone)]
+pub(crate) enum ParallelSave {
+    Sram(Box<[u8]>),
+    Flash(Box<crate::flash::Flash>),
+}
+
+pub(crate) enum SaveConfiguration {
+    Eeprom(usize),
+    Sram(usize),
+    Flash,
+}
+
+impl SaveConfiguration {
+    pub(crate) fn byte_count(&self) -> usize {
+        match *self {
+            Self::Eeprom(bytes) | Self::Sram(bytes) => bytes,
+            Self::Flash => crate::flash::FLASH_BYTES,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CartridgeImageError {
@@ -79,13 +105,50 @@ impl CartridgeImage {
     }
 
     pub(crate) fn read_word(&self, address: crate::PhysicalAddress) -> Option<u32> {
+        Some(u32::from_be_bytes(
+            self.read_bytes(address, 4)?.try_into().ok()?,
+        ))
+    }
+
+    pub(crate) fn in_rom_aperture(address: crate::PhysicalAddress) -> bool {
+        (CARTRIDGE_ROM_BASE..CARTRIDGE_ROM_BASE + CARTRIDGE_ROM_MAX_BYTES as u32)
+            .contains(&address.0)
+    }
+
+    pub(crate) fn read_bytes(
+        &self,
+        address: crate::PhysicalAddress,
+        length: usize,
+    ) -> Option<&[u8]> {
         let start = usize::try_from(address.0.checked_sub(CARTRIDGE_ROM_BASE)?).ok()?;
-        let bytes = self.bytes.get(start..start.checked_add(4)?)?;
-        Some(u32::from_be_bytes(bytes.try_into().ok()?))
+        self.bytes.get(start..start.checked_add(length)?)
     }
 
     pub fn sha256(&self) -> [u8; 32] {
         self.sha256
+    }
+
+    pub(crate) fn configured_save(&self) -> Option<SaveConfiguration> {
+        if self.bytes[0x3c..0x3e] == *b"ED" {
+            return match self.bytes[0x3f] >> 4 {
+                1 => Some(SaveConfiguration::Eeprom(EEPROM_4K_BYTES)),
+                2 => Some(SaveConfiguration::Eeprom(EEPROM_16K_BYTES)),
+                3 => Some(SaveConfiguration::Sram(SRAM_BYTES)),
+                4 => Some(SaveConfiguration::Sram(BANKED_SRAM_BYTES)),
+                5 => Some(SaveConfiguration::Flash),
+                6 => Some(SaveConfiguration::Sram(LINEAR_SRAM_BYTES)),
+                _ => None,
+            };
+        }
+
+        // North American Super Mario 64 revision 0, from the pinned
+        // Mupen64Plus record and ares NSM cartridge hardware rule.
+        let header = self.header();
+        let checksums = self.bytes[0x10..0x18].as_chunks::<4>().0;
+        (header.game_code == *b"NSME"
+            && header.version == 0
+            && checksums == [0x635a_2bff_u32.to_be_bytes(), 0x8b02_2326_u32.to_be_bytes()])
+        .then_some(SaveConfiguration::Eeprom(EEPROM_4K_BYTES))
     }
 
     /// The six-byte checksum IPL2 computes over the canonical IPL3 bootcode

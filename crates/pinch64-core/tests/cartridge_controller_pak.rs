@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use pinch64_core::{
+    Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
+    VirtualAddress,
+};
+
+const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
+const FRAME: u32 = 0x200;
+const REPLY: u32 = 0x280;
+const PAK_BYTES: usize = 32 * 1024;
+
+const TRANSFER: [u32; 13] = [
+    0x3c08_a480, // lui t0, $a480, SI
+    0x3409_0200, // ori t1, zero, $200, request
+    0xad09_0000, // sw t1, SI_DRAM_ADDR
+    0x3c0a_1fc0, // lui t2, $1fc0
+    0x354a_07c0, // ori t2, t2, $7c0
+    0xad0a_0010, // sw t2, WR64B
+    0,
+    0xad00_0018, // acknowledge the completed WR64B
+    0x3409_0280, // ori t1, zero, $280, response
+    0xad09_0000, // sw t1, SI_DRAM_ADDR
+    0xad0a_0004, // sw t2, RD64B
+    0,           // let the reply commit
+    0xad00_0018, // acknowledge the completed RD64B
+];
+
+fn image(transfers: usize) -> CartridgeImage {
+    let mut rom = vec![0; 0x1000 + transfers * TRANSFER.len() * 4];
+    rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    for (bytes, word) in rom[0x1000..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(TRANSFER.repeat(transfers))
+    {
+        *bytes = word.to_be_bytes();
+    }
+    CartridgeImage::from_bytes(rom).unwrap()
+}
+
+fn with_pak(transfers: usize, contents: Box<[u8; PAK_BYTES]>) -> Machine {
+    Machine::load_cartridge_test_program_with_controller_pak(image(transfers), ENTRY, contents)
+        .unwrap()
+}
+
+fn run(machine: &mut Machine, retired: u64) {
+    assert_eq!(
+        machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: retired,
+            event_at: None
+        }),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired
+        }
+    );
+}
+
+fn prepare(machine: &mut Machine, packet: &[u8], reply_bytes: usize) {
+    let mut frame = [0; 64];
+    frame[..packet.len()].copy_from_slice(packet);
+    frame[packet.len() + reply_bytes] = 0xfe;
+    frame[63] = 1;
+    for (offset, byte) in frame.into_iter().enumerate() {
+        machine
+            .record_test_write(PhysicalAddress(FRAME + offset as u32), byte)
+            .unwrap();
+    }
+}
+
+fn exchange(machine: &mut Machine, packet: &[u8], reply_bytes: usize) -> Vec<u8> {
+    prepare(machine, packet, reply_bytes);
+    run(machine, TRANSFER.len() as u64);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY + 1), 1),
+        Some(&[reply_bytes as u8][..])
+    );
+    machine
+        .observe_bytes(PhysicalAddress(REPLY + packet.len() as u32), reply_bytes)
+        .unwrap()
+        .to_vec()
+}
+
+#[test]
+fn controller_pak_requires_identify_and_returns_address_checked_data() {
+    // N64brew Joybus rev. 5942. The address 0x0200 carries CRC5 0x19.
+    // Independent polynomial division and pinned libdragon give CRC8 0x33
+    // for the bytes 0 through 31.
+    let data: [u8; 32] = std::array::from_fn(|i| i as u8);
+    let mut contents = Box::new([0; PAK_BYTES]);
+    contents[0x200..0x220].copy_from_slice(&data);
+    let mut machine = with_pak(6, contents);
+    let mut unavailable = [0; 33];
+    unavailable[32] = 0xff;
+    let read = [3, 33, 2, 0x02, 0x19];
+    assert_eq!(exchange(&mut machine, &read, 33), unavailable);
+    assert_eq!(exchange(&mut machine, &[1, 3, 0], 3), [5, 0, 3]);
+    assert_eq!(exchange(&mut machine, &[1, 3, 0], 3), [5, 0, 1]);
+    let actual = exchange(&mut machine, &read, 33);
+    assert_eq!(actual[..32], data);
+    assert_eq!(actual[32], 0x33);
+    assert_eq!(
+        exchange(&mut machine, &[3, 33, 2, 0x02, 0x18], 33),
+        unavailable
+    );
+    assert_eq!(exchange(&mut machine, &[3, 33, 2, 0x80, 0x01], 33), [0; 33]);
+    assert_eq!(machine.last_controller_sample(), None);
+}
+
+#[test]
+fn short_controller_pak_read_copies_only_the_requested_prefix() {
+    let block: [u8; 32] = std::array::from_fn(|byte| 0x96 ^ byte as u8);
+    let mut contents = Box::new([0x11; PAK_BYTES]);
+    contents[0x200..0x220].copy_from_slice(&block);
+    let mut machine = with_pak(6, contents.clone());
+    // Before Info, the inserted accessory responds as unavailable.
+    assert_eq!(exchange(&mut machine, &[3, 1, 2, 0x02, 0x19], 1), [0]);
+    assert_eq!(exchange(&mut machine, &[1, 3, 0], 3), [5, 0, 3]);
+
+    assert_eq!(
+        exchange(&mut machine, &[3, 1, 2, 0x02, 0x19], 1),
+        block[..1]
+    );
+
+    // A seven-byte accessory reply is followed by a controller-two Info
+    // packet in the same PIF frame. There is no CRC slot for the first reply.
+    prepare(
+        &mut machine,
+        &[3, 7, 2, 0x02, 0x19, 0, 0, 0, 0, 0, 0, 0, 1, 3, 0],
+        3,
+    );
+    run(&mut machine, 11);
+    let snapshot = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
+        machine.restore(&snapshot);
+        run(&mut machine, 2);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY + 5), 7),
+            Some(&block[..7])
+        );
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY + 12), 7),
+            Some(&[1, 0x83, 0, 0, 0, 0, 0xfe][..])
+        );
+        assert_eq!(exchange(&mut machine, &[3, 1, 2, 0x02, 0x18], 1), [0]);
+        assert_eq!(exchange(&mut machine, &[1, 3, 0], 3), [5, 0, 5]);
+        assert_eq!(machine.cartridge_controller_pak(), Some(&*contents));
+        assert_eq!(machine.last_controller_sample(), None);
+        let current = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(current), current);
+    }
+}
+
+#[test]
+fn controller_pak_read_rejects_missing_or_unqualified_reply_sizes_before_si_starts() {
+    for receive in [0, 34] {
+        let mut machine = with_pak(1, Box::new([0; PAK_BYTES]));
+        prepare(
+            &mut machine,
+            &[3, receive, 2, 0x02, 0x19],
+            usize::from(receive),
+        );
+        run(&mut machine, 5);
+        let before = machine.state_digest();
+        assert_eq!(
+            machine.run(RunRequest {
+                stop_at: None,
+                event_at: None,
+                instruction_budget: 1
+            }),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a480_0010),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+}
+
+#[test]
+fn controller_pak_write_replays_pending_reply_and_rejects_bad_crc() {
+    // The final SRAM block at 0x7fe0 has CRC5 0x0c. The alternating
+    // 0xa5/0x5a payload has CRC8 0x82, and a fully set block has CRC8 0x0a.
+    let mut machine = with_pak(4, Box::new([0; PAK_BYTES]));
+    assert_eq!(exchange(&mut machine, &[1, 3, 0], 3), [5, 0, 3]);
+    let mut packet = [0; 37];
+    packet[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
+    for pair in packet[5..].as_chunks_mut::<2>().0 {
+        *pair = [0xa5, 0x5a];
+    }
+    prepare(&mut machine, &packet, 1);
+    run(&mut machine, 11); // write issued, response still pending
+    assert_eq!(
+        machine.cartridge_controller_pak().unwrap()[0x7fe0..],
+        packet[5..]
+    );
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    let mut bad = [0xff; 37];
+    bad[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xed]);
+    for candidate in [&mut machine, &mut replay] {
+        run(candidate, 2);
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY + 37), 1),
+            Some(&[0x82][..])
+        );
+        assert_eq!(exchange(candidate, &bad, 1), [0xf5]);
+        let committed = candidate.cartridge_controller_pak().unwrap();
+        assert_eq!(&committed[0x7fc0..0x7fe0], &[0; 32]);
+        assert_eq!(&committed[0x7fe0..], &packet[5..]);
+        let read = exchange(candidate, &[3, 33, 2, 0x7f, 0xec], 33);
+        assert_eq!(read[..32], packet[5..]);
+        assert_eq!(read[32], 0x82);
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+
+    let mut restarted = with_pak(2, Box::new(*machine.cartridge_controller_pak().unwrap()));
+    assert_eq!(exchange(&mut restarted, &[1, 3, 0], 3), [5, 0, 3]);
+    let read = exchange(&mut restarted, &[3, 33, 2, 0x7f, 0xec], 33);
+    assert_eq!(read[..32], packet[5..]);
+    assert_eq!(read[32], 0x82);
+}
+
+#[test]
+fn a_connected_controller_without_a_pak_returns_complemented_crc() {
+    let mut machine = Machine::load_cartridge_test_program(image(4), ENTRY).unwrap();
+    assert!(machine.cartridge_controller_pak().is_none());
+    let mut expected = [0; 33];
+    expected[32] = 0xff;
+    assert_eq!(exchange(&mut machine, &[3, 33, 2, 0, 0], 33), expected);
+    let mut write = [0xff; 37];
+    write[..5].copy_from_slice(&[35, 1, 3, 0, 0]);
+    assert_eq!(exchange(&mut machine, &write, 1), [0xf5]);
+    write[4] = 1; // The controller checks the address with or without a Pak.
+    assert_eq!(exchange(&mut machine, &write, 1), [0xf5]);
+    assert_eq!(exchange(&mut machine, &[1, 3, 0], 3), [5, 0, 6]);
+}
+
+#[test]
+fn identify_reports_the_previous_address_crc_error_across_restore() {
+    // N64brew Joybus rev. 5942 assigns Info status bit 2 to a checksum
+    // error in the previous controller command.
+    let mut machine = with_pak(8, Box::new([0; PAK_BYTES]));
+    let identify = [1, 3, 0];
+    assert_eq!(exchange(&mut machine, &identify, 3), [5, 0, 3]);
+    assert_eq!(exchange(&mut machine, &[3, 33, 2, 0, 1], 33)[32], 0xff);
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        assert_eq!(exchange(candidate, &[0x81, 3, 0], 3), [0; 3]);
+        assert_eq!(exchange(candidate, &identify, 3), [5, 0, 5]);
+        assert_eq!(exchange(candidate, &identify, 3), [5, 0, 1]);
+        assert_eq!(exchange(candidate, &[3, 33, 2, 0, 1], 33)[32], 0xff);
+        assert_eq!(exchange(candidate, &[1, 4, 1], 4), [0; 4]);
+        assert_eq!(exchange(candidate, &identify, 3), [5, 0, 1]);
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}

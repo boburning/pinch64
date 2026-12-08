@@ -1,0 +1,20 @@
+[package]
+name = "pinch64-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Thin Android (JNI) adapter for the Pinch64 M1 direct-load diagnostic"
+
+[lib]
+name = "pinch64_android"
+# cdylib: the library the Android app loads. rlib: the JNI-free adapter, for
+# the cross-adapter replay test.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pinch64-core = { path = "../pinch64-core" }
+pinch64-host = { path = "../pinch64-host" }
+# Native-method exports and Java arrays, strings and exceptions. Default
+# features only: no JVM invocation (`invocation`) is needed.
+jni = "0.22.4"

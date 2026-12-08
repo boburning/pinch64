@@ -1,0 +1,1097 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use crate::{CartridgeImage, Machine, PhysicalAddress, VirtualAddress};
+use std::fmt;
+
+const CIC_6102_7101_SEED: u8 = 0x3f;
+const CIC_6102_7101_CHECKSUM: [u8; 6] = [0xa5, 0x36, 0xc0, 0xf1, 0xd8, 0x59];
+const IPL3_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_0040);
+const IPL3_DMEM_START: u32 = 0x0400_0040;
+const IPL3_ROM_START: usize = 0x40;
+const IPL3_ROM_END: usize = 0x1000;
+
+/// Rejection before the cartridge's boot code can run.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Ipl3BootError {
+    ChecksumMismatch { actual: [u8; 6] },
+    SaveNotDeclared,
+    SaveSizeMismatch { expected: usize, actual: usize },
+}
+
+impl fmt::Display for Ipl3BootError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ChecksumMismatch { actual } => {
+                formatter.write_str("CIC 6102/7101 IPL2 checksum mismatch (calculated ")?;
+                for byte in actual {
+                    write!(formatter, "{byte:02x}")?;
+                }
+                formatter.write_str(")")
+            }
+            Self::SaveNotDeclared => {
+                formatter.write_str("cartridge has no supported save configuration")
+            }
+            Self::SaveSizeMismatch { expected, actual } => {
+                write!(
+                    formatter,
+                    "cartridge save requires {expected} bytes, received {actual}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for Ipl3BootError {}
+
+impl Machine {
+    /// Authenticate and enter the 6102/7101 IPL3 using the cartridge destination.
+    ///
+    /// Recognized PAL destinations select the PAL handoff. The default is NTSC,
+    /// including homebrew images that explicitly permit any region.
+    pub fn start_cartridge_ipl3(cartridge: CartridgeImage) -> Result<Self, Ipl3BootError> {
+        Self::start_configured_ipl3(cartridge, None)
+    }
+
+    /// Authenticate a cold IPL3 launch with caller-owned committed save bytes.
+    ///
+    /// The cartridge configuration must select a supported save device.
+    /// Contents must match the selected capacity exactly. This restores
+    /// storage while starting the device and pending operations in cold state.
+    pub fn start_cartridge_ipl3_with_save(
+        cartridge: CartridgeImage,
+        contents: Box<[u8]>,
+    ) -> Result<Self, Ipl3BootError> {
+        Self::start_configured_ipl3(cartridge, Some(contents))
+    }
+
+    fn start_configured_ipl3(
+        cartridge: CartridgeImage,
+        save_contents: Option<Box<[u8]>>,
+    ) -> Result<Self, Ipl3BootError> {
+        let header = cartridge.header();
+        let region_free = header.game_code[1..3] == *b"ED" && header.version & 2 != 0;
+        let pal_destination = matches!(
+            header.game_code[3],
+            b'D' | b'F' | b'H' | b'I' | b'L' | b'P' | b'S' | b'U' | b'W' | b'X' | b'Y' | b'Z'
+        );
+        let television_type = u64::from(region_free || !pal_destination);
+        Self::start_6102_7101_ipl3(cartridge, television_type, save_contents)
+    }
+
+    /// Authenticate and enter the cartridge's IPL3 for a cold NTSC CIC-6102 boot.
+    ///
+    /// Guest time starts at the IPL2 handoff. This implements the checksum and
+    /// handoff directly. Later RDRAM initialization still runs as guest code.
+    pub fn start_ntsc_6102_ipl3(cartridge: CartridgeImage) -> Result<Self, Ipl3BootError> {
+        Self::start_6102_7101_ipl3(cartridge, 1, None)
+    }
+
+    /// Authenticate and enter the cartridge's IPL3 for a cold PAL CIC-7101 boot.
+    ///
+    /// The seed and IPL2 checksum match CIC-6102. Guest IPL3 sees the PAL
+    /// television flag, and device execution continues on the reference profile.
+    pub fn start_pal_7101_ipl3(cartridge: CartridgeImage) -> Result<Self, Ipl3BootError> {
+        Self::start_6102_7101_ipl3(cartridge, 0, None)
+    }
+
+    fn start_6102_7101_ipl3(
+        cartridge: CartridgeImage,
+        television_type: u64,
+        save_contents: Option<Box<[u8]>>,
+    ) -> Result<Self, Ipl3BootError> {
+        let actual = cartridge.ipl2_checksum(CIC_6102_7101_SEED);
+        if actual != CIC_6102_7101_CHECKSUM {
+            return Err(Ipl3BootError::ChecksumMismatch { actual });
+        }
+        if let Some(contents) = &save_contents {
+            let save = cartridge
+                .configured_save()
+                .ok_or(Ipl3BootError::SaveNotDeclared)?;
+            let expected = save.byte_count();
+            let actual = contents.len();
+            if actual != expected {
+                return Err(Ipl3BootError::SaveSizeMismatch { expected, actual });
+            }
+        }
+
+        let mut machine =
+            Self::cartridge_profile(cartridge, IPL3_ENTRY, television_type == 0, save_contents);
+        machine
+            .cartridge_si
+            .as_mut()
+            .expect("cartridge SI")
+            .enter_cold_handoff();
+        machine
+            .ri
+            .as_mut()
+            .expect("cartridge RI")
+            .enable_chip_routing();
+        let cartridge = machine.cartridge.as_ref().expect("attached cartridge");
+        let rsp = machine.rsp.as_mut().expect("cartridge SP");
+        let pi = machine.pi.as_mut().expect("cartridge PI");
+        let cop0 = machine.cop0.as_mut().expect("cartridge CPU control");
+        let rom = cartridge.bytes();
+
+        let timing = u32::from_be_bytes(rom[..4].try_into().expect("validated header"));
+        pi.set_rom_timing(timing);
+        for (index, word) in rom[IPL3_ROM_START..IPL3_ROM_END]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            let address = PhysicalAddress(IPL3_DMEM_START + index as u32 * 4);
+            assert!(rsp.write_local_word(address, u32::from_be_bytes(*word)));
+        }
+        rsp.enable_cpu_clock();
+
+        // IPL1 and IPL2 leave the CPU in the big-endian kernel profile
+        // with CU0, CU1, FR and cached KSEG0 enabled.
+        cop0.status = 0x3400_0000;
+        cop0.config = (cop0.config & !7) | 3;
+        // s3..s7 are cartridge, television type, reset type, CIC seed
+        // and PIF version. The IPL1 stack points into SP IMEM.
+        machine.cpu.gpr[19..24].copy_from_slice(&[
+            0,
+            television_type,
+            0,
+            u64::from(CIC_6102_7101_SEED),
+            1,
+        ]);
+        machine.cpu.gpr[29] = 0xffff_ffff_a400_1ff0;
+        Ok(machine)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Access, ControllerState, ExecutionExit, RunReport, RunRequest};
+
+    const BOOT_JOYBUS_EXCHANGE: [u32; 14] = [
+        0x3c08_a480, // lui t0, $a480, SI
+        0x3c09_bfc0, // lui t1, $bfc0, PIF
+        0x340a_0200, // ori t2, zero, $200
+        0xad0a_0000, // sw t2, SI_DRAM_ADDR
+        0x3c0b_1fc0, // lui t3, $1fc0
+        0x356b_07c0, // ori t3, t3, $07c0
+        0xad0b_0010, // sw t3, WR64B
+        0,
+        0x8d22_07fc, // lw v0, PIF control word
+        0xad00_0018, // acknowledge the WR64B
+        0x340a_0280, // ori t2, zero, $280
+        0xad0a_0000, // sw t2, SI_DRAM_ADDR
+        0xad0b_0004, // sw t3, RD64B
+        0,
+    ];
+
+    fn handoff_with_probe(program: &[u32]) -> Machine {
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let mut machine =
+            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(image.to_vec()).unwrap())
+                .unwrap();
+        install_probe(&mut machine, program);
+        machine
+    }
+
+    #[test]
+    fn cold_chip_remapping_preserves_contents_for_cpu_cache_and_dma() {
+        // Each programmed ID selects a 2 MiB chip. Move the two IDs
+        // through an unused slot so software never creates a duplicate.
+        let setup = [
+            0x3c08_a3f0, // t0 = chip ID 0 register bank
+            0x3509_0800, // t1 = ID 2 register bank
+            0x350a_1000, // t2 = ID 4 register bank
+            0x3c0b_0800, // t3 = encoded ID 2
+            0x3c0d_a000, // t5 = low logical 2 MiB
+            0x35ad_0040,
+            0x3c0e_a020, // t6 = next logical 2 MiB
+            0x35ce_0040, // keep CPU and audio probes clear of the SI buffer
+            0x3402_1122,
+            0x3403_3344,
+            0xada2_0000, // store $1122 to ID 0
+            0xadc3_0000, // store $3344 to ID 2
+            0x3c02_1000, // encoded ID 4
+            0xad02_0004, // ID 0 -> 4
+            0xad20_0004, // ID 2 -> 0
+            0xad4b_0004, // ID 4 -> 2
+        ];
+        let readback = [
+            0x8db0_0000, // lw s0 from ID 0, now $3344
+            0x8dd1_0000, // lw s1 from ID 2, now $1122
+            0x3c08_a404, // t0 = SP registers
+            0xad00_0000, // SP_MEM_ADDR = DMEM 0
+            0x3c02_0020, // v0 = physical address for ID 2
+            0x3442_0040,
+            0xad02_0004, // SP_DRAM_ADDR
+            0xad00_0008, // SP_RD_LEN starts one beat
+            0x3c08_a400, // t0 = SP DMEM
+            0x8d12_0000, // lw s2, resulting DMA data
+            0x3c08_8000, // t0 = cached logical ID 0
+            0x3508_0040,
+            0x8d13_0000, // lw s3, first cache fill
+            0x3414_5566,
+            0xad14_0000, // cached store to the remapped chip
+            0x8db5_0000, // s5 still sees the old uncached value
+            0xbd19_0000, // cache Hit Writeback D
+            0x8db6_0000, // s6 sees the published writeback
+            0x3c08_a460, // t0 = PI registers
+            0x3c02_0020,
+            0x3442_0048, // v0 = physical address in ID 2
+            0xad02_0000, // PI_DRAM_ADDR
+            0x3c02_1000, // v0 = cartridge header
+            0xad02_0004, // PI_CART_ADDR
+            0x3402_0007,
+            0xad02_000c, // PI_WR_LEN, copy eight bytes
+            0x8d02_0010, // lw v0, PI_STATUS
+            0x3042_0001, // andi v0, v0, DMA_BUSY
+            0x1440_fffd, // bnez v0, poll
+            0,
+            0x9dd7_0008, // lwu s7, PI result in remapped ID 2
+            0x3c08_a450, // t0 = AI registers
+            0x3402_0001,
+            0xad02_0008, // AI_CONTROL
+            0x3c02_0020, // v0 = physical address for ID 2
+            0x3442_0040,
+            0xad02_0000, // AI_DRAM_ADDR
+            0x3402_0008,
+            0xad02_0004, // AI_LEN, two stereo frames
+            0x3c08_a480, // t0 = SI registers
+            0x3c0a_001f,
+            0x354a_ffe0, // t2 = buffer straddling IDs 0 and 2
+            0xad0a_0000, // SI_DRAM_ADDR
+            0x3c0b_1fc0,
+            0x356b_07c0, // t3 = PIF RAM
+            0xad0b_0010, // WR64B
+            0,
+            0xad00_0018, // acknowledge SI
+            0xadc0_ffcc, // clear the second chip's marker in RDRAM after WR64B
+            0xad0a_0000, // SI_DRAM_ADDR
+            0xad0b_0004, // RD64B
+            0,
+        ];
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let mut machine =
+            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(image.to_vec()).unwrap())
+                .unwrap();
+        write_dmem_probe(&mut machine, &[setup.as_slice(), &readback].concat());
+        // Prepare the digital chip-register bus independently from the
+        // unqualified analog calibration.
+        prepare_probe_rdram(&mut machine);
+        assert_eq!(
+            run_probe(&mut machine, setup.len() as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let mut frame = [0; 64];
+        frame[..8].copy_from_slice(&[1, 4, 1, 0, 0, 0, 0, 0xfe]);
+        frame[45] = 0x6d;
+        frame[63] = 9;
+        for (index, byte) in frame.into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(0x001f_ffe0 + index as u32), byte)
+                .unwrap();
+        }
+        assert!(machine.set_controller(ControllerState {
+            buttons: 0x1234,
+            x: -28,
+            y: 98,
+        }));
+        let snapshot = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            assert_eq!(
+                machine
+                    .run(RunRequest {
+                        stop_at: Some(VirtualAddress(
+                            IPL3_ENTRY.0 + (setup.len() + readback.len()) as u64 * 4
+                        )),
+                        instruction_budget: 1024,
+                        event_at: None,
+                    })
+                    .exit,
+                ExecutionExit::ReachedPc
+            );
+            let cpu = machine.observe_cpu();
+            for (register, value) in [
+                (16, 0x3344),
+                (17, 0x1122),
+                (18, 0x1122),
+                (19, 0x3344),
+                (21, 0x3344),
+                (22, 0x5566),
+                (23, 0x8037_1240),
+            ] {
+                assert_eq!(cpu.register(register), Some(value), "r{register}");
+            }
+            assert_eq!(
+                machine.audio_samples().unwrap().samples,
+                [[0, 0x1122], [0, 0]]
+            );
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(0x001f_ffe3), 4),
+                Some(&[0x12, 0x34, 228, 98][..])
+            );
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(0x0020_000d), 1),
+                Some(&[0x6d][..])
+            );
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(0x0020_001f), 1),
+                Some(&[0][..])
+            );
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+            machine.restore(&snapshot);
+        }
+    }
+
+    #[test]
+    fn cold_linked_cache_hits_survive_chip_remapping() {
+        let program = [
+            0x3c08_a000, // t0 = uncached logical ID 0
+            0x3c09_8000, // t1 = cached logical ID 0
+            0x3402_1357,
+            0xad02_0080, // initial value in chip 0
+            0x8d23_0080, // fill a cached line
+            0x3c0a_a3f0, // t2 = chip ID 0 register bank
+            0x3c0b_1000, // t3 = encoded ID 4
+            0xad4b_0004, // move chip ID 0 to ID 4
+            0x8d24_0080, // the cached value is still a hit
+            0xc125_0080, // LL hits the same line
+            0x3406_2468,
+            0xe126_0080, // SC updates that line
+            0x8d27_0080, // observe the conditional store
+            0xd12b_0080, // LLD sees the word and the adjacent zero word
+            0x356b_abcd,
+            0xf12b_0080, // SCD updates the same cached doubleword
+            0xdd29_0080,
+            0x8d02_0080, // uncached old chip ID is no longer selected
+        ];
+        let mut machine = handoff_with_probe(&program);
+        prepare_probe_rdram(&mut machine);
+        assert_eq!(run_probe(&mut machine, 9).retired, 9);
+        assert_eq!(machine.observe_cpu().register(4), Some(0x1357));
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x0040_0080), 4),
+            Some(&[0, 0, 0x13, 0x57][..])
+        );
+        let snapshot = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            assert_eq!(
+                run_probe(&mut machine, 9),
+                RunReport {
+                    exit: ExecutionExit::UnsupportedAddress {
+                        address: VirtualAddress(0xffff_ffff_a000_0080),
+                        access: Access::Load,
+                    },
+                    retired: 8,
+                }
+            );
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(5), Some(0x1357));
+            assert_eq!(cpu.register(6), Some(1));
+            assert_eq!(cpu.register(7), Some(0x2468));
+            assert_eq!(cpu.register(11), Some(1));
+            assert_eq!(cpu.register(9), Some(0x2468_0000_abcd));
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+            machine.restore(&snapshot);
+        }
+    }
+
+    #[test]
+    fn cold_current_changes_bus_reads_without_changing_stored_chip_data() {
+        let program = [
+            0x3c08_a3f0, // t0 = chip 0 register bank
+            0x3c09_a000, // t1 = chip 0 data
+            0x3c0a_a020, // t2 = chip 2 data
+            0x3c0b_a430, // t3 = MI_MODE
+            0x3c02_abcd,
+            0x3442_53e7,
+            0xad22_0080, // store identical data to both chips
+            0xad42_0080,
+            0x3c0c_02c0,
+            0x358c_c0c0, // DeviceEnable and manual CCI=0
+            0xad0c_000c, // weak current at chip 0 only
+            0x9d30_0080, // s0 reads no set bits from the weak chip
+            0x9d51_0080, // s1 reads unchanged data from chip 2
+            0x3c0d_8000, // cached alias of chip 0
+            0x9db2_0080, // s2 fills the cache from the weak response
+            0x340c_2000, // MI_MODE Set Upper
+            0xad6c_0000,
+            0x9d13_000c, // s3 = manual Mode readback
+            0x3c0c_8200, // DeviceEnable and automatic CCI=63
+            0xad0c_000c,
+            0x9d14_000c, // s4 = automatic Mode readback
+            0x340c_1000, // MI_MODE Clear Upper
+            0xad6c_0000,
+            0x9d35_0080, // s5 sees the original word at stable current
+            0x9db6_0080, // s6 sees the earlier weak cached response
+            0x3c0c_02c0,
+            0x358c_8000, // DeviceEnable and manual CCI=11
+            0xad0c_000c,
+            0x9d30_0080, // independently sampled intermediate reads
+            0x9d31_0080,
+            0x9d32_0080,
+        ];
+        let mut machine = handoff_with_probe(&program);
+        let low = run_probe(&mut machine, 15);
+        assert_eq!(low.exit, ExecutionExit::BudgetExhausted);
+        assert_eq!(low.retired, 15);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(16), Some(0));
+        assert_eq!(cpu.register(17), Some(0xabcd_53e7));
+        assert_eq!(cpu.register(18), Some(0));
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x80)),
+            Some(0xabcd_53e7)
+        );
+        let snapshot = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            let result = run_probe(&mut machine, 16);
+            assert_eq!(result.exit, ExecutionExit::BudgetExhausted);
+            assert_eq!(result.retired, 16);
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(19), Some(0xc200_0000));
+            assert_eq!(cpu.register(20), Some(0x42c0_c0c0));
+            assert_eq!(cpu.register(21), Some(0xabcd_53e7));
+            assert_eq!(cpu.register(22), Some(0));
+            let samples = [16, 17, 18].map(|register| cpu.register(register).unwrap());
+            assert!(samples.iter().all(|sample| sample & !0xabcd_53e7 == 0));
+            assert!(
+                samples
+                    .iter()
+                    .any(|&sample| sample != 0 && sample != 0xabcd_53e7)
+            );
+            assert!(samples.windows(2).any(|pair| pair[0] != pair[1]));
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+            machine.restore(&snapshot);
+        }
+    }
+
+    #[test]
+    fn authenticated_ipl3_loads_and_executes_a_cartridge_payload() {
+        // Libdragon's compatibility IPL3 copies the flat binary at ROM
+        // $1000 to the header entry, with length from header offset $10.
+        // Neither this header field nor the payload changes authenticated IPL3.
+        let mut image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        let payload: Vec<_> = [
+            0x3c08_a000u32, // lui t0, $a000
+            0x2402_2468,    // addiu v0, zero, $2468
+            0xad02_2000,    // sw v0, $2000(t0)
+            0,
+        ]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect();
+        image[0x10..0x14].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+        image.extend_from_slice(&payload);
+        let mut machine =
+            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(image).unwrap()).unwrap();
+        // The copied stage has completed PI DMA and is about to write MI_INTR.
+        let result = machine.run(RunRequest {
+            stop_at: Some(VirtualAddress(0xffff_ffff_803f_ffc4)),
+            instruction_budget: 2_000_000,
+            event_at: None,
+        });
+        assert_eq!(result.exit, ExecutionExit::ReachedPc);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x400), payload.len()),
+            Some(payload.as_slice())
+        );
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x318)),
+            Some(4 * 1024 * 1024)
+        );
+        let checkpoint = machine.observe_cpu();
+        let snapshot = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            machine.restore(&snapshot);
+            assert_eq!(machine.observe_cpu(), checkpoint);
+            assert_eq!(machine.observe_word(PhysicalAddress(0x2000)), Some(0));
+            let result = machine.run(RunRequest {
+                stop_at: Some(VirtualAddress(0xffff_ffff_8000_040c)),
+                instruction_budget: 2_000_000,
+                event_at: None,
+            });
+            assert_eq!(result.exit, ExecutionExit::ReachedPc);
+            assert!(result.retired > 0);
+            assert_eq!(machine.observe_word(PhysicalAddress(0x2000)), Some(0x2468));
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+        }
+    }
+
+    #[test]
+    fn cold_cartridge_cpu_advances_the_rsp_at_the_nominal_clock_after_release() {
+        // RSP clock is 62.5 MHz and CPU PClock is 93.75 MHz. With one
+        // nominal PClock per reference CPU retirement, ticks land at
+        // retirements 2 and 3 of every group of three. The CPU word access
+        // sees state before the devices advance for that retirement.
+        let program = [
+            0x3c08_a404, // t0 = SP_STATUS
+            0x3c09_a400, // t1 = SP DMEM
+            0x3c0a_a408, // t2 = SP_PC
+            0x240b_0101, // enable BREAK IRQ and release HALT
+            0xad0b_0010, // CPU #5, RSP ADDIU at this boundary
+            0x8d04_0010, // CPU #6, read running status, then RSP stores
+            0x8d05_0010, // CPU #7, read running status, no RSP tick
+            0x8d06_0010, // CPU #8, read running status, then RSP BREAK
+            0x8d07_0010, // CPU #9, read HALT | BROKE | INTR_BREAK
+            0x8d28_0000, // resulting SP DMEM word, only accessible after HALT
+            0x8d49_0000, // resulting SP PC
+            0x3c0b_a430,
+            0x8d6c_0008, // MI SP pending
+        ];
+        let mut machine = cpu_rsp_probe(&program, &[0x2401_0055, 0xac01_0000, 0x0000_000d]);
+        assert_eq!(
+            run_probe(&mut machine, 7),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 7
+            }
+        );
+        let snapshot = machine.snapshot();
+        let mut terminal = None;
+        for _ in 0..2 {
+            let retired = (program.len() - 7) as u64;
+            assert_eq!(
+                run_probe(&mut machine, retired),
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired
+                }
+            );
+            let cpu = machine.observe_cpu();
+            for (reg, value) in [
+                (4, 0x40),
+                (5, 0x40),
+                (6, 0x40),
+                (7, 0x43),
+                (8, 0x55),
+                (9, 12),
+                (12, 1),
+            ] {
+                assert_eq!(cpu.register(reg), Some(value), "r{reg}");
+            }
+            let end = machine.state_digest();
+            assert_eq!(*terminal.get_or_insert(end), end);
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+        }
+    }
+
+    #[test]
+    fn unsupported_rsp_tick_retries_without_retiring_the_cpu_again() {
+        let program = [
+            0x3c08_a404, // t0 = SP_STATUS
+            0x2409_0001, // clear HALT
+            0xad09_0010, // CPU #3, RSP ADDIU at this boundary
+            0,
+            0x2404_1234, // CPU #5, next RSP instruction is unsupported
+            0x2404_5678, // must wait for the pending RSP tick
+        ];
+        let mut machine = cpu_rsp_probe(&program, &[0x2401_0055, 0xffff_ffff]);
+        assert_eq!(
+            run_probe(&mut machine, 4).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let next_pc = VirtualAddress(0xffff_ffff_a000_0014);
+        let exit = ExecutionExit::RspUnsupportedInstruction {
+            pc: 4,
+            word: 0xffff_ffff,
+        };
+        assert_eq!(
+            machine.run(RunRequest {
+                stop_at: Some(next_pc),
+                instruction_budget: 1,
+                event_at: None,
+            }),
+            RunReport { exit, retired: 1 }
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, next_pc);
+        assert_eq!(cpu.time.retired(), 5);
+        assert_eq!(cpu.register(4), Some(0x1234));
+        let snapshot = machine.snapshot();
+        let digest = machine.state_digest();
+        let mut restored = Machine::new(VirtualAddress(0));
+        restored.restore(&snapshot);
+        for machine in [&mut machine, &mut restored] {
+            assert_eq!(machine.run_rsp(1), None);
+            assert_eq!(
+                run_probe(machine, 0),
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: 0
+                }
+            );
+            assert_eq!(run_probe(machine, 1), RunReport { exit, retired: 0 });
+            assert_eq!(machine.observe_cpu(), cpu);
+            assert_eq!(machine.state_digest(), digest);
+        }
+    }
+
+    fn cpu_rsp_probe(cpu_program: &[u32], rsp_program: &[u32]) -> Machine {
+        // Run the CPU from uncached RDRAM so it can continue while the RSP
+        // owns local memory, using the cartridge handoff device state.
+        let mut machine = handoff_with_probe(&[]);
+        machine.cpu.pc = VirtualAddress(0xffff_ffff_a000_0000);
+        for (i, &word) in cpu_program.iter().enumerate() {
+            machine.ram[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        let rsp = machine.rsp.as_mut().unwrap();
+        for (i, &word) in rsp_program.iter().enumerate() {
+            assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + i as u32 * 4), word));
+        }
+        machine
+    }
+
+    fn install_probe(machine: &mut Machine, program: &[u32]) {
+        prepare_probe_rdram(machine);
+        write_dmem_probe(machine, program);
+    }
+
+    fn prepare_chip_register_bus(ri: &mut crate::ri::RdramInterface) {
+        for (offset, word) in [(4, 0x40), (8, 0), (12, 0x14), (0, 0x0e)] {
+            assert!(ri.write_word(PhysicalAddress(0x0470_0000 + offset), word));
+        }
+        assert!(ri.write_broadcast_delay(PhysicalAddress(0x03f8_0008), 0x1808_2838, Some(16)));
+    }
+
+    fn prepare_probe_rdram(machine: &mut Machine) {
+        if machine
+            .rdram_map()
+            .covers(0, Machine::BASE_RDRAM_BYTES as u32)
+        {
+            return;
+        }
+        // The synthetic CPU and device probes skip chip discovery. Set
+        // up the normal digital two-chip layout before accessing RAM.
+        let ri = machine.ri.as_mut().unwrap();
+        prepare_chip_register_bus(ri);
+        for (address, word) in [
+            (0x03f0_0004, 0x1000_0000), // first disabled chip moves to ID 4
+            (0x03f0_100c, 0x4600_0000), // enable ID 4
+            (0x03f0_0004, 0x0800_0000), // remaining chip moves to ID 2
+            (0x03f0_080c, 0x4600_0000), // enable ID 2
+            (0x03f0_1004, 0),           // first chip moves to ID 0
+        ] {
+            assert!(ri.write_chip_word(PhysicalAddress(address), word));
+        }
+    }
+
+    fn write_dmem_probe(machine: &mut Machine, program: &[u32]) {
+        // Exercise the authenticated handoff's device state with an authored
+        // guest probe independent of the remaining libdragon IPL3 code.
+        let rsp = machine.rsp.as_mut().unwrap();
+        for (index, &word) in program.iter().enumerate() {
+            assert!(
+                rsp.write_local_word(PhysicalAddress(IPL3_DMEM_START + 4 * index as u32), word)
+            );
+        }
+    }
+
+    fn run_probe(machine: &mut Machine, budget: u64) -> RunReport {
+        machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: budget,
+            event_at: None,
+        })
+    }
+
+    fn save_fixture(code: u8) -> Vec<u8> {
+        let mut rom = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        rom[0x3c..0x3e].copy_from_slice(b"ED");
+        rom[0x3e] = b'P';
+        rom[0x3f] = code << 4;
+        rom
+    }
+
+    fn run_sram_transfer(machine: &mut Machine, cart_address: u32, length_store: u32) {
+        let probe = [
+            0x3c08_a460,                           // lui t0, $a460 (PI)
+            0x3409_0200,                           // ori t1, zero, $200
+            0xad09_0000,                           // sw t1, PI_DRAM_ADDR
+            0x3c09_0000 | (cart_address >> 16),    // lui t1, SRAM address upper
+            0x3529_0000 | (cart_address & 0xffff), // ori t1, SRAM address lower
+            0xad09_0004,                           // sw t1, PI_CART_ADDR
+            0x3409_0007,                           // ori t1, zero, 7 (transfer eight bytes)
+            length_store,
+            0x8d0a_0010, // lw t2, PI_STATUS
+            0x314a_0001, // andi t2, t2, DMA_BUSY
+            0x1540_fffd, // bne t2, zero, poll
+            0,
+        ];
+        install_probe(machine, &probe);
+        let report = machine.run(RunRequest {
+            stop_at: Some(VirtualAddress(IPL3_ENTRY.0 + probe.len() as u64 * 4)),
+            instruction_budget: 512,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc);
+    }
+
+    #[test]
+    fn cold_sram_restart_recovers_bytes_written_by_the_guest() {
+        let rom = save_fixture(3);
+        let image = CartridgeImage::from_bytes(rom.clone()).unwrap();
+        let mut first = Machine::start_cartridge_ipl3(image).unwrap();
+        prepare_probe_rdram(&mut first);
+        let data = [0xde, 0xad, 0xbe, 0xef, 0x08, 0x17, 0x00, 0xff];
+        for (index, byte) in data.into_iter().enumerate() {
+            first
+                .record_test_write(PhysicalAddress(0x200 + index as u32), byte)
+                .unwrap();
+        }
+        run_sram_transfer(&mut first, 0x0800_0000, 0xad09_0008); // sw t1, PI_RD_LEN
+        let committed = first.cartridge_sram().unwrap();
+        assert_eq!(committed[..8], data);
+
+        let image = CartridgeImage::from_bytes(rom).unwrap();
+        let mut restarted =
+            Machine::start_cartridge_ipl3_with_save(image, Box::new(*committed)).unwrap();
+        assert_eq!(restarted.observe_cpu().register(20), Some(0)); // PAL
+        run_sram_transfer(&mut restarted, 0x0800_0000, 0xad09_000c); // sw t1, PI_WR_LEN
+        assert_eq!(
+            restarted.observe_bytes(PhysicalAddress(0x200), 8),
+            Some(&data[..])
+        );
+    }
+
+    #[test]
+    fn cold_linear_sram_import_supplies_the_last_guest_readable_doubleword() {
+        let mut rom = save_fixture(6);
+        for chunk in rom.as_chunks_mut::<2>().0 {
+            chunk.reverse();
+        }
+        let data = [0x10, 0x87, 0x25, 0x4b, 0xc8, 0xde, 0x36, 0x9a];
+        let mut contents = vec![0x6c; 128 * 1024];
+        contents[0x1fff8..].copy_from_slice(&data);
+        let mut machine = Machine::start_cartridge_ipl3_with_save(
+            CartridgeImage::from_bytes(rom).unwrap(),
+            contents.into_boxed_slice(),
+        )
+        .unwrap();
+        assert_eq!(machine.observe_cpu().register(20), Some(0)); // PAL
+        assert!(machine.cartridge_sram().is_none());
+        run_sram_transfer(&mut machine, 0x0801_fff8, 0xad09_000c);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x200), 8),
+            Some(data.as_slice())
+        );
+    }
+
+    #[test]
+    fn cold_save_import_uses_each_declared_capacity_and_preserves_raw_byte_order() {
+        for (code, bytes, dump_unit) in [(1, 512, 2), (2, 2048, 4), (5, 128 * 1024, 4)] {
+            let mut rom = save_fixture(code);
+            for unit in rom.chunks_exact_mut(dump_unit) {
+                unit.reverse();
+            }
+            let erased =
+                Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom.clone()).unwrap())
+                    .unwrap();
+            let explicit_erased = Machine::start_cartridge_ipl3_with_save(
+                CartridgeImage::from_bytes(rom.clone()).unwrap(),
+                vec![0xff; bytes].into_boxed_slice(),
+            )
+            .unwrap();
+            assert_eq!(erased.state_digest(), explicit_erased.state_digest());
+
+            let mut data = vec![0x35; bytes].into_boxed_slice();
+            data[..4].copy_from_slice(&[0x11, 0x22, 0xf0, 0xbe]);
+            data[bytes - 1] = 0x7f;
+            let imported = Machine::start_cartridge_ipl3_with_save(
+                CartridgeImage::from_bytes(rom).unwrap(),
+                data.clone(),
+            )
+            .unwrap();
+            let observed = if code == 5 {
+                imported.cartridge_flashram().unwrap().as_slice()
+            } else {
+                assert_eq!(imported.cartridge_eeprom().is_some(), code == 1);
+                imported.cartridge_eeprom_bytes().unwrap()
+            };
+            assert_eq!(observed, data.as_ref());
+            assert_ne!(imported.state_digest(), erased.state_digest());
+        }
+    }
+
+    #[test]
+    fn cold_save_import_rejects_undeclared_or_wrong_size_saves_and_authenticates_ipl3() {
+        for code in [0, 7] {
+            let image = CartridgeImage::from_bytes(save_fixture(code)).unwrap();
+            assert!(matches!(
+                Machine::start_cartridge_ipl3_with_save(image, vec![0; 512].into_boxed_slice()),
+                Err(Ipl3BootError::SaveNotDeclared)
+            ));
+        }
+        for (code, capacity) in [(2, 2048), (4, 96 * 1024), (6, 128 * 1024)] {
+            let image = CartridgeImage::from_bytes(save_fixture(code)).unwrap();
+            assert!(matches!(
+                Machine::start_cartridge_ipl3_with_save(image, vec![0; 512].into_boxed_slice()),
+                Err(Ipl3BootError::SaveSizeMismatch { expected, actual: 512 }) if expected == capacity
+            ));
+        }
+
+        let mut rom = save_fixture(1);
+        rom[0x40] ^= 1;
+        let image = CartridgeImage::from_bytes(rom).unwrap();
+        assert!(matches!(
+            Machine::start_cartridge_ipl3_with_save(image, vec![0; 512].into_boxed_slice()),
+            Err(Ipl3BootError::ChecksumMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn pal_handoff_uses_the_pal_audio_clock() {
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let mut machine =
+            Machine::start_pal_7101_ipl3(CartridgeImage::from_bytes(image.to_vec()).unwrap())
+                .unwrap();
+        install_probe(
+            &mut machine,
+            &[
+                0x3c08_a450, // lui t0, $a450 (AI)
+                0x3c09_a000, // lui t1, $a000 (uncached RAM)
+                0x3c0a_1234, // lui t2, $1234
+                0x354a_abcd, // ori t2, t2, $abcd
+                0xad2a_0200, // sw t2, $200(t1), first stereo frame
+                0x340b_044f, // ori t3, zero, 1103
+                0xad0b_0010, // sw t3, AI_DACRATE
+                0x340b_000f, // ori t3, zero, 15
+                0xad0b_0014, // sw t3, AI_BITRATE
+                0x340b_0001, // ori t3, zero, 1
+                0xad0b_0008, // sw t3, AI_CONTROL
+                0x340b_0200, // ori t3, zero, $200
+                0xad0b_0000, // sw t3, AI_DRAM_ADDR
+                0x340b_0008, // ori t3, zero, 8
+                0xad0b_0004, // sw t3, AI_LEN
+                0x340b_0001, // ori t3, zero, 1
+                0xad0b_0008, // sw t3, AI_CONTROL again while busy
+                0x1000_ffff, // beq zero, zero, .
+                0,
+            ],
+        );
+        // Ceil(1104 * 93,750,000 / 49,656,530) = 2085.
+        assert_eq!(
+            run_probe(&mut machine, 15 + 2084),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 15 + 2084
+            }
+        );
+        assert!(machine.audio_samples().is_none());
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        let audio = machine.audio_samples().unwrap();
+        assert_eq!(
+            (audio.clock_hz, audio.clocks_per_sample),
+            (49_656_530, 1104)
+        );
+        assert_eq!(audio.samples, [[0x1234, -21555]]);
+    }
+
+    #[test]
+    fn cold_pif_control_word_accepts_libultra_style_boot_termination() {
+        // The pinned SM5 boot model clears the post-checksum command, and
+        // libultra reads the last word, sets bit 3 and writes it back.
+        let mut machine = handoff_with_probe(&[
+            0x3c08_bfc0, // lui t0, $bfc0, PIF
+            0x3c09_a480, // lui t1, $a480, SI
+            0x8d02_07fc, // lw v0, PIF RAM last word
+            0x344a_0008, // ori t2, v0, 8
+            0xad0a_07fc, // sw t2, PIF RAM last word
+            0x8d23_0018, // lw v1, SI_STATUS while write pending
+            0x8d04_07fc, // lw a0, PIF control cleared on completion
+            0x8d25_0018, // lw a1, SI_STATUS with the completed interrupt
+            0xad0a_07fc, // sw t2, second termination command in running mode
+        ]);
+        assert_eq!(
+            run_probe(&mut machine, 5),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 5
+            }
+        );
+        assert_eq!(machine.observe_cpu().register(2), Some(0));
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+        for candidate in [&mut machine, &mut replay] {
+            assert_eq!(run_probe(candidate, 3).retired, 3);
+            let cpu = candidate.observe_cpu();
+            assert_eq!(cpu.register(3), Some(3));
+            assert_eq!(cpu.register(4), Some(0));
+            assert_eq!(cpu.register(5), Some(0x1000));
+            let before = candidate.state_digest();
+            assert_eq!(
+                run_probe(candidate, 1),
+                RunReport {
+                    exit: ExecutionExit::UnsupportedAddress {
+                        address: VirtualAddress(0xffff_ffff_bfc0_07fc),
+                        access: Access::Store,
+                    },
+                    retired: 0,
+                }
+            );
+            assert_eq!(candidate.state_digest(), before);
+        }
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+
+    fn write_joybus_frame(machine: &mut Machine, frame: [u8; 64]) {
+        for (offset, byte) in frame.into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(0x200 + offset as u32), byte)
+                .unwrap();
+        }
+    }
+
+    fn us_sm64_save_header() -> Vec<u8> {
+        // Reuse the redistribution-safe IPL3 and configure only the
+        // factual identifying fields from the North American revision.
+        let mut rom = save_fixture(0);
+        rom[0x10..0x18].copy_from_slice(&[0x63, 0x5a, 0x2b, 0xff, 0x8b, 0x02, 0x23, 0x26]);
+        rom[0x3b..0x40].copy_from_slice(b"NSME\0");
+        rom
+    }
+
+    #[test]
+    fn us_sm64_header_selects_eeprom_for_an_authenticated_guest_block_read() {
+        let mut rom = us_sm64_save_header();
+        for chunk in rom.as_chunks_mut::<2>().0 {
+            chunk.reverse();
+        }
+        let erased =
+            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom.clone()).unwrap())
+                .unwrap();
+        assert_eq!(erased.cartridge_eeprom(), Some(&[0xff; 512]));
+        let data = [0x64, 0x85, 0x37, 0xc8, 0x3e, 0xa9, 0x01, 0xed];
+        let mut contents = Box::new([0x6c; 512]);
+        contents[504..].copy_from_slice(&data);
+        let mut machine = Machine::start_cartridge_ipl3_with_save(
+            CartridgeImage::from_bytes(rom).unwrap(),
+            contents,
+        )
+        .unwrap();
+        assert_eq!(machine.observe_cpu().register(20), Some(1)); // NTSC
+        install_probe(&mut machine, &BOOT_JOYBUS_EXCHANGE);
+        let mut frame = [0; 64];
+        // Four channel skips, EEPROM block read in channel 4, end marker.
+        frame[4..8].copy_from_slice(&[2, 8, 4, 63]);
+        frame[16] = 0xfe;
+        frame[63] = 9;
+        write_joybus_frame(&mut machine, frame);
+        assert_eq!(run_probe(&mut machine, 14).retired, 14);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x288), 8),
+            Some(data.as_slice())
+        );
+        assert_eq!(machine.last_controller_sample(), None);
+    }
+
+    #[test]
+    fn retail_save_metadata_requires_the_selected_header_fields() {
+        for offset in [0x10, 0x14, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f] {
+            let mut rom = us_sm64_save_header();
+            rom[offset] ^= 1;
+            let machine =
+                Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom.clone()).unwrap())
+                    .unwrap();
+            assert!(
+                machine.cartridge_eeprom_bytes().is_none(),
+                "offset {offset:x}"
+            );
+            assert!(matches!(
+                Machine::start_cartridge_ipl3_with_save(
+                    CartridgeImage::from_bytes(rom).unwrap(),
+                    Box::new([0; 512])
+                ),
+                Err(Ipl3BootError::SaveNotDeclared)
+            ));
+        }
+        let mut rom = us_sm64_save_header();
+        rom[0x3c..0x3e].copy_from_slice(b"ED");
+        rom[0x3f] = 0x20;
+        let machine =
+            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+        assert_eq!(
+            machine.cartridge_eeprom_bytes().map(<[u8]>::len),
+            Some(2048)
+        );
+    }
+
+    #[test]
+    fn cold_pif_dma_can_prepare_joybus_as_it_terminates_boot() {
+        let mut machine = handoff_with_probe(&BOOT_JOYBUS_EXCHANGE);
+        let mut frame = [0; 64];
+        frame[..8].copy_from_slice(&[1, 4, 1, 0, 0, 0, 0, 0xfe]);
+        frame[63] = 9; // prepare Joybus and terminate boot
+        write_joybus_frame(&mut machine, frame);
+        assert!(machine.set_controller(ControllerState {
+            buttons: 0x1234,
+            x: -28,
+            y: 98
+        }));
+        assert_eq!(run_probe(&mut machine, 9).retired, 9);
+        assert_eq!(machine.observe_cpu().register(2), Some(0));
+        assert_eq!(machine.last_controller_sample(), None);
+        assert_eq!(run_probe(&mut machine, 5).retired, 5);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x283), 4),
+            Some(&[0x12, 0x34, 228, 98][..])
+        );
+        assert_eq!(
+            machine.last_controller_sample(),
+            Some(crate::GuestTime::from_retired(12))
+        );
+    }
+
+    #[test]
+    fn ipl3_boot_configures_cpu_and_pi_from_the_documented_handoff() {
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let mut machine =
+            Machine::start_ntsc_6102_ipl3(CartridgeImage::from_bytes(image.to_vec()).unwrap())
+                .unwrap();
+        let cop0 = machine.cop0.unwrap();
+        assert_eq!(
+            cop0.read_word(12, machine.cpu.time, false),
+            Some(0x3400_0000)
+        );
+        assert_eq!(
+            cop0.read_word(16, machine.cpu.time, false),
+            Some(0x7006_e463)
+        );
+        let rsp = machine.rsp.as_ref().unwrap();
+        for (address, word) in [
+            (0x0400_003c, 0),
+            (0x0400_0040, 0x3044_d236),
+            (0x0400_0ffc, 0x6560_86b9),
+            (0x0400_1000, 0),
+        ] {
+            assert_eq!(rsp.read_local_word(PhysicalAddress(address)), Some(word));
+        }
+        let pi = machine.pi.unwrap();
+        for (offset, value) in [(0x14, 0x40), (0x18, 0x12), (0x1c, 7), (0x20, 3)] {
+            assert_eq!(
+                pi.read_word(PhysicalAddress(0x0460_0000 + offset)),
+                Some(value)
+            );
+        }
+
+        let before_load = machine.run(crate::RunRequest {
+            stop_at: Some(VirtualAddress(0xffff_ffff_a400_0628)),
+            instruction_budget: 4000,
+            event_at: None,
+        });
+        assert_eq!(before_load.exit, crate::ExecutionExit::ReachedPc);
+        let ri = machine.ri.unwrap();
+        // libdragon's cold path sets AutoCC before the RAC load command.
+        assert_eq!(ri.read_word(PhysicalAddress(0x0470_0004)), Some(0x40));
+        assert_eq!(ri.read_word(PhysicalAddress(0x0470_000c)), Some(0));
+    }
+}

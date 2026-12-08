@@ -196,7 +196,21 @@ fn translation_checks_asid_and_page_permissions_before_bus_access() {
             Access::Store,
             Some(TlbFault::Modification),
         ),
-        (0xde, 0x31, 0x8ca2_0000, Access::Load, None), // C=3 cached
+        (
+            0xdc,
+            0x31,
+            0xbcb5_0000,
+            Access::Load,
+            Some(TlbFault::Invalid),
+        ), // CACHE on an invalid page
+        (
+            0xda,
+            0x31,
+            0xaca0_0000,
+            Access::Store,
+            Some(TlbFault::Modification),
+        ), // cached read-only
+        (0x11e, 0x31, 0x8ca2_0000, Access::Load, None), // Cached PFN 4 beyond RAM
     ] {
         let mut program = Vec::new();
         write_pair(&mut program, 31, 0, 0x0040_2031, 0x96, lo1);
@@ -261,9 +275,127 @@ fn global_large_page_selects_the_odd_pfn_and_ignores_its_offset_bits() {
 }
 
 #[test]
+fn tlb_install_takes_the_high_bit_of_each_mask_pair_and_retains_raw_staging() {
+    // Pinned nemu64-test TLBWriteReadPageMask and TLBWriteReadBackEntry.
+    for (raw, installed, vpn) in [
+        (0x0000_2000, 0x0000_0000, 0x01ff_e031),
+        (0x0000_4000, 0x0000_6000, 0x01ff_8031),
+        (0x0000_e000, 0x0000_6000, 0x01ff_8031),
+        (0x0001_c000, 0x0001_e000, 0x01fe_0031),
+        (0x017f_c000, 0x01ff_e000, 0x0000_0031),
+    ] {
+        let mut program = Vec::new();
+        write_pair(&mut program, 6, raw, 0x01ff_e031, 0x96, 0xd6);
+        program.extend([
+            mfc0(2, PAGE_MASK),
+            TLBR,
+            0,
+            0,
+            mfc0(3, PAGE_MASK),
+            mfc0(4, ENTRY_HI),
+        ]);
+        let mut machine = load(&program, &[]);
+        let retired = program.len() as u64;
+        assert_eq!(
+            run(&mut machine, Some(ENTRY + 4 * retired), retired),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired,
+            }
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(2), Some(u64::from(raw)));
+        assert_eq!(cpu.register(3), Some(installed), "raw PageMask {raw:#x}");
+        assert_eq!(cpu.register(4), Some(vpn), "raw PageMask {raw:#x}");
+    }
+}
+
+#[test]
+fn paired_mask_normalization_applies_to_indexed_and_random_translation() {
+    for operation in [TLBWI, TLBWR] {
+        let mut program = Vec::new();
+        mtc0(&mut program, WIRED, 31); // only slot 31 is eligible for TLBWR
+        let index = if operation == TLBWI { 9 } else { 31 };
+        // Both PFNs normalize to physical zero. Only the odd entry is writable.
+        write_pair(&mut program, 9, 0x4000, 0x0040_6031, 0x52, 0xd6);
+        let install = program.len() - 3;
+        program[install] = operation;
+        program.extend([
+            TLBP,
+            0,
+            0,
+            mfc0(6, INDEX),
+            0x3c04_0040,
+            0x3484_2000,
+            0x0080_0008, // jump through the normalized even 16 KiB page
+            0,
+        ]);
+        let mut machine = load(
+            &program,
+            &[
+                0x3c05_0040,
+                0x34a5_5020, // odd page with physical offset 0x1020
+                0x8ca2_0000,
+                0xaca2_0004,
+                0xac82_0004, // store through the read-only even entry
+            ],
+        );
+        for (offset, byte) in [0x42, 0x1a, 0x75, 0xb6].into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(0x1020 + offset as u32), byte)
+                .unwrap();
+        }
+        let before = install as u64;
+        assert_eq!(
+            run(&mut machine, Some(ENTRY + 4 * before), before),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: before
+            }
+        );
+        let boundary = machine.snapshot();
+        let remaining = program.len() as u64 - before + 4;
+        let mut final_digest = None;
+        for _ in 0..2 {
+            machine.restore(&boundary);
+            assert_eq!(
+                run(&mut machine, Some(EVEN + 16), remaining),
+                RunReport {
+                    exit: ExecutionExit::ReachedPc,
+                    retired: remaining
+                }
+            );
+            assert_eq!(machine.observe_cpu().register(6), Some(index));
+            assert_eq!(machine.observe_cpu().register(2), Some(0x421a_75b6));
+            assert_eq!(
+                machine.observe_word(PhysicalAddress(0x1024)),
+                Some(0x421a_75b6)
+            );
+            assert_eq!(
+                run(&mut machine, None, 1),
+                RunReport {
+                    exit: ExecutionExit::TlbFaultDelivered {
+                        address: VirtualAddress(EVEN + 4),
+                        access: Access::Store,
+                        fault: TlbFault::Modification,
+                    },
+                    retired: 0,
+                }
+            );
+            assert_eq!(
+                machine.observe_word(PhysicalAddress(0x2004)),
+                Some(0x34a5_5020)
+            );
+            let digest = machine.state_digest();
+            assert_eq!(*final_digest.get_or_insert(digest), digest);
+        }
+    }
+}
+
+#[test]
 fn uncovered_indexed_operations_preserve_staged_and_installed_state() {
     let mut invalid_mask = Vec::new();
-    write_pair(&mut invalid_mask, 0, 0x2000, 0x0040_2031, 0x96, 0xd6);
+    write_pair(&mut invalid_mask, 0, 0x10000, 0x0040_2031, 0x96, 0xd6);
     let mut duplicates = Vec::new();
     for index in [0, 1] {
         write_pair(&mut duplicates, index, 0, 0x0040_2031, 0x96, 0xd6);
@@ -441,4 +573,222 @@ fn random_write_uses_the_slot_above_wired_entries_and_the_indexed_install_masks(
     ] {
         assert_eq!(cpu.register(register), Some(value), "GPR {register}");
     }
+}
+
+#[test]
+fn mapped_aliases_keep_separate_dirty_lines_and_write_back_to_the_shared_physical_page() {
+    // Pinned nemu64-test CacheLineIndexPtagConflict maps two 4 KiB
+    // pages to one physical page. VA bit 12 selects distinct D-cache lines.
+    for (lo0, lo1) in [(0xde, 0xde), (0xc6, 0xfe)] {
+        let mut program = Vec::new();
+        write_pair(&mut program, 0, 0, 0x0040_2031, lo0, lo1);
+        program.extend([
+            0x3c05_0040, // lui a1, $0040
+            0x34a5_2000, // ori a1, a1, $2000 (first alias)
+            0x3c09_a000, // lui t1, $a000
+            0x3529_3000, // ori t1, t1, $3000 (backing physical page)
+            0x8ca2_0000, // lw v0, 0(a1)
+            0x8ca3_1000, // lw v1, $1000(a1)
+            0x3406_1234, // ori a2, zero, $1234
+            0xaca6_0000, // sw a2, 0(a1)
+            0x3407_5678, // ori a3, zero, $5678
+            0xaca7_1000, // sw a3, $1000(a1)
+        ]);
+        let first = program.len();
+        program.extend([
+            0xbcb5_0000, // cache Hit_Write_Back_Invalidate_D, 0(a1)
+            0x8d26_0000, // lw a2, 0(t1)
+            0xbcb5_1000, // cache Hit_Write_Back_Invalidate_D, $1000(a1)
+            0x8d27_0000, // lw a3, 0(t1)
+        ]);
+        let mut machine = load(&program, &[]);
+        assert_eq!(
+            run(&mut machine, None, first as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        assert_eq!(
+            machine.observe_cpu().register(2),
+            Some(0xffff_ffff_8142_5364)
+        );
+        assert_eq!(
+            machine.observe_cpu().register(3),
+            Some(0xffff_ffff_8142_5364)
+        );
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x3000)),
+            Some(0x8142_5364)
+        );
+        let snapshot = machine.snapshot();
+        let saved = machine.state_digest();
+        for _ in 0..2 {
+            assert_eq!(
+                run(&mut machine, None, 4).exit,
+                ExecutionExit::BudgetExhausted
+            );
+            assert_eq!(machine.observe_cpu().register(6), Some(0x1234));
+            assert_eq!(machine.observe_cpu().register(7), Some(0x5678));
+            assert_eq!(machine.observe_word(PhysicalAddress(0x3000)), Some(0x5678));
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.state_digest(), saved);
+        }
+    }
+}
+
+#[test]
+fn mapped_instruction_cache_keeps_an_uncached_patch_invisible_until_hit_invalidate() {
+    let mut program = Vec::new();
+    write_pair(&mut program, 0, 0, 0x0040_2031, 0x9e, 0xd6);
+    program.extend([
+        0x3c05_0040, // lui a1, $0040
+        0x34a5_2000, // ori a1, a1, $2000 (mapped stub)
+        0x3c09_a000, // lui t1, $a000
+        0x3529_2000, // ori t1, t1, $2000 (uncached alias)
+        0x00a0_f809, // jalr a1
+        0,
+        0x0040_1825, // or v1, v0, zero
+        0x3c0a_3402, // lui t2, $3402
+        0x354a_2222, // ori t2, t2, $2222
+        0xad2a_0000, // sw t2, 0(t1)
+        0x00a0_f809, // jalr a1
+        0,
+        0x0040_3025, // or a2, v0, zero
+        0xbcb0_0000, // cache Hit_Invalidate_I, 0(a1)
+        0x00a0_f809, // jalr a1
+        0,
+    ]);
+    let mut machine = load(&program, &[0x3402_1111, 0x03e0_0008, 0]);
+    let budget = (program.len() + 9) as u64;
+    assert_eq!(
+        run(&mut machine, None, budget),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: budget
+        }
+    );
+    assert_eq!(machine.observe_cpu().register(3), Some(0x1111));
+    assert_eq!(machine.observe_cpu().register(6), Some(0x1111));
+    assert_eq!(machine.observe_cpu().register(2), Some(0x2222));
+    assert_eq!(
+        machine.observe_word(PhysicalAddress(0x2000)),
+        Some(0x3402_2222)
+    );
+}
+
+#[test]
+fn linked_mapped_store_uses_the_target_line_and_sync_does_not_publish_it() {
+    // Pinned nemu64-test SCIgnoresLLAddr uses two cached TLB aliases of
+    // one physical page. SC targets a different line from the LL.
+    let mut program = Vec::new();
+    write_pair(&mut program, 0, 0, 0x0040_2031, 0xde, 0xde);
+    program.extend([
+        0x3c05_0040, // lui a1, $0040
+        0x34a5_2000, // ori a1, a1, $2000
+        0x3c09_a000, // lui t1, $a000
+        0x3529_3040, // ori t1, t1, $3040 (uncached SC destination)
+        0x8ca0_1040, // lw zero, $1040(a1) (prime the conditional line)
+        0xc0a2_0000, // ll v0, 0(a1)
+        0x3403_5678, // ori v1, zero, $5678
+        0xe0a3_1040, // sc v1, $1040(a1)
+        0x0000_000f, // sync (must not write back the line)
+        0x8d24_0000, // lw a0, 0(t1) (old RAM)
+        0x8ca6_1040, // lw a2, $1040(a1) (cached result)
+        0x4027_8800, // dmfc0 a3, LLAddr
+        0xbcb9_1040, // cache Hit_Write_Back_D, $1040(a1)
+        0x8d2a_0000, // lw t2, 0(t1) (new RAM)
+    ]);
+    let mut machine = load(&program, &[]);
+    let budget = program.len() as u64;
+    assert_eq!(
+        run(&mut machine, None, budget),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: budget
+        }
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0xffff_ffff_8142_5364));
+    assert_eq!(cpu.register(3), Some(1));
+    assert_eq!(cpu.register(4), Some(0));
+    assert_eq!(cpu.register(6), Some(0x5678));
+    assert_eq!(cpu.register(7), Some(0x300));
+    assert_eq!(cpu.register(10), Some(0x5678));
+    assert_eq!(
+        machine.observe_word(PhysicalAddress(0x3000)),
+        Some(0x8142_5364)
+    );
+}
+
+#[test]
+fn mapped_conditional_faults_take_priority_with_a_clear_link_bit() {
+    for (lo1, word, fault) in [
+        (0xda, 0xe0a2_0000, TlbFault::Modification), // cached read-only SC
+        (0xd8, 0xf0a2_0000, TlbFault::Invalid),      // cached invalid SCD
+    ] {
+        let mut program = Vec::new();
+        write_pair(&mut program, 0, 0, 0x0040_2031, 0xde, lo1);
+        program.extend([
+            0x3c05_0040, // lui a1, $0040
+            0x34a5_3000, // ori a1, a1, $3000
+            0x3402_1234, // ori v0, zero, $1234
+            word,
+        ]);
+        let mut machine = load(&program, &[]);
+        assert_eq!(
+            run(&mut machine, None, (program.len() - 1) as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::TlbFaultDelivered {
+                    address: VirtualAddress(ODD),
+                    access: Access::Store,
+                    fault
+                },
+                retired: 0
+            }
+        );
+        assert_eq!(machine.observe_cpu().register(2), Some(0x1234));
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x3000)),
+            Some(0x8142_5364)
+        );
+    }
+}
+
+#[test]
+fn icache_index_tag_operations_translate_without_requiring_write_permission() {
+    let mut program = Vec::new();
+    // The mapped page is cacheable and valid, with D clear. Index_Store_Tag
+    // operates on cache metadata, not as a store to the mapped RAM page.
+    write_pair(&mut program, 0, 0, 0x0040_2000, 0x0000_00da, 0);
+    mtc0(&mut program, 28, 0x280);
+    program.extend([
+        0x3c05_0040, // lui a1, $0040
+        0x34a5_2000, // ori a1, a1, $2000
+        0xbca8_0000, // cache Index_Store_Tag_I, 0(a1)
+        0xbca4_0000, // cache Index_Load_Tag_I, 0(a1)
+        0,
+        mfc0(2, 28),
+        0x3c05_0060, // lui a1, $0060, no TLB mapping
+        0xbca4_0000, // cache Index_Load_Tag_I, 0(a1)
+    ]);
+    let mut machine = load(&program, &[]);
+    assert_eq!(
+        run(&mut machine, None, program.len() as u64),
+        RunReport {
+            exit: ExecutionExit::TlbFaultDelivered {
+                address: VirtualAddress(0x0060_0000),
+                access: Access::Load,
+                fault: TlbFault::Miss,
+            },
+            retired: program.len() as u64 - 1,
+        }
+    );
+    assert_eq!(machine.observe_cpu().register(2), Some(0x280));
+    assert_eq!(
+        machine.observe_cpu().pc,
+        VirtualAddress(0xffff_ffff_8000_0000)
+    );
 }

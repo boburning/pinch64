@@ -120,3 +120,98 @@ fn cartridge_inspection_normalizes_dump_order_and_identifies_revision() {
     assert!(unknown.stdout.is_empty());
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("unrecognized cartridge signature"));
 }
+
+#[test]
+fn cartridge_boot_runs_the_normalized_libdragon_ipl3_to_the_requested_pc() {
+    let fixture = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-boot");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut previous = None;
+    for (name, unit) in [("image.z64", 1), ("image.v64", 2), ("image.n64", 4)] {
+        let mut dump = *fixture;
+        for bytes in dump.chunks_exact_mut(unit) {
+            bytes.reverse();
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, dump).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+            .args(["cartridge", "boot"])
+            .arg(&path)
+            .args([
+                "--instruction-budget",
+                "4000",
+                "--stop-at",
+                "0xffffffff_a40003b0",
+                "--format",
+                "json",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        assert_eq!(std::fs::read(&path).unwrap(), dump);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        // The pinned libdragon fixture enters SP DMEM and reaches its first
+        // SP_DMA_BUSY poll after the cold RI and MI callback initialization.
+        assert_eq!(report["pc"], "0xFFFFFFFFA40003B0");
+        assert_eq!(report["retired"], 2404);
+        assert_eq!(report["stop_reason"], "reached_pc");
+        assert_eq!(
+            report["cartridge_sha256"],
+            "f522db2e31a701f82597f399e76d55c9487760d015aff9d90176b463ae39a068"
+        );
+        assert_eq!(report["state_digest"].as_str().unwrap().len(), 64);
+        if let Some(expected) = previous.replace(report.clone()) {
+            assert_eq!(report, expected);
+        }
+    }
+}
+
+#[test]
+fn cartridge_boot_distinguishes_a_requested_stop_from_budget_and_rejects_bad_ipl3() {
+    let fixture = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-boot-bounds");
+    std::fs::create_dir_all(&dir).unwrap();
+    let image = dir.join("valid.z64");
+    std::fs::write(&image, fixture).unwrap();
+    let missing_budget = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .args(["cartridge", "boot"])
+        .arg(&image)
+        .output()
+        .unwrap();
+    assert_eq!(missing_budget.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing_budget.stderr).contains("--instruction-budget"));
+    for stop in [None, Some("0xFFFFFFFFA40003B0")] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pinch64"));
+        command.args(["cartridge", "boot"]).arg(&image).args([
+            "--instruction-budget",
+            "0",
+            "--format",
+            "json",
+        ]);
+        if let Some(pc) = stop {
+            command.args(["--stop-at", pc]);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(i32::from(stop.is_some())));
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["pc"], "0xFFFFFFFFA4000040");
+        assert_eq!(report["retired"], 0);
+        assert_eq!(report["stop_reason"], "budget_exhausted");
+    }
+
+    let mut bad = *fixture;
+    bad[0x40] ^= 1;
+    let invalid = dir.join("bad-ipl3.z64");
+    std::fs::write(&invalid, bad).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .args(["cartridge", "boot"])
+        .arg(&invalid)
+        .args(["--instruction-budget", "4000"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("CIC 6102/7101 IPL2 checksum mismatch")
+    );
+}

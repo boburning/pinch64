@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+pub(crate) const PIF_ROM_BYTES: usize = 0x7c0;
+pub(crate) const RDRAM_ROW_BYTES: u32 = 0x800;
+
 /// A VR4300 virtual address in the CPU's 64-bit register representation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VirtualAddress(pub u64);
@@ -88,18 +91,26 @@ pub(crate) struct HiLo {
     pub(crate) lo: u64,
 }
 
-/// Instance-owned guest state for the direct-load diagnostic environments.
+/// Instance-owned guest state for diagnostic and cartridge execution.
 pub struct Machine {
     pub(crate) cpu: CpuObservation,
     pub(crate) hi_lo: HiLo,
     pub(crate) cop1: crate::cop1::Cop1,
+    pub(crate) cop2_latch: u64,
     pub(crate) ram: Box<[u8]>,
     pub(crate) devices: Option<crate::m1::Devices>,
     pub(crate) cop0: Option<crate::cop0::Cop0>,
     pub(crate) icache: Option<Box<crate::icache::InstructionCache>>,
+    pub(crate) dcache: Option<Box<crate::dcache::DataCache>>,
     pub(crate) cartridge: Option<std::sync::Arc<crate::CartridgeImage>>,
+    pub(crate) cartridge_save: Option<crate::cartridge::ParallelSave>,
+    pub(crate) pif_rom: Option<std::sync::Arc<[u8; PIF_ROM_BYTES]>>,
     pub(crate) rsp: Option<crate::rsp::Rsp>,
-    pub(crate) pi_domains: Option<crate::pi::PiDomains>,
+    pub(crate) pi: Option<crate::pi::Pi>,
+    pub(crate) cartridge_si: Option<crate::m1::Si>,
+    pub(crate) cartridge_ai: Option<crate::m1::Ai>,
+    pub(crate) mi: Option<crate::mi::MipsInterface>,
+    pub(crate) ri: Option<crate::ri::RdramInterface>,
 }
 
 impl Machine {
@@ -121,13 +132,21 @@ impl Machine {
             },
             hi_lo: HiLo::default(),
             cop1: crate::cop1::Cop1::default(),
+            cop2_latch: 0,
             ram: vec![0; ram_bytes].into_boxed_slice(),
             devices: None,
             cop0: None,
             icache: None,
+            dcache: None,
             cartridge: None,
+            cartridge_save: None,
+            pif_rom: None,
             rsp: None,
-            pi_domains: None,
+            pi: None,
+            cartridge_si: None,
+            cartridge_ai: None,
+            mi: None,
+            ri: None,
         }
     }
 
@@ -136,9 +155,9 @@ impl Machine {
     }
 
     /// Inspect bytes in the implemented physical RAM window without a CPU access.
+    /// The requested bytes must occupy a contiguous range of backing memory.
     pub fn observe_bytes(&self, address: PhysicalAddress, length: usize) -> Option<&[u8]> {
-        self.ram
-            .get(Self::ram_range(self.ram.len(), address, length)?)
+        self.ram.get(self.rdram_range(address, length)?)
     }
 
     /// Inspect an aligned big-endian physical word without advancing guest time.
@@ -148,6 +167,22 @@ impl Machine {
         }
         let bytes = self.observe_bytes(address, 4)?;
         Some(u32::from_be_bytes(bytes.try_into().ok()?))
+    }
+
+    pub(crate) fn rdram_map(&self) -> crate::ri::RdramMap {
+        self.ri
+            .as_ref()
+            .map_or(crate::ri::RdramMap::Linear(self.ram.len()), |ri| {
+                ri.memory_map(self.ram.len(), self.cpu.time)
+            })
+    }
+
+    pub(crate) fn rdram_range(
+        &self,
+        address: PhysicalAddress,
+        length: usize,
+    ) -> Option<std::ops::Range<usize>> {
+        self.rdram_map().range(address, length)
     }
 
     pub(crate) fn ram_range(

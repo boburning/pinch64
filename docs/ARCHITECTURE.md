@@ -196,7 +196,8 @@ addressing, big-endian memory, BEV and ERL clear, and uncached KSEG0
 window. Guest code at physical `0x180` is the general exception handler
 at `0xFFFFFFFF80000180`. This preparation supplies test RAM directly.
 
-An alignment exception updates BadVAddr and ExcCode without retiring or
+An alignment exception updates BadVAddr and ExcCode, clears Cause.CE
+as in the pinned address-error cases, and stops before retiring or
 committing the faulting instruction. Entry sets EXL and consumes any pending
 delay slot. EPC records the branch PC when BD is set. A nested entry preserves
 EPC and BD. `AddressErrorDelivered` returns at the vector before handler
@@ -205,25 +206,104 @@ execute the handler. Returning at delivery also bounds a run when the
 first handler instruction faults again without advancing guest time. The handler can read
 BadVAddr, Count, Compare, Status, Cause and EPC via MFC0, write Count,
 Compare, Cause and EPC via MTC0, and return via ERET. Cause writes update
-IP0 and IP1 while preserving the remaining Cause fields. Inactive WatchLo
-and WatchHi support readback and address-field writes. Attempts to enable
-watch matching exit before effects until active and postponed Watch
-exception behavior is modeled.
+IP0 and IP1 while preserving the remaining Cause fields.
+
+WatchLo enables read and write matches independently and selects a physical
+eight-byte block. WatchHi retains its low four bits for readback. Enabling
+a match requires WatchHi to be zero because the VR4300 physical address
+ends at bit 31. Data address and TLB faults take priority. A match precedes
+data cache, RAM, and device effects, leaves BadVAddr alone, and delivers
+Cause code 23 to the active general exception vector. EPC and BD follow
+the normal exception rules. Instruction fetch and CACHE do not match.
+The COP0 register and exception state are already part of snapshots.
+NEC U10504EJ7V0UM00 §§6.3.8, 6.4.3 and 6.4.17 define these fields and
+effects. The comparator at the pinned ares revision exposes the fields
+but does not check CPU memory accesses for Watch. A matching access with
+EXL set stops before effects because postponed delivery is not modeled.
+
+DMFC0 zero-extends the 32-bit Status and Cause values. MFC0 sign-extends
+them. Both write widths accept the same implemented fields and ignore
+the upper source word and Status bit 19. Status.CH, CE and DE retain
+software values. CH has no hardware update in the reference. The parity
+compatibility bits do not drive CPU behavior. Status.CU3 retains its
+software value, and COP3 still raises RI with either setting. Status.TS
+is read-only. Cause writes can set or clear
+only IP0 and IP1. They preserve the pending timer and RCP levels and the
+saved exception fields. These wide transfers follow the [pinned VR4300
+Status probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs)
+and [ares COP0 comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-scc.cpp).
+The NEC manual leaves doubleword transfers on 32-bit registers undefined.
+
+PRId reads `0x00000B22` in the VR4300 reference profile. The published
+VR4300 probes also identify revision `0x00000B10` on some units. PErr
+retains its low eight diagnostic bits and does not drive parity
+exceptions. CacheErr reads zero. Both transfer widths use the same
+fields, and stores to PRId and CacheErr retire without changing them.
+See NEC §§5.4.5 and 6.3.10–11, the
+[pinned register probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs),
+and [ares COP0 register access](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-scc.cpp).
+
+COP0 register numbers 7, 21–25 and 31 read the same last-write latch.
+MFC0 sign-extends its low word and DMFC0 reads the full value. Each
+accepted MTC0 or DMTC0 captures the source before register masking.
+BadVAddr is read-only, and writes also drive the latch. Reads and other
+instructions leave it alone. The direct profiles initialize it to zero.
+The pinned VR4300 probes above establish shared readback and full-source
+MTC0 capture on unused registers. The pinned ares comparator applies
+full-source capture to both transfer widths across COP0 destinations.
+
+In 32-bit kernel mode an address whose upper half fails to sign-extend
+bit 31 raises AdEL or AdES before translation or bus access. Address
+errors update Context and XContext with the failed address's page
+fields and preserve the configured PTE bases, including on nested
+entry. These effects follow the [pinned VR4300 probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/address_error_exception/mod.rs)
+and are corroborated by [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp).
+NEC §6.4.7 leaves the Context and EntryHi VPN fields undefined. The
+reference retains EntryHi on address errors pending evidence for the
+physical device and updates it for TLB faults as specified.
+
+ErrorEPC initially reads zero in the direct profiles. MTC0 and DMTC0
+write the full register. MFC0 sign-extends its low word and DMFC0 reads
+all 64 bits. While software sets Status.ERL, the low 2 GiB address range
+bypasses the TLB and uses uncached physical addressing. KSEG0 and KSEG1
+keep their normal mappings. ERET with ERL set redirects to ErrorEPC
+and clears only ERL. Otherwise it redirects to EPC and clears EXL.
+Both paths clear LLBit and execute no delay slot. Reset, NMI and cache
+error entry are separate from software writes of ERL. See NEC VR4300
+U10504EJ7V0UM00 §5.2.4, §6.3.12, the ERET instruction description, and
+[pinned Nemu ErrorEPC readback](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs).
 
 ADD, ADDI, SUB, DADD, DADDI and DSUB detect signed overflow at their
 respective word or doubleword widths. Overflow returns
 `ArithmeticOverflowDelivered` at the same general vector, with Cause.Ov
 and unchanged destination register, BadVAddr, and retirement position.
 An overflow in a delay slot records the branch PC and BD. Nested entry
-preserves EPC and BD under EXL. SUBU, DADDU, DADDIU and DSUBU wrap at
-their instruction width. The word operations retain the reference guard
-for sign-extended inputs. See NEC VR4300 U10504EJ7V0UM00 §6.4.15 and
-the individual instruction definitions.
+preserves EPC and BD under EXL. ADDU, ADDIU, SUBU, DADDU, DADDIU and DSUBU
+wrap at their instruction width. In COP0-enabled profiles the word
+forms use the sources' low words even when the upper bits differ from
+their sign extension. The result is sign-extended from bit 31. The
+pinned VR4300 probes establish the noncanonical operand results. Pinned
+ares checks overflow at the low-word sign bit for ADD, ADDI and SUB.
+The portable diagnostic retains its original operand guard for ADDU
+and ADDIU. See NEC VR4300 U10504EJ7V0UM00 §6.4.15 and the individual
+instruction definitions.
+[Pinned VR4300 probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/nemu_port.rs) ·
+[Pinned ares arithmetic](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
 
 SLTI and SLTIU sign-extend the 16-bit immediate before comparing the full
 GPR, using signed and unsigned ordering respectively. XORI zero-extends
 its immediate and preserves the source's upper 48 bits. See NEC VR4300
 U10504EJ7V0UM00 pp. 506–507 and 543.
+
+In COP0-enabled profiles, SRA shifts the full 64-bit operand before
+truncating and sign-extending the 32-bit result. SRL shifts the low word
+logically and sign-extends the result. The pinned VR4300 probes measure
+these immediate cases with non-sign-extended inputs. The pinned ares
+comparator applies the same operand rules to SRAV and SRLV, using the
+low five count bits. The portable direct-test profiles retain their
+existing sign-extended operand guard for these right shifts.
+[Pinned VR4300 cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/shifts.rs#L59-L129) ·
+[Pinned ares shift operations](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L860-L874)
 
 SYSCALL, BREAK and taken integer conditional traps deliver Cause.Sys,
 Cause.Bp or Cause.Tr through the same general vector. False trap
@@ -232,6 +312,42 @@ sign-extended immediate in an unsigned comparison. The instruction's
 software code remains part of the guest instruction word. The delivered
 exit preserves the precise EPC, BD and EXL behavior above. See NEC
 VR4300 U10504EJ7V0UM00 §6.4.10–11 and §6.4.14.
+
+Reserved primary, SPECIAL, REGIMM and COP0 selectors in the COP0-enabled
+profiles deliver Cause.RI at the general vector. The exit includes the
+attempted word and preserves the existing EPC, BD and EXL behavior.
+Ordinary RI, syscall, breakpoint, trap and overflow entries clear
+Cause.CE. The [pinned CPU exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/mod.rs),
+[trap probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/traps/mod.rs#L181)
+and [overflow probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/overflow_exception/mod.rs)
+observe CE=0 after an earlier COP2 unusable exception set CE=2.
+In COP0's CO space, function 0x10 (obsolete RFE) delivers RI. The other
+unallocated CO functions retire without changing the TLB. CO operands
+in bits 24:6 are ignored. Covered TLB commands still enforce their
+existing validation. See NEC U10504EJ7V0UM00 §6.4.13 and the
+[pinned nemu64-test decode probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/reserved.rs).
+Valid uncovered operations still return an unsupported exit.
+
+The recognized word CFC0 and CTC0 encodings and four standard BC0
+selectors retire sequentially when COP0 is usable. CFC0 preserves its
+destination, CTC0 does not drive the COP0 write latch, and BC0 installs no
+delay slot. The pinned Nemu cases distinguish recognition from RI. The
+pinned ares decoder supplies the no-effect behavior for operands and branch
+flow. The NEC generic branch descriptions give normal coprocessor branch
+semantics. Its generic control-transfer descriptions exclude COP0. See the
+[pinned Nemu selector cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/reserved.rs#L283)
+and [pinned ares decoder](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter.cpp).
+
+With Status.CU2 clear, the COP2 primary opcode and its load and store
+opcodes deliver Cause.CpU with CE=2 before checking a data address.
+With CU2 set, MFC2, CFC2 and DMFC2 read the same CPU latch regardless of
+register number. MFC2 and CFC2 sign-extend its low word and DMFC2 reads all
+64 bits. MTC2, CTC2 and DMTC2 replace all 64 bits. The pinned VR4300 tests
+exercise control move usability. Control move values follow pinned ares.
+The DCFC2 and DCTC2 encodings deliver RI with CE=2. Other enabled COP2 operations
+remain unsupported, including the uncertain memory transfers. See
+NEC U10504EJ7V0UM00 §6.4.12, [pinned nemu64-test COP2 probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop_unusable/mod.rs)
+and [ares COP2 decoding](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-cop2.cpp).
 
 MTC0 Status accepts CU1 and FR in the kernel and cartridge test profiles.
 With CU1 enabled, MFC1 sign-extends a raw word and MTC1 replaces only that
@@ -264,12 +380,20 @@ CFC1 reads FCR0 as `0x0a00` and CTC1 to it has no effect. CFC1 and CTC1
 access FCSR at control register 31. CTC1 retains only `0x0183ffff`.
 It commits FCSR before delivering FPE when a Cause bit has its
 corresponding Enable set or when unimplemented cause E is set.
-FPE returns at the general vector before retirement, with the same
-EPC, BD and EXL behavior. The handler can read and clear FCSR.
+FPE enters the general vector before retirement, using the usual EPC,
+BD and EXL rules. It clears Cause.CE, as in the pinned FPE cases that
+first seed CE with a COP2 fault. The handler can read and clear FCSR.
 Reserved control registers remain outside the enabled COP1 profile.
 Pipeline-specific Cause.CE lookahead is outside the nominal clock.
 See NEC §6.4.16, §7.2.3–4 and the
 [pinned FCSR control cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
+
+Reserved COP1 selectors, BC1 selectors above three, and undefined
+function codes in S, D, W and L formats deliver Unimplemented Operation
+through FPE with CU1 set. FCSR.Cause becomes E and the floating-point
+operands, condition and sticky flags remain intact. With CU1 clear the
+existing unusable exception takes precedence. See NEC §8.2.7 and the
+[pinned reserved COP1 cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/reserved.rs#L320-L418).
 
 LWC1, LDC1, SWC1 and SDC1 move raw bits through the same aligned
 big-endian access paths as integer word and doubleword operations.
@@ -310,6 +434,27 @@ produces the positive default NaN (`7fbfffff` or
 instructions replace Cause and retain FCSR.C. See NEC ABS.fmt/NEG.fmt
 and the [pinned sign-operation cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
 
+CVT.S.W/L and CVT.D.W/L convert signed word or long operands with
+FCSR.RM. A long source is a sign-extended 56-bit integer in the interval
+[−2^55, +2^55). Outside that interval the operation takes E. An in-range
+result can round to +2^55. An inexact conversion raises Inexact, and an
+enabled exception preserves the full destination. Word inputs use only
+the low 32 bits and single outputs clear the high word. In FR-clear mode
+the source uses its even alias and the destination uses its exact raw
+register. See NEC CVT.S.fmt/CVT.D.fmt and the
+[pinned CvtS/CvtD vectors](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
+
+SQRT.S and SQRT.D preserve signed zero and positive infinity. A
+negative radicand other than negative zero or a guest signaling NaN
+raises Invalid and uses the guest default NaN when masked. Subnormal
+inputs and guest quiet NaNs raise E. Positive normal inputs produce
+normal results. SQRT rounds according to FCSR.RM and reports Inexact
+from the exact integer remainder. An enabled exception preserves the
+full destination. With FR clear the source uses the even alias and the
+destination uses its own raw register. Single results clear the high word.
+See NEC SQRT.fmt and the
+[pinned SqrtS/SqrtD cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
+
 ADD, SUB, MUL and DIV in both precisions use the guest rounding bits
 and the same FPR operand classification, FCSR causes and precise FPE
 path as the other computations. For FR clear, fs uses its even alias and ft and fd
@@ -331,13 +476,50 @@ is signed infinity. The numerical helper owns no guest state. See the
 NEC VR4300 instruction definitions and §7.2.4, §8.2.4–6, and the
 [pinned arithmetic cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
 
+CVT, ROUND, TRUNC, CEIL and FLOOR convert S/D operands to signed W/L.
+CVT obeys FCSR.RM. The four explicit rounding opcodes use nearest-even,
+toward zero, toward positive and toward negative, respectively. The
+word source range includes −2^31 and excludes +2^31. Rounding must
+also fit the signed word result. Long conversion requires a source
+strictly between −2^53 and +2^53. A subnormal, infinity, NaN or
+out-of-range conversion takes E. Fractional conversions in range
+record Inexact. An enabled exception preserves the full destination.
+A word result clears its high word. With FR clear, the source uses the
+even alias and the destination uses its exact raw register.
+See NEC Table 8-2, the conversion instruction restrictions and the
+[pinned Nemu conversion cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
+The standard encodings of these five operations with either W or L
+source format take E before changing an operand. E replaces the FCSR
+Cause bits and preserves the other fields. Normal COP1 usability takes
+precedence. See NEC §8.2.7 and the pinned CvtW/CvtL cases above.
+The source range check also follows the
+[pinned ares cross-check](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-fpu.cpp#L369-L411).
+The fractional boundary just below −2^31 has no discriminating
+hardware fixture in those Nemu cases.
+
+CVT.D.S widens normal binary32 inputs exactly. CVT.S.D narrows using
+FCSR.RM, with the same after-rounding range, FS, cause and exception
+handling as arithmetic. Signed zero and infinity retain their signs.
+Guest signaling NaN raises Invalid and uses the destination format's
+default NaN when masked. Guest quiet NaN, subnormal inputs and the
+same-format encodings CVT.S.S and CVT.D.D take E. A single result
+clears its high word. With FR clear, the conversion reads the even
+source alias and writes the exact raw destination. See NEC CVT.S.fmt
+and CVT.D.fmt, and the
+[pinned CvtS/CvtD cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
+
 Big-endian LWL/LWR, LDL/LDR, SWL/SWR and SDL/SDR merge the selected byte
 lanes of canonical RAM and the register. LWL and complete LWR sign-extend
 the new word. Partial LWR preserves the upper 32 register bits, consistent
 with the 32-bit addressing entries in the NEC VR4300 tables and the
 [ares interpreter](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp).
 These operations translate the original unaligned byte address and keep
-the existing unsupported boundary outside RAM.
+the existing unsupported boundary outside RAM. Cached merge loads see
+the selected bytes from the data cache. Cached stores merge into the
+selected line and mark it dirty. Uncached RDRAM sees the prior bytes
+until writeback. The
+[pinned SWL cache visibility probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs)
+uses SW to dirty a line and a conflicting SWL to trigger writeback.
 
 DIV, DIVU, DDIV and DDIVU put the quotient in LO and the remainder in HI
 at retirement. Both word results sign-extend, including for DIVU. Signed
@@ -351,18 +533,36 @@ retirement model.
 
 The test coordinate gives each retired CPU instruction one nominal PClock.
 Count ticks on every second retirement boundary, wraps at 32 bits, and
-can be written without changing the clock phase. The instruction reads
-the counter before retirement. A tick to Compare latches Cause.IP7, and
+can be written without changing the clock phase. MFC0 reads Count and
+Compare with sign extension and DMFC0 zero-extends each 32-bit value.
+MTC0 and DMTC0 write the low word. Count is sampled before the instruction
+retires. A tick to Compare latches Cause.IP7, and
 a Compare write clears the latch. This gives ordered timer observation
-for the test clock. MTC0 Status accepts IE, EXL and the eight mask bits
-for the interrupt controls in this profile. Between instructions, after
-caller event/PC/budget stops are evaluated, IE with EXL clear and an
-unmasked pending Cause bit delivers `InterruptDelivered` at the general
+for the test clock. MTC0 Status accepts IE, EXL, ERL and the eight mask
+bits for interrupt controls in this profile. Between instructions, after
+caller event/PC/budget stops are evaluated, IE with both EXL and ERL clear
+and an unmasked pending Cause bit delivers `InterruptDelivered` at the general
 vector without attempting the next instruction. A pending delay slot
-records its branch in EPC and sets BD. Entry keeps the pending bits for
-the handler to acknowledge through Cause or Compare. External IRQ
-lines, pipeline timing and simultaneous hardware exceptions, bootstrap
-vectors and privilege changes are outside this profile.
+records its branch in EPC and sets BD. Delivery clears Cause.CE and
+keeps the pending bits for the handler to acknowledge through Cause or
+Compare. An interrupt level alone preserves CE. This follows the
+[pinned software interrupt cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/mod.rs#L345)
+and [Compare signaling probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/compare.rs#L35-L61).
+Executable bootstrap
+vectors require the supplied diagnostic ROM described below. Pipeline
+timing and simultaneous hardware exceptions remain outside this profile.
+
+The VR4300 reference accepts JALR when the source and link register
+are the same, and BGEZAL when it uses RA as the condition source. JALR
+latches the old target and BGEZAL samples the old source sign. The slot
+observes the ordinary PC+8 link. An unaligned JALR target raises AdEL
+on the subsequent fetch after the slot retires. MIPS IV restricts these
+aliases because a branch retried after an exception may observe the new
+register value. The [pinned JALR probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/jr_and_jalr.rs#L148-L216)
+and [BGEZAL probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/conditionals.rs#L98-L146)
+anchor the VR4300-specific behavior. The [pinned ares interpreter](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
+agrees on source ordering for these two forms. The other REGIMM
+link-source aliases and branch-in-slot cases remain uncovered.
 
 The 32-entry indexed TLB uses the architectural Index, PageMask,
 EntryHi, and EntryLo0/1 fields. TLBWI, TLBR and TLBP operate on guest-installed
@@ -371,13 +571,23 @@ The five low Index bits select an entry. A saved entry is global when both
 G inputs were set, and TLBR returns that shared bit in both halves.
 The staging registers store 30 EntryLo bits. Installation retains only
 the supported 20 physical page number bits and the six attribute bits.
-One matching VPN and ASID or global tag selects the paired entry. Uncached
-translation maps a valid page into the same physical bus used by KSEG0 and
-KSEG1, with stores requiring D. Direct aliases retain priority. Valid
-cached mappings, multiple matches, unsupported masks, and indexed
-reads of uninitialized entries stop at the unsupported boundary. Hardware
-reset entry contents and 64-bit virtual addressing remain outside this
-profile.
+PageMask staging retains the written bits. TLBWI and TLBWR duplicate the
+upper bit of each PageMask pair into the lower bit for an installed
+contiguous mask. The saved mask selects the page size, clears the masked
+EntryHi bits on installation, and is returned by TLBR. One matching VPN
+and ASID or global tag selects the paired entry. Stores
+require D. A valid page maps into the same physical bus used by direct
+aliases, which retain priority. C=2 bypasses the cache. The other C
+values select the cache, per NEC Table 5-6. Cached mappings currently
+serve RDRAM. If a translation matches more than one installed entry,
+including an invalid half, the CPU latches Status.TS and stops without
+retiring or taking an ordinary TLB fault. The halted state survives a
+snapshot. In the supplied-ROM profile an NMI clears TS and lets the
+bootstrap handler repair the entries before retrying. This follows
+NEC §§5.1, 6.3.5 and 6.4.6. A multiple-match TLBP result is unspecified
+in the instruction description and remains unsupported. Noncontiguous
+normalized masks and indexed reads of uninitialized entries stop before
+effects. Hardware reset entry contents remain unmodeled.
 See NEC VR4300 U10504EJ7V0UM00 §5.3–5.4 and the
 [pinned VR4300 TLB tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/mod.rs).
 
@@ -393,36 +603,185 @@ The manual and existing interpreter differ on bit 5 of the selection
 when Wired exceeds 31. There is no qualification for this case or for
 cycle-level TLB hazards.
 
-The kernel and cartridge profiles start with KSEG0 uncached. MFC0
-reads Config, and MTC0 can select K0=2 or K0=3 while retaining big endian
-memory and the standard transfer pattern. A configured KSEG0 instruction
-fetch in RDRAM uses the direct-mapped 16 KiB instruction cache. Its 32-byte
-lines are virtually indexed by bits 13:5 and physically tagged by bits
-31:12. KSEG1 writes update RAM without changing an already cached line.
-CACHE Index Invalidate and Hit Invalidate for cached KSEG0 use the virtual
-index, with Hit Invalidate also comparing the physical tag. Cache fills
-for uncovered instructions or uncovered data accesses are reverted at
-the unsupported boundary. Cycle timing, cached data accesses and TLB
-cacheable mappings remain uncovered. See NEC §5.4.6, §11.2–3 and the
+The direct kernel and cartridge test profiles start with KSEG0 uncached.
+MFC0 reads Config and MTC0 sets all three K0 bits and the stored CU bit
+while retaining big-endian memory and the standard transfer pattern.
+Only K0=2 bypasses the cache, as specified by NEC §5.4.6 Figure 5-16
+and Table 5-6. A cacheable instruction fetch
+in RDRAM uses the direct-mapped 16 KiB instruction cache. Its 32-byte lines
+are virtually indexed by bits 13:5 and physically tagged by bits 31:12.
+Uncached writes update RAM without changing an already cached line.
+Modeled CACHE operations require word alignment and translate the operand
+as a load. A misaligned operand takes AdEL before translation or cache
+effects, using the normal BadVAddr, Context, XContext and EPC/BD rules.
+See the [pinned CACHE address-error cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/address_error_exception/mod.rs#L437-L554).
+Index Invalidate and Hit Invalidate use the virtual index. Hit Invalidate
+also compares the physical tag. CACHE Fill I reads an entire RDRAM line
+and installs it immediately.
+Instruction-cache Index Invalidate, Index Load Tag, Index Store Tag,
+Hit Invalidate and Fill accept a KSEG1 operand. The
+[pinned I-cache maintenance cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L1085-L1190)
+and [Index Store Tag case](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L1369-L1460)
+use uncached pointers for these operations.
+Hit Write Back I writes the full matching valid instruction line to RAM.
+A miss leaves RAM unchanged. An uncovered cache operation stops before
+changing a cache line. Cache fills for uncovered instructions or
+uncovered data accesses are reverted at
+the unsupported boundary. See NEC §5.4.6, §11.2–3 and the
 [pinned uncached-patch probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/icache_functional.rs).
 
+MFC0 sign-extends TagLo and DMFC0 zero-extends it. MTC0 and DMTC0
+retain all 32 low bits of TagLo, following the pinned VR4300 readback test.
+TagHi reads zero and ignores writes. The direct profiles initialize TagLo
+to zero. Instruction-cache Index Load Tag packs the indexed physical
+tag into bits 27:8 and puts validity in bit 7. Index Store Tag sets the
+indexed tag and uses the high PState bit as validity. PState 00 and 01
+read back as 00, and 10 and 11 read back as 10. It retains the indexed
+instruction bytes and ignores reserved fields. Index Invalidate stores the
+translated operand's physical tag and clears validity, including when
+the selected line is already invalid. Hit Invalidate clears validity
+only on a matching tag and preserves the tag. Both keep the line bytes.
+See the [pinned I-cache invalidation cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L1255-L1340).
+Index tag operations translate as loads, select the virtual index
+without comparing physical tags. The behavior of 01 and 11 follows the pinned directed expectations for the
+encodings NEC leaves undefined on the instruction cache. See NEC §5.4.8
+and CACHE instructions, the
+[pinned COP0 tag probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs)
+[I-cache tag probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/icache_cache.rs),
+and the [four-state Index Store Tag case](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L1369).
+
+Aligned integer and COP1 data transfers through cacheable RDRAM use the
+separate 8 KiB write-back, write-allocate data cache. Its 16-byte
+lines use virtual index bits 12:4 and physical tag bits 31:12. Eviction
+writes a dirty line to the RAM address reconstructed from its own tag and
+page offset. Hit Write Back writes a dirty line and keeps it valid and
+clean. Hit Invalidate clears validity. Hit Write Back Invalidate writes a
+dirty line and clears validity. All three leave a missed line alone.
+Index Write Back Invalidate instead selects the line by virtual index.
+It writes back a dirty valid line to its stored physical address and
+invalidates either a dirty or clean valid line. The invalidation
+commands preserve the hidden dirty latch and line data. A direct uncached
+KSEG0, KSEG1 or XKPHYS operand also selects the index, as in the
+pinned ares comparator. The pinned Nemu index probe shows
+that a clean line leaves a newer RAM value intact, even though the
+NEC CACHE table describes a writeback for every valid line.
+Data-cache Index Load Tag uses the translated virtual index and exposes
+the stored physical tag in bits 27:8. Valid clean and dirty lines both
+read PState 11. Invalid lines read 00. Index Store Tag installs the
+physical tag and sets validity from PState bit 1. The old payload and
+hidden dirty latch remain available even after temporary invalidation.
+Valid stores require a backing line in installed RDRAM. The tag
+operations require cacheable operands. Create Dirty Exclusive preserves
+a hit. On a miss it writes back a dirty valid victim, retags the old
+payload without a refill, and clears the hidden dirty latch. An ordinary
+store then marks the line dirty. The [pinned Nemu D-cache probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/dcache.rs)
+distinguish the hidden state through subsequent writeback. The payload
+retention follows the [pinned ares cache operations](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp).
+NEC's Create Dirty Exclusive description instead assigns dirty in all
+cases. The reference follows the directed writeback evidence.
+
+Uncached access and physical inspection see RAM, including writes from
+eviction or cache maintenance. Two virtual indices can cache independent
+copies of one physical line. Their writebacks still use the same physical
+address, as in the pinned CacheLineIndexPtagConflict probe. Additional
+CACHE operations and physical cache transfer timing remain uncovered. See NEC §11.2–5, the CACHE operation table,
+the [pinned D-cache visibility probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/dcache_cache.rs),
+the [pinned mapped-alias probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/dcache.rs),
+[ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
+and [Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs).
+
+LL and LLD on cacheable RDRAM load through the data cache, latch LLBit,
+and write physical bits 31:4 to LLAddr. LL sign-extends the loaded word.
+SC and SCD return 1 and store through the data cache when LLBit is set.
+They return 0 without accessing cache data or RAM when LLBit is clear.
+The reference translates and checks alignment before testing LLBit,
+as in the NEC SC/SCD operation descriptions. The pinned ares and Gopher64
+interpreters test the bit first. LLAddr is writable diagnostic state
+independent of LLBit. The direct profile starts both fields at zero,
+and ERET clears LLBit while retaining LLAddr.
+
+The pinned Nemu test observes SC succeeding to a different physical
+line from LL. NEC leaves this case undefined. The direct profile
+follows that test's LLBit-only store rule. The reference also retains
+LLBit across guest CACHE invalidation and intervening misses, matching
+the pinned ares and Gopher64 interpreters. NEC mentions a reset on
+cache invalidation without specifying the mechanism and leaves
+success after intervening misses unguaranteed. Reservation behavior
+across those boundaries and external device interactions remains
+unqualified. Uncached linked accesses are unavailable. SYNC retires
+without a memory or cache effect, as specified for the in-order VR4300
+CPU. Device event ordering remains separate. See NEC §5.4.7 and the LL/LLD, SC/SCD and ERET operation
+descriptions, the
+[pinned LL/SC tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/ll_sc.rs),
+[COP0 LLAddr readback](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs),
+[ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
+and [Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs).
+
 In the BEV-clear profile, a first TLB miss selects the 32-bit refill vector
-at `0xFFFFFFFF80000000`. Invalid and modification faults and a miss under
-EXL select the general vector. All three update BadVAddr, Context,
-XContext and EntryHi, retaining the PTE bases and current ASID. The
-faulting instruction leaves the GPRs and RAM unchanged and does not
+at `0xFFFFFFFF80000000` or the 64-bit XTLB vector at `0xFFFFFFFF80000080`.
+The faulting mode's KX, SX or UX bit selects the vector before the
+exception sets EXL, even if the faulting address fits 32 bits. Invalid and
+modification faults and a miss under EXL select the general vector. TLB
+faults update BadVAddr, Context, XContext and EntryHi, retaining the PTE
+bases and current ASID. They clear Cause.CE, matching the zero readback
+in [the pinned TLB guest probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
+[Pinned ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/exceptions.cpp#L16-L45)
+also clears a previously nonzero value, which NEC leaves undefined.
+The faulting instruction leaves the GPRs and RAM unchanged and does not
 retire. `TlbFaultDelivered` returns before the first handler
 instruction, with the same EPC/BD rules as other exceptions. A guest can
 write the missing entry in the refill handler and retry via ERET.
+Status.KX enables the 64-bit kernel map. The existing TLB covers xkuseg,
+xksseg, xkseg and the compatible mapped segments. XKPHYS bypasses the TLB
+and uses the low 32 bits as the physical address. Its cache attribute 2
+bypasses caches. Other attributes use the existing RDRAM caches. Holes
+between these segments and bits above physical bit 31 in XKPHYS deliver
+address errors. ERL still directs low 2 GiB accesses to uncached physical
+memory. EPC retains all 64 bits through MTC0/DMTC0, sign-extends its low
+word on MFC0, and reads in full on DMFC0. The handler can return to
+extended code via ERET.
+
+Status.KSU selects kernel, supervisor or user mode. EXL or ERL gives
+kernel access during a handler. ERET resumes with the resulting effective
+mode after clearing the relevant level. Status.RE selects reverse endian
+for user mode. Aligned RDRAM fetch and data paths check the original
+virtual address before translating and steering the physical lane with
+`address XOR (8 - width)`. The existing byte order within each aligned
+value and the underlying cache bytes stay big-endian. This covers word
+fetches, aligned integer and COP1 data, and cached linked transfers.
+Partial word and doubleword instructions steer the original byte lane
+with XOR 7 before applying the existing left or right merge.
+Kernel and supervisor accesses retain normal lanes, including exception
+handler fetches while RE remains set in Status. RE device accesses
+retain a precise unsupported boundary. See NEC §9.3.4 and the
+[pinned VR4300 reverse-endian guest probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/endian_re/mod.rs).
+
+User accesses use the mapped
+low segment. Supervisor also has the mapped `0xFFFFFFFFC0000000` through
+`0xFFFFFFFFDFFFFFFF` segment and, with SX set, `0x4000000000000000`
+through `0x400000FFFFFFFFFF`. UX and SX extend the low virtual segment
+to 40 bits. In 32-bit addressing, virtual addresses must sign-extend
+bit 31. Protected accesses raise AdEL or AdES before TLB lookup.
+In user and supervisor modes, a clear CU0 raises CpU with CE=0 on COP0
+and CACHE before instruction operand effects. Integer doubleword opcodes
+and doubleword moves between CPU and coprocessor registers require an
+extended mode outside the kernel. LDC1 and SDC1 are available in both
+address widths. The instruction gates follow the NEC descriptions where
+the [pinned ares interpreter](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu)
+does not apply those restrictions. See NEC §§5.2.1–4, §6.3.5, §§6.4.7,
+6.4.12–13, the instruction descriptions, and the
+[ares address map](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp).
+
 MFC0 reads 32-bit translation fields. DMFC0 reads BadVAddr, Context,
 XContext and EntryHi at full width. Context, XContext and EntryHi accept
 their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and
 §6.4.8 and the [pinned exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v10` plus a zero byte and
-appends BadVAddr (u64), Status (u32), Cause (u32), EPC (u64), Count offset
-(u32), Compare (u32), WatchLo (u32), WatchHi (one byte), HI (u64) and LO
+M0 field order with tag `pinch64/kernel-test-state/v19` plus a zero byte and
+appends BadVAddr (u64), Status (u32), Cause (u32), EPC and ErrorEPC
+(u64 each), Count offset (u32), Compare (u32), WatchLo (u32),
+WatchHi and PErr (one byte each), the COP0 write latch (u64), HI (u64) and LO
 (u64), all big-endian. The offset is relative to the low
 32 bits of floor(retired / 2). The TLB follows with Index (u32), Random,
 Wired and any pending Wired value (one byte each, pending absent as ff),
@@ -430,56 +789,426 @@ then the staged entry in EntryHi, EntryLo0, EntryLo1 and PageMask order (BE u64
 and three BE u32s). Each slot in index order has a one-byte presence flag
 and, if present, the entry in the same order. Context and XContext follow
 as two BE u64s, then the 32 raw COP1 registers as BE u64s in index order
-and FCSR (BE u32). Config (BE u32) follows. Each indexed instruction
-cache line contributes a Valid byte. Valid lines also contribute their
-physical tag (BE u32) and 32 guest-order bytes. Invalid tags and data
-are omitted because the covered instructions cannot observe them.
-An unallocated cache encodes the same way as 512 invalid lines.
-Snapshots preserve every register, including the unused odd registers
-under the FR-clear view.
+and FCSR (BE u32). The raw COP2 latch follows (BE u64), then Config and
+LLAddr (BE u32 each), LLBit
+(one byte) and TagLo (BE u32). Each indexed instruction cache line
+contributes a Valid byte, its physical tag (BE u32), and 32 guest-order
+bytes. The reference includes invalid instruction lines because the
+guest can inspect their tag or make their bytes visible by updating
+their state. Each data-cache line follows in index order with a Valid
+byte, physical tag (BE u32), Dirty byte, and 16 guest-order bytes.
+These fields include invalid lines because a later tag write can expose
+their payload and dirty state. An unallocated cache encodes like 512
+reset lines.
+Snapshots preserve both caches and every register, including unused odd
+registers under the FR-clear view.
+
+### Supplied bootstrap diagnostic ROM
+
+A bootstrap CPU test can supply exactly 0x7c0 bytes in guest byte order.
+The core starts at `0xFFFFFFFFBFC00000` with Status.BEV and Status.ERL set.
+The test uses the existing kernel RAM window, deterministic register
+defaults, and an immutable PIF ROM at physical `0x1FC00000` through
+`0x1FC007BF`. Uncached aligned word fetches and loads can use the image.
+PIF RAM begins beyond the image and remains outside the supplied ROM
+profile. The loader requires no bundled console firmware.
+
+With BEV set, first TLB misses use `0xFFFFFFFFBFC00200` in 32-bit
+address mode or `0xFFFFFFFFBFC00280` in 64-bit address mode. General exceptions use
+`0xFFFFFFFFBFC00380`, including nested TLB faults and delivered interrupts. Clearing BEV restores the normal vector base. These
+addresses follow NEC VR4300 Tables 6-3 and 6-4 and the
+[PIF ROM mapping](https://n64brew.dev/wiki/Memory_map?oldid=5763).
+This is a test entry into the supplied bytes, without live PIF/CIC
+exchanges, reset button behavior, or normal cartridge launch.
+
+`deliver_bootstrap_nmi` delivers one NMI at the caller's current
+instruction boundary in the supplied-ROM test. It saves the next PC in
+ErrorEPC, using the branch PC when its delay slot is pending. Entry
+consumes that pending slot, sets Status.BEV, ERL and SR, clears TS and
+sets the PC to `0xFFFFFFFFBFC00000` before any handler fetch. IE, EXL
+and a prior ERL do not mask the event. EPC, Cause, caches, memory and
+the retirement position retain their previous values. An executable
+handler can read ErrorEPC and return via ERET. Software can set or
+clear SR through the existing Status transfers. The stored Status and
+ErrorEPC fields also retain the entry across snapshots.
+
+NEC §§6.3.12 and 6.4.6 and Figure 6-16 specify the branch restart and
+SR behavior. The [pinned ares NMI code](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/exceptions.cpp)
+uses the same vector and ERL entry, clears SR, and captures the current
+PC. The reference follows the NEC definitions for those differences.
+
+Snapshots share the test ROM and include the CPU state and RAM. The
+diagnostic fingerprint uses the kernel field order with the distinct
+`pinch64/bootstrap-test-state/v5` tag and the ROM bytes appended in
+address order.
+
+### Cartridge IPL3 handoff
+
+The cartridge core implements the cold IPL2 handoff for NTSC CIC-6102
+and PAL CIC-7101. Both explicit entries and `start_cartridge_ipl3` verify the shared six-byte
+IPL2 checksum over normalized ROM bytes `0x40` through `0xfff` with seed
+`0x3f` before constructing a machine. A mismatch returns the computed
+checksum and starts no code.
+
+`start_cartridge_ipl3` selects PAL for the normalized ROM destination
+codes `D`, `F`, `H`, `I`, `L`, `P`, `S`, `U`, `W`, `X`, `Y` and `Z`.
+Other destinations use the NTSC default. An `ED` homebrew header with
+the region-free flag also uses that default. The ordinary revision byte
+does not override its destination. This selects one of the two existing
+console profiles. See the [ROM header definition](https://n64brew.dev/wiki/ROM_Header?oldid=5943)
+and [pinned ares region mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp).
+
+`start_cartridge_ipl3_with_save` uses the same region and authentication
+path. After authentication, it accepts raw committed bytes for a supported
+save type selected by the normalized `ED` header or recognized cartridge
+hardware metadata. The exact capacities are
+512 bytes or 2 KiB for EEPROM, 32 KiB, 96 KiB or 128 KiB for SRAM,
+and 128 KiB for FlashRAM.
+Wrong sizes and declarations without a supported device fail before a
+machine starts. ROM normalization does not reorder save bytes. The same
+committed-byte accessors used by the direct-test profile let a caller export
+storage for a later cold launch. Device registers and pending operations
+start in their cold state. The caller owns any file I/O. See the
+[homebrew save declaration](https://n64brew.dev/wiki/ROM_Header?oldid=5943).
+
+A matching cartridge contributes the PI Domain 1 timing fields from its
+header. The core copies the authenticated IPL3 bytes to SP DMEM at offset
+`0x40` and starts CPU execution at `0xFFFFFFFFA4000040`. Status starts
+with CU0, CU1 and FR enabled and Config selects cacheable KSEG0. The
+boot arguments specify a cartridge, cold reset, seed 0x3f and the PIF
+version flag. The NTSC entry supplies television type 1 and the PAL
+entry supplies type 0. The CPU stack pointer starts at
+`0xFFFFFFFFA4001FF0` and guest retirement time starts at this handoff.
+Unspecified volatile GPRs, DMEM below offset 0x40 and initial IMEM start
+at zero in this profile.
+
+The handoff exposes the initialized zero word at PIF RAM offset `0x3C`.
+Guest code can set control bit 3 in that word to terminate cold boot.
+The pending SI write completes on its normal boundary, clears the command
+and records that PIF entered its running phase. A WR64B can set both the
+Joybus configure and boot termination bits. Joybus transfers also remain
+available in the waiting phase. The other PIF RAM words become visible
+as the guest initializes them. The [pinned SM5 reconstruction](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c)
+zeroes external RAM, clears the checksum command before the waiting phase
+and clears the command at termination. The pinned ares comparator leaves
+earlier checksum command bits until termination. The reference follows
+the SM5 reconstruction for the initial word. The boot watchdog and live
+CIC exchanges remain outside this profile.
+
+The handoff shares the existing cartridge CPU, memory, PI and snapshot
+state. The libdragon fixture reads the cold RI selector, programs AutoCC,
+waits and applies the automatic source through RI_CURRENT_LOAD. Guest
+code enables RX/TX, writes reset and standard mode with its wait loops,
+and broadcasts RDRAM Delay using a 16-byte MI repeat. The callback polls
+SP DMA and starts a full-bank IMEM clear from above installed RDRAM.
+The boot code broadcasts DeviceId, Mode and RefRow, finds and enables
+the first chip, and reads its Mode register. The bounded fixture next
+reaches an uncovered store that programs the chip current.
+The boot protocol's serial PIF/CIC exchanges, analog RDRAM calibration,
+later boot stages and normal frontend launch are separate. See
+[N64brew IPL stages](https://n64brew.dev/wiki/Initial_Program_Load?oldid=5596),
+[PIF boot and CIC data](https://n64brew.dev/wiki/PIF-NUS?oldid=5759),
+[ares PIF version handling](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp),
+the [Mupen64Plus boot handoff comparator](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/bootrom_hle.c),
+and the [libdragon fixture provenance](../crates/pinch64-core/tests/fixtures/README.md).
 
 ### Direct cartridge execution test
 
 The cartridge test loader starts the uncached kernel profile at an aligned
 ROM word selected by the test. The physical bus serves aligned instruction
 fetch and LW/LWU from the normalized image at `0x10000000`, through both
-unmapped kernel aliases. ROM writes, other read widths, and reads outside
-the image within the aperture return explicit unsupported exits. Narrow
-external PI accesses can select different lanes than raw byte indexing,
-and doubleword transactions require separate qualification. This profile
-keeps the retirement coordinate for ordering and leaves PI timing, DMA
-and normal PIF/CIC boot to their own slices.
+unmapped kernel aliases. Uncached byte and halfword loads use two
+adjacent cartridge halfwords starting at the physical address with bit
+0 cleared. The CPU selects the lane using the original address, so a
+halfword read at word offset 2 takes bytes 4 and 5. The complete four
+bus bytes must be present in the image for an idle read. See the
+[PI external bus mapping](https://n64brew.dev/wiki/Memory_map?oldid=5763)
+and [pinned ares bus comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/bus.hpp).
 
-The cartridge direct profile supplies the base console's zeroed 4 MiB of
-RDRAM at physical zero. Both unmapped kernel aliases use that storage.
+Uncached ROM stores enter a one-word PI write latch and set IO_BUSY.
+The CPU shifts the low word for SB or SH and sends the high word for SD.
+The first store holds its value until the next covered ROM data read,
+which returns the latch through the usual CPU lanes and clears IO_BUSY,
+or until the nominal transfer expires. The reference uses the programmed
+domain address, pulse and release clocks for two halfwords. The ROM bytes
+remain immutable. Competing PI register writes while IO_BUSY set ERROR.
+The DMA reset command clears ERROR without consuming the ROM latch.
+ROM fetches with a pending write, ROM doubleword reads and ROM stores
+during DMA stop before effects. The aperture and deadline model do not
+qualify physical CPU stalls or combined bus arbitration. See
+[pinned Nemu ROM write probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cart_memory/write.rs).
+
+Idle ROM data reads and the first accepted ROM store advance
+`PI_CART_ADDR` to the next halfword-aligned address after the PI bus
+word. A narrow store uses the same PI halfword alignment as a narrow
+load, while the CPU shifts the data into its original SysAD lane.
+A latch-only read or ignored store leaves the cursor at the first store's
+next address. The ROM test profile's instruction fetches and data reads
+during DMA leave the DMA cursor alone. See
+[N64brew PI_CART_ADDR rev. 5761](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761#0x0460_0004_-_PI_CART_ADDR).
+
+The cartridge profile has no 64DD. Its register window
+`0x05000000–0x05ffffff` and IPL window `0x06000000–0x07ffffff` expose
+the PI open bus. The save window `0x08000000–0x0fffffff` also exposes
+open bus when no parallel save device is attached. An idle CPU word
+load receives the low halfword of the cartridge bus address twice.
+Its PI_CART_ADDR advances by one bus word when the PI is idle. A pending
+ROM store retains its cursor across a read of these open-bus windows.
+Byte and halfword loads use the same PI halfword alignment and CPU lane
+selection as ROM loads. EEPROM uses Joybus independently.
+
+PI_WR_LEN can read one unpopulated window into RDRAM. The initial
+physical address supplies the low halfword for the open bus. The PI
+latches a new address at each page boundary in the selected domain,
+including when
+the address advances through part of a buffer discarded by the RDRAM
+alignment rules. The latch survives buffer commits and snapshot restore.
+These reads use the same nominal write buffers, deadlines and interrupt
+as ROM-to-RDRAM DMA. See the
+[PI open-bus rule](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761#Open_bus_behavior)
+and [pinned ares DMA comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp).
+PI_RD_LEN can likewise transfer from aligned RDRAM to one of these
+unpopulated windows. The transfer advances its nominal PI cursors and
+raises the completion IRQ. The external writes have no recipient.
+Physical PI timing remains outside this profile.
+
+The cartridge direct test profile supplies the base console's zeroed
+4 MiB of RDRAM at physical zero. Both unmapped kernel aliases use that
+storage. Cold cartridge execution starts with two unselected 2 MiB
+chips. Once the RI bus is active, each enabled chip responds to the
+2 MiB address span selected by DeviceId. Reprogramming an ID changes
+which address selects the chip while retaining its contents. The
+first enabled matching chip supplies the reference selection, as in
+[pinned ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/rdram.cpp).
+Electrical contention between duplicate IDs remains unqualified.
+CPU accesses, cache fills and writebacks, and SP, PI, AI and SI transfers
+use this same map. Cache tags retain the original physical address.
+Cache hits continue to use the stored line after a chip moves, including
+for linked and reverse-endian data accesses. SI moves a frame in
+eight-byte RDRAM beats, including across independently selected chips.
+Device cursors remain physical and each memory transfer resolves the
+current selection. A previously issued transfer to an unselected span
+uses zero data for a memory read or discards the memory write. The
+reference requires a selected range for an ordinary CPU RAM access
+or a new PI, AI or SI transfer. Raw chip bytes and RI registers survive
+restore. The digital map follows [RDRAM revision 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944#0x01_-_DeviceId).
+The cold chip Mode register retains the programmed current bits and
+the automatic selector. The reference uses the inverted six-bit CCI
+and complementary Mode readback. Automatic readback uses the programmed
+effective value, matching the pinned comparator's internal-current
+approximation. An RDRAM read at CCI 8 or below supplies zero, CCI 14 or
+above supplies stored data, and the range between them has linear
+per-set-bit retention. The fixed thresholds are the low endpoints of
+the pinned ares per-chip ranges. Sampling uses a deterministic SHA-256
+function of guest retirement and chip backing address. Ordinary stores,
+raw chip observation and previously filled cache lines retain their
+data. New CPU cache fills, uncached accesses and RCP DMA reads use the
+same response. See [N64brew current calibration](https://n64brew.dev/wiki/RDRAM?oldid=5944#Current_Control_calibration)
+and [libdragon's measured-read bootstrap](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/rdram.c#L186-L326).
+Automatic-current slope, stabilization timing and electrical response
+remain outside this reference model.
 The base profile stops outside the installed window. It has its own
 cartridge devices, and the M1 loader explicitly attaches its diagnostic
 devices to the same RAM capacity. This test setup assumes RDRAM is
 available and leaves initialization and the Expansion Pak to later slices.
 See [RDRAM revision 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944).
 
+The cartridge profile exposes the digital RDRAM interface controls at
+physical `0x04700000` through `0x047FFFFF` in 32-byte mirrors. Aligned
+word loads and stores expose RI_MODE bits 3:0, RI_CONFIG bits 6:0 and
+RI_SELECT bits 7:0. RI_MODE starts with both STOP gates set. RI_CONFIG
+and RI_SELECT start at zero. The zero selector follows the libdragon
+cold-start gate and the ares power-on state. The model latches the
+programmed fields and observes the same values through all mirrors.
+RI_REFRESH at offset `0x10` starts at zero and retains bits 22:0, including
+the clean and dirty delay bytes, bank, enable, optimize and four-chip
+multibank mask. Libdragon programs and reads it after chip discovery.
+The reference returns the programmed bank bit. VI-driven bank changes,
+refresh stalls and their timing remain outside this register coverage.
+A word store to RI_CURRENT_LOAD applies the manual six-bit CONFIG
+input or selects the automatic source, regardless of the store data.
+The applied source is separate from later writes to CONFIG. The
+reference records the digital selector. Reading RI_CURRENT_LOAD returns
+ones in bits 1 and 2, STOP_R in bit 3, and TSEL[0] in bit 4. The missing
+acknowledgement bit reads zero in the modeled no-error profile. RI clock
+errors and analog timing remain outside this slice. See
+[RDRAM Interface revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302),
+[Memory Map revision 5763](https://n64brew.dev/wiki/Memory_map?oldid=5763),
+the [libdragon cold path](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/ipl3.c),
+and [ares RI power-on](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ri/ri.cpp).
+
+The first uncached RDRAM Delay broadcast uses the register window at
+`0x03F80000–0x03FFFFFF`. It requires the applied current source, the
+qualified RX/TX selection and standard mode. Register offset 0x08
+mirrors every 0x40 bytes below the separate Row region. In the reset
+write phase, the chips sample across the words of a repeat burst.
+A sufficiently long repeat maps the CPU word 0x18082838 to the
+sampled value 0x28381808. The reference retains the shared writable
+Delay fields and consumes Repeat only on success. With WriteDelay
+set to one, a later broadcast samples the original guest word.
+Resetting the devices again after the broadcast remains outside the
+covered sequence. See
+[RDRAM Delay rev. 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944#Reset_Complications),
+[RI register addressing rev. 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302#Memory_addressing)
+and the [pinned ares register handling](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/rdram.cpp).
+
+After the Delay broadcast, aligned uncached CPU words can configure the
+4 MiB profile's two 2 MiB chips. The broadcast register aperture writes
+DeviceId, digital Mode fields, RefRow and RasInterval to both chips. A directed
+register access selects a matching enabled chip or the first disabled
+chip in the SIN/SOUT chain. The 2 MiB geometry ignores the low bit of
+the selected ID. Directed reads expose a responding enabled chip. Mode
+readback follows ares for current-control field inversion, including CE.
+SkipValue reads zero as documented. Writes to a missing chip have
+no effect and an absent or disabled chip supplies zeros on these reads.
+The first unicast write can remap the first disabled chip, and enabling
+that chip exposes the next disabled chip to directed programming.
+
+An enabled chip exposes the modeled NEC 2 MiB DeviceType as
+`0xb4190010` and DeviceManufacturer as `0x00000500` in bus byte order.
+Both words are read-only. Software can program RasInterval per chip or
+through the broadcast window. Each of its four fields retains five bits
+in the documented order. DeviceType and RasInterval occupy even words.
+DeviceId, Mode, RefRow and DeviceManufacturer occupy odd words. See the
+[pinned Nemu register readback](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rdram/rdram_regs.rs)
+and [RDRAM RasInterval fields](https://n64brew.dev/wiki/RDRAM?oldid=5944#0x06_-_RasInterval).
+
+MI_MODE command bits 12
+and 13 clear and set Upper, with set taking precedence. MI_MODE read
+bit 9 reports the flag. Without Upper an odd chip word read supplies
+zero. The odd-word stores reach the selected chip without setting Upper,
+as used in pinned libdragon and implemented in pinned ares. The RDRAM
+hardware description warns about odd-word lane loss and about readback
+before calibration. The boot program reads Mode before calibration and
+reads the description after calibration. The digital reference uses the
+comparator's description and RAS register readback once the chip is enabled. Uncached ordinary RAM accesses with Upper, other
+device register operations, combining MI Repeat with these chip registers,
+per-chip current programming, live addressing changes for RDRAM data,
+physical RAS/refresh timing and analog calibration remain outside the
+covered slice. The
+[pinned libdragon sequence](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/rdram.c#L328-L388),
+[chip registers and chain selection](https://n64brew.dev/wiki/RDRAM?oldid=5944),
+[RI address mapping](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302),
+and the [pinned ares comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/rdram.cpp#L52-L180)
+give the selected digital behavior.
+
 The cartridge profile includes separate 4 KiB SP DMEM and IMEM banks.
 Uncached aligned CPU word fetches, loads and stores use the same local bytes
 through all mirrors in the physical range `0x04000000–0x0403ffff`.
-Bit 12 selects the bank and bits 13–17 select the mirror. CPU local memory
-access requires a halted RSP in this profile. Simultaneous access and
-additional CPU access widths remain outside the covered behavior.
+Bit 12 selects the bank and bits 13–17 select the mirror. Uncached CPU
+byte and halfword reads extract the big-endian lanes of an aligned
+word. Byte and halfword stores replace that word with the low 32 register
+bits shifted into the addressed lane. A doubleword store writes its
+high word and leaves the following word intact. These rules follow the
+[pinned SP memory probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/sp_memory/mod.rs)
+and [N64brew bus rules](https://n64brew.dev/wiki/Memory_Map?oldid=5763#Physical_Memory_Map_accesses).
+CPU local memory access requires a halted RSP in this profile. Cached
+accesses, doubleword reads, CPU merge accesses and simultaneous local
+memory activity remain outside the covered behavior.
+
+The CPU accesses implemented SP DMA, status and semaphore registers
+through 32-byte mirrors in `0x04040000–0x0407ffff`. SP_PC has its own
+32-byte mirrors in `0x04080000–0x040bffff`. Uncached byte and halfword
+reads extract lanes from one aligned register read, so a semaphore read
+acquires it even if the chosen lane does not contain the bit. Uncached
+byte and halfword stores deliver the shifted full low word. An aligned
+doubleword store delivers its high word to a single implemented register.
+IMEM BIST and doubleword reads remain uncovered. See [Memory Map rev. 5763](https://n64brew.dev/wiki/Memory_Map?oldid=5763)
+and the pinned ares [apertures](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/bus.hpp)
+and [register selectors](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/io.cpp).
 
 The RSP starts halted. CPU word accesses to SP_PC and SP_STATUS
 cover PC replacement while halted, set/clear HALT, clear BROKE, and the
 eight signal flags. The RSP reads the same status through MFC0 and can
-write signal commands through MTC0. A paired set and clear leaves its
-signal unchanged. RSP writes that request other status commands
-remain unsupported. CPU code can upload words to IMEM, select a start PC and release
+issue the same covered commands through MTC0. A paired set and clear
+leaves the corresponding flag or interrupt unchanged. CPU code can upload words to IMEM, select a start PC and release
 HALT. The direct test driver advances the RSP with its own retirement
 budget. This does not advance the VR4300 retirement position or define
-interprocessor clock scheduling. BREAK latches HALT and BROKE. Instructions
+interprocessor clock scheduling. An RSP instruction that sets HALT
+retires, commits its sequential or branch-slot continuation, and exits
+as Halted. A CPU release then resumes at the recorded PC. BREAK latches
+HALT and BROKE and returns the existing Break result. This follows the
+[pinned ares MTC0 dispatch](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/interpreter-scc.cpp)
+and [instruction epilogue](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/rsp.cpp),
+with independent execution through the pinned [paraLLEl-RSP status handling](https://github.com/libretro/parallel-rsp/blob/9ab776a2ce28899769c4f911403234cac62fc799/rsp/cp0.cpp#L75-L105).
+Instructions
 fetch from IMEM using the 12-bit PC and read or write DMEM using its byte
 lanes, including misaligned and wrapping scalar halfwords and words. The
 byte and halfword loads select signed or unsigned register extension, and
-the corresponding stores update only their selected lanes. Unsupported or
-uncovered instructions stop before effects. DMA, IRQ and RDP command
-delivery remain outside the profile.
+the corresponding stores update only their selected lanes. LW and LWU
+both transfer the full word into the 32-bit register, including wrapped
+DMEM reads as in the [pinned LWU probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_lwu.rs).
+Unsupported or uncovered instructions stop before effects. RDP command delivery remains
+outside the profile.
+
+Cold cartridge execution advances the RSP on the second and third CPU
+retirements of each group of three. The ratio follows the [VR4300's 93.75 MHz
+PClock](https://n64brew.dev/wiki/VR4300?oldid=5928) and [RSP's 62.5 MHz
+clock](https://n64brew.dev/wiki/Reality_Signal_Processor?oldid=4813). This
+interprets one CPU retirement as one nominal PClock and issues at most one
+RSP instruction per tick. CPU accesses and the existing device advances,
+including SP DMA, precede the RSP tick. HALT suppresses issue without changing
+the phase. BREAK or self-halt settles RSP state before the next CPU boundary.
+If the RSP instruction is unsupported, the CPU retirement remains committed.
+The run reports the IMEM PC and word and preserves the pending tick for
+retry before another CPU instruction or interrupt. Request stops are checked
+before retry. The direct cartridge test driver continues to use an independent
+budget. Pipeline stalls, dual issue and simultaneous bus arbitration need
+separate timing evidence.
+
+Both CPUs can set and acknowledge the latched SP interrupt with
+SP_STATUS and control InterruptOnBreak. BREAK sets the interrupt only
+when enabled. Clearing BROKE or disabling InterruptOnBreak leaves a
+pending interrupt asserted. The latch contributes to MI_INTR bit 0.
+MI_INTR_MASK controls the corresponding Cause.IP2 level and the existing
+CPU interrupt boundary. An explicitly run RSP instruction can assert the
+source before the next CPU run while leaving the VR4300 clock unchanged.
+See [SP_STATUS rev. 5376](https://n64brew.dev/wiki/Reality_Signal_Processor/Interface?oldid=5376#SP_STATUS),
+[MI registers rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753),
+[pinned ares status commands](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/io.cpp#L120-L135)
+and [BREAK behavior](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/interpreter-ipu.cpp#L54-L58).
+SP_STATUS exposes SSTEP and accepts its separate clear and set commands.
+A successful instruction in single-step mode advances the SP PC and halts
+without setting BROKE or interrupting unless the instruction is BREAK.
+Stepped MFC0 for the covered SP registers returns the sequential IMEM word
+index, with the anomalous readback at `0xffc` still uncovered. Stepped
+MTC0 discards the register write. Conditional branches stop before effects
+in this mode because the documented hardware can choose the wrong path. SP_STATUS, the snapshot and the fingerprint retain
+the flag. See [SP_STATUS SSTEP rev. 5376](https://n64brew.dev/wiki/Reality_Signal_Processor/Interface?oldid=5376#SP_STATUS).
+Physical instruction timing remains outside the profile.
+
+Aligned uncached CPU words and RSP COP0 registers 0–6 access the same SP
+DMA registers. RDLEN starts RDRAM-to-SP and WRLEN starts SP-to-RDRAM. The
+address and size fields use eight-byte alignment. The SP cursor wraps
+within its chosen bank, while the 24-bit RDRAM cursor adds the programmed
+skip between rows. Reads expose the active or last completed cursors and
+length. Both length offsets return the same value. The finished length
+field reads `0xff8`, count is zero and skip is retained. One transfer can
+be queued behind the active transfer. The status bits and dedicated
+registers expose active and queued state. Writes to the read-only DMA_FULL
+and DMA_BUSY mirrors retire without changing the transfer or queue on
+both the CPU and RSP COP0 paths. Reprogramming a full queue remains uncovered.
+
+The reference publishes one eight-byte DMA beat per two VR4300
+retirements, counting the retirement of a CPU start store. Each beat uses
+physical RDRAM and becomes visible after that CPU instruction. SP DMA
+follows PI DMA at a shared retirement boundary. The test RSP driver does
+not advance this clock. The transfer runs while the RSP is halted and
+completion raises no SP interrupt. In this reference, beats above installed
+RDRAM supply zeros on read and discard writes. This enables the cold
+libdragon IMEM clear and does not prescribe physical open-bus data.
+
+The [RSP interface rev. 5376](https://n64brew.dev/wiki/Reality_Signal_Processor/Interface?oldid=5376#DMA_transfers)
+describes the registers and estimates 3.7 bytes per VR4300 PClock cycle.
+The [pinned nemu64-test cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/sp_memory/dma.rs)
+exercise alignment, row counts and bank wrap through completion. The
+[pinned ares implementation](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/dma.cpp)
+provides a register and transfer comparison and publishes whole rows at
+its own scheduling boundaries. The pinned paraLLEl-RSP integration
+helper clips bank-crossing lengths and completes DMA synchronously, so
+it cannot provide the timed guest transfer. The reference cadence, queue
+handover, simultaneous local-memory access and bus arbitration have no
+cycle-accurate qualification.
 
 The CPU's word access to SP_SEMAPHORE and the RSP's MFC0/MTC0 for
 COP0 register 7 share one bit. A read returns the previous bit and
@@ -489,17 +1218,19 @@ the order of guest accesses through its run requests.
 
 The RSP executes J, JAL, JR and JALR with one delay slot and targets
 within IMEM. JAL and JALR expose the wrapped 12-bit return address in
-their delay slot. Register jumps sample the target before the delay
-slot. The profile covers aligned register targets and distinct source
-and destination registers for JALR. BEQ, BNE, BLEZ, BGTZ, BLTZ and BGEZ
+their delay slot. JR and JALR select target bits 11:2 before the slot.
+JALR samples its original source even when it is also the link
+destination, as in the [pinned RSP register-jump probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_jr_jalr.rs).
+BEQ, BNE, BLEZ, BGTZ, BLTZ and BGEZ
 use the same pending-slot state. BLTZAL and BGEZAL sample the sign before
 writing the wrapped return address to r31 on both paths, including when
 r31 is the source. Control transfers inside a pending delay slot remain
 uncovered.
 
-The RSP's covered scalar ALU performs wrapping ADDIU, ADDU and SUBU,
-register and immediate logical and comparison operations, LUI, and the six
-word shifts. Variable shifts use the low five count bits. SLTIU compares
+The RSP's scalar ALU uses 32-bit wrapping arithmetic for ADD, ADDU, ADDI,
+ADDIU, SUB and SUBU. It also covers register and immediate logical and
+comparison operations, LUI, and the six word shifts. Variable shifts use
+the low five count bits. SLTIU compares
 unsigned after sign-extending the immediate. Results remain 32-bit and
 writes to r0 are discarded. The table of DMEM readbacks also runs against
 the pinned paraLLEl-RSP comparator.
@@ -599,20 +1330,196 @@ and the pinned paraLLEl-RSP comparison.
 The cartridge profile also exposes the PI timing fields for domains 1 and 2.
 Aligned word MMIO recognizes their 64-byte register mirrors. Writes retain the
 defined 8/8/4/2-bit fields; readback keeps undefined upper bits zero in this
-test profile. There is no transfer timing effect until the PI transaction
-model is present. DMA and the other PI registers continue to exit unsupported.
+test profile. A word write to PI_WR_LEN starts a Domain 1 DMA
+from the attached ROM to installed RDRAM. The address registers retain
+halfword-aligned addresses. Every transfer fetches full cartridge
+halfwords. On a first buffer, the RDRAM address's low three bits reduce
+the buffer capacity and mask the same number of trailing bytes from the
+write. An odd trailing byte is masked on a short first buffer and
+published when the first buffer reaches capacity or a later buffer
+transfers the tail. RDRAM advances by the published bytes, rounded up
+to an eight-byte boundary, while the cartridge advances by all its
+fetched bytes. When the first buffer has fewer than eight bytes to the
+RDRAM row boundary, the next buffer also uses the reduced capacity.
+This can leave a gap even in the following aligned row. The complete
+source and all RDRAM effects are checked before arming. In-flight address
+and length reads remain outside the covered register operations.
+
+The PI commits each buffer to its physical destination at its modeled completion
+boundary. A buffer is bounded by 128 bytes and the current 2 KiB RDRAM row.
+CPU cache contents are independent of these writes. The nominal bus cost
+uses one address setup of `14 + LAT + 1` RCP clocks at the first address and
+each new `2^(PGS+2)`-byte cartridge page, and `PWD + RLS + 2` clocks per
+halfword. The cumulative deadline uses three half CPU ticks per RCP clock
+and retires each buffer at the first whole tick at or past the deadline.
+This models cartridge bus timing with retirement as the time coordinate.
+RDRAM service time, arbitration and pipeline stalls remain unqualified.
+
+PI_STATUS reports DMA busy until the last write and then raises the local
+completion flag. Idle readback gives the advanced cartridge address, the
+RDRAM address rounded up to eight bytes. During ROM-to-RDRAM DMA,
+PI_DRAM_ADDR exposes the starting destination and advances with each
+buffer's RDRAM publication. The pinned PI notes describe the RDRAM
+cursor catching up as blocks write back. Libdragon's production IPL3
+uses this register while its guest LZ4 decoder waits for streamed data.
+PI_WR_LEN reads 0x7f except on
+a last buffer of eight bytes or less, when it subtracts the starting
+buffer misalignment. Status bit 1
+acknowledges the local completion flag. A write to another supported register
+while DMA is busy sets an error. Status bit 0 clears the error and cancels
+the pending buffers, retaining committed bytes and the model's last
+committed address cursors. Sub-buffer timing, in-flight cartridge address
+readback, and in-flight DRAM cursor readback for other DMA targets remain
+outside this slice. The local completion flag drives the MI PI interrupt source. See
+[PI register and buffer behavior](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761),
+[hardware transfer captures](https://github.com/rasky/n64_pi_dma_test/tree/fea460b063f6f3069c67ff8c6c200455f2224db0)
+and the [ares scheduling comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp).
+
+The normalized homebrew `ED` header selects a 32-KiB SRAM board when
+the high nibble of ROM offset `0x3F` is 3. Direct entry and the
+authenticated NTSC/PAL IPL3 profiles initialize this storage to `ff`.
+`load_cartridge_test_program_with_sram` selects the same board with
+caller-owned contents and takes precedence over a different header
+declaration. PI_RD_LEN sends bytes from
+physical RDRAM to SRAM and PI_WR_LEN receives bytes in the other
+direction. Both use PI Domain 2 registers and the nominal deadlines
+above. The test profile covers even lengths, eight-byte-aligned RDRAM
+and the physical window `0x08000000–0x08007FFF`. These requests are
+validated through the end of both windows when issued. Each buffer reads
+physical bytes and commits at its scheduled boundary. Dirty CPU cache
+lines remain separate from physical RAM. Resetting the PI preserves the
+committed buffers and prevents later buffers from committing.
+Idle PI_RD_LEN reads `0x7f`, and reverse DMA advances both address
+cursors as in the pinned Mupen64Plus comparator. The pinned ares model
+retains its reverse starting cursors and handles odd lengths differently.
+`cartridge_sram` exposes committed bytes for the 32 KiB board. Uncached
+CPU word, halfword and byte loads through the idle PI read SRAM using the
+same board ranges as DMA. The complete PI word must fit the selected
+range. The CPU extracts its original lanes and PI_CART_ADDR advances
+past the two bus halfwords. Programmed stores place one word in the PI
+latch using the ROM store lane rules. The first accepted store advances
+PI_CART_ADDR, sets IO_BUSY and publishes to SRAM at the nominal Domain 2
+deadline. Further valid stores while busy leave it intact. A covered SRAM
+or ROM data read can consume an SRAM write latch early and commit its word
+at the original store address. A pending ROM store still stops reads of
+configured SRAM before effects. Additional aliases and combined physical
+bus arbitration remain outside this profile. See
+the [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763),
+[libdragon DMA directions](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/dma.c),
+[ares SRAM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp),
+and [Mupen64Plus PI](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/rcp/pi/pi_controller.c).
+
+The `ED` save nibble 4 selects 96 KiB of SRAM in three 32 KiB banks. The
+bank windows begin at physical `0x08000000`, `0x08040000` and `0x08080000`.
+Both Domain 2 DMA directions use the same alignment, buffer deadlines and
+completion IRQ as the single-window board. The entire request must fit the
+selected bank, including requests near the holes between windows.
+`cartridge_sram_bytes` exposes committed storage in ascending bank order
+for the banked variant. The cold save import uses the same order. See
+[the pinned ares bank mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp#L20)
+and the [pinned SummerCart64 address decoder](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/fw/rtl/n64/n64_pi.sv#L211).
+
+The `ED` save nibble 6 selects the 1-Mibit SRAM profile, following the
+[pinned libdragon header writer](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/tools/ed64romconfig.c).
+The profile uses the contiguous physical window `0x08000000–0x0801ffff`
+specified by the [SummerCart64 controller configuration](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/sw/controller/src/cfg.c#L243-L281)
+and [address decoder](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/fw/rtl/n64/n64_pi.sv#L211-L230).
+Domain 2 DMA can cross internal 32 KiB boundaries within this aperture.
+The committed bytes and cold save import use ascending address order.
+The pinned ares cartridge loader agrees on capacity and uses a banked
+decoder. The qualified wiring here follows SummerCart64.
+
+The normalized homebrew `ED` header with save nibble 5 selects a blank
+1-Mibit FlashRAM in the direct and authenticated cold IPL3 profiles. The
+[header convention](https://n64brew.dev/wiki/ROM_Header?oldid=5943) specifies
+the save type. The reference selects its supported byte-addressed Matsushita
+board with manufacturer and device IDs `0032:00f1`. The explicit
+`load_cartridge_test_program_with_flashram` entry imports caller-owned bytes
+and overrides other save declarations. The explicit EEPROM and SRAM entries
+can override this header too. `cartridge_flashram` exposes committed bytes.
+The command register is at `0x08010000`. An accepted FlashRAM programmed
+access advances PI_CART_ADDR after its two transferred halfwords when
+the PI is idle. With PI DMA idle, aligned uncached words and the existing
+PI byte and halfword load lanes use the selected array, ID, status or
+page-buffer mode. The byte-addressed array wraps the second halfword to
+the start of its 32 KiB burst region when a programmed read starts at the
+last halfword, matching the pinned ares halfword path. PI_CART_ADDR still
+advances past the two bus halfwords. The complete ID and status word must
+fit within their covered first 64 KiB views.
+PI Domain 2 DMA requires even lengths and eight-byte-aligned RDRAM. It
+can read the eight-byte ID at `0x08000000` in a single PI page, read
+selected array bytes or write within the 128-byte page buffer. PI pages
+of 32 KiB or less can split an array transfer at the flash wrap boundary.
+Larger PI pages require the transfer to fit within a single 32-KiB region.
+The PI interrupt marks DMA completion. Resetting PI cancels its pending
+buffers. A flash program or erase continues on its separate deadline.
+Page-buffer writes clear bits, and page program clears bits in the selected
+page. Erase restores all bits in a selected 16-KiB sector or the complete chip.
+
+Page program, sector erase and chip erase commit status and data after
+28,125, 26,250,000 and 28,125,000 nominal retirement ticks, respectively.
+They use the approximate upper bounds from [N64brew Flash rev. 5773](https://n64brew.dev/wiki/Flash?oldid=5773).
+Until then the status reports busy and the caller observes previously
+committed bytes. Snapshots retain the pending operation, deadline and
+page data. [Pinned ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/flash.cpp)
+corroborates the selected ID, bit-clearing buffer and status fields while
+applying array changes at issue. The reference publishes on completion.
+PIO addresses outside the covered modes, DMA bursts that wrap within a
+flash burst region, other chip variants, retail board selection and physical
+PI I/O timing remain open.
+
+In the cartridge profile, uncached byte and halfword accesses to supported
+MI, AI, PI, RI and SI register words use the on-chip RCP lane rules. A
+load extracts its big-endian lane from an aligned word. A store shifts
+the low 32 bits of the source into its lane and presents the resulting
+full word to the device. An aligned uncached doubleword store delivers
+its high word to the selected register. The adjacent register keeps its
+state and a DMA port in the second word is left idle. Register validation,
+side effects and nominal deadlines use the established word path. See the
+[physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763#Physical_Memory_Map_accesses)
+and [pinned ares RCP mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp).
 
 Aligned CPU word loads of MI_VERSION return the common console revision value
-`0x02020102` at physical `0x04300004` and its 16-byte mirrors through
-`0x043fffff`. This fixed cartridge-profile value needs no mutable snapshot
-state. Other MI registers and other forms of access remain unsupported.
-See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
-and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
+`0x02020102` at physical `0x04300004`. MI_INTERRUPT at `0x04300008`
+reports the PI completion source in bit 4. MI_MASK at `0x0430000c`
+has six source mask bits on read and six clear/set command pairs on write.
+If both commands for a source are set, its enable command takes precedence
+as in the pinned ares comparator. These registers use the 16-byte mirrors
+through `0x043fffff`. The PI interrupt flag is visible in MI_INTERRUPT
+while masked. When enabled it drives the RCP interrupt in COP0 Cause.IP2
+at the next guest boundary. The same level feeds the CPU exception check
+and Cause reads. A guest clears the PI source with PI_STATUS bit 1,
+including while servicing the interrupt. The MI mask is initialized to
+zero. The cartridge profile also connects SI. CPU stores to the read-only
+MI_VERSION and MI_INTERRUPT registers complete without changing the
+version, pending sources or mask. MI_MODE accepts the write-only ClearDP
+command in the current reference, which has no DP interrupt producer.
+See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753),
+the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763),
+NEC U10504EJ7V0UM00 §6.3.6, and
+[ares MI registers](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/io.cpp).
 
-The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
-SP local memory, scalar and vector state, SP status and semaphore, and any
-pending branch. The fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v20` plus a zero byte. It appends
+MI_MODE exposes RepeatCount in bits 6:0 and the armed Repeat flag in
+read bit 7. Write bits 7 and 8 clear and set the flag, with set taking
+precedence. A CPU uncached RDRAM store at an eight-byte-aligned physical
+address can publish RepeatCount+1 bytes within one row and clears the
+flag on success. Doublewords supply the full eight-byte pattern.
+Word data is duplicated, while byte and halfword data are left-aligned
+with zero padding before duplication. Other MMIO, including PI domain
+register stores, leaves Repeat armed. The reference stops before
+unsupported RAM reads, nonzero starting lanes, row crossings, merge
+stores, and cached data or cache writeback operations while armed.
+The store uses the existing guest instruction boundary. EBus mode, DP
+acknowledgment and physical burst timing remain open. See [MI bus modes rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
+and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/bus.hpp).
+
+The in-memory snapshot shares immutable ROM and copies the PI registers,
+pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
+vector state, SP status and semaphore, any pending branch, execution clock, SP DMA
+cursor, progress and queued state, and cartridge SI, AI and save state
+when present. The
+fingerprint uses the kernel test field order with 4 MiB
+of RAM and tag `pinch64/cartridge-test-state/v46` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -621,9 +1528,259 @@ The 32 vector registers and the high, middle and low accumulator slices
 follow, each as sixteen bytes in guest lane order, then VCO and VCC (BE u16
 each) and VCE (one byte). The divider fields follow with the high result
 (BE u16), a one-byte pending-input flag, and the pending high input
-(BE u16) when the flag is set.
-It appends the eight PI values as individual bytes in
-ascending register address order.
+(BE u16) when the flag is set. If SP DMA differs from reset, an `SPDM`
+marker plus a zero byte precedes the programmed addresses and the visible
+address/length registers. The programmed and visible SP addresses are BE
+u16, and RDRAM addresses and the visible length are BE u32. A flag records
+whether a transfer is active and precedes direction, ticks to the next beat
+(one byte each), and the row length field (BE u32). Another flag indicates
+a queued request and precedes its direction and address/length registers.
+The fingerprint omits the entire DMA extension at reset. It appends an
+`SPIR` marker plus a zero byte while an SP interrupt is pending.
+InterruptOnBreak is in the existing SP_STATUS field.
+Cold cartridge execution appends an `SPCK` marker plus a zero byte and a
+one-byte pending tick flag. Tick phase derives from the saved CPU retirement
+position.
+It appends the eight PI domain values as individual bytes in ascending
+register address order, followed by the DRAM and cartridge address
+cursors (BE u32 each), idle length readback, the completion and error
+flags, and a pending-transfer flag (one byte each). A pending transfer
+appends its direction (one byte, ROM to RDRAM = 0, SRAM to RDRAM = 1,
+RDRAM to SRAM = 2, FlashRAM to RDRAM = 3, RDRAM to flash page buffer = 4,
+unpopulated PI window to RDRAM = 5, RDRAM to unpopulated PI window = 6),
+remaining requested bytes and
+current buffer's fetched and published byte counts (BE u32 each), the start
+retirement coordinate and the cumulative deadline in half CPU ticks
+(BE u64 each). Direction 5 appends its current open-bus latch (BE u16).
+A pending ROM write appends `PIPW` and a zero. A pending SRAM write appends
+`PISW`, a zero and the store's starting physical address (BE u32). Either
+appends the latched word (BE u32), its start retirement and its duration
+in half CPU ticks (BE u64 each).
+The MI mask
+and packed Repeat flag and count follow, one byte each. When Upper is
+set, the bytes `MIUP` and a zero follow. Cause.IP2 is derived from the
+stored SP, PI, SI and AI flags and the MI mask.
+The RI registers follow as individual bytes in MODE, CONFIG, SELECT
+order. The next RI byte is the applied current source. Values 0–63
+represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.
+The shared broadcast Delay follows as a big-endian u32, with zero
+representing the initial unprogrammed phase. If chip registers differ
+from reset, the `RICH` marker and a zero precede the DeviceId, Mode and
+RefRow in chain order as BE u32 values. Nonzero RasInterval state adds
+`RIRA`, a zero byte, and the two BE u32 RasInterval values in chain order.
+Nonzero RI_REFRESH adds `RIRF`, a zero byte and the BE u32 register value.
+The cold chip-address map adds `RIDM` and a zero byte. The map derives
+from the saved RI and chip registers.
+The cartridge fingerprint then
+appends the SI, EEPROM and Controller Pak fields described below, followed
+by the cartridge AI fields and then the parallel save
+board type (0 absent, 1 single-window SRAM, 2 FlashRAM, 3 banked SRAM,
+4 contiguous 128 KiB SRAM). Each SRAM type appends its full storage in
+ascending window/address order. FlashRAM appends all committed 128 KiB, the page buffer,
+mode, status, encoded erase setup and a pending flag. An erase setup is
+0 when absent, 1 for the chip or 2 plus the sector number. Pending state
+appends the deadline (BE u64) and an operation byte. Operation 0 appends
+the same erase encoding. Operation 1 appends the page number (BE u16).
+
+### Cartridge SI, EEPROM and Controller Pak
+
+Uncached SI word accesses share the diagnostic transfer engine. WR64B
+copies the frame to PIF RAM and configures Joybus when control bit 0
+is set. RD64B runs any prepared commands at issue and
+publishes the response in RDRAM after the existing two nominal ticks.
+Each DMA asserts MI's SI source on completion. Writing SI_STATUS
+acknowledges it. A prepared frame can be read again. The supported
+frame has up to five commands with `00` channel skips, `ff` NOPs and
+`fe` end-of-frame. Invalid or unsupported packets stop before a DMA is
+armed. The cartridge profile accepts standard identify, poll and accessory
+commands for the controller channels and the EEPROM commands on channel 4.
+TX bit 7 also skips execution of an individual handshake. Its packet still
+occupies one channel and the declared byte ranges using the low six bits of
+each length. The skipped handshake retains RX flags and reply bytes and
+has no peripheral effects. A direct TX flag edit with the same prepared
+layout takes effect on the next RD64B. See [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
+the [pinned ares PIF execute order](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp).
+
+Controller port 1 returns `05 00 02` on identify without a Controller Pak.
+A poll samples the
+held buttons and both axes at the RD64B issuance boundary. The remaining
+controller channels and a cartridge with no modeled serial peripheral
+set RX bit 7 and retain the prepared response bytes for any well-formed
+handshake that requests a reply. Its command byte does not require a
+modeled device. The controller sample, wire response and DMA progress are
+represented in the cartridge SI state. Controller resets and send-only
+transfers remain outside the covered commands.
+[Pinned PIF firmware error handler](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L445-L460) ·
+[Pinned PIF execution path](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L125-L179)
+
+`load_cartridge_test_program_with_controller_pak` attaches one 32 KiB
+Controller Pak to port 1 using caller-owned raw bytes. It preserves the
+cartridge's declared save type. The first identify returns `05 00 03`
+and clears the insertion latch. Later identifies return `05 00 01`.
+Accessory commands `02` and `03` read and write a 32-byte aligned block
+using a CRC5-protected address and a CRC8 reply. An absent or unrecognized
+accessory, or invalid address CRC, returns a complemented data CRC. Reads in
+those cases return zero data and writes leave storage alone. A valid address
+above the single SRAM bank reads as zero and ignores writes with the ordinary
+CRC. Identify reports a bad address CRC in the previous controller command
+using status bit 2. A skipped PIF handshake leaves that status alone.
+Writes update the Pak at RD64B issue. `cartridge_controller_pak` exposes
+committed bytes for a subsequent launch. Formatting, hotplug, other accessory
+types and adapter persistence are outside this profile.
+See [N64brew Joybus rev. 5942](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942),
+[pinned libdragon CRC tables](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/joybus/joybus_accessory.c),
+and the [pinned ares controller](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/controller/gamepad/gamepad.cpp).
+A programmed read can request a prefix of the 32-byte block. It appends
+the CRC only when the receive length includes byte 33. See the
+[pinned ares accessory command](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/controller/gamepad/gamepad.cpp#L202-L261).
+
+Aligned uncached CPU word accesses use PIF RAM at `0x1FC007C0–0x1FC007FF`.
+The PIF region `0x1FC00000–0x1FCFFFFF` mirrors this window using the low 11
+address bits. Uncached byte and halfword loads through SI read an aligned
+word and select big-endian lanes using the original address. This applies
+to committed PIF RAM and the supplied bootstrap ROM word path. SI aligns
+to a word boundary before fetching, while PI starts its external read at
+a halfword boundary. See the
+[physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763#Physical_Memory_Map_accesses).
+A direct read returns committed bytes without running Joybus,
+sampling input or raising an SI interrupt. A direct write stays pending for
+the existing two nominal SI ticks. Uncached SB and SH to cartridge PIF RAM
+also issue WR4B. The low 32 bits of the source are shifted into the addressed
+lane before the whole word is handed to SI. The PIF replaces all four bytes.
+For example, storing `0x12345678` with SB at lane 1 presents
+`0x56780000` as the new word. See the
+[pinned ares RCP lane mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp).
+While pending, SI_STATUS reports both
+DMA_BUSY and IO_BUSY and a second direct RAM write is ignored. Completion
+commits the word and raises the same SI interrupt as a DMA completion.
+
+The cartridge profile tracks which of the initial PIF RAM words were
+written. A complete DMA write initializes all of them. Direct reads
+before that point can see individually initialized words. A write to
+the last word can set control bit 0 to parse a complete, supported frame.
+The PIF clears the bit on completion and remembers the packet ranges.
+A WR64B with control byte zero transfers raw data and preserves any
+configured ranges. Without a configured layout, RD64B returns the
+initialized 64 bytes unchanged, without sampling input or advancing a
+save command. With a layout, RD64B can use edits that preserve the
+configured ranges and packet validity. The modeled RD64B stops on an
+incompatible edit until another parse.
+Reads during a pending SI transfer, DMA overlap, other control commands,
+ROM writes, and physical serial timing remain uncovered. See
+[N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
+[N64brew SI rev. 5663](https://n64brew.dev/wiki/Serial_Interface?oldid=5663).
+
+The cartridge profile selects EEPROM when the normalized homebrew header
+has `ED` at ROM offsets `0x3C–0x3D` and the high nibble at `0x3F` is 1
+for 4 Kibits or 2 for 16 Kibits. This applies to direct entry and the
+authenticated NTSC/PAL IPL3 handoffs in any supported byte order. New
+storage begins with 512 or 2,048 bytes of `ff`. Unrecognized save declarations
+and ordinary headers keep the generic cartridge path. The explicit
+`load_cartridge_test_program_with_eeprom` and
+`load_cartridge_test_program_with_eeprom_16k` entries take caller-owned
+bytes for the respective devices and take precedence over a different
+header declaration.
+
+The North American revision 0 of Super Mario 64 selects 4-Kibit EEPROM
+when the normalized header carries product code `NSME` and CRC words
+`635a2bff` and `8b022326`. The record uses the
+[pinned Mupen64Plus catalog](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L15217-L15222)
+and the [pinned ares EEPROM capacity](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L722-L726).
+The header record selects hardware. The cold path still authenticates IPL3
+and preserves the whole image identity. The guest SI probe uses the
+redistributable IPL3 fixture with the identifying header fields.
+
+Channel 4 supports EEPROM identify, reset identify, block read and block
+write. Blocks are eight bytes. The 4-Kibit device ignores
+the two high block-address bits, and the 16-Kibit device uses all eight.
+Identify returns `00 80 ss` for 4 Kibits or `00 c0 ss` for 16 Kibits, with
+bit 7 of `ss` set while a write is pending. A new write returns `00` when
+accepted or `80` while busy. Busy reads return all `ff` as in the pinned
+ares comparator.
+
+An accepted write latches its block and data. It commits 562,500 nominal
+CPU ticks after the initiating read DMA, using the documented 6 ms upper
+bound at 93.75 MHz. EEPROM programming and SI DMA completion are separate
+events. `cartridge_eeprom_bytes` exposes committed contents for the caller
+to keep and supply at the next launch. `cartridge_eeprom` returns the
+fixed 512-byte view when a 4-Kibit device is active. The cartridge
+fingerprint appends an SI presence byte after RI. With SI present, the
+diagnostic SI field order is followed by a flag for awaiting boot termination,
+the initialized-word mask (BE u16),
+a layout presence byte and, when present, five start/end byte pairs in
+channel order (`ff ff` for an absent packet). A direct-write presence byte
+precedes its deadline (BE u64), byte offset and four data bytes when pending.
+An EEPROM presence byte follows.
+An attached EEPROM appends its capacity (0 for 4 Kibits or 1 for 16 Kibits),
+the complete EEPROM bytes, a pending-write flag, and, when pending, the
+deadline (BE u64), block index (one byte) and eight bytes of latched data.
+A byte records a controller address checksum error, followed by the
+Controller Pak presence byte. When present, an insertion-latch byte precedes
+all 32 KiB of raw SRAM in address order.
+The M1 snapshot uses its existing format.
+Physical serial timing, live PIF/CIC, retail gameplay and host save-file
+policy are outside these tests. See the
+[homebrew header](https://n64brew.dev/wiki/ROM_Header?oldid=5943),
+[libdragon header writer](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/tools/ed64romconfig.c),
+[Mupen64Plus blank EEPROM](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/cart/eeprom.c),
+[Joybus commands](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942),
+[PIF phase ordering](https://n64brew.dev/wiki/PIF-NUS?oldid=5759),
+[SI registers](https://n64brew.dev/wiki/Serial_Interface?oldid=5663) and
+[pinned ares EEPROM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/joybus.cpp).
+
+### Cartridge audio DMA
+
+Uncached AI words use the `0x04500000–0x045fffff` register region with
+32-byte mirrors. AI uses bits 17:3 of the length write and bits 23:3 of
+the DRAM address. A second length
+write queues the programmed address and length. While full, writes to
+the address and length registers are ignored. AI_STATUS reports FULL
+in bits 31 and 0, BUSY in bit 30, and DMA enable in bit 25. The
+cartridge register always reads one at bits 24 and 20. Reading AI_LEN and its covered mirrors reports the active remaining bytes rounded
+up to eight, consistent with the nominal 64-bit transfer view. A length write
+to an empty queue and promotion of a queued buffer assert the MI AI source
+in bit 2, as in the pinned ares comparator. A buffer submitted while DMA is
+gated waits for AI_CONTROL to enable memory reads. An enable write during
+playback preserves phase. This permits libdragon's length-before-control
+submission. Disabling DMA during an active cartridge transfer keeps the
+address, remaining data and queued buffer. The DAC phase continues on the
+nominal clock. Re-enabling DMA resumes at the next sample deadline on
+that phase without consuming RAM during the pause. A write to AI_STATUS
+acknowledges the interrupt. A zero-length entry retires at the next
+nominal sample deadline even with DMA gated. It occupies a FIFO slot
+without reading RDRAM, emitting PCM or consuming an address carry.
+An empty queue after completion raises no new IRQ.
+
+AI samples physical RDRAM at the modeled frame boundary and presents signed
+big-endian 16-bit stereo PCM through the existing capture API. The field clock
+is 48,681,818 Hz for direct test programs and authenticated NTSC entry, and
+49,656,530 Hz for authenticated PAL entry. Each stereo frame uses
+`AI_DACRATE + 1` video clocks. The ceiling conversion to nominal CPU ticks
+uses the cumulative frame count across contiguous buffers. The nominal
+retirement order reads AI samples after SI and before PI completion on a
+shared tick. Real RCP arbitration and DAC clock pins remain outside the model.
+If a DMA ends at an 8 KiB boundary, the delayed carry adds 8 KiB to the
+next physical buffer address. Nonempty transfers must fit installed RDRAM
+after the carry. The profile covers transfers with stable configuration and
+the 16-bit PCM path. Rewriting the same 14-bit `AI_DACRATE` while the
+cartridge DMA is queued or running preserves sample phase. Cartridge
+`AI_BITRATE` writes ignore bits above the four-bit field. The covered
+setting is 15 and writing it preserves the active FIFO and phase. Rate
+changes while active, other bit-clock settings and physical bit-clock
+output remain uncovered.
+
+The in-memory cartridge snapshot retains active and queued DMA state, the
+clock phase, delayed carry, IRQ and any undrained capture. The fingerprint
+appends an AI presence byte after SI. When present it appends the M1 AI
+register and active transfer fields, video clock (BE u32), and frame count
+from prior buffers and skipped DAC deadlines (BE u64). It then appends an
+interrupt byte, a byte with delayed-carry in bit 0 and paused in bit 1, and
+a queued flag byte. A queued transfer appends start and exclusive end
+physical addresses (BE u32 each). The undrained capture is excluded from
+the fingerprint, as in M1. See
+[N64brew Audio Interface rev. 5924](https://n64brew.dev/wiki/Audio_Interface?oldid=5924),
+[pinned ares AI](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ai/ai.cpp),
+and [pinned libdragon audio](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/audio.c).
 
 ### M1 direct-load diagnostic
 
