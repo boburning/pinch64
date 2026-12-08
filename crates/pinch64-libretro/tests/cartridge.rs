@@ -279,8 +279,9 @@ const ENVIRONMENT_SET_INPUT_DESCRIPTORS: c_uint = 11;
 const ENVIRONMENT_SET_SYSTEM_AV_INFO: c_uint = 32;
 
 static INSTANCE: Mutex<()> = Mutex::new(());
-/// Per video call: its width and height, and whether every pixel was black.
-static FRAMES: Mutex<Vec<(c_uint, c_uint, bool)>> = Mutex::new(Vec::new());
+/// Per video call: its width and height, whether every pixel was black, and
+/// the centre pixel (XRGB8888).
+static FRAMES: Mutex<Vec<(c_uint, c_uint, bool, u32)>> = Mutex::new(Vec::new());
 
 unsafe extern "C" fn environment(command: c_uint, _data: *mut c_void) -> bool {
     matches!(
@@ -298,7 +299,8 @@ unsafe extern "C" fn video(data: *const c_void, width: c_uint, height: c_uint, p
     let pixels =
         unsafe { std::slice::from_raw_parts(data.cast::<u32>(), (width * height) as usize) };
     let black = pixels.iter().all(|&pixel| pixel & 0x00ff_ffff == 0);
-    FRAMES.lock().unwrap().push((width, height, black));
+    let centre = pixels[(height / 2 * width + width / 2) as usize];
+    FRAMES.lock().unwrap().push((width, height, black, centre));
 }
 
 unsafe extern "C" fn audio(_data: *const i16, frames: usize) -> usize {
@@ -599,14 +601,19 @@ fn a_damaged_cartridge_is_refused() {
     assert!(Core::load_from(Some(c"/roms/game.z64"), &counter()).is_some());
 }
 
-#[test]
-fn a_drawing_guest_halts_until_reset_and_offers_no_states() {
-    let mut core = Core::load(&build(Parts {
+/// The guest that counts in SRAM, then fills its framebuffer with red.
+fn filling_counter() -> Vec<u8> {
+    build(Parts {
         count: true,
         fill: true,
         pak: false,
-    }))
-    .unwrap();
+    })
+}
+
+#[cfg(not(feature = "rdp"))]
+#[test]
+fn a_drawing_guest_halts_until_reset_and_offers_no_states() {
+    let mut core = Core::load(&filling_counter()).unwrap();
     // The guest counts, then submits RDP work; with no renderer it halts.
     core.run(RUNS);
     assert_eq!(core.first_word(), 0);
@@ -616,7 +623,11 @@ fn a_drawing_guest_halts_until_reset_and_offers_no_states() {
     // renderer.
     let frames = FRAMES.lock().unwrap().clone();
     assert_eq!(frames.len(), 2 * RUNS);
-    assert!(frames.iter().all(|&frame| frame == (320, 240, true)));
+    assert!(
+        frames
+            .iter()
+            .all(|&(w, h, black, _)| (w, h, black) == (320, 240, true))
+    );
     // SAFETY: content is loaded; the buffer is readable for its size.
     unsafe {
         assert_eq!(retro_serialize_size(), 0);
@@ -630,6 +641,42 @@ fn a_drawing_guest_halts_until_reset_and_offers_no_states() {
         1,
         "reset resumes with the committed save"
     );
+}
+
+/// The interim renderer (#33) draws the guest's RDP fill, and each field's
+/// scanout reaches the frontend's software video callback. CI runs this on
+/// lavapipe.
+#[cfg(feature = "rdp")]
+#[test]
+fn a_drawing_guest_is_rendered_into_the_software_frame() {
+    let mut core = Core::load(&filling_counter()).unwrap();
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 0);
+    let frames = FRAMES.lock().unwrap().clone();
+    assert_eq!(frames.len(), RUNS);
+    // The guest's VI shows a 640-pixel, 240-line framebuffer; its centre is
+    // red in the five bits each 5/5/5/1 channel specifies.
+    let &(width, height, black, centre) = frames.last().unwrap();
+    assert_eq!((width, height, black), (640, 240, false));
+    let [b, g, r, _] = centre.to_le_bytes();
+    assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0], "{centre:#010x}");
+    // States stay unavailable for cartridges.
+    // SAFETY: content is loaded; the buffer is readable for its size.
+    unsafe {
+        assert_eq!(retro_serialize_size(), 0);
+        let state = [0u8; 64];
+        assert!(!retro_unserialize(state.as_ptr().cast(), state.len()));
+    }
+    // After a reset the guest counts again, and the frame passed is still red
+    // (fresh or retained).
+    FRAMES.lock().unwrap().clear();
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(core.first_word(), 1);
+    let &(width, height, _, centre) = FRAMES.lock().unwrap().last().unwrap();
+    assert_eq!((width, height), (640, 240));
+    let [b, g, r, _] = centre.to_le_bytes();
+    assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0]);
 }
 
 #[test]

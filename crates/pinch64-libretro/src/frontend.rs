@@ -82,11 +82,19 @@ struct Cartridge {
     started: bool,
 }
 
-// SAFETY: when another crate in the build enables `pinch64-host`'s `rdp`
-// feature, `CartridgeSession` can hold a paraLLEl-RDP `Renderer`, whose
-// Vulkan state is not `Send`; that is its only part that is not. This adapter
-// never attaches a renderer, so the session holds none, and the rest of a
-// `Cartridge` is `Send` (`SaveMemory` states why).
+// SAFETY: with `pinch64-host`'s `rdp` feature, `CartridgeSession` can hold a
+// paraLLEl-RDP `Renderer`, whose Vulkan state is not `Send`; that is its only
+// part that is not. Vulkan objects need only external synchronization, which
+// the frontend lock provides: the renderer is reached only through
+// `FRONTEND`, never concurrently. paraLLEl's only per-thread state in use
+// here is its thread index (its logging and trace thread-locals are never
+// set): the device uses one index, every thread that registers takes
+// index 0, and an unregistered thread falls back to 0 with a log line, so use
+// from another thread stays memory-safe. Libretro calls entry points from one
+// thread (module contract), so no such log is expected. `Renderer::reset`
+// creates a new device on the thread that runs it, and dropping the renderer
+// idles and joins its own threads from any thread. The rest of a `Cartridge`
+// is `Send` (`SaveMemory` states why).
 unsafe impl Send for Cartridge {}
 
 impl Cartridge {
@@ -548,6 +556,7 @@ pub unsafe extern "C" fn retro_run() {
             Some(Content::Cartridge(cartridge)) => {
                 cartridge.start();
                 let outcome = cartridge.session.run_field(input);
+                let started = matches!(outcome, CartridgeField::Field);
                 cartridge.publish_save();
                 let halt = match outcome {
                     CartridgeField::Halted(halt) => Some(format!(
@@ -555,8 +564,13 @@ pub unsafe extern "C" fn retro_run() {
                     )),
                     CartridgeField::Field | CartridgeField::NoField => None,
                 };
-                // No renderer yet: cartridge fields pass the black frame.
-                (halt, cartridge.session.take_audio(), None)
+                // Only a request that reached a field start has a new image.
+                let fresh = started
+                    .then(|| {
+                        cartridge_frame(&cartridge.session, &mut state.pending, &mut state.retired)
+                    })
+                    .flatten();
+                (halt, cartridge.session.take_audio(), fresh)
             }
         };
         let halted = halt.filter(|_| !std::mem::replace(&mut state.reported_halt, true));
@@ -632,7 +646,13 @@ pub unsafe extern "C" fn retro_run() {
 /// retires allocations totalling at most its current one, so `retired`
 /// totals at most `pending` and `shown` together.
 fn convert(frame: &VideoFrame, pending: &mut Vec<u32>, retired: &mut Vec<Vec<u32>>) {
-    let pixels = frame.rgba5551_be.len() / 2;
+    reserve(frame.rgba5551_be.len() / 2, pending, retired);
+    host::to_xrgb8888(frame, pending);
+}
+
+/// Make room for `pixels` in `pending` without reallocating a buffer the
+/// frontend may still hold: an outgrown buffer is retired, not freed.
+fn reserve(pixels: usize, pending: &mut Vec<u32>, retired: &mut Vec<Vec<u32>>) {
     if pixels > pending.capacity() {
         let grown = Vec::with_capacity(pixels.max(2 * pending.capacity()));
         let outgrown = std::mem::replace(pending, grown);
@@ -640,7 +660,68 @@ fn convert(frame: &VideoFrame, pending: &mut Vec<u32>, retired: &mut Vec<Vec<u32
             retired.push(outgrown);
         }
     }
-    host::to_xrgb8888(frame, pending);
+}
+
+/// The renderer's scanout of the field start a cartridge request just
+/// reached, converted into `pending` as XRGB8888, and its size.
+///
+/// Interim (#33): the renderer is a headless Vulkan device this core owns,
+/// and its image reaches the frontend through the software `video_refresh`.
+/// M3-06 replaces this with rendering on the frontend's negotiated device.
+#[cfg(feature = "rdp")]
+fn cartridge_frame(
+    session: &CartridgeSession,
+    pending: &mut Vec<u32>,
+    retired: &mut Vec<Vec<u32>>,
+) -> Option<(u16, u16)> {
+    let frame = session.frame().filter(|frame| frame.width > 0)?;
+    let size = (
+        u16::try_from(frame.width).ok()?,
+        u16::try_from(frame.height).ok()?,
+    );
+    reserve(frame.rgba.len(), pending, retired);
+    pending.clear();
+    pending.extend(
+        frame
+            .rgba
+            .iter()
+            .map(|&[r, g, b, _]| u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)),
+    );
+    (pending.len() == usize::from(size.0) * usize::from(size.1)).then_some(size)
+}
+
+#[cfg(not(feature = "rdp"))]
+fn cartridge_frame(
+    _: &CartridgeSession,
+    _: &mut Vec<u32>,
+    _: &mut Vec<Vec<u32>>,
+) -> Option<(u16, u16)> {
+    None
+}
+
+/// Attach the interim renderer (see [`cartridge_frame`]) to a new session;
+/// a report when there is none, so a guest that draws will stop.
+#[cfg(feature = "rdp")]
+fn attach_renderer(session: &mut CartridgeSession) -> Option<String> {
+    let renderer = if session.hardware().expansion_pak {
+        host::Renderer::with_expansion_pak()
+    } else {
+        host::Renderer::new()
+    };
+    match renderer {
+        Ok(renderer) => (!session.attach_renderer(renderer)).then(|| {
+            "Pinch64: the session refused the RDP renderer; a guest that draws will stop\n"
+                .to_owned()
+        }),
+        Err(error) => Some(format!(
+            "Pinch64: no RDP renderer ({error}); a guest that draws will stop\n"
+        )),
+    }
+}
+
+#[cfg(not(feature = "rdp"))]
+fn attach_renderer(_: &mut CartridgeSession) -> Option<String> {
+    Some("Pinch64: built without the rdp feature; a guest that draws will stop\n".to_owned())
 }
 
 impl Frontend {
@@ -854,7 +935,12 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
             LaunchHardware::default(),
             Box::new([0; CONTROLLER_PAK_BYTES]),
         )
-        .map(|session| Content::Cartridge(Box::new(Cartridge::new(session))))
+        .map(|mut session| {
+            if let Some(report) = attach_renderer(&mut session) {
+                warn_text(&report);
+            }
+            Content::Cartridge(Box::new(Cartridge::new(session)))
+        })
         .map_err(|error| format!("the cartridge was not loaded: {error}"))
     } else {
         Session::load(program)
