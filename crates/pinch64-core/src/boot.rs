@@ -3,8 +3,8 @@
 use crate::{CartridgeImage, Machine, PhysicalAddress, VirtualAddress};
 use std::fmt;
 
-const CIC_6102_SEED: u8 = 0x3f;
-const CIC_6102_CHECKSUM: [u8; 6] = [0xa5, 0x36, 0xc0, 0xf1, 0xd8, 0x59];
+const CIC_6102_7101_SEED: u8 = 0x3f;
+const CIC_6102_7101_CHECKSUM: [u8; 6] = [0xa5, 0x36, 0xc0, 0xf1, 0xd8, 0x59];
 const IPL3_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_0040);
 const IPL3_DMEM_START: u32 = 0x0400_0040;
 const IPL3_ROM_START: usize = 0x40;
@@ -20,7 +20,7 @@ impl fmt::Display for Ipl3BootError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ChecksumMismatch { actual } => {
-                formatter.write_str("CIC 6102 IPL2 checksum mismatch (calculated ")?;
+                formatter.write_str("CIC 6102/7101 IPL2 checksum mismatch (calculated ")?;
                 for byte in actual {
                     write!(formatter, "{byte:02x}")?;
                 }
@@ -38,8 +38,23 @@ impl Machine {
     /// Guest time starts at the IPL2 handoff. This implements the checksum and
     /// handoff directly. Later RDRAM initialization still runs as guest code.
     pub fn start_ntsc_6102_ipl3(cartridge: CartridgeImage) -> Result<Self, Ipl3BootError> {
-        let actual = cartridge.ipl2_checksum(CIC_6102_SEED);
-        if actual != CIC_6102_CHECKSUM {
+        Self::start_6102_7101_ipl3(cartridge, 1)
+    }
+
+    /// Authenticate and enter the cartridge's IPL3 for a cold PAL CIC-7101 boot.
+    ///
+    /// The seed and IPL2 checksum match CIC-6102. Guest IPL3 sees the PAL
+    /// television flag, and device execution continues on the reference profile.
+    pub fn start_pal_7101_ipl3(cartridge: CartridgeImage) -> Result<Self, Ipl3BootError> {
+        Self::start_6102_7101_ipl3(cartridge, 0)
+    }
+
+    fn start_6102_7101_ipl3(
+        cartridge: CartridgeImage,
+        television_type: u64,
+    ) -> Result<Self, Ipl3BootError> {
+        let actual = cartridge.ipl2_checksum(CIC_6102_7101_SEED);
+        if actual != CIC_6102_7101_CHECKSUM {
             return Err(Ipl3BootError::ChecksumMismatch { actual });
         }
 
@@ -68,7 +83,13 @@ impl Machine {
         cop0.config = (cop0.config & !7) | 3;
         // s3..s7 are cartridge, television type, reset type, CIC seed
         // and PIF version. The IPL1 stack points into SP IMEM.
-        machine.cpu.gpr[19..24].copy_from_slice(&[0, 1, 0, u64::from(CIC_6102_SEED), 1]);
+        machine.cpu.gpr[19..24].copy_from_slice(&[
+            0,
+            television_type,
+            0,
+            u64::from(CIC_6102_7101_SEED),
+            1,
+        ]);
         machine.cpu.gpr[29] = 0xffff_ffff_a400_1ff0;
         Ok(machine)
     }
