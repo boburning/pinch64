@@ -45,6 +45,19 @@ impl Machine {
             if self.rdp_output_pending() {
                 break ExecutionExit::RdpOutputPending;
             }
+            if self
+                .dp
+                .as_mut()
+                .is_some_and(crate::dp::Dpc::finish_applied_output)
+            {
+                // The deferred rest of the submitting store's tick.
+                self.advance_tick(self.cpu.time);
+                if let Some(rsp) = self.rsp.as_mut()
+                    && let Err(exit) = rsp.advance_cpu_clock(self.cpu.time)
+                {
+                    break exit;
+                }
+            }
             let retired = self.cpu.time.retired() - start;
             if let Some(exit) = request.boundary(&self.cpu, retired) {
                 break exit;
@@ -80,6 +93,10 @@ impl Machine {
                     self.cpu.delay_slot = None;
                     break ExecutionExit::AddressErrorDelivered { address, access };
                 }
+            }
+            if self.rdp_output_pending() {
+                // The tick's tail waits for the host's RDP output.
+                continue;
             }
             if let Some(rsp) = self.rsp.as_mut()
                 && let Err(exit) = rsp.advance_cpu_clock(self.cpu.time)
@@ -151,6 +168,14 @@ impl Machine {
         self.cpu.pc = pc;
         self.cpu.delay_slot = delay_slot;
         self.cpu.time = time;
+        if !self.rdp_output_pending() {
+            self.advance_tick(time);
+        }
+        Ok(used_ir)
+    }
+
+    /// Advances timers, devices and DMA to `time` after the instruction there.
+    fn advance_tick(&mut self, time: crate::GuestTime) {
         if let Some(cop0) = self.cop0.as_mut() {
             cop0.advance(time);
         }
@@ -176,7 +201,6 @@ impl Machine {
         if let Some(rsp) = &mut self.rsp {
             rsp.advance_dma(&mut self.ram, layout);
         }
-        Ok(used_ir)
     }
 
     // MIPS IV Instruction Set, rev. 3.2, Appendix A. Evaluate any fallible

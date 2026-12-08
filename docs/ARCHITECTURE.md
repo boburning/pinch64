@@ -1565,13 +1565,20 @@ before the next instruction. Without a renderer, the default, a store whose
 transfer would complete such a command stops as unsupported before any
 effect. A host that renders selects `RdpOutput::Host` with
 `Machine::set_rdp_output` while the DPC is at reset. The store then retires
-and `run` returns `RdpOutputPending` before the next instruction, and at
-every later call, until `Machine::complete_rdp` applies the renderer's RDRAM
-writes. It reads its inputs with `Machine::read_rdram_for_rdp`, which has no
-guest effect. Completion validates every write against the RI chip map
-before applying any. A pending DP interrupt is therefore observable only
-after completion. The output mode and the pending flag are part of the
-snapshot and fingerprint. Hidden RDRAM (the ninth bit), texture reads at
+and `run` returns `RdpOutputPending`, and does so at every later call, until
+`Machine::complete_rdp` applies the renderer's RDRAM writes. The rest of
+the store's tick (COP0 timers, device, SI, AI, PI and SP DMA progress, and
+the RSP clock) is deferred until the next `run` after completion. The
+renderer therefore reads and writes RDRAM exactly as the store left it,
+before any same-tick DMA. It reads its inputs with
+`Machine::read_rdram_for_rdp`, which has no guest effect and uses the RI
+chip map at the store's access time. Completion validates every write
+against that map before applying any. A pending DP interrupt is therefore
+observable only after completion. A host whose drained capture is
+`incomplete` cannot produce the writes and must not complete. The output
+mode is session configuration, but it decides whether a later store
+completes or stops. It is therefore carried in the snapshot and fingerprint
+with the submission's progress. Hidden RDRAM (the ninth bit), texture reads at
 their modeled time beyond what the mirror provides, renderer state in
 snapshots and SP COP0 access to the DPC registers are not connected yet. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
@@ -1636,8 +1643,9 @@ from the saved RI and chip registers.
 If the DPC differs from reset or uses `RdpOutput::Host`, `DPCS` and a zero
 byte precede DPC_START, DPC_END, DPC_CURRENT and the running transfer's end
 (BE u32 each). A flags byte follows with START_PENDING, END_PENDING, XBUS,
-FREEZE, PIPE_BUSY and the DP interrupt in bits 0–5, host output in bit 6 and
-pending output in bit 7. Then the partial command's word count (one
+FREEZE, PIPE_BUSY and the DP interrupt in bits 0–5 and host output in bit 6.
+An output-stage byte follows: 0 idle, 1 awaiting the host, or 2 applied with
+the store's tick still to finish. Then the partial command's word count (one
 byte) and its words (BE u32) follow. The host command capture is excluded.
 The cartridge fingerprint then
 appends the SI, EEPROM and Controller Pak fields described below, followed

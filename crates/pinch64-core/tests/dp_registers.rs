@@ -599,3 +599,106 @@ fn a_host_rendered_submission_holds_the_guest_until_its_writes_apply() {
     assert_eq!(reg(&machine, pixel), 0xabcd_ef01);
     assert_eq!(reg(&machine, intr), 1 << 5);
 }
+
+#[test]
+fn the_dp_interrupt_of_a_pending_submission_waits_for_its_completion() {
+    // MIPS IV rev. 3.2: Status IE (bit 0) with IM2 (bit 10) takes the RCP
+    // interrupt on Cause.IP2 once MI_MASK enables DP.
+    let mut p = Program::new();
+    p.commands(T0, 0x1000, &[SET_FILL_COLOR, FILL_RECTANGLE, SYNC_FULL]);
+    p.store(T2, 0x0c, 2 << 10); // MI_MASK set DP
+    p.li(T3, 0x401);
+    p.words.push(0x4080_6000 | T3 << 16); // mtc0 t3, Status
+    p.store(T1, 0x00, 0x1000);
+    p.store(T1, 0x04, 0x1018);
+    let submitted = p.words.len() as u64;
+    p.words.push(0); // nop, never reached before the interrupt
+
+    let mut machine = p.machine();
+    for retired in [submitted, 0] {
+        assert_eq!(
+            run_once(&mut machine, p.words.len()),
+            RunReport {
+                exit: ExecutionExit::RdpOutputPending,
+                retired,
+            }
+        );
+    }
+    machine.complete_rdp(&[]).unwrap();
+    assert_eq!(
+        run_once(&mut machine, p.words.len()),
+        RunReport {
+            exit: ExecutionExit::InterruptDelivered,
+            retired: 0,
+        }
+    );
+}
+
+#[test]
+fn the_renderer_sees_rdram_as_the_store_left_it_before_same_tick_dma() {
+    // An SP DMA from DMEM to RDRAM writes an 8-byte beat every two retirements.
+    // Across both beat phases, the renderer must read RDRAM as it was before the
+    // store's tick, and the deferred tick must leave RDRAM as an unrendered
+    // submission of the same length would.
+    const SP_REGS: u32 = 13;
+    const END_VALUE: u32 = 14;
+    const TARGET: u32 = 0x2000;
+    let program = |fill: [u32; 2], pad: usize| {
+        let mut p = Program::new();
+        p.lui(SP_REGS, 0xa404);
+        let dmem: Vec<[u32; 2]> = (0..8).map(|i| [0xdead_0000 | i, 0xbeef_0000 | i]).collect();
+        p.commands(SP_DMEM, 0, &dmem);
+        p.commands(T0, 0x1000, &[SET_FILL_COLOR, fill]);
+        p.store(T1, 0x00, 0x1000);
+        p.store(SP_REGS, 0x00, 0); // SP_MEM_ADDR
+        p.store(SP_REGS, 0x04, TARGET); // SP_DRAM_ADDR
+        p.li(END_VALUE, 0x1010);
+        p.words.extend(std::iter::repeat_n(0, pad));
+        p.store(SP_REGS, 0x0c, 63); // SP_WR_LEN: 64 bytes
+        p.sw(END_VALUE, 0x04, T1); // DPC_END
+        p
+    };
+    let rdram = |machine: &Machine| {
+        let mut bytes = [0; 64];
+        assert!(machine.read_rdram_for_rdp(TARGET, &mut bytes));
+        bytes
+    };
+    let mut beat_at_the_store = false;
+    for pad in 0..2 {
+        let rendered = program(FILL_RECTANGLE, pad);
+        let mut machine = rendered.machine();
+        let before_store = rendered.words.len() - 1;
+        assert_eq!(
+            run_once(&mut machine, before_store).retired,
+            before_store as u64
+        );
+        let before = rdram(&machine);
+        assert_eq!(
+            run_once(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::RdpOutputPending,
+                retired: 1,
+            }
+        );
+        assert_eq!(rdram(&machine), before, "pad {pad}");
+        machine.complete_rdp(&[]).unwrap();
+        assert_eq!(
+            run_once(&mut machine, 0),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 0,
+            }
+        );
+
+        // SET_FILL_COLOR accesses no RDRAM, so this submission runs straight on.
+        let unrendered = program(SET_FILL_COLOR, pad);
+        let mut reference = unrendered.unrendered_machine();
+        retire_all(&mut reference, &unrendered);
+        assert_eq!(rdram(&machine), rdram(&reference), "pad {pad}");
+        beat_at_the_store |= rdram(&reference) != before;
+    }
+    assert!(
+        beat_at_the_store,
+        "one phase puts a DMA beat in the store's tick"
+    );
+}
