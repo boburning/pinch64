@@ -22,7 +22,7 @@ use core::ffi::{c_char, c_uint, c_void};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use pinch64_core::{AudioBatch, VideoError};
+use pinch64_core::{AudioBatch, VideoError, VideoFrame};
 
 use crate::retro::{self, RetroPad};
 use crate::sys;
@@ -54,17 +54,24 @@ struct Frontend {
     session: Option<Session>,
     /// The latest scanout, converted; it becomes `shown` once presented.
     pending: Vec<u32>,
-    /// The frame last passed to the frontend. Frontends keep that pointer:
-    /// RetroArch redraws its cached frame (`video_driver_cached_frame`) from
-    /// it, with the geometry of the latest call, dupes included. So the buffer
-    /// changes only when the next frame is presented, and lives until unload.
-    /// `retro_run` moves it out (not its heap buffer) while the frontend reads it.
+    /// The frame passed to the frontend on every run, replaced only when a new
+    /// frame is presented. `retro_run` moves it out (not its heap buffer)
+    /// while the frontend reads it.
     shown: Vec<u32>,
-    /// Size of `shown`, which a dupe repeats.
+    /// Size of `shown`.
     presented: Option<(u16, u16)>,
-    /// The frontend accepts a null frame as "present the previous one again"
-    /// (`RETRO_ENVIRONMENT_GET_CAN_DUPE`).
-    can_dupe: bool,
+    /// Allocations a later scanout outgrew, kept until load, unload or deinit.
+    ///
+    /// Frontends may keep a frame pointer after the call: RetroArch redraws
+    /// the frame of its last call made with video active
+    /// (`video_driver_cached_frame`), with that call's geometry. Run-ahead and
+    /// preemptive frames run the core with video suspended, so the core cannot
+    /// tell which frame the frontend kept; `pending` may be it. An allocation
+    /// that was passed is therefore never freed before the frontend drops its
+    /// cache (RetroArch clears it on load, unload and reset), and every call
+    /// passes a frame with its own geometry, never a dupe whose geometry could
+    /// belong to a frame the frontend did not keep.
+    retired: Vec<Vec<u32>>,
     /// An incomplete guest audio capture was already reported for this content.
     reported_audio_gap: bool,
     /// A guest halt was reported; cleared when reset or a state load resumes.
@@ -76,7 +83,7 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     pending: Vec::new(),
     shown: Vec::new(),
     presented: None,
-    can_dupe: false,
+    retired: Vec::new(),
     reported_audio_gap: false,
     reported_halt: false,
 });
@@ -311,8 +318,7 @@ pub unsafe extern "C" fn retro_deinit() {
     *callbacks() = NO_CALLBACKS;
     let mut state = frontend();
     state.session = None;
-    state.shown = Vec::new();
-    state.presented = None;
+    state.release_frames();
 }
 
 #[unsafe(no_mangle)]
@@ -381,7 +387,7 @@ pub unsafe extern "C" fn retro_reset() {
 pub unsafe extern "C" fn retro_run() {
     let callbacks = *callbacks();
     let pad = read_pad(callbacks.input_poll, callbacks.input_state);
-    let (audio, audio_gap, halted, fresh, can_dupe) = {
+    let (audio, audio_gap, halted, fresh) = {
         let mut guard = frontend();
         let state = &mut *guard;
         let Some(session) = state.session.as_mut() else {
@@ -399,14 +405,14 @@ pub unsafe extern "C" fn retro_run() {
         // width × height pixels rather than trusted from its producer.
         let fresh = match session.video() {
             Ok(Some(frame)) => {
-                host::to_xrgb8888(frame, &mut state.pending);
+                convert(frame, &mut state.pending, &mut state.retired);
                 let whole =
                     state.pending.len() == usize::from(frame.width) * usize::from(frame.height);
                 whole.then_some((frame.width, frame.height))
             }
             Ok(None) | Err(VideoError::UnsupportedMode | VideoError::OutsideRam) => None,
         };
-        (audio, audio_gap, halted, fresh, state.can_dupe)
+        (audio, audio_gap, halted, fresh)
     };
 
     if halted {
@@ -436,50 +442,66 @@ pub unsafe extern "C" fn retro_run() {
             accepted
         }
     });
-    // Without a new frame, a frontend that accepts dupes
-    // (`RETRO_ENVIRONMENT_GET_CAN_DUPE`) gets one; any other gets the frame it
-    // last received again, or black of the nominal size before the first, as
-    // libretro expects a frame from every `retro_run`.
-    let base = (BASE_WIDTH as u16, BASE_HEIGHT as u16);
+    // Every run passes a frame: the new one, else the frame passed last, or
+    // black of the nominal size before the first, as libretro expects a frame
+    // from every `retro_run`. No dupes: see `Frontend::retired`.
     let (shown, (width, height)) = {
         let mut state = frontend();
         let state = &mut *state;
         if let Some(size) = new {
             std::mem::swap(&mut state.pending, &mut state.shown);
             state.presented = Some(size);
-        } else if !can_dupe && state.presented.is_none() {
+        } else if state.presented.is_none() {
+            // Nothing was passed since load, so `shown` holds no allocation a
+            // frontend could have kept.
             state.shown.clear();
             state.shown.resize((BASE_WIDTH * BASE_HEIGHT) as usize, 0);
-            state.presented = Some(base);
+            state.presented = Some((BASE_WIDTH as u16, BASE_HEIGHT as u16));
         }
-        let present = new.is_some() || !can_dupe;
-        (
-            present.then(|| std::mem::take(&mut state.shown)),
-            state.presented.unwrap_or(base),
-        )
+        let size = state.presented.expect("set above");
+        (std::mem::take(&mut state.shown), size)
     };
+    debug_assert_eq!(shown.len(), usize::from(width) * usize::from(height));
     if let Some(video) = callbacks.video {
-        let data = shown.as_ref().map_or(core::ptr::null(), |pixels| {
-            debug_assert_eq!(pixels.len(), usize::from(width) * usize::from(height));
-            pixels.as_ptr().cast()
-        });
-        // SAFETY: `data` is null (a dupe the frontend agreed to, which reads
-        // no pixels) or `shown`: width × height XRGB8888 pixels (checked when
-        // converted, or the black frame) with row pitch width × 4. The heap
-        // buffer stays unchanged until the next presented frame, so a
-        // frontend may keep the pointer, as RetroArch does. A dupe carries the
-        // geometry of that buffer.
+        // SAFETY: `shown` holds width × height XRGB8888 pixels (checked when
+        // converted, or the black frame) with row pitch width × 4, alive for
+        // the call. Its allocation is not freed before load, unload or deinit,
+        // so a frontend may keep the pointer (see `Frontend::retired`).
         unsafe {
             video(
-                data,
+                shown.as_ptr().cast(),
                 c_uint::from(width),
                 c_uint::from(height),
                 usize::from(width) * 4,
             )
         };
     }
-    if let Some(pixels) = shown {
-        frontend().shown = pixels;
+    frontend().shown = shown;
+}
+
+/// Convert a scanout into `pending`. An allocation too small for it is moved
+/// to `retired` rather than freed (see `Frontend::retired`), and the new one
+/// at least doubles, so retired allocations total less than the largest one.
+fn convert(frame: &VideoFrame, pending: &mut Vec<u32>, retired: &mut Vec<Vec<u32>>) {
+    let pixels = frame.rgba5551_be.len() / 2;
+    if pixels > pending.capacity() {
+        let grown = Vec::with_capacity(pixels.max(2 * pending.capacity()));
+        let outgrown = std::mem::replace(pending, grown);
+        if outgrown.capacity() > 0 {
+            retired.push(outgrown);
+        }
+    }
+    host::to_xrgb8888(frame, pending);
+}
+
+impl Frontend {
+    /// Free every frame allocation; only where frontends drop the frames
+    /// they keep (load, unload, deinit).
+    fn release_frames(&mut self) {
+        self.pending = Vec::new();
+        self.shown = Vec::new();
+        self.retired = Vec::new();
+        self.presented = None;
     }
 }
 
@@ -641,23 +663,13 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     } {
         callbacks().log = log.log;
     }
-    let mut can_dupe = false;
-    // SAFETY: frontend callback with a writable `bool`.
-    let can_dupe = unsafe {
-        environment(
-            sys::RETRO_ENVIRONMENT_GET_CAN_DUPE,
-            (&raw mut can_dupe).cast(),
-        )
-    } && can_dupe;
     match Session::load(program) {
         Ok(session) => {
             let mut state = frontend();
             state.session = Some(session);
-            state.can_dupe = can_dupe;
             state.reported_audio_gap = false;
             state.reported_halt = false;
-            state.shown = Vec::new();
-            state.presented = None;
+            state.release_frames();
             announce_rate(None);
             announce_max(None);
             REPORTED_SIZE_REFUSAL.store(false, Ordering::Relaxed);
@@ -753,8 +765,7 @@ pub unsafe extern "C" fn retro_unload_game() {
     state.session = None;
     announce_rate(None);
     announce_max(None);
-    state.shown = Vec::new();
-    state.presented = None;
+    state.release_frames();
 }
 
 #[unsafe(no_mangle)]
@@ -882,16 +893,20 @@ mod tests {
     ];
 
     static ACCEPT_AV_INFO: AtomicBool = AtomicBool::new(true);
+    /// How many `SET_SYSTEM_AV_INFO` calls the frontend refused.
+    static REFUSED_AV_INFO: AtomicUsize = AtomicUsize::new(0);
     /// The largest maximum width the frontend accepted.
     static ACCEPTED_MAX_WIDTH: AtomicU32 = AtomicU32::new(0);
-    /// Per video call: whether it was a dupe, its width and pitch, and the
+    /// Per video call: whether the frame was null, its width and pitch, and the
     /// accepted maximum width at the time.
     static PRESENTED: Mutex<Vec<(bool, c_uint, usize, c_uint)>> = Mutex::new(Vec::new());
-    /// The last non-null frame pointer, kept as RetroArch's video driver keeps
-    /// it to redraw on a dupe or a menu refresh.
-    static CACHED_FRAME: AtomicUsize = AtomicUsize::new(0);
-    /// Per video call: a hash of what the cached frame pointer shows with the
-    /// geometry of that call, as RetroArch would redraw it.
+    /// Video calls from this one on are made with video suspended, as
+    /// RetroArch's run-ahead does: it neither caches nor draws their frames.
+    static SUSPEND_FROM_CALL: AtomicUsize = AtomicUsize::new(usize::MAX);
+    /// The frame of the last call made with video active, and its height and
+    /// pitch, kept as RetroArch's video driver keeps them to redraw later.
+    static CACHED_FRAME: Mutex<(usize, c_uint, usize)> = Mutex::new((0, 0, 0));
+    /// Per video call: a hash of what a redraw of the cached frame shows.
     static REDRAWN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
     unsafe extern "C" fn negotiating_environment(command: c_uint, data: *mut c_void) -> bool {
@@ -902,13 +917,10 @@ mod tests {
                     // SAFETY: the core passes a `retro_system_av_info`.
                     let info = unsafe { &*data.cast::<sys::retro_system_av_info>() };
                     ACCEPTED_MAX_WIDTH.store(info.geometry.max_width, Ordering::SeqCst);
+                } else {
+                    REFUSED_AV_INFO.fetch_add(1, Ordering::SeqCst);
                 }
                 accept
-            }
-            sys::RETRO_ENVIRONMENT_GET_CAN_DUPE => {
-                // SAFETY: the core passes a writable `bool`.
-                unsafe { data.cast::<bool>().write(CAN_DUPE.load(Ordering::SeqCst)) };
-                true
             }
             sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT
             | sys::RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS => true,
@@ -923,43 +935,42 @@ mod tests {
         pitch: usize,
     ) {
         use std::hash::{DefaultHasher, Hasher};
-        if !data.is_null() {
-            CACHED_FRAME.store(data as usize, Ordering::SeqCst);
-        }
-        let cached = CACHED_FRAME.load(Ordering::SeqCst) as *const u8;
-        // A dupe before any frame leaves RetroArch nothing to redraw.
-        let mut hash = DefaultHasher::new();
-        if !cached.is_null() {
-            // SAFETY: what this checks: the core keeps the frame it last passed
-            // valid, unchanged and at least `height * pitch` bytes long until
-            // it passes another, so a frontend may redraw it with a dupe's
-            // geometry.
-            hash.write(unsafe { core::slice::from_raw_parts(cached, height as usize * pitch) });
-        }
-        REDRAWN.lock().unwrap().push(hash.finish());
-        PRESENTED.lock().unwrap().push((
+        let mut presented = PRESENTED.lock().unwrap();
+        let active = presented.len() < SUSPEND_FROM_CALL.load(Ordering::SeqCst);
+        presented.push((
             data.is_null(),
             width,
             pitch,
             ACCEPTED_MAX_WIDTH.load(Ordering::SeqCst),
         ));
+        let mut cached = CACHED_FRAME.lock().unwrap();
+        if active {
+            *cached = (data as usize, height, pitch);
+        }
+        let (frame, height, pitch) = *cached;
+        let mut hash = DefaultHasher::new();
+        // SAFETY: what this checks: a frame the core passed on an active call
+        // stays allocated, with at least that call's `height * pitch` bytes,
+        // so a frontend may redraw it until it is given another.
+        hash.write(unsafe {
+            core::slice::from_raw_parts(frame as *const u8, height as usize * pitch)
+        });
+        REDRAWN.lock().unwrap().push(hash.finish());
     }
 
     /// Run a program for `fields` fields with a frontend that accepts or
-    /// refuses `SET_SYSTEM_AV_INFO`, with or without dupes; the video calls.
+    /// refuses `SET_SYSTEM_AV_INFO`; the video calls.
     fn run_negotiating(
         words: &[u32],
         fields: usize,
         accept: bool,
-        can_dupe: bool,
     ) -> (Vec<(bool, c_uint, usize, c_uint)>, c_uint) {
         let program: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
         ACCEPT_AV_INFO.store(accept, Ordering::SeqCst);
-        CAN_DUPE.store(can_dupe, Ordering::SeqCst);
+        REFUSED_AV_INFO.store(0, Ordering::SeqCst);
         ACCEPTED_MAX_WIDTH.store(MAX_WIDTH, Ordering::SeqCst);
         PRESENTED.lock().unwrap().clear();
         REDRAWN.lock().unwrap().clear();
-        CACHED_FRAME.store(0, Ordering::SeqCst);
         // SAFETY: a single-threaded test frontend calling the entry points in
         // the documented order with valid arguments.
         let announced = unsafe {
@@ -985,39 +996,25 @@ mod tests {
             retro_deinit();
             info.geometry.max_width
         };
-        CACHED_FRAME.store(0, Ordering::SeqCst);
+        // The frontend drops its cached frame on unload, as RetroArch does.
+        *CACHED_FRAME.lock().unwrap() = (0, 0, 0);
+        SUSPEND_FROM_CALL.store(usize::MAX, Ordering::SeqCst);
         (PRESENTED.lock().unwrap().clone(), announced)
-    }
-
-    fn run_wide_field(
-        accept: bool,
-        can_dupe: bool,
-    ) -> (Vec<(bool, c_uint, usize, c_uint)>, c_uint) {
-        run_negotiating(&WIDE_FIELD, 2, accept, can_dupe)
     }
 
     #[test]
     fn a_frame_wider_than_announced_is_presented_only_after_the_frontend_accepts() {
         let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
-        let (presented, announced) = run_wide_field(true, false);
+        let (presented, announced) = run_negotiating(&WIDE_FIELD, 2, true);
         assert_eq!(presented, [(false, 800, 3200, 800); 2]);
         assert_eq!(announced, 800);
 
-        // Refused, without dupes: the frame the frontend last got is passed
-        // again (here nothing yet, so black of the nominal size).
-        let (presented, announced) = run_wide_field(false, false);
+        // Refused: the frame the frontend last got is passed again (here
+        // nothing yet, so black of the nominal size), never a dupe.
+        let (presented, announced) = run_negotiating(&WIDE_FIELD, 2, false);
         assert_eq!(
             presented,
             [(false, BASE_WIDTH, BASE_WIDTH as usize * 4, MAX_WIDTH); 2]
-        );
-        assert_eq!(announced, MAX_WIDTH);
-
-        // Refused, with dupes: the dupe repeats what the frontend last got (here
-        // nothing yet, so the nominal size), never the refused geometry.
-        let (presented, announced) = run_wide_field(false, true);
-        assert_eq!(
-            presented,
-            [(true, BASE_WIDTH, BASE_WIDTH as usize * 4, MAX_WIDTH); 2]
         );
         assert_eq!(announced, MAX_WIDTH);
     }
@@ -1077,55 +1074,49 @@ mod tests {
     #[test]
     fn a_refused_frame_leaves_the_last_presented_frame_intact_for_redraws() {
         let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
-        let narrow = (false, 320, 1280, MAX_WIDTH);
-
-        // With dupes: 320-wide frames, then dupes with their geometry while
-        // the frontend refuses the 800-wide ones.
-        let (presented, _) = run_negotiating(&NARROW_THEN_WIDE, 12, false, true);
+        let (presented, _) = run_negotiating(&NARROW_THEN_WIDE, 12, false);
         let redrawn = REDRAWN.lock().unwrap().clone();
-        let shown = presented.iter().take_while(|&&p| p == narrow).count();
         assert!(
-            (1..presented.len() - 2).contains(&shown),
-            "the program should present 320-wide frames, then be refused \
-             800-wide ones for several fields: {presented:?}"
+            REFUSED_AV_INFO.load(Ordering::SeqCst) > 0,
+            "the program should reach its 800-wide scanout"
         );
-        assert!(
-            presented[shown..]
-                .iter()
-                .all(|&p| p == (true, 320, 1280, MAX_WIDTH)),
-            "{presented:?}"
-        );
-        assert!(
-            redrawn[shown..].iter().all(|&h| h == redrawn[shown - 1]),
-            "the frontend's cached frame changed under a dupe"
-        );
-
-        // Without dupes: the last 320-wide frame is passed again, unchanged.
-        let (presented, _) = run_negotiating(&NARROW_THEN_WIDE, 12, false, false);
-        let redrawn = REDRAWN.lock().unwrap().clone();
-        assert_eq!(presented, [narrow; 12]);
+        // Every call passes the last 320-wide frame again, unchanged.
+        assert_eq!(presented, [(false, 320, 1280, MAX_WIDTH); 12]);
         assert!(
             redrawn.iter().all(|&h| h == redrawn[0]),
             "a refused frame replaced the presented one"
         );
     }
 
-    static CAN_DUPE: AtomicBool = AtomicBool::new(false);
-    /// Per presented frame: whether it was a dupe, its size, and whether
+    #[test]
+    fn a_frame_kept_by_the_frontend_outlives_runs_with_video_suspended() {
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        // The frontend keeps the first frame and then, as run-ahead does, runs
+        // the core with video suspended while it presents larger frames into
+        // both of its buffers.
+        SUSPEND_FROM_CALL.store(1, Ordering::SeqCst);
+        let (presented, _) = run_negotiating(&NARROW_THEN_WIDE, 12, true);
+        let redrawn = REDRAWN.lock().unwrap().clone();
+        assert_eq!(presented[0], (false, 320, 1280, MAX_WIDTH));
+        assert!(
+            presented.iter().filter(|p| p.1 == 800).count() >= 2,
+            "the program should present several 800-wide frames: {presented:?}"
+        );
+        assert!(
+            redrawn.iter().all(|&h| h == redrawn[0]),
+            "the frame the frontend kept changed under suspended runs"
+        );
+    }
+
+    /// Per video call: whether the frame was null, its size, and whether
     /// every pixel was black.
     static FRAMES: Mutex<Vec<(bool, c_uint, c_uint, bool)>> = Mutex::new(Vec::new());
 
-    unsafe extern "C" fn dupe_environment(command: c_uint, data: *mut c_void) -> bool {
-        match command {
-            sys::RETRO_ENVIRONMENT_GET_CAN_DUPE => {
-                // SAFETY: the core passes a writable `bool`.
-                unsafe { data.cast::<bool>().write(CAN_DUPE.load(Ordering::SeqCst)) };
-                true
-            }
-            sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT
-            | sys::RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS => true,
-            _ => false,
-        }
+    unsafe extern "C" fn plain_environment(command: c_uint, _data: *mut c_void) -> bool {
+        matches!(
+            command,
+            sys::RETRO_ENVIRONMENT_SET_PIXEL_FORMAT | sys::RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS
+        )
     }
 
     unsafe extern "C" fn recorded_video(
@@ -1146,19 +1137,19 @@ mod tests {
             .push((data.is_null(), width, height, black));
     }
 
-    /// Run a program that never enables the VI for two fields.
-    fn run_without_scanout(can_dupe: bool) -> Vec<(bool, c_uint, c_uint, bool)> {
-        // idle: beq $0, $0, idle; nop
+    #[test]
+    fn a_field_without_a_scanout_still_passes_a_frame() {
+        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        // idle: beq $0, $0, idle; nop (the VI is never enabled)
         let program: Vec<u8> = [0x1000_ffff_u32, 0]
             .iter()
             .flat_map(|w| w.to_be_bytes())
             .collect();
-        CAN_DUPE.store(can_dupe, Ordering::SeqCst);
         FRAMES.lock().unwrap().clear();
         // SAFETY: a single-threaded test frontend calling the entry points in
         // the documented order with valid arguments.
         unsafe {
-            retro_set_environment(Some(dupe_environment));
+            retro_set_environment(Some(plain_environment));
             retro_set_video_refresh(Some(recorded_video));
             retro_set_audio_sample_batch(Some(audio));
             retro_set_input_poll(Some(poll));
@@ -1176,19 +1167,9 @@ mod tests {
             retro_unload_game();
             retro_deinit();
         }
-        FRAMES.lock().unwrap().clone()
-    }
-
-    #[test]
-    fn a_field_without_a_new_scanout_is_a_dupe_where_the_frontend_allows_one() {
-        let _instance = INSTANCE.lock().unwrap_or_else(|e| e.into_inner());
+        // libretro gets a frame each run: black, of the nominal size.
         assert_eq!(
-            run_without_scanout(true),
-            [(true, BASE_WIDTH, BASE_HEIGHT, false); 2]
-        );
-        // Otherwise libretro still gets a frame each run: black, nominal size.
-        assert_eq!(
-            run_without_scanout(false),
+            *FRAMES.lock().unwrap(),
             [(false, BASE_WIDTH, BASE_HEIGHT, true); 2]
         );
     }
@@ -1209,8 +1190,8 @@ mod tests {
         pitch: usize,
     ) {
         if data.is_null() {
-            // This frontend does not accept dupes: recorded as a frame no
-            // field can match, so the comparison fails instead of aborting.
+            // The core never sends a null frame: recorded as a frame no field
+            // can match, so the comparison fails instead of aborting.
             OBSERVED.lock().unwrap().push((0, 0));
             return;
         }
@@ -1248,8 +1229,7 @@ mod tests {
         // SAFETY: a single-threaded test frontend calling the entry points in
         // the documented order with valid arguments.
         unsafe {
-            retro_set_environment(Some(dupe_environment));
-            CAN_DUPE.store(false, Ordering::SeqCst);
+            retro_set_environment(Some(plain_environment));
             retro_set_video_refresh(Some(hashing_video));
             retro_set_audio_sample_batch(Some(collecting_audio));
             retro_set_input_poll(Some(poll));
