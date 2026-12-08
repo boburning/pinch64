@@ -962,9 +962,8 @@ impl Machine {
             HiLoOperation::Divide { word, signed } => {
                 let (dividend, divisor) = match (word, signed) {
                     (true, true) => {
-                        let dividend = word_operand(left).ok_or(unsupported)?;
                         let divisor = word_operand(right).ok_or(unsupported)?;
-                        (sign_extend_word(dividend), sign_extend_word(divisor))
+                        (sign_extend_word(left as u32), sign_extend_word(divisor))
                     }
                     (true, false) => (u64::from(left as u32), u64::from(right as u32)),
                     _ => (left, right),
