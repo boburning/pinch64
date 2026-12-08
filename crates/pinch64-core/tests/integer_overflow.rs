@@ -135,15 +135,22 @@ fn word_and_doubleword_results_use_their_own_widths() {
     ] {
         let program = [SET_UP.as_slice(), &[word]].concat();
         let mut machine = load(&program, &READ_COP0, left, right);
+        assert_eq!(run(&mut machine, 4).retired, 4);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let result = run_ir(&mut mixed, 1);
+        assert_eq!(result.run, run(&mut machine, 1));
         assert_eq!(
-            run(&mut machine, 5),
+            result.run,
             RunReport {
                 exit: ExecutionExit::BudgetExhausted,
-                retired: 5
+                retired: 1
             },
             "word {word:08x}"
         );
-        assert_eq!(machine.observe_cpu().register(2), Some(expected));
+        assert_eq!(mixed.observe_cpu().register(2), Some(expected));
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        assert_eq!(result.ir_retired, 1, "word {word:08x}");
     }
 }
 
@@ -191,60 +198,62 @@ fn nested_overflow_preserves_delay_slot_restart_and_prior_bad_address() {
 
 #[test]
 fn overflow_in_a_delay_slot_records_the_branch_and_eret_resumes_as_directed() {
-    let program = [
-        SET_UP.as_slice(),
-        &[
-            0x1000_0002, // beq zero, zero, +2
-            0x012a_0020, // add zero, t1, t2 still traps
-            0x2407_002a, // addiu a3, zero, 42 (handler resumes here)
-            0,
-        ],
-    ]
-    .concat();
-    let handler = [
-        READ_COP0.as_slice(),
-        &[
-            0x248b_0008, // addiu t3, a0, 8
-            0x408b_7000, // mtc0 t3, EPC
-            0,
-            0,
-            0x4200_0018, // eret
-            0x2407_0063, // addiu a3, zero, 99 (must stay unexecuted)
-        ],
-    ]
-    .concat();
-    let mut machine = load(&program, &handler, WORD_MAX, 1);
-    assert_eq!(run(&mut machine, 5).retired, 5);
-    let slot = machine.snapshot();
-    let mut mixed = Machine::new(VirtualAddress(0));
-    for _ in 0..2 {
-        mixed.restore(&slot);
-        let fault = RunReport {
-            exit: ExecutionExit::ArithmeticOverflowDelivered,
-            retired: 0,
-        };
-        assert_eq!(run(&mut machine, 16), fault);
-        assert_eq!(
-            run_ir(&mut mixed, 16),
-            IntegerIrReport {
-                run: fault,
-                ir_retired: 0
-            }
-        );
-        assert_eq!(mixed.state_digest(), machine.state_digest());
-        assert_eq!(machine.observe_cpu().delay_slot, None);
+    for (word, left) in [(0x012a_0020, WORD_MAX), (0x012a_002c, DOUBLE_MAX)] {
+        let program = [
+            SET_UP.as_slice(),
+            &[
+                0x1000_0002, // beq zero, zero, +2
+                word,        // ADD or DADD to zero still traps
+                0x2407_002a, // addiu a3, zero, 42 (handler resumes here)
+                0,
+            ],
+        ]
+        .concat();
+        let handler = [
+            READ_COP0.as_slice(),
+            &[
+                0x248b_0008, // addiu t3, a0, 8
+                0x408b_7000, // mtc0 t3, EPC
+                0,
+                0,
+                0x4200_0018, // eret
+                0x2407_0063, // addiu a3, zero, 99 (must stay unexecuted)
+            ],
+        ]
+        .concat();
+        let mut machine = load(&program, &handler, left, 1);
+        assert_eq!(run(&mut machine, 5).retired, 5);
+        let slot = machine.snapshot();
+        let mut mixed = Machine::new(VirtualAddress(0));
+        for _ in 0..2 {
+            mixed.restore(&slot);
+            let fault = RunReport {
+                exit: ExecutionExit::ArithmeticOverflowDelivered,
+                retired: 0,
+            };
+            assert_eq!(run(&mut machine, 16), fault);
+            assert_eq!(
+                run_ir(&mut mixed, 16),
+                IntegerIrReport {
+                    run: fault,
+                    ir_retired: 0
+                }
+            );
+            assert_eq!(mixed.state_digest(), machine.state_digest());
+            assert_eq!(machine.observe_cpu().delay_slot, None);
 
-        assert_eq!(run(&mut machine, 9).retired, 9);
-        assert_eq!(run_ir(&mut mixed, 9).run.retired, 9);
-        assert_eq!(mixed.state_digest(), machine.state_digest());
-        assert_registers(&mixed, [42, 0xffff_ffff_8000_0030, ENTRY + 16, 2, 0]);
-        assert_eq!(mixed.observe_cpu().pc, VirtualAddress(ENTRY + 24));
-        assert_eq!(mixed.observe_cpu().register(7), Some(0));
-        assert_eq!(run(&mut machine, 1).retired, 1);
-        assert_eq!(run_ir(&mut mixed, 1).run.retired, 1);
-        assert_eq!(mixed.observe_cpu().register(7), Some(42));
-        assert_eq!(mixed.state_digest(), machine.state_digest());
-        machine.restore(&slot);
+            assert_eq!(run(&mut machine, 9).retired, 9);
+            assert_eq!(run_ir(&mut mixed, 9).run.retired, 9);
+            assert_eq!(mixed.state_digest(), machine.state_digest());
+            assert_registers(&mixed, [42, 0xffff_ffff_8000_0030, ENTRY + 16, 2, 0]);
+            assert_eq!(mixed.observe_cpu().pc, VirtualAddress(ENTRY + 24));
+            assert_eq!(mixed.observe_cpu().register(7), Some(0));
+            assert_eq!(run(&mut machine, 1).retired, 1);
+            assert_eq!(run_ir(&mut mixed, 1).run.retired, 1);
+            assert_eq!(mixed.observe_cpu().register(7), Some(42));
+            assert_eq!(mixed.state_digest(), machine.state_digest());
+            machine.restore(&slot);
+        }
     }
 }
 
@@ -294,6 +303,13 @@ fn legacy_arithmetic_keeps_the_before_effect_exit() {
         (SUB, WORD_MIN),
         (ADDIU, 0x0000_0000_8000_0000),
         (ADDU, 0x0000_0000_8000_0000),
+        (DADD, DOUBLE_MAX),
+        (DADDI, DOUBLE_MIN),
+        (DSUB, DOUBLE_MIN),
+        (0x6522_ffff, DOUBLE_MIN), // DADDIU
+        (0x012a_102d, DOUBLE_MAX), // DADDU
+        (0x012a_102f, 0),          // DSUBU
+        (0x012a_106d, 0),          // DADDU with a reserved shift bit
     ] {
         let program = [SET_UP.as_slice(), &[word]].concat();
         let bytes = image(&program, &READ_COP0, left, 1);

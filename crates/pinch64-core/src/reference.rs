@@ -6,7 +6,7 @@ use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
 use crate::integer_ir::{
-    CheckedWord, DataWidth, IntegerEffect, IntegerOp, MergeTransfer, direct_jump_target,
+    CheckedArithmetic, DataWidth, IntegerEffect, IntegerOp, MergeTransfer, direct_jump_target,
     supported_cache_op,
 };
 use crate::m1::{Ai, Si};
@@ -133,7 +133,7 @@ impl Machine {
             used_ir = true;
             match op.execute(&mut self.cpu.gpr, pc) {
                 IntegerEffect::Sequential => Ok(InstructionFlow::Sequential),
-                IntegerEffect::CheckedWord { output, value } => {
+                IntegerEffect::CheckedArithmetic { output, value } => {
                     Ok(self.write_arithmetic_result(output, value))
                 }
                 IntegerEffect::Jump { target, link } => self.jump(
@@ -345,7 +345,7 @@ impl Machine {
                 return self.conditional_branch(base as i64 > 0, false, signed, unsupported);
             }
             0x08 if self.cop0.is_some() => {
-                let value = CheckedWord::Add.evaluate(base, signed as u64);
+                let value = CheckedArithmetic::WordAdd.evaluate(base, signed as u64);
                 return Ok(self.write_arithmetic_result(rt, value));
             }
             0x09 if self.cop0.is_some() || word_operand(base).is_some() => {
@@ -391,9 +391,7 @@ impl Machine {
                 return self.conditional_branch(base as i64 > 0, true, signed, unsupported);
             }
             0x18 if self.cop0.is_some() => {
-                let value = (base as i64)
-                    .checked_add(signed)
-                    .map(|result| result as u64);
+                let value = CheckedArithmetic::DoublewordAdd.evaluate(base, signed as u64);
                 return Ok(self.write_arithmetic_result(rt, value));
             }
             0x19 if self.cop0.is_some() => base.wrapping_add_signed(signed),
@@ -844,12 +842,9 @@ impl Machine {
             0x14 if shift == 0 => right << doubleword_count,
             0x16 if shift == 0 => right >> doubleword_count,
             0x17 if shift == 0 => ((right as i64) >> doubleword_count) as u64,
-            0x20 | 0x22 if shift == 0 && self.cop0.is_some() => {
-                let operation = if funct == 0x20 {
-                    CheckedWord::Add
-                } else {
-                    CheckedWord::Subtract
-                };
+            0x20 | 0x22 | 0x2c | 0x2e if shift == 0 && self.cop0.is_some() => {
+                let operation =
+                    CheckedArithmetic::decode_special(funct).expect("decoded checked arithmetic");
                 return Ok(self.write_arithmetic_result(rd, operation.evaluate(left, right)));
             }
             0x21 if shift == 0
@@ -867,16 +862,6 @@ impl Machine {
             0x27 if shift == 0 => !(left | right),
             0x2a if shift == 0 => u64::from((left as i64) < (right as i64)),
             0x2b if shift == 0 => u64::from(left < right),
-            0x2c | 0x2e if shift == 0 && self.cop0.is_some() => {
-                let left = left as i64;
-                let right = right as i64;
-                let value = if funct == 0x2c {
-                    left.checked_add(right)
-                } else {
-                    left.checked_sub(right)
-                };
-                return Ok(self.write_arithmetic_result(rd, value.map(|result| result as u64)));
-            }
             0x2d if shift == 0 && self.cop0.is_some() => left.wrapping_add(right),
             0x2f if shift == 0 && self.cop0.is_some() => left.wrapping_sub(right),
             0x30..=0x34 | 0x36 if self.cop0.is_some() => {
