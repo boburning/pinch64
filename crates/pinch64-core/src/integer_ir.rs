@@ -57,6 +57,11 @@ enum Action {
         displacement: i16,
         transfer: MergeTransfer,
     },
+    Cache {
+        base: Operand,
+        displacement: i16,
+        operation: usize,
+    },
 }
 
 pub(crate) enum IntegerEffect {
@@ -94,6 +99,10 @@ pub(crate) enum IntegerEffect {
         register: usize,
         address: VirtualAddress,
         transfer: MergeTransfer,
+    },
+    Cache {
+        address: VirtualAddress,
+        operation: usize,
     },
 }
 
@@ -256,6 +265,13 @@ impl Expression {
 pub(crate) fn direct_jump_target(pc: VirtualAddress, index: u32) -> VirtualAddress {
     // J and JAL select the high bits from the address of the delay slot.
     VirtualAddress((pc.0.wrapping_add(4) & !0x0fff_ffff) | (u64::from(index) << 2))
+}
+
+pub(crate) fn supported_cache_op(operation: usize) -> bool {
+    matches!(
+        operation,
+        0 | 1 | 4 | 5 | 8 | 9 | 0x0d | 0x10 | 0x11 | 0x14 | 0x15 | 0x18 | 0x19
+    )
 }
 
 impl IntegerOp {
@@ -428,6 +444,13 @@ impl IntegerOp {
                     unsigned: matches!(opcode, 0x24 | 0x25 | 0x27),
                 }));
             }
+            0x2f if cop0.is_some_and(Cop0::cop0_usable) && supported_cache_op(rt) => {
+                return Some(Self(Action::Cache {
+                    base: Operand::register(rs),
+                    displacement: immediate as i16,
+                    operation: rt,
+                }));
+            }
             0x28 | 0x29 | 0x2b | 0x3f
                 if opcode != 0x3f || !cop0.is_some_and(Cop0::restrict_doubleword_operations) =>
             {
@@ -538,6 +561,17 @@ impl IntegerOp {
                         .wrapping_add_signed(i64::from(displacement)),
                 ),
                 transfer,
+            },
+            Action::Cache {
+                base,
+                displacement,
+                operation,
+            } => IntegerEffect::Cache {
+                address: VirtualAddress(
+                    base.evaluate(registers)
+                        .wrapping_add_signed(i64::from(displacement)),
+                ),
+                operation,
             },
         }
     }

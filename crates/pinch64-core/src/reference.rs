@@ -7,6 +7,7 @@ use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
 use crate::integer_ir::{
     CheckedWord, DataWidth, IntegerEffect, IntegerOp, MergeTransfer, direct_jump_target,
+    supported_cache_op,
 };
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
@@ -178,6 +179,11 @@ impl Machine {
                     address,
                     transfer,
                 } => self.execute_merge(address, register, transfer),
+                IntegerEffect::Cache { address, operation } => self.execute_cache(
+                    address,
+                    operation,
+                    ExecutionExit::UnsupportedInstruction { word: instruction },
+                ),
             }
         } else {
             self.execute(instruction)
@@ -404,124 +410,8 @@ impl Machine {
                 self.store_integer_value(address, width, target)?;
                 return Ok(InstructionFlow::Sequential);
             }
-            0x2f if self.cop0.is_some()
-                && matches!(
-                    rt,
-                    0 | 1 | 4 | 5 | 8 | 9 | 0x0d | 0x10 | 0x11 | 0x14 | 0x15 | 0x18 | 0x19
-                ) =>
-            {
-                let TranslatedAddress { physical, cached } =
-                    self.access_address(address, 4, Access::Load)?;
-                if self.mi_repeat_active() && matches!(rt, 1 | 0x0d | 0x14 | 0x15 | 0x18 | 0x19) {
-                    return Err(unsupported);
-                }
-                // The covered direct uncached aliases also select a D-cache index.
-                let direct_index =
-                    rt == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
-                let kseg1_instruction_cache =
-                    matches!(rt, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
-                if !cached && !direct_index && !kseg1_instruction_cache {
-                    return Err(unsupported);
-                }
-                let layout = self.rdram_map();
-                match rt {
-                    0 => {
-                        self.icache
-                            .get_or_insert_with(Box::default)
-                            .write_indexed_tag(address, physical.0 >> 12, false);
-                    }
-                    0x10 => {
-                        if let Some(cache) = &mut self.icache {
-                            cache.hit_invalidate(address, physical);
-                        }
-                    }
-                    1 => {
-                        if let Some(cache) = &mut self.dcache {
-                            cache.index_write_back_invalidate(
-                                address,
-                                physical,
-                                &mut self.ram,
-                                layout,
-                            );
-                        }
-                    }
-                    4 | 5 => {
-                        let tag_lo = if rt == 4 {
-                            self.icache
-                                .as_ref()
-                                .map_or(0, |cache| cache.read_indexed_tag(address))
-                        } else {
-                            self.dcache
-                                .as_ref()
-                                .map_or(0, |cache| cache.read_indexed_tag(address))
-                        };
-                        self.cop0
-                            .as_mut()
-                            .expect("cache operation requires COP0")
-                            .tag_lo = tag_lo;
-                    }
-                    8 | 9 => {
-                        let tag_lo = self
-                            .cop0
-                            .as_ref()
-                            .expect("cache operation requires COP0")
-                            .tag_lo;
-                        // Index Store Tag uses PState bit 1 as validity on both caches.
-                        let valid = tag_lo & 0x80 != 0;
-                        let tag = (tag_lo >> 8) & 0x000f_ffff;
-                        if rt == 8 {
-                            self.icache
-                                .get_or_insert_with(Box::default)
-                                .write_indexed_tag(address, tag, valid);
-                        } else {
-                            let backing = dcache::DataCache::indexed_backing_address(address, tag);
-                            if valid && layout.range(backing, dcache::LINE_BYTES).is_none() {
-                                return Err(unsupported);
-                            }
-                            self.dcache
-                                .get_or_insert_with(Box::default)
-                                .write_indexed_tag(address, tag, valid);
-                        }
-                    }
-                    0x0d => {
-                        self.data_line_range(address, physical, Access::Store)?;
-                        self.dcache
-                            .get_or_insert_with(Box::default)
-                            .create_dirty_exclusive(address, physical, &mut self.ram, layout);
-                    }
-                    0x14 => {
-                        let range = self.instruction_line_range(address, physical, Access::Load)?;
-                        let mut data = [0; LINE_BYTES];
-                        layout.copy_read(&self.ram, range, &mut data);
-                        self.icache
-                            .get_or_insert_with(Box::default)
-                            .fill(address, physical, data);
-                    }
-                    0x18 => {
-                        if let Some(data) = self
-                            .icache
-                            .as_ref()
-                            .and_then(|cache| cache.line_bytes(address, physical))
-                        {
-                            let range =
-                                self.instruction_line_range(address, physical, Access::Store)?;
-                            self.ram[range].copy_from_slice(data);
-                        }
-                    }
-                    _ => {
-                        if let Some(cache) = &mut self.dcache {
-                            cache.hit_operation(
-                                address,
-                                physical,
-                                rt != 0x11,
-                                rt != 0x19,
-                                &mut self.ram,
-                                layout,
-                            );
-                        }
-                    }
-                }
-                return Ok(InstructionFlow::Sequential);
+            0x2f if self.cop0.is_some() && supported_cache_op(rt) => {
+                return self.execute_cache(address, rt, unsupported);
             }
             0x30 | 0x34 if self.cop0.is_some() => {
                 let access = Access::Load;
@@ -1252,6 +1142,120 @@ impl Machine {
             coprocessor_error: 0,
             exit: ExecutionExit::ReservedInstructionDelivered { word },
         }
+    }
+
+    fn execute_cache(
+        &mut self,
+        address: VirtualAddress,
+        operation: usize,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let TranslatedAddress { physical, cached } =
+            self.access_address(address, 4, Access::Load)?;
+        if self.mi_repeat_active() && matches!(operation, 1 | 0x0d | 0x14 | 0x15 | 0x18 | 0x19) {
+            return Err(unsupported);
+        }
+        // The covered direct uncached aliases also select a D-cache index.
+        let direct_index =
+            operation == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
+        let kseg1_instruction_cache =
+            matches!(operation, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
+        if !cached && !direct_index && !kseg1_instruction_cache {
+            return Err(unsupported);
+        }
+        let layout = self.rdram_map();
+        match operation {
+            0 => {
+                self.icache
+                    .get_or_insert_with(Box::default)
+                    .write_indexed_tag(address, physical.0 >> 12, false);
+            }
+            0x10 => {
+                if let Some(cache) = &mut self.icache {
+                    cache.hit_invalidate(address, physical);
+                }
+            }
+            1 => {
+                if let Some(cache) = &mut self.dcache {
+                    cache.index_write_back_invalidate(address, physical, &mut self.ram, layout);
+                }
+            }
+            4 | 5 => {
+                let tag_lo = if operation == 4 {
+                    self.icache
+                        .as_ref()
+                        .map_or(0, |cache| cache.read_indexed_tag(address))
+                } else {
+                    self.dcache
+                        .as_ref()
+                        .map_or(0, |cache| cache.read_indexed_tag(address))
+                };
+                self.cop0
+                    .as_mut()
+                    .expect("cache operation requires COP0")
+                    .tag_lo = tag_lo;
+            }
+            8 | 9 => {
+                let tag_lo = self
+                    .cop0
+                    .as_ref()
+                    .expect("cache operation requires COP0")
+                    .tag_lo;
+                // Index Store Tag uses PState bit 1 as validity on both caches.
+                let valid = tag_lo & 0x80 != 0;
+                let tag = (tag_lo >> 8) & 0x000f_ffff;
+                if operation == 8 {
+                    self.icache
+                        .get_or_insert_with(Box::default)
+                        .write_indexed_tag(address, tag, valid);
+                } else {
+                    let backing = dcache::DataCache::indexed_backing_address(address, tag);
+                    if valid && layout.range(backing, dcache::LINE_BYTES).is_none() {
+                        return Err(unsupported);
+                    }
+                    self.dcache
+                        .get_or_insert_with(Box::default)
+                        .write_indexed_tag(address, tag, valid);
+                }
+            }
+            0x0d => {
+                self.data_line_range(address, physical, Access::Store)?;
+                self.dcache
+                    .get_or_insert_with(Box::default)
+                    .create_dirty_exclusive(address, physical, &mut self.ram, layout);
+            }
+            0x14 => {
+                let range = self.instruction_line_range(address, physical, Access::Load)?;
+                let mut data = [0; LINE_BYTES];
+                layout.copy_read(&self.ram, range, &mut data);
+                self.icache
+                    .get_or_insert_with(Box::default)
+                    .fill(address, physical, data);
+            }
+            0x18 => {
+                if let Some(data) = self
+                    .icache
+                    .as_ref()
+                    .and_then(|cache| cache.line_bytes(address, physical))
+                {
+                    let range = self.instruction_line_range(address, physical, Access::Store)?;
+                    self.ram[range].copy_from_slice(data);
+                }
+            }
+            _ => {
+                if let Some(cache) = &mut self.dcache {
+                    cache.hit_operation(
+                        address,
+                        physical,
+                        operation != 0x11,
+                        operation != 0x19,
+                        &mut self.ram,
+                        layout,
+                    );
+                }
+            }
+        }
+        Ok(InstructionFlow::Sequential)
     }
 
     fn cached_kseg0(&self, address: VirtualAddress) -> bool {
