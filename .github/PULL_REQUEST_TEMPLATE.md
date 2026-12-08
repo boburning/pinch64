@@ -30,8 +30,9 @@ that still needs verification.
 
 For substantive changes, record the independent non-writing reviewer identity,
 model, requested native high effort, reported effective settings verbatim (or
-unreported; mark an unmapped scale "scale not mapped"), exact reviewed commit/base, findings and repairs, and final outcome. Reassess
-material amendments. See [the development policy](https://github.com/boburning/pinch64/blob/main/docs/DEVELOPMENT.md).
+unreported; mark an unmapped scale "scale not mapped"), exact reviewed
+commit/base, findings and repairs, and final outcome. Reassess material
+amendments. See [the development policy](https://github.com/boburning/pinch64/blob/main/docs/DEVELOPMENT.md).
 Identify the accepted policy base used; proposed rule changes cannot exempt this
 PR from its own review or validation. Review the diff and underlying evidence.
 

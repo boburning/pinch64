@@ -583,8 +583,8 @@ quota applies; continue only while findings or changed boundaries need assessmen
 
 **PR record.** Record reviewer identity/model, requested high effort (the native
 setting or launch parameter), effective settings verbatim or unreported, exact
-reviewed commit, findings/repairs, and final outcome. Confirm the reviewer did not change the candidate head/worktree. Material later
-changes need reassessment of the delta and interactions on the new head. Identify
+reviewed commit, findings/repairs, and final outcome. Confirm the reviewer did
+not change the candidate head/worktree. Material later changes need reassessment of the delta and interactions on the new head. Identify
 harmless amendments and explain why prior review still applies. Keep the final
 head steady during checks and merge against its exact SHA.
 
