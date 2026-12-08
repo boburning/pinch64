@@ -1597,10 +1597,14 @@ the [pinned ares PIF execute order](https://github.com/ares-emulator/ares/blob/9
 Controller port 1 returns `05 00 02` on identify without a Controller Pak.
 A poll samples the
 held buttons and both axes at the RD64B issuance boundary. The remaining
-controller channels and an absent EEPROM set RX bit 7 and retain the
-prepared response bytes. The controller sample, wire response and DMA
-progress are represented in the cartridge SI state. Controller resets
-remain outside the covered commands.
+controller channels and a cartridge with no modeled serial peripheral
+set RX bit 7 and retain the prepared response bytes for any well-formed
+handshake that requests a reply. Its command byte does not require a
+modeled device. The controller sample, wire response and DMA progress are
+represented in the cartridge SI state. Controller resets and send-only
+transfers remain outside the covered commands.
+[Pinned PIF firmware error handler](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L445-L460) ·
+[Pinned PIF execution path](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L125-L179)
 
 `load_cartridge_test_program_with_controller_pak` attaches one 32 KiB
 Controller Pak to port 1 using caller-owned raw bytes. It preserves the

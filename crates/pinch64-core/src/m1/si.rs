@@ -49,6 +49,10 @@ struct CartridgeJoybus {
 }
 
 impl CartridgeJoybus {
+    fn packet_layout(&self, frame: &[u8; PIF_BYTES]) -> Option<joybus::PacketLayout> {
+        joybus::packets(frame, self.eeprom.is_some())
+    }
+
     fn supports_control(&self, command: u8) -> bool {
         let terminates_boot = u8::from(self.awaiting_boot_termination) * TERMINATE_BOOT;
         command & !(CONFIGURE_JOYBUS | terminates_boot) == 0
@@ -57,7 +61,7 @@ impl CartridgeJoybus {
     fn apply_control(&mut self, frame: &mut [u8; PIF_BYTES]) {
         let command = frame[PIF_BYTES - 1];
         if command & CONFIGURE_JOYBUS != 0 {
-            self.layout = joybus::packets(frame);
+            self.layout = self.packet_layout(frame);
         }
         if command & TERMINATE_BOOT != 0 {
             self.awaiting_boot_termination = false;
@@ -261,7 +265,7 @@ impl Si {
                 }
                 let mut frame = self.pif.expect("initialized PIF RAM");
                 frame[offset..].copy_from_slice(&bytes);
-                if joybus::packets(&frame).is_none() {
+                if cartridge.packet_layout(&frame).is_none() {
                     return false;
                 }
             }
@@ -314,7 +318,7 @@ impl Si {
                         Joybus::Cartridge(cartridge) => {
                             cartridge.supports_control(command)
                                 && (command & CONFIGURE_JOYBUS == 0
-                                    || joybus::packets(&bytes).is_some())
+                                    || cartridge.packet_layout(&bytes).is_some())
                         }
                     };
                     if !supported {
@@ -414,7 +418,7 @@ impl Si {
 
         // A write without the configure bit may have edited the bytes since
         // they were parsed. The packets must still fit the configured offsets.
-        if joybus::packets(frame).as_ref() != Some(layout) {
+        if cartridge.packet_layout(frame).as_ref() != Some(layout) {
             return false;
         }
         for (channel, window) in layout.iter().cloned().enumerate().rev() {

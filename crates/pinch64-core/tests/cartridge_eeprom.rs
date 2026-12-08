@@ -83,6 +83,48 @@ const REPEAT_READ: [u32; 4] = [
 ];
 
 #[test]
+fn framed_packets_to_absent_joybus_channels_report_no_device() {
+    let mut machine = Machine::load_cartridge_test_program(cartridge(&TRANSFER), ENTRY).unwrap();
+    let mut request = [0xff; 64];
+    request[..26].copy_from_slice(&[
+        1, 3, 0, 0xa0, 0xa1, 0xa2, // port 1 identify
+        2, 0x42, 0x42, 0x99, 0xb1, 0xb2, // port 2 arbitrary command with stale flags
+        0,    // skip port 3
+        1, 1, 0x6b, 0xd1, // port 4 arbitrary command
+        3, 2, 0xc1, 0xc2, 0xc3, 0xe1, 0xe2, // absent cartridge serial device
+        0xfe, 0xf1, // end marker and sentinel
+    ]);
+    request[63] = 1;
+    write_frame(&mut machine, request);
+    run(&mut machine, 12);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY), 64),
+        Some(&[0; 64][..])
+    );
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+
+    // PIF RX flags are cleared before each live handshake. The absent
+    // channels set only No Device and leave their response buffers intact.
+    let mut expected = request;
+    expected[3..6].copy_from_slice(&[5, 0, 2]);
+    expected[7] = 0x82;
+    expected[14] = 0x81;
+    expected[18] = 0x82;
+    expected[63] = 0;
+    for candidate in [&mut machine, &mut replay] {
+        run(candidate, 1);
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY), 64),
+            Some(expected.as_slice())
+        );
+        assert_eq!(candidate.last_controller_sample(), None);
+        assert_eq!(candidate.cartridge_eeprom(), None);
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
 fn cartridge_si_dma_round_trips_raw_bytes_without_configuring_joybus() {
     let mut machine =
         Machine::load_cartridge_test_program_with_eeprom(cartridge(&TRANSFER), ENTRY, [0x5a; 512])

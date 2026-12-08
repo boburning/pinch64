@@ -12,7 +12,7 @@ const LENGTH: u8 = 0x3f;
 pub(super) type PacketLayout = [Option<Range<usize>>; CHANNELS];
 
 /// Parse PIF handshakes using the low six bits of both packet lengths.
-pub(super) fn packets(frame: &[u8; PIF_BYTES]) -> Option<PacketLayout> {
+pub(super) fn packets(frame: &[u8; PIF_BYTES], has_eeprom: bool) -> Option<PacketLayout> {
     let bytes = &frame[..PIF_BYTES - 1];
     let mut channels = [const { None }; CHANNELS];
     let mut start = 0;
@@ -38,16 +38,21 @@ pub(super) fn packets(frame: &[u8; PIF_BYTES]) -> Option<PacketLayout> {
         let end = start + 2 + usize::from(tx) + usize::from(rx);
         bytes.get(start..end)?;
         if tx_header & TX_SKIP == 0 {
+            if tx == 0 || tx_header & TX_RESET != 0 {
+                return None;
+            }
             let command = *bytes.get(start + 2)?;
-            let supported = if channel == EEPROM_CHANNEL {
-                matches!((tx, rx, command), (1, 3, 0 | 0xff) | (2, 8, 4) | (10, 1, 5))
-            } else {
-                matches!(
+            let supported = match channel {
+                0 => matches!(
                     (tx, rx, command),
                     (1, 3, 0) | (1, 4, 1) | (3, 1..=33, 2) | (35, 1, 3)
-                )
+                ),
+                EEPROM_CHANNEL if has_eeprom => {
+                    matches!((tx, rx, command), (1, 3, 0 | 0xff) | (2, 8, 4) | (10, 1, 5))
+                }
+                _ => rx != 0, // An absent device cannot supply any requested reply.
             };
-            if !supported || tx_header & TX_RESET != 0 {
+            if !supported {
                 return None;
             }
         }
