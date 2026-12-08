@@ -1679,8 +1679,11 @@ to an empty queue and promotion of a queued buffer assert the MI AI source
 in bit 2, as in the pinned ares comparator. A buffer submitted while DMA is
 gated waits for AI_CONTROL to enable memory reads. An enable write during
 playback preserves phase. This permits libdragon's length-before-control
-submission. A write to AI_STATUS acknowledges the interrupt. An empty queue
-after completion raises no new IRQ.
+submission. Disabling DMA during an active cartridge transfer keeps the
+address, remaining data and queued buffer. The DAC phase continues on the
+nominal clock. Re-enabling DMA resumes at the next sample deadline on
+that phase without consuming RAM during the pause. A write to AI_STATUS
+acknowledges the interrupt. An empty queue after completion raises no new IRQ.
 
 AI samples physical RDRAM at the modeled frame boundary and presents signed
 big-endian 16-bit stereo PCM through the existing capture API. The field clock
@@ -1693,16 +1696,16 @@ shared tick. Real RCP arbitration and DAC clock pins remain outside the model.
 If a DMA ends at an 8 KiB boundary, the delayed carry adds 8 KiB to the
 next physical buffer address. Requests must fit installed RDRAM after the
 carry. The profile covers enabled transfers with stable configuration and
-the 16-bit PCM path. Rate changes while active, disabling while busy, forwarding
-zero-length requests, and physical bit-clock controls beyond the modeled
+the 16-bit PCM path. Rate changes while active, forwarding zero-length requests, and physical bit-clock controls beyond the modeled
 `AI_BITRATE=15` write remain uncovered.
 
 The in-memory cartridge snapshot retains active and queued DMA state, the
 clock phase, delayed carry, IRQ and any undrained capture. The fingerprint
 appends an AI presence byte after SI. When present it appends the M1 AI
-register and active transfer fields, video clock (BE u32), frames consumed
-before the active transfer (BE u64), and interrupt, delayed-carry and queued
-flags (one byte each). A queued transfer appends start and exclusive end
+register and active transfer fields, video clock (BE u32), and frame count
+from prior buffers and skipped DAC deadlines (BE u64). It then appends an
+interrupt byte, a byte with delayed-carry in bit 0 and paused in bit 1, and
+a queued flag byte. A queued transfer appends start and exclusive end
 physical addresses (BE u32 each). The undrained capture is excluded from
 the fingerprint, as in M1. See
 [N64brew Audio Interface rev. 5924](https://n64brew.dev/wiki/Audio_Interface?oldid=5924),

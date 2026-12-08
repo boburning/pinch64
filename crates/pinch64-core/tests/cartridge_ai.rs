@@ -182,3 +182,84 @@ fn cartridge_ai_delayed_page_carry_selects_the_next_physical_buffer() {
     tick(&mut machine, SETUP_WORDS as u64);
     finish(&mut machine);
 }
+
+#[test]
+fn cartridge_ai_preserves_the_sample_clock_across_dma_pause_and_restore() {
+    // DACRATE=3, so ceil(n * 4 * 93,750,000 / 48,681,818) from tick 9
+    // gives frame deadlines 17, 25, 33, 40, 48, 56, 63.
+    let mut code = [0u32; 64];
+    code[..14].copy_from_slice(&[
+        0x3c08_a450, // t0 = AI registers
+        0x2409_0003, // t1 = DACRATE
+        0xad09_0010,
+        0x2409_0001, // t1 = DMA enable
+        0xad09_0008,
+        0x240a_0200, // t2 = first PCM buffer
+        0xad0a_0000,
+        0x240a_0008, // t2 = both buffer lengths
+        0xad0a_0004, // active clock starts at tick 9
+        0xad00_000c, // clear first-buffer interrupt
+        0x240b_0300, // t3 = second PCM buffer
+        0xad0b_0000,
+        0xad0a_0004, // queue the second buffer
+        0x3c0c_a430, // t4 = MI registers
+    ]);
+    code[18..21].copy_from_slice(&[
+        0xad00_0008, // pause after the first frame
+        0x8d10_000c, // s0 = AI_STATUS
+        0x8d11_0004, // s1 = AI_LEN
+    ]);
+    code[43] = 0xad09_0008; // resume after three skipped DAC deadlines
+    code[48..51].copy_from_slice(&[
+        0x8d92_0008, // s2 = MI_INTERRUPT after queued promotion
+        0xad00_000c, // clear AI interrupt
+        0x8d93_0008, // s3 = MI_INTERRUPT after acknowledgement
+    ]);
+    let mut rom = vec![0; 0x1000];
+    rom[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
+    rom.extend(code.into_iter().flat_map(u32::to_be_bytes));
+    let mut machine =
+        Machine::load_cartridge_test_program(CartridgeImage::from_bytes(rom).unwrap(), ENTRY)
+            .unwrap();
+    for (address, frames) in [(0x200, &FRAMES[..2]), (0x300, &FRAMES[2..])] {
+        put_bytes(
+            &mut machine,
+            address,
+            frames
+                .iter()
+                .flatten()
+                .flat_map(|sample| sample.to_be_bytes()),
+        );
+    }
+
+    tick(&mut machine, 21);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(16).unwrap() as u32 & 0xc200_0001, 0xc000_0001);
+    assert_eq!(cpu.register(17), Some(8));
+    assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
+    let paused = machine.snapshot();
+    let checkpoint = machine.state_digest();
+    let mut digest = None;
+    for _ in 0..2 {
+        machine.restore(&paused);
+        assert_eq!(machine.state_digest(), checkpoint);
+        tick(&mut machine, 43);
+        assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
+        tick(&mut machine, 47);
+        assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
+        tick(&mut machine, 48);
+        assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..2]);
+        tick(&mut machine, 51);
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(18), Some(4));
+        assert_eq!(cpu.register(19), Some(0));
+        tick(&mut machine, 55);
+        assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..2]);
+        tick(&mut machine, 56);
+        assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..3]);
+        tick(&mut machine, 63);
+        assert_eq!(machine.audio_samples().unwrap().samples, FRAMES);
+        let end = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(end), end);
+    }
+}
