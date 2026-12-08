@@ -20,8 +20,11 @@
 //! bytes reversed; EEPROM is copied bytewise. Regions the cartridge does not
 //! use are kept as the frontend loaded them, so another core's data survives.
 //!
-//! The banked 96 KiB and linear 128 KiB SRAM boards do not fit that layout;
-//! their save memory is the board's bytes alone, in cartridge byte order.
+//! The banked 96 KiB and linear 128 KiB SRAM boards do not fit that layout.
+//! Their bytes follow it, at `0x48800` in cartridge byte order, so a file of
+//! another N64 core still loads into its own place and is kept: Pinch64 starts
+//! such a board erased rather than misreading that core's data, and the file
+//! only grows.
 
 use std::ops::Range;
 
@@ -45,8 +48,8 @@ pub enum Layout {
         len: usize,
         swapped: bool,
     },
-    /// The board's bytes alone, for boards the combined layout cannot hold.
-    Board { len: usize },
+    /// After the combined layout, for boards it cannot hold.
+    Appended { len: usize },
 }
 
 impl Layout {
@@ -67,7 +70,7 @@ impl Layout {
                     swapped: true,
                 }
             } else {
-                Self::Board { len: sram.len() }
+                Self::Appended { len: sram.len() }
             }
         } else if let Some(flash) = machine.cartridge_flashram() {
             assert_eq!(flash.len(), FLASHRAM.len());
@@ -86,7 +89,7 @@ impl Layout {
         match self {
             Self::None => 0,
             Self::Combined { .. } => COMBINED_BYTES,
-            Self::Board { len } => len,
+            Self::Appended { len } => COMBINED_BYTES + len,
         }
     }
 
@@ -100,7 +103,7 @@ impl Layout {
                 len,
                 swapped,
             } => Some((offset..offset + len, swapped)),
-            Self::Board { len } => Some((0..len, false)),
+            Self::Appended { len } => Some((COMBINED_BYTES..COMBINED_BYTES + len, false)),
         }
     }
 }
@@ -198,6 +201,79 @@ fn reverse_words(bytes: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pinch64_core::{CartridgeImage, VirtualAddress};
+
+    /// Cartridge ROM, past the header and IPL3, uncached.
+    const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
+
+    /// A header with the standard first word, then an idle loop at `ENTRY`.
+    fn image() -> CartridgeImage {
+        let mut bytes = vec![0; 0x1008];
+        bytes[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        bytes[0x1000..0x1004].copy_from_slice(&0x1000_ffff_u32.to_be_bytes());
+        CartridgeImage::from_bytes(bytes).unwrap()
+    }
+
+    /// Publish the machine's board and return all of save memory.
+    fn published(machine: &Machine) -> Vec<u8> {
+        let layout = Layout::of(machine);
+        let mut memory = SaveMemory::new(layout);
+        let board = machine
+            .cartridge_eeprom_bytes()
+            .or_else(|| machine.cartridge_sram_bytes())
+            .or_else(|| machine.cartridge_flashram().map(|flash| flash.as_slice()))
+            .unwrap();
+        memory.publish(board);
+        assert_eq!(memory.board().unwrap(), board);
+        // SAFETY: reads within the memory's length; nothing else uses it.
+        unsafe { core::slice::from_raw_parts(memory.as_ptr(), memory.len()) }.to_vec()
+    }
+
+    /// Each board lands where Mupen64Plus-Next keeps it, in its byte order:
+    /// EEPROM at 0 bytewise, SRAM at 0x20800 and FlashRAM at 0x28800 as
+    /// little-endian words. Everything else stays erased.
+    #[test]
+    fn boards_land_where_mupen64plus_next_keeps_them() {
+        let record = [0x10, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+        let reversed = [0x67, 0x45, 0x23, 0x10, 0xef, 0xcd, 0xab, 0x89];
+        let mut eeprom = [0xff; 512];
+        eeprom[..8].copy_from_slice(&record);
+        let mut eeprom_16k = [0xff; 2048];
+        eeprom_16k[2040..].copy_from_slice(&record);
+        let mut sram = Box::new([0xff; 0x8000]);
+        sram[..8].copy_from_slice(&record);
+        let mut flash = Box::new([0xff; 0x2_0000]);
+        flash[0x1_fff8..].copy_from_slice(&record);
+        let cases = [
+            (
+                Machine::load_cartridge_test_program_with_eeprom(image(), ENTRY, eeprom),
+                0x0_0000,
+                record,
+            ),
+            (
+                Machine::load_cartridge_test_program_with_eeprom_16k(image(), ENTRY, eeprom_16k),
+                0x0_07f8,
+                record,
+            ),
+            (
+                Machine::load_cartridge_test_program_with_sram(image(), ENTRY, sram),
+                0x2_0800,
+                reversed,
+            ),
+            (
+                Machine::load_cartridge_test_program_with_flashram(image(), ENTRY, flash),
+                0x2_8800 + 0x1_fff8,
+                reversed,
+            ),
+        ];
+        for (machine, at, expected) in cases {
+            let all = published(&machine.unwrap());
+            assert_eq!(all.len(), 0x4_8800);
+            assert_eq!(all[at..at + 8], expected, "at {at:#x}");
+            let others = all[..at].iter().chain(&all[at + 8..]);
+            assert!(others.into_iter().all(|&byte| byte == 0xff), "at {at:#x}");
+        }
+    }
 
     /// The layout's sizes, from the Mupen64Plus-Next header's constants
     /// (EEPROM_MAX_SIZE 0x800, MEMPAK_SIZE 0x8000, SRAM_SIZE 0x8000,

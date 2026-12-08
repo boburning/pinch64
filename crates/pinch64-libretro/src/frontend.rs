@@ -12,8 +12,7 @@
 //!   or from its own threads while no `retro_run` is running (RetroArch's
 //!   autosave locks around `retro_run`), and not after unload. Rust code reaches
 //!   that memory only through its raw pointer, under the frontend lock
-//!   ([`SaveMemory`]); `retro_reset` writes it, which a concurrent autosave read
-//!   could see partly, but only with bytes the guest already committed.
+//!   ([`SaveMemory`]), and writes it only in `retro_load_game` and `retro_run`.
 //!
 //! Frontends re-enter the core from inside callbacks: RetroArch 1.18 calls
 //! `retro_set_environment` and `retro_get_system_av_info` from inside
@@ -483,9 +482,10 @@ pub unsafe extern "C" fn retro_reset() {
         Some(Content::Program(session)) => session.reset(),
         Some(Content::Cartridge(cartridge)) => {
             // A console reset keeps the cartridge's committed save.
+            // Save memory already holds the committed save that reset keeps,
+            // so it is not written: a frontend's autosave may read it now.
             cartridge.start();
             cartridge.session.reset();
-            cartridge.publish_save();
         }
         None => return,
     }

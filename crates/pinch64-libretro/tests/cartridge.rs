@@ -406,14 +406,14 @@ fn declaring(code: u8) -> Vec<u8> {
 fn boards_the_combined_layout_holds_use_it_and_others_their_own_size() {
     // libdragon header save types: 1 EEPROM 4 Kbit, 2 EEPROM 16 Kbit,
     // 3 SRAM 256 Kbit, 5 FlashRAM 1 Mbit; 4 banked 768 Kbit and 6 linear
-    // 1 Mbit SRAM have no place in Mupen64Plus-Next's layout.
+    // 1 Mbit SRAM have no place in Mupen64Plus-Next's layout and follow it.
     for (code, size) in [
         (1, SAVE_MEMORY_BYTES),
         (2, SAVE_MEMORY_BYTES),
         (3, SAVE_MEMORY_BYTES),
         (5, SAVE_MEMORY_BYTES),
-        (4, 96 * 1024),
-        (6, 128 * 1024),
+        (4, SAVE_MEMORY_BYTES + 96 * 1024),
+        (6, SAVE_MEMORY_BYTES + 128 * 1024),
     ] {
         let mut core = Core::load(&declaring(code)).unwrap();
         assert_eq!(core.save_ram().len(), size, "save type {code}");
