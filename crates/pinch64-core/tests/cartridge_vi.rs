@@ -593,7 +593,7 @@ fn state_digest_covers_the_pending_vi_interrupt() {
 
 #[test]
 fn state_digest_covers_the_line_clock() {
-    // One machine starts output for two lines and blanks it again; the other
+    // One machine starts output, which blanks again during line 1; the other
     // stores zero both times. Both end blank at line zero with equal
     // registers, but their next blank checks are out of phase.
     let words = [
