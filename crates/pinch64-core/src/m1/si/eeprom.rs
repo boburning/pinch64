@@ -6,8 +6,6 @@ use crate::{
 };
 use std::ops::Range;
 
-use super::PIF_BYTES;
-
 const BLOCK_BYTES: usize = 8;
 const WRITE_TICKS: u64 = (crate::m1::CPU_HZ * 6 / 1_000) as u64;
 
@@ -35,32 +33,6 @@ impl Eeprom {
 
     pub(super) fn contents(&self) -> &[u8] {
         &self.bytes
-    }
-
-    /// A frame with skipped controller ports and one standard EEPROM command.
-    pub(super) fn packet(frame: &[u8; PIF_BYTES]) -> Option<Range<usize>> {
-        let bytes = &frame[..PIF_BYTES - 1];
-        let mut channel = 0;
-        let start = bytes.iter().position(|&byte| match byte {
-            0 if channel < 4 => {
-                channel += 1;
-                false
-            }
-            0xff => false,
-            _ => true,
-        })?;
-        if channel != 4 {
-            return None;
-        }
-        let command = bytes.get(start..start + 3)?;
-        match command {
-            [1, 3, 0x00 | 0xff] | [2, 8, 0x04] | [10, 1, 0x05] => {
-                let end = start + 2 + usize::from(command[0]) + usize::from(command[1]);
-                bytes.get(start..end)?;
-                Some(start..end)
-            }
-            _ => None,
-        }
     }
 
     pub(super) fn exchange(&mut self, packet: &mut [u8], time: GuestTime) -> bool {

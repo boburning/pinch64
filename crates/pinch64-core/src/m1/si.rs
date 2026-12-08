@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod eeprom;
+mod joybus;
 
 use crate::{GuestTime, PhysicalAddress};
 use eeprom::Eeprom;
@@ -14,6 +15,20 @@ pub struct ControllerState {
     pub buttons: u16,
     pub x: i8,
     pub y: i8,
+}
+
+impl ControllerState {
+    fn reply(self) -> [u8; 4] {
+        let [high, low] = self.buttons.to_be_bytes();
+        [high, low, self.x as u8, self.y as u8]
+    }
+}
+
+#[derive(Clone, Default)]
+enum Joybus {
+    #[default]
+    Diagnostic,
+    Cartridge(Option<Eeprom>),
 }
 
 #[derive(Clone)]
@@ -32,19 +47,22 @@ pub(crate) struct Si {
     interrupt: bool,
     controller: ControllerState,
     sampled_at: Option<GuestTime>,
-    eeprom: Option<Eeprom>,
+    joybus: Joybus,
 }
 
 impl Si {
-    pub(crate) fn with_eeprom(contents: Box<[u8]>) -> Self {
+    pub(crate) fn cartridge(contents: Option<Box<[u8]>>) -> Self {
         Self {
-            eeprom: Some(Eeprom::new(contents)),
+            joybus: Joybus::Cartridge(contents.map(Eeprom::new)),
             ..Self::default()
         }
     }
 
     pub(crate) fn eeprom_contents(&self) -> Option<&[u8]> {
-        self.eeprom.as_ref().map(Eeprom::contents)
+        match &self.joybus {
+            Joybus::Cartridge(Some(eeprom)) => Some(eeprom.contents()),
+            _ => None,
+        }
     }
 
     pub(crate) fn register(address: PhysicalAddress) -> Option<u32> {
@@ -57,10 +75,13 @@ impl Si {
 
     pub(crate) fn encode_cartridge(&self, output: &mut Vec<u8>) {
         self.encode(output);
-        self.eeprom
-            .as_ref()
-            .expect("cartridge SI includes EEPROM")
-            .encode(output);
+        let Joybus::Cartridge(eeprom) = &self.joybus else {
+            unreachable!("cartridge SI uses cartridge Joybus")
+        };
+        output.push(u8::from(eeprom.is_some()));
+        if let Some(eeprom) = eeprom {
+            eeprom.encode(output);
+        }
     }
 
     pub(crate) fn read(&self, register: u32) -> Option<u32> {
@@ -87,11 +108,9 @@ impl Si {
                 };
                 self.pending = if register == 0x10 {
                     let bytes: [u8; PIF_BYTES] = window.try_into().expect("PIF window length");
-                    let valid_packet = if self.eeprom.is_some() {
-                        Eeprom::packet(&bytes).is_some()
-                    } else {
-                        // One port-1 TX=1/RX=4 read and a terminator.
-                        bytes[..3] == [1, 4, 1] && bytes[7] == 0xfe
+                    let valid_packet = match &self.joybus {
+                        Joybus::Diagnostic => bytes[..3] == [1, 4, 1] && bytes[7] == 0xfe,
+                        Joybus::Cartridge(_) => joybus::packets(&bytes).is_some(),
                     };
                     if !valid_packet || bytes[63] != 1 {
                         return false;
@@ -105,20 +124,8 @@ impl Si {
                     let Some(mut bytes) = self.pif else {
                         return false;
                     };
-                    if let Some(eeprom) = &mut self.eeprom {
-                        let packet = Eeprom::packet(&bytes).expect("prepared EEPROM packet");
-                        if !eeprom.exchange(&mut bytes[packet], time) {
-                            return false;
-                        }
-                    } else {
-                        let [hi, lo] = self.controller.buttons.to_be_bytes();
-                        bytes[3..7].copy_from_slice(&[
-                            hi,
-                            lo,
-                            self.controller.x as u8,
-                            self.controller.y as u8,
-                        ]);
-                        self.sampled_at = Some(time);
+                    if !self.exchange(&mut bytes, time) {
+                        return false;
                     }
                     Some(Transfer {
                         due,
@@ -134,7 +141,7 @@ impl Si {
     }
 
     pub(crate) fn advance(&mut self, time: GuestTime, ram: &mut [u8]) {
-        if let Some(eeprom) = &mut self.eeprom {
+        if let Joybus::Cartridge(Some(eeprom)) = &mut self.joybus {
             eeprom.advance(time);
         }
         if self
@@ -160,6 +167,39 @@ impl Si {
 
     pub(super) fn last_sample(&self) -> Option<GuestTime> {
         self.sampled_at
+    }
+
+    fn exchange(&mut self, frame: &mut [u8; PIF_BYTES], time: GuestTime) -> bool {
+        let Joybus::Cartridge(eeprom) = &mut self.joybus else {
+            frame[3..7].copy_from_slice(&self.controller.reply());
+            self.sampled_at = Some(time);
+            return true;
+        };
+
+        let packets = joybus::packets(frame).expect("prepared cartridge Joybus packet");
+        for (channel, window) in packets.into_iter().enumerate().rev() {
+            let Some(window) = window else { continue };
+            let packet = &mut frame[window];
+            packet[1] &= 0x3f;
+            match channel {
+                0 if packet[2] == 1 => {
+                    packet[3..].copy_from_slice(&self.controller.reply());
+                    self.sampled_at = Some(time);
+                }
+                0 => packet[3..].copy_from_slice(&[0x05, 0x00, 0x02]),
+                joybus::EEPROM_CHANNEL => {
+                    if let Some(eeprom) = eeprom {
+                        if !eeprom.exchange(packet, time) {
+                            return false;
+                        }
+                    } else {
+                        packet[1] |= 0x80;
+                    }
+                }
+                _ => packet[1] |= 0x80,
+            }
+        }
+        true
     }
 }
 
@@ -272,7 +312,7 @@ impl Si {
             interrupt,
             controller,
             sampled_at,
-            eeprom: None,
+            joybus: Joybus::Diagnostic,
         })
     }
 }

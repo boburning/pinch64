@@ -1011,7 +1011,7 @@ while masked. When enabled it drives the RCP interrupt in COP0 Cause.IP2
 at the next guest boundary. The same level feeds the CPU exception check
 and Cause reads. A guest clears the PI source with PI_STATUS bit 1,
 including while servicing the interrupt. The MI mask is initialized to
-zero. The EEPROM profile also connects SI. Writes to the source register
+zero. The cartridge profile also connects SI. Writes to the source register
 and nonword MI accesses remain outside this profile.
 See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753),
 the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763),
@@ -1038,7 +1038,7 @@ pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, and cartridge
 SI, EEPROM or SRAM state when present. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v40` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v41` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1066,7 +1066,24 @@ representing the initial unprogrammed phase. The cartridge fingerprint
 appends the SI and EEPROM fields described below, then an SRAM presence
 byte followed by all 32 KiB in guest address order when present.
 
-### Cartridge EEPROM test
+### Cartridge SI and EEPROM
+
+Uncached SI word accesses share the diagnostic transfer engine. WR64B
+configures a Joybus frame. RD64B runs the prepared commands at issue and
+publishes the response in RDRAM after the existing two nominal ticks.
+Each DMA asserts MI's SI source on completion. Writing SI_STATUS
+acknowledges it. A prepared frame can be read again. The supported
+frame has up to five commands with `00` channel skips, `ff` NOPs and
+`fe` end-of-frame. Invalid or unsupported packets stop before a DMA is
+armed. The cartridge profile accepts standard identify and poll commands
+for the controller channels and the EEPROM commands on channel 4.
+
+Controller port 1 returns `05 00 02` on identify. A poll samples the
+held buttons and both axes at the RD64B issuance boundary. The remaining
+controller channels and an absent EEPROM set RX bit 7 and retain the
+prepared response bytes. The controller sample, wire response and DMA
+progress are represented in the cartridge SI state. Controller resets,
+accessories and direct PIF accesses are outside the covered commands.
 
 The cartridge profile selects EEPROM when the normalized homebrew header
 has `ED` at ROM offsets `0x3C–0x3D` and the high nibble at `0x3F` is 1
@@ -1078,14 +1095,9 @@ and ordinary headers keep the generic cartridge path. The explicit
 `load_cartridge_test_program_with_eeprom_16k` entries take caller-owned
 bytes for the respective devices and take precedence over a different
 header declaration.
-Uncached SI word accesses use the
-existing diagnostic SI model. The 64-byte SI write DMA prepares the Joybus
-packet. The read DMA executes it at issue and writes its reply to RDRAM
-at the existing two-tick deadline. Each DMA asserts SI's MI source when
-it completes, and a write to SI_STATUS acknowledges it. Supported packets
-skip the four controller channels and carry one channel-4 EEPROM identify,
-reset identify, block read or block write. NOP bytes are accepted before
-the EEPROM command. Blocks are eight bytes. The 4-Kibit device ignores
+
+Channel 4 supports EEPROM identify, reset identify, block read and block
+write. Blocks are eight bytes. The 4-Kibit device ignores
 the two high block-address bits, and the 16-Kibit device uses all eight.
 Identify returns `00 80 ss` for 4 Kibits or `00 c0 ss` for 16 Kibits, with
 bit 7 of `ss` set while a write is pending. A new write returns `00` when
@@ -1098,8 +1110,9 @@ bound at 93.75 MHz. EEPROM programming and SI DMA completion are separate
 events. `cartridge_eeprom_bytes` exposes committed contents for the caller
 to keep and supply at the next launch. `cartridge_eeprom` returns the
 fixed 512-byte view when a 4-Kibit device is active. The cartridge
-fingerprint appends an SI presence byte after RI. With SI present, the existing diagnostic SI
-encoding is followed by a capacity byte (0 for 4 Kibits or 1 for 16 Kibits),
+fingerprint appends an SI presence byte after RI. With SI present, the
+existing diagnostic SI encoding is followed by an EEPROM presence byte.
+An attached EEPROM appends its capacity (0 for 4 Kibits or 1 for 16 Kibits),
 the complete EEPROM bytes, a pending-write flag, and, when pending, the
 deadline (BE u64), block index (one byte) and eight bytes of latched data.
 The M1 snapshot uses its existing format.
