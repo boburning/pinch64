@@ -768,6 +768,74 @@ fn busy_write_survives_restore_and_committed_data_survives_restart() {
 }
 
 #[test]
+fn eeprom_read_timeout_preserves_received_bytes_and_unwritten_rx_tail() {
+    // EEPROM command 04 returns eight bytes. PIF-NUS sets RX timeout
+    // when an overlong receive runs out of data, after publishing the
+    // bytes it got. An absent device has its separate bit 7.
+    let payload = [0x61, 0x07, 0xf2, 0x98, 0xaa, 0x38, 0xcf, 0x49];
+    let mut initial = [0x5a; 512];
+    initial[..8].copy_from_slice(&payload);
+    for busy in [false, true] {
+        for rx in [8_u8, 9, 54] {
+            let program = TRANSFER.repeat(if busy { 2 } else { 1 });
+            let mut machine = Machine::load_cartridge_test_program_with_eeprom(
+                cartridge(&program),
+                ENTRY,
+                initial,
+            )
+            .unwrap();
+            if busy {
+                frame(&mut machine, &[10, 1, 5, 1, 1, 2, 3, 4, 5, 6, 7, 8, 0]);
+                run(&mut machine, 13);
+            }
+            let mut packet = vec![0xa7; 4 + usize::from(rx)];
+            packet[..4].copy_from_slice(&[2, rx | 0xc0, 4, 0]);
+            frame(&mut machine, &packet);
+            let mut expected: [u8; 64] = machine
+                .observe_bytes(PhysicalAddress(FRAME), 64)
+                .unwrap()
+                .try_into()
+                .unwrap();
+            expected[5] = rx | if rx > 8 { 0x40 } else { 0 };
+            expected[8..16].copy_from_slice(if busy { &[0xff; 8] } else { &payload });
+            expected[63] = 0;
+
+            run(&mut machine, 11);
+            let old_reply = machine
+                .observe_bytes(PhysicalAddress(REPLY), 64)
+                .unwrap()
+                .to_vec();
+            run(&mut machine, 1);
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(REPLY), 64),
+                Some(old_reply.as_slice())
+            );
+            let mut replay = Machine::new(VirtualAddress(0));
+            replay.restore(&machine.snapshot());
+            run(&mut machine, 1);
+            let result = replay.run_integer_ir(RunRequest {
+                instruction_budget: 1,
+                stop_at: None,
+                event_at: None,
+            });
+            assert_eq!(
+                result.run,
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: 1
+                }
+            );
+            assert_eq!(replay.state_digest(), machine.state_digest());
+            assert_eq!(
+                replay.observe_bytes(PhysicalAddress(REPLY), 64),
+                Some(expected.as_slice())
+            );
+            assert_eq!(replay.cartridge_eeprom(), Some(&initial));
+        }
+    }
+}
+
+#[test]
 fn unsupported_packet_stops_before_dma_or_eeprom_changes() {
     let mut machine =
         Machine::load_cartridge_test_program_with_eeprom(cartridge(&TRANSFER), ENTRY, [0; 512])

@@ -1842,8 +1842,13 @@ write. Blocks are eight bytes. The 4-Kibit device ignores
 the two high block-address bits, and the 16-Kibit device uses all eight.
 Identify returns `00 80 ss` for 4 Kibits or `00 c0 ss` for 16 Kibits, with
 bit 7 of `ss` set while a write is pending. A new write returns `00` when
-accepted or `80` while busy. Busy reads return all `ff` as in the pinned
-ares comparator.
+accepted or `80` while busy. Busy reads return eight `ff` bytes as in
+the pinned ares comparator. When a read requests more than eight bytes,
+the PIF writes the eight-byte reply, sets receive timeout bit 6, and
+leaves the unread tail in place. This covers the nine-byte request used
+by libdragon's EEPROM reader. See [Joybus command 0x04](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942#0x04_-_Read_EEPROM_Block),
+[PIF receive timeout](https://n64brew.dev/wiki/PIF-NUS?oldid=5759#Joybus_frame_(controller_and_EEPROM_communication))
+and [the pinned libdragon request](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/joybus/joybus_commands.h#L262-L285).
 
 An accepted write latches its block and data. It commits 562,500 nominal
 CPU ticks after the initiating read DMA, using the documented 6 ms upper
