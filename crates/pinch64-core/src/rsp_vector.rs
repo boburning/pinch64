@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::sp_memory::SpLocalMemory;
+use crate::{rsp_divider::Divider, sp_memory::SpLocalMemory};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Default)]
@@ -11,6 +11,7 @@ pub(crate) struct VectorUnit {
     vco: u16,
     vcc: u16,
     vce: u8,
+    divider: Divider,
 }
 
 impl VectorUnit {
@@ -208,14 +209,22 @@ impl VectorUnit {
                 self.accumulator[2] = result;
                 result
             }
-            0x33 => {
+            0x30..=0x36 => {
                 let source = &self.registers[vt];
                 let routed: [u8; 16] = std::array::from_fn(|byte| {
                     source[2 * Self::source_lane(element, byte / 2) + byte % 2]
                 });
                 let byte = 2 * (vs & 7);
                 let mut result = self.registers[vd];
-                result[byte..byte + 2].copy_from_slice(&routed[byte..byte + 2]);
+                if function == 0x33 {
+                    result[byte..byte + 2].copy_from_slice(&routed[byte..byte + 2]);
+                } else {
+                    // The scalar operand uses the raw lane selector. ACC_LO uses routing.
+                    let scalar = 2 * (element & 7);
+                    let operand = u16::from_be_bytes([source[scalar], source[scalar + 1]]);
+                    let output = self.divider.execute(function, operand);
+                    result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
+                }
                 self.accumulator[2] = routed;
                 result
             }
@@ -622,5 +631,6 @@ impl VectorUnit {
         hash.update(self.vco.to_be_bytes());
         hash.update(self.vcc.to_be_bytes());
         hash.update([self.vce]);
+        self.divider.hash_state(hash);
     }
 }
