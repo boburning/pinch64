@@ -795,8 +795,8 @@ and [pinned ares region mapping](https://github.com/ares-emulator/ares/blob/99a4
 `start_cartridge_ipl3_with_save` uses the same region and authentication
 path. After authentication, it accepts raw committed bytes for a supported
 save type declared by the normalized `ED` header. The exact capacities are
-512 bytes and 2 KiB for EEPROM, 32 KiB or 96 KiB for SRAM and 128 KiB
-for FlashRAM.
+512 bytes or 2 KiB for EEPROM, 32 KiB, 96 KiB or 128 KiB for SRAM,
+and 128 KiB for FlashRAM.
 Wrong sizes and declarations without a supported device fail before a
 machine starts. ROM normalization does not reorder save bytes. The same
 committed-byte accessors used by the direct-test profile let a caller export
@@ -1125,9 +1125,19 @@ Both Domain 2 DMA directions use the same alignment, buffer deadlines and
 completion IRQ as the single-window board. The entire request must fit the
 selected bank, including requests near the holes between windows.
 `cartridge_sram_bytes` exposes committed storage in ascending bank order
-for either SRAM device. The cold save import uses the same order. See
+for the banked variant. The cold save import uses the same order. See
 [the pinned ares bank mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp#L20)
 and the [pinned SummerCart64 address decoder](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/fw/rtl/n64/n64_pi.sv#L211).
+
+The `ED` save nibble 6 selects the 1-Mibit SRAM profile, following the
+[pinned libdragon header writer](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/tools/ed64romconfig.c).
+The profile uses the contiguous physical window `0x08000000–0x0801ffff`
+specified by the [SummerCart64 controller configuration](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/sw/controller/src/cfg.c#L243-L281)
+and [address decoder](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/fw/rtl/n64/n64_pi.sv#L211-L230).
+Domain 2 DMA can cross internal 32 KiB boundaries within this aperture.
+The committed bytes and cold save import use ascending address order.
+The pinned ares cartridge loader agrees on capacity and uses a banked
+decoder. The qualified wiring here follows SummerCart64.
 
 The normalized homebrew `ED` header with save nibble 5 selects a blank
 1-Mibit FlashRAM in the direct and authenticated cold IPL3 profiles. The
@@ -1229,9 +1239,9 @@ The shared broadcast Delay follows as a big-endian u32, with zero
 representing the initial unprogrammed phase. The cartridge fingerprint
 appends the SI, EEPROM and Controller Pak fields described below, followed
 by the cartridge AI fields and then the parallel save
-board type (0 absent, 1 single-window SRAM, 2 FlashRAM, 3 banked SRAM).
-The two SRAM types append all 32 KiB or 96 KiB, respectively, in ascending
-window/address order. FlashRAM appends all committed 128 KiB, the page buffer,
+board type (0 absent, 1 single-window SRAM, 2 FlashRAM, 3 banked SRAM,
+4 contiguous 128 KiB SRAM). Each SRAM type appends its full storage in
+ascending window/address order. FlashRAM appends all committed 128 KiB, the page buffer,
 mode, status, encoded erase setup and a pending flag. An erase setup is
 0 when absent, 1 for the chip or 2 plus the sector number. Pending state
 appends the deadline (BE u64) and an operation byte. Operation 0 appends

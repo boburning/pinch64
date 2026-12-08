@@ -198,14 +198,15 @@ mod tests {
         rom
     }
 
-    fn run_sram_transfer(machine: &mut Machine, length_store: u32) {
+    fn run_sram_transfer(machine: &mut Machine, cart_address: u32, length_store: u32) {
         let probe = [
-            0x3c08_a460, // lui t0, $a460 (PI)
-            0x3409_0200, // ori t1, zero, $200
-            0xad09_0000, // sw t1, PI_DRAM_ADDR
-            0x3c09_0800, // lui t1, $0800 (SRAM Domain 2)
-            0xad09_0004, // sw t1, PI_CART_ADDR
-            0x3409_0007, // ori t1, zero, 7 (transfer eight bytes)
+            0x3c08_a460,                           // lui t0, $a460 (PI)
+            0x3409_0200,                           // ori t1, zero, $200
+            0xad09_0000,                           // sw t1, PI_DRAM_ADDR
+            0x3c09_0000 | (cart_address >> 16),    // lui t1, SRAM address upper
+            0x3529_0000 | (cart_address & 0xffff), // ori t1, SRAM address lower
+            0xad09_0004,                           // sw t1, PI_CART_ADDR
+            0x3409_0007,                           // ori t1, zero, 7 (transfer eight bytes)
             length_store,
             0x8d0a_0010, // lw t2, PI_STATUS
             0x314a_0001, // andi t2, t2, DMA_BUSY
@@ -232,7 +233,7 @@ mod tests {
                 .record_test_write(PhysicalAddress(0x200 + index as u32), byte)
                 .unwrap();
         }
-        run_sram_transfer(&mut first, 0xad09_0008); // sw t1, PI_RD_LEN
+        run_sram_transfer(&mut first, 0x0800_0000, 0xad09_0008); // sw t1, PI_RD_LEN
         let committed = first.cartridge_sram().unwrap();
         assert_eq!(committed[..8], data);
 
@@ -240,10 +241,33 @@ mod tests {
         let mut restarted =
             Machine::start_cartridge_ipl3_with_save(image, Box::new(*committed)).unwrap();
         assert_eq!(restarted.observe_cpu().register(20), Some(0)); // PAL
-        run_sram_transfer(&mut restarted, 0xad09_000c); // sw t1, PI_WR_LEN
+        run_sram_transfer(&mut restarted, 0x0800_0000, 0xad09_000c); // sw t1, PI_WR_LEN
         assert_eq!(
             restarted.observe_bytes(PhysicalAddress(0x200), 8),
             Some(&data[..])
+        );
+    }
+
+    #[test]
+    fn cold_linear_sram_import_supplies_the_last_guest_readable_doubleword() {
+        let mut rom = save_fixture(6);
+        for chunk in rom.as_chunks_mut::<2>().0 {
+            chunk.reverse();
+        }
+        let data = [0x10, 0x87, 0x25, 0x4b, 0xc8, 0xde, 0x36, 0x9a];
+        let mut contents = vec![0x6c; 128 * 1024];
+        contents[0x1fff8..].copy_from_slice(&data);
+        let mut machine = Machine::start_cartridge_ipl3_with_save(
+            CartridgeImage::from_bytes(rom).unwrap(),
+            contents.into_boxed_slice(),
+        )
+        .unwrap();
+        assert_eq!(machine.observe_cpu().register(20), Some(0)); // PAL
+        assert!(machine.cartridge_sram().is_none());
+        run_sram_transfer(&mut machine, 0x0801_fff8, 0xad09_000c);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x200), 8),
+            Some(data.as_slice())
         );
     }
 
@@ -285,14 +309,14 @@ mod tests {
 
     #[test]
     fn cold_save_import_rejects_undeclared_or_wrong_size_saves_and_authenticates_ipl3() {
-        for code in [0, 6] {
+        for code in [0, 7] {
             let image = CartridgeImage::from_bytes(save_fixture(code)).unwrap();
             assert!(matches!(
                 Machine::start_cartridge_ipl3_with_save(image, vec![0; 512].into_boxed_slice()),
                 Err(Ipl3BootError::SaveNotDeclared)
             ));
         }
-        for (code, capacity) in [(2, 2048), (4, 96 * 1024)] {
+        for (code, capacity) in [(2, 2048), (4, 96 * 1024), (6, 128 * 1024)] {
             let image = CartridgeImage::from_bytes(save_fixture(code)).unwrap();
             assert!(matches!(
                 Machine::start_cartridge_ipl3_with_save(image, vec![0; 512].into_boxed_slice()),

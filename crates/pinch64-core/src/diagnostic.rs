@@ -224,7 +224,9 @@ impl Machine {
         self.cartridge_sram_bytes()?.try_into().ok()
     }
 
-    /// Observe committed SRAM bytes in physical bank order for a later launch.
+    /// Observe committed SRAM bytes for a later launch.
+    ///
+    /// Contents use address order, with the three banked windows packed in order.
     pub fn cartridge_sram_bytes(&self) -> Option<&[u8]> {
         match self.cartridge_save.as_ref()? {
             ParallelSave::Sram(bytes) => Some(bytes),
@@ -482,7 +484,12 @@ impl Machine {
             match &self.cartridge_save {
                 None => hash.update([0]),
                 Some(ParallelSave::Sram(sram)) => {
-                    hash.update([if sram.len() == SRAM_BYTES { 1 } else { 3 }]);
+                    hash.update([match sram.len() {
+                        SRAM_BYTES => 1,
+                        crate::cartridge::BANKED_SRAM_BYTES => 3,
+                        crate::cartridge::LINEAR_SRAM_BYTES => 4,
+                        _ => unreachable!("validated SRAM capacity"),
+                    }]);
                     hash.update(sram.as_ref());
                 }
                 Some(ParallelSave::Flash(flash)) => {
