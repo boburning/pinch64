@@ -68,6 +68,12 @@ pub enum ExecutionExit {
     UnsupportedInstruction {
         word: u32,
     },
+    /// The RSP could not execute its next instruction at a scheduled tick.
+    /// The CPU retirement which made the tick due is already committed.
+    RspUnsupportedInstruction {
+        pc: u16,
+        word: u32,
+    },
     UnsupportedAddress {
         address: VirtualAddress,
         access: Access,

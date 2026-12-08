@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{PhysicalAddress, rsp_vector::VectorUnit, sp_dma::SpDma, sp_memory::SpLocalMemory};
+use crate::{
+    ExecutionExit, GuestTime, PhysicalAddress, rsp_vector::VectorUnit, sp_dma::SpDma,
+    sp_memory::SpLocalMemory,
+};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -17,10 +20,23 @@ pub struct RspRunReport {
     pub retired: u64,
 }
 
+#[derive(Clone, Copy)]
+enum ExecutionClock {
+    Manual,
+    CpuRetirement { tick_pending: bool },
+}
+
+#[derive(Clone, Copy)]
+struct UnsupportedInstruction {
+    pc: u16,
+    word: u32,
+}
+
 #[derive(Clone)]
 pub(crate) struct Rsp {
     memory: SpLocalMemory,
     dma: SpDma,
+    clock: ExecutionClock,
     pc: u16,
     resume_pc: Option<u16>,
     registers: [u32; 32],
@@ -38,6 +54,7 @@ impl Default for Rsp {
         Self {
             memory: SpLocalMemory::default(),
             dma: SpDma::default(),
+            clock: ExecutionClock::Manual,
             pc: 0,
             resume_pc: None,
             registers: [0; 32],
@@ -167,6 +184,49 @@ impl Rsp {
         self.dma.advance(&mut self.memory, dram);
     }
 
+    pub(crate) fn enable_cpu_clock(&mut self) {
+        self.clock = ExecutionClock::CpuRetirement {
+            tick_pending: false,
+        };
+    }
+
+    pub(crate) fn advance_cpu_clock(&mut self, time: GuestTime) -> Result<(), ExecutionExit> {
+        // Two RSP ticks per three nominal CPU clocks, rounded down.
+        if !self.halted
+            && matches!(self.clock, ExecutionClock::CpuRetirement { .. })
+            && time.retired() % 3 != 1
+        {
+            return self.cpu_clock_tick();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn retry_cpu_clock_tick(&mut self) -> Result<(), ExecutionExit> {
+        if matches!(
+            self.clock,
+            ExecutionClock::CpuRetirement { tick_pending: true }
+        ) {
+            return self.cpu_clock_tick();
+        }
+        Ok(())
+    }
+
+    fn cpu_clock_tick(&mut self) -> Result<(), ExecutionExit> {
+        let result = self.step();
+        self.clock = ExecutionClock::CpuRetirement {
+            tick_pending: result.is_err(),
+        };
+        result
+            .map(|_| ())
+            .map_err(|UnsupportedInstruction { pc, word }| {
+                ExecutionExit::RspUnsupportedInstruction { pc, word }
+            })
+    }
+
+    pub(crate) fn manually_clocked(&self) -> bool {
+        matches!(self.clock, ExecutionClock::Manual)
+    }
+
     pub(crate) fn run(&mut self, budget: u64) -> RspRunReport {
         if self.halted {
             return RspRunReport {
@@ -189,7 +249,12 @@ impl Rsp {
                         retired: retired + 1,
                     };
                 }
-                Err(exit) => return RspRunReport { exit, retired },
+                Err(UnsupportedInstruction { pc, word }) => {
+                    return RspRunReport {
+                        exit: RspExit::UnsupportedInstruction { pc, word },
+                        retired,
+                    };
+                }
             }
         }
         RspRunReport {
@@ -198,10 +263,10 @@ impl Rsp {
         }
     }
 
-    fn step(&mut self) -> Result<bool, RspExit> {
+    fn step(&mut self) -> Result<bool, UnsupportedInstruction> {
         let pc = self.pc;
         let word = self.memory.instruction(pc);
-        let unsupported = RspExit::UnsupportedInstruction { pc, word };
+        let unsupported = UnsupportedInstruction { pc, word };
         let opcode = word >> 26;
         let rs = ((word >> 21) & 31) as usize;
         let rt = ((word >> 16) & 31) as usize;
@@ -447,6 +512,10 @@ impl Rsp {
         self.dma.hash_state(hash);
         if self.interrupt_pending {
             hash.update(b"SPIR\0");
+        }
+        if let ExecutionClock::CpuRetirement { tick_pending } = self.clock {
+            hash.update(b"SPCK\0");
+            hash.update([u8::from(tick_pending)]);
         }
     }
 }

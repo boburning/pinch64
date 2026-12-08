@@ -1043,6 +1043,21 @@ the corresponding stores update only their selected lanes. Unsupported or
 uncovered instructions stop before effects. RDP command delivery remains
 outside the profile.
 
+Cold cartridge execution advances the RSP on the second and third CPU
+retirements of each group of three. The ratio follows the [VR4300's 93.75 MHz
+PClock](https://n64brew.dev/wiki/VR4300?oldid=5928) and [RSP's 62.5 MHz
+clock](https://n64brew.dev/wiki/Reality_Signal_Processor?oldid=4813). This
+interprets one CPU retirement as one nominal PClock and issues at most one
+RSP instruction per tick. CPU accesses and the existing device advances,
+including SP DMA, precede the RSP tick. HALT suppresses issue without changing
+the phase. BREAK or self-halt settles RSP state before the next CPU boundary.
+If the RSP instruction is unsupported, the CPU retirement remains committed.
+The run reports the IMEM PC and word and preserves the pending tick for
+retry before another CPU instruction or interrupt. Request stops are checked
+before retry. The direct cartridge test driver continues to use an independent
+budget. Pipeline stalls, dual issue and simultaneous bus arbitration need
+separate timing evidence.
+
 Both CPUs can set and acknowledge the latched SP interrupt with
 SP_STATUS and control InterruptOnBreak. BREAK sets the interrupt only
 when enabled. Clearing BROKE or disabling InterruptOnBreak leaves a
@@ -1054,7 +1069,7 @@ See [SP_STATUS rev. 5376](https://n64brew.dev/wiki/Reality_Signal_Processor/Inte
 [MI registers rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753),
 [pinned ares status commands](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/io.cpp#L120-L135)
 and [BREAK behavior](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/interpreter-ipu.cpp#L54-L58).
-Single-step and interprocessor scheduling remain outside this slice.
+Single-step and physical instruction timing remain outside the profile.
 
 Aligned uncached CPU words and RSP COP0 registers 0–6 access the same SP
 DMA registers. RDLEN starts RDRAM-to-SP and WRLEN starts SP-to-RDRAM. The
@@ -1366,7 +1381,7 @@ and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
-vector state, SP status and semaphore, any pending branch, SP DMA
+vector state, SP status and semaphore, any pending branch, execution clock, SP DMA
 cursor, progress and queued state, and cartridge SI, AI and save state
 when present. The
 fingerprint uses the kernel test field order with 4 MiB
@@ -1389,6 +1404,9 @@ a queued request and precedes its direction and address/length registers.
 The fingerprint omits the entire DMA extension at reset. It appends an
 `SPIR` marker plus a zero byte while an SP interrupt is pending.
 InterruptOnBreak is in the existing SP_STATUS field.
+Cold cartridge execution appends an `SPCK` marker plus a zero byte and a
+one-byte pending tick flag. Tick phase derives from the saved CPU retirement
+position.
 It appends the eight PI domain values as individual bytes in ascending
 register address order, followed by the DRAM and cartridge address
 cursors (BE u32 each), idle length readback, the completion and error

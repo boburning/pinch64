@@ -138,6 +138,7 @@ impl Machine {
             let address = PhysicalAddress(IPL3_DMEM_START + index as u32 * 4);
             assert!(rsp.write_local_word(address, u32::from_be_bytes(*word)));
         }
+        rsp.enable_cpu_clock();
 
         // IPL1 and IPL2 leave the CPU in the big-endian kernel profile
         // with CU0, CU1, FR and cached KSEG0 enabled.
@@ -185,6 +186,131 @@ mod tests {
             Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(image.to_vec()).unwrap())
                 .unwrap();
         install_probe(&mut machine, program);
+        machine
+    }
+
+    #[test]
+    fn cold_cartridge_cpu_advances_the_rsp_at_the_nominal_clock_after_release() {
+        // RSP clock is 62.5 MHz and CPU PClock is 93.75 MHz. With one
+        // nominal PClock per reference CPU retirement, ticks land at
+        // retirements 2 and 3 of every group of three. The CPU word access
+        // sees state before the devices advance for that retirement.
+        let program = [
+            0x3c08_a404, // t0 = SP_STATUS
+            0x3c09_a400, // t1 = SP DMEM
+            0x3c0a_a408, // t2 = SP_PC
+            0x240b_0101, // enable BREAK IRQ and release HALT
+            0xad0b_0010, // CPU #5, RSP ADDIU at this boundary
+            0x8d04_0010, // CPU #6, read running status, then RSP stores
+            0x8d05_0010, // CPU #7, read running status, no RSP tick
+            0x8d06_0010, // CPU #8, read running status, then RSP BREAK
+            0x8d07_0010, // CPU #9, read HALT | BROKE | INTR_BREAK
+            0x8d28_0000, // resulting SP DMEM word, only accessible after HALT
+            0x8d49_0000, // resulting SP PC
+            0x3c0b_a430,
+            0x8d6c_0008, // MI SP pending
+        ];
+        let mut machine = cpu_rsp_probe(&program, &[0x2401_0055, 0xac01_0000, 0x0000_000d]);
+        assert_eq!(
+            run_probe(&mut machine, 7),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 7
+            }
+        );
+        let snapshot = machine.snapshot();
+        let mut terminal = None;
+        for _ in 0..2 {
+            let retired = (program.len() - 7) as u64;
+            assert_eq!(
+                run_probe(&mut machine, retired),
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired
+                }
+            );
+            let cpu = machine.observe_cpu();
+            for (reg, value) in [
+                (4, 0x40),
+                (5, 0x40),
+                (6, 0x40),
+                (7, 0x43),
+                (8, 0x55),
+                (9, 12),
+                (12, 1),
+            ] {
+                assert_eq!(cpu.register(reg), Some(value), "r{reg}");
+            }
+            let end = machine.state_digest();
+            assert_eq!(*terminal.get_or_insert(end), end);
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+        }
+    }
+
+    #[test]
+    fn unsupported_rsp_tick_retries_without_retiring_the_cpu_again() {
+        let program = [
+            0x3c08_a404, // t0 = SP_STATUS
+            0x2409_0001, // clear HALT
+            0xad09_0010, // CPU #3, RSP ADDIU at this boundary
+            0,
+            0x2404_1234, // CPU #5, next RSP instruction is unsupported
+            0x2404_5678, // must wait for the pending RSP tick
+        ];
+        let mut machine = cpu_rsp_probe(&program, &[0x2401_0055, 0xffff_ffff]);
+        assert_eq!(
+            run_probe(&mut machine, 4).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let next_pc = VirtualAddress(0xffff_ffff_a000_0014);
+        let exit = ExecutionExit::RspUnsupportedInstruction {
+            pc: 4,
+            word: 0xffff_ffff,
+        };
+        assert_eq!(
+            machine.run(RunRequest {
+                stop_at: Some(next_pc),
+                instruction_budget: 1,
+                event_at: None,
+            }),
+            RunReport { exit, retired: 1 }
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.pc, next_pc);
+        assert_eq!(cpu.time.retired(), 5);
+        assert_eq!(cpu.register(4), Some(0x1234));
+        let snapshot = machine.snapshot();
+        let digest = machine.state_digest();
+        let mut restored = Machine::new(VirtualAddress(0));
+        restored.restore(&snapshot);
+        for machine in [&mut machine, &mut restored] {
+            assert_eq!(machine.run_rsp(1), None);
+            assert_eq!(
+                run_probe(machine, 0),
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: 0
+                }
+            );
+            assert_eq!(run_probe(machine, 1), RunReport { exit, retired: 0 });
+            assert_eq!(machine.observe_cpu(), cpu);
+            assert_eq!(machine.state_digest(), digest);
+        }
+    }
+
+    fn cpu_rsp_probe(cpu_program: &[u32], rsp_program: &[u32]) -> Machine {
+        // Run the CPU from uncached RDRAM so it can continue while the RSP
+        // owns local memory, using the cartridge handoff device state.
+        let mut machine = handoff_with_probe(&[]);
+        machine.cpu.pc = VirtualAddress(0xffff_ffff_a000_0000);
+        for (i, &word) in cpu_program.iter().enumerate() {
+            machine.ram[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        let rsp = machine.rsp.as_mut().unwrap();
+        for (i, &word) in rsp_program.iter().enumerate() {
+            assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + i as u32 * 4), word));
+        }
         machine
     }
 
