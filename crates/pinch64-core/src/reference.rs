@@ -132,11 +132,13 @@ impl Machine {
                 IntegerEffect::Branch {
                     taken,
                     likely,
+                    link,
                     displacement,
-                } => self.conditional_branch(
+                } => self.conditional_branch_with_link(
                     taken,
                     likely,
                     i64::from(displacement),
+                    link,
                     ExecutionExit::UnsupportedInstruction { word: instruction },
                 ),
                 IntegerEffect::Load {
@@ -277,11 +279,13 @@ impl Machine {
                 if link && rs == 31 && (rt != 0x11 || self.cop0.is_none()) {
                     return Err(unsupported);
                 }
-                let flow = self.conditional_branch(taken, rt & 2 != 0, signed, unsupported)?;
-                if link {
-                    self.write_register(31, self.cpu.pc.0.wrapping_add(8));
-                }
-                return Ok(flow);
+                return self.conditional_branch_with_link(
+                    taken,
+                    rt & 2 != 0,
+                    signed,
+                    link,
+                    unsupported,
+                );
             }
             0x02 | 0x03 => {
                 let pc = self.cpu.pc.0;
@@ -1056,6 +1060,21 @@ impl Machine {
             _ => return Err(unsupported),
         }
         Ok(InstructionFlow::Sequential)
+    }
+
+    fn conditional_branch_with_link(
+        &mut self,
+        taken: bool,
+        likely: bool,
+        offset: i64,
+        link: bool,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        let flow = self.conditional_branch(taken, likely, offset, unsupported)?;
+        if link {
+            self.write_register(31, self.cpu.pc.0.wrapping_add(8));
+        }
+        Ok(flow)
     }
 
     fn conditional_branch(

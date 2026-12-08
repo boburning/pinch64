@@ -1946,11 +1946,13 @@ COP0-enabled profiles it also lowers ADDIU, ADDU, SUBU and word shifts, using
 the qualified VR4300 result width and shift rules. The IR folds constant
 operands and simplifies logical identities and repeated inputs.
 
-BEQ, BNE, BEQL and BNEL use the common branch path for the target, delay slot,
-annulment, and unsupported nested branch. LW and LWU use the common translated
-word read for cache and device behavior. A word read can have a bus effect
-when its destination is zero. Restricted LWU encodings take the existing
-reference exception path before the read.
+Equality and signed-zero branches, including their covered likely and link
+forms, use the common branch path for targets, delay slots, annulment, and
+unsupported nested branches. The path resolves a valid branch before writing
+a link. LB, LBU, LH, LHU, LW and LWU use the common width-specific translated
+reads for cache and device behavior. Reads still reach the bus when their
+destination is zero. Restricted LWU encodings take the existing reference
+exception path before the read.
 
 Each lowered instruction uses the common fetch, retirement and event
 boundaries. The reference decoder runs uncovered words through the same
