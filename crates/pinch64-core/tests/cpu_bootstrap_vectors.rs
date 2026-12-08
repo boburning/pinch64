@@ -32,6 +32,33 @@ fn run(machine: &mut Machine, budget: u64) -> RunReport {
 }
 
 #[test]
+fn supplied_pif_rom_byte_and_halfword_loads_use_the_aligned_si_word() {
+    let program = [
+        0x3c08_bfc0, // lui t0, $bfc0 (supplied PIF ROM)
+        0x8102_07bc, // lb v0, first byte of final ROM word
+        0x9103_07bd, // lbu v1, second byte
+        0x8504_07be, // lh a0, final aligned halfword
+        0x9505_07be, // lhu a1, same lane, zero extending
+        0x9106_07bf, // lbu a2, final byte
+    ];
+    let rom = firmware(&[(0, &program), (0x7bc, &[0x8041_dead])]);
+    let mut machine = Machine::load_bootstrap_test_program(&rom).unwrap();
+    assert_eq!(
+        run(&mut machine, program.len() as u64),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: program.len() as u64
+        },
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0xffff_ffff_ffff_ff80));
+    assert_eq!(cpu.register(3), Some(0x41));
+    assert_eq!(cpu.register(4), Some(0xffff_ffff_ffff_dead));
+    assert_eq!(cpu.register(5), Some(0xdead));
+    assert_eq!(cpu.register(6), Some(0xad));
+}
+
+#[test]
 fn bootstrap_handler_can_set_and_clear_the_status_reset_indicator() {
     let rom = firmware(&[(
         0,

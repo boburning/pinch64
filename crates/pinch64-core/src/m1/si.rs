@@ -199,8 +199,12 @@ impl Si {
         }
     }
 
+    pub(crate) fn is_pif_address(physical: PhysicalAddress) -> bool {
+        physical.0 & 0xfff0_0000 == 0x1fc0_0000
+    }
+
     fn pif_word_offset(physical: PhysicalAddress) -> Option<usize> {
-        if physical.0 & 0xfff0_0003 != 0x1fc0_0000 {
+        if !Self::is_pif_address(physical) || !physical.0.is_multiple_of(4) {
             return None;
         }
         (physical.0 & 0x7ff)

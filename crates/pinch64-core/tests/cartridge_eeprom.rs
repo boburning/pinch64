@@ -519,6 +519,105 @@ fn direct_pif_readback_observes_the_prepared_packet_without_running_it() {
 }
 
 #[test]
+fn narrow_pif_ram_reads_select_big_endian_lanes_of_the_committed_word() {
+    // N64brew memory map rev. 5763. SI supplies the aligned word while
+    // the CPU selects the original byte or halfword lane.
+    let setup = [
+        0x3c08_bfcf, // lui t0, $bfcf
+        0x3508_ffc0, // ori t0, t0, $ffc0, highest PIF RAM mirror
+        0x3c09_bfc0, // lui t1, $bfc0
+        0x3c0a_81fe, // lui t2, $81fe
+        0x354a_937c, // ori t2, t2, $937c
+        0xad0a_0000, // sw t2, 0(t0), WR4B
+        0x3c0b_a480, // lui t3, $a480 (SI), word commits here
+        0xad60_0018, // sw zero, SI_STATUS, acknowledge
+    ];
+    let inspect = [
+        0x8122_07c0, // lb v0, PIF RAM+0
+        0x9103_0001, // lbu v1, mirror+1
+        0x8524_07c0, // lh a0, PIF RAM+0
+        0x9505_0002, // lhu a1, mirror+2
+        0x9126_07c3, // lbu a2, PIF RAM+3
+        0x8d67_0018, // lw a3, SI_STATUS
+    ];
+    let odd_address = [0x9525_07c1]; // lhu a1, PIF RAM+1 (misaligned)
+    let program = [setup.as_slice(), &inspect, &odd_address].concat();
+    let mut machine = Machine::load_cartridge_test_program(cartridge(&program), ENTRY).unwrap();
+    run(&mut machine, setup.len() as u64);
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        run(candidate, inspect.len() as u64);
+        let cpu = candidate.observe_cpu();
+        for (register, expected) in [
+            (2, 0xffff_ffff_ffff_ff81),
+            (3, 0xfe),
+            (4, 0xffff_ffff_ffff_81fe),
+            (5, 0x937c),
+            (6, 0x7c),
+            (7, 0),
+        ] {
+            assert_eq!(
+                cpu.register(register),
+                Some(expected),
+                "register {register}"
+            );
+        }
+        assert_eq!(candidate.last_controller_sample(), None);
+        assert_eq!(
+            candidate.run(RunRequest {
+                instruction_budget: 1,
+                stop_at: None,
+                event_at: None
+            }),
+            RunReport {
+                exit: ExecutionExit::AddressErrorDelivered {
+                    address: VirtualAddress(0xffff_ffff_bfc0_07c1),
+                    access: Access::Load,
+                },
+                retired: 0,
+            },
+        );
+        assert_eq!(candidate.observe_cpu().register(5), Some(0x937c));
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn narrow_cpu_pif_ram_writes_publish_a_shifted_full_word_on_si_completion() {
+    // The Memory Map's RCP register example shifts SB's entire source
+    // word by 16 at lane 1. SH at lane 2 presents the unshifted word.
+    let program = [
+        0x3c08_a480, // lui t0, $a480 (SI)
+        0x3c09_bfc0, // lui t1, $bfc0 (PIF RAM)
+        0x3c0a_1234, // lui t2, $1234
+        0x354a_5678, // ori t2, t2, $5678
+        0xa12a_07c1, // sb t2, PIF RAM+1, first WR4B
+        0xa52a_07c2, // sh t2, PIF RAM+2, ignored during first WR4B
+        0x8d22_07c0, // lw v0, PIF RAM, first committed word
+        0x8d03_0018, // lw v1, SI_STATUS
+        0xad00_0018, // sw zero, SI_STATUS, acknowledge
+        0xa52a_07c2, // sh t2, PIF RAM+2, second WR4B
+        0x8d04_0018, // lw a0, SI_STATUS, busy only
+        0x8d25_07c0, // lw a1, PIF RAM, second committed word
+    ];
+    let mut machine = Machine::load_cartridge_test_program(cartridge(&program), ENTRY).unwrap();
+    run(&mut machine, 5);
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        run(candidate, 7);
+        let cpu = candidate.observe_cpu();
+        assert_eq!(cpu.register(2), Some(0x5678_0000));
+        assert_eq!(cpu.register(3), Some(0x1000));
+        assert_eq!(cpu.register(4), Some(3));
+        assert_eq!(cpu.register(5), Some(0x1234_5678));
+        assert_eq!(candidate.last_controller_sample(), None);
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
 fn direct_pif_read_during_inflight_si_write_stops_before_readback() {
     let next_frame = [
         0x3c0b_bfc0, // lui t3, $bfc0

@@ -1231,9 +1231,21 @@ and the [pinned ares controller](https://github.com/ares-emulator/ares/blob/99a4
 
 Aligned uncached CPU word accesses use PIF RAM at `0x1FC007C0–0x1FC007FF`.
 The PIF region `0x1FC00000–0x1FCFFFFF` mirrors this window using the low 11
-address bits. A direct read returns committed bytes without running Joybus,
+address bits. Uncached byte and halfword loads through SI read an aligned
+word and select big-endian lanes using the original address. This applies
+to committed PIF RAM and the supplied bootstrap ROM word path. SI aligns
+to a word boundary before fetching, while PI starts its external read at
+a halfword boundary. See the
+[physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763#Physical_Memory_Map_accesses).
+A direct read returns committed bytes without running Joybus,
 sampling input or raising an SI interrupt. A direct write stays pending for
-the existing two nominal SI ticks. While pending, SI_STATUS reports both
+the existing two nominal SI ticks. Uncached SB and SH to cartridge PIF RAM
+also issue WR4B. The low 32 bits of the source are shifted into the addressed
+lane before the whole word is handed to SI. The PIF replaces all four bytes.
+For example, storing `0x12345678` with SB at lane 1 presents
+`0x56780000` as the new word. See the
+[pinned ares RCP lane mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp).
+While pending, SI_STATUS reports both
 DMA_BUSY and IO_BUSY and a second direct RAM write is ignored. Completion
 commits the word and raises the same SI interrupt as a DMA completion.
 
