@@ -205,6 +205,7 @@ pub fn classify_exit(exit: ExecutionExit) -> Outcome {
         | ExecutionExit::AddressErrorDelivered { .. }
         | ExecutionExit::TlbFaultDelivered { .. }
         | ExecutionExit::SoftwareExceptionDelivered { .. }
+        | ExecutionExit::ReservedInstructionDelivered { .. }
         | ExecutionExit::InterruptDelivered
         | ExecutionExit::Cop1UnusableDelivered
         | ExecutionExit::FloatingPointExceptionDelivered
@@ -251,6 +252,10 @@ fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
         ExecutionExit::SoftwareExceptionDelivered { exception } => (
             "software_exception_delivered",
             Some(format!("{exception:?}")),
+        ),
+        ExecutionExit::ReservedInstructionDelivered { word } => (
+            "reserved_instruction_delivered",
+            Some(format!("word {}", hex32(word))),
         ),
         ExecutionExit::TlbFaultDelivered {
             address,
@@ -470,6 +475,7 @@ impl Execution {
                     | ExecutionExit::FloatingPointExceptionDelivered
                     | ExecutionExit::TlbFaultDelivered { .. }
                     | ExecutionExit::SoftwareExceptionDelivered { .. }
+                    | ExecutionExit::ReservedInstructionDelivered { .. }
                     | ExecutionExit::UnsupportedInstruction { .. }
                     | ExecutionExit::UnsupportedAddress { .. }
                     | ExecutionExit::UnknownTarget

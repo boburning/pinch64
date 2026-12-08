@@ -244,6 +244,16 @@ software code remains part of the guest instruction word. The delivered
 exit preserves the precise EPC, BD and EXL behavior above. See NEC
 VR4300 U10504EJ7V0UM00 §6.4.10–11 and §6.4.14.
 
+Reserved primary, SPECIAL, REGIMM and COP0 selectors in the COP0-enabled
+profiles deliver Cause.RI at the general vector. The exit includes the
+attempted word and preserves the existing EPC, BD and EXL behavior.
+In COP0's CO space, function 0x10 (obsolete RFE) delivers RI. The other
+unallocated CO functions retire without changing the TLB. CO operands
+in bits 24:6 are ignored. Covered TLB commands still enforce their
+existing validation. See NEC U10504EJ7V0UM00 §6.4.13 and the
+[pinned nemu64-test decode probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/reserved.rs).
+Valid uncovered operations still return an unsupported exit.
+
 MTC0 Status accepts CU1 and FR in the kernel and cartridge test profiles.
 With CU1 enabled, MFC1 sign-extends a raw word and MTC1 replaces only that
 word. DMFC1 and DMTC1 transfer the complete 64 bits. With FR set, each
@@ -425,9 +435,10 @@ caller event/PC/budget stops are evaluated, IE with both EXL and ERL clear
 and an unmasked pending Cause bit delivers `InterruptDelivered` at the general
 vector without attempting the next instruction. A pending delay slot
 records its branch in EPC and sets BD. Entry keeps the pending bits for
-the handler to acknowledge through Cause or Compare. External IRQ
-lines, pipeline timing and simultaneous hardware exceptions, bootstrap
-vectors and privilege changes are outside this profile.
+the handler to acknowledge through Cause or Compare. Executable bootstrap
+vectors require the supplied diagnostic ROM described below. External IRQ
+lines, pipeline timing, simultaneous hardware exceptions and privilege
+changes remain outside this profile.
 
 The 32-entry indexed TLB uses the architectural Index, PageMask,
 EntryHi, and EntryLo0/1 fields. TLBWI, TLBR and TLBP operate on guest-installed

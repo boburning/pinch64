@@ -139,6 +139,9 @@ impl Machine {
                 let taken = match rt {
                     0x00 | 0x02 | 0x10 | 0x12 => (base as i64) < 0, // BLTZ family
                     0x01 | 0x03 | 0x11 | 0x13 => (base as i64) >= 0, // BGEZ family
+                    4..=7 | 13 | 15 | 20..=31 if self.cop0.is_some() => {
+                        return Ok(Self::reserved_instruction(instruction));
+                    }
                     _ => return Err(unsupported),
                 };
                 let link = rt & 0x10 != 0;
@@ -403,6 +406,9 @@ impl Machine {
                 self.write_doubleword(address, target)?;
                 return Ok(InstructionFlow::Sequential);
             }
+            0x13 | 0x1c..=0x1f | 0x33 | 0x3b if self.cop0.is_some() => {
+                return Ok(Self::reserved_instruction(instruction));
+            }
             _ => return Err(unsupported),
         };
         self.write_register(rt, value);
@@ -435,6 +441,26 @@ impl Machine {
     ) -> Result<InstructionFlow, ExecutionExit> {
         let rcp_interrupt = self.rcp_interrupt_requested();
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
+        if instruction & 0x0200_0000 != 0 {
+            // COP0 CO decodes the low function field and ignores bits 24:6.
+            let operation = instruction & 0xfe00_003f;
+            return match operation {
+                0x4200_0010 => Ok(Self::reserved_instruction(instruction)), // obsolete RFE
+                0x4200_0018 if self.cpu.delay_slot.is_none() => {
+                    Ok(InstructionFlow::Redirect(cop0.exception_return()))
+                }
+                0x4200_0018 => Err(unsupported),
+                0x4200_0001 | 0x4200_0002 | 0x4200_0006 | 0x4200_0008 => cop0
+                    .tlb
+                    .execute(operation)
+                    .then_some(InstructionFlow::Sequential)
+                    .ok_or(unsupported),
+                _ => Ok(InstructionFlow::Sequential),
+            };
+        }
+        if matches!((instruction >> 21) & 31, 3 | 7 | 9..=15) {
+            return Ok(Self::reserved_instruction(instruction));
+        }
         let register = (instruction >> 11) & 31;
         match instruction & 0xffe0_07ff {
             0x4000_0000 => {
@@ -457,10 +483,6 @@ impl Machine {
                     return Err(unsupported);
                 }
             }
-            _ if instruction == 0x4200_0018 && self.cpu.delay_slot.is_none() => {
-                return Ok(InstructionFlow::Redirect(cop0.exception_return()));
-            }
-            _ if cop0.tlb.execute(instruction) => {}
             _ => return Err(unsupported),
         }
         Ok(InstructionFlow::Sequential)
@@ -742,6 +764,11 @@ impl Machine {
             0x3c if rs == 0 => right << (shift + 32),
             0x3e if rs == 0 => right >> (shift + 32),
             0x3f if rs == 0 => ((right as i64) >> (shift + 32)) as u64,
+            1 | 5 | 0x0a | 0x0b | 0x0e | 0x15 | 0x28 | 0x29 | 0x35 | 0x37 | 0x39 | 0x3d
+                if self.cop0.is_some() =>
+            {
+                return Ok(Self::reserved_instruction(instruction));
+            }
             _ => return Err(unsupported),
         };
         self.write_register(rd, value);
@@ -890,6 +917,13 @@ impl Machine {
         InstructionFlow::GeneralException {
             code,
             exit: ExecutionExit::SoftwareExceptionDelivered { exception },
+        }
+    }
+
+    fn reserved_instruction(word: u32) -> InstructionFlow {
+        InstructionFlow::GeneralException {
+            code: 10,
+            exit: ExecutionExit::ReservedInstructionDelivered { word },
         }
     }
 
