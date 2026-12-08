@@ -222,7 +222,11 @@ EXL set stops before effects because postponed delivery is not modeled.
 
 DMFC0 zero-extends the 32-bit Status and Cause values. MFC0 sign-extends
 them. Both write widths accept the same implemented fields and ignore
-the upper source word and Status bit 19. Cause writes can set or clear
+the upper source word and Status bit 19. Status.CH, CE and DE retain
+software values. CH has no hardware update in the reference. The parity
+compatibility bits do not drive CPU behavior. Status.CU3 retains its
+software value, and COP3 still raises RI with either setting. Status.TS
+is read-only. Cause writes can set or clear
 only IP0 and IP1. They preserve the pending timer and RCP levels and the
 saved exception fields. These wide transfers follow the [pinned VR4300
 Status probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs)

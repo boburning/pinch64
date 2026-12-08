@@ -72,8 +72,10 @@ impl Cop0 {
     const CU0: u32 = 1 << 28;
     const CU1: u32 = 1 << 29;
     const CU2: u32 = 1 << 30;
+    const CU3: u32 = 1 << 31;
     const FR: u32 = 1 << 26;
     const INTERRUPT_MASK: u32 = 0xff << 8;
+    const SOFTWARE_DIAGNOSTIC_BITS: u32 = 7 << 16; // CH, CE, DE
     const STATUS_RESERVED_BIT_19: u32 = 1 << 19;
     const SOFT_RESET: u32 = 1 << 20;
     const TLB_SHUTDOWN: u32 = 1 << 21;
@@ -282,6 +284,7 @@ impl Cop0 {
                 & !(Self::CU0
                     | Self::CU1
                     | Self::CU2
+                    | Self::CU3
                     | Self::FR
                     | Self::IE
                     | Self::EXL
@@ -290,14 +293,18 @@ impl Cop0 {
                     | Self::UX
                     | Self::SX
                     | Self::KX
+                    | Self::SOFTWARE_DIAGNOSTIC_BITS
                     | Self::STATUS_RESERVED_BIT_19
                     | Self::SOFT_RESET
+                    | Self::TLB_SHUTDOWN
                     | Self::BEV
                     | Self::INTERRUPT_MASK)
                 == 0
                 && word & Self::KSU != Self::KSU =>
             {
-                self.status = word & !Self::STATUS_RESERVED_BIT_19;
+                let shutdown = self.status & Self::TLB_SHUTDOWN;
+                self.status =
+                    (word & !(Self::STATUS_RESERVED_BIT_19 | Self::TLB_SHUTDOWN)) | shutdown;
             }
             13 => {
                 self.cause =
