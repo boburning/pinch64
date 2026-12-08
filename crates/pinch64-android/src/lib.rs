@@ -133,7 +133,7 @@ impl Instance {
 
     pub fn reset(&mut self) {
         self.session.reset();
-        self.halted = None;
+        self.clear_observations();
     }
 
     /// The current state in the shared envelope, bound to the loaded program.
@@ -145,8 +145,17 @@ impl Instance {
     /// state leaves the instance unchanged.
     pub fn restore_state(&mut self, data: &[u8]) -> Result<(), StateError> {
         self.session.restore_state(data)?;
-        self.halted = None;
+        self.clear_observations();
         Ok(())
+    }
+
+    /// Forget the last field's observations and any stop: after a reset or a
+    /// restored state, no field has run yet.
+    fn clear_observations(&mut self) {
+        self.frame = None;
+        self.pcm.clear();
+        self.video_error = None;
+        self.halted = None;
     }
 }
 
@@ -242,6 +251,28 @@ mod tests {
             })
             .collect();
         assert_eq!(first, again);
+    }
+
+    #[test]
+    fn reset_and_restore_forget_the_last_fields_observations() {
+        let mut instance = Instance::load(FIXTURE).unwrap();
+        let fresh = instance.trace_line(0);
+        let saved = instance.save_state();
+        let mut argb = vec![0; 320 * 240];
+        for restore in [false, true] {
+            instance.run_field(SAMPLE_1);
+            assert!(instance.copy_argb(&mut argb));
+            if restore {
+                instance.restore_state(&saved).unwrap();
+            } else {
+                instance.reset();
+            }
+            // No field has run since: no frame to copy, and the trace shows
+            // the restored machine with no frame and no PCM.
+            assert_eq!(instance.frame(), None);
+            assert!(!instance.copy_argb(&mut argb));
+            assert_eq!(instance.trace_line(0), fresh);
+        }
     }
 
     #[test]

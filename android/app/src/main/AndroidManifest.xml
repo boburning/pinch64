@@ -3,6 +3,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="Pinch64 M1 diagnostic"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity

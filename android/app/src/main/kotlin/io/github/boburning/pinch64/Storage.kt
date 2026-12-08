@@ -3,6 +3,7 @@ package io.github.boburning.pinch64
 
 import android.util.AtomicFile
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 
@@ -43,7 +44,12 @@ interface StateStore {
 class AppStateStore(file: File) : StateStore {
     private val file = AtomicFile(file)
 
-    override fun read(): ByteArray? = if (file.baseFile.exists()) file.readFully() else null
+    /** Through [AtomicFile], which also recovers a backup an interrupted write left. */
+    override fun read(): ByteArray? = try {
+        file.readFully()
+    } catch (e: FileNotFoundException) {
+        null
+    }
 
     override fun write(state: ByteArray) {
         val stream = file.startWrite()

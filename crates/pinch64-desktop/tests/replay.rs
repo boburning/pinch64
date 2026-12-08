@@ -362,9 +362,9 @@ fn readme_image(top_left: (u8, u8, u8)) -> String {
 }
 
 #[test]
-fn a_recorded_sequence_replays_identically_through_both_adapters() {
+fn a_recorded_sequence_replays_identically_through_every_adapter() {
     // Record the fixture's input through the desktop adapter, then replay the
-    // recording (which names the program and a fresh start) through both.
+    // recording (which names the program and a fresh start) through each.
     let hand = scratch("hand.script");
     std::fs::write(&hand, INPUT).unwrap();
     let recorded = scratch("recorded.script");
@@ -424,7 +424,7 @@ fn a_recorded_sequence_replays_identically_through_both_adapters() {
 }
 
 #[test]
-fn state_saved_by_either_adapter_continues_identically_in_both() {
+fn state_saved_by_any_adapter_continues_identically_in_every_adapter() {
     let hand = scratch("split.script");
     std::fs::write(&hand, INPUT).unwrap();
     let script = script::Script::parse(INPUT).unwrap();

@@ -13,11 +13,11 @@ the session (load, reset, one field per request, state envelope) belongs to
 | Part | Behaviour |
 | --- | --- |
 | `Instance` | One loaded program. `run_field` holds the controller state for one guest field and reports a new scanout, none, or a stopped guest (kept until reset or a restored state). |
-| Video | The field's new scanout, converted by `pinch64-host` to XRGB8888 and copied out as opaque Android `ARGB_8888` colours. A field without a usable new scanout (none, outside the diagnostic subset, or without a whole frame of pixels) reports none, and the app keeps showing its previous frame. |
+| Video | The field's new scanout, converted by `pinch64-host` to XRGB8888 and copied out as opaque Android `ARGB_8888` colours. A field without a usable new scanout (none, outside the diagnostic subset, or without a whole frame of pixels) reports none, and the app keeps showing its previous frame; a scanout outside the subset is named by `videoError`, for the app's status line. A reset or restored state forgets the last field's frame, PCM and video error. |
 | Audio | Not played yet. Each field's PCM is drained and only reported in the trace line. |
 | State | `pinch64-host`'s envelope, unpadded: the same bytes as a desktop state file, so either adapter restores the other's state for the same program. A rejected state leaves the instance unchanged. |
 | Trace | `trace_line` writes the shared per-field trace format, as the desktop and libretro adapters do. |
-| JNI (`jni` module) | Static native methods of `io.github.boburning.pinch64.Native`: `load` returns a handle that the app's lifecycle owner uses from one thread at a time and releases exactly once. Invalid arguments throw `IllegalArgumentException`; JNI failures and panics throw `RuntimeException` and do not unwind into the JVM. |
+| JNI (`jni` module) | Static native methods of `io.github.boburning.pinch64.Native`: `load` returns a handle that the app's lifecycle owner uses from one thread at a time and releases exactly once. The null handle throws `IllegalArgumentException`; any other stale handle is outside the contract. Invalid arguments throw `IllegalArgumentException`; JNI failures and panics throw `RuntimeException` and do not unwind into the JVM. |
 
 The JNI layer uses the [`jni`](https://crates.io/crates/jni) crate's
 default features only; it does not start or embed a JVM. The crate builds and

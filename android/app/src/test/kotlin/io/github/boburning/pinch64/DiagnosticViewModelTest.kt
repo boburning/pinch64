@@ -29,18 +29,25 @@ class DiagnosticViewModelTest {
     private class FakeSession(val name: String, val log: MutableList<String>) : DiagnosticSession {
         var fields = 0
         var halted = false
+        /** Fields from now on end without a frame, for this reason. */
+        var videoError = ""
         var state = byteArrayOf(1)
         override fun runField(input: Controller): FieldResult {
             check("$name released" !in log) { "used after release" }
             fields++
             log += "$name run ${input.buttons}"
-            return if (halted) FieldResult.Halted else FieldResult.Frame(2, 1)
+            return when {
+                halted -> FieldResult.Halted
+                videoError.isNotEmpty() -> FieldResult.NoFrame
+                else -> FieldResult.Frame(2, 1)
+            }
         }
         override fun copyFrame(pixels: IntArray): Boolean {
             pixels.fill(fields)
             return true
         }
         override fun haltReason() = "Break"
+        override fun videoError() = videoError
         override fun traceLine(field: Long) = ""
         override fun reset() { log += "$name reset" }
         override fun saveState() = state
@@ -69,7 +76,7 @@ class DiagnosticViewModelTest {
     @After fun restoreMain() = Dispatchers.resetMain()
 
     private fun TestScope.model() = DiagnosticViewModel(
-        loader, store, fieldPeriodNanos = 16_000_000, native = dispatcher,
+        loader, store, fieldPeriodNanos = 16_000_000, native = dispatcher, io = dispatcher,
         clock = { testScheduler.currentTime * 1_000_000 },
     )
 
@@ -122,7 +129,41 @@ class DiagnosticViewModelTest {
         val running = launch { model.runFields(ControllerInput()) }
         advanceTimeBy(16 * 3 - 1)
         assertEquals("The guest stopped: Break. Reset or load a state.", model.screen.value.status)
+        assertEquals(3, sessions[0].fields)
         running.cancel()
+    }
+
+    @Test
+    fun aScanoutThatIsNotShownIsReportedUntilAFrameIsShownAgain() = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        val running = launch { model.runFields(ControllerInput()) }
+        advanceTimeBy(16 * 2 - 1)
+        sessions[0].videoError = "UnsupportedMode"
+        advanceTimeBy(16 * 2)
+        assertEquals(
+            "The scanout is outside the diagnostic subset and is not shown: UnsupportedMode",
+            model.screen.value.status,
+        )
+        // The previous frame stays on screen.
+        assertEquals(listOf(2, 2), model.screen.value.frame!!.pixels.toList())
+        sessions[0].videoError = ""
+        advanceTimeBy(16)
+        assertEquals("Running", model.screen.value.status)
+        running.cancel()
+    }
+
+    @Test
+    fun documentReadsReportTheirFailuresThroughTheScreen() = runTest(dispatcher) {
+        val model = model()
+        model.openDocument { throw IOException("gone") }
+        assertEquals("The program was not read: gone", model.screen.value.status)
+        model.openDocument { null }
+        assertEquals("The program is larger than 4096 KiB", model.screen.value.status)
+        assertEquals(0, sessions.size)
+        model.openDocument { byteArrayOf(1) }
+        assertEquals("Running", model.screen.value.status)
+        assertEquals(1, sessions.size)
     }
 
     @Test

@@ -49,6 +49,27 @@ class ControllerInputTest {
     }
 
     @Test
+    fun hatAxesPressTheDPadAndTheTriggerPressesZ() {
+        val input = ControllerInput()
+        // Android's hat Y points down, like its sticks.
+        input.axes(0f, 0f, 0f, 0f, hatX = -1f, hatY = -1f)
+        assertEquals(0x0800 or 0x0200, input.snapshot().buttons)
+        input.axes(0f, 0f, 0f, 0f, hatX = 1f, hatY = 1f, trigger = 1f)
+        assertEquals(0x0400 or 0x0100 or 0x2000, input.snapshot().buttons)
+        input.axes(0f, 0f, 0f, 0f, hatX = 0.2f, hatY = -0.2f, trigger = 0.2f)
+        assertEquals(0, input.snapshot().buttons)
+    }
+
+    @Test
+    fun clearingReleasesHeldKeysAndCentresTheAxes() {
+        val input = ControllerInput()
+        input.key(KeyEvent.KEYCODE_X, true)
+        input.axes(1f, 1f, 1f, 1f, hatX = 1f, hatY = 1f, trigger = 1f)
+        input.clear()
+        assertEquals(Controller(), input.snapshot())
+    }
+
+    @Test
     fun otherKeysAreNotTaken() {
         val input = ControllerInput()
         assertFalse(input.key(KeyEvent.KEYCODE_BACK, true))

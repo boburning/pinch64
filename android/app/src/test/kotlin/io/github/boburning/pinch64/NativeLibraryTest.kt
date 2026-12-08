@@ -59,6 +59,7 @@ class NativeLibraryTest {
             assertTrue(session.copyFrame(pixels))
             assertArrayEquals(readme(0xFF420084.toInt()), pixels)
             assertFalse(session.copyFrame(IntArray(10)))
+            assertEquals("", session.videoError())
         } finally {
             session.release()
         }
@@ -96,5 +97,14 @@ class NativeLibraryTest {
         }
         // Released: the wrapper refuses further use instead of passing a dead handle.
         assertTrue(runCatching { session.saveState() }.exceptionOrNull() is IllegalStateException)
+        // The library itself refuses the null handle.
+        for (call in listOf<() -> Unit>(
+            { Native.runField(0, 0, 0, 0) },
+            { Native.saveState(0) },
+            { Native.reset(0) },
+            { Native.videoError(0) },
+        )) {
+            assertTrue(runCatching(call).exceptionOrNull() is IllegalArgumentException)
+        }
     }
 }

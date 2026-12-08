@@ -143,7 +143,9 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   Windows-only `windows-link`, and the optional `java-locator` and
   `libloading` of `invocation`, are not built for Linux or Android. Build
   scripts: `jni`'s only selects its thread-attachment guard from the target OS
-  (it lists `walkdir` as a build dependency but does not use it);
+  (it lists `walkdir` as a build dependency but does not use it; `walkdir`
+  brings `same-file` and, on Windows hosts only, `winapi-util` and
+  `windows-sys`);
   `jni-macros` queries the compiler version through `rustc_version` (with
   `semver`); `thiserror` probes the compiler. None compiles C or links a
   native library. `syn` 3 is a second `syn` version, which cargo-deny reports

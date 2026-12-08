@@ -6,12 +6,14 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -24,11 +26,10 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import kotlin.math.abs
 
 /**
  * The M1 diagnostic screen. The activity owns the surface and input; the
@@ -46,7 +47,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private val openDocument =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) lifecycleScope.launch { open(uri) }
+            if (uri != null) open(uri)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -76,6 +77,25 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
             addView(buttons)
             addView(status)
             addView(surface, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+            // Apps targeting API 35+ are drawn edge to edge: keep the controls
+            // clear of the system bars and display cutout.
+            setOnApplyWindowInsetsListener { view, insets ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val bars = insets.getInsets(
+                        WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+                    )
+                    view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                } else {
+                    @Suppress("DEPRECATION")
+                    view.setPadding(
+                        insets.systemWindowInsetLeft,
+                        insets.systemWindowInsetTop,
+                        insets.systemWindowInsetRight,
+                        insets.systemWindowInsetBottom,
+                    )
+                }
+                insets
+            }
         })
         surface.requestFocus()
 
@@ -91,24 +111,13 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     /** Reads the chosen document through the content resolver; it need not be a file. */
-    private suspend fun open(uri: Uri) {
-        val read = withContext(Dispatchers.IO) {
-            runCatching {
-                val stream = contentResolver.openInputStream(uri)
-                    ?: throw IOException("the document cannot be opened")
-                stream.use { readBounded(it, MAX_PROGRAM_BYTES) }
-            }
+    private fun open(uri: Uri) {
+        val resolver = applicationContext.contentResolver
+        viewModel.openDocument {
+            val stream = resolver.openInputStream(uri)
+                ?: throw IOException("the document cannot be opened")
+            stream.use { readBounded(it, MAX_PROGRAM_BYTES) }
         }
-        read.fold(
-            onSuccess = { program ->
-                if (program != null) {
-                    viewModel.open(program)
-                } else {
-                    status.text = "The program is larger than ${MAX_PROGRAM_BYTES / 1024} KiB"
-                }
-            },
-            onFailure = { status.text = "The program was not read: ${it.message}" },
-        )
     }
 
     private fun draw(frame: Frame) {
@@ -155,14 +164,34 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.isFromSource(InputDevice.SOURCE_JOYSTICK) && event.action == MotionEvent.ACTION_MOVE) {
             input.axes(
-                event.getAxisValue(MotionEvent.AXIS_X),
-                event.getAxisValue(MotionEvent.AXIS_Y),
-                event.getAxisValue(MotionEvent.AXIS_Z),
-                event.getAxisValue(MotionEvent.AXIS_RZ),
+                centered(event, MotionEvent.AXIS_X),
+                centered(event, MotionEvent.AXIS_Y),
+                centered(event, MotionEvent.AXIS_Z),
+                centered(event, MotionEvent.AXIS_RZ),
+                hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X),
+                hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y),
+                trigger = maxOf(
+                    event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+                    event.getAxisValue(MotionEvent.AXIS_BRAKE),
+                ),
             )
             return true
         }
         return super.onGenericMotionEvent(event)
+    }
+
+    /** A stick axis, with the device's flat (dead) zone read as centred. */
+    private fun centered(event: MotionEvent, axis: Int): Float {
+        val value = event.getAxisValue(axis)
+        val flat = event.device?.getMotionRange(axis, event.source)?.flat ?: 0f
+        return if (abs(value) > flat) value else 0f
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Releases of keys held when focus left (to the document picker, for
+        // example) are delivered elsewhere.
+        if (!hasFocus) input.clear()
     }
 
     private companion object {

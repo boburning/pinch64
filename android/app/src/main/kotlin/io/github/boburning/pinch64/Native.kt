@@ -8,7 +8,7 @@ package io.github.boburning.pinch64
  * from one thread at a time and releases it exactly once; [NativeSession] keeps
  * that contract for the app.
  */
-object Native {
+internal object Native {
     fun loadLibrary() = System.loadLibrary("pinch64_android")
 
     /** Loads a program; throws IllegalArgumentException when it does not load. */
@@ -20,6 +20,9 @@ object Native {
     @JvmStatic external fun copyFrame(handle: Long, pixels: IntArray): Boolean
 
     @JvmStatic external fun haltReason(handle: Long): String
+
+    /** Why the last field's scanout was not shown (outside the diagnostic subset); empty otherwise. */
+    @JvmStatic external fun videoError(handle: Long): String
 
     @JvmStatic external fun traceLine(handle: Long, field: Long): String
 
@@ -48,6 +51,8 @@ interface DiagnosticSession {
     /** Copies the last field's new scanout; false when there is none or the size differs. */
     fun copyFrame(pixels: IntArray): Boolean
     fun haltReason(): String
+    /** Why the last field's scanout was not shown; empty when it was, or there was none. */
+    fun videoError(): String
     fun traceLine(field: Long): String
     fun reset()
     fun saveState(): ByteArray
@@ -78,6 +83,7 @@ class NativeSession private constructor(private var handle: Long) : DiagnosticSe
 
     override fun copyFrame(pixels: IntArray) = Native.copyFrame(live(), pixels)
     override fun haltReason() = Native.haltReason(live())
+    override fun videoError() = Native.videoError(live())
     override fun traceLine(field: Long) = Native.traceLine(live(), field)
     override fun reset() = Native.reset(live())
     override fun saveState() = Native.saveState(live())

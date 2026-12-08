@@ -26,15 +26,21 @@ fn reject(env: &mut Env, message: impl AsRef<str>) -> Result<(), Error> {
     )
 }
 
-/// The instance behind a handle.
+/// The instance behind a handle. The null handle (what `load` returns after
+/// throwing, and what the app's session holds once released) throws
+/// `IllegalArgumentException` instead.
 ///
 /// # Safety
-/// `handle` came from [`load`], has not been released, and no other call is
-/// using it (the lifecycle owner's contract above).
-unsafe fn instance<'a>(handle: jlong) -> &'a mut Instance {
+/// A non-zero `handle` came from [`load`], has not been released, and no other
+/// call is using it (the lifecycle owner's contract above).
+unsafe fn instance<'a>(env: &mut Env, handle: jlong) -> Result<&'a mut Instance, Error> {
+    if handle == 0 {
+        reject(env, "no loaded program: the handle is 0")?;
+        return Err(Error::JavaException);
+    }
     // SAFETY: the caller's contract makes this the only live reference to a
     // live boxed Instance.
-    unsafe { &mut *(handle as *mut Instance) }
+    Ok(unsafe { &mut *(handle as *mut Instance) })
 }
 
 /// Load a program; returns its handle, or 0 after throwing when it does not load.
@@ -77,7 +83,7 @@ pub extern "system" fn Java_io_github_boburning_pinch64_Native_runField<'caller>
             return Ok(0);
         };
         // SAFETY: the lifecycle owner's handle contract.
-        let instance = unsafe { instance(handle) };
+        let instance = unsafe { instance(env, handle) }?;
         Ok(
             match instance.run_field(ControllerState { buttons, x, y }) {
                 Field::Frame { width, height } => (jint::from(width) << 16) | jint::from(height),
@@ -101,7 +107,7 @@ pub extern "system" fn Java_io_github_boburning_pinch64_Native_copyFrame<'caller
 ) -> jboolean {
     env.with_env(|env| -> Result<jboolean, Error> {
         // SAFETY: the lifecycle owner's handle contract.
-        let instance = unsafe { instance(handle) };
+        let instance = unsafe { instance(env, handle) }?;
         let Some((_, _, frame)) = instance.frame() else {
             return Ok(false);
         };
@@ -125,9 +131,26 @@ pub extern "system" fn Java_io_github_boburning_pinch64_Native_haltReason<'calle
 ) -> JString<'caller> {
     env.with_env(|env| -> Result<JString<'caller>, Error> {
         // SAFETY: the lifecycle owner's handle contract.
-        let instance = unsafe { instance(handle) };
+        let instance = unsafe { instance(env, handle) }?;
         let reason = instance.halted().map(|exit| format!("{exit:?}"));
         JString::from_str(env, reason.unwrap_or_default())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Why the last field's scanout was not shown, when it was outside the
+/// diagnostic subset; empty otherwise.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_boburning_pinch64_Native_videoError<'caller>(
+    mut env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    handle: jlong,
+) -> JString<'caller> {
+    env.with_env(|env| -> Result<JString<'caller>, Error> {
+        // SAFETY: the lifecycle owner's handle contract.
+        let instance = unsafe { instance(env, handle) }?;
+        let error = instance.video_error().map(|error| format!("{error:?}"));
+        JString::from_str(env, error.unwrap_or_default())
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
@@ -146,7 +169,7 @@ pub extern "system" fn Java_io_github_boburning_pinch64_Native_traceLine<'caller
             return JString::from_str(env, "");
         };
         // SAFETY: the lifecycle owner's handle contract.
-        let instance = unsafe { instance(handle) };
+        let instance = unsafe { instance(env, handle) }?;
         JString::from_str(env, instance.trace_line(field))
     })
     .resolve::<ThrowRuntimeExAndDefault>()
@@ -158,9 +181,9 @@ pub extern "system" fn Java_io_github_boburning_pinch64_Native_reset<'caller>(
     _class: JClass<'caller>,
     handle: jlong,
 ) {
-    env.with_env(|_| -> Result<(), Error> {
+    env.with_env(|env| -> Result<(), Error> {
         // SAFETY: the lifecycle owner's handle contract.
-        unsafe { instance(handle) }.reset();
+        unsafe { instance(env, handle) }?.reset();
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>()
@@ -175,7 +198,7 @@ pub extern "system" fn Java_io_github_boburning_pinch64_Native_saveState<'caller
 ) -> JByteArray<'caller> {
     env.with_env(|env| -> Result<JByteArray<'caller>, Error> {
         // SAFETY: the lifecycle owner's handle contract.
-        let state = unsafe { instance(handle) }.save_state();
+        let state = unsafe { instance(env, handle) }?.save_state();
         env.byte_array_from_slice(&state)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
@@ -193,7 +216,7 @@ pub extern "system" fn Java_io_github_boburning_pinch64_Native_restoreState<'cal
     env.with_env(|env| -> Result<(), Error> {
         let state = env.convert_byte_array(&state)?;
         // SAFETY: the lifecycle owner's handle contract.
-        if let Err(error) = unsafe { instance(handle) }.restore_state(&state) {
+        if let Err(error) = unsafe { instance(env, handle) }?.restore_state(&state) {
             reject(env, format!("the state was not restored: {error:?}"))?;
         }
         Ok(())

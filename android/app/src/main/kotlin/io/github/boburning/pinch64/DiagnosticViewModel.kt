@@ -36,6 +36,8 @@ class DiagnosticViewModel(
     /** Nominal field period, for pacing. */
     private val fieldPeriodNanos: Long,
     private val native: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
+    /** Where program documents are read. */
+    private val io: CoroutineDispatcher = Dispatchers.IO,
     private val clock: () -> Long = System::nanoTime,
 ) : ViewModel() {
     private var session: DiagnosticSession? = null
@@ -43,6 +45,30 @@ class DiagnosticViewModel(
     val screen: StateFlow<Screen> = screenState.asStateFlow()
 
     private fun status(text: String) = screenState.update { it.copy(status = text) }
+
+    /**
+     * Reads a program document with [read] (at most [MAX_PROGRAM_BYTES], else
+     * null) and opens it. The read belongs to this owner, so it survives a
+     * configuration change.
+     */
+    fun openDocument(read: () -> ByteArray?) {
+        viewModelScope.launch {
+            val program = try {
+                withContext(io) { read() }
+            } catch (e: IOException) {
+                status("The program was not read: ${e.message}")
+                return@launch
+            } catch (e: SecurityException) {
+                status("The program was not read: ${e.message}")
+                return@launch
+            }
+            if (program == null) {
+                status("The program is larger than ${MAX_PROGRAM_BYTES / 1024} KiB")
+            } else {
+                open(program)
+            }
+        }
+    }
 
     /** Replaces the loaded program; a program that does not load keeps the current one. */
     fun open(program: ByteArray) {
@@ -112,6 +138,7 @@ class DiagnosticViewModel(
     private fun runOne(session: DiagnosticSession, input: Controller) {
         when (val result = session.runField(input)) {
             is FieldResult.Frame -> {
+                if (screenState.value.status.startsWith(NOT_SHOWN)) status("Running")
                 // A new array per frame: the surface draws the previous one on the
                 // main thread while this one is filled.
                 val pixels = IntArray(result.width * result.height)
@@ -121,12 +148,23 @@ class DiagnosticViewModel(
                     }
                 }
             }
-            FieldResult.NoFrame -> {}
+            FieldResult.NoFrame -> {
+                val error = session.videoError()
+                if (error.isNotEmpty()) {
+                    // The previous frame stays on screen; say why it is not replaced.
+                    val text = "$NOT_SHOWN$error"
+                    if (screenState.value.status != text) status(text)
+                }
+            }
             FieldResult.Halted -> {
                 val text = "The guest stopped: ${session.haltReason()}. Reset or load a state."
                 if (screenState.value.status != text) status(text)
             }
         }
+    }
+
+    private companion object {
+        const val NOT_SHOWN = "The scanout is outside the diagnostic subset and is not shown: "
     }
 
     override fun onCleared() {
