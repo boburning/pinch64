@@ -1,5 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "onboarding": false,
   "extends": ["config:recommended", "customManagers:githubActionsVersions"],
   "enabledManagers": ["cargo", "rust-toolchain", "github-actions", "git-submodules", "custom.regex"],
   "git-submodules": {
