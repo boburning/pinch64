@@ -431,7 +431,11 @@ The JSON form is `{"format": "pinch64-cartridge-run", "version": 1, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
 `requested_fields`, `fields[]` (`index`, `outcome`, `retired`, `scanout`:
 `null` or `{width, height, rgb_sha256}`), `halt` (`null` or `{kind,
-detail}`), `memory[]` (`physical`, `length`, `sha256`), `scanout_written` and
+detail, pc, retired}`; `retired` is the retirement total where the session
+stopped and `pc` is the CPU's next, unexecuted instruction: the faulting
+instruction for a CPU stop, the exception vector being re-entered for
+`stalled_*`, and the instruction after the last retirement for RSP and render
+halts), `memory[]` (`physical`, `length`, `sha256`), `scanout_written` and
 `state_digest`. Consumers ignore unknown fields; removing or changing one
 needs version 2.
 
