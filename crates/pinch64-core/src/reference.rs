@@ -1452,7 +1452,7 @@ impl Machine {
         if access == Access::Load
             && let Some(dp) = &self.dp
             && let Some(register) = crate::dp::Dpc::register(physical.0)
-            && let Some(value) = dp.read(register)
+            && let Some(value) = dp.read(register, self.cpu.time)
         {
             return Ok(value);
         }
@@ -1584,6 +1584,7 @@ impl Machine {
             if self.dp.as_mut().expect("checked").write(
                 register,
                 value,
+                self.cpu.time,
                 fetch,
                 crate::dp::Submitter::Cpu,
             ) {

@@ -168,8 +168,9 @@ fn the_rsp_submits_an_xbus_list_through_its_dpc_registers() {
 #[test]
 fn unsupported_rsp_dpc_moves_stop_before_effects() {
     let cases = [
-        // DPC_CLOCK and the busy counters need cycle timing.
-        vec![mfc0(3, 12)],
+        // RSP reads of the three activity counters remain uncovered.
+        vec![mfc0(3, 13)],
+        vec![mfc0(3, 14)],
         vec![mfc0(3, 15)],
         // What FLUSH does is not qualified: no START while it is set.
         [set(11, 1 << 5), set(8, 0x100)].concat(),

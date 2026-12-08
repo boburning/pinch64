@@ -1669,13 +1669,27 @@ XBUS) are not checked: the later fetch sees them, although hardware may have
 fetched earlier. FLUSH reads back as status bit 2. What it does is
 unqualified, so it may be set or kept only while the DPC is idle (no START
 latched, no transfer or command unfinished, PIPE_BUSY clear), and a START or
-END write while it is set stops. The guest stops before any effect on a
-DPC_CLOCK or busy-counter read, a write to DPC_CURRENT, DPC_CLOCK or a busy
-counter, a simultaneous set and clear, an END below CURRENT for an
-incremental transfer or below START for a new one, a transfer reaching
-outside the available memory, and byte, halfword, doubleword or unaligned
-accesses to the DPC window. Counter clears have no visible effect. A command
-whose remaining doublewords lie beyond DPC_END waits for a later transfer.
+END write while it is set stops. The guest stops before effects on a write
+to DPC_CURRENT or a counter, a simultaneous set and clear, an END below
+CURRENT for an incremental transfer or below START for a new one, a
+transfer reaching outside the available memory, and byte, halfword,
+doubleword or unaligned accesses to the DPC window.
+
+DPC_CLOCK reads the low 24 bits of a nominal 62.5 MHz RCP clock, sampled
+at the shared 2:3 RCP-to-CPU phase. It advances during FREEZE. DPC_STATUS
+bit 9 sets its origin to the current sampled clock. The CPU samples before
+retiring its access, and the RSP samples the current shared guest time.
+DPC_PIPE_BUSY counts nominal RCP cycles with the modeled PIPE_BUSY status
+set, up to SYNC_FULL. Its clear at status bit 7 zeros the accumulated count
+while keeping the active interval. DPC_CMD_BUSY and DPC_TMEM_BUSY read zero
+in the zero-time command model. Their status clears leave the values at zero.
+The three activity counter reads by RSP remain uncovered. Counter state
+survives restore and depends only on guest time. Physical RDP execution
+latency and counter accuracy during unqualified fetch progress remain
+outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+
+A command whose remaining doublewords lie beyond DPC_END waits for a later
+transfer.
 Framed commands, with opcode lengths from [RDP commands rev.
 5947](https://n64brew.dev/wiki/Reality_Display_Processor/Commands?oldid=5947),
 go to a host capture drained by `Machine::take_rdp_commands`. The capture
@@ -1792,6 +1806,9 @@ An output-stage byte follows: 0 idle, 1 awaiting the host after a CPU store,
 2 applied with the store's tick still to finish, or 3 awaiting the host after
 an RSP move. Then the partial command's word count (one
 byte) and its words (BE u32) follow. The host command capture is excluded.
+When a DPC counter origin or accumulated pipe count is nonzero,
+`DPCT` and a zero byte precede the 24-bit clock origin, pipe origin and
+accumulated pipe count (BE u32 each).
 The cartridge fingerprint then
 appends the SI, EEPROM and Controller Pak fields described below, followed
 by the cartridge AI fields, the VI fields described under
