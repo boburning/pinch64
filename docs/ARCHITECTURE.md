@@ -220,6 +220,14 @@ their instruction width. The word operations retain the reference guard
 for sign-extended inputs. See NEC VR4300 U10504EJ7V0UM00 §6.4.15 and
 the individual instruction definitions.
 
+SYSCALL, BREAK and taken integer conditional traps deliver Cause.Sys,
+Cause.Bp or Cause.Tr through the same general vector. False trap
+conditions retire normally, including comparisons that use a
+sign-extended immediate in an unsigned comparison. The instruction's
+software code remains part of the guest instruction word. The delivered
+exit preserves the precise EPC, BD and EXL behavior above. See NEC
+VR4300 U10504EJ7V0UM00 §6.4.10–11 and §6.4.14.
+
 Big-endian LWL/LWR, LDL/LDR, SWL/SWR and SDL/SDR merge the selected byte
 lanes of canonical RAM and the register. LWL and complete LWR sign-extend
 the new word. Partial LWR preserves the upper 32 register bits, consistent

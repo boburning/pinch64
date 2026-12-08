@@ -4,7 +4,7 @@ use crate::cop0::Cop0;
 use crate::tlb::Translation;
 use crate::{
     Access, DelaySlot, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
-    VirtualAddress,
+    SoftwareException, VirtualAddress,
 };
 use std::ops::Range;
 
@@ -12,7 +12,7 @@ enum InstructionFlow {
     Sequential,
     Delayed(DelaySlot),
     Redirect(VirtualAddress),
-    ArithmeticOverflow,
+    GeneralException { code: u32, exit: ExecutionExit },
 }
 
 impl Machine {
@@ -57,14 +57,14 @@ impl Machine {
             }
             InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
             InstructionFlow::Redirect(target) => (target, None),
-            InstructionFlow::ArithmeticOverflow => {
+            InstructionFlow::GeneralException { code, exit } => {
                 self.cop0
                     .as_mut()
-                    .expect("overflow instructions require COP0")
-                    .enter_arithmetic_overflow(&self.cpu);
+                    .expect("exception instructions require COP0")
+                    .enter_general_exception(&self.cpu, code);
                 self.cpu.pc = Cop0::GENERAL_VECTOR;
                 self.cpu.delay_slot = None;
-                return Err(ExecutionExit::ArithmeticOverflowDelivered);
+                return Err(exit);
             }
         };
         self.cpu.pc = pc;
@@ -95,6 +95,9 @@ impl Machine {
         let value = match opcode {
             0 => {
                 return self.special(instruction, rs, base, target);
+            }
+            0x01 if matches!(rt, 8..=12 | 14) && self.cop0.is_some() => {
+                return Ok(Self::conditional_trap(rt & 7, base, signed as u64));
             }
             0x01 => {
                 let taken = match rt {
@@ -313,6 +316,12 @@ impl Machine {
                 self.write_register(rd, self.cpu.pc.0.wrapping_add(8));
                 return Ok(InstructionFlow::Delayed(delay));
             }
+            0x0c if self.cop0.is_some() => {
+                return Ok(Self::software_exception(SoftwareException::Syscall));
+            }
+            0x0d if self.cop0.is_some() => {
+                return Ok(Self::software_exception(SoftwareException::Breakpoint));
+            }
             0x10..=0x13 | 0x18..=0x1f if self.cop0.is_some() => {
                 return self.hi_lo_instruction(instruction, rd, left, right, unsupported);
             }
@@ -359,6 +368,9 @@ impl Machine {
             }
             0x2d if shift == 0 && self.cop0.is_some() => left.wrapping_add(right),
             0x2f if shift == 0 && self.cop0.is_some() => left.wrapping_sub(right),
+            0x30..=0x34 | 0x36 if self.cop0.is_some() => {
+                return Ok(Self::conditional_trap((funct & 7) as usize, left, right));
+            }
             0x38 if rs == 0 => right << shift,
             0x3a if rs == 0 => right >> shift,
             0x3b if rs == 0 => ((right as i64) >> shift) as u64,
@@ -480,7 +492,39 @@ impl Machine {
             self.write_register(index, value);
             InstructionFlow::Sequential
         } else {
-            InstructionFlow::ArithmeticOverflow
+            InstructionFlow::GeneralException {
+                code: 12,
+                exit: ExecutionExit::ArithmeticOverflowDelivered,
+            }
+        }
+    }
+
+    fn conditional_trap(condition: usize, left: u64, right: u64) -> InstructionFlow {
+        let take = match condition {
+            0 => (left as i64) >= (right as i64),
+            1 => left >= right,
+            2 => (left as i64) < (right as i64),
+            3 => left < right,
+            4 => left == right,
+            6 => left != right,
+            _ => unreachable!("decoded trap condition"),
+        };
+        if take {
+            Self::software_exception(SoftwareException::Trap)
+        } else {
+            InstructionFlow::Sequential
+        }
+    }
+
+    fn software_exception(exception: SoftwareException) -> InstructionFlow {
+        let code = match exception {
+            SoftwareException::Syscall => 8,
+            SoftwareException::Breakpoint => 9,
+            SoftwareException::Trap => 13,
+        };
+        InstructionFlow::GeneralException {
+            code,
+            exit: ExecutionExit::SoftwareExceptionDelivered { exception },
         }
     }
 
