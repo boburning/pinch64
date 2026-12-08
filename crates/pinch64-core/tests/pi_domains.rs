@@ -153,7 +153,7 @@ fn narrow_rcp_register_access_uses_aligned_words_and_full_shifted_stores() {
         (18, 0x02),
         (19, 0x10),
         (20, 0xffff_ffff_ffff_ffaa),
-        (21, 0x02),
+        (21, 0x03), // AI enable and fixed status bit 24
     ] {
         assert_eq!(cpu.register(register), Some(expected), "r{register}");
     }

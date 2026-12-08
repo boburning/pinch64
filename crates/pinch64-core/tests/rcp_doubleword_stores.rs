@@ -90,7 +90,7 @@ fn examined_on_chip_register_windows_consume_only_the_high_store_word() {
         (17, 0x1000_1800),
         (18, 0x0e),
         (19, 0x42),
-        (20, 0x0200_0000),
+        (20, 0x0310_0000),
         (21, 0),
         (22, 0x700),
         (23, 0),
