@@ -307,6 +307,14 @@ and doubleword transactions require separate qualification. This profile
 keeps the retirement coordinate for ordering and leaves PI timing, DMA
 and normal PIF/CIC boot to their own slices.
 
+The cartridge direct profile supplies the base console's zeroed 4 MiB of
+RDRAM at physical zero. Both unmapped kernel aliases use that storage.
+The base profile stops outside the installed window. It has its own
+cartridge devices, and the M1 loader explicitly attaches its diagnostic
+devices to the same RAM capacity. This test setup assumes RDRAM is
+available and leaves initialization and the Expansion Pak to later slices.
+See [RDRAM revision 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944).
+
 The cartridge profile includes separate 4 KiB SP DMEM and IMEM banks.
 Uncached aligned CPU word fetches, loads and stores use the same local bytes
 through all mirrors in the physical range `0x04000000–0x0403ffff`.
@@ -360,8 +368,9 @@ and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
 SP local memory, scalar and vector state, and any pending branch. The fingerprint
-uses the kernel test field order and tag `pinch64/cartridge-test-state/v10` plus a
-zero byte. It appends the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM
+uses the kernel test field order with 4 MiB of RAM and tag
+`pinch64/cartridge-test-state/v11` plus a zero byte. It appends the
+canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM
 and IMEM in guest byte order, RSP PC (BE u16), SP_STATUS (one byte), the 32
 scalar registers (BE u32s), a one-byte pending-slot flag and, if pending, the
 BE u16 slot resume PC. The 32 vector registers and the high, middle and low

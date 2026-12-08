@@ -16,7 +16,7 @@ impl Machine {
     /// Upper bound for this fixed direct-load profile's versioned snapshot bytes.
     pub fn m1_snapshot_capacity(&self) -> Option<usize> {
         self.devices.as_ref()?;
-        Some(TAG.len() + CPU_MAX_SIZE + Self::M1_RAM_BYTES + Devices::MAX_ENCODED)
+        Some(TAG.len() + CPU_MAX_SIZE + Self::BASE_RDRAM_BYTES + Devices::MAX_ENCODED)
     }
 
     /// Capture only emulated state and diagnostic device observations.
@@ -45,7 +45,7 @@ impl Machine {
         let mut reader = Reader::new(payload);
         let cpu = decode_cpu(&mut reader).ok_or(SnapshotError::InvalidState)?;
         let ram = reader
-            .take(Self::M1_RAM_BYTES)
+            .take(Self::BASE_RDRAM_BYTES)
             .ok_or(SnapshotError::InvalidState)?;
         let devices = Devices::decode(&mut reader, cpu.time).ok_or(SnapshotError::InvalidState)?;
         if !reader.0.is_empty() {

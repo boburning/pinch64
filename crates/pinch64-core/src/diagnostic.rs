@@ -58,7 +58,9 @@ impl Machine {
         entry: VirtualAddress,
         program: &[u8],
     ) -> Result<Self, TestLoadError> {
-        Self::load_words(Self::M1_RAM_BYTES, None, load_at, entry, program)
+        let mut machine = Self::load_words(Self::BASE_RDRAM_BYTES, None, load_at, entry, program)?;
+        machine.devices = Some(crate::m1::Devices::default());
+        Ok(machine)
     }
 
     /// Direct-load a 32-bit kernel test with uncached KSEG0 and BEV clear.
@@ -89,7 +91,7 @@ impl Machine {
         if !physical.0.is_multiple_of(4) || cartridge.read_word(physical).is_none() {
             return Err(TestLoadError::InvalidEntry);
         }
-        let mut machine = Self::new(entry);
+        let mut machine = Self::with_ram(entry, Self::BASE_RDRAM_BYTES);
         machine.cop0 = Some(crate::cop0::Cop0::default());
         machine.cartridge = Some(Arc::new(cartridge));
         machine.rsp = Some(Rsp::default());
@@ -184,7 +186,7 @@ impl Machine {
     pub fn state_digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         let tag: &[u8] = if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v10\0"
+            b"pinch64/cartridge-test-state/v11\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v6\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
