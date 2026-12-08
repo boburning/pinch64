@@ -512,6 +512,14 @@ slice to 0 or 0xffff when the signed upper 32 bits exceed the middle
 slice's range. VMADM and VMADH saturate the signed middle result. These
 operations preserve the vector flags.
 
+VMULQ adds 31 to a negative signed product, writes the rounded product
+to the high and middle accumulator slices, and clears the low slice.
+VMACQ updates the signed upper portion when bit 21 is clear. It adds
+32 to negative values or subtracts 32 from values of at least 64.
+VMACQ preserves the low accumulator slice. Both instructions shift
+the accumulator right by 17, saturate to a signed halfword, and clear
+the low four destination bits. They preserve the vector flags.
+
 VCH writes the high-precision clip conditions to VCC, records sign and
 comparison flags in VCO, and records the opposite-sign sum of minus one
 in VCE. VCL uses those flags to update the relevant VCC half from the
