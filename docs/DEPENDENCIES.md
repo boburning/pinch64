@@ -745,7 +745,7 @@ fixture checks restoration with the high input or output still live.
 | --- | --- |
 | [SP semaphore](https://github.com/boburning/pinch64/pull/107) | After clearing the semaphore and reading it twice, pinned Lightning returns 0 twice. Its RSP read path leaves the semaphore clear. The hardware test expects the first read to set the semaphore and the second read to return 1. |
 | [LFV element 1](https://github.com/boburning/pinch64/pull/131) | Pinned Lightning subtracts the selector for the first temporary lane. The pinned hardware test adds it. The discriminator reads `0xa0005880` from Lightning and `0xa0805880` from Pinch64. |
-| Byte stores at the end of DMEM | The pinned SLV, SHV, STV and SWV helpers omit byte masking for some addresses. The native probes keep those stores inside DMEM. Pinch64 fixtures exercise the bank crossing through the canonical byte access. |
+| Byte stores at the end of DMEM | The pinned SLV, SHV, SFV, STV and SWV helpers omit byte masking for some addresses. The native probes keep those stores inside DMEM. Pinch64 fixtures exercise bank crossing for SLV, SHV, STV and SWV through the canonical byte access. |
 | LWV instruction encoding | The Lightning decoder skips the operation and the pinned hardware test expects an unchanged vector. The unused upstream `RSP_LWV` helper performs a strided load. |
 
 The probes cover instruction results and selected exits. Separate native
