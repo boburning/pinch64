@@ -186,7 +186,8 @@ impl Machine {
                     _ => return Err(unsupported),
                 };
                 let link = rt & 0x10 != 0;
-                if link && rs == 31 {
+                // Pinned VR4300 BGEZAL samples its input before linking, even with RA as rs.
+                if link && rs == 31 && (rt != 0x11 || self.cop0.is_none()) {
                     return Err(unsupported);
                 }
                 let flow = self.conditional_branch(taken, rt & 2 != 0, signed, unsupported)?;
@@ -846,7 +847,7 @@ impl Machine {
                     .delay_slot(left, unsupported)
                     .map(InstructionFlow::Delayed);
             }
-            0x09 if instruction & 0x001f_07c0 == 0 && rs != rd => {
+            0x09 if instruction & 0x001f_07c0 == 0 && (rs != rd || self.cop0.is_some()) => {
                 let delay = self.delay_slot(left, unsupported)?;
                 self.write_register(rd, self.cpu.pc.0.wrapping_add(8));
                 return Ok(InstructionFlow::Delayed(delay));
