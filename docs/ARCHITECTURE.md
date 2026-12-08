@@ -278,10 +278,17 @@ respective word or doubleword widths. Overflow returns
 `ArithmeticOverflowDelivered` at the same general vector, with Cause.Ov
 and unchanged destination register, BadVAddr, and retirement position.
 An overflow in a delay slot records the branch PC and BD. Nested entry
-preserves EPC and BD under EXL. SUBU, DADDU, DADDIU and DSUBU wrap at
-their instruction width. The word operations retain the reference guard
-for sign-extended inputs. See NEC VR4300 U10504EJ7V0UM00 §6.4.15 and
-the individual instruction definitions.
+preserves EPC and BD under EXL. ADDU, ADDIU, SUBU, DADDU, DADDIU and DSUBU
+wrap at their instruction width. In COP0-enabled profiles the word
+forms use the sources' low words even when the upper bits differ from
+their sign extension. The result is sign-extended from bit 31. The
+pinned VR4300 probes establish the noncanonical operand results. Pinned
+ares checks overflow at the low-word sign bit for ADD, ADDI and SUB.
+The portable diagnostic retains its original operand guard for ADDU
+and ADDIU. See NEC VR4300 U10504EJ7V0UM00 §6.4.15 and the individual
+instruction definitions.
+[Pinned VR4300 probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/nemu_port.rs) ·
+[Pinned ares arithmetic](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
 
 SLTI and SLTIU sign-extend the 16-bit immediate before comparing the full
 GPR, using signed and unsigned ordering respectively. XORI zero-extends
