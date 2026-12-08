@@ -111,6 +111,7 @@ impl std::fmt::Debug for CartridgeSnapshot {
         formatter
             .debug_struct("CartridgeSnapshot")
             .field("cartridge_sha256", &self.cartridge_sha256)
+            .field("hardware", &self.hardware)
             .finish_non_exhaustive()
     }
 }

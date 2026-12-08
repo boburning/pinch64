@@ -1,23 +1,21 @@
 # Documentation
 
-Use this index to find Pinch64's accepted contracts, current development
-commands, and evidence requirements. The project's live delivery status is
-tracked in GitHub.
+Start with the section for the work in front of you. The [issues](https://github.com/boburning/pinch64/issues)
+and [Project #3](https://github.com/users/boburning/projects/3) hold current status
+and acceptance. The [approved plan](IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
+defines scope and stable work-package IDs. The [decision register](DECISIONS.md#register)
+records accepted choices and open experiments.
 
-| Document | Purpose |
+| Task | Start here |
 | --- | --- |
-| [Implementation plan](IMPLEMENTATION_PLAN.md) | Approved v1.5 plan, 40 work packages, staged experiments, acceptance, and research basis |
-| [Architecture](ARCHITECTURE.md) | Accepted tradeoffs, limits and change boundaries, canonical machine, timing, memory, execution, state, and hosts |
-| [Decisions](DECISIONS.md) | D01–D23 and the distinction between approved choices, proposals, and experiments |
-| [Development](DEVELOPMENT.md) | Portable local/cloud setup and M0 demonstration, evidence-first work, tradeoffs, instruction trust, independent review, coordination, CI, and cleanup |
-| [Testing](TESTING.md) | Capability-scoped local/cloud evidence, PC product qualification, optional Android development and owned devices, and independent expectations |
-| [Dependencies](DEPENDENCIES.md) | Agent selection workflow, supported reuse, qualification, provenance, updates, and removal |
-| [Diagnostic cases](../cases/README.md) | `pinch64-case` manifest and `pinch64-result` formats, outcomes, and the `pinch64 case run` command |
+| Select, claim or resume work | [Work tracking](DEVELOPMENT.md#work-tracking-and-integration), [runner lifecycle](DEVELOPMENT.md#continuous-runner-lifecycle) |
+| Build from a fresh checkout | [Build inputs](DEVELOPMENT.md#bootstrap-and-build-inputs), [portable proof](DEVELOPMENT.md#m0-proof-from-a-fresh-cloud-checkout) |
+| Change CPU, translation or cache behavior | [Kernel CPU](ARCHITECTURE.md#kernel-address-error-test-profile), [TLB and caches](ARCHITECTURE.md#translation-caches-and-reservations), [execution engines](ARCHITECTURE.md#memory-code-and-execution) |
+| Change boot or device behavior | [Boot](ARCHITECTURE.md#cartridge-ipl3-handoff), [cartridge bus and devices](ARCHITECTURE.md#direct-cartridge-execution-test), [device section links](ARCHITECTURE.md#modeled-machine-profiles) |
+| Change renderer, host or adapter behavior | [Ownership](ARCHITECTURE.md#ownership), [graphics and restore](ARCHITECTURE.md#graphics-restore-and-persistence), [host session](ARCHITECTURE.md#cartridge-host-session), [desktop](../crates/pinch64-desktop/README.md), [libretro](../crates/pinch64-libretro/README.md), [Android](../crates/pinch64-android/README.md) |
+| Reproduce a failure or design validation | [Diagnostic cases](../cases/README.md), [cartridge boot](TESTING.md#cold-cartridge-boot-diagnostic), [independent expectations](TESTING.md#evidence-and-independent-expectations), [host evidence scope](TESTING.md#current-host-verification-scope) |
+| Review or deliver a change | [Independent review](DEVELOPMENT.md#independent-review), [CI and merge](DEVELOPMENT.md#ci-and-merge-contract), [post-merge verification](DEVELOPMENT.md#complete-a-merged-pr) |
+| Change dependencies, fixtures or generated inputs | [Selection and reuse](DEPENDENCIES.md#agent-workflow), [provenance and updates](DEPENDENCIES.md#versions-provenance-and-patches), [paraLLEl-RDP generated shader](../crates/pinch64-rdp/generated/README.md) |
 
-[AGENTS.md](../AGENTS.md) is the authoritative shared agent entry point;
-[CONTRIBUTING.md](../CONTRIBUTING.md) applies to human and AI-assisted contributions.
-
-The [GitHub Project](https://github.com/users/boburning/projects/3) and
-[repository issues](https://github.com/boburning/pinch64/issues) own live status,
-assignments, and acceptance evidence. Keep the plan's work-package identifiers
-stable rather than creating a second status backlog here.
+[AGENTS.md](../AGENTS.md) is the shared agent entry point.
+[CONTRIBUTING.md](../CONTRIBUTING.md) covers contribution and publication rules.

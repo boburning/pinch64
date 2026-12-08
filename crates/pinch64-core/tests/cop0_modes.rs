@@ -620,8 +620,10 @@ fn documented_doubleword_restrictions_depend_on_the_effective_address_mode() {
         0xfd02_0000, // sd v0, 0(t0)
         0x000a_103c, // dsll32 v0, t2, 0
         0x4422_0000, // dmfc1 v0, f0
+        0x4822_2800, // dmfc2 v0, $5
+        0x48aa_3800, // dmtc2 t2, $7
     ] {
-        let mut machine = load(USER | 0x2000_0000, 0x4000, true, &[word]);
+        let mut machine = load(USER | 0x6000_0000, 0x4000, true, &[word]);
         let mut mixed = Machine::new(VirtualAddress(0));
         mixed.restore(&machine.snapshot());
         let expected = RunReport {

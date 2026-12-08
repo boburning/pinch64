@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{
-    Access, VirtualAddress,
+    Access, SoftwareException, VirtualAddress,
     cop0::{Cop0, Cop0Move},
     cop1::{Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1Unary},
     tlb::TlbOperation,
@@ -21,6 +21,7 @@ enum Action {
         left: Operand,
         right: Operand,
     },
+    SoftwareException(SoftwareException),
     ConditionalTrap {
         condition: usize,
         left: Operand,
@@ -82,6 +83,10 @@ enum Action {
         transfer: MergeTransfer,
     },
     Cop1Transfer(Cop1Transfer),
+    Cop2Transfer {
+        register: usize,
+        transfer: Cop2Transfer,
+    },
     Cop1Memory {
         operation: Cop1MemoryOp,
         register: usize,
@@ -97,6 +102,7 @@ enum Action {
 
 pub(crate) enum IntegerEffect {
     Sequential,
+    SoftwareException(SoftwareException),
     ConditionalTrap {
         condition: usize,
         left: u64,
@@ -153,6 +159,10 @@ pub(crate) enum IntegerEffect {
         transfer: MergeTransfer,
     },
     Cop1Transfer(Cop1Transfer),
+    Cop2Transfer {
+        register: usize,
+        transfer: Cop2Transfer,
+    },
     Cop1Memory {
         operation: Cop1MemoryOp,
         register: usize,
@@ -249,6 +259,31 @@ impl DataWidth {
             0x3f => Some(Self::Doubleword),
             _ => None,
         }
+    }
+}
+
+pub(crate) enum Cop2Transfer {
+    ReadWord,
+    ReadDoubleword,
+    WriteWord,
+    WriteDoubleword,
+}
+
+impl Cop2Transfer {
+    pub(crate) const FIXED_FIELDS: u32 = 0xffe0_07ff;
+
+    pub(crate) fn decode(word: u32) -> Option<Self> {
+        match word & Self::FIXED_FIELDS {
+            0x4800_0000 | 0x4840_0000 => Some(Self::ReadWord),
+            0x4820_0000 => Some(Self::ReadDoubleword),
+            0x4880_0000 | 0x48c0_0000 => Some(Self::WriteWord),
+            0x48a0_0000 => Some(Self::WriteDoubleword),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn doubleword(&self) -> bool {
+        matches!(self, Self::ReadDoubleword | Self::WriteDoubleword)
     }
 }
 
@@ -522,6 +557,14 @@ impl IntegerOp {
                     ),
                 }));
             }
+            0 if has_cop0 && function == 0x0c => {
+                return Some(Self(Action::SoftwareException(SoftwareException::Syscall)));
+            }
+            0 if has_cop0 && function == 0x0d => {
+                return Some(Self(Action::SoftwareException(
+                    SoftwareException::Breakpoint,
+                )));
+            }
             0 if has_cop0 && matches!(function, 0x30..=0x34 | 0x36) => {
                 return Some(Self(Action::ConditionalTrap {
                     condition: (function & 7) as usize,
@@ -683,6 +726,12 @@ impl IntegerOp {
                 }
                 return Some(Self(Action::Cop1Unary(Cop1Unary::decode(word)?)));
             }
+            0x12 if cop0.is_some_and(Cop0::cop2_usable) => {
+                return Some(Self(Action::Cop2Transfer {
+                    register: rt,
+                    transfer: Cop2Transfer::decode(word)?,
+                }));
+            }
             0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x37
                 if !matches!(opcode, 0x27 | 0x37)
                     || !cop0.is_some_and(Cop0::restrict_doubleword_operations) =>
@@ -776,6 +825,7 @@ impl IntegerOp {
                 output,
                 value: operation.evaluate(left.evaluate(registers), right.evaluate(registers)),
             },
+            Action::SoftwareException(exception) => IntegerEffect::SoftwareException(exception),
             Action::ConditionalTrap {
                 condition,
                 left,
@@ -877,6 +927,9 @@ impl IntegerOp {
                 transfer,
             },
             Action::Cop1Transfer(transfer) => IntegerEffect::Cop1Transfer(transfer),
+            Action::Cop2Transfer { register, transfer } => {
+                IntegerEffect::Cop2Transfer { register, transfer }
+            }
             Action::Cop1Memory {
                 operation,
                 register,
@@ -901,6 +954,34 @@ impl IntegerOp {
                 ),
                 operation,
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cop0, IntegerEffect, IntegerOp, SoftwareException, VirtualAddress};
+
+    #[test]
+    fn syscall_and_break_lower_only_in_cop0_profiles() {
+        let cop0 = Cop0::default();
+        for (function, expected) in [
+            (0x0c, SoftwareException::Syscall),
+            (0x0d, SoftwareException::Breakpoint),
+        ] {
+            for code in [0, 0x12345, 0xfffff] {
+                let word = (code << 6) | function;
+                let operation = IntegerOp::lower(word, Some(&cop0)).expect("covered exception");
+                let mut registers = [0x1234; 32];
+                registers[0] = 0;
+                let before = registers;
+                let effect = operation.execute(&mut registers, VirtualAddress(0));
+                assert!(
+                    matches!(effect, IntegerEffect::SoftwareException(actual) if actual == expected)
+                );
+                assert_eq!(registers, before);
+                assert!(IntegerOp::lower(word, None).is_none(), "{word:08x}");
+            }
         }
     }
 }

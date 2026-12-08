@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `pinch64 cartridge run` on authored cartridges booted through libdragon's
+//! compatibility IPL3 (`pinch64-core/tests/fixtures`).
+//!
+//! Expected guest memory follows from the guest's own stores and RDP list:
+//! - a CPU loop fills the 640 x 240 RGBA 5/5/5/1 framebuffer with green
+//!   `0x07c1`;
+//! - FILL-mode `FILL_RECTANGLE` (64, 32)-(255, 127) writes red `0xf801`. In
+//!   FILL mode both rectangle edges are inclusive (N64brew "Reality Display
+//!   Processor/Commands" rev. 5947); the scissor's bounds stay away from it.
+//!
+//! VI values are libdragon's `vi_ntsc_p` preset (`src/vi.h` at e356bf3f) with a
+//! 640-pixel line, as in `pinch64-host/tests/cartridge.rs`. No expected digest
+//! comes from a Pinch64 run.
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const COMPAT_IPL3: &[u8; 4096] =
+    include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+/// The compatibility IPL3 copies the payload here and jumps to its start.
+const SEGMENT: u32 = 0x400;
+const RDP_LIST: u32 = 0xb00;
+const PAYLOAD_END: u32 = 0xc00;
+const FB: u32 = 0x0010_0000;
+const WIDTH: u32 = 640;
+const HEIGHT: u32 = 240;
+const GREEN: u16 = 0x07c1;
+const RED: u16 = 0xf801;
+/// The red rectangle, inclusive on every edge.
+const RECT_X: std::ops::RangeInclusive<u32> = 64..=255;
+const RECT_Y: std::ops::RangeInclusive<u32> = 32..=127;
+
+/// `lui`/`ori` of `value` into t1, then `sw t1, offset(t0)`.
+fn store(offset: u32, value: u32) -> [u32; 3] {
+    [
+        0x3c09_0000 | value >> 16,
+        0x3529_0000 | value & 0xffff,
+        0xad09_0000 | offset,
+    ]
+}
+
+fn cpu_fill_green() -> Vec<u32> {
+    vec![
+        0x3c09_a010, // t1 = uncached FB
+        0x3c0a_a014, // t2 = FB + 640 x 240 x 2 bytes
+        0x354a_b000, //    = 0xa014_b000
+        0x3c0b_07c1, // t3 = two green pixels
+        0x356b_07c1,
+        0xad2b_0000, // loop: sw t3, 0(t1)
+        0x2529_0004, // addiu t1, t1, 4
+        0x152a_fffd, // bne t1, t2, loop
+        0,
+    ]
+}
+
+/// Submit `RDP_LIST` through DPC_START/DPC_END.
+fn submit(list_words: u32) -> Vec<u32> {
+    let mut code = vec![0x3c08_a410]; // lui t0, DPC
+    code.extend(store(0x00, RDP_LIST));
+    code.extend(store(0x04, RDP_LIST + 4 * list_words));
+    code
+}
+
+const RED_RECTANGLE: [u32; 12] = [
+    0x3f10_027f, // SET_COLOR_IMAGE RGBA 16-bit, width 640
+    FB,
+    0x2d00_0000, // SET_SCISSOR (0, 0) to (639.0, 240.0)
+    0x009f_c3c0,
+    0x2f30_0000, // SET_OTHER_MODES, FILL cycle
+    0,
+    0x3700_0000, // SET_FILL_COLOR, red in both halves
+    0xf801_f801,
+    0x363f_c1fc, // FILL_RECTANGLE lower right (255, 127)
+    0x0010_0080, //                upper left (64, 32)
+    0x2900_0000, // SYNC_FULL
+    0,
+];
+
+fn video() -> Vec<u32> {
+    let mut code = vec![0x3c08_a440]; // lui t0, VI
+    for (offset, value) in [
+        (0x04, FB),
+        (0x08, WIDTH),
+        (0x14, 0x03e5_2239),
+        (0x18, 0x0000_020d),
+        (0x1c, 0x0000_0c15),
+        (0x20, 0x0c15_0c15),
+        (0x24, 0x006c_02ec),
+        (0x28, 0x0025_01ff),
+        (0x2c, 0x000e_0204),
+        (0x30, 0x400),
+        (0x34, 0x400),
+        // Pixel advance 3, antialiasing off (replicate), 16-bit type.
+        (0x00, 0x3302),
+    ] {
+        code.extend(store(offset, value));
+    }
+    code
+}
+
+const IDLE: [u32; 2] = [0x1000_ffff, 0]; // beq zero, zero, self
+
+/// A compatibility-IPL3 image whose payload is `code`, with `list` at `RDP_LIST`.
+fn image(code: &[u32], list: &[u32]) -> Vec<u8> {
+    let mut payload = code.to_vec();
+    assert!(SEGMENT + 4 * payload.len() as u32 <= RDP_LIST);
+    payload.resize(((RDP_LIST - SEGMENT) / 4) as usize, 0);
+    payload.extend(list);
+    payload.resize(((PAYLOAD_END - SEGMENT) / 4) as usize, 0);
+    let mut rom = COMPAT_IPL3.to_vec();
+    rom[0x10..0x14].copy_from_slice(&(4 * payload.len() as u32).to_be_bytes());
+    rom.extend(payload.into_iter().flat_map(u32::to_be_bytes));
+    rom
+}
+
+/// Green everywhere, drawn by the CPU, then the VI.
+fn green_image() -> Vec<u8> {
+    image(&[cpu_fill_green(), video(), IDLE.to_vec()].concat(), &[])
+}
+
+/// Green from the CPU, the red rectangle from the RDP, then the VI.
+fn rectangle_image() -> Vec<u8> {
+    let code = [
+        cpu_fill_green(),
+        submit(RED_RECTANGLE.len() as u32),
+        video(),
+        IDLE.to_vec(),
+    ]
+    .concat();
+    image(&code, &RED_RECTANGLE)
+}
+
+/// The framebuffer the guest's stores and list declare, big-endian.
+fn expected_framebuffer(rectangle: bool) -> Vec<u8> {
+    (0..HEIGHT)
+        .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let red = rectangle && RECT_X.contains(&x) && RECT_Y.contains(&y);
+            if red { RED } else { GREEN }.to_be_bytes()
+        })
+        .collect()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "pinch64-cartridge-run-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn pinch64(arguments: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .args(arguments)
+        .output()
+        .unwrap()
+}
+
+fn run_json(image: &Path, extra: &[&str]) -> (Output, Value) {
+    let mut arguments = vec!["cartridge", "run", "--format", "json"];
+    arguments.extend(extra);
+    arguments.push(image.to_str().unwrap());
+    let output = pinch64(&arguments);
+    let json = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "no JSON ({error}); stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    (output, json)
+}
+
+const FRAMEBUFFER: &str = "0x100000:307200";
+
+#[test]
+fn cpu_drawn_fields_report_the_declared_framebuffer() {
+    let scratch = Scratch::new("cpu");
+    let rom = scratch.file("green.z64", &green_image());
+    let (output, json) = run_json(&rom, &["--fields", "3", "--memory", FRAMEBUFFER]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["format"], "pinch64-cartridge-run");
+    assert_eq!(json["version"], 1);
+    assert_eq!(json["scanout_written"], false);
+    assert_eq!(json["requested_fields"], 3);
+    assert_eq!(json["renderer"], Value::Null);
+    assert_eq!(json["halt"], Value::Null);
+    assert_eq!(
+        json["cartridge_sha256"],
+        sha256_hex(&green_image()).as_str()
+    );
+    let fields = json["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 3);
+    let mut previous = 0;
+    for (index, field) in fields.iter().enumerate() {
+        assert_eq!(field["index"], index + 1);
+        // The VI is programmed and running, so every request reaches a field.
+        assert_eq!(field["outcome"], "field");
+        assert_eq!(field["scanout"], Value::Null);
+        let retired = field["retired"].as_u64().unwrap();
+        assert!(retired > previous);
+        previous = retired;
+    }
+    let memory = &json["memory"][0];
+    assert_eq!(memory["physical"], "0x00100000");
+    assert_eq!(memory["length"], 307_200);
+    assert_eq!(
+        memory["sha256"],
+        sha256_hex(&expected_framebuffer(false)).as_str()
+    );
+}
+
+#[test]
+fn rdp_work_without_a_renderer_halts_and_fails() {
+    let scratch = Scratch::new("halt");
+    let rom = scratch.file("rect.z64", &rectangle_image());
+    let (output, json) = run_json(&rom, &["--fields", "3"]);
+    assert_eq!(output.status.code(), Some(1));
+    // The DPC_END store is unsupported without a renderer, before any field.
+    let fields = json["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0]["outcome"], "halted");
+    assert_eq!(json["halt"]["kind"], "unsupported_address");
+    assert_eq!(json["halt"]["detail"], "Store at 0xFFFFFFFFA4100004");
+    // The IPL3 enters the payload at KSEG0 0x8000_0400. `submit` follows the
+    // nine-word fill and is seven words; its last, the DPC_END `sw`, is
+    // payload word 9 + 6 = 15, at 0x8000_0400 + 15 x 4 = 0x8000_043C.
+    assert_eq!(json["halt"]["pc"], "0xFFFFFFFF8000043C");
+    assert_eq!(json["halt"]["retired"], fields[0]["retired"]);
+}
+
+#[test]
+fn a_blank_vi_reports_no_field_in_text() {
+    // The guest never programs the VI, so each request ends at its budget.
+    let scratch = Scratch::new("blank");
+    let rom = scratch.file("idle.z64", &image(&IDLE, &[]));
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "2",
+        "--memory",
+        "0x400:8",
+        rom.to_str().unwrap(),
+    ]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!("Cartridge SHA-256 {}", sha256_hex(&image(&IDLE, &[])))
+    );
+    assert_eq!(lines[1], "Renderer none");
+    assert!(lines[2].starts_with("Field 1 no_field retired "), "{text}");
+    assert!(lines[3].starts_with("Field 2 no_field retired "), "{text}");
+    // The IPL3 copied the payload, the idle loop, to physical 0x400.
+    let idle: Vec<u8> = IDLE.iter().flat_map(|word| word.to_be_bytes()).collect();
+    assert_eq!(
+        lines[4],
+        format!("Memory 0x00000400+0x8 {}", sha256_hex(&idle))
+    );
+    assert!(lines[5].starts_with("State digest "));
+}
+
+#[test]
+fn bad_arguments_are_rejected() {
+    let scratch = Scratch::new("args");
+    let rom = scratch.file("green.z64", &green_image());
+    let rom = rom.to_str().unwrap();
+    for range in [
+        "0x100000",
+        "0x100000:0",
+        "0xffffffff:2",
+        "x:4",
+        "+16:4",
+        "0x+10:4",
+        "0x100000000:4",
+    ] {
+        let output = pinch64(&["cartridge", "run", "--fields", "1", "--memory", range, rom]);
+        assert_eq!(output.status.code(), Some(2), "{range}");
+    }
+    let output = pinch64(&["cartridge", "run", "--fields", "0", rom]);
+    assert_eq!(output.status.code(), Some(2));
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--scanout",
+        "x.ppm",
+        rom,
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    // A range beyond RDRAM is not guest memory the session can observe: the
+    // report still lists it, and the command fails.
+    let (output, json) = run_json(
+        Path::new(rom),
+        &[
+            "--fields",
+            "1",
+            "--memory",
+            "0x3f00000:4",
+            "--memory",
+            "0:4",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(json["memory"][0]["sha256"], Value::Null);
+    assert!(json["memory"][1]["sha256"].is_string());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not observable"));
+    // A range may end exactly at the top of the 32-bit physical space.
+    let (output, json) = run_json(
+        Path::new(rom),
+        &["--fields", "1", "--memory", "0xffffffff:1"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(json["memory"][0]["sha256"], Value::Null);
+    #[cfg(not(feature = "rdp"))]
+    {
+        let output = pinch64(&["cartridge", "run", "--fields", "1", "--render", rom]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--features rdp"));
+    }
+}
+
+#[cfg(feature = "rdp")]
+mod rendered {
+    use super::*;
+
+    /// Parse a binary PPM written by `--scanout`.
+    fn ppm(bytes: &[u8]) -> (u32, u32, &[u8]) {
+        let header_end = bytes
+            .iter()
+            .enumerate()
+            .filter(|&(_, &b)| b == b'\n')
+            .nth(2)
+            .unwrap()
+            .0
+            + 1;
+        let header = std::str::from_utf8(&bytes[..header_end]).unwrap();
+        let mut parts = header.split_whitespace();
+        assert_eq!(parts.next(), Some("P6"));
+        let width = parts.next().unwrap().parse().unwrap();
+        let height = parts.next().unwrap().parse().unwrap();
+        assert_eq!(parts.next(), Some("255"));
+        (width, height, &bytes[header_end..])
+    }
+
+    #[test]
+    fn rendered_fields_report_memory_and_scanout_digests() {
+        let scratch = Scratch::new("render");
+        let rom = scratch.file("rect.z64", &rectangle_image());
+        let picture = scratch.0.join("field.ppm");
+        let picture_arg = picture.to_str().unwrap().to_owned();
+        let (output, json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "3",
+                "--render",
+                "--memory",
+                FRAMEBUFFER,
+                "--scanout",
+                &picture_arg,
+            ],
+        );
+        assert!(output.status.success(), "{json}");
+        eprintln!("renderer: {}", json["renderer"]);
+        assert!(json["renderer"].is_string());
+        assert_eq!(json["halt"], Value::Null);
+        assert_eq!(json["scanout_written"], true);
+        // The renderer's RDRAM effects are guest memory.
+        assert_eq!(
+            json["memory"][0]["sha256"],
+            sha256_hex(&expected_framebuffer(true)).as_str()
+        );
+
+        let fields = json["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), 3);
+        for field in fields {
+            assert_eq!(field["outcome"], "field");
+            assert_eq!(field["scanout"]["width"], WIDTH);
+            assert_eq!(field["scanout"]["height"], HEIGHT);
+        }
+        // The guest draws once before it programs the VI, so every field
+        // shows the same picture.
+        let digest = &fields[2]["scanout"]["rgb_sha256"];
+        assert_eq!(&fields[1]["scanout"]["rgb_sha256"], digest);
+        assert_eq!(&fields[0]["scanout"]["rgb_sha256"], digest);
+
+        let bytes = std::fs::read(&picture).unwrap();
+        let (width, height, rgb) = ppm(&bytes);
+        assert_eq!((width, height), (WIDTH, HEIGHT));
+        assert_eq!(&sha256_hex(rgb), digest.as_str().unwrap());
+        // Only the upper five bits of each channel are specified for 5-bit
+        // sources; sample away from the rectangle's edges.
+        let pixel = |x: u32, y: u32| {
+            let at = 3 * (y * WIDTH + x) as usize;
+            [rgb[at] >> 3, rgb[at + 1] >> 3, rgb[at + 2] >> 3]
+        };
+        for (x, y) in [(160, 80), (80, 40), (240, 120)] {
+            assert_eq!(pixel(x, y), [31, 0, 0], "inside at ({x}, {y})");
+        }
+        for (x, y) in [(20, 20), (400, 80), (160, 200), (600, 220)] {
+            assert_eq!(pixel(x, y), [0, 31, 0], "outside at ({x}, {y})");
+        }
+
+        // A second process reports the same digests.
+        let (_, again) = run_json(
+            &rom,
+            &["--fields", "3", "--render", "--memory", FRAMEBUFFER],
+        );
+        assert_eq!(again["fields"], json["fields"]);
+        assert_eq!(again["memory"], json["memory"]);
+        assert_eq!(again["state_digest"], json["state_digest"]);
+    }
+
+    #[test]
+    fn a_blank_vi_writes_no_scanout_but_still_reports() {
+        // No VI: nothing is scanned out, so --scanout cannot be written, but
+        // the report is complete and the command fails.
+        let scratch = Scratch::new("noscan");
+        let rom = scratch.file("idle.z64", &image(&IDLE, &[]));
+        let picture = scratch.0.join("none.ppm");
+        let (output, json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "1",
+                "--render",
+                "--scanout",
+                picture.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(json["fields"][0]["outcome"], "no_field");
+        assert_eq!(json["scanout_written"], false);
+        assert!(!picture.exists());
+    }
+}

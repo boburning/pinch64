@@ -401,23 +401,22 @@ fn cartridge_run_services_a_session_with_launch_hardware() {
     let report: serde_json::Value = serde_json::from_slice(&found.stdout).unwrap();
     assert_eq!(report["is_viewer"]["output"], "hi");
     assert_eq!(report["halt"], serde_json::Value::Null);
-    assert!(report["requests"].as_u64().unwrap() < 8);
+    assert_eq!(report["expansion_pak"], true);
+    assert!(report["fields"].as_array().unwrap().len() < 8);
 
     // The base console stops at the 7 MiB store, before any text.
     let base = run(&["--is-viewer", "--until-output", "hi"]);
     assert_eq!(base.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&base.stdout).unwrap();
-    assert!(
-        report["halt"]
-            .as_str()
-            .unwrap()
-            .starts_with("machine unsupported_address: Store at 0xFFFFFFFFA0700000")
-    );
+    assert_eq!(report["halt"]["kind"], "unsupported_address");
+    assert_eq!(report["halt"]["detail"], "Store at 0xFFFFFFFFA0700000");
     assert_eq!(report["is_viewer"]["output"], "");
+    assert_eq!(report["is_viewer"]["output_found"], false);
+    assert!(String::from_utf8_lossy(&base.stderr).contains("did not appear"));
 
     if !cfg!(feature = "rdp") {
-        let output = run(&["--renderer"]);
+        let output = run(&["--expansion-pak", "--render"]);
         assert_eq!(output.status.code(), Some(1));
-        assert!(String::from_utf8_lossy(&output.stderr).contains("`rdp` feature"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--features rdp"));
     }
 }

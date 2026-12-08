@@ -318,17 +318,8 @@ cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \
   --instruction-budget 4000000000 --is-viewer --until-output "Finished in"
 ```
 
-`cartridge run` boots the image as a normal session, the same driver the
-desktop and libretro adapters use. It services guest exceptions and, with
-`--renderer` in a build with the `rdp` feature, renders RDP submissions on
-a Vulkan device (lavapipe works). `--fields N` bounds the field requests.
-`--expansion-pak` and `--is-viewer` choose launch hardware, and
-`--until-output TEXT` stops once the IS-Viewer text contains `TEXT`.
-
-```sh
-cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run ROM.z64 \
-  --fields 6000 --expansion-pak --is-viewer --renderer --until-output "Finished in"
-```
+`cartridge run` takes the same `--expansion-pak` and `--is-viewer` launch
+hardware; see [Headless cartridge field runs](#headless-cartridge-field-runs).
 
 The native test `production_ipl3_loads_and_executes_a_big_endian_mips_elf`
 uses the pinned production IPL3 with an authored single-segment ELF.
@@ -407,6 +398,90 @@ cargo test --locked -p pinch64-core --test cartridge_ipl3 \
 cargo test --locked -p pinch64-core --test cartridge_ipl3 \
   production_ipl3_guest_reads_programmed_16_kibit_eeprom_after_cold_restart
 ```
+
+## Headless cartridge field runs
+
+`pinch64 cartridge run` boots an image normally through the host
+`CartridgeSession` that the desktop adapter uses, with a blank save board.
+It then makes a declared number of VI field requests with no controller
+buttons held.
+
+```sh
+cargo run --locked -p pinch64-headless --features rdp -- cartridge run \
+  --fields 3 --render --memory 0x100000:307200 --scanout field.ppm \
+  --format json IMAGE.z64
+```
+
+For each request it reports `field`, `no_field` (a blank VI reached the
+session's field budget) or `halted`, and the machine's retirement total.
+With `--render`, paraLLEl-RDP renders guest RDP work and scans out each field
+on the first usable Vulkan device. The report then names that device and
+gives each field's scanout size and the SHA-256 of its row-major RGB8 pixels
+(`rgb_sha256`). `--scanout` writes the last scanned-out field as a binary PPM
+whose pixel bytes are exactly those digest bytes. `--memory PHYSICAL:LENGTH`
+(repeatable) adds the SHA-256 of a guest physical range after the last
+request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
+lines are not included. The command also prints the machine state digest.
+
+The report is printed once the field requests have run. Exit status 1 means
+a halt, a range that is not observable guest memory (its `sha256` is `null`),
+or a `--scanout` file that was not written, because no field was scanned out
+or the write failed (`scanout_written` is `false`); the reason is also written
+to stderr. An error before any field request, such as an unreadable image or
+no usable Vulkan device, also exits 1 but prints no report. `--render` in a
+build without the `rdp` feature is such an error. Usage errors exit 2.
+
+`--expansion-pak` and `--is-viewer` choose the session's launch hardware, as
+for `cartridge boot`; with the Expansion Pak, `--render` copies 8 MiB of RDRAM.
+With `--is-viewer` the report ends with the guest's text (`is_viewer` in
+JSON: `output`, `bytes`, `dropped`). `--until-output TEXT` stops after the
+field request in which the text first appears (`output_found`). Finding it is
+then the success condition: a missing text exits 1, and a halt in the same
+request as the text does not.
+
+```sh
+cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run \
+  --fields 6000 --expansion-pak --is-viewer --render --until-output "Finished in" ROM.z64
+```
+
+The JSON form is `{"format": "pinch64-cartridge-run", "version": 1, ...}` with
+`pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
+`requested_fields`, `fields[]` (`index`, `outcome`, `retired`, `scanout`:
+`null` or `{width, height, rgb_sha256}`), `halt` (`null` or `{kind,
+detail, pc, retired}`; `retired` is the retirement total where the session
+stopped and `pc` is the CPU's next, unexecuted instruction: the faulting
+instruction for a CPU stop, the exception vector being re-entered for
+`stalled_*`, and the instruction after the last retirement for RSP and render
+halts), `memory[]` (`physical`, `length`, `sha256`), `scanout_written` and
+`state_digest`, `expansion_pak`, and with `--is-viewer`, `is_viewer`. Consumers ignore unknown fields; removing or changing one
+needs version 2.
+
+The two digests are different kinds of evidence. A guest memory digest, such
+as the framebuffer the VI reads, can be derived from the program's source.
+The scanout digest is the renderer's VI output on the reported device. It is
+a regression and comparison observation for that device and paraLLEl-RDP
+revision. It is not an expectation derived independently of Pinch64. It is
+defined here over RGB8 and is separate from the XRGB8888 video digest of
+`pinch64_host::trace_line`, which covers the M1 direct-load session's
+RGBA5551 framebuffer conversion instead. For a
+5-bit source channel only the upper five bits of each scanout channel are
+specified. The VI's output geometry is not the framebuffer's: on lavapipe the
+authored case below scans out its framebuffer one line lower, with blank
+edge columns and lines. Compare pixels away from those edges.
+
+```sh
+cargo test --locked -p pinch64-headless --test cartridge_run
+cargo test --locked -p pinch64-headless --features rdp --test cartridge_run -- --nocapture
+```
+
+The authored guests boot through libdragon's compatibility IPL3. One fills
+the 640 x 240 framebuffer with green through CPU stores. The other also
+submits a FILL-mode red rectangle through DPC_START and DPC_END. The test
+derives the expected framebuffer digest from those stores and that command
+list. It checks the scanout pixels inside and outside the rectangle. It also
+checks that every field and a second process give the same digests.
+Without a renderer, the RDP guest halts at the DPC_END store and the command
+exits with status 1.
 
 ## Performance and automatic quality
 

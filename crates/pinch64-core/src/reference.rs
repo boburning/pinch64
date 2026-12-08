@@ -9,8 +9,8 @@ use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
 use crate::integer_ir::HiLoOperation;
 use crate::integer_ir::{
-    CheckedArithmetic, DataWidth, DoublewordShift, IntegerEffect, IntegerOp, LinkedTransfer,
-    MergeTransfer, direct_jump_target, supported_cache_op,
+    CheckedArithmetic, Cop2Transfer, DataWidth, DoublewordShift, IntegerEffect, IntegerOp,
+    LinkedTransfer, MergeTransfer, direct_jump_target, supported_cache_op,
 };
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
@@ -136,6 +136,9 @@ impl Machine {
             used_ir = true;
             match op.execute(&mut self.cpu.gpr, pc) {
                 IntegerEffect::Sequential => Ok(InstructionFlow::Sequential),
+                IntegerEffect::SoftwareException(exception) => {
+                    Ok(Self::software_exception(exception))
+                }
                 IntegerEffect::ConditionalTrap {
                     condition,
                     left,
@@ -235,6 +238,9 @@ impl Machine {
                 } => self.execute_merge(address, register, transfer),
                 IntegerEffect::Cop1Transfer(transfer) => {
                     Ok(self.execute_cop1_transfer(instruction, transfer))
+                }
+                IntegerEffect::Cop2Transfer { register, transfer } => {
+                    Ok(self.execute_cop2_transfer(instruction, register, transfer))
                 }
                 IntegerEffect::Cop1Memory {
                     operation,
@@ -658,26 +664,39 @@ impl Machine {
             });
         }
 
-        let operation = instruction & 0xffe0_07ff;
-        if matches!(operation, 0x4820_0000 | 0x48a0_0000) && cop0.restrict_doubleword_operations() {
-            return Ok(Self::reserved_instruction(instruction));
+        if let Some(transfer) = Cop2Transfer::decode(instruction) {
+            return Ok(self.execute_cop2_transfer(instruction, rt, transfer));
         }
-        match operation {
-            0x4800_0000 | 0x4840_0000 => {
-                self.write_register(rt, sign_extend_word(self.cop2_latch as u32));
-            }
-            0x4820_0000 => self.write_register(rt, self.cop2_latch),
-            0x4880_0000 | 0x48a0_0000 | 0x48c0_0000 => self.cop2_latch = self.cpu.gpr[rt],
-            0x4860_0000 | 0x48e0_0000 => {
-                return Ok(InstructionFlow::GeneralException {
-                    code: 10,
-                    coprocessor_error: 2,
-                    exit: ExecutionExit::ReservedInstructionDelivered { word: instruction },
-                });
-            }
-            _ => return Err(unsupported),
+        match instruction & Cop2Transfer::FIXED_FIELDS {
+            0x4860_0000 | 0x48e0_0000 => Ok(InstructionFlow::GeneralException {
+                code: 10,
+                coprocessor_error: 2,
+                exit: ExecutionExit::ReservedInstructionDelivered { word: instruction },
+            }),
+            _ => Err(unsupported),
         }
-        Ok(InstructionFlow::Sequential)
+    }
+
+    fn execute_cop2_transfer(
+        &mut self,
+        instruction: u32,
+        register: usize,
+        transfer: Cop2Transfer,
+    ) -> InstructionFlow {
+        let cop0 = self.cop0.as_ref().expect("COP2 transfers require COP0");
+        if transfer.doubleword() && cop0.restrict_doubleword_operations() {
+            return Self::reserved_instruction(instruction);
+        }
+        match transfer {
+            Cop2Transfer::ReadWord => {
+                self.write_register(register, sign_extend_word(self.cop2_latch as u32));
+            }
+            Cop2Transfer::ReadDoubleword => self.write_register(register, self.cop2_latch),
+            Cop2Transfer::WriteWord | Cop2Transfer::WriteDoubleword => {
+                self.cop2_latch = self.cpu.gpr[register];
+            }
+        }
+        InstructionFlow::Sequential
     }
 
     fn execute_cop1_binary(&mut self, operation: Cop1Binary, full: bool) -> InstructionFlow {

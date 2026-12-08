@@ -31,12 +31,22 @@ from Pinch64 output.
 | --- | --- |
 | `--format text\|json` | Output encoding. Text is for people; JSON is the stable `pinch64-result` v1 contract below. |
 | `--instruction-budget N` | Override each manifest's retired-instruction budget. Exhausting it before completion is `timed_out`. |
-| `--trace-budget N` | Record up to N executed PCs per case (default 0, off). Further entries are counted as dropped and marked truncated. |
+| `--trace-budget N` | Record up to N retired instruction PCs per case (default 0, off). Further entries in the requested window count as dropped. |
+| `--trace-from-retired N` | Start recording at the instruction whose pre-retirement count is N. Requires a positive trace budget. Earlier PCs are omitted without counting as dropped. |
 | `--skip CASE_ID` | Report that case as `skip` without running it. The result keeps the manifest's declarations; a manifest that cannot be read and identified is an `error`, never a skip. |
 
 Exit status is 0 only when at least one case passed and every other selected case
 was explicitly skipped. Any `fail`, `unsupported`, `timed_out` or `error`, or a
 run with no pass, exits 1. Command-line usage errors exit 2.
+
+For a suspect interval, request a bounded excerpt while still executing the
+same case and comparing the same end state. Use JSON for the PC entries. The
+reported `first_mismatch` is the first failed declared comparison at the
+observation boundary. The trace can help investigate the earlier divergence.
+
+```sh
+pinch64 case run --format json --trace-from-retired 65 --trace-budget 4 cases/m0-integer-seed/case.json
+```
 
 The command reads at most 1 MiB (1,048,576 bytes) from each manifest and from
 each program before decoding or hashing it. A larger input is an `error`. These
@@ -131,9 +141,9 @@ Each case entry contains:
 | `backend` | `requested`, actually `executed` and `fallback`. `executed` is `null` when no guest instruction ran or was attempted, for example a stop at a boundary before the first instruction. A first instruction that faults or lacks coverage was attempted. |
 | `missing_capabilities` | Required capabilities this build lacks. |
 | `completion` | `declared_stop_pc`, `reached`, actual `stop_reason` and `stop_detail`, and the final `pc` and total `retired`. |
-| `budgets` | `instructions` (`limit`, `used`, `exhausted`) and `trace` (`limit`, `recorded`, `dropped`, `truncated`). |
+| `budgets` | `instructions` (`limit`, `used`, `exhausted`) and `trace` (`limit`, `recorded`, `dropped`, `truncated`, and `from_retired` when requested). |
 | `comparisons` | `expected`, `performed`, `passed`, `failed`, `unavailable` fields, all `mismatches` and the `first_mismatch` (`field`, `expected`, `actual`, guest `pc` and `retired` at the observation). |
-| `trace` | `null` unless tracing was requested; otherwise `{retired, pc}` entries for executed instructions. |
+| `trace` | `null` when tracing is off or the case never reached execution. Otherwise, a list of `{retired, pc}` entries with each instruction's pre-retirement count. The list is empty when no instructions retire in the requested window. |
 | `reproduce` | The command that reruns this case with the same overrides and, for a skip, the same `--skip`. Option values are joined to their flag (`--skip=ID`), `--` precedes the manifest, and arguments are quoted for a POSIX shell when needed, so values and paths that begin with `-` or contain spaces rerun unchanged. |
 
 Within version 1, later builds may add fields; consumers must ignore fields they

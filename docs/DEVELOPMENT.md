@@ -309,15 +309,17 @@ git submodule update --init third_party/parallel-rdp-standalone
 cargo test --locked -p pinch64-rdp -- --nocapture
 cargo test --locked -p pinch64-host --features rdp -- --nocapture
 cargo test --locked -p pinch64-desktop --features rdp --test cartridge -- --nocapture
+cargo test --locked -p pinch64-headless --features rdp --test cartridge_run -- --nocapture
 ```
 
 `crates/pinch64-rdp` builds the pinned paraLLEl-RDP export with the host C++17
 compiler and loads Vulkan at run time. It is outside the workspace's default
 members and only `pinch64-host`'s optional `rdp` feature depends on it (the
-desktop's `rdp` feature forwards to it), so plain `cargo build`/`cargo test`
-need no submodule or Vulkan; `--workspace`, `-p pinch64-rdp` and
-`--features rdp` on the host or desktop crate include it. The host feature's
-cartridge sessions render authored guest submissions the same way. The fixtures
+desktop's and headless executable's `rdp` features forward to it), so plain
+`cargo build`/`cargo test` need no submodule or Vulkan; `--workspace`,
+`-p pinch64-rdp` and `--features rdp` on the host, desktop or headless crate
+include it. The host feature's cartridge sessions render authored guest
+submissions the same way. The fixtures
 need a real Vulkan device and fail when none is available. On Debian/Ubuntu,
 `libvulkan1` and `mesa-vulkan-drivers` supply the loader and Mesa lavapipe, a
 CPU implementation; a GPU driver serves the same purpose. Each fixture prints
@@ -365,10 +367,11 @@ candidate for a capable session and leaves merge pending.
 ## Work tracking and integration
 
 The [Project](https://github.com/users/boburning/projects/3) and
-[Issues](https://github.com/boburning/pinch64/issues) own live status. Select a Ready
-work package, inspect its dependencies and acceptance criteria, and mark it In
-progress. Group closely related behavior when it shares a contract, dependencies,
-or verification and can be reviewed, verified, and rolled back as one slice.
+[Issues](https://github.com/boburning/pinch64/issues) own live status. Select a
+Ready package or a ready slice of an in-progress package. Inspect the dependencies
+and acceptance for that slice. Group closely related behavior when it shares a
+contract, dependencies, or verification and can be reviewed, verified, and
+rolled back as one slice.
 Split work when interaction risks, distinct evidence, ownership, or rollback
 justify separate delivery. Keep each work-package ID and its acceptance visible
 even in a shared PR. A material architecture change belongs in its issue and the
@@ -398,6 +401,30 @@ In this pre-release foundation, remove obsolete internal APIs, unused exports,
 superseded paths, and temporary workarounds. Do not retain adapters for hypothetical
 consumers. Preserve accepted functionality and user data; establish explicit
 upgrade/compatibility contracts before durable external releases.
+
+### Claim and hand off a slice
+
+Check the issue's current scope, relevant claims and open PRs before starting.
+Put your claim in the existing issue or PR with the slice, public branch or
+distinct session name, and remaining blockers. One GitHub assignee may represent
+several sessions. Recheck for overlap after posting, coordinate with the existing
+owner of shared files or interfaces, and mark the owning card In progress when
+it is Ready. Keep an in-progress parent available for independent slices.
+Use the existing PR for PR-only work such as routine Renovate updates.
+
+Use a [sub-issue](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues)
+when a slice needs its own owner, acceptance or status. Keep it linked to the
+existing package and use [issue dependencies](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/creating-issue-dependencies)
+when a whole issue is a prerequisite. If only part of an issue is required, link
+the accepted behavior and record the remaining gap on its owning issue.
+
+For a long-lived parent, coordinate one editor for a short **Current work**
+section in its body. Link live claims and PRs, the latest evidence relevant to
+acceptance and outstanding blockers. Keep earlier evidence in its existing
+threads. On pause or handoff, update the claim or PR with the candidate and the
+next useful action. Check recent branch, PR and CI activity before treating a
+claim as stale. Coordinate takeover in the issue, or continue an independent
+slice while ownership is uncertain.
 
 ### Project status labels
 
@@ -616,9 +643,10 @@ workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
 commands, inputs and check selection. `Required` runs on a standard hosted runner
 for PRs, `main` pushes, weekly advisory rechecks, and manual dispatch. It checks
 repository and workflow hygiene, Rust formatting, workspace and renderer-enabled
-lint, headless build, workspace tests, Vulkan RDP fixtures with default selection
-and forced mirroring, renderer-enabled host and desktop cartridge execution, SDL
-configuration, and Cargo dependency policy. Use the reported RDRAM mode to
+lint (including headless with only `pinch64-host/rdp`, since Cargo unifies
+features), headless build, workspace tests, Vulkan RDP fixtures with default
+selection and forced mirroring, renderer-enabled host, desktop and headless
+cartridge execution, SDL configuration, and Cargo dependency policy. Use the reported RDRAM mode to
 substantiate imported-memory coverage, since default selection can use mirroring.
 The optimized CI test profile retains Rust debug assertions and overflow checks.
 It optimizes the native SDL and paraLLEl-RDP test builds as well, with SDL's C

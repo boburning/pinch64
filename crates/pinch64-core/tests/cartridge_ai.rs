@@ -315,6 +315,122 @@ fn ai_samples_before_pi_publication_on_the_shared_retirement() {
 }
 
 #[test]
+fn ai_pi_and_sp_dma_share_the_same_buffer_on_one_retirement() {
+    const BUFFER: u32 = 0x200;
+    const ROM_SOURCE: usize = 0x1800;
+    const INITIAL: [u8; 8] = [0x12, 0x34, 0xff, 0xfd, 0x78, 0x90, 0xff, 0xfb];
+    const PI: [u8; 8] = [0x23, 0x45, 0xff, 0xf9, 0x45, 0x67, 0xff, 0xf7];
+    const PI_TAIL: [u8; 8] = [0xba, 0xd0, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc];
+    const SP: [u8; 8] = [0x33, 0x44, 0xff, 0x11, 0x55, 0x66, 0xff, 0x22];
+
+    for (sp_lead, earlier, final_bytes, pcm) in [
+        (0, INITIAL, SP, [[0x1234, -3], [0x5566, -222]]),
+        (1, SP, PI, [[0x3344, -239], [0x4567, -9]]),
+    ] {
+        let mut program = vec![
+            0x3c08_a450u32, // t0 = AI registers
+            0x3c09_a460,    // t1 = PI registers
+            0x3c0a_a404,    // t2 = SP registers
+            0x3c0b_a400,    // t3 = DMEM
+            0x3c0d_3344,    // t5 = $3344ff11
+            0x35ad_ff11,
+            0xad6d_0000, // first SP stereo frame
+            0x3c0d_5566, // t5 = $5566ff22
+            0x35ad_ff22,
+            0xad6d_0004, // second SP stereo frame
+            0x340c_0000 | BUFFER,
+            0xad0c_0000, // AI_DRAM_ADDR
+            0xad2c_0000, // PI_DRAM_ADDR
+            0xad4c_0004, // SP_DRAM_ADDR
+            0xad40_0000, // SP_MEM_ADDR = DMEM + 0
+            0x3c0d_1000,
+            0x35ad_0000 | ROM_SOURCE as u32,
+            0xad2d_0004, // PI_CART_ADDR
+            0xad20_0014, // Domain 1 LAT = 0
+            0xad20_0018, // Domain 1 PWD = 0
+            0xad20_001c, // Domain 1 PGS = 0 (four-byte pages)
+            0xad20_0020, // Domain 1 RLS = 0
+            0x340d_003f,
+            0xad0d_0010, // AI_DACRATE = 63
+            0x340d_000f,
+            0xad0d_0014, // AI_BITRATE = 15
+            0x340d_0001,
+            0xad0d_0008, // enable AI
+            0x340d_0008,
+            0xad0d_0004, // queue two stereo frames
+        ];
+        let queued_at = program.len();
+        program.push(0x340d_000f); // PI length register value for sixteen bytes
+        // NTSC sample boundaries are ceil(n * 64 * 93,750,000 / 48,681,818).
+        let first_sample = queued_at + 124;
+        let second_sample = queued_at + 247;
+        // Four PI page starts at 15 RCP clocks and eight halfwords at two
+        // clocks give 114 CPU ticks including the PI start store. The SP
+        // beat is due one retirement after its start store.
+        let pi_start = first_sample - 113;
+        let sp_start = first_sample - sp_lead - 1;
+        program.resize(pi_start - 1, 0);
+        program.push(0xad2d_000c); // PI_WR_LEN starts ROM to RDRAM
+        program.push(0x340d_0007); // SP length register value for eight bytes
+        program.resize(sp_start - 1, 0);
+        program.push(0xad4d_000c); // SP_WR_LEN starts DMEM to RDRAM
+
+        let mut rom = vec![0; ROM_SOURCE + PI.len() + PI_TAIL.len()];
+        rom[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
+        for (slot, word) in rom[0x1000..ROM_SOURCE]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(program)
+        {
+            *slot = word.to_be_bytes();
+        }
+        rom[ROM_SOURCE..ROM_SOURCE + PI.len()].copy_from_slice(&PI);
+        rom[ROM_SOURCE + PI.len()..].copy_from_slice(&PI_TAIL);
+        let cart = CartridgeImage::from_bytes(rom).unwrap();
+        let mut machine = Machine::load_cartridge_test_program(cart, ENTRY).unwrap();
+        put_bytes(&mut machine, BUFFER, INITIAL);
+        tick(&mut machine, sp_start as u64);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(BUFFER), 8),
+            Some(INITIAL.as_slice())
+        );
+
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+        for candidate in [&mut machine, &mut replay] {
+            tick(candidate, (first_sample - 1) as u64);
+            assert!(candidate.audio_samples().is_none());
+            assert_eq!(
+                candidate.observe_bytes(PhysicalAddress(BUFFER), 8),
+                Some(earlier.as_slice())
+            );
+
+            // The untouched tail independently shows that the PI publication
+            // occurred on the shared tick even when SP replaces the head.
+            assert_eq!(
+                candidate.observe_bytes(PhysicalAddress(BUFFER + 8), 8),
+                Some(&[0; 8][..])
+            );
+            tick(candidate, first_sample as u64);
+            assert_eq!(candidate.audio_samples().unwrap().samples, pcm[..1]);
+            assert_eq!(
+                candidate.observe_bytes(PhysicalAddress(BUFFER + 8), 8),
+                Some(PI_TAIL.as_slice())
+            );
+            assert_eq!(
+                candidate.observe_bytes(PhysicalAddress(BUFFER), 8),
+                Some(final_bytes.as_slice())
+            );
+
+            tick(candidate, second_sample as u64);
+            assert_eq!(candidate.audio_samples().unwrap().samples, pcm);
+        }
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+}
+
+#[test]
 fn cartridge_ai_queues_pcm_and_interrupts_on_each_buffer_start_across_restore() {
     let mut machine = load(0x200, 0x300, 0x300);
     tick(&mut machine, SETUP_WORDS as u64);

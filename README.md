@@ -3,18 +3,12 @@
 A Rust N64 emulator being built around dependable defaults, deterministic guest
 execution, and one shared core for desktop, Android, libretro, and headless tools.
 
-**Status: M0 complete; M1 in verification; M2 and M3 in progress.** Pinch64
-does not run games yet. The M0 reference diagnostics and M1's PC desktop/libretro
-diagnostic adapters are done. M1-04's ARM64/Android preparation evidence is in
-Verification; native ARM64 and physical Android qualification remain pending.
-M2 work is building the coherent machine: reference CPU and RSP behavior,
-authenticated cold boot through production IPL3, cartridge save hardware, Joybus
-controllers and accessories, device timing, and paraLLEl-RDP/VI integration. M3
-has started on executable CPU IR; the first Cranelift backend is still being
-evaluated and is not merged. The headless executable runs diagnostic case
-manifests and a bounded authenticated IPL3 boot of a raw cartridge image. The
-project board below shows current package status; no compatibility claim is made
-yet.
+The headless executable runs public diagnostic cases and bounded authenticated
+cartridge boot. It can also report memory and scanout digests from cartridge
+fields with the required renderer enabled. Desktop and libretro support covered
+cartridge sessions. See the project board for current acceptance and the
+[host verification scope](docs/TESTING.md#current-host-verification-scope)
+for platform and compatibility claims.
 
 [Project board](https://github.com/users/boburning/projects/3) ·
 [Implementation issues](https://github.com/boburning/pinch64/issues) ·

@@ -18,6 +18,7 @@ Reuse current orientation and evidence under the
 [Project #3](https://github.com/users/boburning/projects/3) own live priorities,
 dependencies, and status. Keep stable work-package IDs and explicit acceptance
 when [grouping delivery](docs/DEVELOPMENT.md#work-tracking-and-integration).
+Follow the [slice claim workflow](docs/DEVELOPMENT.md#claim-and-hand-off-a-slice).
 Triage [dependency updates and alerts](docs/DEPENDENCIES.md#updates-and-verification)
 as part of normal work. Check supported capabilities before adding a
 [dependency or reusable mechanism](docs/DEPENDENCIES.md#agent-workflow).

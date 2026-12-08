@@ -1,6 +1,10 @@
 # Architecture
 
-This document summarizes the approved design in [Implementation Plan v1.5](IMPLEMENTATION_PLAN.md). It describes intended contracts, not implemented capabilities. The [decision register](DECISIONS.md) distinguishes approved choices from proposed tools and conditional experiments; [testing](TESTING.md) defines the evidence needed for a claim.
+The [implementation plan](IMPLEMENTATION_PLAN.md) defines approved scope and
+milestones. This guide describes the [shared contracts](#ownership) and
+[modeled profiles](#modeled-machine-profiles), including their evidence and
+limits. The [decision register](DECISIONS.md) tracks approved choices and
+experiments. The [testing guide](TESTING.md) defines how to qualify a claim.
 
 ## Product and host boundary
 
@@ -47,6 +51,12 @@ These are ownership boundaries, not a mandate for one crate per row. Start with 
 | Developer tools | Diagnostics, observations, comparison, replay and measurements | Inspection does not alter guest behavior |
 
 Keep reference CPU/RSP diagnostic builds independent of compiler, Vulkan and GUI dependencies. A full-machine case requiring RDP results still needs a valid renderer. Use concrete modules and narrow state access; add traits at actual substitution boundaries. Proposed interface names in the full plan are explanatory, not a stable public ABI.
+
+The core, shared host library, headless binary and desktop binary forbid unsafe
+Rust in first-party production code. JNI, libretro and the renderer own their
+foreign interfaces. Document the safety obligations at those interfaces.
+Integration tests may exercise a foreign interface directly when that is the
+boundary being verified.
 
 Keep OS-specific files, executable-memory APIs, windows, audio and graphics in the
 owning host integration. Default distributables must not silently inherit the
@@ -134,6 +144,13 @@ execution environments.
 Use exact integer/rational clock conversions and documented event ordering. Distinguish an operation's request, resource access, visible effects, emulated completion/interrupt, and host computation completion. Retain explicit progress for interruptible operations so continuation neither repeats nor loses effects. Add timing detail from N64 evidence; a universal cycle-by-cycle simulator is not required before the first diagnostic.
 
 Host pacing may wait for results while guest order stays fixed. Host elapsed time, thermal pressure and GPU completion must not choose guest event order. VI fields and region behavior determine output progression; there is no universal fixed 60 Hz machine loop.
+
+## Modeled machine profiles
+
+- [M0 reference diagnostic](#m0-diagnostic-contract) and [M1 direct load](#m1-direct-load-diagnostic)
+- Kernel CPU: [exceptions and COP0](#kernel-address-error-test-profile), [coprocessors and floating point](#coprocessor-execution), [TLB, caches and LL/SC](#translation-caches-and-reservations)
+- Cartridge: [supplied bootstrap](#supplied-bootstrap-diagnostic-rom), [cold IPL3](#cartridge-ipl3-handoff), [direct test and bus](#direct-cartridge-execution-test), [RDRAM/RI](#rdram-and-ri), [RSP/SP](#rsp-and-sp), [PI and saves](#pi-and-cartridge-saves), [MI and DPC](#mi-and-dpc), [snapshot](#direct-cartridge-snapshot)
+- Cartridge I/O: [SI and Joybus](#cartridge-si-eeprom-and-controller-pak), [AI](#cartridge-audio-dma), [VI](#cartridge-video-interface), [host session](#cartridge-host-session)
 
 ### M0 diagnostic contract
 
@@ -319,7 +336,8 @@ remain outside the covered profile.
 [Pinned ares division](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L304-L326)
 
 SYSCALL, BREAK and taken integer conditional traps deliver Cause.Sys,
-Cause.Bp or Cause.Tr through the same general vector. False trap
+Cause.Bp or Cause.Tr through the same general vector in reference execution
+and integer IR. False trap
 conditions retire normally, including comparisons that use a
 sign-extended immediate in an unsigned comparison. The instruction's
 software code remains part of the guest instruction word. The delivered
@@ -341,6 +359,8 @@ existing validation. See NEC U10504EJ7V0UM00 §6.4.13 and the
 [pinned nemu64-test decode probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/reserved.rs).
 Valid uncovered operations still return an unsupported exit.
 
+#### Coprocessor execution
+
 The recognized word CFC0 and CTC0 encodings and four standard BC0
 selectors retire sequentially when COP0 is usable. CFC0 preserves its
 destination, CTC0 does not drive the COP0 write latch, and BC0 installs no
@@ -355,7 +375,8 @@ With Status.CU2 clear, the COP2 primary opcode and its load and store
 opcodes deliver Cause.CpU with CE=2 before checking a data address.
 With CU2 set, MFC2, CFC2 and DMFC2 read the same CPU latch regardless of
 register number. MFC2 and CFC2 sign-extend its low word and DMFC2 reads all
-64 bits. MTC2, CTC2 and DMTC2 replace all 64 bits. The pinned VR4300 tests
+64 bits. MTC2, CTC2 and DMTC2 replace all 64 bits. Reference and integer IR
+share the live width checks and latch effects. The pinned VR4300 tests
 exercise control move usability. Control move values follow pinned ares.
 The DCFC2 and DCTC2 encodings deliver RI with CE=2. Other enabled COP2 operations
 remain unsupported, including the uncertain memory transfers. See
@@ -576,6 +597,8 @@ and [BGEZAL probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f
 anchor the VR4300-specific behavior. The [pinned ares interpreter](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
 agrees on source ordering for these two forms. The other REGIMM
 link-source aliases and branch-in-slot cases remain uncovered.
+
+#### Translation, caches and reservations
 
 The 32-entry indexed TLB uses the architectural Index, PageMask,
 EntryHi, and EntryLo0/1 fields. TLBWI, TLBR and TLBP operate on guest-installed
@@ -1037,10 +1060,13 @@ unpopulated windows. The transfer advances its nominal PI cursors and
 raises the completion IRQ. The external writes have no recipient.
 Physical PI timing remains outside this profile.
 
+#### RDRAM and RI
+
 The cartridge direct test profile supplies the base console's zeroed
 4 MiB of RDRAM at physical zero. Both unmapped kernel aliases use that
 storage. Cold cartridge execution starts with two unselected 2 MiB
-chips. Once the RI bus is active, each enabled chip responds to the
+chips, or four and 8 MiB of RDRAM with the Expansion Pak described
+below. Once the RI bus is active, each enabled chip responds to the
 2 MiB address span selected by DeviceId. Reprogramming an ID changes
 which address selects the chip while retaining its contents. The
 first enabled matching chip supplies the reference selection, as in
@@ -1167,6 +1193,8 @@ covered slice. The
 [RI address mapping](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302),
 and the [pinned ares comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/rdram.cpp#L52-L180)
 give the selected digital behavior.
+
+#### RSP and SP
 
 The cartridge profile includes separate 4 KiB SP DMEM and IMEM banks.
 Uncached aligned CPU word fetches, loads and stores use the same local bytes
@@ -1416,6 +1444,8 @@ stores wrapping the vector source selector. See
 [RSP CPU Core revision 5539](https://n64brew.dev/wiki/Reality_Signal_Processor/CPU_Core?oldid=5539)
 and the pinned paraLLEl-RSP comparison.
 
+#### PI and cartridge saves
+
 The cartridge profile also exposes the PI timing fields for domains 1 and 2.
 Aligned word MMIO recognizes their 64-byte register mirrors. Writes retain the
 defined 8/8/4/2-bit fields; readback keeps undefined upper bits zero in this
@@ -1570,6 +1600,8 @@ side effects and nominal deadlines use the established word path. See the
 [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763#Physical_Memory_Map_accesses)
 and [pinned ares RCP mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp).
 
+#### MI and DPC
+
 Aligned CPU word loads of MI_VERSION return the common console revision value
 `0x02020102` at physical `0x04300004`. MI_INTERRUPT at `0x04300008`
 reports the PI completion source in bit 4. MI_MASK at `0x0430000c`
@@ -1607,66 +1639,90 @@ and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48
 The cartridge profile connects the RDP command interface (DPC) at
 `0x04100000`, with its eight registers mirrored every 0x20 bytes through
 `0x041fffff`. DPC_START latches an 8-byte-aligned 24-bit address and sets
-START_PENDING. DPC_END starts the pending transfer when none runs, marks
-END_PENDING while one runs or FREEZE is set, and otherwise extends the last
-transfer. DPC_CURRENT equals DPC_END after a transfer. DPC_STATUS writes
-set or clear XBUS and FREEZE. XBUS selects SP DMEM, with wrapping offsets,
-instead of RDRAM; RDRAM reads use the RI chip map. Command DMA and RDP
-execution take no guest time: a transfer completes within the store that
-allows it, and a SYNC_FULL raises MI source 5 at that boundary. This is a
-modeling simplification, not a hardware timing claim. PIPE_BUSY spans from
-the start of a transfer, including an empty one, to SYNC_FULL. GCLK, TMEM_BUSY,
-CMD_BUSY, CBUF_READY and DMA_BUSY read 0 because the modeled work is
-finished. The guest stops before any effect on a DPC_CLOCK or busy-counter
-read, a write to DPC_CURRENT, DPC_CLOCK or a busy counter, SET_FLUSH, a
-simultaneous set and clear, an END below CURRENT for an incremental
-transfer or below START for a new one, a transfer reaching outside the
-available memory, and byte, halfword, doubleword or unaligned accesses to
-the DPC window. Counter clears have no visible effect. A command whose remaining
-doublewords lie beyond DPC_END waits for a later transfer. Framed commands,
-with opcode lengths from [RDP commands rev. 5947](https://n64brew.dev/wiki/Reality_Display_Processor/Commands?oldid=5947),
+START_PENDING; a DPC_START written while START_PENDING is ignored. DPC_END
+starts the pending transfer when none runs, even under FREEZE, marks
+END_PENDING while one runs, and otherwise extends the last transfer.
+DPC_CURRENT equals DPC_END after a transfer. DPC_STATUS writes set or clear
+XBUS, FREEZE and FLUSH. The [pinned nemu64-test RDP
+cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rdp/mod.rs)
+settle what the interface page leaves open: the ignored second START, END
+under FREEZE clearing START_PENDING without setting END_PENDING, and the
+status words of a started transfer and of one finished by SYNC_FULL. XBUS
+selects SP DMEM, with wrapping offsets, instead of RDRAM; RDRAM reads use
+the RI chip map. Command DMA and RDP execution take no guest time: a
+transfer completes within the store that allows it, and a SYNC_FULL raises
+MI source 5 at that boundary. This is a modeling simplification, not a
+hardware timing claim. PIPE_BUSY and START_GCLK span from the start of a
+transfer, including an empty one, to SYNC_FULL. CBUF_READY reads 1; before
+any transfer that value is extrapolated, as in ares, because the pinned
+cases show it only from a transfer's start on. TMEM_BUSY, CMD_BUSY and
+DMA_BUSY read 0 because the modeled work is finished. FREEZE defers command
+fetches, for a started transfer or a frozen extension, until it clears. The
+pinned cases observe PIPE_BUSY and START_GCLK only without FREEZE; their
+values for a frozen transfer extrapolate from that. While FREEZE holds
+unfetched commands, a DPC_CURRENT or DPC_STATUS read stops: hardware may
+fetch ahead there, and how far is unqualified. For the same reason a START
+while an END waits behind the held transfer, an incremental END below the
+held end, a lower END for the waiting transfer, and an XBUS change stop.
+Guest stores and DMA writes into held command memory (RDRAM, or DMEM under
+XBUS) are not checked: the later fetch sees them, although hardware may have
+fetched earlier. FLUSH reads back as status bit 2. What it does is
+unqualified, so it may be set or kept only while the DPC is idle (no START
+latched, no transfer or command unfinished, PIPE_BUSY clear), and a START or
+END write while it is set stops. The guest stops before any effect on a
+DPC_CLOCK or busy-counter read, a write to DPC_CURRENT, DPC_CLOCK or a busy
+counter, a simultaneous set and clear, an END below CURRENT for an
+incremental transfer or below START for a new one, a transfer reaching
+outside the available memory, and byte, halfword, doubleword or unaligned
+accesses to the DPC window. Counter clears have no visible effect. A command
+whose remaining doublewords lie beyond DPC_END waits for a later transfer.
+Framed commands, with opcode lengths from [RDP commands rev.
+5947](https://n64brew.dev/wiki/Reality_Display_Processor/Commands?oldid=5947),
 go to a host capture drained by `Machine::take_rdp_commands`. The capture
 never stalls the guest. Past 2^20 doublewords between drains it records
-`incomplete` and drops later commands. Draining changes neither guest
-state nor the fingerprint. In the zero-time model a command that reads or
-writes RDRAM (triangles, texture and fill rectangles, TLUT, block and tile
-loads) has its effect within the submitting store, so its output must exist
-before the next instruction. Without a renderer, the default, a store whose
+`incomplete` and drops later commands. Draining changes neither guest state
+nor the fingerprint. In the zero-time model a command that reads or writes
+RDRAM (triangles, texture and fill rectangles, TLUT, block and tile loads)
+has its effect within the submitting store, so its output must exist before
+the next instruction. Without a renderer, the default, a store whose
 transfer would complete such a command stops as unsupported before any
 effect. A host that renders selects `RdpOutput::Host` with
 `Machine::set_rdp_output` while the DPC is at reset. The store then retires
 and `run` returns `RdpOutputPending`, and does so at every later call, until
 `Machine::complete_rdp` applies the renderer's RDRAM writes. Because the
 hold comes before interrupt delivery, a DP interrupt raised by the
-submission is observable only after completion. The rest of
-the store's tick (COP0 timers, device, SI, AI, PI and SP DMA progress, and
-the RSP clock) is deferred until the next `run` after completion. The
-renderer therefore reads and writes RDRAM exactly as the store left it,
-before any same-tick DMA. It reads its inputs with
-`Machine::read_rdram_for_rdp`, which has no guest effect and uses the RI
-chip map at the store's access time. Completion validates every write
-against that map before applying any. Host input is accepted only at
-finished tick boundaries. Until the tick finishes, test writes are refused
-with `UnfinishedTick`, `run_rsp` offers no RSP entry, and `set_controller`
-changes nothing. A manual RSP step or a test write could otherwise observe
-or change memory ahead of the tick's own SP DMA progress. Save contents read
-in this state predate any PI or SI completion due in the tick. An RSP MTC0
-that completes an RDRAM command under `RdpOutput::Host` retires the same
-way. A manual `run_rsp` then stops with `RspExit::RdpOutputPending`,
-counting the move. On the CPU clock the RSP step is the last work of its
-tick, so `run` stops with `RdpOutputPending` after a finished tick and owes
-no tail. Completion lets the next `run_rsp` or `run` continue, and the
-renderer's reads use the RI map at that finished tick. Until completion, the
-same host inputs are refused as during a CPU hold, because the renderer's
-RDRAM writes are still owed even though the tick has finished. A host whose drained capture is
-`incomplete` cannot produce the writes and must not complete. The output
-mode is session configuration, but it decides whether a later store
-completes or stops. It is therefore carried in the snapshot and fingerprint
-with the submission's progress. Restoring a snapshot restores no renderer
-state. Until renderer state is materialized, a session that adopts
-`RdpOutput::Host` must report any restore as unsupported. Hidden RDRAM (the ninth bit), texture reads at
+submission is observable only after completion. The rest of the store's tick
+(COP0 timers, device, SI, AI, PI and SP DMA progress, and the RSP clock) is
+deferred until the next `run` after completion. The renderer therefore reads
+and writes RDRAM exactly as the store left it, before any same-tick DMA. It
+reads its inputs with `Machine::read_rdram_for_rdp`, which has no guest
+effect and uses the RI chip map at the store's access time. Completion
+validates every write against that map before applying any. Host input is
+accepted only at finished tick boundaries. Until the tick finishes, test
+writes are refused with `UnfinishedTick`, `run_rsp` offers no RSP entry, and
+`set_controller` changes nothing. A manual RSP step or a test write could
+otherwise observe or change memory ahead of the tick's own SP DMA progress.
+Save contents read in this state predate any PI or SI completion due in the
+tick. An RSP MTC0 that completes an RDRAM command under `RdpOutput::Host`
+retires the same way. A manual `run_rsp` then stops with
+`RspExit::RdpOutputPending`, counting the move. On the CPU clock the RSP
+step is the last work of its tick, so `run` stops with `RdpOutputPending`
+after a finished tick and owes no tail. Completion lets the next `run_rsp`
+or `run` continue, and the renderer's reads use the RI map at that finished
+tick. Until completion, the same host inputs are refused as during a CPU
+hold, because the renderer's RDRAM writes are still owed even though the
+tick has finished. A host whose drained capture is `incomplete` cannot
+produce the writes and must not complete. The output mode is session
+configuration, but it decides whether a later store completes or stops. It
+is therefore carried in the snapshot and fingerprint with the submission's
+progress. Restoring a snapshot restores no renderer state. Until renderer
+state is materialized, a session that adopts `RdpOutput::Host` must report
+any restore as unsupported. Hidden RDRAM (the ninth bit), texture reads at
 their modeled time beyond what the mirror provides, renderer state in
-snapshots are not connected yet. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+snapshots are not connected yet. See [RDP interface rev.
+5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+
+#### Direct cartridge snapshot
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
@@ -1733,7 +1789,8 @@ chain order, and RAM is 8 MiB.
 If the DPC differs from reset or uses `RdpOutput::Host`, `DPCS` and a zero
 byte precede DPC_START, DPC_END, DPC_CURRENT and the running transfer's end
 (BE u32 each). A flags byte follows with START_PENDING, END_PENDING, XBUS,
-FREEZE, PIPE_BUSY and the DP interrupt in bits 0–5 and host output in bit 6.
+FREEZE, PIPE_BUSY and the DP interrupt in bits 0–5, host output in bit 6
+and FLUSH in bit 7.
 An output-stage byte follows: 0 idle, 1 awaiting the host after a CPU store,
 2 applied with the store's tick still to finish, or 3 awaiting the host after
 an RSP move. Then the partial command's word count (one
@@ -1944,8 +2001,10 @@ uses the cumulative frame count across contiguous buffers. The nominal
 retirement order reads AI samples after SI and before PI completion on a
 shared tick. The cartridge AI guest test compares publication on the
 sampling tick with publication one retirement earlier, including replay
-while both transfers are pending. Real RCP arbitration and DAC clock pins
-remain outside the model.
+while both transfers are pending. A shared-buffer guest test also has AI
+sample before the PI and SP writes, then checks that the SP beat publishes
+last. The control advances the SP beat by one retirement. Real RCP
+arbitration and DAC clock pins remain outside the model.
 
 The production IPL3 audio fixture moves a sampled Joybus controller reply
 from SI through SP DMA into DMEM. The guest RSP writes the four wire bytes
