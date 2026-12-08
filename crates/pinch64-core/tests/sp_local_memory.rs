@@ -87,9 +87,143 @@ fn cpu_installs_and_fetches_dmem_code_without_aliasing_imem() {
 }
 
 #[test]
+fn halted_sp_banks_share_cpu_word_lanes_and_store_only_the_high_doubleword() {
+    // Pinned Nemu SP memory probes use these four SB lanes, both SH lanes
+    // and a full 64-bit store while the two 32-bit words are observable.
+    let program = [
+        0x3c08_a400, // t0 = both local banks
+        0x3c09_a403,
+        0x3529_e000, // t1 = final mirror of both banks
+        0x3c0a_1234,
+        0x354a_5678, // t2 = full source word, not pre-masked to access width
+        0x3c0b_7123,
+        0x356b_beef, // t3 = memory sentinel
+        0xad0b_0000,
+        0xad0b_0004,
+        0xad0b_0008,
+        0xad0b_000c,
+        0xad0b_1010,
+        0xad0b_1014,
+        0xad0b_1018,
+        0xad0b_101c,
+        0xa12a_0000, // sb source through mirror into DMEM lanes 0–3
+        0xa12a_0005,
+        0xa12a_000a,
+        0xa12a_000f,
+        0xa52a_1010, // sh source through mirror into IMEM lanes 0 and 2
+        0xa52a_1016,
+        0x3c0c_89ab,
+        0x358c_cdef,
+        0x000c_603c, // dsll32 t4, t4, 0
+        0x3c0d_7654,
+        0x35ad_3210,
+        0x018d_6025, // merge the 64-bit source 0x89abcdef76543210
+        0xfd2c_1018, // sd into IMEM, only the high word changes
+        0x8d0e_0000,
+        0x8d0f_0004,
+        0x8d10_0008,
+        0x8d11_000c,
+        0x8d12_1010,
+        0x8d13_1014,
+        0x8d14_1018,
+        0x8d15_101c,
+        0x8136_101b, // lb from IMEM mirror
+        0x9137_101b, // lbu from same byte
+        0x8538_1018, // lh from high halfword
+        0x9539_1018, // lhu from same halfword
+    ];
+    let mut machine = load(&program);
+    const MIDPOINT: u64 = 17;
+    assert_eq!(
+        run(&mut machine, None, MIDPOINT),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: MIDPOINT
+        }
+    );
+    let snapshot = machine.snapshot();
+    let mut terminal = None;
+    for _ in 0..2 {
+        let budget = program.len() as u64 - MIDPOINT;
+        assert_eq!(
+            run(&mut machine, None, budget),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: budget
+            }
+        );
+        let cpu = machine.observe_cpu();
+        for (reg, word) in [
+            (14, 0x7800_0000),
+            (15, 0x5678_0000),
+            (16, 0x3456_7800),
+            (17, 0x1234_5678),
+            (18, 0x5678_0000),
+            (19, 0x1234_5678),
+            (20, 0xffff_ffff_89ab_cdef),
+            (21, 0x7123_beef),
+            (22, 0xffff_ffff_ffff_ffef),
+            (23, 0xef),
+            (24, 0xffff_ffff_ffff_89ab),
+            (25, 0x89ab),
+        ] {
+            assert_eq!(cpu.register(reg), Some(word), "r{reg}");
+        }
+        let end = machine.state_digest();
+        assert_eq!(*terminal.get_or_insert(end), end);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+    }
+}
+
+#[test]
+fn cpu_sp_lanes_require_halt_and_reuse_original_address_checks() {
+    for (suffix, expected) in [
+        (
+            0x9102_0000,
+            ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a400_0000),
+                access: Access::Load,
+            },
+        ),
+        (
+            0xfd00_0000,
+            ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a400_0000),
+                access: Access::Store,
+            },
+        ),
+    ] {
+        let program = [0x3c08_a404, 0x2409_0001, 0xad09_0010, 0x3c08_a400, suffix];
+        let mut machine = load(&program);
+        assert_eq!(run(&mut machine, None, 4).retired, 4);
+        let digest = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: expected,
+                retired: 0
+            }
+        );
+        assert_eq!(machine.state_digest(), digest);
+    }
+    let mut machine = load(&[0x3c08_a400, 0x9502_0001]); // unaligned LHU
+    assert_eq!(run(&mut machine, None, 1).retired, 1);
+    assert_eq!(
+        run(&mut machine, None, 1),
+        RunReport {
+            exit: ExecutionExit::AddressErrorDelivered {
+                address: VirtualAddress(0xffff_ffff_a400_0001),
+                access: Access::Load
+            },
+            retired: 0
+        }
+    );
+}
+
+#[test]
 fn unsupported_sp_local_accesses_stop_before_effects() {
     for (setup, word, address) in [
-        (0x3c08_a400, 0x9102_0000, 0xffff_ffff_a400_0000), // lbu v0, 0(t0)
         (0x3c08_a400, 0xdd02_0000, 0xffff_ffff_a400_0000), // ld v0, 0(t0)
         (0x3c08_a404, 0x8d02_0020, 0xffff_ffff_a404_0020), // lw from SP registers
     ] {
