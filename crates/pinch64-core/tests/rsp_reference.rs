@@ -381,3 +381,182 @@ fn rsp_scalar_byte_and_halfword_accesses_preserve_dmem_lanes() {
         }
     }
 }
+
+fn mtc2(rt: u32, vector: u32, byte: u32) -> u32 {
+    0x4880_0000 | (rt << 16) | (vector << 11) | (byte << 7)
+}
+
+fn mfc2(rt: u32, vector: u32, byte: u32) -> u32 {
+    0x4800_0000 | (rt << 16) | (vector << 11) | (byte << 7)
+}
+
+fn vector_op(function: u32, element: u32, vd: u32, vs: u32, vt: u32) -> u32 {
+    0x4a00_0000 | (element << 21) | (vt << 16) | (vs << 11) | (vd << 6) | function
+}
+
+fn run_upload(machine: &mut Machine, words: usize) {
+    // Five setup instructions, seven per copied word, five to release HALT.
+    let retired = 5 + 7 * words as u64 + 5;
+    assert_eq!(
+        machine.run(RunRequest {
+            stop_at: Some(VirtualAddress(BEFORE_READBACK)),
+            instruction_budget: retired,
+            event_at: None,
+        }),
+        pinch64_core::RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired
+        }
+    );
+}
+
+#[test]
+fn vector_scalar_transfers_distinguish_the_final_byte_and_read_wrap() {
+    // N64brew RSP CPU Core rev. 5539: MTC2 truncates the write at byte 15,
+    // MFC2 wraps its second byte to byte 0 and sign-extends the result.
+    let words = [
+        0x3401_7e12, // ori r1, zero, $7e12
+        mtc2(1, 1, 0),
+        0x3401_81a5, // ori r1, zero, $81a5
+        mtc2(1, 1, 15),
+        mfc2(2, 1, 15),
+        mfc2(3, 1, 0),
+        0xac02_0000, // sw r2, 0(zero)
+        0xac03_0004, // sw r3, 4(zero)
+        0x0000_000d, // break
+    ];
+    let mut machine = load(&words);
+    run_upload(&mut machine, words.len());
+    assert_eq!(
+        machine.run_rsp(words.len() as u64),
+        Some(RspRunReport {
+            exit: RspExit::Break,
+            retired: words.len() as u64
+        })
+    );
+    run_cpu(&mut machine, DONE);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(4), Some(0xffff_ffff_ffff_817e));
+    assert_eq!(cpu.register(5), Some(0x7e12));
+}
+
+#[test]
+fn vector_logic_routes_elements_and_restores_the_accumulator() {
+    let lane_six_xor = [
+        0xca34u16, 0xca34, 0xca34, 0xcb3b, 0xc836, 0xc935, 0xca34, 0xcb3b, 0xcc32, 0xcd31, 0xce30,
+        0xcf37, 0xc836, 0xc935, 0xca34, 0xcb3b,
+    ];
+    let cases = lane_six_xor
+        .into_iter()
+        .enumerate()
+        .map(|(element, expected)| (0x2c, element as u32, 10, expected, expected))
+        .chain([
+            (0x28, 12, 10, 0x0401, 0x0401), // VAND
+            (0x29, 12, 10, 0xfbfe, 0xfbfe), // VNAND
+            (0x2a, 12, 10, 0xcc37, 0xcc37), // VOR
+            (0x2b, 12, 10, 0x33c8, 0x33c8), // VNOR
+            (0x2d, 12, 10, 0x37c9, 0x37c9), // VNXOR
+            (0x2c, 12, 8, 0xc836, 0),       // VSAR reads high
+            (0x2c, 12, 9, 0xc836, 0),       // VSAR reads middle
+            (0x2c, 12, 7, 0xc836, 0),       // unrelated VSAR selector gives zero
+        ]);
+    for (function, element, accumulator_element, vector, accumulator) in cases {
+        // Initialize only lhs lane 6 to $cc33 and give rhs distinct lanes.
+        let mut words = vec![0x3401_cc33, mtc2(1, 1, 12)];
+        for (lane, value) in [
+            0x0001, 0x0102, 0x0203, 0x0304, 0x0405, 0x0506, 0x0607, 0x0708,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            words.extend([0x3401_0000 | value, mtc2(1, 2, 2 * lane as u32)]);
+        }
+        // Destination aliases vt, including in broadcast cases.
+        words.push(vector_op(function, element, 2, 1, 2));
+        let before_readback = words.len() as u64;
+        words.extend([
+            vector_op(0x1d, accumulator_element, 3, 0, 0), // vsar v3
+            mfc2(4, 2, 12),
+            mfc2(5, 3, 12),
+            0xac04_0000, // sw r4, 0(zero)
+            0xac05_0004, // sw r5, 4(zero)
+            0x0000_000d, // break
+        ]);
+        let mut machine = load(&words);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(before_readback),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: before_readback
+            })
+        );
+        let digest = machine.state_digest();
+        let saved = machine.snapshot();
+        for _ in 0..2 {
+            assert_eq!(
+                machine.run_rsp(6),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: 6
+                })
+            );
+            run_cpu(&mut machine, DONE);
+            let cpu = machine.observe_cpu();
+            assert_eq!(
+                cpu.register(4),
+                Some(vector as i16 as i64 as u64),
+                "function {function:#04x}, element {element}"
+            );
+            assert_eq!(
+                cpu.register(5),
+                Some(accumulator as i16 as i64 as u64),
+                "function {function:#04x}, accumulator selector {accumulator_element}"
+            );
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&saved);
+            assert_eq!(machine.state_digest(), digest);
+        }
+    }
+}
+
+#[test]
+fn unqualified_cop2_encodings_preserve_vector_state_and_the_pending_slot() {
+    for word in [
+        vector_op(0, 0, 1, 1, 1), // VMULF
+        mtc2(1, 1, 0) | 1,        // noncanonical MTC2
+        mfc2(2, 1, 0) | 1,        // noncanonical MFC2
+    ] {
+        let words = [
+            0x3401_7e12, // ori r1, zero, $7e12
+            mtc2(1, 1, 0),
+            0x1000_0001, // beq zero, zero, +1
+            word,        // pending slot
+            0x0000_000d, // break
+        ];
+        let mut machine = load(&words);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(3),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: 3
+            })
+        );
+        let digest = machine.state_digest();
+        let snapshot = machine.snapshot();
+        for _ in 0..2 {
+            assert_eq!(
+                machine.run_rsp(1),
+                Some(RspRunReport {
+                    exit: RspExit::UnsupportedInstruction { pc: 12, word },
+                    retired: 0
+                })
+            );
+            assert_eq!(machine.state_digest(), digest);
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.state_digest(), digest);
+        }
+    }
+}
