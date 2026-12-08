@@ -218,17 +218,35 @@ impl Rsp {
                 .memory
                 .write_dmem(address, &(right as u16).to_be_bytes()),
             0x2b => self.memory.write_dmem(address, &right.to_be_bytes()),
-            0x32 | 0x3a if matches!((word >> 11) & 31, 4 | 5) => {
+            0x32 | 0x3a => {
+                let subtype = (word >> 11) & 31;
                 let offset = ((word << 25) as i32) >> 25; // signed seven-bit displacement
-                let address = left.wrapping_add_signed(offset * 16);
+                let width = 1usize << subtype.min(4);
+                let address = left.wrapping_add_signed(offset * width as i32);
                 let element = ((word >> 7) & 15) as usize;
-                let right = word & (1 << 11) != 0;
-                if opcode == 0x32 {
-                    self.vector
-                        .load_quad(&self.memory, rt, element, address, right);
-                } else {
-                    self.vector
-                        .store_quad(&mut self.memory, rt, element, address, right);
+                match (opcode, subtype) {
+                    (0x32, 0..=3) => {
+                        self.vector
+                            .load_bytes(&self.memory, rt, element, address, width);
+                    }
+                    (0x3a, 0..=3) => {
+                        self.vector
+                            .store_bytes(&mut self.memory, rt, element, address, width);
+                    }
+                    (0x32, 4 | 5) => {
+                        self.vector
+                            .load_quad(&self.memory, rt, element, address, subtype == 5);
+                    }
+                    (0x3a, 4 | 5) => {
+                        self.vector.store_quad(
+                            &mut self.memory,
+                            rt,
+                            element,
+                            address,
+                            subtype == 5,
+                        );
+                    }
+                    _ => return Err(unsupported),
                 }
             }
             _ => return Err(unsupported),

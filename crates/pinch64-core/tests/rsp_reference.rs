@@ -840,6 +840,119 @@ fn rsp_quad_transfers_obey_dmem_boundaries_and_vector_element_rules() {
 }
 
 #[test]
+fn sized_vector_transfers_wrap_dmem_and_keep_the_load_store_asymmetry() {
+    // SGI RSP Programmer's Guide p. 49 gives width/scale. The pinned
+    // n64-systemtest vector loads/stores (196f542) cover odd byte selectors,
+    // truncating loads, unaligned DMEM wrap, and wrapping store elements.
+    for (subtype, element, clipped, full, stores) in [
+        (
+            0,
+            6,
+            [0xa0a1_a2a3u32, 0xa4a5_44a7, 0xa8a9_aaab, 0xacad_aeaf],
+            [0x44a1_a2a3, 0xa4a5_a6a7],
+            [0x1122_33af, 0x5566_7788, 0x99aa_bbcc],
+        ),
+        (
+            1,
+            15,
+            [0xa0a1_a2a3, 0xa4a5_a6a7, 0xa8a9_aaab, 0xacad_ae44],
+            [0x4455_a2a3, 0xa4a5_a6a7],
+            [0x1122_33af, 0xa066_7788, 0x99aa_bbcc],
+        ),
+        (
+            2,
+            14,
+            [0xa0a1_a2a3, 0xa4a5_a6a7, 0xa8a9_aaab, 0xacad_4455],
+            [0x4455_6677, 0xa4a5_a6a7],
+            [0x1122_33af, 0xa0a1_a288, 0x99aa_bbcc],
+        ),
+        (
+            3,
+            11,
+            [0xa0a1_a2a3, 0xa4a5_a6a7, 0xa8a9_aa44, 0x5566_7788],
+            [0x4455_6677, 0x8899_aabb],
+            [0x1122_33af, 0xa0a1_a2a3, 0xa4a5_a6cc],
+        ),
+    ] {
+        let mut words = Vec::new();
+        for (offset, value) in [
+            (0x0ffc, 0x1122_3344u32),
+            (0x0000, 0x5566_7788),
+            (0x0004, 0x99aa_bbcc),
+            (0x0020, 0xa0a1_a2a3),
+            (0x0024, 0xa4a5_a6a7),
+            (0x0028, 0xa8a9_aaab),
+            (0x002c, 0xacad_aeaf),
+        ] {
+            words.extend([
+                0x3c01_0000 | (value >> 16),
+                0x3421_0000 | (value & 0xffff),
+                0xac01_0000 | offset,
+            ]);
+        }
+        let base = [0x1000, 0x1001, 0x1003, 0x1007][subtype as usize];
+        let sized = (subtype << 11) | 0x7f; // signed displacement -1
+        words.extend([
+            0xc801_2002,                          // lqv v1, $20(zero)
+            0xc802_2002,                          // lqv v2, $20(zero)
+            0xc803_2002,                          // lqv v3, $20(zero)
+            0x3408_0000 | base, // ori r8, zero, base, so the transfer starts at $fff
+            0xc901_0000 | sized | (element << 7), // sized load into v1[element]
+            0xc903_0000 | sized, // sized load into v3[0]
+        ]);
+        let checkpoint = words.len() as u64;
+        words.extend([
+            0xe801_2004,         // sqv v1, $40(zero)
+            0xe803_2005,         // sqv v3, $50(zero)
+            0xe902_0780 | sized, // sized store from v2[15]
+            0x0000_000d,
+        ]);
+        let offsets = [0x40, 0x44, 0x48, 0x4c, 0x50, 0x54, 0x58, 0x5c, 0xffc, 0, 4];
+        let readback: [u32; 11] =
+            std::array::from_fn(|index| 0x8de0_0000 | ((4 + index as u32) << 16) | offsets[index]);
+        let mut machine = load_with_readback(&words, &readback);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(checkpoint),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: checkpoint
+            }),
+            "subtype {subtype}"
+        );
+        let snapshot = machine.snapshot();
+        for attempt in 0..2 {
+            if attempt == 1 {
+                machine = Machine::new(VirtualAddress(0));
+                machine.restore(&snapshot);
+            }
+            assert_eq!(
+                machine.run_rsp(4),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: 4
+                })
+            );
+            run_cpu(&mut machine, ENTRY + 0x50 + 4 * readback.len() as u64);
+            let cpu = machine.observe_cpu();
+            let expected = clipped
+                .into_iter()
+                .chain(full)
+                .chain([0xa8a9_aaab, 0xacad_aeaf])
+                .chain(stores);
+            for (index, word) in expected.enumerate() {
+                assert_eq!(
+                    cpu.register(4 + index as u8),
+                    Some(word as i32 as i64 as u64),
+                    "subtype {subtype}, DMEM +{:#05x}",
+                    offsets[index]
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn vco_transfers_sign_extend_and_respect_control_register_aliases() {
     let words = [
         0x3401_80ff, // ori r1, zero, $80ff

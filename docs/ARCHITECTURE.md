@@ -397,6 +397,12 @@ of each accumulator lane. VMULF saturates the destination to the signed
 past the signed range to 0xffff. Both preserve VCO. Other vector flags
 and arithmetic remain uncovered.
 
+LBV/LSV/LLV/LDV and SBV/SSV/SLV/SDV move one, two, four or eight
+sequential DMEM bytes. Their signed displacement is scaled by the
+transfer width. Bytes wrap within DMEM. A load stops at the end of the
+destination vector. A store writes its full width and wraps its vector
+source selector.
+
 LQV/LRV and SQV/SRV share the DMEM byte port and use a signed
 displacement scaled by 16. The transfers select bytes within one
 aligned 16-byte block, with loads truncating at the vector end and
