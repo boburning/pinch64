@@ -541,6 +541,19 @@ VMACQ preserves the low accumulator slice. Both instructions shift
 the accumulator right by 17, saturate to a signed halfword, and clear
 the low four destination bits. They preserve the vector flags.
 
+VRCP and VRSQ take a signed halfword directly from the selected VT lane.
+VRCPH and VRSQH return the previous result's high half and latch the
+selected source as the next input's high half. VRCPL and VRSQL combine a
+pending high half with the selected source or use a signed halfword when
+the latch is empty. Any computation clears the pending high half and
+retains its new high output. Reciprocal and reciprocal square root use
+the same latches. All six write one destination lane and copy routed VT
+to the low accumulator. The upper accumulator slices and flags are
+preserved. See the
+[SGI programmer's guide](https://ultra64.ca/files/documentation/silicon-graphics/SGI_Nintendo_64_RSP_Programmers_Guide.pdf#page=76)
+and the
+[pinned divider tests](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_vmov_vrcp.rs).
+
 VCH writes the high-precision clip conditions to VCC, records sign and
 comparison flags in VCO, and records the opposite-sign sum of minus one
 in VCE. VCL uses those flags to update the relevant VCC half from the
@@ -582,14 +595,16 @@ and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
 SP local memory, scalar and vector state, SP status and semaphore, and any
 pending branch. The fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v19` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v20` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
 one-byte pending-slot flag and, if pending, the BE u16 slot resume PC.
 The 32 vector registers and the high, middle and low accumulator slices
 follow, each as sixteen bytes in guest lane order, then VCO and VCC (BE u16
-each) and VCE (one byte).
+each) and VCE (one byte). The divider fields follow with the high result
+(BE u16), a one-byte pending-input flag, and the pending high input
+(BE u16) when the flag is set.
 It appends the eight PI values as individual bytes in
 ascending register address order.
 

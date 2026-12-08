@@ -1015,7 +1015,7 @@ fn vector_move_writes_one_lane_and_vnop_preserves_vector_state() {
 #[test]
 fn unqualified_cop2_encodings_preserve_vector_state_and_the_pending_slot() {
     for word in [
-        vector_op(0x30, 0, 1, 1, 1), // VRCP
+        vector_op(0x12, 0, 1, 1, 1), // unqualified vector function
         0x4842_1001,                 // noncanonical CFC2
         0x48c1_1801,                 // noncanonical CTC2
         mtc2(1, 1, 0) | 1,           // noncanonical MTC2
@@ -2399,6 +2399,121 @@ fn assert_vector_accumulator_result(
         assert_eq!(cpu.register(registers[16]), Some(0xffff_ffff_ffff_81a5));
         assert_eq!(cpu.register(registers[17]), Some(0xffff_ffff_ffff_8103));
         assert_eq!(cpu.register(registers[18]), Some(0xfe));
+    }
+}
+
+#[test]
+fn reciprocal_instructions_share_latches_and_restore_through_both_halves() {
+    // The pinned nemu64-test reciprocal fixtures establish the lane rules,
+    // bit-exact results and cross-use of the same hidden input and output.
+    let mut words = Vec::new();
+    for (lane, value) in [0, 1, 2, 0x8000, 0x1234, 0xffff, 0xc000, 0x0020]
+        .into_iter()
+        .enumerate()
+    {
+        words.extend([0x3401_0000 | value, mtc2(1, 1, 2 * lane as u32)]);
+    }
+    words.extend([
+        0x3401_0001,
+        mtc2(1, 7, 0),
+        vector_op(0x07, 0, 7, 7, 7), // Seed middle lane 0 with 1.
+        0x3401_81a5,
+        0x48c1_0000,
+        0x3401_8103,
+        0x48c1_0800,
+        0x3401_00fe,
+        0x48c1_1000,
+        vector_op(0x30, 4, 2, 0, 1), // VRCP takes raw VT[4], independent of VD lane.
+    ]);
+    let before_high = words.len() as u64;
+    words.push(vector_op(0x36, 1, 2, 1, 1)); // VRSQH returns high VRCP result, latches 1.
+    let before_low = words.len() as u64;
+    words.extend([
+        vector_op(0x31, 2, 2, 2, 1),  // VRCPL uses the high input from VRSQH.
+        vector_op(0x31, 2, 2, 3, 1),  // VRCPL consumes the high input once.
+        vector_op(0x32, 5, 2, 4, 1),  // VRCPH queues 0xffff for VRSQL.
+        vector_op(0x35, 3, 2, 5, 1),  // VRSQL special case for signed -32768.
+        vector_op(0x36, 6, 2, 7, 1),  // VRSQH reads that high output, queues 0xc000.
+        vector_op(0x34, 6, 2, 6, 1),  // VRSQ ignores and clears the pending high input.
+        vector_op(0x35, 7, 1, 31, 1), // VRSQL falls back to 16 bits and aliases VT.
+        vector_op(0x1d, 8, 4, 0, 0),
+        vector_op(0x1d, 9, 5, 0, 0),
+        vector_op(0x1d, 10, 6, 0, 0),
+        0xe802_2000,
+        0xe801_2001,
+        0xe804_2002,
+        0xe805_2003,
+        0xe806_2004,
+        0x4844_0000,
+        0x4845_0800,
+        0x4846_1000,
+        0xac04_0050,
+        0xac05_0054,
+        0xac06_0058,
+        0x0000_000d,
+    ]);
+    let expected = [
+        0x09ac_0007u32,
+        0x7fff_e000,
+        0x3fff_0000,
+        0x007f_ffff,
+        0x0000_0001,
+        0x0002_8000,
+        0x1234_ffff,
+        0xc000_9000,
+        0,
+        0,
+        0,
+        0,
+        0x0001_0000,
+        0,
+        0,
+        0,
+        0x8000_8000,
+        0x8000_8000,
+        0x0020_0020,
+        0x0020_0020,
+        0xffff_81a5,
+        0xffff_8103,
+        0x0000_00fe,
+    ];
+    let registers: [u8; 23] = std::array::from_fn(|i| 4 + i as u8 + u8::from(i >= 11));
+    let readback: [u32; 23] =
+        std::array::from_fn(|i| 0x8de0_0000 | (u32::from(registers[i]) << 16) | (i as u32 * 4));
+    for checkpoint in [before_high, before_low] {
+        let mut machine = load_with_readback(&words, &readback);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(checkpoint),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: checkpoint
+            })
+        );
+        let snapshot = machine.snapshot();
+        let remaining = words.len() as u64 - checkpoint;
+        for restored in [false, true] {
+            if restored {
+                machine = Machine::new(VirtualAddress(0));
+                machine.restore(&snapshot);
+            }
+            assert_eq!(
+                machine.run_rsp(remaining),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: remaining
+                })
+            );
+            run_cpu(&mut machine, ENTRY + 0x50 + 4 * readback.len() as u64);
+            let cpu = machine.observe_cpu();
+            for (index, (word, register)) in expected.into_iter().zip(registers).enumerate() {
+                assert_eq!(
+                    cpu.register(register),
+                    Some(word as i32 as i64 as u64),
+                    "checkpoint {checkpoint}, DMEM word {index}"
+                );
+            }
+        }
     }
 }
 
