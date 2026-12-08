@@ -830,10 +830,11 @@ Use the paraLLEl-RSP runner and selected vector helpers as external
 comparators, with separately derived expected values. Defer integrating the
 Lightning backend into Pinch64. Its current standalone entry points cannot
 bound guest work at the machine's scheduled observation points. Continue
-with a scalar reference slice over canonical SP local memory. Revisit native
-integration once it can return before a scheduled event, preserve a live
-slot, delegate ordered DMA/status effects, and restore without retaining
-native code or pointers in guest state.
+with a scalar reference slice over canonical SP local memory. Native
+integration needs a return before a scheduled event, a preserved live slot,
+delegated ordered DMA/status effects, and restore without retaining native
+code or pointers in guest state. The [bounded integration spike](#bounded-integration-spike)
+records which of these a local patch supplied and the M2-03 decision.
 
 Evaluated [paraLLEl-RSP](https://github.com/libretro/parallel-rsp/tree/9ab776a2ce28899769c4f911403234cac62fc799)
 commit `9ab776a2ce28899769c4f911403234cac62fc799` (codeload archive SHA-256
@@ -932,6 +933,38 @@ The probes cover instruction results and selected exits. Separate native
 Pinch64 cases cover snapshot replay. Physical N64 execution, RSP scheduling,
 SP DMA timing, and command delivery still need evidence. The existing decision to use
 paraLLEl-RSP as an external comparator applies to this revision.
+
+#### Bounded integration spike
+
+Decision for M2-03: keep paraLLEl-RSP as an external comparator. Pinch64's
+reference RSP remains the only guest execution path. M3-01 reconsiders
+integration only if measured audio or graphics microcode needs more throughput
+than the Pinch64 path provides. Then it compares a Pinch64 compiled RSP path with
+a patched Lightning backend.
+
+A disposable out-of-tree spike on December 8, 2026 used the same pinned commit,
+which was still the upstream head. It ran on Linux x86-64 with the Release
+CMake configuration and `PARALLEL_RSP_DEBUG_JIT=OFF`. A local patch of about 40
+lines added `CPUState::budget` and a `MODE_BUDGET` return. Before each
+instruction, `jit_region` flushes the register cache and checks the budget. At
+zero it returns with PC at the next instruction. A pending branch is stored in
+`has_delay_slot` and `branch_target`, which is the existing block-end handoff.
+
+| Contract | Spike result |
+| --- | --- |
+| Bounded execution | A two-word infinite loop returned after exactly 1,000 instructions. |
+| Pending delay slot | A 49-instruction program with taken and untaken branches, a `JR` and `BREAK` ran with every budget from 1 to 50. Thirty stops fell inside a delay slot. Every run matched the unbudgeted final state and retired count. |
+| Restore | At every stop, the probe saved PC, delay-slot state, scalar and CP2 registers, divider latches, DMEM, IMEM and CP0 values. It then restored them into a new CPU without native code or host pointers and continued. All runs matched. |
+| DMA and status | `RSP_MFC0` and `RSP_MTC0` can already return an exit mode. An adapter could route them to Pinch64's SP register model. This was not built, and the upstream semaphore read-and-set remains disabled. |
+| Cost | A three-instruction scalar loop of 50,331,650 instructions ran at about 1,030 million instructions per second unpatched and about 340 with the check. Pinch64's release interpreter ran the same loop at about 96 through `run_rsp`. |
+
+The timing is one tight scalar loop on a shared cloud host, not a workload.
+Vector-heavy microcode was not timed. A cheaper check, such as a reserved budget
+register or per-segment checks with a stepping fallback, was not built. CP2
+flags and accumulators use paraLLEl-RSP's host SIMD layout. Pinch64 would still
+convert them to canonical state. Integration would also add a maintained fork,
+C++ and GNU Lightning native inputs, FFI and executable-memory unsafe code, and
+the license audit above.
 
 ## Versions, provenance, and patches
 
