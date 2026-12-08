@@ -1382,7 +1382,7 @@ fn rsp_quad_transfers_obey_dmem_boundaries_and_vector_element_rules() {
 
 #[test]
 fn fractional_vector_transfers_respect_byte_ranges_and_store_selectors() {
-    // Pinned nemu64-test LFV and SFV cases establish the odd first byte,
+    // Pinned nemu64-test LFV and SFV cases establish the separate first lane,
     // the clipped load range and the store lane choices. For LFV element 1
     // the first temporary lane may add or subtract the selector: the
     // hardware fixture cannot tell them apart, and paraLLEl-RSP subtracts.
@@ -1503,6 +1503,119 @@ fn fractional_vector_transfers_respect_byte_ranges_and_store_selectors() {
                     "DMEM offset {address:#05x}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn spaced_and_whole_vector_transfers_cover_upper_offsets_and_dmem_end() {
+    // Expected words follow the pinned nemu64-test (9a8b9f7) LFV, SFV and SWV
+    // simulations. Those cases include misalignments of 8 or more, so the
+    // 8-byte window start is hardware-backed; the SFV window across the end
+    // of DMEM is inferred from 12-bit DMEM wrapping.
+    let mut words = Vec::new();
+    for (start, count, first) in [
+        (0x120u32, 8u32, 0x10u32), // SFV v2[0] window and neighbors
+        (0xff0, 8, 0x30),          // SFV v2[12] window across the end of DMEM
+        (0x140, 4, 0x50),          // SFV v2[2] window
+        (0x160, 7, 0x80),          // LFV v6[8] source window
+        (0x180, 7, 0xa0),          // SWV v5[6] window and neighbors
+        (0x200, 4, 0xc0),          // v5 contents
+        (0x210, 4, 0x60),          // v6 contents before LFV
+    ] {
+        for index in 0..count {
+            let byte = first + 4 * index;
+            let value = u32::from_be_bytes([
+                byte as u8,
+                (byte + 1) as u8,
+                (byte + 2) as u8,
+                (byte + 3) as u8,
+            ]);
+            words.extend([
+                0x3c01_0000 | (value >> 16),
+                0x3421_0000 | (value & 0xffff),
+                0xac01_0000 | ((start + 4 * index) & 0xfff),
+            ]);
+        }
+    }
+    for (lane, value) in [
+        0x1234, 0x5678, 0x9abc, 0xdef0, 0x0f1e, 0x2d3c, 0x4b5a, 0x6978,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        words.extend([0x3401_0000 | value, mtc2(1, 2, 2 * lane as u32)]);
+    }
+    words.extend([
+        0xc805_2020, // lqv v5, $200(zero)
+        0xc806_2021, // lqv v6, $210(zero)
+        0x3408_012d,
+        0xe902_4800, // sfv v2[0], 0(r8): misalignment 13 crosses $130
+        0x3408_0ffe,
+        0xe902_4e00, // sfv v2[12], 0(r8): window crosses $fff
+        0x3408_0140,
+        0xe902_4900, // sfv v2[2], 0(r8): unassigned selector stores zeros
+        0x3408_016b,
+        0xc906_4c00, // lfv v6[8], 0(r8): copies temporary lanes 4-7
+        0xe806_2022, // sqv v6, $220(zero)
+        0x3408_018b,
+        0xe905_5300, // swv v5[6], 0(r8): address bit 3 set
+        0x0000_000d,
+    ]);
+    let expected = [
+        (0x124, 0x1415_1617u32),
+        (0x128, 0x18bd_1a1b),
+        (0x12c, 0x1c24_1e1f),
+        (0x130, 0x20ac_2223),
+        (0x134, 0x2435_2627),
+        (0x138, 0x2829_2a2b),
+        (0xff4, 0x3435_3637),
+        (0xff8, 0x3839_1e3b),
+        (0xffc, 0x3c3d_5a3f),
+        (0x000, 0x4041_9643),
+        (0x004, 0x4445_d247),
+        (0x008, 0x4849_4a4b),
+        (0x140, 0x0051_5253),
+        (0x144, 0x0055_5657),
+        (0x148, 0x0059_5a5b),
+        (0x14c, 0x005d_5e5f),
+        (0x220, 0x6061_6263),
+        (0x224, 0x6465_6667),
+        (0x228, 0x4580_4780),
+        (0x22c, 0x4980_4b80),
+        (0x184, 0xa4a5_a6a7),
+        (0x188, 0xc3c4_c5c6),
+        (0x18c, 0xc7c8_c9ca),
+        (0x190, 0xcbcc_cdce),
+        (0x194, 0xcfc0_c1c2),
+        (0x198, 0xb8b9_babb),
+    ];
+    let registers: [u8; 20] = std::array::from_fn(|i| 4 + i as u8 + u8::from(i >= 11));
+    let readback: Vec<u32> = expected
+        .iter()
+        .zip(registers.into_iter().cycle())
+        .map(|(&(address, _), register)| 0x8de0_0000 | (u32::from(register) << 16) | address)
+        .collect();
+    let mut machine = load_with_readback(&words, &readback);
+    run_upload(&mut machine, words.len());
+    assert_eq!(
+        machine.run_rsp(words.len() as u64),
+        Some(RspRunReport {
+            exit: RspExit::Break,
+            retired: words.len() as u64
+        })
+    );
+    let mut checked = 0;
+    for batch in expected.chunks(registers.len()) {
+        checked += batch.len();
+        run_cpu(&mut machine, ENTRY + 0x50 + 4 * checked as u64);
+        let cpu = machine.observe_cpu();
+        for (&(address, word), register) in batch.iter().zip(registers) {
+            assert_eq!(
+                cpu.register(register),
+                Some(word as i32 as i64 as u64),
+                "DMEM offset {address:#05x}"
+            );
         }
     }
 }
