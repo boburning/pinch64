@@ -351,7 +351,7 @@ See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753
 and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
-SP local memory and scalar state, including a pending branch. The fingerprint
+SP local memory, scalar and vector state, and any pending branch. The fingerprint
 uses the kernel test field order and tag `pinch64/cartridge-test-state/v10` plus a
 zero byte. It appends the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM
 and IMEM in guest byte order, RSP PC (BE u16), SP_STATUS (one byte), the 32
