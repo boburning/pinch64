@@ -401,6 +401,12 @@ the corresponding stores update only their selected lanes. Unsupported or
 uncovered instructions stop before effects. DMA, IRQ and RDP command
 delivery remain outside the profile.
 
+The CPU's word access to SP_SEMAPHORE and the RSP's MFC0/MTC0 for
+COP0 register 7 share one bit. A read returns the previous bit and
+sets it, including a read with a discarded destination. Any write
+clears it. The bit is in the snapshot. The direct profile controls
+the order of guest accesses through its run requests.
+
 The RSP executes J, JAL, JR and JALR with one delay slot and targets
 within IMEM. JAL and JALR expose the wrapped 12-bit return address in
 their delay slot. Register jumps sample the target before the delay
@@ -473,15 +479,15 @@ See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753
 and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
-SP local memory, scalar and vector state, and any pending branch. The fingerprint
-uses the kernel test field order with 4 MiB of RAM and tag
-`pinch64/cartridge-test-state/v16` plus a zero byte. It appends the
-canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM
-and IMEM in guest byte order, RSP PC (BE u16), SP_STATUS (one byte), the 32
-scalar registers (BE u32s), a one-byte pending-slot flag and, if pending, the
-BE u16 slot resume PC. The 32 vector registers and the high, middle and low
-accumulator slices follow, each as sixteen bytes in guest lane order,
-followed by VCO and VCC (BE u16 each).
+SP local memory, scalar and vector state, the SP semaphore, and any pending
+branch. The fingerprint uses the kernel test field order with 4 MiB of RAM and
+tag `pinch64/cartridge-test-state/v17` plus a zero byte. It appends the
+canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and IMEM
+in guest byte order, RSP PC (BE u16), SP_STATUS and semaphore (one byte each),
+the 32 scalar registers (BE u32s), a one-byte pending-slot flag and, if pending,
+the BE u16 slot resume PC. The 32 vector registers and the high, middle and low
+accumulator slices follow, each as sixteen bytes in guest lane order, followed by
+VCO and VCC (BE u16 each).
 It appends the eight PI values as individual bytes in
 ascending register address order.
 

@@ -333,6 +333,79 @@ fn rsp_nested_jump_stops_before_linking_or_consuming_the_slot() {
 }
 
 #[test]
+fn sp_semaphore_shares_cpu_and_rsp_access_and_restores_while_held() {
+    // SGI RSP Programmer's Guide pp. 88, 94 and nemu64-test's
+    // CPU-only, RSP-only, and mixed semaphore tests (9a8b9f7).
+    let cpu_readback = [
+        0x8da4_001c, // lw r4, SP_SEMAPHORE
+        0x8da5_001c, // lw r5, SP_SEMAPHORE
+        0xadae_001c, // sw r14 (nonzero), SP_SEMAPHORE
+        0x8da6_001c, // lw r6, SP_SEMAPHORE
+        0x8da7_001c, // lw r7, SP_SEMAPHORE
+        0x8de8_0000, // lw r8, first RSP readback
+        0x8de9_0004, // lw r9, second RSP readback
+        0xadae_001c, // release the semaphore from the CPU
+        0x340b_0008, // ori r11, zero, $8
+        0xad8b_0000, // sw r11, SP_PC (skip the RSP's initial release and acquire)
+        0xadae_0010, // write SP_STATUS to clear HALT
+        0x8dea_0000, // lw r10, RSP readback after the CPU's release
+    ];
+    let before_final_read = ENTRY + 0x50 + 4 * (cpu_readback.len() as u64 - 1);
+    for (release, first_cpu_read) in [(0x0000_0000, 1), (0x4084_3800, 0)] {
+        let words = [
+            0x4080_3800, // mtc0 zero, SP_SEMAPHORE
+            0x4000_3800, // mfc0 zero, SP_SEMAPHORE (take even with discarded result)
+            0x4004_3800, // mfc0 r4, SP_SEMAPHORE (held from the first read)
+            0xac04_0000, // sw r4, 0(zero)
+            0x4084_3800, // mtc0 r4 (nonzero), SP_SEMAPHORE
+            0x4005_3800, // mfc0 r5, SP_SEMAPHORE (take again, previous state was clear)
+            0xac05_0004, // sw r5, 4(zero)
+            release,     // either leave held or clear for the CPU
+            0x0000_000d, // break
+        ];
+        let mut machine = load_with_readback(&words, &cpu_readback);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(2),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: 2
+            })
+        );
+        let snapshot = machine.snapshot();
+        let held_digest = machine.state_digest();
+        for attempt in 0..2 {
+            if attempt == 1 {
+                machine = Machine::new(VirtualAddress(0));
+                machine.restore(&snapshot);
+                assert_eq!(machine.state_digest(), held_digest);
+            }
+            assert_eq!(
+                machine.run_rsp(7),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: 7
+                })
+            );
+            run_cpu(&mut machine, before_final_read);
+            let cpu = machine.observe_cpu();
+            for (index, expected) in [first_cpu_read, 1, 0, 1, 1, 0].into_iter().enumerate() {
+                assert_eq!(cpu.register(4 + index as u8), Some(expected));
+            }
+            assert_eq!(
+                machine.run_rsp(7),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: 7,
+                })
+            );
+            run_cpu(&mut machine, before_final_read + 4);
+            assert_eq!(machine.observe_cpu().register(10), Some(0));
+        }
+    }
+}
+
+#[test]
 fn scalar_alu_uses_32_bit_registers_and_reads_back_through_the_cpu() {
     // N64brew RSP CPU Core rev. 5539 and MIPS IV rev. 3.2. Check the same
     // words and DMEM data against the pinned paraLLEl-RSP comparator.

@@ -26,6 +26,7 @@ pub(crate) struct Rsp {
     vector: VectorUnit,
     halted: bool,
     broke: bool,
+    semaphore: bool,
 }
 
 impl Default for Rsp {
@@ -38,6 +39,7 @@ impl Default for Rsp {
             vector: VectorUnit::default(),
             halted: true,
             broke: false,
+            semaphore: false,
         }
     }
 }
@@ -45,6 +47,7 @@ impl Default for Rsp {
 impl Rsp {
     const PC_MASK: u16 = 0x0ffc;
     const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
+    const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
     const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
 
     pub(crate) fn read_local_word(&self, address: PhysicalAddress) -> Option<u32> {
@@ -61,9 +64,14 @@ impl Rsp {
         u8::from(self.halted) | u8::from(self.broke) << 1
     }
 
-    pub(crate) fn read_reg(&self, address: PhysicalAddress) -> Option<u32> {
+    fn read_semaphore(&mut self) -> u32 {
+        u32::from(std::mem::replace(&mut self.semaphore, true))
+    }
+
+    pub(crate) fn read_reg(&mut self, address: PhysicalAddress) -> Option<u32> {
         match address {
             Self::SP_STATUS => Some(u32::from(self.status())),
+            Self::SP_SEMAPHORE => Some(self.read_semaphore()),
             Self::SP_PC if self.halted => Some(u32::from(self.pc)),
             _ => None,
         }
@@ -81,6 +89,7 @@ impl Rsp {
                     self.broke = false;
                 }
             }
+            Self::SP_SEMAPHORE => self.semaphore = false,
             Self::SP_PC if self.halted => {
                 self.pc = value as u16 & Self::PC_MASK;
                 self.resume_pc = None;
@@ -179,6 +188,14 @@ impl Rsp {
             0x0d => self.write_register(rt, left | immediate),
             0x0e => self.write_register(rt, left ^ immediate),
             0x0f if rs == 0 => self.write_register(rt, immediate << 16),
+            0x10 if word & 0xffff == 7 << 11 => match rs {
+                0 => {
+                    let value = self.read_semaphore();
+                    self.write_register(rt, value);
+                }
+                4 => self.semaphore = false,
+                _ => return Err(unsupported),
+            },
             0x12 if rs & 16 != 0 => {
                 if !self.vector.execute(word) {
                     return Err(unsupported);
@@ -298,7 +315,7 @@ impl Rsp {
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
         hash.update(self.memory.bytes());
         hash.update(self.pc.to_be_bytes());
-        hash.update([self.status()]);
+        hash.update([self.status(), u8::from(self.semaphore)]);
         for value in self.registers {
             hash.update(value.to_be_bytes());
         }

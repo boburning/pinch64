@@ -643,7 +643,7 @@ impl Machine {
             return Ok(value);
         }
         if access == Access::Load
-            && let Some(value) = self.rsp.as_ref().and_then(|rsp| rsp.read_reg(physical))
+            && let Some(value) = self.rsp.as_mut().and_then(|rsp| rsp.read_reg(physical))
         {
             return Ok(value);
         }
