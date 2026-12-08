@@ -1,12 +1,62 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::PhysicalAddress;
+use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy)]
 enum CurrentControl {
     Unloaded,
     Manual(u8),
     Automatic,
+}
+
+const DEVICE_ENABLE: u32 = 1 << 25;
+const CURRENT_MODE_AND_VALUE: u32 = 0x80c0_c0c0;
+
+#[derive(Clone, Copy)]
+enum ChipRegister {
+    DeviceId,
+    Mode,
+    RefreshRow,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Chip {
+    device_id: u32,
+    mode: u32,
+    refresh_row: u32,
+}
+
+impl Chip {
+    fn addressed_by(self, select: u32) -> bool {
+        // A 2 MiB device ignores address bit 20, the low device-number bit.
+        let id = (self.device_id >> 26)
+            | ((self.device_id >> 17) & 0x40)
+            | ((self.device_id >> 1) & 0x7f80)
+            | ((self.device_id << 8) & 0x8000);
+        (id ^ select) & !1 == 0
+    }
+
+    fn enabled(self) -> bool {
+        self.mode & DEVICE_ENABLE != 0
+    }
+
+    fn read(self, register: ChipRegister) -> u32 {
+        match register {
+            ChipRegister::DeviceId => self.device_id,
+            ChipRegister::Mode => self.mode ^ 0xc0c0_c0c0,
+            ChipRegister::RefreshRow => self.refresh_row,
+        }
+    }
+
+    fn write(&mut self, register: ChipRegister, value: u32) {
+        match register {
+            ChipRegister::DeviceId => self.device_id = value & 0xfc80_ff80,
+            // SkipValue (bit 28) reads zero.
+            ChipRegister::Mode => self.mode = value & 0x6f08_0000,
+            ChipRegister::RefreshRow => self.refresh_row = value & 0xfe08_0300,
+        }
+    }
 }
 
 /// Digital RDRAM-interface controls in the cold cartridge profile.
@@ -17,6 +67,8 @@ pub(crate) struct RdramInterface {
     select: u8,
     current: CurrentControl,
     broadcast_delay: Option<u32>,
+    // The current 4 MiB cartridge profile has two 2 MiB devices.
+    chips: [Chip; 2],
 }
 
 impl Default for RdramInterface {
@@ -27,6 +79,7 @@ impl Default for RdramInterface {
             select: 0,
             current: CurrentControl::Unloaded,
             broadcast_delay: None,
+            chips: [Chip::default(); 2],
         }
     }
 }
@@ -94,7 +147,66 @@ impl RdramInterface {
         true
     }
 
-    pub(crate) fn state_bytes(&self) -> [u8; 8] {
+    fn chip_register(&self, physical: PhysicalAddress) -> Option<ChipRegister> {
+        let address = physical.0;
+        if self.broadcast_delay.is_none()
+            || self.mode & 3 != 2
+            || self.select != 0x14
+            || !(0x03f0_0000..=0x03ff_ffff).contains(&address)
+            || address & 0x200 != 0
+        {
+            return None;
+        }
+        match address & 0x3f {
+            0x04 => Some(ChipRegister::DeviceId),
+            0x0c => Some(ChipRegister::Mode),
+            0x14 => Some(ChipRegister::RefreshRow),
+            _ => None,
+        }
+    }
+
+    fn selected_chip(&self, physical: PhysicalAddress) -> Option<usize> {
+        let select = (physical.0 >> 10) & 0x1ff;
+        let nearest_disabled = self.chips.iter().position(|chip| !chip.enabled());
+        self.chips.iter().enumerate().position(|(index, chip)| {
+            (chip.enabled() || Some(index) == nearest_disabled) && chip.addressed_by(select)
+        })
+    }
+
+    pub(crate) fn read_chip_word(&self, physical: PhysicalAddress, upper: bool) -> Option<u32> {
+        let register = self.chip_register(physical)?;
+        if physical.0 & 0x0008_0000 != 0 {
+            return None; // Broadcast space is write-only.
+        }
+        if !upper {
+            return Some(0); // All covered chip registers are odd words.
+        }
+        Some(
+            self.selected_chip(physical)
+                .map(|index| self.chips[index])
+                .filter(|chip| chip.enabled())
+                .map_or(0, |chip| chip.read(register)),
+        )
+    }
+
+    pub(crate) fn write_chip_word(&mut self, physical: PhysicalAddress, value: u32) -> bool {
+        let Some(register) = self.chip_register(physical) else {
+            return false;
+        };
+        if matches!(register, ChipRegister::Mode) && value & CURRENT_MODE_AND_VALUE != 0 {
+            return false; // Per-chip current calibration needs a separate model.
+        }
+        if physical.0 & 0x0008_0000 != 0 {
+            for chip in &mut self.chips {
+                chip.write(register, value);
+            }
+        } else if let Some(index) = self.selected_chip(physical) {
+            self.chips[index].write(register, value);
+        }
+        true
+    }
+
+    pub(crate) fn hash_state(&self, hash: &mut Sha256) {
         let current = match self.current {
             CurrentControl::Unloaded => 0x80,
             CurrentControl::Manual(value) => value,
@@ -102,7 +214,15 @@ impl RdramInterface {
         };
         let mut state = [self.mode, self.config, self.select, current, 0, 0, 0, 0];
         state[4..].copy_from_slice(&self.broadcast_delay.unwrap_or_default().to_be_bytes());
-        state
+        hash.update(state);
+        if self.chips != [Chip::default(); 2] {
+            hash.update(b"RICH\0");
+            for chip in self.chips {
+                hash.update(chip.device_id.to_be_bytes());
+                hash.update(chip.mode.to_be_bytes());
+                hash.update(chip.refresh_row.to_be_bytes());
+            }
+        }
     }
 }
 

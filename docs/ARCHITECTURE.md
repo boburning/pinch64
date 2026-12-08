@@ -851,7 +851,9 @@ waits and applies the automatic source through RI_CURRENT_LOAD. Guest
 code enables RX/TX, writes reset and standard mode with its wait loops,
 and broadcasts RDRAM Delay using a 16-byte MI repeat. The callback polls
 SP DMA and starts a full-bank IMEM clear from above installed RDRAM.
-The bounded fixture next reaches an uncovered RDRAM controller store.
+The boot code broadcasts DeviceId, Mode and RefRow, finds and enables
+the first chip, and reads its Mode register. The bounded fixture next
+reaches an uncovered store that programs the chip current.
 The boot protocol's serial PIF/CIC exchanges, analog RDRAM calibration,
 later boot stages and normal frontend launch are separate. See
 [N64brew IPL stages](https://n64brew.dev/wiki/Initial_Program_Load?oldid=5596),
@@ -932,11 +934,40 @@ A sufficiently long repeat maps the CPU word 0x18082838 to the
 sampled value 0x28381808. The reference retains the shared writable
 Delay fields and consumes Repeat only on success. With WriteDelay
 set to one, a later broadcast samples the original guest word.
-Other device register accesses and resetting the devices after the
-broadcast remain outside the covered sequence. See
+Resetting the devices again after the broadcast remains outside the
+covered sequence. See
 [RDRAM Delay rev. 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944#Reset_Complications),
 [RI register addressing rev. 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302#Memory_addressing)
 and the [pinned ares register handling](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/rdram.cpp).
+
+After the Delay broadcast, aligned uncached CPU words can configure the
+4 MiB profile's two 2 MiB chips. The broadcast register aperture writes
+DeviceId, digital Mode fields and RefRow to both chips. A directed
+register access selects a matching enabled chip or the first disabled
+chip in the SIN/SOUT chain. The 2 MiB geometry ignores the low bit of
+the selected ID. Directed reads expose a responding enabled chip. Mode
+readback follows ares for current-control field inversion, including CE.
+SkipValue reads zero as documented. Writes to a missing chip have
+no effect and an absent or disabled chip supplies zeros on these reads.
+The first unicast write can remap the first disabled chip, and enabling
+that chip exposes the next disabled chip to directed programming.
+
+These three chip registers occupy odd words. MI_MODE command bits 12
+and 13 clear and set Upper, with set taking precedence. MI_MODE read
+bit 9 reports the flag. Without Upper an odd chip word read supplies
+zero. The odd-word stores reach the selected chip without setting Upper,
+as used in pinned libdragon and implemented in pinned ares. The RDRAM
+hardware description warns about odd-word lane loss and about readback
+before calibration. Early digital readback follows the boot program and
+comparator behavior. Uncached ordinary RAM accesses with Upper, other
+device register operations, combining MI Repeat with these chip registers, per-chip
+current programming, live addressing changes for RDRAM data, physical
+refresh and analog calibration remain outside the covered slice. The
+[pinned libdragon sequence](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/rdram.c#L328-L388),
+[chip registers and chain selection](https://n64brew.dev/wiki/RDRAM?oldid=5944),
+[RI address mapping](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302),
+and the [pinned ares comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/rdram.cpp#L52-L180)
+give the selected digital behavior.
 
 The cartridge profile includes separate 4 KiB SP DMEM and IMEM banks.
 Uncached aligned CPU word fetches, loads and stores use the same local bytes
@@ -1263,9 +1294,8 @@ with zero padding before duplication. Other MMIO, including PI domain
 register stores, leaves Repeat armed. The reference stops before
 unsupported RAM reads, nonzero starting lanes, row crossings, merge
 stores, and cached data or cache writeback operations while armed.
-The store uses the existing guest instruction boundary. EBus and Upper
-modes, DP acknowledgment, physical burst timing and other RDRAM register
-transactions remain open. See [MI bus modes rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
+The store uses the existing guest instruction boundary. EBus mode, DP
+acknowledgment and physical burst timing remain open. See [MI bus modes rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
 and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/bus.hpp).
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
@@ -1287,7 +1317,7 @@ each) and VCE (one byte). The divider fields follow with the high result
 marker plus a zero byte precedes the programmed addresses and the visible
 address/length registers. The programmed and visible SP addresses are BE
 u16, and RDRAM addresses and the visible length are BE u32. A flag records
-whether a beat is active and precedes direction, ticks to the next beat
+whether a transfer is active and precedes direction, ticks to the next beat
 (one byte each), and the row length field (BE u32). Another flag indicates
 a queued request and precedes its direction and address/length registers.
 The fingerprint omits the entire extension at reset.
@@ -1303,13 +1333,16 @@ current buffer's fetched and published byte counts (BE u32 each), the start
 retirement coordinate and the cumulative deadline in half CPU ticks
 (BE u64 each). Direction 5 appends its current open-bus latch (BE u16).
 The MI mask
-and packed Repeat flag and count follow, one byte each. Cause.IP2 is
-derived from the stored PI, SI and AI flags and the MI mask.
+and packed Repeat flag and count follow, one byte each. When Upper is
+set, the bytes `MIUP` and a zero follow. Cause.IP2 is derived from the
+stored PI, SI and AI flags and the MI mask.
 The RI registers follow as individual bytes in MODE, CONFIG, SELECT
 order. The next RI byte is the applied current source. Values 0–63
 represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.
 The shared broadcast Delay follows as a big-endian u32, with zero
-representing the initial unprogrammed phase. The cartridge fingerprint
+representing the initial unprogrammed phase. If chip registers differ
+from reset, the `RICH` marker and a zero precede the DeviceId, Mode and
+RefRow in chain order as BE u32 values. The cartridge fingerprint then
 appends the SI, EEPROM and Controller Pak fields described below, followed
 by the cartridge AI fields and then the parallel save
 board type (0 absent, 1 single-window SRAM, 2 FlashRAM, 3 banked SRAM,
