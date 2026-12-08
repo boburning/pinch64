@@ -1315,7 +1315,7 @@ impl Machine {
     }
 
     fn read_empty_pi_save_window(&self, physical: PhysicalAddress) -> Option<u32> {
-        if !(0x0800_0000..=0x0fff_ffff).contains(&physical.0)
+        if !crate::pi::Pi::is_save_address(physical.0)
             || self.cartridge_save.is_some()
             || !self.pi.as_ref().is_some_and(crate::pi::Pi::dma_idle)
         {

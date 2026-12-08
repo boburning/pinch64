@@ -12,6 +12,7 @@ use std::ops::Range;
 const DOMAIN_FIELD_MASKS: [u8; 4] = [0xff, 0xff, 0xf, 0x3];
 const BUFFER_BYTES: u32 = 128;
 const SRAM_BASE: u32 = 0x0800_0000;
+const SAVE_WINDOW_END: u32 = 0x1000_0000;
 const SRAM_BANK_STRIDE: usize = 0x40000;
 
 fn sram_range(cart: u32, length: usize, capacity: usize) -> Option<Range<usize>> {
@@ -89,6 +90,7 @@ enum DmaKind {
     RdramToSram = 2,
     FlashToRdram = 3,
     RdramToFlash = 4,
+    OpenBusToRdram = 5,
 }
 
 #[derive(Clone, Copy)]
@@ -98,6 +100,7 @@ struct Dma {
     buffer: DmaBuffer,
     start: GuestTime,
     half_ticks: u64,
+    open_bus_latch: u16,
 }
 
 impl Dma {
@@ -167,6 +170,10 @@ impl Pi {
         self.interrupt
     }
 
+    pub(crate) fn is_save_address(address: u32) -> bool {
+        (SRAM_BASE..SAVE_WINDOW_END).contains(&address)
+    }
+
     pub(crate) fn dma_idle(&self) -> bool {
         self.pending.is_none()
     }
@@ -234,6 +241,7 @@ impl Pi {
                     (_, Some(ParallelSave::Flash(_))) if Flash::offset(self.cart).is_some() => {
                         DmaKind::FlashToRdram
                     }
+                    (0x0c, None) if Self::is_save_address(self.cart) => DmaKind::OpenBusToRdram,
                     _ => DmaKind::RomToRdram,
                 };
                 let valid_cartridge_range = match (kind, save) {
@@ -254,10 +262,13 @@ impl Pi {
                     (DmaKind::RdramToFlash, Some(ParallelSave::Flash(flash))) => {
                         flash.can_write_dma(self.cart, length as usize)
                     }
+                    (DmaKind::OpenBusToRdram, None) => {
+                        self.cart + length.next_multiple_of(2) <= SAVE_WINDOW_END
+                    }
                     _ => unreachable!("PI transfer retains its selected save device"),
                 };
                 let aligned_save = self.dram.is_multiple_of(8) && length.is_multiple_of(2);
-                if (kind != DmaKind::RomToRdram && !aligned_save)
+                if (!matches!(kind, DmaKind::RomToRdram | DmaKind::OpenBusToRdram) && !aligned_save)
                     || self.dram as usize >= ram_bytes
                     || buffer.destination_end(self.dram, length) as usize > ram_bytes
                     || !valid_cartridge_range
@@ -270,6 +281,7 @@ impl Pi {
                     buffer,
                     start: time,
                     half_ticks: 0,
+                    open_bus_latch: self.cart as u16,
                 };
                 transfer.schedule_buffer(self.cart, &self.domains, true);
                 self.pending = Some(transfer);
@@ -333,6 +345,25 @@ impl Pi {
             (DmaKind::RdramToFlash, Some(ParallelSave::Flash(flash))) => {
                 flash.write_dma(self.cart, ram_bytes);
             }
+            (DmaKind::OpenBusToRdram, None) => {
+                let page_mask = (1 << (self.domains[6] + 2)) - 1;
+                let latched_address = |address: u32| {
+                    let page_start = address & !page_mask;
+                    if page_start >= self.cart {
+                        page_start as u16
+                    } else {
+                        transfer.open_bus_latch
+                    }
+                };
+                for (index, halfword) in ram_bytes.chunks_mut(2).enumerate() {
+                    let address = self.cart + index as u32 * 2;
+                    let bytes = latched_address(address).to_be_bytes();
+                    halfword.copy_from_slice(&bytes[..halfword.len()]);
+                }
+                // The PI can fetch halfwords that its RDRAM buffer discards.
+                let last_fetched = self.cart + transfer.buffer.fetched - 2;
+                transfer.open_bus_latch = latched_address(last_fetched);
+            }
             _ => unreachable!("pending PI transfer retains its selected cartridge device"),
         }
         let capacity = next_buffer_capacity(self.dram);
@@ -374,8 +405,47 @@ impl Pi {
                 hash.update(transfer.buffer.published.to_be_bytes());
                 hash.update(transfer.start.retired().to_be_bytes());
                 hash.update(transfer.half_ticks.to_be_bytes());
+                if transfer.kind == DmaKind::OpenBusToRdram {
+                    hash.update(transfer.open_bus_latch.to_be_bytes());
+                }
             }
             None => hash.update([0]),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_open_bus_latch_is_part_of_the_pi_fingerprint() {
+        let transfer = Dma {
+            kind: DmaKind::OpenBusToRdram,
+            remaining: 10,
+            buffer: DmaBuffer::plan(10, 0x800, BUFFER_BYTES, false),
+            start: GuestTime::from_retired(10),
+            half_ticks: 150,
+            open_bus_latch: 0x1300,
+        };
+        let original = Pi {
+            pending: Some(transfer),
+            dram: 0x800,
+            cart: 0x0800_1302,
+            ..Pi::default()
+        };
+        let changed = Pi {
+            pending: Some(Dma {
+                open_bus_latch: 0x12fe,
+                ..transfer
+            }),
+            ..original
+        };
+
+        let mut original_hash = Sha256::new();
+        let mut changed_hash = Sha256::new();
+        original.hash_state(&mut original_hash);
+        changed.hash_state(&mut changed_hash);
+        assert_ne!(original_hash.finalize(), changed_hash.finalize());
     }
 }
