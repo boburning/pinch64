@@ -1768,7 +1768,10 @@ is 48,681,818 Hz for direct test programs and authenticated NTSC entry, and
 `AI_DACRATE + 1` video clocks. The ceiling conversion to nominal CPU ticks
 uses the cumulative frame count across contiguous buffers. The nominal
 retirement order reads AI samples after SI and before PI completion on a
-shared tick. Real RCP arbitration and DAC clock pins remain outside the model.
+shared tick. The cartridge AI guest test compares publication on the
+sampling tick with publication one retirement earlier, including replay
+while both transfers are pending. Real RCP arbitration and DAC clock pins
+remain outside the model.
 If a DMA ends at an 8 KiB boundary, the delayed carry adds 8 KiB to the
 next physical buffer address. Nonempty transfers must fit installed RDRAM
 after the carry. The profile covers transfers with stable configuration and
