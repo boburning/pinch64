@@ -659,22 +659,24 @@ diagnostic fingerprint uses the kernel field order with the distinct
 `pinch64/bootstrap-test-state/v2` tag and the ROM bytes appended in
 address order.
 
-### NTSC cartridge IPL3 handoff
+### Cartridge IPL3 handoff
 
-The cartridge core can implement the cold NTSC CIC-6102 IPL2 handoff
-directly. It verifies the six-byte IPL2 checksum over normalized ROM
-bytes `0x40` through `0xfff` with seed `0x3f` before constructing a
-machine. A mismatch returns the computed checksum and starts no code.
+The cartridge core implements the cold IPL2 handoff for NTSC CIC-6102
+and PAL CIC-7101. Each explicit entry verifies the shared six-byte
+IPL2 checksum over normalized ROM bytes `0x40` through `0xfff` with seed
+`0x3f` before constructing a machine. A mismatch returns the computed
+checksum and starts no code.
 
 A matching cartridge contributes the PI Domain 1 timing fields from its
 header. The core copies the authenticated IPL3 bytes to SP DMEM at offset
 `0x40` and starts CPU execution at `0xFFFFFFFFA4000040`. Status starts
 with CU0, CU1 and FR enabled and Config selects cacheable KSEG0. The
-boot arguments specify a cartridge, NTSC, cold reset, seed 0x3f and the
-PIF version flag. The CPU stack pointer starts at `0xFFFFFFFFA4001FF0`. Guest retirement
-time starts at this handoff. Unspecified volatile GPRs have deterministic
-zero initial values in this profile. DMEM below offset 0x40 and the
-initial IMEM contents are zero in the reference handoff.
+boot arguments specify a cartridge, cold reset, seed 0x3f and the PIF
+version flag. The NTSC entry supplies television type 1 and the PAL
+entry supplies type 0. The CPU stack pointer starts at
+`0xFFFFFFFFA4001FF0` and guest retirement time starts at this handoff.
+Unspecified volatile GPRs, DMEM below offset 0x40 and initial IMEM start
+at zero in this profile.
 
 The handoff shares the existing cartridge CPU, memory, PI and snapshot
 state. The libdragon fixture reads the cold RI selector, programs AutoCC,

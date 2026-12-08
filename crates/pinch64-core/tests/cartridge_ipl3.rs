@@ -81,6 +81,10 @@ fn a_modified_ipl3_is_rejected_even_when_the_cartridge_header_is_valid() {
         Machine::start_ntsc_6102_ipl3(cartridge),
         Err(Ipl3BootError::ChecksumMismatch { actual }) if actual == checksum
     ));
+    assert!(matches!(
+        Machine::start_pal_7101_ipl3(CartridgeImage::from_bytes(bytes.clone()).unwrap()),
+        Err(Ipl3BootError::ChecksumMismatch { actual }) if actual == checksum
+    ));
 
     let direct = Machine::load_cartridge_test_program(
         CartridgeImage::from_bytes(bytes).unwrap(),
@@ -89,4 +93,55 @@ fn a_modified_ipl3_is_rejected_even_when_the_cartridge_header_is_valid() {
     .unwrap();
     assert_eq!(direct.observe_cpu().register(22), Some(0));
     assert_eq!(direct.observe_word(PhysicalAddress(0)), Some(0));
+}
+
+#[test]
+fn pal_cic_7101_authenticates_the_shared_ipl3_and_hands_off_pal_television_type() {
+    for unit in [1, 2, 4] {
+        let mut bytes = LIBDRAGON.to_vec();
+        bytes[0x3e] = b'P'; // Europe cartridge header, outside the IPL2 checksum.
+        for chunk in bytes.chunks_exact_mut(unit) {
+            chunk.reverse();
+        }
+        let mut pal =
+            Machine::start_pal_7101_ipl3(CartridgeImage::from_bytes(bytes.clone()).unwrap())
+                .unwrap();
+        let mut ntsc =
+            Machine::start_ntsc_6102_ipl3(CartridgeImage::from_bytes(bytes).unwrap()).unwrap();
+        let cpu = pal.observe_cpu();
+        assert_eq!(cpu.pc, IPL3_ENTRY);
+        assert_eq!(cpu.time.retired(), 0);
+        assert_eq!(cpu.register(20), Some(0), "PAL television flag");
+        assert_eq!(ntsc.observe_cpu().register(20), Some(1));
+        for (register, expected) in [
+            (19, 0),
+            (21, 0),
+            (22, 0x3f),
+            (23, 1),
+            (29, 0xffff_ffff_a400_1ff0),
+        ] {
+            assert_eq!(cpu.register(register), Some(expected), "r{register}");
+        }
+        let initial = pal.snapshot();
+        let limit = RunRequest {
+            stop_at: None,
+            instruction_budget: 4000,
+            event_at: None,
+        };
+        let result = pal.run(limit);
+        assert_eq!(result, ntsc.run(limit));
+        assert_eq!(
+            result.exit,
+            pinch64_core::ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a404_0018),
+                access: Access::Load,
+            }
+        );
+        assert_eq!(result.retired, 2404);
+        assert_eq!(pal.observe_cpu().pc, VirtualAddress(0xffff_ffff_a400_03b0));
+        let terminal = pal.state_digest();
+        pal.restore(&initial);
+        assert_eq!(pal.run(limit), result);
+        assert_eq!(pal.state_digest(), terminal);
+    }
 }
