@@ -325,6 +325,102 @@ fn first_fetch_miss_selects_an_executable_refill_vector() {
 }
 
 #[test]
+fn split_page_delay_slot_fetch_retries_the_branch_after_an_invalid_half_is_repaired() {
+    // The pinned nemu64-test TLB cross_page_exec.rs BEQ probes use
+    // noncontiguous uncached pages and expect contributions from both
+    // the first instruction after the virtual boundary and the target.
+    // NEC U10504EJ7V0UM00 §§6.3.7 and 6.4.8 define invalid fetch
+    // entry and Chapter 16 defines the ERET restart.
+    for (base, status) in [(0x0040_2000u64, 0), (0xc000_00ab_c0ea_0000, 0x80)] {
+        for (odd, invalid) in [(0xd6, false), (0xd4, true)] {
+            let branch = base + 0xffc;
+            let slot = base + 0x1000;
+            let mut program = Vec::new();
+            mtc0(&mut program, 12, status);
+            mtc0(&mut program, 2, 0x56); // even PFN 1, uncached, dirty, valid
+            mtc0(&mut program, 3, odd); // odd PFN 3 with V set or clear
+            program.extend([
+                0x3c0f_a000, // lui t7, $a000
+                0xdde8_10f0, // ld t0, $10f0(t7), the virtual pair base
+                0x40a8_5000, // dmtc0 t0, EntryHi
+                0,
+                0,
+                0x4200_0002, // tlbwi
+                0x6504_0ffc, // daddiu a0, t0, $ffc
+                0x0080_0008, // jr a0
+                0,
+            ]);
+            program.resize(0xf0 / 4, 0);
+            program.extend([(base >> 32) as u32, base as u32]);
+            program.resize(0xffc / 4, 0);
+            program.extend([
+                0x1000_0001, // physical $1ffc, beq zero, zero, +1
+                0x0000_000d, // physical $2000 decoy, break
+            ]);
+            program.resize(0x2000 / 4, 0);
+            program.extend([
+                0x2442_0100, // physical $3000, addiu v0, v0, $100
+                0x2442_0200, // physical $3004, addiu v0, v0, $200
+            ]);
+            let mut general = READ_COP0.to_vec();
+            general[2] = 0x402a_7000; // dmfc0 t2, full EPC
+            // EntryLo is undefined on TLB Invalid. Stage both halves.
+            mtc0(&mut general, 2, 0x56);
+            mtc0(&mut general, 3, 0xd6);
+            general.extend([0, 0, 0x4200_0002, 0, 0, 0x4200_0018]); // tlbwi, eret
+            let mut machine = load(&program, &[], &general);
+            assert_eq!(
+                run(&mut machine, Some(slot), 32),
+                RunReport {
+                    exit: ExecutionExit::ReachedPc,
+                    retired: 19,
+                }
+            );
+            let pending = machine.observe_cpu().delay_slot.unwrap();
+            assert_eq!(pending.branch_pc, VirtualAddress(branch));
+            assert_eq!(pending.resume_pc, VirtualAddress(slot + 4));
+            let snapshot = machine.snapshot();
+            let mut replay = Machine::new(VirtualAddress(0));
+            replay.restore(&snapshot);
+            for candidate in [&mut machine, &mut replay] {
+                let to_target = if invalid {
+                    assert_eq!(
+                        run(candidate, None, 1),
+                        delivered(slot, Access::Fetch, TlbFault::Invalid, 0)
+                    );
+                    assert_eq!(candidate.observe_cpu().pc, VirtualAddress(GENERAL));
+                    assert_eq!(candidate.observe_cpu().delay_slot, None);
+                    assert_eq!(candidate.observe_cpu().register(2), Some(0));
+                    assert_eq!(
+                        &observe_handler(candidate)[..5],
+                        &[
+                            slot,
+                            0xffff_ffff_8000_0008,
+                            branch,
+                            u64::from(status | 2),
+                            base
+                        ]
+                    );
+                    15 // repair and ERET, then the branch, slot and target
+                } else {
+                    2 // slot and target
+                };
+                assert_eq!(
+                    run(candidate, Some(slot + 8), to_target),
+                    RunReport {
+                        exit: ExecutionExit::ReachedPc,
+                        retired: to_target,
+                    }
+                );
+                assert_eq!(candidate.observe_cpu().register(2), Some(0x300));
+                assert_eq!(candidate.observe_cpu().delay_slot, None);
+            }
+            assert_eq!(machine.state_digest(), replay.state_digest());
+        }
+    }
+}
+
+#[test]
 fn refill_installs_the_page_pair_and_eret_retries_the_load_after_restore() {
     let mut program = vec![
         0x3c0f_a000, // lui t7, $a000 (PTE base fixture lives at physical $600)

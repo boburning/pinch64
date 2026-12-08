@@ -741,6 +741,15 @@ The faulting instruction leaves the GPRs and RAM unchanged and does not
 retire. `TlbFaultDelivered` returns before the first handler
 instruction, with the same EPC/BD rules as other exceptions. A guest can
 write the missing entry in the refill handler and retry via ERET.
+An instruction fetch in a branch delay slot uses the translation of
+the slot's own virtual page. The odd half of a pair can use a
+noncontiguous physical frame even when the branch is the last word of
+the even half. If the odd half is invalid, the slot fetch sets
+Cause.BD and records the branch in EPC. The general handler can repair
+the pair and ERET reexecutes the branch before fetching the slot again.
+The [pinned VR4300 split-page probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/cross_page_exec.rs)
+cover the successful fetch in both address widths. NEC §§6.3.7 and
+6.4.8 and the ERET instruction description specify the fault and restart.
 Status.KX enables the 64-bit kernel map. The existing TLB covers xkuseg,
 xksseg, xkseg and the compatible mapped segments. XKPHYS bypasses the TLB
 and uses the low 32 bits as the physical address. Its cache attribute 2
