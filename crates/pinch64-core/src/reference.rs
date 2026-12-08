@@ -339,9 +339,14 @@ impl Machine {
                     return Err(unsupported);
                 }
                 match rt {
-                    0 | 0x10 => {
+                    0 => {
+                        self.icache
+                            .get_or_insert_with(Box::default)
+                            .write_indexed_tag(address, physical.0 >> 12, false);
+                    }
+                    0x10 => {
                         if let Some(cache) = &mut self.icache {
-                            cache.invalidate(address, physical, rt == 0);
+                            cache.hit_invalidate(address, physical);
                         }
                     }
                     1 => {
