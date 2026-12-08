@@ -118,15 +118,25 @@ fn compare_predicates_order_raw_values_and_report_masked_invalid() {
             // Seed FS, condition, a stale Overflow cause, sticky Inexact and RM=1.
             let words = compare_program(word, 0x0180_4005);
             let mut machine = load(&words, operands);
+            let before = words.len() as u64 - 2;
+            assert_eq!(run(&mut machine, None, before).retired, before);
+            let mut mixed = Machine::new(VirtualAddress(0));
+            mixed.restore(&machine.snapshot());
             let end = VirtualAddress(ENTRY + 4 * words.len() as u64);
+            let result = mixed.run_integer_ir(RunRequest {
+                stop_at: Some(end),
+                instruction_budget: 2,
+                event_at: None,
+            });
+            assert_eq!(result.run, run(&mut machine, Some(end), 2));
             assert_eq!(
-                run(&mut machine, Some(end), words.len() as u64),
+                result.run,
                 RunReport {
                     exit: ExecutionExit::ReachedPc,
-                    retired: words.len() as u64
-                },
-                "word {word:08x}, operands {operands:016x?}"
+                    retired: 2
+                }
             );
+            assert_eq!(mixed.state_digest(), machine.state_digest());
             let mut expected = 0x0100_0005;
             if truth & (1 << predicate) != 0 {
                 expected |= CONDITION;
@@ -135,10 +145,11 @@ fn compare_predicates_order_raw_values_and_report_masked_invalid() {
                 expected |= INVALID_CAUSE_AND_FLAG;
             }
             assert_eq!(
-                machine.observe_cpu().register(5),
+                mixed.observe_cpu().register(5),
                 Some(u64::from(expected)),
                 "word {word:08x}, operands {operands:016x?}"
             );
+            assert_eq!(result.ir_retired, 2, "word {word:08x}");
         }
     }
 }
@@ -149,28 +160,56 @@ fn enabled_invalid_compare_preserves_condition_and_delivers_precise_fpe() {
         (0x4602_0031, [0x7fc0_0001, 1]),
         (0x4622_0031, [1, 0x7ff8_0000_0000_0001]),
     ] {
-        for condition in [0, CONDITION] {
-            let words = compare_program(compare, condition | 0x0100_4805);
+        for (condition, slot) in [(0, false), (CONDITION, false), (0, true), (CONDITION, true)] {
+            let mut words = compare_program(compare, condition | 0x0100_4805);
+            let before = words.len() - 2;
+            if slot {
+                words[before - 1] = 0x1000_0001; // beq zero, zero, +1
+            }
             let mut machine = load(&words, operands);
-            let before = words.len() as u64 - 2;
-            assert_eq!(run(&mut machine, None, before).retired, before);
-            let cpu_before = machine.observe_cpu();
             assert_eq!(
-                run(&mut machine, None, 1),
+                run(&mut machine, None, before as u64).retired,
+                before as u64
+            );
+            let cpu_before = machine.observe_cpu();
+            assert_eq!(cpu_before.delay_slot.is_some(), slot);
+            let mut mixed = Machine::new(VirtualAddress(0));
+            mixed.restore(&machine.snapshot());
+            let report = mixed.run_integer_ir(RunRequest {
+                stop_at: None,
+                instruction_budget: 1,
+                event_at: None,
+            });
+            assert_eq!(report.run, run(&mut machine, None, 1));
+            assert_eq!(
+                report.run,
                 RunReport {
                     exit: ExecutionExit::FloatingPointExceptionDelivered,
-                    retired: 0
+                    retired: 0,
                 }
             );
-            let cpu = machine.observe_cpu();
+            assert_eq!(report.ir_retired, 0);
+            assert_eq!(mixed.state_digest(), machine.state_digest());
+            let cpu = mixed.observe_cpu();
             assert_eq!(cpu.pc, VECTOR);
             assert_eq!(cpu.time, cpu_before.time);
+            assert_eq!(cpu.delay_slot, None);
             assert_eq!(cpu.registers(), cpu_before.registers());
-            assert_eq!(run(&mut machine, None, 3).retired, 3);
-            let cpu = machine.observe_cpu();
+            let inspected = mixed.run_integer_ir(RunRequest {
+                stop_at: None,
+                instruction_budget: 3,
+                event_at: None,
+            });
+            assert_eq!(inspected.run, run(&mut machine, None, 3));
+            assert_eq!(inspected.run.retired, 3);
+            assert_eq!(mixed.state_digest(), machine.state_digest());
+            let cpu = mixed.observe_cpu();
             assert_eq!(cpu.register(5), Some(u64::from(condition | 0x0101_0805)));
-            assert_eq!(cpu.register(6), Some(0x3c));
-            assert_eq!(cpu.register(7), Some(cpu_before.pc.0));
+            assert_eq!(
+                cpu.register(6),
+                Some(if slot { 0xffff_ffff_8000_003c } else { 0x3c })
+            );
+            assert_eq!(cpu.register(7), Some(cpu_before.pc.0 - 4 * u64::from(slot)));
         }
     }
 }
@@ -216,18 +255,29 @@ fn compare_condition_drives_a_guest_branch_with_its_delay_slot() {
         0,
     ]);
     let mut machine = load(&words, [0x8000_0000, 0]);
+    assert_eq!(run(&mut machine, None, 12).retired, 12);
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&machine.snapshot());
     let stop = VirtualAddress(ENTRY + 4 * words.len() as u64);
+    let result = mixed.run_integer_ir(RunRequest {
+        stop_at: Some(stop),
+        instruction_budget: 6,
+        event_at: None,
+    });
+    assert_eq!(result.run, run(&mut machine, Some(stop), 6));
     assert_eq!(
-        run(&mut machine, Some(stop), words.len() as u64),
+        result.run,
         RunReport {
             exit: ExecutionExit::ReachedPc,
-            retired: words.len() as u64 - 1
+            retired: 5,
         }
     );
-    let cpu = machine.observe_cpu();
+    let cpu = mixed.observe_cpu();
     assert_eq!(cpu.register(5), Some(u64::from(CONDITION)));
     assert_eq!(cpu.register(6), Some(0));
     assert_eq!(cpu.register(7), Some(1));
+    assert_eq!(mixed.state_digest(), machine.state_digest());
+    assert_eq!(result.ir_retired, result.run.retired);
 }
 
 #[test]
@@ -256,14 +306,24 @@ fn fr_clear_double_compare_covers_even_names_and_stops_before_odd_names() {
             Some(u64::from(CONDITION))
         );
         let digest = machine.state_digest();
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let result = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(result.run, run(&mut machine, None, 1));
         assert_eq!(
-            run(&mut machine, None, 1),
+            result.run,
             RunReport {
                 exit: ExecutionExit::UnsupportedInstruction { word },
                 retired: 0
             }
         );
+        assert_eq!(result.ir_retired, 0);
         assert_eq!(machine.state_digest(), digest);
+        assert_eq!(mixed.state_digest(), digest);
     }
 }
 

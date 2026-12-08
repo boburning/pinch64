@@ -2,7 +2,7 @@
 
 use crate::cartridge::{CartridgeImage, ParallelSave};
 use crate::cop0::{Cop0, Cop0Move, OperatingMode};
-use crate::cop1::{Cop1, Cop1Binary, Cop1Transfer, Cop1TransferKind};
+use crate::cop1::{Cop1, Cop1Binary, Cop1Condition, Cop1Transfer, Cop1TransferKind};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
 use crate::integer_ir::HiLoOperation;
@@ -183,6 +183,10 @@ impl Machine {
                         .full_fpr_width();
                     Ok(self.execute_cop1_binary(operation, full))
                 }
+                IntegerEffect::Cop1Condition(operation) => self.execute_cop1_condition(
+                    operation,
+                    ExecutionExit::UnsupportedInstruction { word: instruction },
+                ),
                 IntegerEffect::HiLo {
                     operation,
                     destination,
@@ -702,6 +706,46 @@ impl Machine {
         InstructionFlow::Sequential
     }
 
+    fn execute_cop1_condition(
+        &mut self,
+        operation: Cop1Condition,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        match operation {
+            Cop1Condition::Branch {
+                take_when_true,
+                likely,
+                displacement,
+            } => self.conditional_branch(
+                self.cop1.condition() == take_when_true,
+                likely,
+                i64::from(displacement),
+                unsupported,
+            ),
+            Cop1Condition::Compare {
+                fs,
+                ft,
+                single,
+                predicate,
+            } => {
+                let full = self
+                    .cop0
+                    .as_ref()
+                    .expect("COP1 operations require COP0")
+                    .full_fpr_width();
+                // The FR-clear odd double-compare operand behavior is
+                // undefined in the manual and has no pinned hardware case.
+                if !single && !full && (fs | ft) & 1 != 0 {
+                    return Err(unsupported);
+                }
+                if self.cop1.compare(fs, ft, full, single, predicate) {
+                    return Ok(Self::floating_point_exception());
+                }
+                Ok(InstructionFlow::Sequential)
+            }
+        }
+    }
+
     fn cop1_instruction(
         &mut self,
         instruction: u32,
@@ -712,13 +756,11 @@ impl Machine {
         if let Some(operation) = Cop1Binary::decode(instruction) {
             return Ok(self.execute_cop1_binary(operation, full));
         }
+        if let Some(operation) = Cop1Condition::decode(instruction) {
+            return self.execute_cop1_condition(operation, unsupported);
+        }
         let fs = ((instruction >> 11) & 31) as usize;
         match instruction & 0xffe0_07ff {
-            _ if instruction & 0xfffc_0000 == 0x4500_0000 => {
-                let taken = self.cop1.condition() == (rt & 1 != 0);
-                let displacement = i64::from(instruction as i16);
-                return self.conditional_branch(taken, rt & 2 != 0, displacement, unsupported);
-            }
             _ if matches!(instruction & 0xffff_003f, 0x4600_0004 | 0x4620_0004) => {
                 let fd = ((instruction >> 6) & 31) as usize;
                 let single = instruction & 0x0020_0000 == 0;
@@ -729,17 +771,6 @@ impl Machine {
             _ if matches!(instruction & 0xffff_003f, 0x4600_0006 | 0x4620_0006) => {
                 let fd = ((instruction >> 6) & 31) as usize;
                 self.cop1.move_register(fd, fs, full);
-            }
-            _ if matches!(instruction & 0xffe0_07f0, 0x4600_0030 | 0x4620_0030) => {
-                let single = instruction & 0x0020_0000 == 0;
-                // The FR-clear odd double-compare operand behavior is
-                // undefined in the manual and has no pinned hardware case.
-                if !single && !full && (fs | rt) & 1 != 0 {
-                    return Err(unsupported);
-                }
-                if self.cop1.compare(fs, rt, full, single, instruction & 15) {
-                    return Ok(Self::floating_point_exception());
-                }
             }
             _ if matches!(
                 instruction & 0xffff_003f,

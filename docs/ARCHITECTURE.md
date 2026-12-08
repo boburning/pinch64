@@ -2064,6 +2064,8 @@ Both execution paths use the same width, privilege and register rules.
 COP1 ADD, SUB, MUL and DIV at both precisions use the same arithmetic,
 register views, rounding, FCSR effects and precise floating-point exception
 delivery as reference execution. The live CU1 and FR settings govern each use.
+COP1 comparisons update FCSR through the existing predicate path. BC1 reads
+the condition bit at execution and uses the common branch and slot rules.
 
 Each lowered instruction uses the common fetch, retirement and event
 boundaries. The reference decoder runs uncovered words through the same

@@ -132,31 +132,49 @@ fn cop1_condition_branches_only_annul_the_slot_on_false_likely_conditions() {
         let mut machine = load(&program, &[]);
         let before = PRELOAD.len() as u64 + 6;
         assert_eq!(run(&mut machine, None, before).retired, before);
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let branch = mixed.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(branch.run, run(&mut machine, None, 1));
         assert_eq!(
-            run(&mut machine, None, 1),
+            branch.run,
             RunReport {
                 exit: ExecutionExit::BudgetExhausted,
                 retired: 1
             },
             "kind {kind}, condition {condition}"
         );
-        assert_eq!(machine.observe_cpu().delay_slot.is_some(), slot);
-        let snapshot = machine.snapshot();
+        assert_eq!(mixed.observe_cpu().delay_slot.is_some(), slot);
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        let snapshot = mixed.snapshot();
         let stop = VirtualAddress(ENTRY + 4 * (PRELOAD.len() + program.len()) as u64);
+        let expected = run(&mut machine, Some(stop), 3);
+        assert_eq!(
+            expected,
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: 1 + u64::from(slot) + u64::from(!taken)
+            }
+        );
         for _ in 0..2 {
-            assert_eq!(
-                run(&mut machine, Some(stop), 3),
-                RunReport {
-                    exit: ExecutionExit::ReachedPc,
-                    retired: 1 + u64::from(slot) + u64::from(!taken)
-                }
-            );
-            let cpu = machine.observe_cpu();
+            let mut restored = Machine::new(VirtualAddress(0));
+            restored.restore(&snapshot);
+            let result = restored.run_integer_ir(RunRequest {
+                stop_at: Some(stop),
+                instruction_budget: 3,
+                event_at: None,
+            });
+            assert_eq!(result.run, expected);
+            assert_eq!(restored.state_digest(), machine.state_digest());
+            let cpu = restored.observe_cpu();
             assert_eq!(cpu.register(6), Some(u64::from(slot)));
             assert_eq!(cpu.register(7), Some(u64::from(!taken)));
-            machine = Machine::new(VirtualAddress(0));
-            machine.restore(&snapshot);
         }
+        assert_eq!(branch.ir_retired, 1, "kind {kind}, condition {condition}");
     }
     let mut machine = load(
         &[
