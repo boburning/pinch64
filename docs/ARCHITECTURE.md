@@ -292,10 +292,11 @@ Invalid delivers FPE with C and the sticky flags preserved. Each compare
 replaces the prior Cause field.
 
 With FR clear a single compare uses the even alias for fs and the named
-raw register for ft. Double compares use the even aliases. See the
-[pinned VR4300 compare cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/compares.rs),
-the [single FR-clear cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs)
-and the [ares comparison](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-fpu.cpp).
+raw register for ft. Double compares cover even operand names. Odd
+double operands stop before effects in this mode because the NEC
+manual leaves those encodings undefined. See the
+[pinned VR4300 compare cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/compares.rs)
+and the [single FR-clear cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs).
 Compare uses bit ordering and updates the existing FCSR. Host floating
 rounding and flush settings do not affect it.
 

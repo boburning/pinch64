@@ -222,3 +222,40 @@ fn compare_condition_drives_a_guest_branch_with_its_delay_slot() {
     assert_eq!(cpu.register(6), Some(0));
     assert_eq!(cpu.register(7), Some(1));
 }
+
+#[test]
+fn fr_clear_double_compare_covers_even_names_and_stops_before_odd_names() {
+    for word in [0x4622_0832, 0x4623_0032] {
+        // odd fs or odd ft
+        let words = [
+            PREPARE.as_slice(),
+            &[
+                0x44a2_1000, // dmtc1 v0, f2 (full mode)
+                0x3c04_2000, // lui a0, $2000 (CU1, FR clear)
+                0x4084_6000, // mtc0 a0, Status
+                0,
+                0,
+                0x4622_0032, // c.eq.d f0, f2
+                READ_FCSR,
+                word,
+            ],
+        ]
+        .concat();
+        let mut machine = load(&words, [0x3ff0_0000_0000_0000; 2]);
+        let before_odd = words.len() as u64 - 1;
+        assert_eq!(run(&mut machine, None, before_odd).retired, before_odd);
+        assert_eq!(
+            machine.observe_cpu().register(5),
+            Some(u64::from(CONDITION))
+        );
+        let digest = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word },
+                retired: 0
+            }
+        );
+        assert_eq!(machine.state_digest(), digest);
+    }
+}
