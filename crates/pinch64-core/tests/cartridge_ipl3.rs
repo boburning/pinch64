@@ -79,17 +79,32 @@ fn authenticated_ipl3_profiles_pick_up_eeprom_from_each_image_byte_order() {
 
 #[test]
 fn authentic_cartridge_guest_reads_committed_sram_after_cold_restart() {
+    check_sram_cold_restart(0x30, 32 * 1024, 0x0800, 0);
+}
+
+#[test]
+fn authentic_cartridge_guest_reads_third_sram_bank_after_cold_restart() {
+    check_sram_cold_restart(0x40, 96 * 1024, 0x0808, 64 * 1024);
+}
+
+#[test]
+fn authentic_cartridge_guest_reads_contiguous_sram_after_cold_restart() {
+    check_sram_cold_restart(0x60, 128 * 1024, 0x0801, 64 * 1024);
+}
+
+fn check_sram_cold_restart(save_code: u8, capacity: usize, pi_address_upper: u32, offset: usize) {
+    const RECORD: [u8; 8] = [0x10, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
     // This compatibility payload first reads the configured SRAM. On a
     // blank board it writes a record. Later boots read the same record.
     let payload = [
-        0x3c08_a460u32, // t0 = PI registers
-        0x3c09_0800,    // t1 = SRAM
-        0x240a_2000,    // t2 = physical buffer
-        0xad0a_0000,    // PI_DRAM_ADDR
-        0xad09_0004,    // PI_CART_ADDR
-        0x240b_0007,    // t3 = 8 bytes minus one
-        0xad0b_000c,    // PI_WR_LEN reads the SRAM record
-        0x8d0c_0010,    // poll PI_STATUS.DMA_BUSY
+        0x3c08_a460u32,                 // t0 = PI registers
+        0x3c09_0000 | pi_address_upper, // t1 = physical PI address of the record
+        0x240a_2000,                    // t2 = physical buffer
+        0xad0a_0000,                    // PI_DRAM_ADDR
+        0xad09_0004,                    // PI_CART_ADDR
+        0x240b_0007,                    // t3 = 8 bytes minus one
+        0xad0b_000c,                    // PI_WR_LEN reads the SRAM record
+        0x8d0c_0010,                    // poll PI_STATUS.DMA_BUSY
         0x318c_0001,
         0x1580_fffd,
         0,
@@ -120,7 +135,7 @@ fn authentic_cartridge_guest_reads_committed_sram_after_cold_restart() {
     ];
     let mut rom = LIBDRAGON.to_vec();
     rom[0x10..0x14].copy_from_slice(&(4 * payload.len() as u32).to_be_bytes());
-    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', 0x30]);
+    rom[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', save_code]);
     rom.extend(payload.into_iter().flat_map(u32::to_be_bytes));
     let request = RunRequest {
         stop_at: Some(VirtualAddress(
@@ -133,32 +148,31 @@ fn authentic_cartridge_guest_reads_committed_sram_after_cold_restart() {
     let cartridge = CartridgeImage::from_bytes(rom.clone()).unwrap();
     let mut first = Machine::start_cartridge_ipl3(cartridge).unwrap();
     let first_run = first.run(request);
-    assert_eq!(first_run.exit, ExecutionExit::ReachedPc);
+    assert_eq!(first_run.exit, ExecutionExit::ReachedPc, "{first_run:?}");
     assert_eq!(first.observe_cpu().register(16), Some(u64::MAX));
     assert_eq!(first.observe_cpu().register(17), Some(0xffff_ffff));
-    let committed = first.cartridge_sram().unwrap();
-    assert_eq!(
-        &committed[..8],
-        &[0x10, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]
-    );
-
-    assert!(committed[8..].iter().all(|&byte| byte == 0xff));
+    let committed = first.cartridge_sram_bytes().unwrap();
+    assert_eq!(committed.len(), capacity);
+    let (before, tail) = committed.split_at(offset);
+    let (record, after) = tail.split_at(RECORD.len());
+    assert_eq!(record, RECORD);
+    assert!(before.iter().chain(after).all(|&byte| byte == 0xff));
 
     let cartridge = CartridgeImage::from_bytes(rom).unwrap();
     let mut restarted =
-        Machine::start_cartridge_ipl3_with_save(cartridge, Box::new(*committed)).unwrap();
+        Machine::start_cartridge_ipl3_with_save(cartridge, committed.into()).unwrap();
     assert_eq!(restarted.observe_cpu().pc, IPL3_ENTRY);
     assert_eq!(restarted.observe_cpu().time.retired(), 0);
     let restart = restarted.run(request);
-    assert_eq!(restart.exit, ExecutionExit::ReachedPc);
+    assert_eq!(restart.exit, ExecutionExit::ReachedPc, "{restart:?}");
     assert!(restart.retired < first_run.retired);
     assert_eq!(restarted.observe_cpu().register(16), Some(0x1023_4567));
     assert_eq!(restarted.observe_cpu().register(17), Some(0x89ab_cdef));
     assert_eq!(
         restarted.observe_bytes(PhysicalAddress(0x2000), 8),
-        Some(&committed[..8])
+        Some(RECORD.as_slice())
     );
-    assert_eq!(restarted.cartridge_sram(), Some(committed));
+    assert_eq!(restarted.cartridge_sram_bytes(), Some(committed));
 }
 
 #[test]
