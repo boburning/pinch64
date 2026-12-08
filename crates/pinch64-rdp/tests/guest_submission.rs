@@ -20,7 +20,15 @@ use pinch64_core::{
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
 const LIST: u32 = 0x0000_1000;
 
-/// A cartridge test program that sets DPC_START to `LIST` and DPC_END to `end`.
+/// Guest-visible DP state that the program reads back after submitting.
+struct Readback {
+    current: u32,
+    status: u32,
+    mi_interrupt: u32,
+}
+
+/// A cartridge test program that sets DPC_START to `LIST` and DPC_END to `end`,
+/// then loads DPC_CURRENT into t2, DPC_STATUS into t3 and MI_INTR into t5.
 fn submitting_machine(end: u32) -> (Machine, u64) {
     let words = [
         0x3c08_a410,                   // lui t0, 0xa410 (DPC registers)
@@ -30,6 +38,10 @@ fn submitting_machine(end: u32) -> (Machine, u64) {
         0x3c09_0000 | end >> 16,       // lui t1, end >> 16
         0x3529_0000 | (end & 0xffff),  // ori t1, t1, end
         0xad09_0004,                   // sw t1, DPC_END
+        0x8d0a_0008,                   // lw t2, DPC_CURRENT
+        0x8d0b_000c,                   // lw t3, DPC_STATUS
+        0x3c0c_a430,                   // lui t4, 0xa430 (MI registers)
+        0x8d8d_0008,                   // lw t5, MI_INTR
     ];
     let mut image = vec![0; 0x1000];
     image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
@@ -49,8 +61,8 @@ fn seed(machine: &mut Machine, words: &[u32]) {
     }
 }
 
-/// Runs the program and returns the commands it submitted.
-fn run_and_capture(words: &[u32]) -> Vec<RdpCommand> {
+/// Runs the program and returns the commands it submitted and its readback.
+fn run_and_capture(words: &[u32]) -> (Vec<RdpCommand>, Readback) {
     let end = LIST + (words.len() as u32) * 4;
     let (mut machine, budget) = submitting_machine(end);
     seed(&mut machine, words);
@@ -65,7 +77,22 @@ fn run_and_capture(words: &[u32]) -> Vec<RdpCommand> {
         .take_rdp_commands()
         .expect("cartridge profile has a DPC");
     assert!(!capture.incomplete);
-    capture.commands
+    let cpu = machine.observe_cpu();
+    let register = |index| cpu.register(index).unwrap() as u32;
+    let readback = Readback {
+        current: register(10),
+        status: register(11),
+        mi_interrupt: register(13),
+    };
+    assert_eq!(
+        readback.current, end,
+        "DPC_CURRENT equals DPC_END after a transfer"
+    );
+    (capture.commands, readback)
+}
+
+fn boxed(commands: &[&[u32]]) -> Vec<RdpCommand> {
+    commands.iter().map(|command| (*command).into()).collect()
 }
 
 #[test]
@@ -75,31 +102,48 @@ fn guest_submitted_fill_renders_the_inclusive_rectangle() {
     const HEIGHT: u32 = 16;
     const EVEN: u16 = 0xf801;
     const ODD: u16 = 0x07c1;
+    const SENTINEL: u16 = 0x5a5a;
     let list = [
         set_color_image(FORMAT_RGBA, SIZE_16, WIDTH, FB),
-        set_scissor(0, 0, px(WIDTH), px(HEIGHT)),
+        // FILL needs the scissor's lower-right x on a multiple of 4 minus 1.
+        set_scissor(0, 0, px(WIDTH - 1), px(HEIGHT)),
         set_other_modes_cycle(CYCLE_FILL),
         set_fill_color(u32::from(EVEN) << 16 | u32::from(ODD)),
         fill_rectangle(px(4), px(2), px(19), px(9)),
         sync_full(),
     ];
     let words: Vec<u32> = list.iter().flatten().copied().collect();
-    let commands = run_and_capture(&words);
-    assert_eq!(commands.len(), list.len());
+    let (commands, readback) = run_and_capture(&words);
+    // The capture is the submitted list, word for word and in order.
+    let submitted: Vec<&[u32]> = list.iter().map(|command| &command[..]).collect();
+    assert_eq!(commands, boxed(&submitted));
+    // SYNC_FULL ended PIPE_BUSY, nothing is pending, and MI shows the DP source.
+    assert_eq!(readback.status, 0);
+    assert_eq!(readback.mi_interrupt, 1 << 5);
 
     let mut rdp = renderer();
+    // The framebuffer plus one guard row above and below starts as a sentinel.
+    let guarded = (FB - WIDTH * 2) as usize;
+    let sentinel: Vec<u8> =
+        std::iter::repeat_n(SENTINEL.to_be_bytes(), (WIDTH * (HEIGHT + 2)) as usize)
+            .flatten()
+            .collect();
+    rdp.rdram().unwrap().write(guarded, &sentinel).unwrap();
     for command in &commands {
         rdp.command(command).expect("well-formed command");
     }
-    for y in 0..HEIGHT {
+    let rdram = rdp.rdram().unwrap();
+    for row in 0..HEIGHT + 2 {
         for x in 0..WIDTH {
+            let y = row as i64 - 1;
             let inside = (4..=19).contains(&x) && (2..=9).contains(&y);
             let expected = match (inside, x % 2) {
-                (false, _) => 0,
+                (false, _) => SENTINEL,
                 (true, 0) => EVEN,
                 (true, _) => ODD,
             };
-            assert_eq!(pixel16(&mut rdp, FB, WIDTH, x, y), expected, "({x}, {y})");
+            let address = guarded + ((row * WIDTH + x) * 2) as usize;
+            assert_eq!(rdram.read_u16(address).unwrap(), expected, "({x}, {y})");
         }
     }
 }
@@ -107,25 +151,24 @@ fn guest_submitted_fill_renders_the_inclusive_rectangle() {
 #[test]
 fn machine_framing_agrees_with_the_renderer_length_table() {
     // One command per opcode, each padded with zero doublewords to the length
-    // pinch64-rdp expects. A zero doubleword frames as a one-doubleword NOP, so
-    // any disagreement adds, drops or merges commands. Both tables come from the
-    // same documentation; this checks agreement, not hardware behavior.
-    let mut words = Vec::new();
-    for opcode in 0..64u8 {
-        words.push(u32::from(opcode) << 24);
-        words.push(0);
-        words.resize(
-            words.len() + (pinch64_rdp::command_doublewords(opcode) - 1) * 2,
-            0,
-        );
+    // pinch64-rdp expects; a zero doubleword frames as a one-doubleword NOP, so
+    // any disagreement adds, drops or merges commands. A second pass sets the
+    // unused command bits 63:62 and nonzero operands, which framing must ignore.
+    // Both tables come from the same documentation: this checks agreement, not
+    // hardware behavior.
+    let mut expected = Vec::new();
+    for high_bits in [0x00, 0xc0] {
+        for opcode in 0..64u8 {
+            let mut command = vec![
+                u32::from(high_bits | opcode) << 24 | 0x00ab_cdef,
+                0x1234_5678,
+            ];
+            command.resize(pinch64_rdp::command_doublewords(opcode) * 2, 0);
+            expected.push(command);
+        }
     }
-    let commands = run_and_capture(&words);
-    let framed: Vec<(u8, usize)> = commands
-        .iter()
-        .map(|command| ((command[0] >> 24) as u8 & 0x3f, command.len() / 2))
-        .collect();
-    let expected: Vec<(u8, usize)> = (0..64u8)
-        .map(|opcode| (opcode, pinch64_rdp::command_doublewords(opcode)))
-        .collect();
-    assert_eq!(framed, expected);
+    let words: Vec<u32> = expected.iter().flatten().copied().collect();
+    let (commands, _) = run_and_capture(&words);
+    let expected: Vec<&[u32]> = expected.iter().map(Vec::as_slice).collect();
+    assert_eq!(commands, boxed(&expected));
 }
