@@ -74,6 +74,7 @@ impl Cop0 {
     const CU2: u32 = 1 << 30;
     const CU3: u32 = 1 << 31;
     const FR: u32 = 1 << 26;
+    const RE: u32 = 1 << 25;
     const INTERRUPT_MASK: u32 = 0xff << 8;
     const SOFTWARE_DIAGNOSTIC_BITS: u32 = 7 << 16; // CH, CE, DE
     const STATUS_RESERVED_BIT_19: u32 = 1 << 19;
@@ -167,6 +168,10 @@ impl Cop0 {
 
     pub(crate) fn full_fpr_width(&self) -> bool {
         self.status & Self::FR != 0
+    }
+
+    pub(crate) fn reverse_endian(&self) -> bool {
+        self.status & Self::RE != 0 && self.operating_mode() == OperatingMode::User
     }
 
     pub(crate) fn set_coprocessor_error(&mut self, coprocessor: u32) {
@@ -286,6 +291,7 @@ impl Cop0 {
                     | Self::CU2
                     | Self::CU3
                     | Self::FR
+                    | Self::RE
                     | Self::IE
                     | Self::EXL
                     | Self::ERL

@@ -1113,7 +1113,9 @@ impl Machine {
         address: VirtualAddress,
     ) -> Result<(u32, Option<InstructionLine>), ExecutionExit> {
         let access = Access::Fetch;
-        let TranslatedAddress { physical, cached } = self.access_address(address, 4, access)?;
+        let mapped = self.access_address(address, 4, access)?;
+        let TranslatedAddress { physical, cached } =
+            self.memory_lane(address, mapped, 4, access)?;
         if !cached {
             return self
                 .read_uncached_word(address, physical, access)
@@ -1529,10 +1531,12 @@ impl Machine {
     ) -> Result<PhysicalAddress, ExecutionExit> {
         // Translation and alignment precede checking LLBit, even for a
         // conditional store that will fail without accessing the cache.
-        let TranslatedAddress { physical, cached } = self.access_address(address, width, access)?;
+        let mapped = self.access_address(address, width, access)?;
         if access == Access::Load || self.cop0.as_ref().is_some_and(|cop0| cop0.ll_bit) {
-            self.check_data_watch(address, physical, access)?;
+            self.check_data_watch(address, mapped.physical, access)?;
         }
+        let TranslatedAddress { physical, cached } =
+            self.memory_lane(address, mapped, width, access)?;
         if !cached || Self::ram_range(self.ram.len(), physical, width).is_none() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
@@ -1573,6 +1577,24 @@ impl Machine {
     ) -> Result<TranslatedAddress, ExecutionExit> {
         let mapped = self.access_address(address, width, access)?;
         self.check_data_watch(address, mapped.physical, access)?;
+        self.memory_lane(address, mapped, width, access)
+    }
+
+    fn memory_lane(
+        &self,
+        address: VirtualAddress,
+        mut mapped: TranslatedAddress,
+        width: usize,
+        access: Access,
+    ) -> Result<TranslatedAddress, ExecutionExit> {
+        if self.cop0.as_ref().is_some_and(Cop0::reverse_endian) {
+            if Self::ram_range(self.ram.len(), mapped.physical, width).is_none() {
+                return Err(ExecutionExit::UnsupportedAddress { address, access });
+            }
+            // Check the original virtual address before steering the physical
+            // byte lanes of the translated 64-bit bus word.
+            mapped.physical.0 ^= 8 - width as u32;
+        }
         Ok(mapped)
     }
 

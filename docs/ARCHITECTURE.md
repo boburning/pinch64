@@ -722,7 +722,20 @@ extended code via ERET.
 
 Status.KSU selects kernel, supervisor or user mode. EXL or ERL gives
 kernel access during a handler. ERET resumes with the resulting effective
-mode after clearing the relevant level. User accesses use the mapped
+mode after clearing the relevant level. Status.RE selects reverse endian
+for user mode. Aligned RDRAM fetch and data paths check the original
+virtual address before translating and steering the physical lane with
+`address XOR (8 - width)`. The existing byte order within each aligned
+value and the underlying cache bytes stay big-endian. This covers word
+fetches, aligned integer and COP1 data, and cached linked transfers.
+Partial word and doubleword instructions steer the original byte lane
+with XOR 7 before applying the existing left or right merge.
+Kernel and supervisor accesses retain normal lanes, including exception
+handler fetches while RE remains set in Status. RE device accesses
+retain a precise unsupported boundary. See NEC §9.3.4 and the
+[pinned VR4300 reverse-endian guest probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/endian_re/mod.rs).
+
+User accesses use the mapped
 low segment. Supervisor also has the mapped `0xFFFFFFFFC0000000` through
 `0xFFFFFFFFDFFFFFFF` segment and, with SX set, `0x4000000000000000`
 through `0x400000FFFFFFFFFF`. UX and SX extend the low virtual segment

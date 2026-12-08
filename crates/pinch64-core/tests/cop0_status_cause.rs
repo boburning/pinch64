@@ -60,7 +60,7 @@ fn status_ignores_upper_word_and_nonwritable_bit_19_at_both_widths() {
     }
 
     let mut rejected = load(
-        &[0x3c08_0200, 0x40a8_6000], // Status.RE remains unqualified
+        &[0x3c08_0800, 0x40a8_6000], // Status.RP remains unqualified
         &[],
         0,
     );
