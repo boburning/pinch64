@@ -1571,3 +1571,103 @@ fn production_ipl3_holds_after_a_cpu_clocked_rsp_submission_without_a_tail() {
     assert_eq!(held.retired + rest.retired, straight.retired);
     assert_eq!(rendered.state_digest(), reference.state_digest());
 }
+
+#[test]
+fn production_ipl3_guest_video_fields_follow_the_destination_clock() {
+    // Libdragon `vi_ntsc_p` and `vi_pal_p` (src/vi.h at e356bf3f): VI_BURST,
+    // V_SYNC, H_SYNC, H_SYNC_LEAP, H_VIDEO, V_VIDEO and V_BURST.
+    const NTSC: [u32; 7] = [
+        0x03e5_2239,
+        0x0000_020d,
+        0x0000_0c15,
+        0x0c15_0c15,
+        0x006c_02ec,
+        0x0025_01ff,
+        0x000e_0204,
+    ];
+    const PAL: [u32; 7] = [
+        0x0404_233a,
+        0x0000_0271,
+        0x0015_0c69,
+        0x0c6f_0c6e,
+        0x0080_0300,
+        0x005f_0239,
+        0x0009_026b,
+    ];
+    // Ceiling conversion from video clocks to nominal CPU ticks.
+    let ticks = |clocks: u64, clock_hz: u64| (clocks * 93_750_000).div_ceil(clock_hz);
+    // (destination, preset, video clock, active-image line, the clocks from
+    // the first line to the first image line, and from there to the next).
+    // NTSC: line 1 uses leap 0xc15, then 3094-clock lines; line 18 starts.
+    // PAL: leap pattern 0b10101 selects 0xc6f on the first field's line 1
+    // and 0xc6e on the second; other lines are 0xc69 + 1 = 3178 clocks.
+    for (destination, preset, clock_hz, line, to_image, field) in [
+        (
+            b'E',
+            NTSC,
+            48_681_818,
+            18,
+            3093 + 16 * 3094,
+            262 * 3094 + 3093,
+        ),
+        (
+            b'P',
+            PAL,
+            49_656_530,
+            47,
+            3183 + 45 * 3178,
+            312 * 3178 + 3182,
+        ),
+    ] {
+        let mut payload = vec![
+            0x0000_000du32, // trap if execution starts at the segment base
+            0x3c08_a440,    // lui t0, $a440 (VI)
+        ];
+        for (value, offset) in preset
+            .into_iter()
+            .zip([0x14, 0x18, 0x1c, 0x20, 0x24, 0x28, 0x2c])
+        {
+            payload.extend([
+                0x3c09_0000 | value >> 16,    // lui t1, upper
+                0x3529_0000 | value & 0xffff, // ori t1, t1, lower
+                0xad09_0000 | offset,         // sw t1, register
+            ]);
+        }
+        payload.extend([
+            0x3409_3002, // ori t1, zero, pixel advance 3 | 16-bit
+            0xad09_0000, // sw t1, VI_CTRL
+        ]);
+        let idle = VirtualAddress(0xffff_ffff_8000_2400 + 4 * payload.len() as u64);
+        payload.extend([0x1000_ffff, 0]); // idle: beq zero, zero, idle
+        let mut rom = production_ipl3_rom(&payload);
+        rom[0x3e] = destination;
+        let image = CartridgeImage::from_bytes(rom).unwrap();
+        let mut machine = Machine::start_cartridge_ipl3(image).unwrap();
+        let report = machine.run(RunRequest {
+            stop_at: Some(idle),
+            instruction_budget: 2_000_000,
+            event_at: None,
+        });
+        assert_eq!(report.exit, ExecutionExit::ReachedPc);
+        // The VI has been blank since the handoff. Its first 0x800-clock
+        // check at or after the VI_CTRL store starts line 1.
+        let activated = machine.observe_cpu().time.retired();
+        let first_line = (1..)
+            .map(|step| step * 0x800)
+            .find(|&clocks| ticks(clocks, clock_hz) >= activated)
+            .unwrap();
+        let image_start = first_line + to_image;
+        for start in [image_start, image_start + field] {
+            let report = machine.run_to_field(u64::MAX).unwrap();
+            assert_eq!(
+                report.exit,
+                ExecutionExit::EventDue {
+                    at: GuestTime::from_retired(ticks(start, clock_hz))
+                },
+                "destination {}",
+                destination as char
+            );
+            assert_eq!(machine.video_registers().unwrap()[4], 2 * line);
+        }
+    }
+}
