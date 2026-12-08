@@ -914,8 +914,8 @@ and [pinned ares region mapping](https://github.com/ares-emulator/ares/blob/99a4
 
 `start_cartridge_ipl3_with_save` uses the same region and authentication
 path. After authentication, it accepts raw committed bytes for a supported
-save type selected by the normalized `ED` header or recognized cartridge
-hardware metadata. The exact capacities are
+save type selected by the normalized `ED` header or the recognized retail
+board. The exact capacities are
 512 bytes or 2 KiB for EEPROM, 32 KiB, 96 KiB or 128 KiB for SRAM,
 and 128 KiB for FlashRAM.
 Wrong sizes and declarations without a supported device fail before a
@@ -1975,14 +1975,18 @@ and ordinary headers keep the generic cartridge path. The explicit
 bytes for the respective devices and take precedence over a different
 header declaration.
 
-The North American revision 0 of Super Mario 64 selects 4-Kibit EEPROM
-when the normalized header carries product code `NSME` and CRC words
-`635a2bff` and `8b022326`. The record uses the
-[pinned Mupen64Plus catalog](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L15217-L15222)
-and the [pinned ares EEPROM capacity](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L722-L726).
-The header record selects hardware. The cold path still authenticates IPL3
-and preserves the whole image identity. The guest SI probe uses the
-redistributable IPL3 fixture with the identifying header fields.
+Retail headers do not declare their save chip. Without an `ED`
+declaration, the three-character game ID at `0x3b` selects the board's
+4-Kibit or 16-Kibit EEPROM, 32-KiB or 96-KiB SRAM, or FlashRAM from the
+retail board table in `save_boards.rs`. Kirby 64 uses its region and
+revision, and five other IDs use the Japanese region code, as in the source.
+Unknown IDs keep the generic path with no save chip.
+The facts come from [pinned ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749)
+under its ISC notice. Every listed FlashRAM board uses the one modeled
+Matsushita device. The header record selects hardware. The cold path still
+authenticates IPL3 and preserves the whole image identity. The guest SI
+probe uses the redistributable IPL3 fixture with the identifying header
+fields of North American Super Mario 64.
 
 Channel 4 supports EEPROM identify, reset identify, block read and block
 write. Blocks are eight bytes. The 4-Kibit device ignores

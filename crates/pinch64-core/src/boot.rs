@@ -1200,16 +1200,36 @@ mod tests {
         assert_eq!(machine.last_controller_sample(), None);
     }
 
+    /// The save sizes on the board a cold IPL3 launch selects for this header.
+    fn selected_save(rom: Vec<u8>) -> (Option<usize>, Option<usize>, bool) {
+        let machine =
+            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+        (
+            machine.cartridge_eeprom_bytes().map(<[u8]>::len),
+            machine.cartridge_sram_bytes().map(<[u8]>::len),
+            machine.cartridge_flashram().is_some(),
+        )
+    }
+
     #[test]
-    fn retail_save_metadata_requires_the_selected_header_fields() {
-        for offset in [0x10, 0x14, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f] {
+    fn retail_save_board_follows_the_game_id_region_and_revision() {
+        // The game ID alone selects the board; checksums, region and
+        // revision do not change it here.
+        for offset in [0x10, 0x14, 0x3e, 0x3f] {
             let mut rom = us_sm64_save_header();
             rom[offset] ^= 1;
-            let machine =
-                Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom.clone()).unwrap())
-                    .unwrap();
-            assert!(
-                machine.cartridge_eeprom_bytes().is_none(),
+            assert_eq!(
+                selected_save(rom),
+                (Some(512), None, false),
+                "offset {offset:x}"
+            );
+        }
+        for offset in [0x3b, 0x3c, 0x3d] {
+            let mut rom = us_sm64_save_header();
+            rom[offset] ^= 1;
+            assert_eq!(
+                selected_save(rom.clone()),
+                (None, None, false),
                 "offset {offset:x}"
             );
             assert!(matches!(
@@ -1220,15 +1240,34 @@ mod tests {
                 Err(Ipl3BootError::SaveNotDeclared)
             ));
         }
+        let with_code = |code: &[u8; 5]| {
+            let mut rom = us_sm64_save_header();
+            rom[0x3b..0x40].copy_from_slice(code);
+            selected_save(rom)
+        };
+        for (code, expected) in [
+            (b"NZSE\0", (None, None, true)),
+            (b"NFZP\0", (None, Some(32 * 1024), false)),
+            (b"CDZJ\0", (None, Some(96 * 1024), false)),
+            (b"NB7E\0", (Some(2048), None, false)),
+            // Region and revision exceptions.
+            (b"NK4J\x01", (None, Some(32 * 1024), false)),
+            (b"NK4J\x02", (Some(2048), None, false)),
+            (b"NK4E\0", (Some(2048), None, false)),
+            (b"ND3J\0", (Some(2048), None, false)),
+            (b"ND3E\0", (None, None, false)),
+            (b"N3HJ\0", (None, Some(32 * 1024), false)),
+            (b"N3HE\0", (None, None, false)),
+            (b"NDKJ\0", (Some(512), None, false)),
+            (b"NDKE\0", (None, None, false)),
+        ] {
+            assert_eq!(with_code(code), expected, "{}", code.escape_ascii());
+        }
+        // A homebrew declaration takes precedence over the retail board.
         let mut rom = us_sm64_save_header();
         rom[0x3c..0x3e].copy_from_slice(b"ED");
         rom[0x3f] = 0x20;
-        let machine =
-            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
-        assert_eq!(
-            machine.cartridge_eeprom_bytes().map(<[u8]>::len),
-            Some(2048)
-        );
+        assert_eq!(selected_save(rom), (Some(2048), None, false));
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub(crate) enum ParallelSave {
     Flash(Box<crate::flash::Flash>),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SaveConfiguration {
     Eeprom(usize),
     Sram(usize),
@@ -143,14 +144,8 @@ impl CartridgeImage {
             };
         }
 
-        // North American Super Mario 64 revision 0, from the pinned
-        // Mupen64Plus record and ares NSM cartridge hardware rule.
-        let header = self.header();
-        let checksums = self.bytes[0x10..0x18].as_chunks::<4>().0;
-        (header.game_code == *b"NSME"
-            && header.version == 0
-            && checksums == [0x635a_2bff_u32.to_be_bytes(), 0x8b02_2326_u32.to_be_bytes()])
-        .then_some(SaveConfiguration::Eeprom(EEPROM_4K_BYTES))
+        let [id @ .., region] = self.header().game_code;
+        crate::save_boards::retail_save(id, region, self.bytes[0x3f])
     }
 
     /// The six-byte checksum IPL2 computes over the canonical IPL3 bootcode
