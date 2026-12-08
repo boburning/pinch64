@@ -492,7 +492,7 @@ fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             std::fs::File::open(dir.unwrap_or(Path::new("."))).and_then(|d| d.sync_all())
         {
             eprintln!(
-                "state saved to {}, but its directory could not be synced: {e}",
+                "state saved to {}, but the directory of the file it names could not be synced: {e}",
                 shown.display()
             );
         }
