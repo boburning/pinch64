@@ -396,19 +396,25 @@ or `status:verification` to an issue sets the matching Project Status, adds the
 issue to the Project if needed, and removes the issue's other `status:*` labels;
 the newest remaining status label wins. Labels on pull requests have no effect.
 The Project owns status. To repeat a request whose label is already present,
-remove and re-add it. Backlog and Done have no labels. The Project's "Item
-closed" automation sets Done when an issue is closed after verification. On
-closure or when a label request finds a closed issue, the repository workflow
-preserves Done on the existing card and removes active status labels. Check the run and the Project when a requested move does
-not appear.
+remove and re-add it. Backlog and Done have no labels.
+
+Project #3's own workflows add new issues (Backlog) and set Done when an issue
+closes. When the repository workflow enrolls a card, it waits until that default
+Status is visible before applying the request. It reports success only after
+reading back the requested Status. On closure, or when a label request finds a
+closed issue, it preserves Done and removes active status labels. A failed or
+unconfirmed API operation fails the run; check the run and the Project when a
+requested move does not appear.
 
 The workflow reads `PROJECT_TOKEN` from the `project-board` environment, whose
 deployment branches are limited to `main`, so workflows on other branches cannot
 read it. The secret is a classic personal access token from the Project owner with
 only the `project` scope and an expiry date; GitHub Apps and the workflow's own
 token cannot write to a user-owned Project. Do not store it as a repository secret,
-broaden its scopes, or reuse it elsewhere. Before it expires, create a replacement
-with the same scope and update the environment secret.
+broaden its scopes, or reuse it elsewhere. Each run reports the token's scopes and
+expiry from response headers and warns about extra scopes or an expiry within 14
+days. Before it expires, the owner creates a replacement with the same scope and
+updates the environment secret.
 
 ## Evidence-first work
 
