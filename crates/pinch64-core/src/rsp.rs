@@ -215,35 +215,21 @@ impl Rsp {
         };
     }
 
-    pub(crate) fn advance_cpu_clock(
-        &mut self,
-        time: GuestTime,
-        dpc: &mut dyn DpcPort,
-    ) -> Result<(), ExecutionExit> {
+    pub(crate) fn cpu_clock_tick_due(&self, time: GuestTime) -> bool {
         // Two RSP ticks per three nominal CPU clocks, rounded down.
-        if !self.halted
+        !self.halted
             && matches!(self.clock, ExecutionClock::CpuRetirement { .. })
             && time.retired() % 3 != 1
-        {
-            return self.cpu_clock_tick(dpc);
-        }
-        Ok(())
     }
 
-    pub(crate) fn retry_cpu_clock_tick(
-        &mut self,
-        dpc: &mut dyn DpcPort,
-    ) -> Result<(), ExecutionExit> {
-        if matches!(
+    pub(crate) fn cpu_clock_tick_pending(&self) -> bool {
+        matches!(
             self.clock,
             ExecutionClock::CpuRetirement { tick_pending: true }
-        ) {
-            return self.cpu_clock_tick(dpc);
-        }
-        Ok(())
+        )
     }
 
-    fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
+    pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
         let result = self.step(dpc);
         self.clock = ExecutionClock::CpuRetirement {
             tick_pending: result.is_err(),
