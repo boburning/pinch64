@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    Access, CartridgeImage, ExecutionExit, Machine, RunReport, RunRequest, VirtualAddress,
+    Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
+    VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -80,9 +81,59 @@ fn ri_cold_controls_read_back_programming_through_the_documented_mirrors() {
 }
 
 #[test]
-fn current_control_application_and_narrow_ri_reads_exit_before_effects() {
+fn current_load_latches_the_configured_source_and_ignores_store_data() {
+    let words = [
+        0x3c08_a470, // lui t0, $a470
+        0x3c0c_a000, // lui t4, $a000
+        0x3c0b_a47f, // lui t3, $a47f
+        0x356b_ffe0, // ori t3, t3, $ffe0, final RI mirror
+        0x8d89_0100, // lw t1, config
+        0x8d8a_0104, // lw t2, ignored command data
+        0xad09_0004, // sw t1, RI_CONFIG(t0)
+        0xad6a_0008, // sw t2, RI_CURRENT_LOAD mirror(t3)
+        0xad00_0004, // sw zero, RI_CONFIG(t0)
+        0x0000_4825, // or t1, zero, zero
+        0x0000_5025, // or t2, zero, zero
+    ];
+    let digest = |config, data| {
+        let mut machine = load(&words);
+        for (offset, byte) in [(0x103, config), (0x107, data)] {
+            machine
+                .record_test_write(PhysicalAddress(offset), byte)
+                .unwrap();
+        }
+        assert_eq!(run(&mut machine, 8).retired, 8);
+        let snapshot = machine.snapshot();
+        let loaded = machine.state_digest();
+        let mut complete = None;
+        for _ in 0..2 {
+            assert_eq!(run(&mut machine, 3).retired, 3);
+            for offset in [0x103, 0x107] {
+                machine
+                    .record_test_write(PhysicalAddress(offset), 0)
+                    .unwrap();
+            }
+            // Guest RAM, registers and staging CONFIG now match across runs.
+            let fingerprint = machine.state_digest();
+            assert_eq!(*complete.get_or_insert(fingerprint), fingerprint);
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.state_digest(), loaded);
+        }
+        complete.unwrap()
+    };
+    let manual = digest(0x0c, 0);
+    assert_eq!(manual, digest(0x0c, 0x8a));
+    assert_ne!(manual, digest(0x2d, 0));
+    let automatic = digest(0x40, 0);
+    assert_eq!(automatic, digest(0x7f, 0xed));
+    assert_ne!(manual, automatic);
+}
+
+#[test]
+fn uncovered_current_load_readback_and_narrow_ri_reads_exit_before_effects() {
     for (word, offset, access) in [
-        (0xad00_0008, 8, Access::Store), // sw zero, RI_CURRENT_LOAD(t0)
+        (0x8d02_0008, 8, Access::Load),  // lw v0, RI_CURRENT_LOAD(t0)
         (0x9102_000c, 12, Access::Load), // lbu v0, RI_SELECT(t0)
     ] {
         let mut machine = load(&[0x3c08_a470, word]);
