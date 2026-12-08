@@ -52,6 +52,7 @@ enum Action {
         gpr: usize,
         transfer: Cop0Move,
     },
+    ExceptionReturn,
     Cop1Binary(Cop1Binary),
     Cop1Condition(Cop1Condition),
     HiLo {
@@ -105,6 +106,7 @@ pub(crate) enum IntegerEffect {
         gpr: usize,
         transfer: Cop0Move,
     },
+    ExceptionReturn,
     Cop1Binary(Cop1Binary),
     Cop1Condition(Cop1Condition),
     HiLo {
@@ -568,6 +570,9 @@ impl IntegerOp {
                 }));
             }
             0x10 if cop0.is_some_and(Cop0::cop0_usable) => {
+                if word & Cop0::CO_FUNCTION_MASK == Cop0::ERET {
+                    return Some(Self(Action::ExceptionReturn));
+                }
                 return Some(Self(Action::MoveCop0 {
                     gpr: rt,
                     transfer: Cop0Move::decode(word)?,
@@ -715,6 +720,7 @@ impl IntegerOp {
                 width,
             },
             Action::MoveCop0 { gpr, transfer } => IntegerEffect::MoveCop0 { gpr, transfer },
+            Action::ExceptionReturn => IntegerEffect::ExceptionReturn,
             Action::Cop1Binary(operation) => IntegerEffect::Cop1Binary(operation),
             Action::Cop1Condition(operation) => IntegerEffect::Cop1Condition(operation),
             Action::HiLo {

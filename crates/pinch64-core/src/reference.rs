@@ -175,6 +175,11 @@ impl Machine {
                 IntegerEffect::MoveCop0 { gpr, transfer } => {
                     self.execute_cop0_move(instruction, gpr, transfer)
                 }
+                IntegerEffect::ExceptionReturn => {
+                    self.execute_exception_return(ExecutionExit::UnsupportedInstruction {
+                        word: instruction,
+                    })
+                }
                 IntegerEffect::Cop1Binary(operation) => {
                     let full = self
                         .cop0
@@ -588,14 +593,10 @@ impl Machine {
         }
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
         if instruction & 0x0200_0000 != 0 {
-            // COP0 CO decodes the low function field and ignores bits 24:6.
-            let operation = instruction & 0xfe00_003f;
+            let operation = instruction & Cop0::CO_FUNCTION_MASK;
             return match operation {
                 0x4200_0010 => Ok(Self::reserved_instruction(instruction)), // obsolete RFE
-                0x4200_0018 if self.cpu.delay_slot.is_none() => {
-                    Ok(InstructionFlow::Redirect(cop0.exception_return()))
-                }
-                0x4200_0018 => Err(unsupported),
+                Cop0::ERET => self.execute_exception_return(unsupported),
                 0x4200_0001 | 0x4200_0002 | 0x4200_0006 | 0x4200_0008 => cop0
                     .tlb
                     .execute(operation)
@@ -611,6 +612,17 @@ impl Machine {
             _ => {}
         }
         Err(unsupported)
+    }
+
+    fn execute_exception_return(
+        &mut self,
+        unsupported: ExecutionExit,
+    ) -> Result<InstructionFlow, ExecutionExit> {
+        if self.cpu.delay_slot.is_some() {
+            return Err(unsupported);
+        }
+        let cop0 = self.cop0.as_mut().expect("ERET requires COP0");
+        Ok(InstructionFlow::Redirect(cop0.exception_return()))
     }
 
     fn cop2_instruction(

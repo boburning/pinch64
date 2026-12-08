@@ -312,26 +312,51 @@ fn eret_uses_error_epc_first_preserving_exl_and_clearing_the_ll_reservation() {
         ExecutionExit::ReachedPc
     );
     let snapshot = machine.snapshot();
-    let digest = machine.state_digest();
+    let first = run(&mut machine, Some(ENTRY + 0x80), 1);
+    assert_eq!(
+        first,
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 1
+        }
+    );
+    let after_error_return = machine.state_digest();
+    let expected = run(&mut machine, Some(ENTRY + 0xc4), 12);
+    assert_eq!(
+        expected,
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 7
+        }
+    );
     for _ in 0..2 {
-        assert_eq!(
-            run(&mut machine, Some(ENTRY + 0xc4), 12),
-            RunReport {
-                exit: ExecutionExit::ReachedPc,
-                retired: 8,
-            }
-        );
-        let cpu = machine.observe_cpu();
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&snapshot);
+        let first_return = mixed.run_integer_ir(RunRequest {
+            stop_at: Some(VirtualAddress(ENTRY + 0x80)),
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(first_return.run, first);
+        assert_eq!(mixed.observe_cpu().delay_slot, None);
+        assert_eq!(mixed.state_digest(), after_error_return);
+        let result = mixed.run_integer_ir(RunRequest {
+            stop_at: Some(VirtualAddress(ENTRY + 0xc4)),
+            instruction_budget: 12,
+            event_at: None,
+        });
+        assert_eq!(result.run, expected);
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+        let cpu = mixed.observe_cpu();
         assert_eq!(cpu.register(2), Some(0));
         assert_eq!(cpu.register(3), Some(0));
         assert_eq!(cpu.register(4), Some(2));
         assert_eq!(cpu.register(5), Some(ENTRY + 0x80));
         assert_eq!(cpu.register(6), Some(0x20));
         assert_eq!(cpu.register(7), Some(0));
-        assert_eq!(machine.observe_word(PhysicalAddress(0x200)), Some(0));
-        machine = Machine::new(VirtualAddress(0));
-        machine.restore(&snapshot);
-        assert_eq!(machine.state_digest(), digest);
+        assert_eq!(mixed.observe_word(PhysicalAddress(0x200)), Some(0));
+        assert_eq!(first_return.ir_retired, 1);
+        assert_eq!(result.ir_retired, 6); // SC uses reference.
     }
 }
 
@@ -362,20 +387,33 @@ fn error_level_maps_low_addresses_uncached_and_defers_interrupt_delivery() {
     program.resize(0x40 / 4, 0);
     program.push(0x8d23_0000); // lw v1, 0(t1); now this must use the TLB
     let mut machine = load(&program, &handler);
+    assert_eq!(run(&mut machine, Some(ENTRY + 0x30), 12).retired, 12);
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&machine.snapshot());
+    let result = mixed.run_integer_ir(RunRequest {
+        stop_at: None,
+        instruction_budget: 30,
+        event_at: None,
+    });
+    assert_eq!(result.run, run(&mut machine, None, 30));
     assert_eq!(
-        run(&mut machine, None, 30),
+        result.run,
         RunReport {
             exit: ExecutionExit::InterruptDelivered,
-            retired: 13,
+            retired: 1,
         }
     );
-    let cpu = machine.observe_cpu();
+    assert_eq!(mixed.state_digest(), machine.state_digest());
+    let cpu = mixed.observe_cpu();
     assert_eq!(cpu.pc, VECTOR);
     assert_eq!(cpu.register(2), Some(0x3579));
     assert_eq!(cpu.register(3), Some(0));
     assert_eq!(cpu.register(4), Some(0x100));
     assert_eq!(machine.observe_word(PhysicalAddress(0x200)), Some(0x3579));
-    assert_eq!(handler_state(&mut machine), [0x100, ENTRY + 0x40, 0x103]);
+    let frame = handler_state(&mut machine);
+    assert_eq!(frame, [0x100, ENTRY + 0x40, 0x103]);
+    assert_eq!(handler_state(&mut mixed), frame);
+    assert_eq!(result.ir_retired, 1);
     assert_eq!(
         run(&mut machine, None, 10),
         RunReport {
