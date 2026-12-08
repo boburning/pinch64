@@ -1253,6 +1253,7 @@ impl Machine {
     fn uses_rcp_word_lanes(&self, physical: PhysicalAddress) -> bool {
         self.cartridge.is_some()
             && (crate::sp_memory::SpLocalMemory::in_cpu_aperture(physical)
+                || crate::rsp::Rsp::register_address(physical).is_some()
                 || matches!(physical.0 >> 20, 0x43 | 0x45..=0x48))
     }
 
@@ -1467,9 +1468,10 @@ impl Machine {
         if WIDTH == 8
             && !mapped.cached
             && self.rsp.is_some()
-            && crate::sp_memory::SpLocalMemory::in_cpu_aperture(mapped.physical)
+            && (crate::sp_memory::SpLocalMemory::in_cpu_aperture(mapped.physical)
+                || crate::rsp::Rsp::register_address(mapped.physical).is_some())
         {
-            // SP memory accepts the first 32 bits placed on SysAD.
+            // The SP accepts the upper word placed on SysAD first.
             return self.write_uncached_word(address, mapped.physical, (value >> 32) as u32);
         }
         if matches!(WIDTH, 1 | 2)
