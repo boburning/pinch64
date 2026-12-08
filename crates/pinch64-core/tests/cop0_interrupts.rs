@@ -356,7 +356,7 @@ fn eret_uses_error_epc_first_preserving_exl_and_clearing_the_ll_reservation() {
         assert_eq!(cpu.register(7), Some(0));
         assert_eq!(mixed.observe_word(PhysicalAddress(0x200)), Some(0));
         assert_eq!(first_return.ir_retired, 1);
-        assert_eq!(result.ir_retired, 6); // SC uses reference.
+        assert_eq!(result.ir_retired, result.run.retired);
     }
 }
 

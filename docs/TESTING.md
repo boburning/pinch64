@@ -259,8 +259,14 @@ assertions, or exhaustive game/host/backend matrices.
 
 Select broader combinations for a concrete interaction risk or milestone gate.
 Keep ordinary CI focused; real-host sustained runs and release qualification have
-their own cadence. Do not duplicate expensive unchanged suites across workers or
-repeat full local checks when applicable CI already supplies the evidence.
+their own cadence. Coordinate expensive runs across workers and reuse results
+only while their relevant source, dependencies, configuration, cases, runtime
+and claimed behavior still apply. Retain the tested revision and result location
+and explain why the evidence carries forward when the candidate changes. Recheck
+affected boundaries when relevance is uncertain. The
+[CI and merge contract](DEVELOPMENT.md#ci-and-merge-contract) still governs
+required checks. Use summaries for green runs and retrieve underlying output
+when diagnosing failures or substantiating a material claim.
 
 For a dependency change, inspect the relevant upstream changes and verify the
 Pinch64 behavior affected by them. A command-parser update normally needs command

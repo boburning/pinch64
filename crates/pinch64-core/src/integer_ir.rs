@@ -54,6 +54,12 @@ enum Action {
         displacement: i16,
         width: DataWidth,
     },
+    Linked {
+        register: usize,
+        base: Operand,
+        displacement: i16,
+        transfer: LinkedTransfer,
+    },
     MoveCop0 {
         gpr: usize,
         transfer: Cop0Move,
@@ -120,6 +126,11 @@ pub(crate) enum IntegerEffect {
         value: u64,
         address: VirtualAddress,
         width: DataWidth,
+    },
+    Linked {
+        register: usize,
+        address: VirtualAddress,
+        transfer: LinkedTransfer,
     },
     MoveCop0 {
         gpr: usize,
@@ -238,6 +249,33 @@ impl DataWidth {
             0x3f => Some(Self::Doubleword),
             _ => None,
         }
+    }
+}
+
+pub(crate) enum LinkedTransfer {
+    LoadWord,
+    LoadDoubleword,
+    StoreWord,
+    StoreDoubleword,
+}
+
+impl LinkedTransfer {
+    pub(crate) fn decode(opcode: u32) -> Option<Self> {
+        match opcode {
+            0x30 => Some(Self::LoadWord),
+            0x34 => Some(Self::LoadDoubleword),
+            0x38 => Some(Self::StoreWord),
+            0x3c => Some(Self::StoreDoubleword),
+            _ => None,
+        }
+    }
+
+    fn doubleword(&self) -> bool {
+        matches!(self, Self::LoadDoubleword | Self::StoreDoubleword)
+    }
+
+    pub(crate) fn width(&self) -> usize {
+        if self.doubleword() { 8 } else { 4 }
     }
 }
 
@@ -662,6 +700,18 @@ impl IntegerOp {
                     unsigned: matches!(opcode, 0x24 | 0x25 | 0x27),
                 }));
             }
+            0x30 | 0x34 | 0x38 | 0x3c if has_cop0 => {
+                let transfer = LinkedTransfer::decode(opcode)?;
+                if transfer.doubleword() && cop0.is_some_and(Cop0::restrict_doubleword_operations) {
+                    return None;
+                }
+                return Some(Self(Action::Linked {
+                    register: rt,
+                    base: Operand::register(rs),
+                    displacement: immediate as i16,
+                    transfer,
+                }));
+            }
             0x31 | 0x35 | 0x39 | 0x3d if cop0.is_some_and(Cop0::cop1_usable) => {
                 return Some(Self(Action::Cop1Memory {
                     operation: Cop1MemoryOp::decode(opcode)?,
@@ -782,6 +832,19 @@ impl IntegerOp {
                         .wrapping_add_signed(i64::from(displacement)),
                 ),
                 width,
+            },
+            Action::Linked {
+                register,
+                base,
+                displacement,
+                transfer,
+            } => IntegerEffect::Linked {
+                register,
+                address: VirtualAddress(
+                    base.evaluate(registers)
+                        .wrapping_add_signed(i64::from(displacement)),
+                ),
+                transfer,
             },
             Action::MoveCop0 { gpr, transfer } => IntegerEffect::MoveCop0 { gpr, transfer },
             Action::ExceptionReturn => IntegerEffect::ExceptionReturn,

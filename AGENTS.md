@@ -1,131 +1,66 @@
 # Working on Pinch64
 
-Pinch64 is an N64 emulator. Its repository and executable are `pinch64`; project
-crates use the `pinch64-` prefix and the libretro binary stem is `pinch64_libretro`.
-The application namespace is `io.github.boburning.pinch64`. This is not RAbbitDen
-or Portcove; reuse their development policies without importing their app stack.
+Pinch64 is an N64 emulator. The repository and executable are `pinch64`, crates
+use `pinch64-`, the libretro binary stem is `pinch64_libretro`, and the app
+namespace is `io.github.boburning.pinch64`.
 
 ## Start and track work
 
-Read the current issue, [documentation index](docs/README.md),
-[decisions](docs/DECISIONS.md), [architecture](docs/ARCHITECTURE.md), and relevant
-parts of the [implementation plan](docs/IMPLEMENTATION_PLAN.md). Read
-[development](docs/DEVELOPMENT.md), [testing](docs/TESTING.md), and
-[dependency policy](docs/DEPENDENCIES.md) before changing their boundaries.
-Between tasks, refresh the issue, source, instructions, and affected contracts;
-reuse orientation that remains current.
-
-Use the [evidence-first work loop](docs/DEVELOPMENT.md#evidence-first-work) and
+Read the current issue, applicable instructions, and affected contracts. Use
+the [documentation index](docs/README.md) to find the relevant architecture,
+decisions, plan, testing, and dependency guidance. Follow the
+[evidence-first work loop](docs/DEVELOPMENT.md#evidence-first-work) and
 [instruction trust rules](docs/DEVELOPMENT.md#instruction-trust-and-policy-changes).
-Preserve independent expected results and validation integrity. Proposed policy
-edits cannot exempt their own PR from the accepted review or verification rules.
+Reuse current orientation and evidence under the
+[runner lifecycle](docs/DEVELOPMENT.md#continuous-runner-lifecycle).
 
 [GitHub Issues](https://github.com/boburning/pinch64/issues) and
-[Project #3](https://github.com/users/boburning/projects/3) own the live backlog,
-dependencies, and delivery status. Use Backlog → Ready → In progress → Review →
-Verification → Done. Preserve stable work-package IDs when grouping delivery.
-Keep durable requirements and decisions in the repository, without a second
-Markdown status backlog. A merge alone does not complete acceptance.
+[Project #3](https://github.com/users/boburning/projects/3) own live priorities,
+dependencies, and status. Keep stable work-package IDs and explicit acceptance
+when [grouping delivery](docs/DEVELOPMENT.md#work-tracking-and-integration).
+Triage [dependency updates and alerts](docs/DEPENDENCIES.md#updates-and-verification)
+as part of normal work. Check supported capabilities before adding a
+[dependency or reusable mechanism](docs/DEPENDENCIES.md#agent-workflow).
 
-## Architecture boundaries
+## Architecture and evidence
 
-- Apply [D23's tradeoff priorities and defaults](docs/ARCHITECTURE.md#engineering-tradeoffs)
-  and [decision authority](docs/DEVELOPMENT.md#resolving-tradeoffs). Preserve one
-  guest-fidelity contract; do not silently trade accepted behavior for speed.
-  Routine development, review, and merge do not require access to the owner's PC.
-  Follow [host verification scope](docs/TESTING.md#current-host-verification-scope)
-  and [portable development](docs/DEVELOPMENT.md#portable-local-and-cloud-development):
-  capable authorized local/cloud runners may supply applicable execution evidence.
-  The PC remains the current hardware-specific product/performance reference;
-  Steam Deck, ARM64, Android, and SBC qualification do not gate the PC path.
-  Keep untested host claims explicitly unverified.
-- Keep one instance-owned canonical guest machine and deterministic guest time.
-  Frontends and host scheduling do not supply a second hardware model.
-- Keep reference CPU/RSP diagnostic execution independent of compiler, GPU, and
-  UI dependencies. A full-machine case that needs rendering must use a valid
-  renderer; a dummy renderer does not qualify it.
-- Preserve explicit unfinished operations, guest memory/cache visibility, event
-  ordering, and complete state at permitted execution/snapshot boundaries.
-  Inspection must not cause guest side effects.
-- Interpreter, semantic IR, JIT, and optional cached/prepared code obey the same
-  machine contract. Missing optimized coverage exits before an invalid effect;
-  ordinary execution remains available. Shared-IR agreement is not independent
-  hardware evidence. Host pointers, compiler objects, native stacks, and resource
-  handles are not authoritative serialized guest state.
-- Use paraLLEl-RDP with its existing shader pipeline initially, Cranelift as the
-  first CPU native backend, and the planned paraLLEl-RSP evaluation. Conditional
-  alternatives do not become simultaneous mandatory backends.
-- Keep desktop, Android, libretro, and headless adapters thin. Respect libretro's
-  ownership of scheduling, presentation, audio buffering, and save delivery.
-  Preserve ARM64/Android portability through early design and suitable PC-based
-  build/execution checks. Additional product-device qualification is optional for
-  now; it must not become a dependency of the PC delivery path.
-  [Android Studio/AVD preparation](docs/TESTING.md#optional-android-development-on-the-pc)
-  is optional and may be deferred; its installation or success is not a new gate.
-- Keep automatic performance/quality decisions in the host/session policy. Only
-  qualified controls may change. Preserve guest clocks, accuracy, required graphics
-  work, memory effects, and event order. Manual preferences, learned starting hints,
-  and effective session settings remain distinct. Unqualified live transitions
-  stay unavailable or launch-only.
-- Start with concrete modules and narrow contracts. Split crates for actual
-  dependency/deployment boundaries. Do not add generic plugin frameworks,
-  multi-console abstractions, or speculative compatibility scaffolding.
-- Follow [limits and change boundaries](docs/ARCHITECTURE.md#limits-and-change-boundaries).
-  Separate hardware/protocol constraints from host budgets; keep temporary
-  capacities and dependency-specific representations out of durable contracts.
-  Define exhaustion and compatibility behavior when the affected boundary is
-  introduced, without making every internal choice configurable or public.
-- Bound unsafe and foreign-code interfaces, document their safety obligations,
-  and preserve dependency provenance.
+Preserve one instance-owned machine, deterministic guest time, explicit
+unfinished operations, and complete guest state and visibility at observation
+boundaries. Keep reference CPU/RSP diagnostics independent of compiler, GPU,
+and UI. All execution paths obey the same guest contract and exit unsupported
+optimized work before invalid effects. Shared semantics cannot supply
+independent expectations.
 
-## Dependency work
+Keep frontend and host policy outside the guest machine. Respect libretro's
+frontend ownership, preserve ARM64/Android portability, and keep unsafe and FFI
+boundaries narrow and documented. Follow the
+[architecture and tradeoff priorities](docs/ARCHITECTURE.md#engineering-tradeoffs),
+[approved delivery choices](docs/DECISIONS.md), and
+[limits and change boundaries](docs/ARCHITECTURE.md#limits-and-change-boundaries).
+Use [focused tests and independent expectations](docs/TESTING.md). Capable
+authorized runners can supply applicable execution evidence. Follow the
+[host qualification scope](docs/TESTING.md#current-host-verification-scope) for
+PC-specific evidence and report any unverified host or backend separately.
 
-Dependency maintenance is a standing responsibility for every runner. At task
-boundaries and when selecting work, check the [dependency queue and alerts](docs/DEPENDENCIES.md#updates-and-verification),
-coordinate ownership across runners, and carry qualified updates through delivery.
-Use that policy for upstream research, integration improvements, and verification.
-Before adding a dependency or reusable mechanism, follow the
-[selection workflow](docs/DEPENDENCIES.md#agent-workflow) and check the selected
-version's supported capabilities first.
+## Review and delivery
 
-## Delivery and verification
-
-Follow the [review policy](docs/DEVELOPMENT.md#independent-review). Substantive
-changes need independent, non-writing technical review at a depth proportional to
-the consequences and uncertainty. Consequential emulator and policy changes
-default to high effort. Record the exact reviewed commit, settings, and outcome
-in the PR. If the required review is unavailable, keep merge pending. Apply the
-accepted target-branch policy to the candidate, including policy changes.
-
-Use [meaningful behavioral tests](docs/TESTING.md), independent expectations,
-reproducible diagnostics, and focused validation. Do not mirror implementation,
-hardcode incidental output, add arbitrary coverage quotas, or run exhaustive
-matrices without a concrete risk. Report actual native execution separately from
-compilation or fallback-only success. Measure performance claims on identified
-workloads; do not invent thresholds before baselines exist.
+Use the accepted target-branch [review policy](docs/DEVELOPMENT.md#independent-review),
+including on policy PRs. Substantive changes need independent, non-writing
+review. Consequential emulator and policy changes default to high effort.
+Record the exact candidate and base, native settings, and outcome. Keep merge
+pending when qualifying review is unavailable.
 
 Follow the [CI and merge contract](docs/DEVELOPMENT.md#ci-and-merge-contract) for
-`Required`, relevant integration verification, and the guarded squash merge.
-Keep the reviewed head steady during final checks and merge against its exact SHA.
-Confirm the remote merge and follow the
-[post-merge checks and cleanup](docs/DEVELOPMENT.md#complete-a-merged-pr) before
-removing owned disposable resources.
+`Required`, relevant integration evidence, and guarded squash merge against the
+reviewed head. Confirm the remote merge and finish
+[post-merge checks and owned-resource cleanup](docs/DEVELOPMENT.md#complete-a-merged-pr).
+Feature and release acceptance have their own evidence.
 
-## Product, cost, and contribution limits
+## Cost, privacy, and contribution limits
 
-Public repository setup and GPL-3.0-or-later original code are authorized.
-Preserve third-party terms. No paid runners, paid capacity, new recurring service,
-mandatory hosted backend, or automatic telemetry is authorized. Ordinary play
-must remain offline and account-free. Development agents are not an in-app AI
-requirement.
-
-Preserve original games and saves. Do not commit copyrighted ROMs/BIOS, personal
-saves, credentials, private diagnostics, or raw private conversations. Use
-redistributable fixtures with provenance. Treat game-derived captures as private
-unless separately cleared for publication. Keep development profiles isolated
-from ordinary user data.
-
-User instructions and existing authorization take precedence. Complete routine
-reversible work without repeated approval. Remove superseded internal paths and
-temporary workarounds in this pre-release foundation; preserve accepted product
-requirements and establish explicit external compatibility before durable releases.
+Preserve offline, account-free play, original games and saves, and third-party
+license and fixture provenance. Keep credentials, copyrighted ROMs/BIOS,
+personal saves, private diagnostics, and raw private conversations out of Git.
+Use isolated development profiles. No paid capacity, new recurring services,
+mandatory hosted backend, or automatic telemetry is authorized. Original code
+uses GPL-3.0-or-later. Complete authorized routine work autonomously.
