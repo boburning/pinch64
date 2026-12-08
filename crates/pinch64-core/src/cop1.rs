@@ -8,6 +8,37 @@ pub(crate) struct Cop1 {
     fcsr: u32,
 }
 
+struct FloatFormat {
+    sign: u64,
+    infinity: u64,
+    min_normal: u64,
+    leading_fraction: u64,
+}
+
+impl FloatFormat {
+    fn for_width(single: bool) -> Self {
+        if single {
+            Self {
+                sign: 1 << 31,
+                infinity: 0x7f80_0000,
+                min_normal: 0x0080_0000,
+                leading_fraction: 1 << 22,
+            }
+        } else {
+            Self {
+                sign: 1 << 63,
+                infinity: 0x7ff0_0000_0000_0000,
+                min_normal: 0x0010_0000_0000_0000,
+                leading_fraction: 1 << 51,
+            }
+        }
+    }
+
+    fn bits(&self, storage: u64) -> u64 {
+        storage & (self.sign | (self.sign - 1))
+    }
+}
+
 impl Cop1 {
     pub(crate) const IMPLEMENTATION: u32 = 0x0a00;
     const FCSR_WRITABLE: u32 = 0x0183_ffff;
@@ -80,36 +111,24 @@ impl Cop1 {
         let fs = self.read_doubleword(fs, full);
         // In FR-clear single compares, only fs selects the even alias.
         let ft = self.read_doubleword(ft, full || single);
-        let (fs, ft, sign, infinity, leading_fraction) = if single {
-            (
-                u64::from(fs as u32),
-                u64::from(ft as u32),
-                1 << 31,
-                0x7f80_0000,
-                1 << 22,
-            )
-        } else {
-            (fs, ft, 1 << 63, 0x7ff0_0000_0000_0000, 1 << 51)
-        };
-        let fs_nan = (fs & !sign) > infinity;
-        let ft_nan = (ft & !sign) > infinity;
+        let format = FloatFormat::for_width(single);
+        let fs = format.bits(fs);
+        let ft = format.bits(ft);
+        let fs_nan = (fs & !format.sign) > format.infinity;
+        let ft_nan = (ft & !format.sign) > format.infinity;
         self.fcsr &= !Self::CAUSES;
         let relation = if fs_nan || ft_nan {
             // The VR4300 treats a set leading fraction bit in a NaN as
             // signaling. Predicates with bit 3 set signal for either NaN.
             let invalid = (predicate & 8 != 0)
-                || (fs_nan && fs & leading_fraction != 0)
-                || (ft_nan && ft & leading_fraction != 0);
-            if invalid {
-                self.fcsr |= Self::INVALID_CAUSE;
-                if self.fcsr & Self::INVALID_ENABLE != 0 {
-                    return true;
-                }
-                self.fcsr |= Self::INVALID_FLAG;
+                || (fs_nan && fs & format.leading_fraction != 0)
+                || (ft_nan && ft & format.leading_fraction != 0);
+            if invalid && self.signal_invalid() {
+                return true;
             }
             1 // unordered
         } else {
-            match Self::ordered_rank(fs, sign).cmp(&Self::ordered_rank(ft, sign)) {
+            match Self::ordered_rank(fs, format.sign).cmp(&Self::ordered_rank(ft, format.sign)) {
                 std::cmp::Ordering::Less => 4,
                 std::cmp::Ordering::Equal => 2,
                 std::cmp::Ordering::Greater => 0,
@@ -119,6 +138,48 @@ impl Cop1 {
         if predicate & relation != 0 {
             self.fcsr |= Self::CONDITION;
         }
+        false
+    }
+
+    /// Apply ABS or NEG and report whether FPE prevents the destination write.
+    pub(crate) fn sign_operation(
+        &mut self,
+        destination: usize,
+        source: usize,
+        full: bool,
+        single: bool,
+        negate: bool,
+    ) -> bool {
+        let format = FloatFormat::for_width(single);
+        let bits = format.bits(self.read_doubleword(source, full));
+        let magnitude = bits & !format.sign;
+        let nan = magnitude > format.infinity;
+        self.fcsr &= !Self::CAUSES;
+        if (magnitude != 0 && magnitude < format.min_normal)
+            || (nan && magnitude & format.leading_fraction == 0)
+        {
+            self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
+            return true;
+        }
+        self.registers[destination] = if nan {
+            if self.signal_invalid() {
+                return true;
+            }
+            format.infinity | (format.leading_fraction - 1)
+        } else if negate {
+            bits ^ format.sign
+        } else {
+            magnitude
+        };
+        false
+    }
+
+    fn signal_invalid(&mut self) -> bool {
+        self.fcsr |= Self::INVALID_CAUSE;
+        if self.fcsr & Self::INVALID_ENABLE != 0 {
+            return true;
+        }
+        self.fcsr |= Self::INVALID_FLAG;
         false
     }
 

@@ -256,9 +256,8 @@ branches. See the NEC VR4300 BC1F/BC1T and likely instruction definitions.
 COP1 opcode dispatch with CU1 clear delivers Cause.CpU and CE=1 through
 the general vector. It follows the existing bounded EPC, BD and EXL
 contract and leaves the operands and retirement coordinate unchanged.
-The handler can enable CU1 and retry with ERET. Floating-point
-arithmetic and pipeline timing remain
-uncovered. See NEC VR4300 U10504EJ7V0UM00 §6.4.12 and §7.2.2 and
+The handler can enable CU1 and retry with ERET. More numerical COP1
+operations and pipeline timing remain uncovered. See NEC VR4300 U10504EJ7V0UM00 §6.4.12 and §7.2.2 and
 the [pinned COP1 register cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs).
 
 CFC1 reads FCR0 as `0x0a00` and CTC1 to it has no effect. CFC1 and CTC1
@@ -299,6 +298,17 @@ manual leaves those encodings undefined. See the
 and the [single FR-clear cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs).
 Compare uses bit ordering and updates the existing FCSR. Host floating
 rounding and flush settings do not affect it.
+
+ABS.S/ABS.D clear the sign bit, and NEG.S/NEG.D toggle it, for
+normal values, zeros and infinities. A single result clears the raw
+destination's high word. With FR clear the source uses the even alias
+and the destination names its own raw register. A subnormal input or a
+NaN with a clear leading fraction bit delivers unimplemented-operation
+FPE. A NaN with that bit set raises Invalid. When masked, Invalid
+produces the positive default NaN (`7fbfffff` or
+`7ff7ffffffffffff`). An exception preserves the destination. These
+instructions replace Cause and retain FCSR.C. See NEC ABS.fmt/NEG.fmt
+and the [pinned sign-operation cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
 
 Big-endian LWL/LWR, LDL/LDR, SWL/SWR and SDL/SDR merge the selected byte
 lanes of canonical RAM and the register. LWL and complete LWR sign-extend
