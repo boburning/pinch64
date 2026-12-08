@@ -161,12 +161,12 @@ impl Si {
         output.extend(cartridge.written_words.to_be_bytes());
         output.push(u8::from(cartridge.layout.is_some()));
         if let Some(layout) = &cartridge.layout {
-            for packet in layout {
-                output.extend(
-                    packet
-                        .as_ref()
-                        .map_or([0xff; 2], |p| [p.start as u8, p.end as u8]),
-                );
+            for channel in layout {
+                output.extend(match channel {
+                    joybus::Channel::Skip => [0xff, 0xff],
+                    joybus::Channel::LineReset => [0xff, 0xfe],
+                    joybus::Channel::Packet(range) => [range.start as u8, range.end as u8],
+                });
             }
         }
         output.push(u8::from(cartridge.word_write.is_some()));
@@ -417,7 +417,7 @@ impl Si {
             return false;
         }
         let mut controller_reply = self.controller.reply();
-        if let Some(window) = &layout[0]
+        if let joybus::Channel::Packet(window) = &layout[0]
             && frame[window.start] & joybus::TX_SKIP == 0
             && frame[window.start + 2] == 1
         {
@@ -437,8 +437,12 @@ impl Si {
         }
         // Refusals come before any device effect: the axis check above, then
         // EEPROM (channel 4), the only channel that can refuse, which runs first.
-        for (channel, window) in layout.iter().cloned().enumerate().rev() {
-            let Some(window) = window else { continue };
+        for (channel, prepared) in layout.iter().cloned().enumerate().rev() {
+            // A line reset has no packet data or receive buffer. The
+            // reference models the PIF frame, leaving wire effects uncovered.
+            let joybus::Channel::Packet(window) = prepared else {
+                continue;
+            };
             let packet = &mut frame[window];
             if packet[0] & joybus::TX_SKIP != 0 {
                 continue;

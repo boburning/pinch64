@@ -1253,11 +1253,11 @@ fn joybus_tx_skip_preserves_reply_bytes_and_can_be_cleared_without_reparsing() {
 }
 
 #[test]
-fn joybus_tx_skip_rejects_overlong_packets_and_the_unsupported_reset_escape() {
+fn joybus_rejects_overlong_packets_and_the_unsupported_counted_reset() {
     let mut overlong = [0xff; 64];
     overlong[61..].copy_from_slice(&[0xbf, 1, 1]); // 63-byte skipped TX at the end of the frame
     let mut reset = [0xff; 64];
-    reset[..2].copy_from_slice(&[0xfd, 0]); // Literal reset. As a packet, 61 TX bytes would fit.
+    reset[..6].copy_from_slice(&[0x41, 3, 0, 0, 0, 0]); // TX bit 6 reset remains uncovered.
     reset[63] = 1;
     for frame in [overlong, reset] {
         let mut machine =

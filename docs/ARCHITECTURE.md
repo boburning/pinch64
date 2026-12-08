@@ -1078,9 +1078,20 @@ for linked and reverse-endian data accesses. SI moves a frame in
 eight-byte RDRAM beats, including across independently selected chips.
 Device cursors remain physical and each memory transfer resolves the
 current selection. A previously issued transfer to an unselected span
-uses zero data for a memory read or discards the memory write. The
-reference requires a selected range for an ordinary CPU RAM access
-or a new PI, AI or SI transfer. Raw chip bytes and RI registers survive
+uses zero data for a memory read or discards the memory write. While
+the bus is active, an uncached CPU load or store in RDRAM memory space
+below `0x03F00000` that no selected chip answers also reads zero or
+discards the store, per [RI revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302).
+The retail IPL3 relies on this when it test-writes the next 2 MiB module
+slot to find the end of installed memory. The RI reports such an access
+as a missing acknowledgement, which is not modeled: after the first
+unanswered access, a RI_CURRENT_LOAD read stops with an unsupported exit
+until the next cold boot, instead of returning the no-error value. Cached
+fills, reverse-endian accesses, instruction fetch, and accesses during MI
+Repeat or Upper mode stay uncovered and stop with an unsupported exit.
+The reference always reads zero; the page's unverified report of stray
+nonzero reads in some regions is not modeled. The reference requires a selected range for a new PI, AI or SI
+transfer. Raw chip bytes and RI registers survive
 restore. The digital map follows [RDRAM revision 5944](https://n64brew.dev/wiki/RDRAM?oldid=5944#0x01_-_DeviceId).
 The cold chip Mode register retains the programmed current bits and
 the automatic selector. The reference uses the inverted six-bit CCI
@@ -1120,7 +1131,8 @@ input or selects the automatic source, regardless of the store data.
 The applied source is separate from later writes to CONFIG. The
 reference records the digital selector. Reading RI_CURRENT_LOAD returns
 ones in bits 1 and 2, STOP_R in bit 3, and TSEL[0] in bit 4. The missing
-acknowledgement bit reads zero in the modeled no-error profile. RI clock
+acknowledgement bit reads zero until a memory access goes unanswered;
+the reference then stops on the read, as described above. RI clock
 errors and analog timing remain outside this slice. See
 [RDRAM Interface revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302),
 [Memory Map revision 5763](https://n64brew.dev/wiki/Memory_map?oldid=5763),
@@ -1826,8 +1838,15 @@ controller channels and a cartridge with no modeled serial peripheral
 set RX bit 7 and retain the prepared response bytes for any well-formed
 handshake that requests a reply. Its command byte does not require a
 modeled device. The controller sample, wire response and DMA progress are
-represented in the cartridge SI state. PIF hardware-reset escapes and
-send-only transfers remain outside the covered commands.
+represented in the cartridge SI state.
+
+The one-byte PIF line-reset escape `fd` occupies the selected channel and
+advances to the next one. It has no reply header or data. The prepared
+layout records it through SI transfer and restore. The reference models
+the frame and RD64B completion. Wire pulse duration, device-specific
+reset effects, the TX bit-6 form, and send-only transfers remain uncovered.
+See the [pinned SM5 parser](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L768-L830)
+and [pinned ares channel preparation](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L98-L106).
 [Nintendo osContReset](https://ultra64.ca/files/documentation/online-manuals/man/n64man/os/osContReset.html) ·
 [N64brew Joybus rev. 5942](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942).
 [Pinned PIF firmware error handler](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L445-L460) ·
@@ -1933,8 +1952,9 @@ fixed 512-byte view when a 4-Kibit device is active. The cartridge
 fingerprint appends an SI presence byte after RI. With SI present, the
 diagnostic SI field order is followed by a flag for awaiting boot termination,
 the initialized-word mask (BE u16),
-a layout presence byte and, when present, five start/end byte pairs in
-channel order (`ff ff` for an absent packet). A direct-write presence byte
+a layout presence byte and, when present, five entries in channel order.
+Each entry is a start/end byte pair, `ff ff` for a skipped channel, or
+`ff fe` for a line-reset escape. A direct-write presence byte
 precedes its deadline (BE u64), byte offset and four data bytes when pending.
 An EEPROM presence byte follows.
 An attached EEPROM appends its capacity (0 for 4 Kibits or 1 for 16 Kibits),

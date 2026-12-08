@@ -383,7 +383,7 @@ mod tests {
             0x356b_abcd,
             0xf12b_0080, // SCD updates the same cached doubleword
             0xdd29_0080,
-            0x8d02_0080, // uncached old chip ID is no longer selected
+            0x8d02_0080, // the old chip ID no longer answers, so this reads zero
         ];
         let mut machine = handoff_with_probe(&program);
         prepare_probe_rdram(&mut machine);
@@ -399,14 +399,12 @@ mod tests {
             assert_eq!(
                 run_probe(&mut machine, 9),
                 RunReport {
-                    exit: ExecutionExit::UnsupportedAddress {
-                        address: VirtualAddress(0xffff_ffff_a000_0080),
-                        access: Access::Load,
-                    },
-                    retired: 8,
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: 9,
                 }
             );
             let cpu = machine.observe_cpu();
+            assert_eq!(cpu.register(2), Some(0));
             assert_eq!(cpu.register(5), Some(0x1357));
             assert_eq!(cpu.register(6), Some(1));
             assert_eq!(cpu.register(7), Some(0x2468));
@@ -415,6 +413,145 @@ mod tests {
             let end = machine.state_digest();
             assert_eq!(*digest.get_or_insert(end), end);
             machine.restore(&snapshot);
+        }
+    }
+
+    #[test]
+    fn cold_accesses_where_no_chip_answers_read_zero_and_drop_writes() {
+        // Retail IPL3 finds the end of memory by test-writing the next
+        // module slot and reading it back. On the two-chip profile, the
+        // third 2 MiB slot at physical 0x0040_0000 has no device.
+        let program = [
+            0x3c08_a040, // t0 = uncached physical 0x0040_0000
+            0x3c09_a000, // t1 = chip ID 0
+            0x3c0a_a020, // t2 = chip ID 2
+            0x2402_ffff, // v0 = -1
+            0xad22_0000, // mark chip 0
+            0xad42_0000, // mark chip 2
+            0xad02_0004, // sw to the absent slot is ignored
+            0xad02_0000,
+            0xa102_0009, // sb is ignored
+            0xfd02_0010, // sd is ignored
+            0x8d03_0004, // lw v1 reads zero
+            0x8104_0009, // lb a0 reads zero
+            0xdd05_0010, // ld a1 reads zero
+            0x3c0b_a3f0, // t3 = last word below the chip-register aperture
+            0x8d66_fffc, // lw a2 reads zero
+            0xad62_fffc, // sw is ignored
+            0x3c0c_8040, // t4 = cached physical 0x0040_0000
+            0x8d87_0000, // a cached fill from no device stays uncovered
+        ];
+        // Before the RI selects the chip bus, memory space is not qualified,
+        // whether or not a chip will later answer the address.
+        for upper in [0x3c08_a000, 0x3c08_a040] {
+            let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+            let mut cold =
+                Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(image.to_vec()).unwrap())
+                    .unwrap();
+            write_dmem_probe(&mut cold, &[upper, 0x8d03_0004]);
+            assert_eq!(
+                run_probe(&mut cold, 2).exit,
+                ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_0000_0004 | u64::from(upper << 16)),
+                    access: Access::Load,
+                }
+            );
+        }
+
+        let mut machine = handoff_with_probe(&program);
+        let snapshot = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            assert_eq!(
+                run_probe(&mut machine, program.len() as u64),
+                RunReport {
+                    exit: ExecutionExit::UnsupportedAddress {
+                        address: VirtualAddress(0xffff_ffff_8040_0000),
+                        access: Access::Load,
+                    },
+                    retired: program.len() as u64 - 1,
+                }
+            );
+            let cpu = machine.observe_cpu();
+            for register in [3, 4, 5, 6] {
+                assert_eq!(cpu.register(register), Some(0), "r{register}");
+            }
+            // Neither installed chip aliases the absent slot.
+            for chip in [0, 0x0020_0000] {
+                assert_eq!(
+                    machine.observe_bytes(PhysicalAddress(chip), 0x18),
+                    Some(&[[0xff; 4].as_slice(), &[0; 0x14]].concat()[..])
+                );
+            }
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+            machine.restore(&snapshot);
+        }
+    }
+
+    #[test]
+    fn cold_unanswered_access_boundaries_stay_explicit() {
+        const ABSENT: u32 = 0x3c08_a040; // t0 = uncached physical 0x0040_0000
+        const LOAD: u32 = 0x8d03_0004; // lw v1, 4(t0)
+        const STORE: u32 = 0xad02_0004; // sw v0, 4(t0)
+        const RI: u32 = 0x3c09_a470; // t1 = RI registers
+        const CURRENT_LOAD: u32 = 0x8d22_0008; // lw v0, RI_CURRENT_LOAD
+        let unsupported = |address: u64, access| ExecutionExit::UnsupportedAddress {
+            address: VirtualAddress(address),
+            access,
+        };
+
+        // The missing-ACK report is not modeled: once an access went
+        // unanswered, reading it stops instead of reporting no error.
+        let mut machine = handoff_with_probe(&[RI, CURRENT_LOAD]);
+        assert_eq!(
+            run_probe(&mut machine, 2).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        // lb v1, 4(t0) and lwl v1, 4(t0) take the narrow and merge paths.
+        for access in [LOAD, STORE, 0x8103_0004, 0x8903_0004] {
+            let mut machine = handoff_with_probe(&[ABSENT, access, RI, CURRENT_LOAD]);
+            assert_eq!(
+                run_probe(&mut machine, 4),
+                RunReport {
+                    exit: unsupported(0xffff_ffff_a470_0008, Access::Load),
+                    retired: 3,
+                }
+            );
+        }
+        // Recording the unanswered access is part of the guest state. The
+        // same zero load from the absent slot or from zeroed chip 0 differs
+        // only by it once t0 is overwritten.
+        let mut recorded = handoff_with_probe(&[LOAD, ABSENT]);
+        let mut skipped = handoff_with_probe(&[LOAD, ABSENT]);
+        recorded.cpu.gpr[8] = 0xffff_ffff_a040_0000;
+        skipped.cpu.gpr[8] = 0xffff_ffff_a000_0000;
+        for machine in [&mut recorded, &mut skipped] {
+            assert_eq!(run_probe(machine, 2).exit, ExecutionExit::BudgetExhausted);
+        }
+        assert_eq!(recorded.observe_cpu(), skipped.observe_cpu());
+        assert_ne!(recorded.state_digest(), skipped.state_digest());
+
+        // MI Repeat and Upper modes do not extend to unanswered space.
+        for mode in [0x010f, 0x2000] {
+            for (access, kind) in [(LOAD, Access::Load), (STORE, Access::Store)] {
+                let program = [
+                    0x3c0b_a430,        // t3 = MI_MODE
+                    0x3402_0000 | mode, // v0 = mode command
+                    0xad62_0000,        // sw v0, MI_MODE
+                    ABSENT,
+                    access,
+                ];
+                let mut machine = handoff_with_probe(&program);
+                assert_eq!(
+                    run_probe(&mut machine, 5),
+                    RunReport {
+                        exit: unsupported(0xffff_ffff_a040_0004, kind),
+                        retired: 4,
+                    }
+                );
+                assert_eq!(machine.observe_cpu().register(3), Some(0));
+            }
         }
     }
 
