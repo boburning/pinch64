@@ -1040,11 +1040,15 @@ the [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763),
 [ares SRAM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp),
 and [Mupen64Plus PI](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/rcp/pi/pi_controller.c).
 
-`load_cartridge_test_program_with_flashram` selects the byte-addressed
-1-Mibit Matsushita board with manufacturer and device IDs `0032:00f1`.
-It imports caller-owned bytes and exposes committed bytes through
-`cartridge_flashram`. The board overrides a different declared save device
-for that run. The command register is at `0x08010000`. With PI DMA idle,
+The normalized homebrew `ED` header with save nibble 5 selects a blank
+1-Mibit FlashRAM in the direct and authenticated cold IPL3 profiles. The
+[header convention](https://n64brew.dev/wiki/ROM_Header?oldid=5943) specifies
+the save type. The reference selects its supported byte-addressed Matsushita
+board with manufacturer and device IDs `0032:00f1`. The explicit
+`load_cartridge_test_program_with_flashram` entry imports caller-owned bytes
+and overrides other save declarations. The explicit EEPROM and SRAM entries
+can override this header too. `cartridge_flashram` exposes committed bytes.
+The command register is at `0x08010000`. With PI DMA idle,
 aligned uncached word accesses use the selected array, ID, status or
 page-buffer mode. The ID and status word views cover the first 64 KiB.
 PI Domain 2 DMA requires even lengths and eight-byte-aligned RDRAM. It
@@ -1066,7 +1070,7 @@ page data. [Pinned ares](https://github.com/ares-emulator/ares/blob/99a40a486770
 corroborates the selected ID, bit-clearing buffer and status fields while
 applying array changes at issue. The reference publishes on completion.
 PIO addresses outside the covered modes, wrapped bursts, other chip
-variants, automatic selection and physical PI I/O timing remain open.
+variants, retail board selection and physical PI I/O timing remain open.
 
 Aligned CPU word loads of MI_VERSION return the common console revision value
 `0x02020102` at physical `0x04300004`. MI_INTERRUPT at `0x04300008`

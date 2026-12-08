@@ -207,3 +207,95 @@ fn flash_array_dma_with_a_wrapping_burst_stops_before_start() {
     );
     assert_eq!(machine.state_digest(), before);
 }
+
+fn with_save_header(bytes: &[u8], marker: [u8; 2], version: u8, unit: usize) -> CartridgeImage {
+    let mut bytes = bytes.to_vec();
+    bytes[0x3c..0x3e].copy_from_slice(&marker);
+    bytes[0x3f] = version;
+    for chunk in bytes.chunks_exact_mut(unit) {
+        chunk.reverse();
+    }
+    CartridgeImage::from_bytes(bytes).unwrap()
+}
+
+#[test]
+fn normalized_homebrew_header_selects_byte_addressed_flashram() {
+    // libdragon ed64romconfig uses save nibble 5 for 1-Mibit FlashRAM.
+    let mut program = setup();
+    command(&mut program, 0xe100_0000);
+    start_dma(&mut program, 0x200, FLASH, 8, PI_WRITE_LENGTH);
+    program.resize(program.len() + 125, 0);
+    let original = image(&program);
+    for unit in [1, 2, 4] {
+        let dump = with_save_header(original.bytes(), *b"ED", 0x52, unit);
+        let mut machine = Machine::load_cartridge_test_program(dump, ENTRY).unwrap();
+        assert!(
+            machine
+                .cartridge_flashram()
+                .unwrap()
+                .iter()
+                .all(|&byte| byte == 0xff)
+        );
+        assert!(machine.cartridge_sram().is_none());
+        assert!(machine.cartridge_eeprom_bytes().is_none());
+        run(&mut machine, program.len() as u64);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x200), 8),
+            Some(&[0x11, 0x11, 0x80, 1, 0, 0x32, 0, 0xf1][..])
+        );
+    }
+    // The high nibble only declares flash when the normalized ED marker
+    // is present. Other known and unknown save codes have their own paths.
+    for (marker, code) in [
+        (*b"SM", 0x50),
+        (*b"ED", 0x10),
+        (*b"ED", 0x30),
+        (*b"ED", 0x60),
+    ] {
+        let dump = with_save_header(original.bytes(), marker, code, 1);
+        let machine = Machine::load_cartridge_test_program(dump, ENTRY).unwrap();
+        assert!(machine.cartridge_flashram().is_none());
+    }
+
+    let eeprom = Machine::load_cartridge_test_program_with_eeprom(
+        with_save_header(original.bytes(), *b"ED", 0x50, 2),
+        ENTRY,
+        [0x93; 512],
+    )
+    .unwrap();
+    assert!(eeprom.cartridge_flashram().is_none());
+    assert_eq!(eeprom.cartridge_eeprom(), Some(&[0x93; 512]));
+    let sram = Machine::load_cartridge_test_program_with_sram(
+        with_save_header(original.bytes(), *b"ED", 0x50, 4),
+        ENTRY,
+        Box::new([0x7c; 32 * 1024]),
+    )
+    .unwrap();
+    assert!(sram.cartridge_flashram().is_none());
+    assert_eq!(sram.cartridge_sram().unwrap()[0], 0x7c);
+}
+
+#[test]
+fn authenticated_cold_ipl3_selects_declared_flashram_in_either_region() {
+    let fixture = include_bytes!("fixtures/libdragon-ipl3-compat.z64");
+    for (destination, television) in [(b'E', 1), (b'P', 0)] {
+        let mut dump = *fixture;
+        dump[0x3e] = destination;
+        let cartridge = with_save_header(&dump, *b"ED", 0x50, 4);
+        let machine = Machine::start_cartridge_ipl3(cartridge).unwrap();
+        assert_eq!(
+            machine.observe_cpu().pc,
+            VirtualAddress(0xffff_ffff_a400_0040)
+        );
+        assert_eq!(machine.observe_cpu().register(20), Some(television));
+        assert!(
+            machine
+                .cartridge_flashram()
+                .unwrap()
+                .iter()
+                .all(|&byte| byte == 0xff)
+        );
+        assert!(machine.cartridge_sram().is_none());
+        assert!(machine.cartridge_eeprom_bytes().is_none());
+    }
+}

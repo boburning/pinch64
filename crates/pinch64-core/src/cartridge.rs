@@ -118,6 +118,10 @@ impl CartridgeImage {
         self.homebrew_save_code() == Some(3)
     }
 
+    pub(crate) fn declares_flashram(&self) -> bool {
+        self.homebrew_save_code() == Some(5)
+    }
+
     fn homebrew_save_code(&self) -> Option<u8> {
         (self.bytes[0x3c..0x3e] == *b"ED").then_some(self.bytes[0x3f] >> 4)
     }
