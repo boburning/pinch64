@@ -2414,9 +2414,9 @@ fn reciprocal_instructions_share_latches_and_restore_through_both_halves() {
         words.extend([0x3401_0000 | value, mtc2(1, 1, 2 * lane as u32)]);
     }
     words.extend([
-        0x3401_0001,
+        0x3401_0101,
         mtc2(1, 7, 0),
-        vector_op(0x07, 0, 7, 7, 7), // Seed middle lane 0 with 1.
+        vector_op(0x07, 0, 7, 7, 7), // Seed both upper slices from $0101 squared.
         0x3401_81a5,
         0x48c1_0000,
         0x3401_8103,
@@ -2461,11 +2461,11 @@ fn reciprocal_instructions_share_latches_and_restore_through_both_halves() {
         0x0002_8000,
         0x1234_ffff,
         0xc000_9000,
-        0,
-        0,
-        0,
-        0,
         0x0001_0000,
+        0,
+        0,
+        0,
+        0x0201_0000,
         0,
         0,
         0,
