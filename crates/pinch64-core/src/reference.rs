@@ -396,6 +396,23 @@ impl Machine {
                     });
                 }
             }
+            _ if matches!(
+                instruction & 0xffdf_003f,
+                0x4600_0008..=0x4600_000f | 0x4600_0024 | 0x4600_0025
+            ) =>
+            {
+                let fd = ((instruction >> 6) & 31) as usize;
+                let single = instruction & 0x0020_0000 == 0;
+                if self
+                    .cop1
+                    .convert_to_fixed(fd, fs, full, single, instruction & 63)
+                {
+                    return Ok(InstructionFlow::GeneralException {
+                        code: 15,
+                        exit: ExecutionExit::FloatingPointExceptionDelivered,
+                    });
+                }
+            }
             _ if matches!(instruction & 0xffe0_003c, 0x4600_0000 | 0x4620_0000) => {
                 let fd = ((instruction >> 6) & 31) as usize;
                 let single = instruction & 0x0020_0000 == 0;

@@ -86,7 +86,7 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 | Direct dependency | Owner | Purpose | Enabled features | License | Upstream |
 | --- | --- | --- | --- | --- | --- |
 | `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
-| `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 ADD/SUB/MUL/DIV with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
+| `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-headless` | Typed case manifests and results | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_json` | `pinch64-headless` | `pinch64-case` and `pinch64-result` JSON | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
@@ -653,6 +653,16 @@ arithmetic results without clipping the target boundary. The extended
 result supplies the missing status using the same rounding mode.
 All 72 boundary probes match the pinned SoftFloat flags after the
 range check. No runtime dependency changed.
+
+Floating-point to fixed-point conversion reuses APFloat's
+`Float::to_i128_r` with the requested signed width and rounding mode.
+In 288 exact probes against the pinned Berkeley SoftFloat build, both
+helpers agreed on Inexact, Invalid status and each valid integer result.
+The probes include ties, signed zero, tiny values, NaN, infinities and
+both signed endpoints in each width. The guest source policy runs before
+this conversion and maps invalid rounded results to E. Guest-specific
+NaN, subnormal and long-range restrictions come from the VR4300 sources
+cited in the architecture guide.
 
 ### IPL2 bootcode checksum
 
