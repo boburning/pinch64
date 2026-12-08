@@ -536,7 +536,7 @@ impl Machine {
             }
             0x4020_0000 => {
                 let value = cop0
-                    .read_doubleword(register, self.cpu.time)
+                    .read_doubleword(register, self.cpu.time, rcp_interrupt)
                     .ok_or(unsupported)?;
                 self.write_register(rt, value);
             }

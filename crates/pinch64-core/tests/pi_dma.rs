@@ -265,7 +265,7 @@ fn unsupported_dma_requests_exit_before_arming_or_publishing() {
 
 fn fixture_with_interrupt_handler(words: &[u32]) -> Machine {
     let handler: [u32; 8] = [
-        0x4010_6800, // mfc0 s0, Cause
+        0x4030_6800, // dmfc0 s0, Cause
         0x4011_7000, // mfc0 s1, EPC
         0x3409_0002, // ori t1, zero, 2
         0xad09_0010, // sw t1, PI_STATUS(t0), acknowledge the PI interrupt
@@ -325,7 +325,7 @@ fn pi_completion_can_unmask_into_the_installed_guest_handler_and_replay() {
     assert_eq!(stop(&mut machine, unmask_pc).exit, ExecutionExit::ReachedPc);
     assert_eq!(
         machine.observe_word(PhysicalAddress(0x180)).unwrap(),
-        0x4010_6800
+        0x4030_6800
     );
     assert_eq!(machine.observe_cpu().register(2), Some(0x10));
     assert_eq!(machine.observe_cpu().register(4), Some(0));
@@ -427,7 +427,7 @@ fn unmasked_pi_completion_interrupts_the_pending_branch_slot() {
         );
         assert_eq!(
             machine.observe_word(PhysicalAddress(0x180)),
-            Some(0x4010_6800)
+            Some(0x4030_6800)
         );
         assert_eq!(
             machine.run(RunRequest {
@@ -441,7 +441,7 @@ fn unmasked_pi_completion_interrupts_the_pending_branch_slot() {
             }
         );
         let cpu = machine.observe_cpu();
-        assert_eq!(cpu.register(16), Some(0xffff_ffff_8000_0400));
+        assert_eq!(cpu.register(16), Some(0x8000_0400));
         assert_eq!(cpu.register(17), Some(branch_pc.0));
         assert_eq!(cpu.register(18), Some(0));
         assert_eq!(cpu.register(19), Some(0xffff_ffff_8000_0000));
