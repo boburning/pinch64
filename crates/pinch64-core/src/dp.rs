@@ -177,10 +177,20 @@ pub(crate) struct Dpc {
 enum OutputStage {
     #[default]
     Idle,
-    /// The effects await the host; the submitting store's tick is unfinished.
-    Pending,
-    /// The effects are applied; the rest of the store's tick has not run yet.
+    /// The effects await the host. A CPU store's tick is unfinished and its rest
+    /// is owed; an RSP store comes last in its tick, so nothing is owed.
+    Pending { tail_owed: bool },
+    /// The effects are applied; the rest of the CPU store's tick has not run yet.
     Applied,
+}
+
+/// The processor whose store reached the DPC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Submitter {
+    /// A CPU store, before the rest of its tick.
+    Cpu,
+    /// An RSP COP0 move, the last work of its tick.
+    Rsp,
 }
 
 impl Dpc {
@@ -219,6 +229,7 @@ impl Dpc {
         register: u32,
         value: u32,
         mut fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
+        submitter: Submitter,
     ) -> bool {
         let mut cursor = self.cursor;
         let (mut xbus, mut freeze) = (self.xbus, self.freeze);
@@ -291,7 +302,9 @@ impl Dpc {
             "the run loop finishes a submission's tick before another store"
         );
         if rdram_access {
-            self.stage = OutputStage::Pending;
+            self.stage = OutputStage::Pending {
+                tail_owed: submitter == Submitter::Cpu,
+            };
         }
         // PIPE_BUSY becomes 1 as soon as a transfer starts, including an empty one.
         if self.cursor.start_pending && !cursor.start_pending {
@@ -341,11 +354,11 @@ impl Dpc {
     }
 
     pub(crate) fn output_pending(&self) -> bool {
-        self.stage == OutputStage::Pending
+        matches!(self.stage, OutputStage::Pending { .. })
     }
 
-    /// Whether a submission's tick has not finished: its output is pending or
-    /// applied with the rest of the tick still to run.
+    /// Whether a submission has not finished: its output is pending, or applied
+    /// with the rest of its CPU store's tick still to run.
     pub(crate) fn tick_unfinished(&self) -> bool {
         self.stage != OutputStage::Idle
     }
@@ -397,8 +410,9 @@ impl Dpc {
             .fold(0u8, |byte, (bit, &flag)| byte | u8::from(flag) << bit);
         let stage = match self.stage {
             OutputStage::Idle => 0,
-            OutputStage::Pending => 1,
+            OutputStage::Pending { tail_owed: true } => 1,
             OutputStage::Applied => 2,
+            OutputStage::Pending { tail_owed: false } => 3,
         };
         hash.update([packed, stage, self.partial.len() as u8]);
         for word in &self.partial {
@@ -437,11 +451,16 @@ impl crate::Machine {
         self.dp.as_ref().is_some_and(Dpc::output_pending)
     }
 
-    /// The RDRAM map the RDP uses: while a submission is pending, the one its
-    /// store saw when it fetched the commands, before the store's tick advanced.
+    /// The RDRAM map the RDP uses: the one its submitting store saw when it
+    /// fetched the commands. A CPU store fetched before its tick advanced the
+    /// clock; an RSP store fetched at the current time.
     fn rdp_rdram_map(&self) -> crate::ri::RdramMap {
         let mut time = self.cpu.time;
-        if self.rdp_output_pending() {
+        if self
+            .dp
+            .as_ref()
+            .is_some_and(|dp| dp.stage == OutputStage::Pending { tail_owed: true })
+        {
             time = crate::GuestTime::from_retired(time.retired() - 1);
         }
         self.ri
@@ -465,7 +484,7 @@ impl crate::Machine {
     }
 
     /// Applies a pending submission's RDRAM writes, in order, and lets the guest
-    /// continue; the next `run` first finishes the submitting store's tick.
+    /// continue; after a CPU store, the next `run` first finishes its tick.
     /// Nothing is applied on error.
     ///
     /// The writes must be the effects of every command the guest submitted:
@@ -489,7 +508,70 @@ impl crate::Machine {
         for (write, range) in writes.iter().zip(ranges) {
             self.ram[range].copy_from_slice(write.bytes);
         }
-        self.dp.as_mut().expect("pending").stage = OutputStage::Applied;
+        let dp = self.dp.as_mut().expect("pending");
+        dp.stage = match dp.stage {
+            OutputStage::Pending { tail_owed: true } => OutputStage::Applied,
+            _ => OutputStage::Idle,
+        };
         Ok(())
     }
+
+    /// The RSP and the DPC it reaches through COP0 $c8–$c15, if the profile has an RSP.
+    pub(crate) fn rsp_with_dpc(&mut self) -> Option<(&mut crate::rsp::Rsp, DpcBus<'_>)> {
+        let layout = self.rdram_map();
+        let rsp = self.rsp.as_mut()?;
+        Some((
+            rsp,
+            DpcBus {
+                dp: self.dp.as_mut(),
+                ram: &self.ram,
+                layout,
+            },
+        ))
+    }
+}
+
+/// The machine-owned DPC as the RSP reaches it, with RDRAM for command fetches.
+pub(crate) struct DpcBus<'a> {
+    dp: Option<&'a mut Dpc>,
+    ram: &'a [u8],
+    layout: crate::ri::RdramMap,
+}
+
+impl crate::rsp::DpcPort for DpcBus<'_> {
+    fn read(&mut self, register: u32) -> Option<u32> {
+        self.dp.as_ref()?.read(register)
+    }
+
+    fn write(&mut self, register: u32, value: u32, dmem: &crate::sp_memory::SpLocalMemory) -> bool {
+        let (ram, layout) = (self.ram, self.layout);
+        let Some(dp) = self.dp.as_mut() else {
+            return false;
+        };
+        let fetch =
+            |address: u32, xbus: bool| fetch_doubleword(address, xbus, Some(dmem), ram, layout);
+        dp.write(register, value, fetch, Submitter::Rsp)
+    }
+
+    fn output_pending(&self) -> bool {
+        self.dp.as_ref().is_some_and(|dp| dp.output_pending())
+    }
+}
+
+/// One command doubleword from RDRAM through the RI map or, with `xbus`, from
+/// DMEM with wrapping offsets; `None` outside RDRAM or without SP memory.
+pub(crate) fn fetch_doubleword(
+    address: u32,
+    xbus: bool,
+    dmem: Option<&crate::sp_memory::SpLocalMemory>,
+    ram: &[u8],
+    layout: crate::ri::RdramMap,
+) -> Option<[u8; 8]> {
+    if xbus {
+        return Some(dmem?.read_dmem::<8>(address));
+    }
+    let range = layout.range(crate::PhysicalAddress(address), 8)?;
+    let mut bytes = [0; 8];
+    layout.copy_read(ram, range, &mut bytes);
+    Some(bytes)
 }

@@ -1457,3 +1457,117 @@ fn production_ipl3_finishes_a_held_store_tick_exactly_as_an_unheld_one() {
         );
     }
 }
+
+#[test]
+fn production_ipl3_holds_after_a_cpu_clocked_rsp_submission_without_a_tail() {
+    // The CPU copies a host-seeded two-command list into DMEM and releases an
+    // RSP that submits it over XBUS through COP0 $c8–$c11 and then counts in
+    // a loop until the run stops. The rendered list ends with FILL_RECTANGLE
+    // and waits for the host; the reference ends with SET_FILL_COLOR. The RSP's
+    // move is the last work of its tick, so after completion nothing is owed:
+    // once the CPU clears the list, both machines must match exactly. The
+    // counter and the loop's PC parity expose any RSP step lost or repeated
+    // around the hold.
+    const SEGMENT: u64 = 0xffff_ffff_8000_2400;
+    const LIST: u32 = 0x0010_0000;
+    let rsp = [
+        0x3401_0002, // ori r1, zero, SET_XBUS
+        0x4081_5800, // mtc0 r1, DPC_STATUS
+        0x3401_0100, // ori r1, zero, $100
+        0x4081_4000, // mtc0 r1, DPC_START
+        0x3401_0110, // ori r1, zero, $110
+        0x4081_4800, // mtc0 r1, DPC_END
+        0x1000_ffff, // b . (to itself)
+        0x2442_0001, // addiu r2, r2, 1 (delay slot)
+    ];
+    let mut words = vec![
+        0x0000_000d, // trap before the ELF entry
+        0x3c08_a404, // t0 = SP registers
+        0x3c09_a408, // t1 = SP_PC
+        0x3c0d_a400, // t5 = DMEM and IMEM
+        0x3c0e_a010, // t6 = the seeded list, uncached
+    ];
+    for (index, word) in rsp.into_iter().enumerate() {
+        words.extend([
+            0x3c0b_0000 | word >> 16,         // lui t3
+            0x356b_0000 | (word & 0xffff),    // ori t3
+            0xadab_1000 | (4 * index as u32), // sw t3, IMEM(t5)
+        ]);
+    }
+    for offset in (0..16).step_by(4) {
+        words.extend([
+            0x8dcb_0000 | offset, // lw t3, LIST(t6)
+            0xadab_0100 | offset, // sw t3, DMEM $100(t5)
+            0xadc0_0000 | offset, // clear the seed
+        ]);
+    }
+    words.extend([
+        0xad20_0000, // SP_PC = 0
+        0x340a_0005, // CLR_HALT | CLR_BROKE
+        0xad0a_0010, // release the RSP
+    ]);
+    words.extend([0; 24]); // the RSP submits while the CPU runs these
+    words.extend([
+        0x340a_0002, // SET_HALT
+        0xad0a_0010, // stop the counting RSP before touching DMEM
+    ]);
+    for offset in (0..16).step_by(4) {
+        words.push(0xada0_0100 | offset); // clear the DMEM list
+    }
+    let finished = VirtualAddress(SEGMENT + 4 * words.len() as u64);
+    words.push(0x0000_000d);
+    let mut rom = production_ipl3_rom(&words);
+    rom[0x3e] = b'E';
+    let mut booted =
+        Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+    assert!(booted.set_rdp_output(RdpOutput::Host));
+    let entry = booted.run(RunRequest {
+        stop_at: Some(VirtualAddress(SEGMENT + 4)),
+        instruction_budget: 2_000_000,
+        event_at: None,
+    });
+    assert_eq!(entry.exit, ExecutionExit::ReachedPc);
+    let at_entry = booted.snapshot();
+    let start = |last: u32| {
+        let mut machine = Machine::new(VirtualAddress(0));
+        machine.restore(&at_entry);
+        let list = [0x3700_0000, 0x1234_5678, last, 0];
+        for (index, byte) in list.iter().flat_map(|word| word.to_be_bytes()).enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(LIST + index as u32), byte)
+                .unwrap();
+        }
+        machine
+    };
+    let run = |machine: &mut Machine| {
+        machine.run(RunRequest {
+            stop_at: Some(finished),
+            instruction_budget: 2_000_000,
+            event_at: None,
+        })
+    };
+
+    let mut rendered = start(0x3605_0028);
+    let held = run(&mut rendered);
+    assert_eq!(held.exit, ExecutionExit::RdpOutputPending);
+    assert_eq!(rendered.take_rdp_commands().unwrap().commands.len(), 2);
+    let waiting = rendered.state_digest();
+    assert_eq!(
+        run(&mut rendered),
+        RunReport {
+            exit: ExecutionExit::RdpOutputPending,
+            retired: 0,
+        }
+    );
+    assert_eq!(rendered.state_digest(), waiting, "neither processor moved");
+    rendered.complete_rdp(&[]).unwrap();
+    let rest = run(&mut rendered);
+    assert_eq!(rest.exit, ExecutionExit::ReachedPc);
+
+    let mut reference = start(0x3700_0000);
+    let straight = run(&mut reference);
+    assert_eq!(straight.exit, ExecutionExit::ReachedPc);
+    assert_eq!(reference.take_rdp_commands().unwrap().commands.len(), 2);
+    assert_eq!(held.retired + rest.retired, straight.retired);
+    assert_eq!(rendered.state_digest(), reference.state_digest());
+}

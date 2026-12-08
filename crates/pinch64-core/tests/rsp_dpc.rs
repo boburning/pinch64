@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! RSP access to the RDP command interface through COP0 $c8–$c15.
+//!
+//! N64brew "Reality Display Processor/Interface" rev. 5765 maps RSP COP0
+//! registers 8–15 to DPC_START, DPC_END, DPC_CURRENT, DPC_STATUS, DPC_CLOCK,
+//! DPC_BUF_BUSY, DPC_PIPE_BUSY and DPC_TMEM_BUSY, the CPU's DPC registers in
+//! the same order. Their behavior follows the same page: XBUS
+//! fetches commands from DMEM, CURRENT equals END after a transfer, and SYNC_FULL
+//! raises MI source 5.
+
+use pinch64_core::{
+    CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RdpCapture, RdpOutput, RspExit,
+    RspRunReport, RunReport, RunRequest, VirtualAddress,
+};
+
+const ENTRY: u64 = 0xffff_ffff_b000_1000;
+const LOADER_WORDS: u64 = 20;
+const BEFORE_READBACK: u64 = ENTRY + 4 * LOADER_WORDS;
+/// CPU loads of DMEM words 0 and 4 into a0 and a1 and MI_INTR into a2.
+const READBACK: [u32; 4] = [0x8de4_0000, 0x8de5_0004, 0x3c18_a430, 0x8f06_0008];
+const DONE: u64 = BEFORE_READBACK + 4 * READBACK.len() as u64;
+
+fn mtc0(rt: u32, register: u32) -> u32 {
+    0x4080_0000 | rt << 16 | register << 11
+}
+
+fn mfc0(rt: u32, register: u32) -> u32 {
+    0x4000_0000 | rt << 16 | register << 11
+}
+
+/// RSP code that stores `commands` into DMEM at `at` through r1.
+fn store_commands(at: u16, commands: &[[u32; 2]]) -> Vec<u32> {
+    let mut words = Vec::new();
+    for (index, pair) in commands.iter().enumerate() {
+        for (half, word) in pair.iter().enumerate() {
+            let offset = u32::from(at) + 8 * index as u32 + 4 * half as u32;
+            words.extend([
+                0x3c01_0000 | word >> 16,      // lui r1
+                0x3421_0000 | (word & 0xffff), // ori r1, r1
+                0xac01_0000 | offset,          // sw r1, offset(zero)
+            ]);
+        }
+    }
+    words
+}
+
+/// RSP code that sets r1 to `value` and moves it to COP0 `register`.
+fn set(register: u32, value: u32) -> [u32; 3] {
+    [
+        0x3c01_0000 | value >> 16,
+        0x3421_0000 | (value & 0xffff),
+        mtc0(1, register),
+    ]
+}
+
+/// A cartridge test machine whose CPU uploads `microcode` to IMEM, releases the
+/// manually clocked RSP and then runs `READBACK`.
+fn load(microcode: &[u32]) -> Machine {
+    let mut loader = vec![
+        0x3c08_b000,                          // lui t0, $b000
+        0x3508_1100,                          // ori t0, t0, $1100
+        0x3c09_a400,                          // lui t1, $a400
+        0x3529_1000,                          // ori t1, t1, $1000
+        0x240a_0000 | microcode.len() as u32, // addiu t2, zero, word count
+        0x8d0b_0000,                          // lw t3, 0(t0)
+        0xad2b_0000,                          // sw t3, 0(t1)
+        0x2508_0004,                          // addiu t0, t0, 4
+        0x2529_0004,                          // addiu t1, t1, 4
+        0x254a_ffff,                          // addiu t2, t2, -1
+        0x1540_fffa,                          // bne t2, zero, -6 words
+        0,                                    // nop
+        0x3c0c_a408,                          // lui t4, $a408
+        0xad80_0000,                          // sw zero, 0(t4) (SP_PC)
+        0x3c0d_a404,                          // lui t5, $a404
+        0x240e_0001,                          // addiu t6, zero, 1
+        0xadae_0010,                          // sw t6, $10(t5) (SP_STATUS: CLR_HALT)
+        0,
+        0,
+        0x3c0f_a400, // lui t7, $a400
+    ];
+    assert_eq!(loader.len() as u64, LOADER_WORDS);
+    loader.extend(READBACK);
+    loader.push(0);
+    assert!(
+        microcode.len() <= 0x3c0,
+        "microcode fits below the ROM's end"
+    );
+    let mut rom = vec![0; 0x1100 + 4 * microcode.len()];
+    rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    for (offset, words) in [(0x1000, loader.as_slice()), (0x1100, microcode)] {
+        for (index, word) in words.iter().enumerate() {
+            let start = offset + 4 * index;
+            rom[start..start + 4].copy_from_slice(&word.to_be_bytes());
+        }
+    }
+    let mut machine = Machine::load_cartridge_test_program(
+        CartridgeImage::from_bytes(rom).unwrap(),
+        VirtualAddress(ENTRY),
+    )
+    .unwrap();
+    run_cpu(&mut machine, BEFORE_READBACK);
+    machine
+}
+
+fn run_cpu(machine: &mut Machine, pc: u64) -> RunReport {
+    machine.run(RunRequest {
+        stop_at: Some(VirtualAddress(pc)),
+        instruction_budget: 1_000,
+        event_at: None,
+    })
+}
+
+const SET_FILL_COLOR: [u32; 2] = [0x3700_0000, 0x1234_5678];
+const FILL_RECTANGLE: [u32; 2] = [0x3605_0028, 0x0000_0000];
+const SYNC_FULL: [u32; 2] = [0x2900_0000, 0x0000_0000];
+
+fn command(doubleword: [u32; 2]) -> Box<[u32]> {
+    doubleword.into()
+}
+
+/// RSP code that submits `commands` over XBUS from DMEM $100 and breaks.
+fn xbus_submission(commands: &[[u32; 2]]) -> (Vec<u32>, usize) {
+    let mut code = store_commands(0x100, commands);
+    code.extend(set(11, 1 << 1)); // DPC_STATUS: SET_XBUS
+    code.extend(set(8, 0x100)); // DPC_START
+    code.extend(set(9, 0x100 + 8 * commands.len() as u32)); // DPC_END
+    let end_store = code.len();
+    code.extend([
+        mfc0(3, 10), // CURRENT
+        0xac03_0000, // sw r3, 0(zero)
+        mfc0(4, 11), // STATUS
+        0xac04_0004, // sw r4, 4(zero)
+        0x0000_000d, // break
+    ]);
+    (code, end_store)
+}
+
+#[test]
+fn the_rsp_submits_an_xbus_list_through_its_dpc_registers() {
+    let (code, _) = xbus_submission(&[SET_FILL_COLOR, SYNC_FULL]);
+    let mut machine = load(&code);
+    assert_eq!(
+        machine.run_rsp(1_000),
+        Some(RspRunReport {
+            exit: RspExit::Break,
+            retired: code.len() as u64,
+        })
+    );
+    assert_eq!(
+        machine.take_rdp_commands(),
+        Some(RdpCapture {
+            commands: vec![command(SET_FILL_COLOR), command(SYNC_FULL)],
+            incomplete: false,
+        })
+    );
+    assert_eq!(run_cpu(&mut machine, DONE).exit, ExecutionExit::ReachedPc);
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(4), Some(0x110), "CURRENT equals END");
+    assert_eq!(
+        cpu.register(5),
+        Some(1),
+        "only XBUS remains after SYNC_FULL"
+    );
+    assert_eq!(cpu.register(6).unwrap() & 1 << 5, 1 << 5, "MI DP");
+}
+
+#[test]
+fn unsupported_rsp_dpc_moves_stop_before_effects() {
+    let cases = [
+        // DPC_CLOCK and the busy counters need cycle timing.
+        vec![mfc0(3, 12)],
+        vec![mfc0(3, 15)],
+        // SET_FLUSH has no qualified behavior.
+        set(11, 1 << 5).to_vec(),
+        // A transfer ending before its start is undocumented.
+        [set(8, 0x108), set(9, 0x100)].concat(),
+    ];
+    for code in cases {
+        let mut machine = load(&code);
+        let faulting = code.len() - 1;
+        if faulting > 0 {
+            assert_eq!(
+                machine.run_rsp(faulting as u64).unwrap().retired,
+                faulting as u64
+            );
+        }
+        let digest = machine.state_digest();
+        let word = *code.last().unwrap();
+        assert_eq!(
+            machine.run_rsp(1),
+            Some(RspRunReport {
+                exit: RspExit::UnsupportedInstruction {
+                    pc: 4 * faulting as u16,
+                    word,
+                },
+                retired: 0,
+            }),
+            "{word:#010x}"
+        );
+        assert_eq!(machine.state_digest(), digest, "{word:#010x}");
+    }
+}
+
+#[test]
+fn an_rsp_submitted_fill_needs_a_renderer_and_holds_until_completion() {
+    let (code, end_store) = xbus_submission(&[SET_FILL_COLOR, FILL_RECTANGLE]);
+
+    // Without a renderer the END move stops before any effect.
+    let mut unrendered = load(&code);
+    assert_eq!(
+        unrendered.run_rsp(end_store as u64 - 1).unwrap().retired,
+        end_store as u64 - 1
+    );
+    let digest = unrendered.state_digest();
+    assert_eq!(
+        unrendered.run_rsp(1).unwrap().exit,
+        RspExit::UnsupportedInstruction {
+            pc: 4 * (end_store as u16 - 1),
+            word: mtc0(1, 9),
+        }
+    );
+    assert_eq!(unrendered.state_digest(), digest);
+
+    let mut machine = load(&code);
+    assert!(machine.set_rdp_output(RdpOutput::Host));
+    assert_eq!(
+        machine.run_rsp(1_000),
+        Some(RspRunReport {
+            exit: RspExit::RdpOutputPending,
+            retired: end_store as u64,
+        })
+    );
+    assert!(machine.rdp_output_pending());
+    assert_eq!(machine.run_rsp(1), None, "the RSP waits for the renderer");
+    assert_eq!(
+        run_cpu(&mut machine, DONE),
+        RunReport {
+            exit: ExecutionExit::RdpOutputPending,
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.take_rdp_commands().unwrap().commands.len(), 2);
+    machine.complete_rdp(&[]).unwrap();
+    // An RSP move is the last work of its tick, so nothing is owed: host input
+    // is accepted at once.
+    let before = machine.observe_cpu().time;
+    assert!(
+        machine
+            .record_test_write(PhysicalAddress(0x3000), 1)
+            .is_ok()
+    );
+    assert_eq!(
+        machine.run_rsp(1_000),
+        Some(RspRunReport {
+            exit: RspExit::Break,
+            retired: (code.len() - end_store) as u64,
+        })
+    );
+    assert_eq!(machine.observe_cpu().time, before);
+    assert_eq!(run_cpu(&mut machine, DONE).exit, ExecutionExit::ReachedPc);
+    assert_eq!(machine.observe_cpu().register(4), Some(0x110));
+}

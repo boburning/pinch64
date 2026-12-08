@@ -15,10 +15,10 @@ mod common;
 
 use common::*;
 use pinch64_core::{
-    CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RdpCommand, RdpOutput, RdpWrite,
-    RunReport, RunRequest, VirtualAddress,
+    CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RdpCommand, RdpOutput, RunReport,
+    RunRequest, VirtualAddress,
 };
-use pinch64_rdp::{RDRAM_BASE_BYTES, Rdp};
+use pinch64_rdp::Rdp;
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
 const LIST: u32 = 0x0000_1000;
@@ -84,36 +84,6 @@ fn run(machine: &mut Machine, budget: u64) -> RunReport {
         instruction_budget: budget,
         event_at: None,
     })
-}
-
-/// The host side of a submission: renders `commands` over a mirror of the
-/// machine's RDRAM and returns every changed byte run as the completion.
-fn render_and_complete(machine: &mut Machine, rdp: &mut Rdp, commands: &[RdpCommand]) {
-    let mut before = vec![0; RDRAM_BASE_BYTES];
-    assert!(machine.read_rdram_for_rdp(0, &mut before));
-    rdp.rdram().unwrap().write(0, &before).unwrap();
-    for command in commands {
-        rdp.command(command).expect("well-formed command");
-    }
-    let mut after = vec![0; RDRAM_BASE_BYTES];
-    rdp.rdram().unwrap().read(0, &mut after).unwrap();
-    let mut writes = Vec::new();
-    let mut index = 0;
-    while index < after.len() {
-        if before[index] == after[index] {
-            index += 1;
-            continue;
-        }
-        let start = index;
-        while index < after.len() && before[index] != after[index] {
-            index += 1;
-        }
-        writes.push(RdpWrite {
-            address: start as u32,
-            bytes: &after[start..index],
-        });
-    }
-    machine.complete_rdp(&writes).expect("writes inside RDRAM");
 }
 
 /// Runs the program, submitting `words` and rendering them with `rdp`, or
