@@ -84,3 +84,19 @@ The generation and comparison tools remain outside the test build.
 [Pinned assembly decoder](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/compress/aplib_dec_fast.S) ·
 [Pinned C decoder](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/compress/aplib_dec.c) ·
 [Decoder Unlicense](libdragon-ipl3-LICENSE.txt)
+
+## libdragon production IPL3 Shrinkler ELF
+
+`libdragon-ipl3-shrinkler.elf` is the 784-byte output of the pinned
+`n64elfcompress` build with `-c 3` and the same uncompressed ELF as above.
+SHA-256 is `18cc0ee9fee0eb39a3e9eae6dcc4f0d248f8556a50161997932ce03c0127f9b2`.
+It contains the 608-byte MIPS decoder at offset `0x74` and the 51-byte
+compressed segment at `0x2d8`. The decoder SHA-256 is
+`28b97eaf172aa6bd7eb7e66ad991c14c30b2d866f415c85b223ea68cb5b063a1`.
+The pinned C decoder produced all 1,536 authored bytes. The cartridge
+test checkpoints the assembly decoder after a match copy while its stack
+contexts and partially decoded bytes remain in the guest cache. Both
+continuations must decode the full payload and run its entry store.
+[Assembly decoder](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/compress/shrinkler_dec_fast.S) ·
+[C decoder](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/compress/shrinkler_dec.c) ·
+[Decoder Unlicense](libdragon-ipl3-LICENSE.txt)
