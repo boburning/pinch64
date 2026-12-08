@@ -44,8 +44,15 @@ fn fixture(words: &[u32]) -> Machine {
 }
 
 fn fixture_with_payload(words: &[u32], payload: &[u8]) -> Machine {
+    fixture_with_header(words, payload, None)
+}
+
+fn fixture_with_header(words: &[u32], payload: &[u8], save: Option<u8>) -> Machine {
     let mut image = vec![0; PAYLOAD_START + payload.len()];
     image[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    if let Some(save) = save {
+        image[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, save << 4]);
+    }
     for (bytes, word) in image[0x1000..].as_chunks_mut::<4>().0.iter_mut().zip(words) {
         *bytes = word.to_be_bytes();
     }
@@ -73,6 +80,150 @@ fn complete(machine: &mut Machine, instructions: u64) {
             retired: instructions
         }
     );
+}
+
+fn start_open_bus(source: u32, destination: u32, length: u32, page_size: u32) -> [u32; 10] {
+    [
+        0x3c08_a460,                     // lui t0, $a460 (PI)
+        0x3409_0000 | page_size,         // ori t1, zero, page-size code
+        0xad09_002c,                     // sw t1, PI_BSD_DOM2_PGS(t0)
+        0x3409_0000 | destination,       // ori t1, zero, destination
+        0xad09_0000,                     // sw t1, PI_DRAM_ADDR(t0)
+        0x3c09_0000 | (source >> 16),    // lui t1, source upper
+        0x3529_0000 | (source & 0xffff), // ori t1, t1, source lower
+        0xad09_0004,                     // sw t1, PI_CART_ADDR(t0)
+        0x3409_0000 | (length - 1),      // ori t1, zero, encoded length
+        0xad09_000c,                     // sw t1, PI_WR_LEN(t0)
+    ]
+}
+
+#[test]
+fn pi_open_bus_dma_keeps_the_page_latch_across_buffer_commit_and_restore() {
+    let start = start_open_bus(0x0800_127e, DESTINATION.0, 137, 6);
+    let program = [
+        start.as_slice(),
+        &WAIT_AND_READ,
+        &[
+            0x3c09_a430, // lui t1, $a430 (MI)
+            0x8d30_0008, // lw s0, MI_INTR(t1)
+            0x3409_0002, // ori t1, zero, 2
+            0xad09_0010, // sw t1, PI_STATUS (acknowledge PI)
+            0x3c09_a430, // lui t1, $a430
+            0x8d31_0008, // lw s1, MI_INTR(t1)
+        ],
+    ]
+    .concat();
+    let mut machine = fixture(&program);
+    complete(&mut machine, start.len() as u64);
+    // DOM2 has 256-byte pages and zero LAT/PWD/RLS. First address strobe
+    // and 64 halfwords take 143 RCP clocks, rounded to 215 guest ticks.
+    complete(&mut machine, 213);
+    assert_eq!(machine.observe_bytes(DESTINATION, 138), Some(&[0; 138][..]));
+    complete(&mut machine, 1);
+    let mut expected = [0; 138];
+    for pair in expected[..128].as_chunks_mut::<2>().0 {
+        *pair = [0x12, 0x7e];
+    }
+    assert_eq!(machine.observe_bytes(DESTINATION, 138), Some(&expected[..]));
+
+    let prefix = expected;
+    expected[128..].copy_from_slice(&[0x12, 0x7e, 0x13, 0, 0x13, 0, 0x13, 0, 0x13, 0]);
+    let snapshot = machine.snapshot();
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&snapshot);
+    assert_eq!(machine.state_digest(), replay.state_digest());
+    for candidate in [&mut machine, &mut replay] {
+        // First tail halfword is still on the initial page. Four more use
+        // the address latched at $1300. The extra 25 RCP clocks bring the
+        // cumulative deadline to 252 ticks, including the initial issue.
+        complete(candidate, 36);
+        assert_eq!(candidate.observe_bytes(DESTINATION, 138), Some(&prefix[..]));
+        complete(candidate, 1);
+        assert_eq!(
+            candidate.observe_bytes(DESTINATION, 138),
+            Some(&expected[..])
+        );
+        assert_eq!(
+            candidate
+                .run(RunRequest {
+                    stop_at: Some(VirtualAddress(ENTRY + 4 * program.len() as u64)),
+                    instruction_budget: 30,
+                    event_at: None
+                })
+                .exit,
+            ExecutionExit::ReachedPc
+        );
+        let cpu = candidate.observe_cpu();
+        for (register, expected) in [
+            (2, 8),
+            (4, 0x810),
+            (5, 0x0800_1308),
+            (6, 0x7f),
+            (16, 0x10),
+            (17, 0),
+        ] {
+            assert_eq!(cpu.register(register), Some(expected), "r{register}");
+        }
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn pi_open_bus_dma_relatches_after_a_discarded_prefix_and_coexists_with_eeprom() {
+    // Four bytes are fetched before the RDRAM row boundary, and none
+    // are published. The second halfword nevertheless strobes $1300.
+    let start = start_open_bus(0x0834_12fe, 0x7fc, 13, 6);
+    let program = [start.as_slice(), &WAIT_AND_READ].concat();
+    for save in [None, Some(1), Some(2)] {
+        let mut machine = fixture_with_header(&program, &[], save);
+        let eeprom = machine.cartridge_eeprom_bytes().map(<[u8]>::to_vec);
+        machine
+            .record_test_write(PhysicalAddress(0x7fc), 0xa5)
+            .unwrap();
+        let result = machine.run(RunRequest {
+            stop_at: Some(VirtualAddress(ENTRY + 4 * program.len() as u64)),
+            instruction_budget: 300,
+            event_at: None,
+        });
+        assert_eq!(result.exit, ExecutionExit::ReachedPc);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x7fc), 15),
+            Some(
+                &[
+                    0xa5, 0, 0, 0, 0x13, 0, 0x13, 0, 0x13, 0, 0x13, 0, 0x13, 0, 0
+                ][..]
+            )
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(4), Some(0x810));
+        assert_eq!(cpu.register(5), Some(0x0834_130c));
+        assert_eq!(machine.cartridge_eeprom_bytes(), eeprom.as_deref());
+    }
+}
+
+#[test]
+fn pi_open_bus_dma_rejects_cross_aperture_and_configured_parallel_save_sources() {
+    for (source, length, save) in [
+        (0x0fff_fffe, 3, None),    // Fetched length extends past the save aperture.
+        (0x0834_abce, 2, Some(3)), // Outside configured 32 KiB SRAM.
+        (0x0834_abce, 2, Some(5)), // Outside configured FlashRAM.
+    ] {
+        let start = start_open_bus(source, DESTINATION.0, length, 0);
+        let mut machine = fixture_with_header(&start, &[], save);
+        complete(&mut machine, start.len() as u64 - 1);
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a460_000c),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
 }
 
 #[test]

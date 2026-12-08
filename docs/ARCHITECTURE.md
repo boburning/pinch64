@@ -856,10 +856,18 @@ When the cartridge profile has no parallel save device, CPU loads from
 `0x08000000–0x0fffffff` can observe the PI open bus while DMA is idle.
 The 32-bit response repeats the low halfword of the cartridge bus address.
 Byte and halfword loads use the same PI halfword alignment and CPU lane
-selection as ROM loads. EEPROM uses Joybus independently. This covers the
-data returned by idle CPU I/O. PI address-latch timing and open-bus DMA
-stay outside the profile. See the
-[PI open-bus rule](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761#Open_bus_behavior).
+selection as ROM loads. EEPROM uses Joybus independently.
+
+PI_WR_LEN can also read this unpopulated window into RDRAM. The initial
+physical address supplies the low halfword for the open bus. The PI
+latches a new address at each Domain 2 page boundary, including when
+the address advances through part of a buffer discarded by the RDRAM
+alignment rules. The latch survives buffer commits and snapshot restore.
+These reads use the same nominal write buffers, deadlines and interrupt
+as ROM-to-RDRAM DMA. See the
+[PI open-bus rule](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761#Open_bus_behavior)
+and [pinned ares DMA comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp).
+Physical PI timing remains outside this profile.
 
 The cartridge direct profile supplies the base console's zeroed 4 MiB of
 RDRAM at physical zero. Both unmapped kernel aliases use that storage.
@@ -1201,10 +1209,12 @@ register address order, followed by the DRAM and cartridge address
 cursors (BE u32 each), idle length readback, the completion and error
 flags, and a pending-transfer flag (one byte each). A pending transfer
 appends its direction (one byte, ROM to RDRAM = 0, SRAM to RDRAM = 1,
-RDRAM to SRAM = 2, FlashRAM to RDRAM = 3, RDRAM to flash page buffer = 4),
-remaining requested bytes and current buffer's fetched
-and published byte counts (BE u32 each), the start retirement coordinate,
-and the cumulative deadline in half CPU ticks (BE u64 each). The MI mask
+RDRAM to SRAM = 2, FlashRAM to RDRAM = 3, RDRAM to flash page buffer = 4,
+unpopulated save window to RDRAM = 5), remaining requested bytes and
+current buffer's fetched and published byte counts (BE u32 each), the start
+retirement coordinate and the cumulative deadline in half CPU ticks
+(BE u64 each). Direction 5 appends its current open-bus latch (BE u16).
+The MI mask
 and packed Repeat flag and count follow, one byte each. Cause.IP2 is
 derived from the stored PI, SI and AI flags and the MI mask.
 The RI registers follow as individual bytes in MODE, CONFIG, SELECT
