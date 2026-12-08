@@ -73,6 +73,8 @@ impl Cop0 {
     const FR: u32 = 1 << 26;
     const INTERRUPT_MASK: u32 = 0xff << 8;
     const STATUS_RESERVED_BIT_19: u32 = 1 << 19;
+    const SOFT_RESET: u32 = 1 << 20;
+    const TLB_SHUTDOWN: u32 = 1 << 21;
     const SOFTWARE_PENDING: u32 = 3 << 8;
     const RCP_PENDING: u32 = 1 << 10;
     const TIMER_PENDING: u32 = 1 << 15;
@@ -199,6 +201,12 @@ impl Cop0 {
         self.status & Self::ERL != 0
     }
 
+    pub(crate) fn enter_nmi(&mut self, restart: VirtualAddress) {
+        self.error_epc = restart;
+        self.status =
+            (self.status & !Self::TLB_SHUTDOWN) | Self::SOFT_RESET | Self::BOOTSTRAP_STATUS;
+    }
+
     fn cause(&self, rcp_interrupt: bool) -> u32 {
         self.cause | (u32::from(rcp_interrupt) * Self::RCP_PENDING)
     }
@@ -261,6 +269,7 @@ impl Cop0 {
                     | Self::SX
                     | Self::KX
                     | Self::STATUS_RESERVED_BIT_19
+                    | Self::SOFT_RESET
                     | Self::BEV
                     | Self::INTERRUPT_MASK)
                 == 0

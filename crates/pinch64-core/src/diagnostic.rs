@@ -11,6 +11,8 @@ use crate::{CartridgeImage, CpuObservation, GuestTime, Machine, PhysicalAddress,
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+const BOOTSTRAP_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_bfc0_0000);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TestLoadError {
     InvalidProgram,
@@ -100,13 +102,32 @@ impl Machine {
         let rom: [u8; PIF_ROM_BYTES] = program
             .try_into()
             .map_err(|_| TestLoadError::InvalidProgram)?;
-        let mut machine = Self::with_ram(VirtualAddress(0xffff_ffff_bfc0_0000), Self::M0_RAM_BYTES);
+        let mut machine = Self::with_ram(BOOTSTRAP_ENTRY, Self::M0_RAM_BYTES);
         machine.cop0 = Some(crate::cop0::Cop0 {
             status: crate::cop0::Cop0::BOOTSTRAP_STATUS,
             ..crate::cop0::Cop0::default()
         });
         machine.pif_rom = Some(Arc::new(rom));
         Ok(machine)
+    }
+
+    /// Deliver a VR4300 NMI at the current instruction boundary in the supplied-ROM test.
+    /// Returns whether the supplied-ROM exception was delivered.
+    pub fn deliver_bootstrap_nmi(&mut self) -> bool {
+        if self.pif_rom.is_none() {
+            return false;
+        }
+        let restart = self
+            .cpu
+            .delay_slot
+            .take()
+            .map_or(self.cpu.pc, |slot| slot.branch_pc);
+        self.cop0
+            .as_mut()
+            .expect("bootstrap COP0")
+            .enter_nmi(restart);
+        self.cpu.pc = BOOTSTRAP_ENTRY;
+        true
     }
 
     /// Start an uncached kernel test directly in an attached cartridge image.

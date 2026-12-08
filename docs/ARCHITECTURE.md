@@ -702,6 +702,22 @@ addresses follow NEC VR4300 Tables 6-3 and 6-4 and the
 This is a test entry into the supplied bytes, without live PIF/CIC
 exchanges, reset button behavior, or normal cartridge launch.
 
+`deliver_bootstrap_nmi` delivers one NMI at the caller's current
+instruction boundary in the supplied-ROM test. It saves the next PC in
+ErrorEPC, using the branch PC when its delay slot is pending. Entry
+consumes that pending slot, sets Status.BEV, ERL and SR, clears TS and
+sets the PC to `0xFFFFFFFFBFC00000` before any handler fetch. IE, EXL
+and a prior ERL do not mask the event. EPC, Cause, caches, memory and
+the retirement position retain their previous values. An executable
+handler can read ErrorEPC and return via ERET. Software can set or
+clear SR through the existing Status transfers. The stored Status and
+ErrorEPC fields also retain the entry across snapshots.
+
+NEC §§6.3.12 and 6.4.6 and Figure 6-16 specify the branch restart and
+SR behavior. The [pinned ares NMI code](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/exceptions.cpp)
+uses the same vector and ERL entry, clears SR, and captures the current
+PC. The reference follows the NEC definitions for those differences.
+
 Snapshots share the test ROM and include the CPU state and RAM. The
 diagnostic fingerprint uses the kernel field order with the distinct
 `pinch64/bootstrap-test-state/v5` tag and the ROM bytes appended in
