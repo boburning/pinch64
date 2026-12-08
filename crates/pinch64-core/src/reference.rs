@@ -1223,8 +1223,10 @@ impl Machine {
                 }
             }
             1 => {
-                if let Some(cache) = &mut self.dcache {
-                    cache.index_write_back_invalidate(address, physical, &mut self.ram, layout);
+                if let Some(cache) = &mut self.dcache
+                    && cache.index_write_back_invalidate(address, physical, &mut self.ram, layout)
+                {
+                    self.record_unacknowledged();
                 }
             }
             4 | 5 => {
@@ -1267,9 +1269,13 @@ impl Machine {
             }
             0x0d => {
                 self.data_line_range(address, physical, Access::Store)?;
-                self.dcache
+                if self
+                    .dcache
                     .get_or_insert_with(Box::default)
-                    .create_dirty_exclusive(address, physical, &mut self.ram, layout);
+                    .create_dirty_exclusive(address, physical, &mut self.ram, layout)
+                {
+                    self.record_unacknowledged();
+                }
             }
             0x14 => {
                 let range = self.instruction_line_range(address, physical, Access::Load)?;
@@ -1290,15 +1296,17 @@ impl Machine {
                 }
             }
             _ => {
-                if let Some(cache) = &mut self.dcache {
-                    cache.hit_operation(
+                if let Some(cache) = &mut self.dcache
+                    && cache.hit_operation(
                         address,
                         physical,
                         operation != 0x11,
                         operation != 0x19,
                         &mut self.ram,
                         layout,
-                    );
+                    )
+                {
+                    self.record_unacknowledged();
                 }
             }
         }
@@ -1971,9 +1979,17 @@ impl Machine {
         }
         let layout = self.rdram_map();
         let cache = self.dcache.get_or_insert_with(Box::default);
-        cache
+        let (line, unanswered) = cache
             .line(address, physical, &mut self.ram, layout)
-            .ok_or(ExecutionExit::UnsupportedAddress { address, access })
+            .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
+        if unanswered {
+            // Only the RI chip map leaves an access unanswered.
+            self.ri
+                .as_mut()
+                .expect("an RI chip map")
+                .record_unacknowledged();
+        }
+        Ok(line)
     }
 
     fn data_line_range(

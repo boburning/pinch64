@@ -1086,9 +1086,13 @@ The retail IPL3 relies on this when it test-writes the next 2 MiB module
 slot to find the end of installed memory. The RI reports such an access
 as a missing acknowledgement, which is not modeled: after the first
 unanswered access, a RI_CURRENT_LOAD read stops with an unsupported exit
-until the next cold boot, instead of returning the no-error value. Cached
-fills, reverse-endian accesses, instruction fetch, and accesses during MI
-Repeat or Upper mode stay uncovered and stop with an unsupported exit.
+until the next cold boot, instead of returning the no-error value. A data
+cache fill of a line that no chip answers fills with zeros, and a dirty
+line's writeback to such space is discarded. Both also count as
+unanswered accesses, including a writeback after the line's chip moved
+to another ID. Create Dirty Exclusive for such a line, instruction cache
+fills, reverse-endian accesses, instruction fetch, and accesses during
+MI Repeat or Upper mode stay uncovered and stop with an unsupported exit.
 The reference always reads zero; the page's unverified report of stray
 nonzero reads in some regions is not modeled. The reference requires a selected range for a new PI, AI or SI
 transfer. Raw chip bytes and RI registers survive

@@ -439,7 +439,12 @@ mod tests {
             0x8d66_fffc, // lw a2 reads zero
             0xad62_fffc, // sw is ignored
             0x3c0c_8040, // t4 = cached physical 0x0040_0000
-            0x8d87_0000, // a cached fill from no device stays uncovered
+            0x8d87_0000, // lw a3: the line fill from no device reads zero
+            0xad82_0004, // the store dirties the cached line
+            0x8d88_0004, // lw t0 hits the stored word
+            0xbd95_0000, // cache Hit Writeback Invalidate D: writeback is discarded
+            0x8d89_0004, // lw t1 refills zero
+            0xbd8d_0000, // Create Dirty Exclusive for no device stays uncovered
         ];
         // Before the RI selects the chip bus, memory space is not qualified,
         // whether or not a chip will later answer the address.
@@ -467,15 +472,16 @@ mod tests {
                 RunReport {
                     exit: ExecutionExit::UnsupportedAddress {
                         address: VirtualAddress(0xffff_ffff_8040_0000),
-                        access: Access::Load,
+                        access: Access::Store,
                     },
                     retired: program.len() as u64 - 1,
                 }
             );
             let cpu = machine.observe_cpu();
-            for register in [3, 4, 5, 6] {
+            for register in [3, 4, 5, 6, 7, 9] {
                 assert_eq!(cpu.register(register), Some(0), "r{register}");
             }
+            assert_eq!(cpu.register(8), Some(0xffff_ffff_ffff_ffff));
             // Neither installed chip aliases the absent slot.
             for chip in [0, 0x0020_0000] {
                 assert_eq!(
@@ -531,6 +537,40 @@ mod tests {
         }
         assert_eq!(recorded.observe_cpu(), skipped.observe_cpu());
         assert_ne!(recorded.state_digest(), skipped.state_digest());
+
+        // A cached fill from no device, or a writeback after the line's chip
+        // moved away, is unanswered too.
+        let fill = [0x3c0c_8040, 0x8d87_0000, 0x3c0e_a470, 0x8dc2_0008];
+        let writeback = [
+            0x3c09_8000, // t1 = cached chip ID 0
+            0x3402_1357,
+            0xad22_0080, // dirty a line of chip 0
+            0x3c0a_a3f0, // t2 = chip ID 0 register bank
+            0x3c0b_1000, // t3 = encoded ID 4
+            0xad4b_0004, // move chip ID 0 to ID 4
+            0xbd39_0080, // cache Hit Writeback D: no chip answers
+            0x3c0e_a470, // t6 = RI registers
+            0x8dc2_0008, // lw v0, RI_CURRENT_LOAD
+        ];
+        for program in [&fill[..], &writeback] {
+            let mut machine = handoff_with_probe(program);
+            let length = program.len() as u64;
+            assert_eq!(
+                run_probe(&mut machine, length),
+                RunReport {
+                    exit: unsupported(0xffff_ffff_a470_0008, Access::Load),
+                    retired: length - 1,
+                }
+            );
+        }
+        // Without the move, the same writeback is answered.
+        let mut answered = writeback;
+        answered[5] = 0;
+        let mut machine = handoff_with_probe(&answered);
+        assert_eq!(
+            run_probe(&mut machine, answered.len() as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
 
         // MI Repeat and Upper modes do not extend to unanswered space.
         for mode in [0x010f, 0x2000] {
