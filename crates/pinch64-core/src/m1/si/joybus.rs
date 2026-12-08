@@ -11,14 +11,21 @@ pub(super) const RX_TIMEOUT: u8 = 0x40;
 pub(super) const RESET_INFO: u8 = 0xff;
 const TX_RESET: u8 = 0x40;
 const LENGTH: u8 = 0x3f;
-pub(super) type PacketLayout = [Option<Range<usize>>; CHANNELS];
+#[derive(Clone, PartialEq)]
+pub(super) enum Channel {
+    Skip,
+    LineReset,
+    Packet(Range<usize>),
+}
+
+pub(super) type PacketLayout = [Channel; CHANNELS];
 
 /// Parse PIF handshakes using the low six bits of both packet lengths.
 pub(super) fn packets(frame: &[u8; PIF_BYTES], has_eeprom: bool) -> Option<PacketLayout> {
     let bytes = &frame[..PIF_BYTES - 1];
-    let mut channels = [const { None }; CHANNELS];
+    let mut channels = [const { Channel::Skip }; CHANNELS];
     let mut start = 0;
-    for (channel, packet) in channels.iter_mut().enumerate() {
+    for (channel, prepared) in channels.iter_mut().enumerate() {
         while bytes.get(start) == Some(&0xff) {
             start += 1;
         }
@@ -30,7 +37,11 @@ pub(super) fn packets(frame: &[u8; PIF_BYTES], has_eeprom: bool) -> Option<Packe
                 start += 1;
                 continue;
             }
-            0xfd => return None, // Reset escape is outside the supported commands.
+            0xfd => {
+                *prepared = Channel::LineReset;
+                start += 1;
+                continue;
+            }
             0xfe => break,
             _ => {}
         }
@@ -61,7 +72,7 @@ pub(super) fn packets(frame: &[u8; PIF_BYTES], has_eeprom: bool) -> Option<Packe
                 return None;
             }
         }
-        *packet = Some(start..end);
+        *prepared = Channel::Packet(start..end);
         start = end;
     }
     Some(channels)
