@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! paraLLEl-RDP integration boundary.
+//!
+//! [`Rdp`] owns a Vulkan device, the pinned paraLLEl-RDP `CommandProcessor` and the
+//! RDRAM allocation that the renderer imports or mirrors. Host access to RDRAM
+//! first retires all submitted work, so a borrow can never overlap a GPU or
+//! coherency-thread write. The canonical machine does not yet route its RDRAM
+//! or DP command registers here; see `docs/DEPENDENCIES.md`.
+
+use std::{
+    alloc::{Layout, alloc_zeroed, dealloc},
+    ffi::CStr,
+    fmt,
+    ptr::NonNull,
+};
+
+mod ffi;
+
+/// Base RDRAM capacity (4 MiB). Upstream's copy fallback needs a power of two.
+pub const RDRAM_BASE_BYTES: usize = 4 << 20;
+/// Expanded RDRAM capacity (8 MiB).
+pub const RDRAM_EXPANDED_BYTES: usize = 8 << 20;
+
+// Covers the largest host-import alignment upstream documents (Intel Windows, 64 KiB).
+const RDRAM_ALIGNMENT: usize = 64 << 10;
+// Upstream stores one hidden ("9th bit") byte per RDRAM halfword.
+const HIDDEN_DIVISOR: usize = 2;
+// Generous bound on one VI scanout without upscaling (bytes of RGBA8).
+const SCANOUT_CAPACITY: usize = 1024 * 1024 * 4;
+
+/// Why the renderer could not be created or used.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RdpError {
+    /// No Vulkan loader library could be opened.
+    LoaderUnavailable,
+    /// The loader found no usable physical device.
+    NoDevice,
+    /// The device lacks features paraLLEl-RDP requires.
+    DeviceUnsupported,
+    AllocationFailed,
+    /// An upstream exception or failed upstream call.
+    Internal,
+    /// The request violated the boundary contract.
+    InvalidArgument,
+}
+
+impl fmt::Display for RdpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::LoaderUnavailable => "no Vulkan loader is available",
+            Self::NoDevice => "no Vulkan device is available",
+            Self::DeviceUnsupported => "the Vulkan device does not meet paraLLEl-RDP requirements",
+            Self::AllocationFailed => "allocation failed",
+            Self::Internal => "paraLLEl-RDP reported an internal error",
+            Self::InvalidArgument => "invalid paraLLEl-RDP request",
+        })
+    }
+}
+
+impl std::error::Error for RdpError {}
+
+fn check(status: i32) -> Result<(), RdpError> {
+    match status {
+        ffi::OK => Ok(()),
+        ffi::LOADER_UNAVAILABLE => Err(RdpError::LoaderUnavailable),
+        ffi::NO_DEVICE => Err(RdpError::NoDevice),
+        ffi::DEVICE_UNSUPPORTED => Err(RdpError::DeviceUnsupported),
+        ffi::ALLOCATION_FAILED => Err(RdpError::AllocationFailed),
+        ffi::INVALID_ARGUMENT => Err(RdpError::InvalidArgument),
+        _ => Err(RdpError::Internal),
+    }
+}
+
+/// A malformed RDP command, rejected before it reaches the renderer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommandLengthError {
+    pub opcode: u8,
+    pub expected_doublewords: usize,
+    pub actual_doublewords: usize,
+}
+
+/// Number of 64-bit command doublewords for an RDP opcode.
+///
+/// Triangles (0x08–0x0F) carry 4 edge doublewords plus 8 shade, 8 texture and
+/// 2 depth doublewords selected by opcode bits 2, 1 and 0. Texture rectangles
+/// carry two doublewords; every other command one.
+pub fn command_doublewords(opcode: u8) -> usize {
+    match opcode & 0x3f {
+        op @ 0x08..=0x0f => {
+            4 + if op & 4 != 0 { 8 } else { 0 }
+                + if op & 2 != 0 { 8 } else { 0 }
+                + if op & 1 != 0 { 2 } else { 0 }
+        }
+        0x24 | 0x25 => 2,
+        _ => 1,
+    }
+}
+
+/// The selected Vulkan device and driver, as reported by the runtime.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeviceInfo {
+    pub api_version: u32,
+    pub driver_version: u32,
+    pub vendor_id: u32,
+    pub device_id: u32,
+    /// `VkPhysicalDeviceType`.
+    pub device_type: u32,
+    /// `VkDriverId`.
+    pub driver_id: u32,
+    pub device_name: String,
+    pub driver_name: String,
+    pub driver_info: String,
+    /// Whether RDRAM is imported with `VK_EXT_external_memory_host` rather than mirrored.
+    pub host_memory_import: bool,
+    pub import_alignment: u64,
+}
+
+impl DeviceInfo {
+    /// `VK_PHYSICAL_DEVICE_TYPE_CPU`: a software implementation such as lavapipe.
+    pub fn is_cpu(&self) -> bool {
+        self.device_type == 4
+    }
+}
+
+impl fmt::Display for DeviceInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let v = self.api_version;
+        write!(
+            f,
+            "{} [{:04x}:{:04x}, type {}], Vulkan {}.{}.{}, driver {} ({}, id {}, version {:#x}), RDRAM {}",
+            self.device_name,
+            self.vendor_id,
+            self.device_id,
+            self.device_type,
+            v >> 22 & 0x7f,
+            v >> 12 & 0x3ff,
+            v & 0xfff,
+            self.driver_name,
+            self.driver_info,
+            self.driver_id,
+            self.driver_version,
+            if self.host_memory_import {
+                "imported"
+            } else {
+                "mirrored"
+            },
+        )
+    }
+}
+
+/// One synchronous VI scanout in RGBA8.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Scanout {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<[u8; 4]>,
+}
+
+impl Scanout {
+    pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        self.rgba[(y * self.width + x) as usize]
+    }
+}
+
+/// VI registers by their hardware byte offset from `0x0440_0000`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum ViRegister {
+    Control = 0x00,
+    Origin = 0x04,
+    Width = 0x08,
+    VIntr = 0x0c,
+    VCurrent = 0x10,
+    Burst = 0x14,
+    VTotal = 0x18,
+    HTotal = 0x1c,
+    HTotalLeap = 0x20,
+    HVideo = 0x24,
+    VVideo = 0x28,
+    VBurst = 0x2c,
+    XScale = 0x30,
+    YScale = 0x34,
+}
+
+struct Rdram {
+    ptr: NonNull<u8>,
+    layout: Layout,
+}
+
+impl Rdram {
+    fn new(bytes: usize) -> Result<Self, RdpError> {
+        let layout = Layout::from_size_align(bytes, RDRAM_ALIGNMENT)
+            .map_err(|_| RdpError::InvalidArgument)?;
+        // SAFETY: the layout has a non-zero size (checked by the caller).
+        let ptr = unsafe { alloc_zeroed(layout) };
+        NonNull::new(ptr)
+            .map(|ptr| Self { ptr, layout })
+            .ok_or(RdpError::AllocationFailed)
+    }
+}
+
+impl Drop for Rdram {
+    fn drop(&mut self) {
+        // SAFETY: allocated in `new` with this layout; `Rdp::drop` destroys the
+        // renderer first, which retires every access to this memory.
+        unsafe { dealloc(self.ptr.as_ptr(), self.layout) }
+    }
+}
+
+/// A paraLLEl-RDP renderer over its own RDRAM.
+pub struct Rdp {
+    raw: NonNull<ffi::Rdp>,
+    // Declared after `raw`; `Drop` destroys the renderer explicitly before this frees.
+    rdram: Rdram,
+    device: DeviceInfo,
+}
+
+impl Rdp {
+    /// Creates a renderer with zeroed RDRAM of `rdram_bytes`
+    /// ([`RDRAM_BASE_BYTES`] or [`RDRAM_EXPANDED_BYTES`]).
+    pub fn new(rdram_bytes: usize) -> Result<Self, RdpError> {
+        if rdram_bytes != RDRAM_BASE_BYTES && rdram_bytes != RDRAM_EXPANDED_BYTES {
+            return Err(RdpError::InvalidArgument);
+        }
+        let rdram = Rdram::new(rdram_bytes)?;
+        let mut info = ffi::DeviceInfo::zeroed();
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: `rdram` is a live, aligned allocation of `rdram_bytes` that this
+        // value keeps unmoved until after `p64_rdp_destroy`; out-pointers are valid.
+        let status = unsafe {
+            ffi::p64_rdp_create(
+                rdram.ptr.as_ptr().cast(),
+                rdram_bytes,
+                RDRAM_ALIGNMENT,
+                rdram_bytes / HIDDEN_DIVISOR,
+                &mut raw,
+                &mut info,
+            )
+        };
+        check(status)?;
+        let raw = NonNull::new(raw).ok_or(RdpError::Internal)?;
+        Ok(Self {
+            raw,
+            rdram,
+            device: info.into(),
+        })
+    }
+
+    /// The Vulkan device that executes this renderer.
+    pub fn device(&self) -> &DeviceInfo {
+        &self.device
+    }
+
+    /// Submits one RDP command of the length its opcode requires (two words per doubleword).
+    pub fn command(&mut self, words: &[u32]) -> Result<(), CommandError> {
+        let opcode = words.first().map_or(0, |w| (w >> 24) as u8 & 0x3f);
+        let expected = command_doublewords(opcode);
+        if words.len() != expected * 2 {
+            return Err(CommandError::Length(CommandLengthError {
+                opcode,
+                expected_doublewords: expected,
+                actual_doublewords: words.len() / 2,
+            }));
+        }
+        let count = u32::try_from(words.len()).expect("at most 44 words");
+        // SAFETY: `raw` is live; `words` is valid for `count` reads during the call.
+        check(unsafe { ffi::p64_rdp_enqueue(self.raw.as_ptr(), words.as_ptr(), count) })
+            .map_err(CommandError::Renderer)
+    }
+
+    /// Retires all submitted work, then grants host access to RDRAM in guest byte
+    /// order. Host writes are published to the renderer when the guard drops.
+    pub fn rdram(&mut self) -> Result<RdramAccess<'_>, RdpError> {
+        // SAFETY: `raw` is live.
+        check(unsafe { ffi::p64_rdp_begin_host_access(self.raw.as_ptr()) })?;
+        // SAFETY: all renderer and coherency writes are retired, no command can be
+        // submitted while `&mut self` is borrowed, and the allocation is live.
+        let words = unsafe {
+            std::slice::from_raw_parts_mut(self.rdram.ptr.as_ptr(), self.rdram.layout.size())
+        };
+        Ok(RdramAccess {
+            words,
+            raw: self.raw,
+        })
+    }
+
+    /// Retires all submitted work and copies hidden RDRAM in upstream's layout
+    /// (one byte for each RDRAM halfword).
+    pub fn hidden_rdram(&mut self) -> Result<Vec<u8>, RdpError> {
+        let mut hidden = vec![0; self.rdram.layout.size() / HIDDEN_DIVISOR];
+        // SAFETY: `raw` is live and `hidden` has exactly the configured size.
+        check(unsafe {
+            ffi::p64_rdp_read_hidden_rdram(self.raw.as_ptr(), hidden.as_mut_ptr(), hidden.len())
+        })?;
+        Ok(hidden)
+    }
+
+    /// Sets the frame-global value of a VI register used by the next scanout.
+    pub fn set_vi_register(&mut self, register: ViRegister, value: u32) -> Result<(), RdpError> {
+        // SAFETY: `raw` is live; the index is below upstream's register count.
+        check(unsafe {
+            ffi::p64_rdp_set_vi_register(self.raw.as_ptr(), register as u32 / 4, value)
+        })
+    }
+
+    /// Retires submitted work and scans out RDRAM with upstream's default options
+    /// (all VI filters honored, no crop, upscale deinterlacing).
+    pub fn scanout(&mut self) -> Result<Scanout, RdpError> {
+        let mut bytes = vec![0u8; SCANOUT_CAPACITY];
+        let (mut width, mut height) = (0, 0);
+        // SAFETY: `raw` is live and `bytes` is writable for its whole length.
+        check(unsafe {
+            ffi::p64_rdp_scanout(
+                self.raw.as_ptr(),
+                bytes.as_mut_ptr(),
+                bytes.len(),
+                &mut width,
+                &mut height,
+            )
+        })?;
+        let pixels = width as usize * height as usize;
+        let rgba = bytes[..pixels * 4].as_chunks::<4>().0.to_vec();
+        Ok(Scanout {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
+impl Drop for Rdp {
+    fn drop(&mut self) {
+        // SAFETY: `raw` came from `p64_rdp_create` and is destroyed once. Destruction
+        // waits for all GPU and coherency work before `rdram` is freed.
+        unsafe { ffi::p64_rdp_destroy(self.raw.as_ptr()) }
+    }
+}
+
+/// Host RDRAM access while the renderer is idle.
+///
+/// Addresses and byte order are the guest's. Upstream stores RDRAM as host-native
+/// 32-bit words, so on a little-endian host guest byte `a` lives at host byte
+/// `a ^ 3`; that representation stays private to this boundary.
+pub struct RdramAccess<'a> {
+    words: &'a mut [u8],
+    raw: NonNull<ffi::Rdp>,
+}
+
+const fn host_index(address: usize) -> usize {
+    if cfg!(target_endian = "little") {
+        address ^ 3
+    } else {
+        address
+    }
+}
+
+impl RdramAccess<'_> {
+    pub fn len(&self) -> usize {
+        self.words.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+
+    /// Copies guest bytes starting at `address`; `None` if the range leaves RDRAM.
+    pub fn read(&self, address: usize, out: &mut [u8]) -> Option<()> {
+        address
+            .checked_add(out.len())
+            .filter(|&end| end <= self.words.len())?;
+        for (offset, byte) in out.iter_mut().enumerate() {
+            *byte = self.words[host_index(address + offset)];
+        }
+        Some(())
+    }
+
+    /// Stores guest bytes starting at `address`; `None` (and no change) if the range leaves RDRAM.
+    pub fn write(&mut self, address: usize, bytes: &[u8]) -> Option<()> {
+        address
+            .checked_add(bytes.len())
+            .filter(|&end| end <= self.words.len())?;
+        for (offset, &byte) in bytes.iter().enumerate() {
+            self.words[host_index(address + offset)] = byte;
+        }
+        Some(())
+    }
+
+    /// Big-endian guest halfword at a halfword-aligned `address`.
+    pub fn read_u16(&self, address: usize) -> Option<u16> {
+        let mut bytes = [0; 2];
+        address.is_multiple_of(2).then_some(())?;
+        self.read(address, &mut bytes)?;
+        Some(u16::from_be_bytes(bytes))
+    }
+}
+
+impl Drop for RdramAccess<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the renderer outlives this guard, which holds its `&mut` borrow.
+        let status = unsafe { ffi::p64_rdp_end_host_access(self.raw.as_ptr()) };
+        debug_assert_eq!(status, ffi::OK);
+    }
+}
+
+/// A command rejected at the boundary or by the renderer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandError {
+    Length(CommandLengthError),
+    Renderer(RdpError),
+}
+
+impl From<ffi::DeviceInfo> for DeviceInfo {
+    fn from(info: ffi::DeviceInfo) -> Self {
+        let text = |bytes: &[std::ffi::c_char; 256]| {
+            // SAFETY: the shim always NUL-terminates these fixed buffers.
+            unsafe { CStr::from_ptr(bytes.as_ptr()) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        Self {
+            api_version: info.api_version,
+            driver_version: info.driver_version,
+            vendor_id: info.vendor_id,
+            device_id: info.device_id,
+            device_type: info.device_type,
+            driver_id: info.driver_id,
+            device_name: text(&info.device_name),
+            driver_name: text(&info.driver_name),
+            driver_info: text(&info.driver_info),
+            host_memory_import: info.host_memory_import != 0,
+            import_alignment: info.import_alignment,
+        }
+    }
+}

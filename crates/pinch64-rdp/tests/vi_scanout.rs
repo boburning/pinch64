@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! VI scanout fixtures executed by paraLLEl-RDP on a real Vulkan device.
+//!
+//! Register formats and values come from N64brew "Video Interface", revision 5791
+//! (<https://n64brew.dev/wiki/Video_Interface?oldid=5791>): VI_CTRL TYPE 2 is 16-bit
+//! 5/5/5/3 and AA_MODE 3 (REPLICATE) disables antialiasing and resampling;
+//! H_VIDEO/V_VIDEO hold start in 25:16 and end in 9:0; X_SCALE/Y_SCALE are 2.10,
+//! so 0x400 is one framebuffer pixel/line per output pixel/line. The fixtures use
+//! the page's typical NTSC H_START 108 and its NTSC burst/total values, and keep
+//! X_SCALE above the 0x200 REPLICATE erratum.
+//!
+//! The page does not document how 5-bit channels expand to 8 bits, so only the
+//! upper five output bits are asserted. The output canvas is upstream's
+//! presentation contract, not a guest observation: 640 pixels starting at
+//! horizontal position 108 (`VI_H_OFFSET_NTSC`), and one output line per two
+//! half-lines starting at half-line 34 (`VI_V_OFFSET_NTSC`) when not serrated.
+//!
+//! Two inherited behaviors are deliberately left unasserted because the page does
+//! not document them: upstream blanks the first 8 and last 7 pixels of an active
+//! window that lies inside its canvas (its source calls this reference behavior),
+//! and it still draws the first TYPE 0 frame after a visible one. The fixtures
+//! skip those columns and assert TYPE 0 only once it is the steady state.
+
+mod common;
+
+use common::*;
+use pinch64_rdp::{Rdp, Scanout, ViRegister};
+
+const FB: u32 = 0x0010_0000;
+const FB_WIDTH: u32 = 640;
+const CANVAS_H: u32 = 108;
+const CANVAS_V: u32 = 34;
+const H_START: u32 = 108;
+const H_END: u32 = 748;
+const V_START: u32 = 40; // half-lines; output row (40 - 34) / 2 = 3
+const V_END: u32 = 440; // 400 half-lines: 200 active lines
+const TYPE_16: u32 = 2;
+const AA_REPLICATE: u32 = 3 << 8;
+// Undocumented upstream edge blanking inside an unclamped active window.
+const LEFT_EDGE: u32 = 8;
+const RIGHT_EDGE: u32 = 7;
+
+fn rgba5551(r: u16, g: u16, b: u16) -> u16 {
+    r << 11 | g << 6 | b << 1 | 1
+}
+
+/// A pattern whose channels identify the framebuffer column and row.
+fn pattern(x: u32, y: u32) -> u16 {
+    rgba5551(
+        (x % 32) as u16,
+        (y % 32) as u16,
+        ((x / 32 + y / 32) % 32) as u16,
+    )
+}
+
+fn program_vi(rdp: &mut Rdp, control: u32) {
+    for (register, value) in [
+        (ViRegister::Control, control),
+        (ViRegister::Origin, FB),
+        (ViRegister::Width, FB_WIDTH),
+        (ViRegister::Burst, 0x03e5_2239),
+        (ViRegister::VTotal, 525),
+        (ViRegister::HTotal, 3093),
+        (ViRegister::HVideo, H_START << 16 | H_END),
+        (ViRegister::VVideo, V_START << 16 | V_END),
+        (ViRegister::VBurst, 0x000e << 16 | 0x0204),
+        (ViRegister::XScale, 0x400),
+        (ViRegister::YScale, 0x400),
+    ] {
+        rdp.set_vi_register(register, value).unwrap();
+    }
+}
+
+fn write_pattern(rdp: &mut Rdp, lines: u32) {
+    let mut bytes = Vec::with_capacity((FB_WIDTH * lines * 2) as usize);
+    for y in 0..lines {
+        for x in 0..FB_WIDTH {
+            bytes.extend(pattern(x, y).to_be_bytes());
+        }
+    }
+    rdp.rdram().unwrap().write(FB as usize, &bytes).unwrap();
+}
+
+fn channels5(pixel: [u8; 4]) -> [u8; 3] {
+    [pixel[0] >> 3, pixel[1] >> 3, pixel[2] >> 3]
+}
+
+fn expected5(color: u16) -> [u8; 3] {
+    [
+        (color >> 11 & 31) as u8,
+        (color >> 6 & 31) as u8,
+        (color >> 1 & 31) as u8,
+    ]
+}
+
+/// Compares the active window, less the unasserted edge columns, against
+/// `source(x, y)` and the canvas outside the window against black.
+fn assert_scanout(scanout: &Scanout, source: impl Fn(u32, u32) -> u16) {
+    assert_eq!(
+        (scanout.width, scanout.height),
+        (640, 240),
+        "upstream NTSC progressive canvas"
+    );
+    let first_row = (V_START - CANVAS_V) / 2;
+    let rows = (V_END - V_START) / 2;
+    let first_column = H_START - CANVAS_H;
+    let mut mismatches = Vec::new();
+    for y in 0..scanout.height {
+        for x in 0..scanout.width {
+            let actual = channels5(scanout.pixel(x, y));
+            let last_column = first_column + (H_END - H_START);
+            let in_rows = (first_row..first_row + rows).contains(&y);
+            if in_rows
+                && ((first_column..first_column + LEFT_EDGE).contains(&x)
+                    || (last_column - RIGHT_EDGE..last_column).contains(&x))
+            {
+                continue;
+            }
+            let active = in_rows && (first_column..last_column).contains(&x);
+            let expected = if active {
+                expected5(source(x - first_column, y - first_row))
+            } else {
+                [0; 3]
+            };
+            if actual != expected {
+                mismatches.push(format!("({x}, {y}): {actual:?}, expected {expected:?}"));
+            }
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{} mismatches:\n{}",
+        mismatches.len(),
+        mismatches[..mismatches.len().min(16)].join("\n")
+    );
+}
+
+#[test]
+fn replicate_mode_scans_rgba5551_one_to_one() {
+    let mut rdp = renderer();
+    write_pattern(&mut rdp, 240);
+    program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
+    let scanout = rdp.scanout().unwrap();
+    let sample = scanout.pixel(H_START - CANVAS_H + 33, (V_START - CANVAS_V) / 2 + 2);
+    eprintln!("sample pixel (33, 2) RGBA8: {sample:?}");
+    assert_scanout(&scanout, pattern);
+}
+
+#[test]
+fn steady_blank_type_outputs_no_image() {
+    let mut rdp = renderer();
+    write_pattern(&mut rdp, 240);
+    program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
+    assert!(rdp.scanout().unwrap().width > 0);
+    rdp.set_vi_register(ViRegister::Control, AA_REPLICATE)
+        .unwrap();
+    let _transition = rdp.scanout().unwrap();
+    let scanout = rdp.scanout().unwrap();
+    assert!(
+        scanout.rgba.iter().all(|p| p[..3] == [0, 0, 0]),
+        "TYPE 0 (off) must not show framebuffer content"
+    );
+}
+
+/// RDP output and VI scanout share RDRAM: a FILL rectangle drawn into the scanned
+/// framebuffer appears in the next scanout with the fill color's channels.
+#[test]
+fn scanout_observes_rdp_fill() {
+    const RED: u16 = 0xf801;
+    let mut rdp = renderer();
+    write_pattern(&mut rdp, 240);
+    submit(
+        &mut rdp,
+        &[
+            set_color_image(FORMAT_RGBA, SIZE_16, FB_WIDTH, FB),
+            set_scissor(0, 0, px(FB_WIDTH), px(240)),
+            set_other_modes_cycle(CYCLE_FILL),
+            set_fill_color(u32::from(RED) << 16 | u32::from(RED)),
+            fill_rectangle(px(64), px(16), px(127), px(31)),
+            sync_full(),
+        ],
+    );
+    program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
+    let scanout = rdp.scanout().unwrap();
+    assert_scanout(&scanout, |x, y| {
+        if (64..=127).contains(&x) && (16..=31).contains(&y) {
+            RED
+        } else {
+            pattern(x, y)
+        }
+    });
+}

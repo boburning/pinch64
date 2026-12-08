@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// C ABI shim over the pinned paraLLEl-RDP CommandProcessor. It owns the Vulkan
+// context/device and the processor; the caller owns the RDRAM allocation.
+// No C++ exception crosses this boundary.
+
+#include "shim.h"
+
+#include "context.hpp"
+#include "device.hpp"
+#include "rdp_device.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <memory>
+#include <new>
+#include <vector>
+
+struct p64_rdp
+{
+	Vulkan::Context context;
+	Vulkan::Device device;
+	std::unique_ptr<RDP::CommandProcessor> processor;
+	size_t hidden_rdram_size = 0;
+	bool host_access = false;
+};
+
+namespace
+{
+void copy_string(char (&dst)[256], const char *src)
+{
+	std::strncpy(dst, src ? src : "", sizeof(dst) - 1);
+	dst[sizeof(dst) - 1] = '\0';
+}
+
+void describe(const Vulkan::Device &device, p64_rdp_device_info &info)
+{
+	const auto &props = device.get_gpu_properties();
+	const auto &features = device.get_device_features();
+	info = {};
+	info.api_version = props.apiVersion;
+	info.driver_version = props.driverVersion;
+	info.vendor_id = props.vendorID;
+	info.device_id = props.deviceID;
+	info.device_type = uint32_t(props.deviceType);
+	info.driver_id = uint32_t(features.driver_id);
+	info.host_memory_import = features.supports_external_memory_host ? 1u : 0u;
+	info.import_alignment = features.host_memory_properties.minImportedHostPointerAlignment;
+	copy_string(info.device_name, props.deviceName);
+	copy_string(info.driver_name, features.vk12_props.driverName);
+	copy_string(info.driver_info, features.vk12_props.driverInfo);
+}
+
+bool power_of_two(size_t value)
+{
+	return value != 0 && (value & (value - 1)) == 0;
+}
+}
+
+extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
+                              p64_rdp **out, p64_rdp_device_info *info)
+{
+	if (!rdram || !out || !info || !power_of_two(rdram_size) || !power_of_two(rdram_alignment) ||
+	    (reinterpret_cast<uintptr_t>(rdram) & (rdram_alignment - 1)) != 0)
+		return P64_RDP_INVALID_ARGUMENT;
+	*out = nullptr;
+	try
+	{
+		if (!Vulkan::Context::init_loader(nullptr))
+			return P64_RDP_LOADER_UNAVAILABLE;
+
+		std::unique_ptr<p64_rdp> rdp(new p64_rdp);
+		if (!rdp->context.init_instance_and_device(nullptr, 0, nullptr, 0))
+			return P64_RDP_NO_DEVICE;
+		rdp->device.set_context(rdp->context);
+		describe(rdp->device, *info);
+
+		// Upstream rounds the imported range up to the device's import alignment;
+		// the caller's allocation only covers its own alignment.
+		if (info->host_memory_import && info->import_alignment > rdram_alignment)
+			return P64_RDP_DEVICE_UNSUPPORTED;
+
+		rdp->processor.reset(new RDP::CommandProcessor(rdp->device, rdram, 0, rdram_size,
+		                                               hidden_rdram_size,
+		                                               RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT));
+		if (!rdp->processor->device_is_supported())
+			return P64_RDP_DEVICE_UNSUPPORTED;
+		rdp->hidden_rdram_size = hidden_rdram_size;
+		*out = rdp.release();
+		return P64_RDP_OK;
+	}
+	catch (const std::bad_alloc &)
+	{
+		return P64_RDP_ALLOCATION_FAILED;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" void p64_rdp_destroy(p64_rdp *rdp)
+{
+	if (!rdp)
+		return;
+	try
+	{
+		// Retire all GPU and coherency work before the caller may free RDRAM.
+		if (rdp->processor)
+			rdp->processor->idle();
+		rdp->processor.reset();
+		rdp->device.wait_idle();
+	}
+	catch (...)
+	{
+	}
+	delete rdp;
+}
+
+extern "C" int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num_words)
+{
+	if (!rdp || !words || num_words == 0 || num_words > 44 || (num_words & 1) != 0 || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		rdp->processor->enqueue_command(num_words, words);
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" int p64_rdp_begin_host_access(p64_rdp *rdp)
+{
+	if (!rdp || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		rdp->processor->idle();
+		// For imported memory this maps the same pages and invalidates host caches when the
+		// memory type requires it. In upstream's copy fallback the caller's pointer is already
+		// authoritative after the timeline wait, and the device mirror is not host-mapped.
+		rdp->processor->begin_read_rdram();
+		rdp->host_access = true;
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" int p64_rdp_end_host_access(p64_rdp *rdp)
+{
+	if (!rdp || !rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		rdp->processor->end_write_rdram();
+		rdp->host_access = false;
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" int p64_rdp_read_hidden_rdram(p64_rdp *rdp, uint8_t *out, size_t size)
+{
+	if (!rdp || !out || size != rdp->hidden_rdram_size || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		rdp->processor->idle();
+		auto *hidden = static_cast<const uint8_t *>(rdp->processor->begin_read_hidden_rdram());
+		if (!hidden)
+			return P64_RDP_INTERNAL_ERROR;
+		std::memcpy(out, hidden, size);
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" int p64_rdp_set_vi_register(p64_rdp *rdp, unsigned reg, uint32_t value)
+{
+	if (!rdp || reg >= unsigned(RDP::VIRegister::Count) || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		rdp->processor->set_vi_register(RDP::VIRegister(reg), value);
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity, unsigned *width, unsigned *height)
+{
+	if (!rdp || !width || !height || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		std::vector<RDP::RGBA> colors;
+		unsigned w = 0, h = 0;
+		rdp->processor->scanout_sync(colors, w, h);
+		*width = w;
+		*height = h;
+		size_t bytes = size_t(w) * h * sizeof(RDP::RGBA);
+		if (bytes > capacity || (bytes != 0 && !out_rgba) || colors.size() != size_t(w) * h)
+			return P64_RDP_INVALID_ARGUMENT;
+		if (bytes)
+			std::memcpy(out_rgba, colors.data(), bytes);
+		return P64_RDP_OK;
+	}
+	catch (const std::bad_alloc &)
+	{
+		return P64_RDP_ALLOCATION_FAILED;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}

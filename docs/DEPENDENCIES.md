@@ -89,6 +89,7 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 | `clap` | `pinch64-headless` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-headless` | Typed case manifests and results | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_json` | `pinch64-headless` | `pinch64-case` and `pinch64-result` JSON | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
+| `cc` (build) | `pinch64-rdp` | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
 - **Core boundary.** `pinch64-core` depends only on `sha2`. Its transitives are
   `digest`, `block-buffer`, `crypto-common`, `hybrid-array`, `typenum`,
@@ -113,10 +114,21 @@ This section adds what they do not record. It was assessed on the M0-04 graph
     for FreeBSD or Emscripten targets, which no adopted target selects.
   - All of them emit `cfg` flags. None compiles C, links a native library, or
     declares `links`, and no crate ships a precompiled native library.
+  - `pinch64-rdp`'s own build script is the only one that compiles native code.
+    It reads the source and include lists from the pinned export's `config.mk`
+    and compiles them, plus `native/shim.cpp`, with the host C/C++ compiler
+    through `cc`. It declares `links = "pinch64_parallel_rdp"`. See
+    [paraLLEl-RDP integration](#parallel-rdp-integration).
+- **Graphics boundary.** `pinch64-rdp` is a workspace member outside
+  `default-members`. `pinch64-core` and `pinch64-headless` do not depend on it,
+  so the reference/headless build needs no C++ compiler, submodule or Vulkan.
 - **Licenses.** Every package is `MIT OR Apache-2.0`, except `memchr`
   (`Unlicense OR MIT`), `zmij` (`MIT`) and `unicode-ident` (adds `Unicode-3.0`).
-  The workspace crates are GPL-3.0-or-later by contributor policy. No third-party source is vendored
-  or patched, and no `[patch]` or git source exists.
+  `r-efi` (UEFI targets only, via `cc` → `jobserver` → `getrandom`) offers
+  `MIT OR Apache-2.0 OR LGPL-2.1-or-later`. The workspace crates are
+  GPL-3.0-or-later by contributor policy. No `[patch]` or Cargo git source
+  exists. The only third-party native source is the unpatched paraLLEl-RDP
+  submodule described below; cargo-deny does not scan it.
 
 ### Policy check
 
@@ -167,6 +179,9 @@ execution.
 | `aarch64-unknown-linux-musl` target with `rust-lld` | Same Rust release | Rustup | Optional ARM64 cross-link check |
 | GitHub-hosted `ubuntu-24.04` runner, `actions/checkout` | Runner label; action pinned to commit `3d3c42e` (v7.0.1) | GitHub Actions | `Required` CI |
 | Python 3, Git | Runner/host packages | OS distribution | Renovate JSON check; checkout |
+| C++17 compiler (`g++`/`c++`) | Host packages (`build-essential`) | OS distribution | `pinch64-rdp` native build only |
+| paraLLEl-RDP standalone export | Git submodule `third_party/parallel-rdp-standalone` at `388d70f` | github.com | `pinch64-rdp` native build only |
+| Vulkan loader and driver | Runtime packages (`libvulkan1`, `mesa-vulkan-drivers` in CI) | OS distribution or GPU vendor | Running the `pinch64-rdp` fixtures; not needed to build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
 | Renovate | Hosted GitHub app | Mend | Update PRs for the `cargo`, `rust-toolchain` and `github-actions` managers. The [dashboard](https://github.com/boburning/pinch64/issues/43) confirms it detects all three. |
 
@@ -195,6 +210,8 @@ execution.
 - **Setup** needs the Rustup installer, `static.rust-lang.org`,
   `index.crates.io` and `static.crates.io`. `cargo deny check advisories` also
   fetches `github.com/rustsec/advisory-db`.
+  The graphics crate also needs the submodule from `github.com`
+  (`git submodule update --init third_party/parallel-rdp-standalone`).
 - **Diagnostics** need no network. After `cargo fetch --locked`,
   `cargo build --offline` and `cargo test --offline` work, and `pinch64 case run`
   reads only committed files.
@@ -203,6 +220,137 @@ execution.
   tests offline, and passed the seed case. That run reused an installed
   toolchain. Cold toolchain setup is covered by the M0-01 clean-checkout
   evidence in #51.
+
+### paraLLEl-RDP integration
+
+M2-05 ([#30](https://github.com/boburning/pinch64/issues/30)) owns this record.
+`crates/pinch64-rdp` builds the
+[paraLLEl-RDP standalone export](https://github.com/Themaister/parallel-rdp-standalone/tree/388d70f5835b352d841d9d9e5a08c5de01470f41)
+at `388d70f`, whose `COMMIT` file names upstream
+[parallel-rdp](https://github.com/Themaister/parallel-rdp/tree/1cecd042b2619bc505c12bfdc713808386f2b54d)
+`1cecd042b2619bc505c12bfdc713808386f2b54d` (2024-11-09, the latest upstream
+commit when pinned). The submodule is unpatched.
+
+- **Incorporated files.** The build compiles the sources named by the export's
+  `config.mk`: `parallel-rdp/*.cpp`, the listed Granite `vulkan/` and `util/`
+  files, and `volk/volk.c`, with the export's Khronos Vulkan headers. It also
+  embeds the pre-generated SPIR-V bank `parallel-rdp/shaders/slangmosh.hpp`
+  (SHA-256
+  `105b29237da8510e1ac41760111030733ca679575e295b65d4bbb799fe811493`).
+  No `PARALLEL_RDP_SHADER_DIR` is defined, so no shader is compiled or loaded
+  at run time.
+- **Licenses.** paraLLEl-RDP and the Granite subset (`vulkan/`, `util/`) are MIT;
+  volk is MIT (notice at the end of `volk.h`); the Khronos headers are
+  Apache-2.0. Notices stay in the submodule files. A redistributed binary must
+  carry these notices; packaging (M5-05) owns that.
+- **Build.** `cc` compiles C++17 (C for volk), with upstream warnings suppressed
+  and `VK_USE_PLATFORM_WIN32_KHR` on Windows as `config.mk` specifies. Linux
+  links `pthread` and `dl`. Built with GCC 15.2.0 and binutils 2.46 on Ubuntu
+  26.04 x86-64 (about 30 s on 16 threads).
+- **Runtime.** volk opens the system Vulkan loader. Upstream requires Vulkan 1.1,
+  8/16-bit storage and, for zero-copy RDRAM, `VK_EXT_external_memory_host`;
+  without it upstream mirrors RDRAM in device memory. The shim rejects a device
+  whose import alignment exceeds the 64 KiB RDRAM allocation alignment.
+- **Boundary.** `native/shim.cpp` exposes a status-returning C ABI and catches
+  every C++ exception. `Rdp` owns the Vulkan context, the processor and the
+  RDRAM allocation. RDRAM host access requires `&mut Rdp` and first retires all
+  submitted work through upstream's timeline, so no host borrow overlaps a GPU
+  or coherency-thread write. Commands are length-checked from their opcode
+  before crossing the boundary, because upstream reads the length the opcode
+  implies. Destruction idles the device before RDRAM is freed.
+
+**Local evidence (2026-12-07).** WSL2 on x86-64, Ubuntu 26.04, Mesa 26.0.8.
+This host exposes no D3D12-backed Vulkan driver, so every run used Mesa
+lavapipe: `llvmpipe (LLVM 21.1.8, 256 bits)`, Vulkan 1.4.335, a
+`VK_PHYSICAL_DEVICE_TYPE_CPU` device with RDRAM imported through
+`VK_EXT_external_memory_host`. This is real Vulkan execution of the upstream
+shaders, not GPU or PC-product qualification (M3-04). Upstream's copy-mirror
+path was not exercised.
+
+- `cargo test -p pinch64-rdp` passed 8 fixtures. FILL fixtures check inclusive
+  rectangle edges, alternating 16-bit fill halves, fractional upper-left
+  rounding, scissor upper-left clipping, every pixel of the framebuffer plus
+  guard rows, host RDRAM writes ordered between two command batches, and
+  rejection of a truncated command before submission. VI
+  fixtures scan a 640×200 RGBA5551 window in REPLICATE mode, a FILL drawn into
+  the scanned framebuffer, and a steady TYPE 0 frame. Expectations come from
+  N64brew [Commands rev. 5947](https://n64brew.dev/wiki/Reality_Display_Processor/Commands?oldid=5947)
+  and [Video Interface rev. 5791](https://n64brew.dev/wiki/Video_Interface?oldid=5791).
+- Two first drafts failed where they encoded an undocumented or conflicting
+  claim; the fixtures were narrowed and the questions are listed below. The
+  failures show that the comparisons detect output differences.
+
+**Reused upstream facilities.** Evaluated by building upstream `1cecd04` with its
+own CMake and submodules (Granite `cf71dee71fb00110749a9a3fcbd87b0297e49b6a`,
+angrylion-rdp-plus `31bdb1f0a79dd726017a38432540c6b5db0fa117`) in a
+disposable tree:
+
+```sh
+cmake -S parallel-rdp -B build -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 '-DCMAKE_CXX_FLAGS=-include cstdint'
+cmake --build build --parallel 14
+ctest --test-dir build -j12 --timeout 1800
+```
+
+CMake 4.2.3 rejects a pinned Granite third-party project's minimum version
+without the policy override, and GCC 15 rejects Granite's
+`util/compile_time_hash.hpp` without `<cstdint>`. Neither affects the
+standalone subset Pinch64 compiles.
+
+- `ctest` ran all 255 registered suites on the lavapipe device above and all
+  passed in 774 s: 231 `rdp-conformance` suites and 24 `vi-conformance` suites.
+  `rdp-conformance` generates command streams and requires bit-exact RDRAM and
+  hidden RDRAM against angrylion-rdp-plus; `vi-conformance` compares scanout
+  images. This qualifies the upstream build on this device, not Pinch64 behavior.
+
+- `rdp-validate-dump` and `rdp-replayer` replay the upstream dump format, which
+  records RDRAM and hidden-RDRAM updates, RDP commands, VI register writes, frame
+  ends and full syncs. Setting `PARALLEL_RDP_DUMP_PATH` makes the compiled
+  `CommandProcessor` write such a dump. This is the starting point for
+  Pinch64 capture/replay fixtures; no dump has been produced from a Pinch64
+  workload yet, and game-derived dumps would be private.
+- Upstream agreement with angrylion-rdp-plus is comparator evidence, not
+  hardware evidence. Its README lists intentional deviations from that
+  reference.
+
+**Open gaps for M2-05.**
+
+- *Generated shaders are not yet reproducible.* Granite `cf71dee`'s
+  `slangmosh`, run as `generate_standalone_codebase.sh` does, produced a
+  different header layout and a smaller bank (SHA-256
+  `16d1f6c503980077dbbe5baadcaa18659a7cd6e60e56fffa6d490a467a47bf60`,
+  5,252,286 versus 5,785,057 bytes). The generator revision behind the export
+  is unrecorded. Identify it, or generate the bank from recorded inputs, before
+  closing #30.
+- *Machine integration.* `pinch64-core` has no DP command registers, XBUS/DMEM
+  command source, MI DP interrupt or RDP completion event. Its RAM is in guest
+  byte order, while upstream addresses RDRAM as host-native 32-bit words (guest
+  byte `a` at host byte `a ^ 3` on little-endian hosts). Zero-copy import needs
+  a canonical word layout or an explicit copy at synchronization points; the
+  crate keeps the upstream layout private and exposes guest byte order.
+- *State.* Upstream keeps RDP state (other modes, combiner, tiles, scissor,
+  colors) inside `CommandProcessor` without a serialization API. TMEM and hidden
+  RDRAM are readable buffers. Snapshot restore needs a materialization strategy;
+  host handles stay outside guest state.
+- *Timing.* Upstream completion is a host timeline. Guest-visible DP progress and
+  interrupt timing must come from the machine's deterministic clock.
+- *Environment.* The compiled code reads `PARALLEL_RDP_*` variables (dump path,
+  external-memory import, single-threaded command processing, ubershaders,
+  small types, subgroups, benchmarking). A session must control or record them.
+- *Inherited, unverified VI behavior.* Upstream blanks the first 8 and last 7
+  pixels of an active window inside its canvas and still draws the first TYPE 0
+  frame after a visible one. N64brew documents neither; the fixtures leave both
+  unasserted. N64brew also leaves the 5-to-8-bit expansion undocumented;
+  lavapipe output showed a left shift with zero low bits (5-bit `[1,2,1]` →
+  `[8,16,8]`), which is not asserted.
+- *Documentation conflicts.* N64brew rev. 5947 says FILL ignores fractional bits
+  and also that the lower-right corner rounds up. Upstream truncates
+  (lower-right 22.25 and 8.5 filled through 22 and 8). The page also gives
+  conflicting lower-edge rules for Set Scissor and Fill Rectangle in FILL/COPY.
+  Neither case is asserted. Hidden-RDRAM writes in FILL mode are undocumented
+  there and also unasserted.
+- *Not yet covered.* Texture loads/TMEM, rasterization, depth/coverage, copy
+  mode, VI filters, interlace, upscaling and per-scanline registers.
 
 ## Planned adoption
 

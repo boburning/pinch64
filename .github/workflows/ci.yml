@@ -22,18 +22,26 @@ jobs:
   required:
     name: Required
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Check out the tested source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
+          # The pinned paraLLEl-RDP export (third_party/parallel-rdp-standalone).
+          submodules: true
       - name: Check repository whitespace
         shell: bash
         run: git diff-tree --check "$(git hash-object -t tree /dev/null)" HEAD
       - name: Parse dependency configuration
         run: python3 -m json.tool renovate.json > /dev/null
+      - name: Install a Vulkan loader and Mesa lavapipe for the RDP fixtures
+        shell: bash
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvulkan1 mesa-vulkan-drivers
+          dpkg-query -W libvulkan1 mesa-vulkan-drivers
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
       - name: Check Rust formatting
@@ -43,7 +51,10 @@ jobs:
       - name: Build the headless executable
         run: cargo build --locked -p pinch64-headless
       - name: Run the workspace tests
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --exclude pinch64-rdp
+      - name: Run the paraLLEl-RDP fixtures on a Vulkan device
+        # Each fixture prints the executing device; lavapipe is a CPU implementation.
+        run: cargo test --locked -p pinch64-rdp -- --nocapture
       - name: Check Cargo dependency policy
         shell: bash
         env:
