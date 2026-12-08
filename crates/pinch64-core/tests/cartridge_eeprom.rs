@@ -62,6 +62,90 @@ const TRANSFER: [u32; 13] = [
     0xad0a_0004, // sw t2, SI_PIF_ADDR_RD64B
     0,           // nop
 ];
+const PROGRAM_WAIT: [u32; 5] = [
+    0x3c0b_0002, // lui t3, 2
+    0x356b_dc6c, // ori t3, t3, $dc6c (187500)
+    0x256b_ffff, // addiu t3, t3, -1
+    0x1560_fffe, // bnez t3, -2
+    0,           // nop in delay slot
+];
+const PROGRAM_WAIT_TICKS: u64 = 2 + 3 * 187_500;
+
+#[test]
+fn homebrew_16_kibit_eeprom_reports_its_own_joybus_identifier() {
+    let mut bytes = cartridge(&TRANSFER).bytes().to_vec();
+    // Libdragon's header writer emits ED and save nibble 2 for 16 Kibits.
+    bytes[0x3c..0x40].copy_from_slice(&[b'E', b'D', 0, 0x22]);
+    let mut machine =
+        Machine::load_cartridge_test_program(CartridgeImage::from_bytes(bytes).unwrap(), ENTRY)
+            .unwrap();
+    frame(&mut machine, &[1, 3, 0x00, 0xff, 0xff, 0xff]);
+    run(&mut machine, 13);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY + 7), 3),
+        Some(&[0, 0xc0, 0][..])
+    );
+    assert_eq!(machine.cartridge_eeprom(), None);
+    assert_eq!(machine.cartridge_eeprom_bytes(), Some(&[0xff; 2048][..]));
+}
+
+#[test]
+fn sixteen_kibit_last_block_is_independent_and_survives_programming_and_restart() {
+    let mut program = TRANSFER.repeat(3);
+    program.extend(PROGRAM_WAIT);
+    let mut initial = [0x33; 2048];
+    initial[504..512].fill(0x3f);
+    initial[2040..2048].fill(0xc0);
+    let mut machine =
+        Machine::load_cartridge_test_program_with_eeprom_16k(cartridge(&program), ENTRY, initial)
+            .unwrap();
+    for (block, byte) in [(0x3f, 0x3f), (0xff, 0xc0)] {
+        frame(&mut machine, &[2, 8, 4, block, 0, 0, 0, 0, 0, 0, 0, 0]);
+        run(&mut machine, 13);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY + 8), 8),
+            Some(&[byte; 8][..])
+        );
+    }
+
+    let data = [0x8c, 0xb9, 0x27, 0x3a, 0x15, 0x64, 0x5e, 0xd0];
+    let mut write = [10, 1, 5, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0xff];
+    write[4..12].copy_from_slice(&data);
+    frame(&mut machine, &write);
+    run(&mut machine, 13);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY + 16), 1),
+        Some(&[0][..])
+    );
+    assert_eq!(machine.cartridge_eeprom_bytes(), Some(&initial[..]));
+
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        run(candidate, PROGRAM_WAIT_TICKS);
+        let stored = candidate.cartridge_eeprom_bytes().unwrap();
+        assert_eq!(stored[..2040], initial[..2040]);
+        assert_eq!(stored[2040..], data);
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+    let persisted = machine
+        .cartridge_eeprom_bytes()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let mut restarted = Machine::load_cartridge_test_program_with_eeprom_16k(
+        cartridge(&TRANSFER),
+        ENTRY,
+        persisted,
+    )
+    .unwrap();
+    frame(&mut restarted, &[2, 8, 4, 0xff, 0, 0, 0, 0, 0, 0, 0, 0]);
+    run(&mut restarted, 13);
+    assert_eq!(
+        restarted.observe_bytes(PhysicalAddress(REPLY + 8), 8),
+        Some(&data[..])
+    );
+}
 
 #[test]
 fn homebrew_header_selects_4_kibit_eeprom_for_guest_si() {
@@ -93,7 +177,7 @@ fn homebrew_header_selects_4_kibit_eeprom_for_guest_si() {
     for (id, save) in [
         (*b"SM", 0x10),
         (*b"ED", 0),
-        (*b"ED", 0x20),
+        (*b"ED", 0x30),
         (*b"ED", 0x50),
         (*b"ED", 0xf0),
     ] {
@@ -164,13 +248,7 @@ fn guest_identifies_4_kibit_cartridge_on_joybus_channel_four() {
 #[test]
 fn busy_write_survives_restore_and_committed_data_survives_restart() {
     let mut program = TRANSFER.repeat(3);
-    program.extend([
-        0x3c0b_0002, // lui t3, 2
-        0x356b_dc6c, // ori t3, t3, $dc6c (187500)
-        0x256b_ffff, // addiu t3, t3, -1
-        0x1560_fffe, // bnez t3, -2
-        0,           // nop in delay slot
-    ]);
+    program.extend(PROGRAM_WAIT);
     program.extend(TRANSFER);
     let image = cartridge(&program);
     let initial = [0x55; 512];
@@ -227,7 +305,7 @@ fn busy_write_survives_restore_and_committed_data_survives_restart() {
         run(&mut machine, 1);
         assert_eq!(machine.cartridge_eeprom(), Some(&committed));
         frame(&mut machine, &[2, 8, 4, 0xff, 0, 0, 0, 0, 0, 0, 0, 0]);
-        run(&mut machine, 39 + 2 + 3 * 187_500 + 13 - DUE);
+        run(&mut machine, 39 + PROGRAM_WAIT_TICKS + 13 - DUE);
         assert_eq!(
             machine.observe_bytes(PhysicalAddress(REPLY + 8), 8),
             Some(&data[..])

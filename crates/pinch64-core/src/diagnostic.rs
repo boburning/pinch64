@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::cartridge::SRAM_BYTES;
+use crate::cartridge::{EEPROM_16K_BYTES, SRAM_BYTES};
 use crate::m1::Si;
 use crate::machine::{HiLo, PIF_ROM_BYTES};
 use crate::mi::MipsInterface;
@@ -111,7 +111,7 @@ impl Machine {
 
     /// Start an uncached kernel test directly in an attached cartridge image.
     /// The entry must select an aligned word in the ROM via KSEG0 or KSEG1.
-    /// An explicit 4-Kibit homebrew save declaration enables blank EEPROM.
+    /// An explicit 4- or 16-Kibit homebrew save declaration enables blank EEPROM.
     pub fn load_cartridge_test_program(
         cartridge: CartridgeImage,
         entry: VirtualAddress,
@@ -131,13 +131,35 @@ impl Machine {
         entry: VirtualAddress,
         eeprom: [u8; 512],
     ) -> Result<Self, TestLoadError> {
+        Self::load_cartridge_eeprom(cartridge, entry, Box::new(eeprom))
+    }
+
+    /// Start a cartridge test with a 16-Kibit EEPROM restored from caller-owned bytes.
+    pub fn load_cartridge_test_program_with_eeprom_16k(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+        eeprom: [u8; EEPROM_16K_BYTES],
+    ) -> Result<Self, TestLoadError> {
+        Self::load_cartridge_eeprom(cartridge, entry, Box::new(eeprom))
+    }
+
+    fn load_cartridge_eeprom(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+        eeprom: Box<[u8]>,
+    ) -> Result<Self, TestLoadError> {
         let mut machine = Self::load_cartridge_test_program(cartridge, entry)?;
         machine.cartridge_si = Some(Si::with_eeprom(eeprom));
         Ok(machine)
     }
 
-    /// Observe the complete committed cartridge EEPROM without advancing the guest.
+    /// Observe the committed 4-Kibit cartridge EEPROM without advancing the guest.
     pub fn cartridge_eeprom(&self) -> Option<&[u8; 512]> {
+        self.cartridge_eeprom_bytes()?.try_into().ok()
+    }
+
+    /// Observe the committed cartridge EEPROM in block order at either capacity.
+    pub fn cartridge_eeprom_bytes(&self) -> Option<&[u8]> {
         self.cartridge_si.as_ref()?.eeprom_contents()
     }
 
@@ -162,8 +184,8 @@ impl Machine {
         let mut machine = Self::with_ram(entry, Self::BASE_RDRAM_BYTES);
         machine.cop0 = Some(crate::cop0::Cop0::default());
         machine.cartridge_si = cartridge
-            .declares_eeprom_4k()
-            .then(|| Si::with_eeprom([0xff; 512]));
+            .declared_eeprom_bytes()
+            .map(|size| Si::with_eeprom(vec![0xff; size].into_boxed_slice()));
         machine.cartridge = Some(Arc::new(cartridge));
         machine.rsp = Some(Rsp::default());
         machine.pi = Some(Pi::default());
@@ -279,7 +301,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v5\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v39\0"
+            b"pinch64/cartridge-test-state/v40\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v19\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {

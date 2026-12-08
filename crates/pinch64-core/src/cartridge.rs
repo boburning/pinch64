@@ -7,6 +7,8 @@ use std::fmt;
 pub const CARTRIDGE_ROM_MAX_BYTES: usize = 0x0fc0_0000;
 const CARTRIDGE_ROM_BASE: u32 = 0x1000_0000;
 const HEADER_AND_IPL3_BYTES: usize = 0x1000;
+pub(crate) const EEPROM_4K_BYTES: usize = 512;
+pub(crate) const EEPROM_16K_BYTES: usize = 2048;
 pub(crate) const SRAM_BYTES: usize = 32 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -98,8 +100,15 @@ impl CartridgeImage {
         self.sha256
     }
 
-    pub(crate) fn declares_eeprom_4k(&self) -> bool {
-        self.bytes[0x3c..0x3e] == *b"ED" && self.bytes[0x3f] >> 4 == 1
+    pub(crate) fn declared_eeprom_bytes(&self) -> Option<usize> {
+        if self.bytes[0x3c..0x3e] != *b"ED" {
+            return None;
+        }
+        match self.bytes[0x3f] >> 4 {
+            1 => Some(EEPROM_4K_BYTES),
+            2 => Some(EEPROM_16K_BYTES),
+            _ => None,
+        }
     }
 
     /// The six-byte checksum IPL2 computes over the canonical IPL3 bootcode

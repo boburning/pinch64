@@ -1034,7 +1034,7 @@ pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, and cartridge
 SI, EEPROM or SRAM state when present. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v39` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v40` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1064,13 +1064,15 @@ byte followed by all 32 KiB in guest address order when present.
 
 ### Cartridge EEPROM test
 
-The cartridge profile selects 4-Kibit EEPROM when the normalized homebrew
-header has `ED` at ROM offsets `0x3C–0x3D` and the high nibble at `0x3F`
-is 1. This applies to direct entry and the authenticated NTSC/PAL IPL3
-handoffs in any supported byte order. New storage begins with 512 bytes
-of `ff`. Other save declarations and ordinary headers keep the generic
-cartridge path. `load_cartridge_test_program_with_eeprom` starts the
-explicit cartridge test with caller-supplied 512-byte save contents.
+The cartridge profile selects EEPROM when the normalized homebrew header
+has `ED` at ROM offsets `0x3C–0x3D` and the high nibble at `0x3F` is 1
+for 4 Kibits or 2 for 16 Kibits. This applies to direct entry and the
+authenticated NTSC/PAL IPL3 handoffs in any supported byte order. New
+storage begins with 512 or 2,048 bytes of `ff`. Other save declarations
+and ordinary headers keep the generic cartridge path. The explicit
+`load_cartridge_test_program_with_eeprom` and
+`load_cartridge_test_program_with_eeprom_16k` entries take caller-owned
+bytes for the respective devices.
 Uncached SI word accesses use the
 existing diagnostic SI model. The 64-byte SI write DMA prepares the Joybus
 packet. The read DMA executes it at issue and writes its reply to RDRAM
@@ -1078,21 +1080,24 @@ at the existing two-tick deadline. Each DMA asserts SI's MI source when
 it completes, and a write to SI_STATUS acknowledges it. Supported packets
 skip the four controller channels and carry one channel-4 EEPROM identify,
 reset identify, block read or block write. NOP bytes are accepted before
-the EEPROM command. Blocks are eight bytes and the two high block-address
-bits are ignored. The 4-Kibit identify reply is `00 80 ss`, with bit 7
-of `ss` set while a write is pending. A new write returns `00` when
+the EEPROM command. Blocks are eight bytes. The 4-Kibit device ignores
+the two high block-address bits, and the 16-Kibit device uses all eight.
+Identify returns `00 80 ss` for 4 Kibits or `00 c0 ss` for 16 Kibits, with
+bit 7 of `ss` set while a write is pending. A new write returns `00` when
 accepted or `80` while busy. Busy reads return all `ff` as in the pinned
 ares comparator.
 
 An accepted write latches its block and data. It commits 562,500 nominal
 CPU ticks after the initiating read DMA, using the documented 6 ms upper
 bound at 93.75 MHz. EEPROM programming and SI DMA completion are separate
-events. `cartridge_eeprom` exposes committed bytes for the caller to keep
-and supply at the next launch. The cartridge fingerprint appends an SI
-presence byte after RI. With SI present, the existing diagnostic SI
-encoding is followed by the complete 512-byte EEPROM, a pending-write
-flag, and, when pending, the deadline (BE u64), block index (one byte)
-and eight bytes of latched data. The M1 snapshot uses its existing format.
+events. `cartridge_eeprom_bytes` exposes committed contents for the caller
+to keep and supply at the next launch. `cartridge_eeprom` returns the
+fixed 512-byte view when a 4-Kibit device is active. The cartridge
+fingerprint appends an SI presence byte after RI. With SI present, the existing diagnostic SI
+encoding is followed by a capacity byte (0 for 4 Kibits or 1 for 16 Kibits),
+the complete EEPROM bytes, a pending-write flag, and, when pending, the
+deadline (BE u64), block index (one byte) and eight bytes of latched data.
+The M1 snapshot uses its existing format.
 Physical serial timing, live PIF/CIC, retail save selection and host
 save-file policy are outside this test. See the
 [homebrew header](https://n64brew.dev/wiki/ROM_Header?oldid=5943),
