@@ -110,6 +110,45 @@ impl VectorUnit {
         self.store_bytes(memory, register, first, start, count);
     }
 
+    pub(crate) fn load_packed(
+        &mut self,
+        memory: &SpLocalMemory,
+        register: usize,
+        element: usize,
+        address: u32,
+        shift_by_seven: bool,
+    ) {
+        let start = address & !7;
+        let offset = (address as usize & 7).wrapping_sub(element);
+        let shift = 8 - usize::from(shift_by_seven);
+        for lane in 0..8 {
+            let index = (offset.wrapping_add(lane) & 15) as u32;
+            let [value] = memory.read_dmem(start.wrapping_add(index));
+            let byte = 2 * lane;
+            self.registers[register][byte..byte + 2]
+                .copy_from_slice(&(u16::from(value) << shift).to_be_bytes());
+        }
+    }
+
+    pub(crate) fn store_packed(
+        &self,
+        memory: &mut SpLocalMemory,
+        register: usize,
+        element: usize,
+        address: u32,
+        shift_by_seven: bool,
+    ) {
+        let vector = &self.registers[register];
+        let bytes: [u8; 8] = std::array::from_fn(|index| {
+            let selected = (element + index) & 15;
+            let byte = 2 * (selected & 7);
+            let lane = u16::from_be_bytes([vector[byte], vector[byte + 1]]);
+            let shift = 8 - usize::from(shift_by_seven ^ (selected >= 8));
+            (lane >> shift) as u8
+        });
+        memory.write_dmem(address, &bytes);
+    }
+
     pub(crate) fn execute(&mut self, word: u32) -> bool {
         let function = word & 63;
         let element = ((word >> 21) & 15) as usize;
