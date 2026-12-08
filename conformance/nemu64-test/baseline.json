@@ -21,7 +21,7 @@
   "json",
   "--render"
  ],
- "summary": "Finished in 3.21s. Base: Failed 0 of 4607 tests (100% success rate)",
+ "summary": "Finished in 3.39s. Base: Failed 0 of 4627 tests (100% success rate)",
  "tests": [
   {
    "name": "StartupTest",
@@ -1763,8 +1763,7 @@
   },
   {
    "name": "cache: Cache write unused bits",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0xBC490000 (PC 0xFFFFFFFF801199E0)"
+   "status": "pass"
   },
   {
    "name": "cache: IndexStoreTag-dirty line is not written back",
@@ -1877,7 +1876,7 @@
   {
    "name": "cart-writing: Write32 (outside of ROM), Read32",
    "status": "blocked",
-   "stop": "unsupported_address: Store at 0xFFFFFFFFBFC00000 (PC 0xFFFFFFFF8005A9E8)"
+   "stop": "unsupported_address: Store at 0xFFFFFFFFBFC00000 (PC 0xFFFFFFFF8005A9C0)"
   },
   {
    "name": "cart-writing: Temp value  decay",
@@ -2647,7 +2646,7 @@
   {
    "name": "BEQ: Within delay slot of J, but not taken",
    "status": "blocked",
-   "stop": "unsupported_instruction: word 0x10800008 (PC 0xFFFFFFFF801B400C)"
+   "stop": "unsupported_instruction: word 0x10800008 (PC 0xFFFFFFFF801B5A3C)"
   },
   {
    "name": "BGEZAL: Not taken",
@@ -2672,17 +2671,15 @@
   {
    "name": "BGEZAL: Within delay slot of J, but not taken",
    "status": "blocked",
-   "stop": "unsupported_instruction: word 0x04910008 (PC 0xFFFFFFFF801B12E0)"
+   "stop": "unsupported_instruction: word 0x04910008 (PC 0xFFFFFFFF801B12A8)"
   },
   {
    "name": "J: Within delay slot of another J",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0x080372AC (PC 0xFFFFFFFF800DCA9C)"
+   "status": "pass"
   },
   {
    "name": "JAL: Within delay slot of J",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0x0C03CAAC (PC 0xFFFFFFFF800F2A84)"
+   "status": "pass"
   },
   {
    "name": "JAL: Read RA within delay slot",
@@ -2690,8 +2687,7 @@
   },
   {
    "name": "JAL: Within delay slot of JALR",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0x0C038536 (PC 0xFFFFFFFF800E14B0)"
+   "status": "pass"
   },
   {
    "name": "JR: Simple",
@@ -2719,13 +2715,11 @@
   },
   {
    "name": "JR: Within delay slot of JALR",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0x02C00008 (PC 0xFFFFFFFF800AAA18)"
+   "status": "pass"
   },
   {
    "name": "JALR: Within delay slot of JALR",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0x02C02809 (PC 0xFFFFFFFF800AF8F4)"
+   "status": "pass"
   },
   {
    "name": "ADD (overflow, positive)",
@@ -2789,18 +2783,15 @@
   },
   {
    "name": "MI Repeat: SB",
-   "status": "blocked",
-   "stop": "unsupported_address: Store at 0xFFFFFFFFA021A201 (PC 0xFFFFFFFF80148C44)"
+   "status": "pass"
   },
   {
    "name": "MI Repeat: SH",
-   "status": "blocked",
-   "stop": "unsupported_address: Store at 0xFFFFFFFFA021A202 (PC 0xFFFFFFFF8015A2C4)"
+   "status": "pass"
   },
   {
    "name": "MI Repeat: SW",
-   "status": "blocked",
-   "stop": "unsupported_address: Store at 0xFFFFFFFFA021A204 (PC 0xFFFFFFFF8014E284)"
+   "status": "pass"
   },
   {
    "name": "MI Repeat: SD",
@@ -2808,8 +2799,7 @@
   },
   {
    "name": "MI Repeat: Wrap2KiB",
-   "status": "blocked",
-   "stop": "unsupported_address: Store at 0xFFFFFFFFA021AFF8 (PC 0xFFFFFFFF80150E04)"
+   "status": "pass"
   },
   {
    "name": "pifram: SW",
@@ -4030,53 +4020,43 @@
   },
   {
    "name": "TLB: linear icache across split 4K PFN (32-bit VA)",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A370)"
+   "status": "pass"
   },
   {
    "name": "TLB: linear icache across split 4K PFN (64-bit VA)",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A350)"
+   "status": "pass"
   },
   {
    "name": "TLB: BEQ last in 4K, delay on next PFN (32-bit VA)",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A370)"
+   "status": "pass"
   },
   {
    "name": "TLB: BEQ last in 4K, delay on next PFN (64-bit VA)",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A350)"
+   "status": "pass"
   },
   {
    "name": "TLB: JR last in 4K, delay on next PFN (32-bit VA)",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A370)"
+   "status": "pass"
   },
   {
    "name": "TLB: JR last in 4K, delay on next PFN (64-bit VA)",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A350)"
+   "status": "pass"
   },
   {
    "name": "TLB: branch in branch, inner in outer delay (32-bit VA)",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A370)"
+   "status": "pass"
   },
   {
    "name": "TLB: branch in branch, inner in outer delay (64-bit VA)",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A350)"
+   "status": "pass"
   },
   {
    "name": "TLB: branch in branch, inner BEQ on next PFN (32-bit VA)",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A370)"
+   "status": "pass"
   },
   {
    "name": "TLB: branch in branch, inner BEQ on next PFN (64-bit VA)",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0xBC410000 (PC 0xFFFFFFFF8008A350)"
+   "status": "pass"
   },
   {
    "name": "TLB: Execute code that is not currently tlb mapped",

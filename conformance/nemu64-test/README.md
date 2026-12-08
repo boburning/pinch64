@@ -53,7 +53,7 @@ Requirements: the nemu64-test toolchain (the nightly pinned in its
 `rust-toolchain.toml`, with `rust-src`), and `nust64` 0.4.1 on `PATH`
 (`cargo +stable install nust64 --version 0.4.1 --locked`). You also need a
 Vulkan device; lavapipe works. Each round takes about 30 seconds on a cloud
-container, and the walk on 67ca77b took 30 rounds.
+container. The walk on e83988d took 10 rounds.
 
 ```sh
 git clone https://github.com/thelemmy/nemu64-test /tmp/nemu64-test
@@ -79,22 +79,20 @@ the next refresh.
 
 ## Current result
 
-The walk ran on `main` at `67ca77b`:
+The walk ran on `main` at `e83988d`:
 
-- 1,011 tests pass, none fail, and 29 are blocked. That is 1,040 entries, in which seven names appear twice.
-- The ROM reports `Failed 0 of 4607 tests`. Every test that runs passes, so the gaps are all in the blocked list.
+- 1,031 tests pass, none fail, and 9 are blocked. That is 1,040 entries, in which seven names appear twice.
+- The ROM reports `Failed 0 of 4627 tests`. Every test that runs passes, so the gaps are all in the blocked list.
 
 The blocked tests, grouped by the stop:
 
-| Stop | Tests |
-| --- | --- |
-| `CACHE` operations 0xBC49 / 0xBC41 not supported | `cache: Cache write unused bits`, and 10 `TLB: ... split 4K PFN` / `... on next PFN` / `branch in branch` tests that prepare the instruction cache |
-| Branch or jump in a jump's delay slot | 7 `... Within delay slot of J/JALR` tests |
-| MI Repeat mode stores | `MI Repeat: SB`, `SH`, `SW`, `Wrap2KiB` |
-| PIF RAM CPU loads at 0x1FC007C0 | `pifram: SW`, `LB`, `LH` |
-| RDRAM register aperture loads at 0x03F00000 | `rdram-regs: Read 0x00`, `Read more` |
-| XKPHYS load at the top of the 32-bit physical range (0x900000007FFFFFF8) | `Loads from 64 bit address (0x90xxxxxx_xxxxxxxx) (limits)` |
-| CPU store to the PIF boot ROM at 0x1FC00000 | `cart-writing: Write32 (outside of ROM), Read32` |
+| Stop | Tests | Issue |
+| --- | --- | --- |
+| Not-taken conditional branch in a J delay slot | `BEQ: Within delay slot of J, but not taken`, `BGEZAL: Within delay slot of J, but not taken` | #391 |
+| PIF RAM CPU loads at 0x1FC007C0 | `pifram: SW`, `LB`, `LH` | #386 |
+| RDRAM register aperture loads at 0x03F00000 | `rdram-regs: Read 0x00`, `Read more` | #387 |
+| CPU store to the PIF boot ROM at 0x1FC00000 | `cart-writing: Write32 (outside of ROM), Read32` | #388 |
+| XKPHYS load at the top of the 32-bit physical range (0x900000007FFFFFF8) | `Loads from 64 bit address (0x90xxxxxx_xxxxxxxx) (limits)` | #389 |
 
 `baseline.json` gives each stop's exact detail and PC.
 
