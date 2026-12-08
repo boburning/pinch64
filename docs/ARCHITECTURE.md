@@ -455,8 +455,11 @@ are virtually indexed by bits 13:5 and physically tagged by bits 31:12.
 Uncached writes update RAM without changing an already cached line.
 CACHE Index Invalidate and Hit Invalidate translate the address as a
 load and use the virtual index. Hit Invalidate also compares the physical
-tag. An uncovered cache operation stops before changing a cache line. Cache fills
-for uncovered instructions or uncovered data accesses are reverted at
+tag. CACHE Fill I reads an entire RDRAM line and installs it immediately.
+Hit Write Back I writes the full matching valid instruction line to RAM.
+A miss leaves RAM unchanged. An uncovered cache operation stops before
+changing a cache line. Cache fills for uncovered instructions or
+uncovered data accesses are reverted at
 the unsupported boundary. See NEC §5.4.6, §11.2–3 and the
 [pinned uncached-patch probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/icache_functional.rs).
 

@@ -194,3 +194,87 @@ fn cache_allocation_does_not_change_the_fingerprint_of_an_empty_cache() {
     });
     assert_eq!(digests[0], digests[1]);
 }
+
+#[test]
+fn explicit_fill_and_hit_writeback_use_the_selected_instruction_line() {
+    // Pinned Nemu InstructionCacheFill / InstructionCacheHitWriteBack.
+    // Pre-fill before first execution and update backing RAM through KSEG1.
+    let program = [
+        SETUP.as_slice(),
+        &[
+            0xbd14_0000, // cache Fill_I, 0(t0)
+            0x3c0a_3402, // lui t2, $3402
+            0x354a_2222, // ori t2, t2, $2222
+            0xad2a_0000, // sw t2, 0(t1) (patch first instruction)
+            0xad2a_001c, // sw t2, 28(t1) (patch last word in the line)
+            0xad2a_0020, // sw t2, 32(t1) (next line)
+        ],
+        &CALL,
+        &[
+            0x0040_1825, // or v1, v0, zero (explicitly prefilled code)
+            0x3c0b_8000, // lui t3, $8000
+            0x356b_6000, // ori t3, t3, $6000 (same index, different tag)
+            0xbd78_0000, // cache Hit_Write_Back_I, 0(t3) (miss)
+            0x8d24_0000, // lw a0, 0(t1) (patch still in RAM)
+            0xbd18_000c, // cache Hit_Write_Back_I, 12(t0) (hit writes entire line)
+            0x8d25_0000, // lw a1, 0(t1) (old instruction)
+            0x8d26_001c, // lw a2, 28(t1) (old last word)
+            0x8d27_0020, // lw a3, 32(t1) (next line patch unchanged)
+            0xad2a_0000, // sw t2, 0(t1) (patch again)
+            0xbd10_0000, // cache Hit_Invalidate_I, 0(t0)
+            0xbd18_0000, // cache Hit_Write_Back_I, 0(t0) (invalid line)
+            0x8d2c_0000, // lw t4, 0(t1) (patch still in RAM)
+        ],
+    ]
+    .concat();
+    let mut machine = load(&program, 0x3402_1111);
+    let budget = program.len() as u64 + 3;
+    assert_eq!(
+        run(&mut machine, None, budget),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: budget
+        }
+    );
+    for (register, expected) in [
+        (3, 0x1111),
+        (4, 0x3402_2222),
+        (5, 0x3402_1111),
+        (6, 0),
+        (7, 0x3402_2222),
+        (12, 0x3402_2222),
+    ] {
+        assert_eq!(machine.observe_cpu().register(register), Some(expected));
+    }
+}
+
+#[test]
+fn unavailable_explicit_fill_does_not_replace_a_valid_instruction_line() {
+    let program = [
+        SETUP.as_slice(),
+        &[
+            0xbd14_0000, // cache Fill_I, 0(t0)
+            0x3c0b_8000, // lui t3, $8000
+            0x356b_6000, // ori t3, t3, $6000 (out of RDRAM)
+            0xbd74_0000, // cache Fill_I, 0(t3)
+        ],
+    ]
+    .concat();
+    let mut machine = load(&program, 0x3402_1111);
+    assert_eq!(
+        run(&mut machine, None, (program.len() - 1) as u64).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let saved = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, None, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_8000_6000),
+                access: Access::Load
+            },
+            retired: 0
+        }
+    );
+    assert_eq!(machine.state_digest(), saved);
+}
