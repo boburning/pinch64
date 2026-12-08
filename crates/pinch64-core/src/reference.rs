@@ -104,13 +104,14 @@ impl Machine {
         let prior_slot = self.cpu.delay_slot;
         let next_pc = VirtualAddress(pc.0.wrapping_add(4));
         let mut used_ir = false;
-        let flow = if INTEGER_IR && let Some(op) = IntegerOp::lower(instruction) {
-            op.write(&mut self.cpu.gpr);
-            used_ir = true;
-            Ok(InstructionFlow::Sequential)
-        } else {
-            self.execute(instruction)
-        };
+        let flow =
+            if INTEGER_IR && let Some(op) = IntegerOp::lower(instruction, self.cop0.is_some()) {
+                op.write(&mut self.cpu.gpr);
+                used_ir = true;
+                Ok(InstructionFlow::Sequential)
+            } else {
+                self.execute(instruction)
+            };
         if let Some(line) = replaced_line
             && matches!(
                 flow,

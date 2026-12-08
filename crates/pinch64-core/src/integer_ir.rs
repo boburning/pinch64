@@ -37,6 +37,8 @@ enum Binary {
     Or,
     Xor,
     Nor,
+    WordAdd,
+    WordSubtract,
 }
 
 impl Binary {
@@ -48,6 +50,8 @@ impl Binary {
             Self::Or => left | right,
             Self::Xor => left ^ right,
             Self::Nor => !(left | right),
+            Self::WordAdd => (left as i32).wrapping_add(right as i32) as i64 as u64,
+            Self::WordSubtract => (left as i32).wrapping_sub(right as i32) as i64 as u64,
         }
     }
 }
@@ -86,7 +90,7 @@ impl Expression {
 }
 
 impl IntegerOp {
-    pub(crate) fn lower(word: u32) -> Option<Self> {
+    pub(crate) fn lower(word: u32, has_cop0: bool) -> Option<Self> {
         let rs = ((word >> 21) & 31) as usize;
         let rt = ((word >> 16) & 31) as usize;
         let immediate = word as u16;
@@ -95,6 +99,8 @@ impl IntegerOp {
         let (output, operation, right) = match word >> 26 {
             0 if word & 0x7c0 == 0 => {
                 let operation = match word & 63 {
+                    0x21 if has_cop0 => Binary::WordAdd,
+                    0x23 if has_cop0 => Binary::WordSubtract,
                     0x24 => Binary::And,
                     0x25 => Binary::Or,
                     0x26 => Binary::Xor,
@@ -109,6 +115,8 @@ impl IntegerOp {
                     Operand::register(rt),
                 )
             }
+            // The portable profiles retain their reference operand restrictions.
+            0x09 if has_cop0 => (rt, Binary::WordAdd, signed),
             0x0a => (rt, Binary::SignedLessThan, signed),
             0x0b => (rt, Binary::UnsignedLessThan, signed),
             0x0c => (rt, Binary::And, unsigned),
