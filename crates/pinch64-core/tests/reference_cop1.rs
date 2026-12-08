@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+    Access, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, TlbFault,
+    VirtualAddress,
 };
 
 const ENTRY: u64 = 0xffff_ffff_a000_1000;
@@ -22,6 +23,7 @@ fn load(program: &[u32], handler: &[u32]) -> Machine {
             *bytes = word.to_be_bytes();
         }
     };
+    place(0, handler);
     place(0x180, handler);
     place(0x1000, &PRELOAD);
     place(0x100c, program);
@@ -332,4 +334,151 @@ fn ctc1_delivers_fpe_and_commits_fcsr_even_in_a_delay_slot() {
             assert_eq!(cpu.register(register), Some(value), "GPR {register}");
         }
     }
+}
+
+#[test]
+fn cop1_memory_transfers_preserve_raw_halves_and_use_big_endian_addresses() {
+    // NEC VR4300 chapter 16 and the pinned nemu64-test {LW,LD,SW,SD}C1InHalfMode cases.
+    let setup = [
+        0x3c04_2000, // lui a0, $2000 (CU1)
+        0x4084_6000, // mtc0 a0, Status
+        0x44a1_0000, // dmtc1 at, f0
+        0x3c0a_8000, // lui t2, $8000 (second alias of RAM)
+        0x354a_2020, // ori t2, $2020
+    ];
+    let transfers = [
+        0xc501_2008, // lwc1 f1, $2008(t0), high half of f0
+        0xe541_fff0, // swc1 f1, -16(t2)
+        0xd503_2008, // ldc1 f3, $2008(t0), full f2
+        0xf543_fff8, // sdc1 f3, -8(t2)
+        0x4425_0000, // dmfc1 a1, f0
+        0x3c04_2400, // lui a0, $2400 (CU1 and FR)
+        0x4084_6000, // mtc0 a0, Status
+        0x44a1_0800, // dmtc1 at, f1
+        0xc501_200c, // lwc1 f1, $200c(t0), low half of f1
+        0xe541_fff4, // swc1 f1, -12(t2)
+        0xf541_0000, // sdc1 f1, 0(t2)
+        0xd503_2018, // ldc1 f3, $2018(t0), full f3
+        0x4426_1000, // dmfc1 a2, f2
+        0x4427_1800, // dmfc1 a3, f3
+    ];
+    let mut machine = load(&[setup.as_slice(), &transfers].concat(), &[]);
+    let before = (PRELOAD.len() + setup.len()) as u64;
+    assert_eq!(run(&mut machine, None, before).retired, before);
+    let snapshot = machine.snapshot();
+    let digest = machine.state_digest();
+    for _ in 0..2 {
+        let count = transfers.len() as u64;
+        assert_eq!(
+            run(
+                &mut machine,
+                Some(VirtualAddress(ENTRY + 4 * (before + count))),
+                count
+            ),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: count
+            }
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(5), Some(0x1357_9bdf_0123_4567));
+        assert_eq!(cpu.register(6), Some(SECOND));
+        assert_eq!(cpu.register(7), Some(SECOND));
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x2010), 24),
+            Some(
+                &[
+                    0x13, 0x57, 0x9b, 0xdf, 0x87, 0x65, 0x43, 0x21, 0x13, 0x57, 0x9b, 0xdf, 0x87,
+                    0x65, 0x43, 0x21, 0x89, 0xab, 0xcd, 0xef, 0x87, 0x65, 0x43, 0x21,
+                ][..]
+            )
+        );
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        assert_eq!(machine.state_digest(), digest);
+    }
+}
+
+#[test]
+fn cop1_memory_faults_leave_fprs_and_ram_untouched() {
+    // Each program seeds f1 before a fault. The refill/common handler reads
+    // f1 to confirm no destination mutation at fault delivery.
+    let handler = [0x4425_0800]; // dmfc1 a1, f1
+    for (word, fault, vector) in [
+        (
+            0xc501_2002, // lwc1 f1, $2002(t0)
+            ExecutionExit::AddressErrorDelivered {
+                address: VirtualAddress(0xffff_ffff_a000_2002),
+                access: Access::Load,
+            },
+            VECTOR,
+        ),
+        (
+            0xf501_2004, // sdc1 f1, $2004(t0)
+            ExecutionExit::AddressErrorDelivered {
+                address: VirtualAddress(0xffff_ffff_a000_2004),
+                access: Access::Store,
+            },
+            VECTOR,
+        ),
+        (
+            0xd401_2000, // ldc1 f1, $2000(zero), mapped-segment TLB miss
+            ExecutionExit::TlbFaultDelivered {
+                address: VirtualAddress(0x2000),
+                access: Access::Load,
+                fault: TlbFault::Miss,
+            },
+            VirtualAddress(0xffff_ffff_8000_0000),
+        ),
+    ] {
+        let mut machine = load(
+            &[
+                0x3c04_2400, // lui a0, $2400 (CU1 and FR)
+                0x4084_6000, // mtc0 a0, Status
+                0x44a1_0800, // dmtc1 at, f1
+                word,
+            ],
+            &handler,
+        );
+        assert_eq!(run(&mut machine, None, 6).retired, 6);
+        let before = machine.observe_cpu();
+        let bytes = machine
+            .observe_bytes(PhysicalAddress(0x2000), 24)
+            .unwrap()
+            .to_vec();
+        assert_eq!(
+            run(&mut machine, None, 1),
+            RunReport {
+                exit: fault,
+                retired: 0
+            }
+        );
+        let after = machine.observe_cpu();
+        assert_eq!(after.pc, vector);
+        assert_eq!(after.time, before.time);
+        assert_eq!(after.registers(), before.registers());
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(0x2000), 24),
+            Some(bytes.as_slice())
+        );
+        assert_eq!(run(&mut machine, None, 1).retired, 1);
+        assert_eq!(machine.observe_cpu().register(5), Some(FIRST));
+    }
+}
+
+#[test]
+fn disabled_cop1_memory_access_reports_cpu_before_address_faults() {
+    let mut machine = load(&[0xf401_0003], &[0x4005_4000]); // sdc1 f1, 3(zero), then mfc0 a1, BadVAddr
+    let before = run(&mut machine, Some(VirtualAddress(ENTRY + 12)), 3);
+    assert_eq!(before.exit, ExecutionExit::ReachedPc);
+    assert_eq!(
+        run(&mut machine, None, 1),
+        RunReport {
+            exit: ExecutionExit::Cop1UnusableDelivered,
+            retired: 0
+        }
+    );
+    assert_eq!(machine.observe_cpu().pc, VECTOR);
+    assert_eq!(run(&mut machine, None, 1).retired, 1);
+    assert_eq!(machine.observe_cpu().register(5), Some(0));
 }
