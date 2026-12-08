@@ -39,6 +39,125 @@ fn run(machine: &mut Machine, budget: u64) -> RunReport {
     })
 }
 
+fn save_bus_program(program: &[u32]) -> CartridgeImage {
+    let mut bytes = vec![0; 0x1000];
+    bytes[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
+    bytes.extend(program.iter().copied().flat_map(u32::to_be_bytes));
+    CartridgeImage::from_bytes(bytes).unwrap()
+}
+
+#[test]
+fn idle_unpopulated_pi_save_reads_repeat_the_latched_halfword_address() {
+    // N64brew PI rev. 5761 and Memory Map rev. 5763. An unpopulated
+    // PI read uses the aligned starting halfword address twice, while
+    // the VR4300 extracts narrow lanes using the original address.
+    let program = [
+        0x3c08_a800, // lui t0, $a800
+        0x3508_dab8, // ori t0, t0, $dab8
+        0x8d02_0000, // lw v0, 0(t0), sign-extend $dab8dab8
+        0x9d03_0000, // lwu v1, 0(t0)
+        0x8104_0001, // lb a0, 1(t0)
+        0x9105_0000, // lbu a1, 0(t0)
+        0x8506_0002, // lh a2, 2(t0), bus starts at $daba
+        0x9507_0002, // lhu a3, 2(t0)
+        0x3c09_afff, // lui t1, $afff
+        0x3529_fffc, // ori t1, t1, $fffc, last aligned aperture word
+        0x9d30_0000, // lwu s0, 0(t1)
+        0x3c0a_a460, // lui t2, $a460 (PI)
+        0x8d51_0010, // lw s1, PI_STATUS
+    ];
+    for eeprom in [false, true] {
+        let image = save_bus_program(&program);
+        let mut machine = if eeprom {
+            Machine::load_cartridge_test_program_with_eeprom(image, VirtualAddress(ENTRY), [0; 512])
+        } else {
+            Machine::load_cartridge_test_program(image, VirtualAddress(ENTRY))
+        }
+        .unwrap();
+        assert_eq!(run(&mut machine, 2).retired, 2);
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+        let remaining = program.len() as u64 - 2;
+        for candidate in [&mut machine, &mut replay] {
+            assert_eq!(
+                run(candidate, remaining),
+                RunReport {
+                    exit: ExecutionExit::BudgetExhausted,
+                    retired: remaining
+                },
+            );
+            for (register, expected) in [
+                (2, 0xffff_ffff_dab8_dab8),
+                (3, 0xdab8_dab8),
+                (4, 0xffff_ffff_ffff_ffb8),
+                (5, 0xda),
+                (6, 0xffff_ffff_ffff_daba),
+                (7, 0xdaba),
+                (16, 0xfffc_fffc),
+                (17, 0),
+            ] {
+                assert_eq!(candidate.observe_cpu().register(register), Some(expected));
+            }
+        }
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+}
+
+#[test]
+fn a_populated_sram_window_never_uses_the_unpopulated_read_fallback() {
+    let program = [0x3c08_a800, 0x8d02_0124]; // lui t0, $a800; lw v0, $124(t0)
+    let mut machine = Machine::load_cartridge_test_program_with_sram(
+        save_bus_program(&program),
+        VirtualAddress(ENTRY),
+        Box::new([0x61; 32 * 1024]),
+    )
+    .unwrap();
+    assert_eq!(
+        run(&mut machine, 2),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a800_0124),
+                access: Access::Load,
+            },
+            retired: 1,
+        },
+    );
+    assert_eq!(machine.observe_cpu().register(2), Some(0));
+}
+
+#[test]
+fn unpopulated_save_reads_leave_a_pending_rom_dma_undisturbed() {
+    let program = [
+        0x3c08_a460, // lui t0, $a460 (PI)
+        0x3c09_1000, // lui t1, $1000 (cartridge ROM)
+        0xad09_0004, // sw t1, PI_CART_ADDR
+        0x340a_0200, // ori t2, zero, $200
+        0xad0a_0000, // sw t2, PI_DRAM_ADDR
+        0x340b_003f, // ori t3, zero, 63
+        0xad0b_000c, // sw t3, PI_WR_LEN, 64 bytes
+        0x3c0c_a800, // lui t4, $a800 (unpopulated save aperture)
+        0x8d10_0010, // lw s0, PI_STATUS
+        0x9182_1235, // lbu v0, $1235(t4), while ROM DMA is active
+    ];
+    let mut machine =
+        Machine::load_cartridge_test_program(save_bus_program(&program), VirtualAddress(ENTRY))
+            .unwrap();
+    assert_eq!(run(&mut machine, 9).retired, 9);
+    assert_eq!(machine.observe_cpu().register(16), Some(1));
+    let before = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a800_1235),
+                access: Access::Load,
+            },
+            retired: 0,
+        },
+    );
+    assert_eq!(machine.state_digest(), before);
+}
+
 #[test]
 fn uncached_rom_fetch_and_load_use_the_same_normalized_bytes_after_restore() {
     let data = [0xab, 0xcd, 0x80, 1, 0xfe, 0xdc, 0xba, 0x98];
