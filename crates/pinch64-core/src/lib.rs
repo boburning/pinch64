@@ -17,6 +17,7 @@ mod dp;
 mod execution;
 mod flash;
 mod icache;
+mod integer_ir;
 mod ipl2_checksum;
 mod m1;
 mod machine;
@@ -37,7 +38,9 @@ pub use cartridge::{
 };
 pub use diagnostic::{Snapshot, TestLoadError, TestWrite, TestWriteError};
 pub use dp::{RdpCapture, RdpCommand};
-pub use execution::{Access, ExecutionExit, RunReport, RunRequest, SoftwareException, TlbFault};
+pub use execution::{
+    Access, ExecutionExit, IntegerIrReport, RunReport, RunRequest, SoftwareException, TlbFault,
+};
 pub use m1::{AudioBatch, ControllerState, SnapshotError, VideoError, VideoFrame};
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 

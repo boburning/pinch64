@@ -137,6 +137,14 @@ repeat the same mistaken assumption; different model names do not supply an
 independent oracle. If sources conflict, preserve the disagreement and qualify the
 claim instead of treating the most convenient result as hardware truth.
 
+`pinch64 cartridge boot --engine integer-ir` selects the executable integer IR
+for covered instructions and uses reference execution for other words. The
+result reports the retired instruction count for each path. A reference fallback
+that faults before retirement only contributes its normal stop reason. Compare
+both modes using the same image and stop boundary. Directed tests additionally
+check independently encoded operands and results, event delivery before a live
+delay slot, and exact continuation after switching engines on restore.
+
 Do not compute expected results with the production implementation or duplicate
 its algorithm in a test. Small explicit examples, independent golden values, and
 algebraic/invariant properties can each be useful. Property generation and fuzzing

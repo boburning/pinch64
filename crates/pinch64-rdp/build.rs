@@ -4,6 +4,12 @@
 //!
 //! The source and include lists come from upstream's own `config.mk`, so a pin
 //! update follows the exported manifest instead of a second hand-kept list.
+//!
+//! The export's own `parallel-rdp/shaders/slangmosh.hpp` came from an unrecorded
+//! generator. Pinch64 instead embeds `generated/slangmosh.hpp`, regenerated from
+//! recorded inputs (see `docs/DEPENDENCIES.md`). Upstream includes the bank as
+//! `"shaders/slangmosh.hpp"` relative to each source file, so the export's
+//! `parallel-rdp/` sources are staged in `OUT_DIR` beside the regenerated bank.
 
 use std::{
     env, fs,
@@ -24,15 +30,41 @@ fn main() {
             config.display()
         )
     });
-    // Cargo scans a directory recursively, covering headers, the shader bank, COMMIT
-    // and sources added to the wildcard directory by a pin update.
+    // Cargo scans a directory recursively, covering headers, COMMIT and sources
+    // added to the wildcard directory by a pin update. The compiled shader bank
+    // is the committed one below, not the export's.
     println!("cargo:rerun-if-changed={}", upstream.display());
+    println!("cargo:rerun-if-changed=generated/slangmosh.hpp");
     println!("cargo:rerun-if-changed=native/shim.cpp");
     println!("cargo:rerun-if-changed=native/shim.h");
 
-    let cxx_sources = make_list(&config_text, "PARALLEL_RDP_SOURCES_CXX", &upstream);
+    let staged = stage_renderer(
+        &upstream.join("parallel-rdp"),
+        &manifest.join("generated/slangmosh.hpp"),
+        &PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets this")).join("parallel-rdp"),
+    );
+    let restage = |paths: Vec<PathBuf>| -> Vec<PathBuf> {
+        paths
+            .into_iter()
+            .map(
+                |path| match path.strip_prefix(upstream.join("parallel-rdp")) {
+                    Ok(relative) => staged.join(relative),
+                    Err(_) => path,
+                },
+            )
+            .collect()
+    };
+    let cxx_sources = restage(make_list(
+        &config_text,
+        "PARALLEL_RDP_SOURCES_CXX",
+        &upstream,
+    ));
     let c_sources = make_list(&config_text, "PARALLEL_RDP_SOURCES_C", &upstream);
-    let includes = make_list(&config_text, "PARALLEL_RDP_INCLUDE_DIRS", &upstream);
+    let includes = restage(make_list(
+        &config_text,
+        "PARALLEL_RDP_INCLUDE_DIRS",
+        &upstream,
+    ));
     assert!(
         cxx_sources.len() > 10 && c_sources.len() == 1 && includes.len() == 5,
         "unexpected paraLLEl-RDP config.mk layout: {} C++ sources, {} C sources, {} include dirs",
@@ -69,6 +101,25 @@ fn main() {
             println!("cargo:rustc-link-lib=dl");
         }
     }
+}
+
+/// Copies the export's top-level renderer sources and headers into `staged`, with
+/// the regenerated bank as `staged/shaders/slangmosh.hpp`, and returns `staged`.
+fn stage_renderer(source: &Path, bank: &Path, staged: &Path) -> PathBuf {
+    let shaders = staged.join("shaders");
+    if staged.exists() {
+        fs::remove_dir_all(staged).expect("remove previous staging");
+    }
+    fs::create_dir_all(&shaders).expect("create staging directory");
+    for entry in fs::read_dir(source).expect("export renderer directory") {
+        let path = entry.expect("readable directory").path();
+        if path.is_file() {
+            fs::copy(&path, staged.join(path.file_name().expect("file name")))
+                .expect("stage renderer file");
+        }
+    }
+    fs::copy(bank, shaders.join("slangmosh.hpp")).expect("stage regenerated shader bank");
+    staged.to_path_buf()
 }
 
 /// Collects one Make variable's continued value, expanding the source wildcard.

@@ -323,7 +323,7 @@ impl Rdp {
         check(unsafe {
             ffi::p64_rdp_read_tmem(self.raw.as_ptr(), words.as_mut_ptr(), words.len())
         })?;
-        // Upstream keeps TMEM, like RDRAM, as host-native 32-bit words.
+        // Upstream keeps TMEM, like RDRAM, as little-endian 32-bit words.
         Ok((0..TMEM_BYTES).map(|b| words[host_index(b)]).collect())
     }
 
@@ -371,9 +371,9 @@ impl Drop for Rdp {
 
 /// Host RDRAM access while the renderer is idle.
 ///
-/// Addresses and byte order are the guest's. Upstream stores RDRAM (and TMEM) as host-native
-/// 32-bit words, so on a little-endian host guest byte `a` lives at host byte
-/// `a ^ 3`; that representation stays private to this boundary.
+/// Addresses and byte order are the guest's. Upstream stores RDRAM (and TMEM) as
+/// little-endian 32-bit words, so guest byte `a` lives at host byte `a ^ 3`; that
+/// representation stays private to this boundary.
 pub struct RdramAccess<'a> {
     words: &'a mut [u8],
     raw: NonNull<ffi::Rdp>,

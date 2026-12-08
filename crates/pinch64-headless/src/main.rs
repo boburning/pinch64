@@ -58,6 +58,9 @@ enum CartridgeAction {
         /// Output encoding.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
+        /// Select reference execution or integer IR with reference fallback.
+        #[arg(long, value_enum, default_value_t = BootEngine::Reference)]
+        engine: BootEngine,
     },
 }
 
@@ -92,6 +95,12 @@ enum Format {
     Json,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum BootEngine {
+    Reference,
+    IntegerIr,
+}
+
 fn main() -> ExitCode {
     match Cli::parse().command {
         Some(Command::Case {
@@ -114,7 +123,8 @@ fn main() -> ExitCode {
                     instruction_budget,
                     stop_at,
                     format,
-                } => boot_cartridge(&image, instruction_budget, stop_at, format),
+                    engine,
+                } => boot_cartridge(&image, instruction_budget, stop_at, format, engine),
             };
             match result {
                 Ok(code) => code,
@@ -170,16 +180,24 @@ fn boot_cartridge(
     instruction_budget: u64,
     stop_at: Option<VirtualAddress>,
     format: Format,
+    engine: BootEngine,
 ) -> Result<ExitCode, String> {
     let image = read_cartridge(path)?;
     let cartridge_sha256 = result::lower_hex(&image.sha256());
     let mut machine = Machine::start_cartridge_ipl3(image)
         .map_err(|error| format!("cartridge image {}: {error}", path.display()))?;
-    let report = machine.run(RunRequest {
+    let request = RunRequest {
         stop_at,
         instruction_budget,
         event_at: None,
-    });
+    };
+    let (report, ir_retired) = match engine {
+        BootEngine::Reference => (machine.run(request), None),
+        BootEngine::IntegerIr => {
+            let execution = machine.run_integer_ir(request);
+            (execution.run, Some(execution.ir_retired))
+        }
+    };
     let pc = result::hex64(machine.observe_cpu().pc.0);
     let state_digest = result::lower_hex(&machine.state_digest());
     let (stop_reason, stop_detail) = result::stop_reason(report.exit);
@@ -193,18 +211,30 @@ fn boot_cartridge(
                 println!("{detail}");
             }
             println!("State digest {state_digest}");
+            if let Some(ir_retired) = ir_retired {
+                println!("Engine integer-ir");
+                println!("IR retired {ir_retired}");
+                println!("Reference fallback retired {}", report.retired - ir_retired);
+            }
         }
-        Format::Json => println!(
-            "{}",
-            serde_json::json!({
+        Format::Json => {
+            let mut output = serde_json::json!({
                 "cartridge_sha256": cartridge_sha256,
                 "pc": pc,
                 "retired": report.retired,
                 "stop_reason": stop_reason,
                 "stop_detail": stop_detail,
                 "state_digest": state_digest,
-            })
-        ),
+            });
+            if let Some(ir_retired) = ir_retired {
+                output["execution"] = serde_json::json!({
+                    "engine": "integer-ir",
+                    "ir_retired": ir_retired,
+                    "reference_retired": report.retired - ir_retired,
+                });
+            }
+            println!("{output}");
+        }
     }
     let completed = match report.exit {
         ExecutionExit::ReachedPc => true,
