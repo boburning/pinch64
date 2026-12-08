@@ -98,19 +98,21 @@ and the APK packages them.
 
 ## What has run on Android
 
-Only a launch, on an x86_64 emulator (an Automated Test Device image, API 37,
-4 KB pages) under software emulation (QEMU TCG, no hardware acceleration). The
-x86_64 library loaded, the diagnostic screen appeared, and
-Open on that image, which has no document picker, reported that in the status
-line. The run, its build and its limits are recorded on
-[M1-04](https://github.com/boburning/pinch64/issues/24).
+Only a launch and one tap on Open, on an x86_64 emulator (an Automated Test
+Device image, API 37, 4 KB pages, headless, SwiftShader graphics) under software
+emulation (QEMU TCG, no hardware acceleration). The x86_64 library loaded, the
+diagnostic screen appeared, and Open on that image, which has no document picker,
+reported that in the status line. The run, its builds and its limits are recorded
+on [M1-04](https://github.com/boburning/pinch64/issues/24).
 
 ## What has not run
 
-- No program has run on Android: an emulator image with a document picker did not
-  finish booting under software emulation. Program loading, frames, input, state
-  storage, surface handling and lifecycle on Android remain unverified.
+- No program has run on Android. An emulator image with a document picker did
+  not stay stable under software emulation: its system server kept restarting
+  and shared storage did not stay mounted. Program loading, frames, input,
+  state storage, surface handling and lifecycle on Android remain unverified.
 - Nothing has run on ARM64 or on a physical device.
-- So does behaviour on 16 KB pages: the libraries' 16 KB `LOAD` alignment is a link property, not a run.
+- Behaviour on 16 KB pages is unverified too: the libraries' 16 KB `LOAD`
+  alignment is a link property, not a run.
 - [Android Studio/AVD execution](../docs/TESTING.md#optional-android-development-on-the-pc) is optional.
 - Physical-device qualification belongs to [M4-05](https://github.com/boburning/pinch64/issues/12).
