@@ -1,9 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// A lowered VR4300 instruction with one possible GPR write and no bus effects.
-pub(crate) struct IntegerOp {
-    output: usize,
-    expression: Expression,
+/// A lowered VR4300 instruction without a data-bus effect.
+pub(crate) struct IntegerOp(Action);
+
+enum Action {
+    Write {
+        output: usize,
+        expression: Expression,
+    },
+    Branch {
+        condition: Expression,
+        likely: bool,
+        displacement: i16,
+    },
+}
+
+pub(crate) enum IntegerFlow {
+    Sequential,
+    Branch {
+        taken: bool,
+        likely: bool,
+        displacement: i16,
+    },
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -31,6 +49,8 @@ impl Operand {
 
 #[derive(Clone, Copy)]
 enum Binary {
+    Equal,
+    NotEqual,
     SignedLessThan,
     UnsignedLessThan,
     And,
@@ -47,6 +67,8 @@ enum Binary {
 impl Binary {
     fn evaluate(self, left: u64, right: u64) -> u64 {
         match self {
+            Self::Equal => u64::from(left == right),
+            Self::NotEqual => u64::from(left != right),
             Self::SignedLessThan => u64::from((left as i64) < (right as i64)),
             Self::UnsignedLessThan => u64::from(left < right),
             Self::And => left & right,
@@ -70,7 +92,7 @@ enum Expression {
 
 impl Expression {
     fn simplify(operation: Binary, left: Operand, right: Operand) -> Self {
-        use Binary::{And, Or, SignedLessThan, UnsignedLessThan, Xor};
+        use Binary::{And, Equal, NotEqual, Or, SignedLessThan, UnsignedLessThan, Xor};
         use Operand::Constant;
         match (operation, left, right) {
             (_, Constant(left), Constant(right)) => {
@@ -79,7 +101,8 @@ impl Expression {
             (And, Constant(0), _) | (And, _, Constant(0)) => Self::Value(Constant(0)),
             (Or | Xor, Constant(0), input) | (Or | Xor, input, Constant(0)) => Self::Value(input),
             (And | Or, left, right) if left == right => Self::Value(left),
-            (Xor | SignedLessThan | UnsignedLessThan, left, right) if left == right => {
+            (Equal, left, right) if left == right => Self::Value(Constant(1)),
+            (Xor | NotEqual | SignedLessThan | UnsignedLessThan, left, right) if left == right => {
                 Self::Value(Constant(0))
             }
             _ => Self::Binary(operation, left, right),
@@ -98,6 +121,7 @@ impl Expression {
 
 impl IntegerOp {
     pub(crate) fn lower(word: u32, has_cop0: bool) -> Option<Self> {
+        let opcode = word >> 26;
         let rs = ((word >> 21) & 31) as usize;
         let rt = ((word >> 16) & 31) as usize;
         let shift = (word >> 6) & 31;
@@ -105,7 +129,7 @@ impl IntegerOp {
         let immediate = word as u16;
         let signed = Operand::Constant(i64::from(immediate as i16) as u64);
         let unsigned = Operand::Constant(u64::from(immediate));
-        let (output, operation, right) = match word >> 26 {
+        let (output, operation, right) = match opcode {
             0 if has_cop0 && matches!(function, 0 | 2 | 3 | 4 | 6 | 7) => {
                 let immediate_count = Operand::Constant(u64::from(shift));
                 let register_count = Operand::register(rs);
@@ -118,10 +142,10 @@ impl IntegerOp {
                     (7, _, 0) => (Binary::WordShiftRightArithmetic, register_count),
                     _ => return None,
                 };
-                return Some(Self {
+                return Some(Self(Action::Write {
                     output: ((word >> 11) & 31) as usize,
                     expression: Expression::simplify(operation, Operand::register(rt), count),
-                });
+                }));
             }
             0 if shift == 0 => {
                 let operation = match function {
@@ -141,6 +165,22 @@ impl IntegerOp {
                     Operand::register(rt),
                 )
             }
+            0x04 | 0x05 | 0x14 | 0x15 => {
+                let comparison = if opcode & 1 == 0 {
+                    Binary::Equal
+                } else {
+                    Binary::NotEqual
+                };
+                return Some(Self(Action::Branch {
+                    condition: Expression::simplify(
+                        comparison,
+                        Operand::register(rs),
+                        Operand::register(rt),
+                    ),
+                    likely: opcode & 0x10 != 0,
+                    displacement: immediate as i16,
+                }));
+            }
             // The portable profiles retain their reference operand restrictions.
             0x09 if has_cop0 => (rt, Binary::WordAdd, signed),
             0x0a => (rt, Binary::SignedLessThan, signed),
@@ -149,24 +189,38 @@ impl IntegerOp {
             0x0d => (rt, Binary::Or, unsigned),
             0x0e => (rt, Binary::Xor, unsigned),
             0x0f if rs == 0 => {
-                return Some(Self {
+                return Some(Self(Action::Write {
                     output: rt,
                     expression: Expression::Value(Operand::Constant(
                         (i64::from(immediate as i16) << 16) as u64,
                     )),
-                });
+                }));
             }
             _ => return None,
         };
-        Some(Self {
+        Some(Self(Action::Write {
             output,
             expression: Expression::simplify(operation, Operand::register(rs), right),
-        })
+        }))
     }
 
-    pub(crate) fn write(self, registers: &mut [u64; 32]) {
-        if self.output != 0 {
-            registers[self.output] = self.expression.evaluate(registers);
+    pub(crate) fn execute(self, registers: &mut [u64; 32]) -> IntegerFlow {
+        match self.0 {
+            Action::Write { output, expression } => {
+                if output != 0 {
+                    registers[output] = expression.evaluate(registers);
+                }
+                IntegerFlow::Sequential
+            }
+            Action::Branch {
+                condition,
+                likely,
+                displacement,
+            } => IntegerFlow::Branch {
+                taken: condition.evaluate(registers) != 0,
+                likely,
+                displacement,
+            },
         }
     }
 }

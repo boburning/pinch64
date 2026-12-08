@@ -5,7 +5,7 @@ use crate::cop0::{Cop0, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
-use crate::integer_ir::IntegerOp;
+use crate::integer_ir::{IntegerFlow, IntegerOp};
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
@@ -126,9 +126,20 @@ impl Machine {
         let mut used_ir = false;
         let flow =
             if INTEGER_IR && let Some(op) = IntegerOp::lower(instruction, self.cop0.is_some()) {
-                op.write(&mut self.cpu.gpr);
                 used_ir = true;
-                Ok(InstructionFlow::Sequential)
+                match op.execute(&mut self.cpu.gpr) {
+                    IntegerFlow::Sequential => Ok(InstructionFlow::Sequential),
+                    IntegerFlow::Branch {
+                        taken,
+                        likely,
+                        displacement,
+                    } => self.conditional_branch(
+                        taken,
+                        likely,
+                        i64::from(displacement),
+                        ExecutionExit::UnsupportedInstruction { word: instruction },
+                    ),
+                }
             } else {
                 self.execute(instruction)
             };
