@@ -9,14 +9,24 @@
 //! renderer draws guest RDP work and each field's scanout; without it, or
 //! without a usable Vulkan device, a guest that draws stops with an explicit
 //! report.
+//!
+//! `--input`, `--record` and `--trace` work as for the diagnostic, with one
+//! field per request. A recording names the cartridge by its canonical
+//! SHA-256, so it replays on any dump byte order, and its start by the save
+//! file read at boot: `start save SHA256`, or `start fresh` without one.
 
-use crate::{Options, Pacer, Reported, Sound, VIEW, input, write_state};
-use pinch64_host::{CartridgeField, CartridgeSession, CartridgeSnapshot, GUEST_TICKS_PER_SECOND};
+use crate::{
+    Options, Pacer, Reported, Sound, VIEW, input, load_script, script, timeline_left, write_state,
+};
+use pinch64_host::{
+    self as host, CartridgeField, CartridgeSession, CartridgeSnapshot, GUEST_TICKS_PER_SECOND,
+};
 use sdl3::event::Event;
 use sdl3::keyboard::Scancode;
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{FRect, ScaleMode};
 use sdl3::sys::render::SDL_RendererLogicalPresentation;
+use std::io::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
@@ -66,6 +76,38 @@ pub fn run(options: &Options) -> Result<(), String> {
     };
     let mut session = CartridgeSession::boot(image, existing.clone().map(Vec::into_boxed_slice))
         .map_err(|e| format!("cannot boot {}: {e}", options.program.display()))?;
+    let cartridge_id: String = session
+        .cartridge_sha256()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    // Boot refuses a save file for an image without a save board, so an
+    // existing file is always the board's starting contents.
+    let start = match &existing {
+        Some(bytes) => script::Start::Save {
+            sha256: host::sha256_hex(bytes),
+        },
+        None => script::Start::Fresh,
+    };
+    let script = options
+        .input
+        .as_deref()
+        .map(|path| load_script(path, &cartridge_id, &start))
+        .transpose()?;
+    let script_end = script.as_ref().and_then(script::Script::end);
+    let mut recorder = script::Recorder::new(&cartridge_id, &start);
+    let mut trace = match &options.trace {
+        Some(path) => Some(std::io::BufWriter::new(
+            std::fs::File::create(path)
+                .map_err(|e| format!("cannot create {}: {e}", path.display()))?,
+        )),
+        None => None,
+    };
+    // A reset or state load from the keyboard leaves the recorded timeline.
+    let mut replayable = true;
+    let mut recorded_until = None;
+    // The run stopped where a replayed recording ends.
+    let mut ended = false;
     // A new save file is written at the first change, not at boot, so an
     // existing file always holds what the guest last committed.
     let mut save = SaveFile {
@@ -116,6 +158,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let creator = canvas.texture_creator();
     let mut texture = None;
+    let mut pixels: Vec<u32> = Vec::new();
     let mut sound = Sound {
         reported: audio.is_none(),
         ..Sound::default()
@@ -147,14 +190,36 @@ pub fn run(options: &Options) -> Result<(), String> {
                 } if command(key, &mut session, &mut slot) => {
                     sound.clear();
                     reported.halt = false;
+                    if replayable && let Some(note) = timeline_left(options, trace.is_some(), false)
+                    {
+                        replayable = false;
+                        recorded_until = Some(run);
+                        eprintln!("{note} before field {run}");
+                    }
                 }
                 _ => {}
             }
         }
-        let held = pump.keyboard_state();
-        let state = input::controller(|key| held.is_scancode_pressed(key));
+        // An empty recording: it ends where this run starts.
+        if script_end.is_some_and(|end| run >= end) {
+            eprintln!("the input script ends before field {run}: no field was run");
+            ended = true;
+            break;
+        }
+        let state = match &script {
+            Some(script) => script.state_at(run),
+            None => {
+                let held = pump.keyboard_state();
+                input::controller(|key| held.is_scancode_pressed(key))
+            }
+        };
+        if replayable {
+            recorder.record(run, state);
+        }
         let before = session.machine().observe_cpu().time.retired();
-        match session.run_field(state) {
+        let outcome = session.run_field(state);
+        let started = matches!(outcome, CartridgeField::Field);
+        match outcome {
             CartridgeField::Field => {}
             CartridgeField::NoField if !reported.video => {
                 reported.video = true;
@@ -169,14 +234,27 @@ pub fn run(options: &Options) -> Result<(), String> {
         }
         let elapsed = session.machine().observe_cpu().time.retired() - before;
         save.sync(&session)?;
-        if let Some(batch) = session.take_audio() {
+        let batch = session.take_audio();
+        if let Some(batch) = &batch {
             if batch.incomplete && !reported.audio_gap {
                 reported.audio_gap = true;
                 eprintln!("guest audio capture was incomplete: delivering what was captured");
             }
-            sound.play(audio.as_ref(), &batch)?;
+            sound.play(audio.as_ref(), batch)?;
         }
+        // The request's new scanout, for the trace: only a request that
+        // reached a field start has one, whatever the window still shows.
+        let mut scanout = None;
         if let Some((size, rgba)) = frame(&session) {
+            pixels.clear();
+            pixels.extend(
+                rgba.iter()
+                    .map(|&[r, g, b, _]| u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)),
+            );
+            if started {
+                let narrow = |side: u32| u16::try_from(side).expect("a VI scanout side fits u16");
+                scanout = Some((narrow(size.0), narrow(size.1)));
+            }
             if texture.as_ref().is_none_or(|(_, current)| *current != size) {
                 let mut created = creator
                     .create_texture_streaming(PixelFormat::XRGB8888, size.0, size.1)
@@ -185,12 +263,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                 texture = Some((created, size));
             }
             let (target, _) = texture.as_mut().expect("created above");
-            let bytes: Vec<u8> = rgba
-                .iter()
-                .flat_map(|&[r, g, b, _]| {
-                    (u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).to_ne_bytes()
-                })
-                .collect();
+            let bytes: Vec<u8> = pixels.iter().flat_map(|p| p.to_ne_bytes()).collect();
             target
                 .update(None, &bytes, size.0 as usize * 4)
                 .map_err(|e| e.to_string())?;
@@ -201,8 +274,24 @@ pub fn run(options: &Options) -> Result<(), String> {
             let view = FRect::new(0.0, 0.0, VIEW.0 as f32, VIEW.1 as f32);
             canvas.copy(target, None, view).map_err(|e| e.to_string())?;
         }
+        if let Some(trace) = trace.as_mut().filter(|_| replayable) {
+            let line = host::trace_line(
+                run,
+                &session.machine().state_digest(),
+                scanout.map(|(width, height)| (width, height, pixels.as_slice())),
+                batch.as_ref().map_or(&[][..], |batch| &batch.samples),
+            );
+            writeln!(trace, "{line}").map_err(|e| format!("cannot write the trace: {e}"))?;
+        }
         run += 1;
-        let last = options.frames.is_some_and(|limit| run >= limit);
+        // The run ends after --frames requests, or where a replayed recording
+        // ends; either way the screenshot is of the last request run.
+        let at_end = script_end.is_some_and(|end| run >= end);
+        if at_end && !options.frames.is_some_and(|limit| run >= limit) {
+            eprintln!("the input script ends before field {run}");
+        }
+        ended |= at_end;
+        let last = at_end || options.frames.is_some_and(|limit| run >= limit);
         if last && let Some(path) = &options.screenshot {
             let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
             shot.save_bmp(path)
@@ -221,9 +310,20 @@ pub fn run(options: &Options) -> Result<(), String> {
         }
     }
     save.sync(&session)?;
-    sound.drain_if(options.frames.is_some())?;
+    if let Some(trace) = &mut trace {
+        trace
+            .flush()
+            .map_err(|e| format!("cannot write the trace: {e}"))?;
+    }
+    sound.drain_if(options.frames.is_some() || ended)?;
+    if let Some(path) = &options.record {
+        std::fs::write(path, recorder.finish(recorded_until.unwrap_or(run)))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
     if options.screenshot.is_some() && !screenshot_taken {
-        eprintln!("no screenshot was taken: the run ended before --frames fields");
+        eprintln!(
+            "no screenshot was taken: the run ended before --frames fields or the end of a replayed recording"
+        );
     }
     Ok(())
 }

@@ -9,8 +9,9 @@
 //!
 //! Two optional lines, before the first change, say what the sequence applies
 //! to, and a replay checks them: `program SHA256` names the loaded program, and
-//! `start fresh` or `start state SHA256 FIELD` the starting point (a fresh
-//! direct load at field 0, or a state file restored before field `FIELD`).
+//! `start fresh`, `start state SHA256 FIELD` or `start save SHA256` the
+//! starting point (a fresh load at field 0, a state file restored before field
+//! `FIELD`, or a cartridge cold-booted at field 0 with this save file).
 //! An optional last line `end FIELD` says that the sequence covers only the
 //! fields before `FIELD`; a replay stops there instead of holding the last
 //! state into fields that were never recorded. Recording writes the identity
@@ -26,12 +27,14 @@ pub enum Start {
     Fresh,
     /// The state file with this SHA-256, restored before this field.
     State { sha256: String, field: u64 },
+    /// A cartridge cold-booted at field 0 with the save file of this SHA-256.
+    Save { sha256: String },
 }
 
 impl Start {
     pub fn field(&self) -> u64 {
         match self {
-            Self::Fresh => 0,
+            Self::Fresh | Self::Save { .. } => 0,
             Self::State { field, .. } => *field,
         }
     }
@@ -42,6 +45,7 @@ impl std::fmt::Display for Start {
         match self {
             Self::Fresh => write!(f, "start fresh"),
             Self::State { sha256, field } => write!(f, "start state {sha256} {field}"),
+            Self::Save { sha256 } => write!(f, "start save {sha256}"),
         }
     }
 }
@@ -100,6 +104,11 @@ impl Script {
                         start = Some(Start::State {
                             sha256: sha256(id).ok_or_else(bad)?,
                             field: field.parse().map_err(|_| bad())?,
+                        });
+                    }
+                    ["start", "save", id] if start.is_none() => {
+                        start = Some(Start::Save {
+                            sha256: sha256(id).ok_or_else(bad)?,
                         });
                     }
                     _ => return Err(bad()),
@@ -275,10 +284,25 @@ mod tests {
         assert!(script.check(&"00".repeat(32), &start).is_err());
         assert!(script.check(&program, &Start::Fresh).is_err());
         let later = Start::State {
-            sha256: state,
+            sha256: state.clone(),
             field: 4,
         };
         assert!(script.check(&program, &later).is_err());
+        let saved = Script::parse(&format!("start save {state}\n0 0x0 0 0\n")).unwrap();
+        let save = Start::Save { sha256: state };
+        assert_eq!(save.field(), 0);
+        assert_eq!(saved.check(&program, &save), Ok(()));
+        assert!(saved.check(&program, &Start::Fresh).is_err());
+        assert!(
+            saved
+                .check(
+                    &program,
+                    &Start::Save {
+                        sha256: "00".repeat(32)
+                    }
+                )
+                .is_err()
+        );
         // A recording stopped before its first field covers nothing.
         let empty = Script::parse(&format!("start state {} 3\nend 3", "cd".repeat(32))).unwrap();
         assert_eq!(empty.end(), Some(3));
@@ -292,6 +316,8 @@ mod tests {
         for text in [
             "program abc",
             "start later",
+            "start save abc",
+            &format!("start save {program} 0"),
             "start fresh\nstart fresh",
             "0 0x0 0 0\nstart fresh",
             &format!("start state {program} x"),

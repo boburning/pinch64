@@ -47,7 +47,7 @@ struct Options {
     program: PathBuf,
     /// Boot PROGRAM as a cartridge image (.z64, .v64 or .n64 byte order)
     /// through its own IPL3.
-    #[arg(long, conflicts_with_all = ["state", "input", "record", "trace", "save_state_at", "restore"])]
+    #[arg(long, conflicts_with_all = ["state", "save_state_at", "restore"])]
     cartridge: bool,
     /// The cartridge's save file: read at boot if it exists, and replaced
     /// whenever the guest's committed save changes. Without it a changed save
@@ -140,28 +140,11 @@ fn run(options: &Options) -> Result<(), String> {
             start.field()
         ));
     }
-    let script = match &options.input {
-        Some(path) => {
-            let script = std::fs::read_to_string(path)
-                .map_err(|e| format!("cannot read {}: {e}", path.display()))
-                .and_then(|text| {
-                    script::Script::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
-                })?;
-            script
-                .check(&program_id, &start)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            if let Some(end) = script.end()
-                && end < start.field()
-            {
-                return Err(format!(
-                    "the input script ends before field {end}, before this run's first field, {}",
-                    start.field()
-                ));
-            }
-            Some(script)
-        }
-        None => None,
-    };
+    let script = options
+        .input
+        .as_deref()
+        .map(|path| load_script(path, &program_id, &start))
+        .transpose()?;
     let mut recorder = script::Recorder::new(&program_id, &start);
     let mut trace = match &options.trace {
         Some(path) => Some(std::io::BufWriter::new(
@@ -236,29 +219,13 @@ fn run(options: &Options) -> Result<(), String> {
                     let changed = command(key, &mut session, &mut slot, options, &mut sound);
                     // A reset or restored state resumes a halted guest.
                     reported.halt &= !changed;
-                    let stopped: Vec<&str> = [
-                        (options.record.is_some(), "recording"),
-                        (trace.is_some(), "trace"),
-                        (
-                            options.save_state_at.is_some() && !saved,
-                            "scheduled state save",
-                        ),
-                    ]
-                    .into_iter()
-                    .filter_map(|(on, name)| on.then_some(name))
-                    .collect();
-                    if changed
-                        && replayable
-                        && let Some((last, rest)) = stopped.split_last()
-                    {
-                        replayable = false;
-                        recorded_until = Some(fields);
-                        let (names, verb) = if rest.is_empty() {
-                            (last.to_string(), "stops")
-                        } else {
-                            (format!("{} and {last}", rest.join(", ")), "stop")
-                        };
-                        eprintln!("reset or state load: the {names} {verb} before field {fields}");
+                    if changed && replayable {
+                        let scheduled = options.save_state_at.is_some() && !saved;
+                        if let Some(note) = timeline_left(options, trace.is_some(), scheduled) {
+                            replayable = false;
+                            recorded_until = Some(fields);
+                            eprintln!("{note} before field {fields}");
+                        }
                     }
                 }
                 _ => {}
@@ -400,6 +367,53 @@ fn run(options: &Options) -> Result<(), String> {
         });
     }
     Ok(())
+}
+
+/// Read `--input` and refuse a script for another program or start, or one
+/// that ends before the run's first field.
+fn load_script(
+    path: &Path,
+    program_id: &str,
+    start: &script::Start,
+) -> Result<script::Script, String> {
+    let script = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))
+        .and_then(|text| {
+            script::Script::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+        })?;
+    script
+        .check(program_id, start)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(end) = script.end()
+        && end < start.field()
+    {
+        return Err(format!(
+            "the input script ends before field {end}, before this run's first field, {}",
+            start.field()
+        ));
+    }
+    Ok(script)
+}
+
+/// A reset or state load from the keyboard leaves the recorded timeline: what
+/// it stops, as a note to finish with the field, or `None` if nothing is
+/// running that describes the timeline.
+fn timeline_left(options: &Options, trace: bool, scheduled: bool) -> Option<String> {
+    let stopped: Vec<&str> = [
+        (options.record.is_some(), "recording"),
+        (trace, "trace"),
+        (scheduled, "scheduled state save"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect();
+    let (last, rest) = stopped.split_last()?;
+    let (names, verb) = if rest.is_empty() {
+        (last.to_string(), "stops")
+    } else {
+        (format!("{} and {last}", rest.join(", ")), "stop")
+    };
+    Some(format!("reset or state load: the {names} {verb}"))
 }
 
 fn save_state(session: &Session, options: &Options) -> Result<(), String> {

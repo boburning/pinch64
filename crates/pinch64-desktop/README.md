@@ -92,12 +92,27 @@ field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 | Pacing | Guest time: each request is paced to the nominal 93.75 MHz ticks it retired, so the field rate follows the guest's own VI timing (PAL or NTSC). A blank VI ends each request after `pinch64-host`'s field budget. A halted session retires nothing and waits one nominal 60 Hz period per request. `--frames` counts requests, including blank and halted ones. |
 | Keys | As above. F1 cold-boots the same image with the current committed save. F5/F7 save and load one in-memory state, which includes the save board; they are unavailable while the renderer is attached. |
 
-`--state`, `--restore`, `--save-state-at`, `--input`, `--record` and `--trace`
-do not apply to cartridges yet. `tests/cartridge.rs` runs the binary through
-SDL's offscreen video with authored images booted by libdragon's compatibility
-IPL3: the save file across three boots, a refused save size, an unchanged save
-that is never written, and a drawing guest that is rendered (`--features rdp`,
-checked on lavapipe) or stops with a report.
+`--input`, `--record` and `--trace` work as in [Automation](#automation) and
+[Replay and restore](#replay-and-restore-m1-05), with one field per request
+(blank and halted requests included). A recording's `program` line is the
+cartridge's canonical SHA-256, so it replays from any dump byte order. Its
+start is the save file read at boot: `start save SHA256` (that file's bytes),
+or `start fresh` when there was none. A run with `--save` replaces the file as
+the guest saves, so to replay a recording again, put the starting save file
+back first; a replay with another save is refused. The trace's scanout is the
+renderer's image at each field start, so it is `-` without `--features rdp`,
+and traces compare only between runs with the same renderer and device.
+F1 and F7 end the recording and the trace, as for the diagnostic. `--state`,
+`--restore` and `--save-state-at` do not apply to cartridges yet: cartridge
+states exist only in memory.
+
+`tests/cartridge.rs` runs the binary through SDL's offscreen video with
+authored images booted by libdragon's compatibility IPL3: the save file across
+three boots, a refused save size, an unchanged save that is never written, a
+drawing guest that is rendered (`--features rdp`, checked on lavapipe) or stops
+with a report, and recordings that replay to the same trace from either dump
+byte order, from a blank board and from a save file, and are refused with
+another save.
 
 ## Replay and restore (M1-05)
 
