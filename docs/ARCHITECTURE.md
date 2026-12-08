@@ -1970,8 +1970,9 @@ operands and simplifies logical identities and repeated inputs.
 Equality and signed-zero branches, including their covered likely and link
 forms, use the common branch path for targets, delay slots, annulment, and
 unsupported nested branches. The path resolves a valid branch before writing
-a link. LB, LBU, LH, LHU, LW and LWU use the common width-specific translated
-reads for cache and device behavior. Reads still reach the bus when their
+a link. J, JAL, JR and JALR use the same jump target, delay-slot and link
+rules as the reference. LB, LBU, LH, LHU, LW and LWU use the common
+width-specific translated reads for cache and device behavior. Reads still reach the bus when their
 destination is zero. Restricted LWU encodings take the existing reference
 exception path before the read. Partial-word and partial-doubleword
 loads and stores use the same translated RAM merge and cache visibility
