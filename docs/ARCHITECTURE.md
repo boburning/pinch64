@@ -1117,6 +1117,12 @@ frame has up to five commands with `00` channel skips, `ff` NOPs and
 `fe` end-of-frame. Invalid or unsupported packets stop before a DMA is
 armed. The cartridge profile accepts standard identify and poll commands
 for the controller channels and the EEPROM commands on channel 4.
+TX bit 7 also skips execution of an individual handshake. Its packet still
+occupies one channel and the declared byte ranges using the low six bits of
+each length. The skipped handshake retains RX flags and reply bytes and
+has no peripheral effects. A direct TX flag edit with the same prepared
+layout takes effect on the next RD64B. See [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
+the [pinned ares PIF execute order](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp).
 
 Controller port 1 returns `05 00 02` on identify. A poll samples the
 held buttons and both axes at the RD64B issuance boundary. The remaining

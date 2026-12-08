@@ -723,3 +723,92 @@ fn direct_edits_do_not_implicitly_replace_the_prepared_joybus_layout() {
     assert_eq!(machine.state_digest(), before);
     assert_eq!(machine.last_controller_sample(), None);
 }
+
+#[test]
+fn joybus_tx_skip_preserves_reply_bytes_and_can_be_cleared_without_reparsing() {
+    // PIF-NUS rev 5759 masks the TX count during preparation and checks bit
+    // 7 at RD64B execution. Pinned ares checks it before resetting RX flags.
+    let enable_poll = [
+        0x3c0b_bfc0, // lui t3, $bfc0
+        0x3c0c_01c4, // lui t4, $01c4, clear skip but keep both length bytes
+        0x358c_0133, // ori t4, t4, $0133, poll command and response marker
+        0xad6c_07c0, // sw t4, PIF_RAM, edit prepared TX header
+        0,           // wait for WR4B completion
+    ];
+    let program = [TRANSFER.as_slice(), &enable_poll, &REPEAT_READ].concat();
+    let save = [0x42; 512];
+    let mut machine =
+        Machine::load_cartridge_test_program_with_eeprom(cartridge(&program), ENTRY, save).unwrap();
+    let mut frame = [0xff; 64];
+    frame[..7].copy_from_slice(&[0x81, 0xc4, 1, 0x33, 0x44, 0x55, 0x66]); // skipped poll
+    frame[7..9].copy_from_slice(&[0x80, 0xc0]); // skip consumes an empty packet and channel
+    frame[9..15].copy_from_slice(&[1, 3, 0, 0x3c, 0x4d, 0x5e]); // missing port 3
+    frame[15] = 0; // skip port 4
+    frame[16..29].copy_from_slice(&[0x8a, 0xc1, 5, 0x23, 1, 2, 3, 4, 5, 6, 7, 8, 0xde]);
+    frame[29] = 0xfe;
+    frame[63] = 1;
+    write_frame(&mut machine, frame);
+    assert!(machine.set_controller(ControllerState {
+        buttons: 0x8120,
+        x: -26,
+        y: 97,
+    }));
+    run(&mut machine, 12); // RD64B has issued, but the reply is still pending.
+    assert_eq!(machine.last_controller_sample(), None);
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    frame[10] = 0x83; // port 3 alone reports absent
+    frame[63] = 0;
+    let mut polled = frame;
+    polled[..7].copy_from_slice(&[1, 4, 1, 0x81, 0x20, 230, 97]);
+    for candidate in [&mut machine, &mut replay] {
+        run(candidate, 1);
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY), 64),
+            Some(frame.as_slice())
+        );
+        assert_eq!(candidate.last_controller_sample(), None);
+        run(candidate, (enable_poll.len() + REPEAT_READ.len()) as u64);
+        assert_eq!(
+            candidate.observe_bytes(PhysicalAddress(REPLY), 64),
+            Some(polled.as_slice())
+        );
+        assert_eq!(
+            candidate.last_controller_sample(),
+            Some(GuestTime::from_retired(20))
+        );
+        assert_eq!(candidate.cartridge_eeprom(), Some(&save));
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
+fn joybus_tx_skip_rejects_overlong_packets_and_the_unsupported_reset_escape() {
+    let mut overlong = [0xff; 64];
+    overlong[61..].copy_from_slice(&[0xbf, 1, 1]); // 63-byte skipped TX at the end of the frame
+    let mut reset = [0xff; 64];
+    reset[..2].copy_from_slice(&[0xfd, 0]); // Literal reset. As a packet, 61 TX bytes would fit.
+    reset[63] = 1;
+    for frame in [overlong, reset] {
+        let mut machine =
+            Machine::load_cartridge_test_program(cartridge(&TRANSFER), ENTRY).unwrap();
+        write_frame(&mut machine, frame);
+        run(&mut machine, 5);
+        let before = machine.state_digest();
+        assert_eq!(
+            machine.run(RunRequest {
+                instruction_budget: 1,
+                stop_at: None,
+                event_at: None
+            }),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a480_0010),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+}
