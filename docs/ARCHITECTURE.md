@@ -622,12 +622,14 @@ and the [libdragon fixture provenance](../crates/pinch64-core/tests/fixtures/REA
 The cartridge test loader starts the uncached kernel profile at an aligned
 ROM word selected by the test. The physical bus serves aligned instruction
 fetch and LW/LWU from the normalized image at `0x10000000`, through both
-unmapped kernel aliases. ROM writes, other read widths, and reads outside
-the image within the aperture return explicit unsupported exits. Narrow
-external PI accesses can select different lanes than raw byte indexing,
-and doubleword transactions require separate qualification. This profile
-uses the retirement coordinate for bus ordering. Normal PIF/CIC boot is
-qualified separately.
+unmapped kernel aliases. Uncached byte and halfword loads use two
+adjacent cartridge halfwords starting at the physical address with bit
+0 cleared. The CPU selects the lane using the original address, so a
+halfword read at word offset 2 takes bytes 4 and 5. The complete four
+bus bytes must be present in the image. Doubleword transactions, ROM
+writes, and direct PI latch and physical timing effects remain outside
+this slice. See the [PI external bus mapping](https://n64brew.dev/wiki/Memory_map?oldid=5763)
+and [pinned ares bus comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/bus.hpp).
 
 The cartridge direct profile supplies the base console's zeroed 4 MiB of
 RDRAM at physical zero. Both unmapped kernel aliases use that storage.
