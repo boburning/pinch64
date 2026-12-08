@@ -1364,6 +1364,13 @@ impl Machine {
         self.read_uncached_word(address, physical, access)
     }
 
+    fn record_unacknowledged(&mut self) {
+        self.ri
+            .as_mut()
+            .expect("only the RI chip map leaves an access unanswered")
+            .record_unacknowledged();
+    }
+
     fn read_uncached_word(
         &mut self,
         address: VirtualAddress,
@@ -1378,6 +1385,14 @@ impl Machine {
             let mut bytes = [0; 4];
             layout.copy_read(&self.ram, range, &mut bytes);
             return Ok(u32::from_be_bytes(bytes));
+        }
+        if access == Access::Load
+            && layout.unanswered(physical, 4)
+            && !self.mi_repeat_active()
+            && !self.mi_upper_active()
+        {
+            self.record_unacknowledged();
+            return Ok(0);
         }
         let cartridge_word = if access == Access::Fetch {
             if self
@@ -1494,7 +1509,8 @@ impl Machine {
         let access = Access::Store;
         let mapped = self.data_address(address, 4, access)?;
         let TranslatedAddress { physical, cached } = mapped;
-        if cached || self.rdram_range(physical, 4).is_some() {
+        let layout = self.rdram_map();
+        if cached || layout.range(physical, 4).is_some() || layout.unanswered(physical, 4) {
             return self.write_ram_bytes(address, mapped, &value.to_be_bytes());
         }
         self.write_uncached_word(address, physical, value)
@@ -1795,10 +1811,14 @@ impl Machine {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
         let layout = self.rdram_map();
-        let range = layout
-            .range(physical, bytes.len())
-            .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
-        layout.copy_read(&self.ram, range, bytes);
+        if let Some(range) = layout.range(physical, bytes.len()) {
+            layout.copy_read(&self.ram, range, bytes);
+        } else if layout.unanswered(physical, bytes.len()) {
+            bytes.fill(0);
+            self.record_unacknowledged();
+        } else {
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
+        }
         Ok(())
     }
 
@@ -1863,10 +1883,14 @@ impl Machine {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
         } else {
-            let range = self
-                .rdram_range(physical, bytes.len())
-                .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
-            self.ram[range].copy_from_slice(bytes);
+            let layout = self.rdram_map();
+            if let Some(range) = layout.range(physical, bytes.len()) {
+                self.ram[range].copy_from_slice(bytes);
+            } else if layout.unanswered(physical, bytes.len()) {
+                self.record_unacknowledged();
+            } else {
+                return Err(ExecutionExit::UnsupportedAddress { address, access });
+            }
         }
         Ok(())
     }
