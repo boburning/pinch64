@@ -1100,6 +1100,12 @@ impl Machine {
         if cached || Self::ram_range(self.ram.len(), physical, 4).is_some() {
             return self.write_ram_bytes(address, mapped, &value.to_be_bytes());
         }
+        if let (Some(mi), Some(ri)) = (self.mi.as_mut(), self.ri.as_mut())
+            && ri.write_broadcast_delay(physical, value, mi.repeat_length())
+        {
+            mi.consume_repeat();
+            return Ok(());
+        }
         if let Some(rsp) = self.rsp.as_mut()
             && (rsp.write_local_word(physical, value) || rsp.write_reg(physical, value))
         {

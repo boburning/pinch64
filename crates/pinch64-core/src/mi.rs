@@ -57,6 +57,14 @@ impl MipsInterface {
         self.repeat
     }
 
+    pub(crate) fn repeat_length(&self) -> Option<u32> {
+        self.repeat.then_some(u32::from(self.repeat_count) + 1)
+    }
+
+    pub(crate) fn consume_repeat(&mut self) {
+        self.repeat = false;
+    }
+
     pub(crate) fn write_repeat(
         &mut self,
         physical: PhysicalAddress,
@@ -81,7 +89,7 @@ impl MipsInterface {
         for chunk in ram[range].chunks_mut(8) {
             chunk.copy_from_slice(&pattern[..chunk.len()]);
         }
-        self.repeat = false;
+        self.consume_repeat();
         true
     }
 
