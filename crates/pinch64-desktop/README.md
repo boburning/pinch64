@@ -13,7 +13,7 @@ crate owns only the desktop host side:
 | Concern | Behaviour |
 | --- | --- |
 | Loading | The file is the raw program for the M1 direct test loader: copied to RDRAM `0x1000`, entered at `0xFFFFFFFF_A0001000`. This is a diagnostic, not cartridge boot. |
-| Stepping | Each loop iteration samples input, holds it on controller port 1 and runs the guest to its next field boundary. A guest that stops for any other reason is reported once, and the window keeps showing its last image. |
+| Stepping | Each loop iteration samples input, holds it on controller port 1 and runs the guest to its next field boundary. A guest that stops for any other reason is reported once until a reset or state load resumes it, and the window keeps showing its last image. |
 | Pacing | The host clock: one field per nominal field period (the core's `Machine::m1_nominal_field_rate`). If the host falls more than four fields behind, the schedule restarts instead of running a burst. `--no-pacing` runs as fast as the host allows. Guest time never depends on host time. |
 | Video | The latest scanout, expanded from RGBA5551 to XRGB8888 by bit replication, in a streaming texture with nearest sampling. Logical presentation is 320×240 letterboxed; `--scale` sets the initial window size. |
 | Audio | An SDL audio stream opened when the guest first produces PCM, at the guest rate rounded to whole hertz, signed 16-bit stereo, first halfword first. SDL resamples to the device. A reset or restore clears queued output. An incomplete guest capture is reported once and the captured samples are still played. Without an audio output (no device, or SDL's audio cannot start), this is reported once and the diagnostic runs silently; `--audio-dump` still works. |

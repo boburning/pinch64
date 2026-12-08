@@ -145,7 +145,11 @@ fn run(options: &Options) -> Result<(), String> {
                     scancode: Some(key),
                     repeat: false,
                     ..
-                } => command(key, &mut session, &mut slot, options, &mut sound),
+                } => {
+                    let changed = command(key, &mut session, &mut slot, options, &mut sound);
+                    // A reset or restored state resumes a halted guest.
+                    reported.halt &= !changed;
+                }
                 _ => {}
             }
         }
@@ -228,17 +232,19 @@ fn run(options: &Options) -> Result<(), String> {
 }
 
 /// Reset and state keys. Failures are reported and leave the session running.
+/// Returns whether the guest timeline changed (a reset or a restored state).
 fn command(
     key: Scancode,
     session: &mut Session,
     slot: &mut Option<Vec<u8>>,
     options: &Options,
     sound: &mut Sound,
-) {
+) -> bool {
     match key {
         Scancode::F1 => {
             session.reset();
             sound.clear();
+            true
         }
         Scancode::F5 => {
             let bytes = session.save_state();
@@ -246,9 +252,10 @@ fn command(
                 && let Err(e) = write_state(path, &bytes)
             {
                 eprintln!("cannot save state to {}: {e}", path.display());
-                return;
+                return false;
             }
             *slot = Some(bytes);
+            false
         }
         Scancode::F7 => {
             let bytes = match &options.state {
@@ -256,20 +263,26 @@ fn command(
                     Ok(bytes) => bytes,
                     Err(e) => {
                         eprintln!("cannot read state from {}: {e}", path.display());
-                        return;
+                        return false;
                     }
                 },
                 None => match slot {
                     Some(bytes) => bytes.clone(),
-                    None => return,
+                    None => return false,
                 },
             };
             match session.restore_state(&bytes) {
-                Ok(()) => sound.clear(),
-                Err(e) => eprintln!("state not restored: {e:?}"),
+                Ok(()) => {
+                    sound.clear();
+                    true
+                }
+                Err(e) => {
+                    eprintln!("state not restored: {e:?}");
+                    false
+                }
             }
         }
-        _ => {}
+        _ => false,
     }
 }
 
