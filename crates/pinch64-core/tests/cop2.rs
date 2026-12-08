@@ -42,6 +42,8 @@ fn disabled_cop2_checks_usability_before_memory_and_preserves_branch_restart() {
     // errors and store effects must wait until the coprocessor is usable.
     for word in [
         0x4802_3000, // mfc2 v0, $6
+        0x4842_3000, // cfc2 v0, $6
+        0x48c2_3000, // ctc2 v0, $6
         0x4862_3000, // dcfc2 v0, $6
         0xc909_0201, // lwc2 $9, $201(t0), unaligned
         0xd909_0201, // ldc2 $9, $201(t0), unaligned
@@ -110,6 +112,35 @@ fn word_and_doubleword_moves_share_the_full_latch_across_register_numbers() {
         machine.restore(&snapshot);
         assert_eq!(machine.state_digest(), initial);
     }
+}
+
+#[test]
+fn word_control_moves_share_the_data_latch_and_keep_the_full_source() {
+    // The pinned ares CFC2/CTC2 cases share one latch with the data moves.
+    // Use a negative low word with a different upper half so truncation,
+    // zero extension, and sign extension produce distinguishable values.
+    let mut machine = load(&[
+        ENABLE[0],
+        ENABLE[1],
+        0x3c08_a000, // lui t0, $a000
+        0xdd09_0200, // ld t1, $200(t0)
+        0x48c9_f800, // ctc2 t1, $31
+        0x4823_2800, // dmfc2 v1, $5
+        0x4842_3000, // cfc2 v0, $6
+        0x4880_0800, // mtc2 zero, $1
+        0x4844_f000, // cfc2 a0, $30
+    ]);
+    assert_eq!(run(&mut machine, 5).exit, ExecutionExit::BudgetExhausted);
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        assert_eq!(run(candidate, 4).exit, ExecutionExit::BudgetExhausted);
+        let cpu = candidate.observe_cpu();
+        assert_eq!(cpu.register(2), Some(0xffff_ffff_89ab_cdef));
+        assert_eq!(cpu.register(3), Some(VALUE));
+        assert_eq!(cpu.register(4), Some(0));
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
 }
 
 #[test]

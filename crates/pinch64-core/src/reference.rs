@@ -583,9 +583,11 @@ impl Machine {
             return Ok(Self::reserved_instruction(instruction));
         }
         match operation {
-            0x4800_0000 => self.write_register(rt, sign_extend_word(self.cop2_latch as u32)),
+            0x4800_0000 | 0x4840_0000 => {
+                self.write_register(rt, sign_extend_word(self.cop2_latch as u32));
+            }
             0x4820_0000 => self.write_register(rt, self.cop2_latch),
-            0x4880_0000 | 0x48a0_0000 => self.cop2_latch = self.cpu.gpr[rt],
+            0x4880_0000 | 0x48a0_0000 | 0x48c0_0000 => self.cop2_latch = self.cpu.gpr[rt],
             0x4860_0000 | 0x48e0_0000 => {
                 cop0.set_coprocessor_error(2);
                 return Ok(Self::reserved_instruction(instruction));
