@@ -1163,6 +1163,12 @@ impl Machine {
             });
         }
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
+        if cop0.error_level() && address.0 < 0x8000_0000 {
+            return Ok(TranslatedAddress {
+                physical: PhysicalAddress(address.0 as u32),
+                cached: false,
+            });
+        }
         match cop0.tlb.translate(address, access) {
             Translation::Mapped(mapped) => Ok(mapped),
             Translation::Uncovered => Err(unsupported),

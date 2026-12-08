@@ -212,8 +212,8 @@ fn disabled_or_exl_masked_lines_do_not_interrupt_guest_work() {
 }
 
 #[test]
-fn status_mode_changes_stop_before_effects() {
-    for value in [4, 0x20, 0x0040_0000] {
+fn unsupported_status_mode_changes_stop_before_effects() {
+    for value in [0x20, 0x0040_0000] {
         let word = 0x4088_6000; // mtc0 t0, Status
         let mut machine = load(
             &[
@@ -234,4 +234,161 @@ fn status_mode_changes_stop_before_effects() {
         );
         assert_eq!(machine.state_digest(), before);
     }
+}
+
+#[test]
+fn cp0_error_epc_word_and_doubleword_transfers_preserve_reference_widths() {
+    // NEC §§6.3.12, 16; pinned Nemu ErrorEPCNoMasking and Gopher64
+    // agree the register retains the full source for its 64-bit read.
+    let mut program = vec![
+        0x3c08_a000, // lui t0, $a000
+        0xdd0a_1040, // ld t2, $1040(t0)
+        0x40aa_f000, // dmtc0 t2, ErrorEPC
+        0,
+        0x4022_f000, // dmfc0 v0, ErrorEPC
+        0x4003_f000, // mfc0 v1, ErrorEPC
+        0x4080_f000, // mtc0 zero, ErrorEPC
+        0,
+        0x4024_f000, // dmfc0 a0, ErrorEPC
+        0x408a_f000, // mtc0 t2, ErrorEPC
+        0,
+        0x4025_f000, // dmfc0 a1, ErrorEPC
+    ];
+    let retirements = program.len() as u64;
+    program.resize(16, 0);
+    program.extend([0xf765_4321, 0x89ab_cdef]);
+    let mut machine = load(&program, &[]);
+    assert_eq!(
+        run(&mut machine, None, retirements).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0xf765_4321_89ab_cdef));
+    assert_eq!(cpu.register(3), Some(0xffff_ffff_89ab_cdef));
+    assert_eq!(cpu.register(4), Some(0));
+    assert_eq!(cpu.register(5), Some(0xf765_4321_89ab_cdef));
+}
+
+#[test]
+fn eret_uses_error_epc_first_preserving_exl_and_clearing_the_ll_reservation() {
+    // NEC ERET: ERL takes precedence over EXL, has no slot, and clears LLBit.
+    let mut program = vec![
+        0x4008_8000, // mfc0 t0, Config
+        0x3908_0001, // xori t0, t0, 1, cached KSEG0
+        0x4088_8000, // mtc0 t0, Config
+        0,
+        0,
+        0x3c0a_8000, // lui t2, $8000
+        0x354a_0200, // ori t2, t2, $200
+        0xc147_0000, // ll a3, 0(t2), arm LLBit and LLAddr
+        0x3c08_a000, // lui t0, $a000
+        0x3509_10c0, // ori t1, t0, $10c0
+        0x4089_7000, // mtc0 t1, EPC
+        0x3509_1080, // ori t1, t0, $1080
+        0x4089_f000, // mtc0 t1, ErrorEPC
+        0x3409_0006, // ori t1, zero, 6 (ERL | EXL)
+        0x4089_6000, // mtc0 t1, Status
+        0,
+        0,
+        0x4200_0018, // eret
+        0x3402_dead, // ori v0, zero, $dead (must not execute)
+    ];
+    program.resize(0x80 / 4, 0);
+    program.extend([
+        0x4004_6000, // mfc0 a0, Status (EXL only)
+        0x4005_f000, // mfc0 a1, ErrorEPC
+        0x3407_bad0, // ori a3, zero, $bad0
+        0xe147_0000, // sc a3, 0(t2) (must fail)
+        0x4006_8800, // mfc0 a2, LLAddr
+        0x4200_0018, // eret, now from EPC
+        0x3403_dead, // ori v1, zero, $dead (must not execute)
+    ]);
+    program.resize(0xc0 / 4, 0);
+    program.push(0x4002_6000); // mfc0 v0, Status (zero)
+    let mut machine = load(&program, &[]);
+    let before_eret = ENTRY + 17 * 4;
+    assert_eq!(
+        run(&mut machine, Some(before_eret), 17).exit,
+        ExecutionExit::ReachedPc
+    );
+    let snapshot = machine.snapshot();
+    let digest = machine.state_digest();
+    for _ in 0..2 {
+        assert_eq!(
+            run(&mut machine, Some(ENTRY + 0xc4), 12),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: 8,
+            }
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(2), Some(0));
+        assert_eq!(cpu.register(3), Some(0));
+        assert_eq!(cpu.register(4), Some(2));
+        assert_eq!(cpu.register(5), Some(ENTRY + 0x80));
+        assert_eq!(cpu.register(6), Some(0x20));
+        assert_eq!(cpu.register(7), Some(0));
+        assert_eq!(machine.observe_word(PhysicalAddress(0x200)), Some(0));
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        assert_eq!(machine.state_digest(), digest);
+    }
+}
+
+#[test]
+fn error_level_maps_low_addresses_uncached_and_defers_interrupt_delivery() {
+    // NEC §§5.2.4, 6.2. In ERL the low 2 GiB bypass the TLB. Pending
+    // hardware/software interrupts still appear in Cause but cannot deliver.
+    let handler = [
+        READ_COP0.as_slice(),
+        &[0x4080_6800, 0, 0, 0x4200_0018], // clear Cause.IP0; eret
+    ]
+    .concat();
+    let mut program = vec![
+        0x3c08_a000, // lui t0, $a000
+        0x350b_1040, // ori t3, t0, $1040
+        0x408b_f000, // mtc0 t3, ErrorEPC
+        0x3409_0200, // ori t1, zero, $200 (low address; no TLB entry)
+        0x340b_0105, // ori t3, zero, $105 (ERL | IM0 | IE)
+        0x408b_6000, // mtc0 t3, Status
+        0x340b_0100, // ori t3, zero, $100 (IP0)
+        0x408b_6800, // mtc0 t3, Cause
+        0x340b_3579, // ori t3, zero, $3579
+        0xad2b_0000, // sw t3, 0(t1), direct physical access
+        0x8d22_0000, // lw v0, 0(t1)
+        0x4004_6800, // mfc0 a0, Cause
+        0x4200_0018, // eret
+    ];
+    program.resize(0x40 / 4, 0);
+    program.push(0x8d23_0000); // lw v1, 0(t1); now this must use the TLB
+    let mut machine = load(&program, &handler);
+    assert_eq!(
+        run(&mut machine, None, 30),
+        RunReport {
+            exit: ExecutionExit::InterruptDelivered,
+            retired: 13,
+        }
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.pc, VECTOR);
+    assert_eq!(cpu.register(2), Some(0x3579));
+    assert_eq!(cpu.register(3), Some(0));
+    assert_eq!(cpu.register(4), Some(0x100));
+    assert_eq!(machine.observe_word(PhysicalAddress(0x200)), Some(0x3579));
+    assert_eq!(handler_state(&mut machine), [0x100, ENTRY + 0x40, 0x103]);
+    assert_eq!(
+        run(&mut machine, None, 10),
+        RunReport {
+            exit: ExecutionExit::TlbFaultDelivered {
+                address: VirtualAddress(0x200),
+                access: pinch64_core::Access::Load,
+                fault: pinch64_core::TlbFault::Miss,
+            },
+            retired: 4,
+        }
+    );
+    assert_eq!(
+        machine.observe_cpu().pc,
+        VirtualAddress(0xffff_ffff_8000_0000)
+    );
 }

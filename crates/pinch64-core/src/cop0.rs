@@ -9,6 +9,7 @@ pub(crate) struct Cop0 {
     pub(crate) status: u32,
     pub(crate) cause: u32,
     pub(crate) epc: VirtualAddress,
+    pub(crate) error_epc: VirtualAddress,
     pub(crate) count_offset: u32,
     pub(crate) compare: u32,
     pub(crate) config: u32,
@@ -29,6 +30,7 @@ impl Default for Cop0 {
             status: 0,
             cause: 0,
             epc: VirtualAddress(0),
+            error_epc: VirtualAddress(0),
             count_offset: 0,
             compare: 0,
             config: Self::CONFIG_FIXED | 2,
@@ -49,6 +51,7 @@ impl Cop0 {
     const REFILL_VECTOR: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0000);
     const IE: u32 = 1;
     const EXL: u32 = 1 << 1;
+    const ERL: u32 = 1 << 2;
     const CU1: u32 = 1 << 29;
     const FR: u32 = 1 << 26;
     const INTERRUPT_MASK: u32 = 0xff << 8;
@@ -93,6 +96,7 @@ impl Cop0 {
             20 => Some(self.xcontext as u32),
             28 => Some(self.tag_lo),
             29 => Some(0),
+            30 => Some(self.error_epc.0 as u32),
             _ => self.tlb.read_word(register),
         }
     }
@@ -100,13 +104,19 @@ impl Cop0 {
     pub(crate) fn write_word(&mut self, register: u32, source: u64, time: GuestTime) -> bool {
         let value = source as u32;
         match register {
-            4 | 20 | 28 | 29 => return self.write_doubleword(register, source),
+            4 | 20 | 28 | 29 | 30 => return self.write_doubleword(register, source),
             9 => self.count_offset = value.wrapping_sub(Self::count_ticks(time)),
             11 => {
                 self.compare = value;
                 self.cause &= !Self::TIMER_PENDING;
             }
-            12 if value & !(Self::CU1 | Self::FR | Self::IE | Self::EXL | Self::INTERRUPT_MASK)
+            12 if value
+                & !(Self::CU1
+                    | Self::FR
+                    | Self::IE
+                    | Self::EXL
+                    | Self::ERL
+                    | Self::INTERRUPT_MASK)
                 == 0 =>
             {
                 self.status = value;
@@ -146,13 +156,16 @@ impl Cop0 {
         self.cause = (self.cause & !Self::CE) | (1 << 28);
     }
 
+    pub(crate) fn error_level(&self) -> bool {
+        self.status & Self::ERL != 0
+    }
+
     fn cause(&self, rcp_interrupt: bool) -> u32 {
         self.cause | (u32::from(rcp_interrupt) * Self::RCP_PENDING)
     }
 
     pub(crate) fn interrupt_ready(&self, rcp_interrupt: bool) -> bool {
-        // The direct test profile holds ERL clear.
-        self.status & (Self::IE | Self::EXL) == Self::IE
+        self.status & (Self::IE | Self::EXL | Self::ERL) == Self::IE
             && self.status & self.cause(rcp_interrupt) & Self::INTERRUPT_MASK != 0
     }
 
@@ -165,6 +178,7 @@ impl Cop0 {
             20 => Some(self.xcontext),
             28 => Some(u64::from(self.tag_lo)),
             29 => Some(0),
+            30 => Some(self.error_epc.0),
             _ => None,
         }
     }
@@ -183,6 +197,7 @@ impl Cop0 {
             }
             28 => self.tag_lo = source as u32,
             29 => {}
+            30 => self.error_epc = VirtualAddress(source),
             _ => return false,
         }
         true
@@ -246,9 +261,13 @@ impl Cop0 {
     }
 
     pub(crate) fn exception_return(&mut self) -> VirtualAddress {
-        // The kernel test profile holds ERL clear.
-        self.status &= !Self::EXL;
         self.ll_bit = false;
-        self.epc
+        if self.error_level() {
+            self.status &= !Self::ERL;
+            self.error_epc
+        } else {
+            self.status &= !Self::EXL;
+            self.epc
+        }
     }
 }

@@ -210,6 +210,17 @@ and WatchHi support readback and address-field writes. Attempts to enable
 watch matching exit before effects until active and postponed Watch
 exception behavior is modeled.
 
+ErrorEPC initially reads zero in the direct profiles. MTC0 and DMTC0
+write the full register. MFC0 sign-extends its low word and DMFC0 reads
+all 64 bits. While software sets Status.ERL, the low 2 GiB address range
+bypasses the TLB and uses uncached physical addressing. KSEG0 and KSEG1
+keep their normal mappings. ERET with ERL set redirects to ErrorEPC
+and clears only ERL. Otherwise it redirects to EPC and clears EXL.
+Both paths clear LLBit and execute no delay slot. Reset, NMI and cache
+error entry are separate from software writes of ERL. See NEC VR4300
+U10504EJ7V0UM00 §5.2.4, §6.3.12, the ERET instruction description, and
+[pinned Nemu ErrorEPC readback](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/mod.rs).
+
 ADD, ADDI, SUB, DADD, DADDI and DSUB detect signed overflow at their
 respective word or doubleword widths. Overflow returns
 `ArithmeticOverflowDelivered` at the same general vector, with Cause.Ov
@@ -408,10 +419,10 @@ Count ticks on every second retirement boundary, wraps at 32 bits, and
 can be written without changing the clock phase. The instruction reads
 the counter before retirement. A tick to Compare latches Cause.IP7, and
 a Compare write clears the latch. This gives ordered timer observation
-for the test clock. MTC0 Status accepts IE, EXL and the eight mask bits
-for the interrupt controls in this profile. Between instructions, after
-caller event/PC/budget stops are evaluated, IE with EXL clear and an
-unmasked pending Cause bit delivers `InterruptDelivered` at the general
+for the test clock. MTC0 Status accepts IE, EXL, ERL and the eight mask
+bits for interrupt controls in this profile. Between instructions, after
+caller event/PC/budget stops are evaluated, IE with both EXL and ERL clear
+and an unmasked pending Cause bit delivers `InterruptDelivered` at the general
 vector without attempting the next instruction. A pending delay slot
 records its branch in EPC and sets BD. Entry keeps the pending bits for
 the handler to acknowledge through Cause or Compare. External IRQ
@@ -540,9 +551,10 @@ their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and
 §6.4.8 and the [pinned exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v13` plus a zero byte and
-appends BadVAddr (u64), Status (u32), Cause (u32), EPC (u64), Count offset
-(u32), Compare (u32), WatchLo (u32), WatchHi (one byte), HI (u64) and LO
+M0 field order with tag `pinch64/kernel-test-state/v14` plus a zero byte and
+appends BadVAddr (u64), Status (u32), Cause (u32), EPC and ErrorEPC
+(u64 each), Count offset (u32), Compare (u32), WatchLo (u32),
+WatchHi (one byte), HI (u64) and LO
 (u64), all big-endian. The offset is relative to the low
 32 bits of floor(retired / 2). The TLB follows with Index (u32), Random,
 Wired and any pending Wired value (one byte each, pending absent as ff),
@@ -774,7 +786,7 @@ NEC U10504EJ7V0UM00 §6.3.6, and
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask, mutable SP local memory, scalar and vector state, SP status and semaphore, and any
 pending branch. The fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v25` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v26` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
