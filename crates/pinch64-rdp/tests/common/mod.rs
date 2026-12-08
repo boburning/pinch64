@@ -9,7 +9,7 @@
 
 #![allow(dead_code)]
 
-use pinch64_core::{Machine, RdpCommand, RdpWrite};
+use pinch64_core::{Machine, RdpCommand, RdpHiddenWrite, RdpWrite};
 use pinch64_rdp::{RDRAM_BASE_BYTES, Rdp};
 
 pub const FORMAT_RGBA: u32 = 0;
@@ -142,18 +142,9 @@ pub fn pixel16(rdp: &mut Rdp, base: u32, width: u32, x: u32, y: u32) -> u16 {
         .expect("in RDRAM")
 }
 
-/// The host side of a submission: renders `commands` over a mirror of the
-/// machine's RDRAM and returns every changed byte run as the completion.
-pub fn render_and_complete(machine: &mut Machine, rdp: &mut Rdp, commands: &[RdpCommand]) {
-    let mut before = vec![0; RDRAM_BASE_BYTES];
-    assert!(machine.read_rdram_for_rdp(0, &mut before));
-    rdp.rdram().unwrap().write(0, &before).unwrap();
-    for command in commands {
-        rdp.command(command).expect("well-formed command");
-    }
-    let mut after = vec![0; RDRAM_BASE_BYTES];
-    rdp.rdram().unwrap().read(0, &mut after).unwrap();
-    let mut writes = Vec::new();
+/// The index ranges where `after` differs from `before`, in order.
+fn changed_runs(before: &[u8], after: &[u8]) -> Vec<std::ops::Range<usize>> {
+    let mut runs = Vec::new();
     let mut index = 0;
     while index < after.len() {
         if before[index] == after[index] {
@@ -164,10 +155,42 @@ pub fn render_and_complete(machine: &mut Machine, rdp: &mut Rdp, commands: &[Rdp
         while index < after.len() && before[index] != after[index] {
             index += 1;
         }
-        writes.push(RdpWrite {
-            address: start as u32,
-            bytes: &after[start..index],
-        });
+        runs.push(start..index);
     }
-    machine.complete_rdp(&writes).expect("writes inside RDRAM");
+    runs
+}
+
+/// The host side of a submission: renders `commands` over a mirror of the
+/// machine's RDRAM and hidden RDRAM and returns every changed byte run and
+/// hidden value run as the completion.
+pub fn render_and_complete(machine: &mut Machine, rdp: &mut Rdp, commands: &[RdpCommand]) {
+    let mut before = vec![0; RDRAM_BASE_BYTES];
+    assert!(machine.read_rdram_for_rdp(0, &mut before));
+    rdp.rdram().unwrap().write(0, &before).unwrap();
+    let mut hidden_before = vec![0; RDRAM_BASE_BYTES / 2];
+    assert!(machine.read_hidden_rdram_for_rdp(0, &mut hidden_before));
+    rdp.set_hidden_rdram(&hidden_before).unwrap();
+    for command in commands {
+        rdp.command(command).expect("well-formed command");
+    }
+    let mut after = vec![0; RDRAM_BASE_BYTES];
+    rdp.rdram().unwrap().read(0, &mut after).unwrap();
+    let hidden_after = rdp.hidden_rdram().unwrap();
+    let writes: Vec<_> = changed_runs(&before, &after)
+        .into_iter()
+        .map(|range| RdpWrite {
+            address: range.start as u32,
+            bytes: &after[range],
+        })
+        .collect();
+    let hidden: Vec<_> = changed_runs(&hidden_before, &hidden_after)
+        .into_iter()
+        .map(|range| RdpHiddenWrite {
+            address: 2 * range.start as u32,
+            values: &hidden_after[range],
+        })
+        .collect();
+    machine
+        .complete_rdp_with_hidden(&writes, &hidden)
+        .expect("writes inside RDRAM");
 }

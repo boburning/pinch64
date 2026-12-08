@@ -831,6 +831,78 @@ fn mapped_instruction_cache_keeps_an_uncached_patch_invisible_until_hit_invalida
 }
 
 #[test]
+fn uncached_mapped_index_operations_use_the_virtual_index_and_the_old_dirty_tag() {
+    // The pinned split-page Nemu guest uses both index operations on C=2 TLB
+    // mappings. Use aliases that share an index and name different RAM pages.
+    let mut program = Vec::new();
+    write_pair(&mut program, 0, 0, 0x0040_2031, 0x9f, 0);
+    write_pair(&mut program, 1, 0, 0x0050_2031, 0xd3, 0); // read-only uncached alias
+    program.extend([
+        0x3c05_0040, // lui a1, $0040
+        0x34a5_2000, // ori a1, a1, $2000 (cached code)
+        0x3c07_0050, // lui a3, $0050
+        0x34e7_2000, // ori a3, a3, $2000 (uncached index operand)
+        0x00a0_f809, // jalr a1
+        0,
+        0x0040_1825, // or v1, v0, zero
+        0x3c0a_3402, // lui t2, $3402
+        0x354a_2222, // ori t2, t2, $2222
+        0xacaa_0000, // sw t2, 0(a1), patch stays dirty in D-cache
+    ]);
+    let before = (program.len() + 3) as u64; // mapped stub retired three words
+    program.extend([
+        0xbce1_0000, // cache Index_Write_Back_Invalidate_D, 0(a3)
+        0x00a0_f809, // jalr a1, I-cache still contains the original stub
+        0,
+        0x0040_3025, // or a2, v0, zero
+        0xbce0_0000, // cache Index_Invalidate_I, 0(a3)
+        0x00a0_f809, // jalr a1, reload the patched stub
+        0,
+    ]);
+    let mut reference = load(&program, &[0x3402_1111, 0x03e0_0008, 0]);
+    assert_eq!(
+        run(&mut reference, None, before),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: before
+        },
+    );
+    assert_eq!(
+        reference.observe_word(PhysicalAddress(0x2000)),
+        Some(0x3402_1111)
+    );
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&reference.snapshot());
+    let after = program.len() as u64 + 9 - before;
+    let expected = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: after,
+    };
+    assert_eq!(run(&mut reference, None, after), expected);
+    let outcome = mixed.run_integer_ir(RunRequest {
+        stop_at: None,
+        instruction_budget: after,
+        event_at: None,
+    });
+    assert_eq!(outcome.run, expected);
+    assert_eq!(outcome.ir_retired, after);
+    assert_eq!(mixed.state_digest(), reference.state_digest());
+    let cpu = mixed.observe_cpu();
+    assert_eq!(
+        [3, 6, 2].map(|r| cpu.register(r).unwrap()),
+        [0x1111, 0x1111, 0x2222]
+    );
+    assert_eq!(
+        mixed.observe_word(PhysicalAddress(0x2000)),
+        Some(0x3402_2222)
+    );
+    assert_eq!(
+        mixed.observe_word(PhysicalAddress(0x3000)),
+        Some(0x8142_5364)
+    );
+}
+
+#[test]
 fn linked_mapped_store_uses_the_target_line_and_sync_does_not_publish_it() {
     // Pinned nemu64-test SCIgnoresLLAddr uses two cached TLB aliases of
     // one physical page. SC targets a different line from the LL.

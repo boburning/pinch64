@@ -146,13 +146,41 @@ pub struct RdpWrite<'a> {
     pub bytes: &'a [u8],
 }
 
-/// Why [`Machine::complete_rdp`](crate::Machine::complete_rdp) applied nothing.
+/// Hidden RDRAM values a renderer wrote: one per RDRAM halfword, starting at the
+/// halfword at physical byte `address`, in paraLLEl-RDP's layout. Bit 1 of a
+/// value is the ninth bit of the even byte and bit 0 that of the odd byte, as in
+/// ares `n64/rdram/hidden.hpp` (`shift = 1 - (address & 1)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RdpHiddenWrite<'a> {
+    pub address: u32,
+    pub values: &'a [u8],
+}
+
+/// The power-on hidden RDRAM value of every halfword: both ninth bits set.
+///
+/// Hardware leaves it unspecified. paraLLEl-RDP clears its hidden buffer to this
+/// value, and ares points its hidden RDRAM at that buffer
+/// (`n64/vulkan/vulkan.cpp`, `rdram.hidden.data = ... begin_read_hidden_rdram()`).
+pub const HIDDEN_RDRAM_POWER_ON: u8 = 0b11;
+
+pub(crate) fn power_on_hidden_rdram(ram_bytes: usize) -> Box<[u8]> {
+    vec![HIDDEN_RDRAM_POWER_ON; ram_bytes / 2].into_boxed_slice()
+}
+
+/// Why [`Machine::complete_rdp`](crate::Machine::complete_rdp) or
+/// [`Machine::complete_rdp_with_hidden`](crate::Machine::complete_rdp_with_hidden)
+/// applied nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RdpCompletionError {
     /// No submission is waiting for its RDRAM effects.
     NotPending,
     /// A write reaches physical memory that no RDRAM backs at this boundary.
     Unmapped { address: u32 },
+    /// A hidden write starts at an odd address.
+    UnalignedHidden { address: u32 },
+    /// A hidden value has bits beyond the two ninth bits of its halfword;
+    /// `address` is the halfword's.
+    InvalidHidden { address: u32 },
 }
 
 impl std::fmt::Display for RdpCompletionError {
@@ -161,6 +189,15 @@ impl std::fmt::Display for RdpCompletionError {
             Self::NotPending => formatter.write_str("no RDP submission is waiting for its effects"),
             Self::Unmapped { address } => {
                 write!(formatter, "no RDRAM backs the RDP write at {address:#010x}")
+            }
+            Self::UnalignedHidden { address } => {
+                write!(
+                    formatter,
+                    "hidden RDRAM write at odd address {address:#010x}"
+                )
+            }
+            Self::InvalidHidden { address } => {
+                write!(formatter, "invalid hidden RDRAM value at {address:#010x}")
             }
         }
     }
@@ -605,14 +642,48 @@ impl crate::Machine {
         true
     }
 
+    /// Reads hidden RDRAM as the RDP sees it, one value per halfword from the
+    /// halfword at even physical byte `physical` (see [`RdpHiddenWrite`]).
+    /// Returns `false`, leaving `output` unspecified, for an odd address, when any
+    /// halfword is not backed by RDRAM, or without hidden RDRAM. Reading has no
+    /// guest effect. Unlike data bytes, hidden bits read as stored at any RDRAM
+    /// current setting: how low current corrupts them is not modeled.
+    pub fn read_hidden_rdram_for_rdp(&self, physical: u32, output: &mut [u8]) -> bool {
+        let Some(hidden) = self.hidden_rdram.as_deref() else {
+            return false;
+        };
+        if !physical.is_multiple_of(2) {
+            return false;
+        }
+        let Some(range) = self
+            .rdp_rdram_map()
+            .range(crate::PhysicalAddress(physical), output.len() * 2)
+        else {
+            return false;
+        };
+        output.copy_from_slice(&hidden[range.start / 2..range.end / 2]);
+        true
+    }
+
     /// Applies a pending submission's RDRAM writes, in order, and lets the guest
     /// continue; after a CPU store, the next `run` first finishes its tick.
-    /// Nothing is applied on error.
+    /// Nothing is applied on error. Hidden RDRAM stays unchanged: use
+    /// [`Machine::complete_rdp_with_hidden`] when the submission changed it.
     ///
     /// The writes must be the effects of every command the guest submitted:
     /// a host whose drained capture was `incomplete` cannot produce them and
     /// must not complete the submission.
     pub fn complete_rdp(&mut self, writes: &[RdpWrite<'_>]) -> Result<(), RdpCompletionError> {
+        self.complete_rdp_with_hidden(writes, &[])
+    }
+
+    /// [`Machine::complete_rdp`] that also applies the submission's hidden RDRAM
+    /// writes, after the data writes. Nothing is applied on error.
+    pub fn complete_rdp_with_hidden(
+        &mut self,
+        writes: &[RdpWrite<'_>],
+        hidden: &[RdpHiddenWrite<'_>],
+    ) -> Result<(), RdpCompletionError> {
         if !self.rdp_output_pending() {
             return Err(RdpCompletionError::NotPending);
         }
@@ -627,8 +698,31 @@ impl crate::Machine {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let hidden_ranges = hidden
+            .iter()
+            .map(|write| {
+                let address = write.address;
+                if !address.is_multiple_of(2) {
+                    return Err(RdpCompletionError::UnalignedHidden { address });
+                }
+                if let Some(index) = write.values.iter().position(|&value| value > 0b11) {
+                    let address = address.wrapping_add(2 * index as u32);
+                    return Err(RdpCompletionError::InvalidHidden { address });
+                }
+                let range = layout
+                    .range(crate::PhysicalAddress(address), write.values.len() * 2)
+                    .ok_or(RdpCompletionError::Unmapped { address })?;
+                Ok(range.start / 2..range.end / 2)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         for (write, range) in writes.iter().zip(ranges) {
             self.ram[range].copy_from_slice(write.bytes);
+        }
+        if let Some(stored) = self.hidden_rdram.as_deref_mut() {
+            // Every profile with a DPC, and so every pending submission, has it.
+            for (write, range) in hidden.iter().zip(hidden_ranges) {
+                stored[range].copy_from_slice(write.values);
+            }
         }
         let dp = self.dp.as_mut().expect("pending");
         dp.stage = match dp.stage {

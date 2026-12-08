@@ -601,8 +601,18 @@ aliases because a branch retried after an exception may observe the new
 register value. The [pinned JALR probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/jr_and_jalr.rs#L148-L216)
 and [BGEZAL probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/conditionals.rs#L98-L146)
 anchor the VR4300-specific behavior. The [pinned ares interpreter](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
-agrees on source ordering for these two forms. The other REGIMM
-link-source aliases and branch-in-slot cases remain uncovered.
+agrees on source ordering for these two forms. In the full CPU profile,
+J, JAL, JR and JALR in a live delay slot leave the scheduled outer
+destination in place when it differs from the slot's sequential successor.
+Inner JAL and JALR write that destination plus four to the link register.
+The [pinned J and JAL probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/j_and_jal.rs)
+and [pinned JR and JALR probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/jr_and_jalr.rs)
+exercise this sequence. [Pinned Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs)
+distinguishes taken and untaken outer branches. A slot whose recorded
+successor equals sequential flow remains uncovered, since this record
+cannot distinguish a true fall-through from a taken branch to the same
+address. Other REGIMM link-source aliases and relative branches in delay
+slots remain uncovered.
 
 #### Translation, caches and reservations
 
@@ -715,8 +725,13 @@ the stored physical tag in bits 27:8. Valid clean and dirty lines both
 read PState 11. Invalid lines read 00. Index Store Tag installs the
 physical tag and sets validity from PState bit 1. The old payload and
 hidden dirty latch remain available even after temporary invalidation.
-Valid stores require a backing line in installed RDRAM. The tag
-operations require cacheable operands. Create Dirty Exclusive preserves
+Tag load and store operate locally on the cache and permit tags without
+installed RDRAM, as in the pinned Nemu unused-bit readback probe. An
+actual dirty writeback stops before changing the line or RAM if the
+modeled bus cannot handle it. An unanswered write on an active RDRAM bus
+still takes the defined missing-chip path. The tag operations require
+cacheable operands. Create
+Dirty Exclusive preserves
 a hit. On a miss it writes back a dirty valid victim, retags the old
 payload without a refill, and clears the hidden dirty latch. An ordinary
 store then marks the line dirty. The [pinned Nemu D-cache probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/dcache.rs)
@@ -736,7 +751,12 @@ the [pinned mapped-alias probe](https://github.com/thelemmy/nemu64-test/blob/9a8
 and [Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs).
 
 Covered CACHE operations use the canonical translation and cache effects,
-including the current aliases and before-effect device and address checks.
+including the current aliases and before-effect device and address checks. The
+[pinned split-page probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/cross_page_exec.rs)
+use I-cache Index Invalidate and D-cache Index Write Back Invalidate on
+uncached TLB mappings to installed RDRAM. These operations still select a
+virtual index. A dirty D-cache writeback uses the selected line's old
+physical tag, as in the pinned ares CACHE comparator.
 
 LL and LLD on RDRAM use the translated cache or uncached memory view,
 latch LLBit, and write physical bits 31:4 to LLAddr. LL sign-extends the
@@ -928,8 +948,8 @@ and [pinned ares region mapping](https://github.com/ares-emulator/ares/blob/99a4
 
 `start_cartridge_ipl3_with_save` uses the same region and authentication
 path. After authentication, it accepts raw committed bytes for a supported
-save type selected by the normalized `ED` header or recognized cartridge
-hardware metadata. The exact capacities are
+save type selected by the normalized `ED` header or the recognized retail
+board. The exact capacities are
 512 bytes or 2 KiB for EEPROM, 32 KiB, 96 KiB or 128 KiB for SRAM,
 and 128 KiB for FlashRAM.
 Wrong sizes and declarations without a supported device fail before a
@@ -1635,8 +1655,8 @@ page data. [Pinned ares](https://github.com/ares-emulator/ares/blob/99a40a486770
 corroborates the selected ID, bit-clearing buffer and status fields while
 applying array changes at issue. The reference publishes on completion.
 PIO addresses outside the covered modes, DMA bursts that wrap within a
-flash burst region, other chip variants, retail board selection and physical
-PI I/O timing remain open.
+flash burst region, other chip variants such as the Macronix IDs on some retail
+boards, and physical PI I/O timing remain open.
 
 In the cartridge profile, uncached byte and halfword accesses to supported
 MI, AI, PI, RI and SI register words use the on-chip RCP lane rules. A
@@ -1780,10 +1800,30 @@ configuration, but it decides whether a later store completes or stops. It
 is therefore carried in the snapshot and fingerprint with the submission's
 progress. Restoring a snapshot restores no renderer state. Until renderer
 state is materialized, a session that adopts `RdpOutput::Host` must report
-any restore as unsupported. Hidden RDRAM (the ninth bit), texture reads at
-their modeled time beyond what the mirror provides, renderer state in
-snapshots are not connected yet. See [RDP interface rev.
+any restore as unsupported. Texture reads at their modeled time beyond
+what the mirror provides and the remaining renderer state (TMEM, pipeline
+state) in snapshots are not connected yet. See [RDP interface rev.
 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+
+Hidden RDRAM is guest state. Each RDRAM byte has a ninth bit that only the
+RDP and VI use, for example for antialiasing coverage
+([RDRAM rev. 5375](https://n64brew.dev/wiki/RDRAM?oldid=5375)). A profile
+with a DPC keeps one value per RAM halfword in paraLLEl-RDP's layout: bit 1
+is the even byte's ninth bit and bit 0 the odd byte's, as in ares
+`n64/rdram/hidden.hpp`. The values are
+indexed like RAM, so they follow the RI chip map. At power-on every
+value is `0b11`. Hardware leaves the power-on value open; paraLLEl-RDP
+clears its buffer to it, and ares points its hidden RDRAM at that buffer. The
+Expansion Pak adds values at the same power-on state.
+`Machine::read_hidden_rdram_for_rdp` reads them like
+`read_rdram_for_rdp`. Hidden bits read as stored, at any RDRAM current
+setting. `Machine::complete_rdp_with_hidden` applies a submission's hidden
+writes after its data writes. It rejects an odd start or a value above
+`0b11`, and nothing is applied on error. `complete_rdp` leaves hidden RDRAM
+unchanged. CPU stores, cache writebacks and DMA writes do not change hidden
+RDRAM yet, although hardware sets the ninth bits from the written data.
+Until they do, hidden RDRAM can disagree with the data after RDRAM writes
+outside the RDP. Restore brings hidden RDRAM back with the rest of RAM.
 
 #### Direct cartridge snapshot
 
@@ -1791,9 +1831,9 @@ The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, execution clock, SP DMA
 cursor, progress and queued state, the DPC registers, partial command,
-host command capture, RDP output mode and submission stage, and cartridge SI, AI, VI and save state when present. The
+host command capture, RDP output mode and submission stage, hidden RDRAM, and cartridge SI, AI, VI and save state when present. The
 fingerprint uses the kernel test field order with the installed RAM (4 MiB,
-or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v50` plus a zero byte. It appends
+or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v51` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1861,6 +1901,8 @@ byte) and its words (BE u32) follow. The host command capture is excluded.
 When a DPC counter origin or accumulated pipe count is nonzero,
 `DPCT` and a zero byte precede the 24-bit clock origin, pipe origin and
 accumulated pipe count (BE u32 each).
+`HRDR` and a zero byte then precede hidden RDRAM, one byte per RAM
+halfword in RAM order.
 The cartridge fingerprint then
 appends the SI, EEPROM and Controller Pak fields described below, followed
 by the cartridge AI fields, the VI fields described under
@@ -1989,20 +2031,26 @@ has `ED` at ROM offsets `0x3C–0x3D` and the high nibble at `0x3F` is 1
 for 4 Kibits or 2 for 16 Kibits. This applies to direct entry and the
 authenticated NTSC/PAL IPL3 handoffs in any supported byte order. New
 storage begins with 512 or 2,048 bytes of `ff`. Unrecognized save declarations
-and ordinary headers keep the generic cartridge path. The explicit
+and ordinary headers without a recognized retail ID (below) keep the generic
+cartridge path. The explicit
 `load_cartridge_test_program_with_eeprom` and
 `load_cartridge_test_program_with_eeprom_16k` entries take caller-owned
 bytes for the respective devices and take precedence over a different
 header declaration.
 
-The North American revision 0 of Super Mario 64 selects 4-Kibit EEPROM
-when the normalized header carries product code `NSME` and CRC words
-`635a2bff` and `8b022326`. The record uses the
-[pinned Mupen64Plus catalog](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L15217-L15222)
-and the [pinned ares EEPROM capacity](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L722-L726).
-The header record selects hardware. The cold path still authenticates IPL3
-and preserves the whole image identity. The guest SI probe uses the
-redistributable IPL3 fixture with the identifying header fields.
+Retail headers do not declare their save chip. Without an `ED`
+declaration, the three-character game ID at `0x3b` selects the board's
+4-Kibit or 16-Kibit EEPROM, 32-KiB or 96-KiB SRAM, or FlashRAM from the
+retail board table in `save_boards.rs`. Kirby 64 uses its region and
+revision, and five other IDs use the Japanese region code, as in the source.
+Unknown IDs keep the generic path with no save chip.
+The facts come from [pinned ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749)
+under its ISC notice. Pinch64 attaches its one modeled Matsushita device
+(`0032:00f1`) to every listed FlashRAM board. ares records Macronix
+MX29L1100 for some of them, which is not modeled. The header record selects hardware. The cold path still
+authenticates IPL3 and preserves the whole image identity. The guest SI
+probe uses the redistributable IPL3 fixture with the identifying header
+fields of North American Super Mario 64.
 
 Channel 4 supports EEPROM identify, reset identify, block read and block
 write. Blocks are eight bytes. The 4-Kibit device ignores

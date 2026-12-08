@@ -29,6 +29,7 @@ mod ri;
 mod rsp;
 mod rsp_divider;
 mod rsp_vector;
+mod save_boards;
 mod sp_dma;
 mod sp_memory;
 mod tlb;
@@ -39,7 +40,10 @@ pub use cartridge::{
     CARTRIDGE_ROM_MAX_BYTES, CartridgeHeader, CartridgeImage, CartridgeImageError,
 };
 pub use diagnostic::{Snapshot, TestLoadError, TestWrite, TestWriteError};
-pub use dp::{RdpCapture, RdpCommand, RdpCompletionError, RdpOutput, RdpWrite};
+pub use dp::{
+    HIDDEN_RDRAM_POWER_ON, RdpCapture, RdpCommand, RdpCompletionError, RdpHiddenWrite, RdpOutput,
+    RdpWrite,
+};
 pub use execution::{
     Access, ExecutionExit, IntegerIrReport, RunReport, RunRequest, SoftwareException, TlbFault,
 };

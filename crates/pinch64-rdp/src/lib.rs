@@ -338,6 +338,19 @@ impl Rdp {
         Ok(hidden)
     }
 
+    /// Retires all submitted work and replaces hidden RDRAM, in the layout
+    /// [`Rdp::hidden_rdram`] returns. `hidden` must hold one byte for each RDRAM
+    /// halfword.
+    pub fn set_hidden_rdram(&mut self, hidden: &[u8]) -> Result<(), RdpError> {
+        if hidden.len() != self.rdram.layout.size() / HIDDEN_DIVISOR {
+            return Err(RdpError::InvalidArgument);
+        }
+        // SAFETY: `raw` is live and `hidden` is valid for `hidden.len()` reads.
+        check(unsafe {
+            ffi::p64_rdp_write_hidden_rdram(self.raw.as_ptr(), hidden.as_ptr(), hidden.len())
+        })
+    }
+
     /// Retires all submitted work and copies TMEM in hardware byte order: index `b`
     /// is TMEM byte address `b`, so 64-bit TMEM word `w` spans `8 * w..8 * w + 8`.
     /// This is the stored layout, not a texel view: for example, 4/8/16-bit tile

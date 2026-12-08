@@ -516,6 +516,11 @@ impl crate::Machine {
         let mut ram = vec![0; bytes].into_boxed_slice();
         ram[..self.ram.len()].copy_from_slice(&self.ram);
         self.ram = ram;
+        if let Some(hidden) = self.hidden_rdram.as_mut() {
+            let mut grown = crate::dp::power_on_hidden_rdram(bytes);
+            grown[..hidden.len()].copy_from_slice(hidden);
+            *hidden = grown;
+        }
         Ok(())
     }
 }

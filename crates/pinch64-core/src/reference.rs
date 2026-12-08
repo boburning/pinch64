@@ -1068,11 +1068,27 @@ impl Machine {
         link: Option<usize>,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        let slot = self.delay_slot(target.0, unsupported)?;
+        let (link_address, flow) = if let Some(slot) = self.cpu.delay_slot
+            && self.cop0.is_some()
+            && slot.resume_pc.0 != self.cpu.pc.0.wrapping_add(4)
+        {
+            // The VR4300 discards an unconditional jump in a live slot,
+            // but a linking jump uses the already scheduled next PC plus four.
+            (
+                slot.resume_pc.0.wrapping_add(4),
+                InstructionFlow::Sequential,
+            )
+        } else {
+            let slot = self.delay_slot(target.0, unsupported)?;
+            (
+                self.cpu.pc.0.wrapping_add(8),
+                InstructionFlow::Delayed(slot),
+            )
+        };
         if let Some(register) = link {
-            self.write_register(register, self.cpu.pc.0.wrapping_add(8));
+            self.write_register(register, link_address);
         }
-        Ok(InstructionFlow::Delayed(slot))
+        Ok(flow)
     }
 
     fn delay_slot(
@@ -1214,15 +1230,21 @@ impl Machine {
         if self.mi_repeat_active() && matches!(operation, 1 | 0x0d | 0x14 | 0x15 | 0x18 | 0x19) {
             return Err(unsupported);
         }
-        // The covered direct uncached aliases also select a D-cache index.
-        let direct_index =
-            operation == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
-        let kseg1_instruction_cache =
-            matches!(operation, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
-        if !cached && !direct_index && !kseg1_instruction_cache {
-            return Err(unsupported);
-        }
         let layout = self.rdram_map();
+        if !cached {
+            let direct_data_index =
+                operation == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
+            let kseg1_instruction_cache =
+                matches!(operation, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
+            // The split-page guest uses both index invalidations through
+            // uncached RDRAM mappings. The operand still selects a virtual index.
+            let supported = direct_data_index
+                || kseg1_instruction_cache
+                || (matches!(operation, 0 | 1) && layout.range(physical, 4).is_some());
+            if !supported {
+                return Err(unsupported);
+            }
+        }
         match operation {
             0 => {
                 self.icache
@@ -1236,7 +1258,9 @@ impl Machine {
             }
             1 => {
                 if let Some(cache) = &mut self.dcache
-                    && cache.index_write_back_invalidate(address, physical, &mut self.ram, layout)
+                    && cache
+                        .index_write_back_invalidate(address, physical, &mut self.ram, layout)
+                        .ok_or(unsupported)?
                 {
                     self.record_unacknowledged();
                 }
@@ -1270,10 +1294,6 @@ impl Machine {
                         .get_or_insert_with(Box::default)
                         .write_indexed_tag(address, tag, valid);
                 } else {
-                    let backing = dcache::DataCache::indexed_backing_address(address, tag);
-                    if valid && layout.range(backing, dcache::LINE_BYTES).is_none() {
-                        return Err(unsupported);
-                    }
                     self.dcache
                         .get_or_insert_with(Box::default)
                         .write_indexed_tag(address, tag, valid);
@@ -1285,6 +1305,7 @@ impl Machine {
                     .dcache
                     .get_or_insert_with(Box::default)
                     .create_dirty_exclusive(address, physical, &mut self.ram, layout)
+                    .ok_or(unsupported)?
                 {
                     self.record_unacknowledged();
                 }
@@ -1309,14 +1330,16 @@ impl Machine {
             }
             _ => {
                 if let Some(cache) = &mut self.dcache
-                    && cache.hit_operation(
-                        address,
-                        physical,
-                        operation != 0x11,
-                        operation != 0x19,
-                        &mut self.ram,
-                        layout,
-                    )
+                    && cache
+                        .hit_operation(
+                            address,
+                            physical,
+                            operation != 0x11,
+                            operation != 0x19,
+                            &mut self.ram,
+                            layout,
+                        )
+                        .ok_or(unsupported)?
                 {
                     self.record_unacknowledged();
                 }

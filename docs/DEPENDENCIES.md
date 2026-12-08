@@ -194,10 +194,20 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   grants additional permissions for embedded code and GPLv2 linking.
   Preserve its license and notices with redistribution.
   The workspace crates are GPL-3.0-or-later by contributor policy. No `[patch]`
-  or Cargo git source exists. The one derived file is
-  `crates/pinch64-libretro/src/sys.rs`: bindgen declarations generated from the
+  or Cargo git source exists. Three files are derived.
+  `crates/pinch64-core/src/ipl2_checksum.rs` is described under
+  [IPL2 bootcode checksum](#ipl2-bootcode-checksum).
+  `crates/pinch64-libretro/src/sys.rs` holds bindgen declarations generated from the
   MIT `libretro.h`, with its pinned commit, hash and command in the
   [libretro crate README](../crates/pinch64-libretro/README.md#pinned-libretro-interface).
+  `crates/pinch64-core/src/save_boards.rs` holds the retail save-board facts
+  from [ares `mia/medium/nintendo-64.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749) at commit
+  `99a40a48677075c4b6b120ef69c656fe48fbed98`
+  (SHA-256 `78dd779ccf6d7adcfc3fdcbf7dbf6016093b20b5390ce18c573f6773e8b73d4d`).
+  It keeps the ares ISC notice in the file. Only the save type is kept. Pak,
+  RTC and 64DD flags are dropped, the FlashRAM model names map to the one
+  modeled device, and an `ED` declaration is checked first, with the same
+  result as ares applying it afterwards.
   The only third-party native source in the repository is the unpatched
   paraLLEl-RDP submodule described below; cargo-deny does not scan it.
 
@@ -385,8 +395,8 @@ commit when pinned). The submodule is unpatched.
   only when its RDRAM mapping is the crate's own allocation.
 - **Creation flags.** The shim sets `COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT`
   and `COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT` so hidden RDRAM and TMEM can
-  be read. Each moves its buffer from `BufferDomain::Device` to coherent host
-  memory. Rasterization and depth/blend read TMEM from that buffer, so on a
+  be read, and hidden RDRAM written. Each moves its buffer from
+  `BufferDomain::Device` to coherent host memory. Rasterization and depth/blend read TMEM from that buffer, so on a
   discrete GPU this may cost performance; it is unmeasured, and lavapipe cannot
   show it (its device memory is host-mappable even without the flag, so the
   fixtures pass either way). Whether the product path keeps these flags, or
@@ -473,6 +483,14 @@ repository change.
   nothing. Both tables derive from the same N64brew page,
   so that check shows agreement between the two framers, not hardware
   behavior.
+  A third fixture submits two FILL lists from one program, each rendered by a
+  new renderer that receives the machine's hidden RDRAM. Every filled
+  halfword's two ninth bits must equal its color LSB, and the bits outside the
+  framebuffer must stay at power-on. HailToDodongo's repeater64 "RDRAM 9th
+  Bit" demo depends on this behavior on hardware
+  ([HiddenBits.cpp](https://github.com/HailToDodongo/repeater64/blob/main/src/demos/HiddenBits.cpp), MIT).
+  The second renderer starts from upstream's cleared buffer, so the bits from
+  the first submission survive only if the upload works.
 - `tests/rsp_submission.rs` has RSP code store a FILL list in DMEM and submit
   it over XBUS through COP0 $c11, $c8 and $c9, with `RdpOutput::Host`. The
   DPC_END move must retire and `run_rsp` must stop with
@@ -531,17 +549,26 @@ standalone subset Pinch64 compiles.
   RDRAM ([proposal](https://github.com/boburning/pinch64/issues/30#issuecomment-7522159511)).
   Only the fixtures act as that host; no session or adapter renders the
   capture yet. Each completion here mirrors all of RDRAM, which is a fixture
-  choice, not a session design. Hidden RDRAM is neither mirrored nor returned,
-  so coverage and antialiasing results across submissions are not preserved.
+  choice, not a session design. Hidden RDRAM is machine state: hosts load it
+  into the renderer with RDRAM (`Rdp::set_hidden_rdram`) and return its changes
+  with `Machine::complete_rdp_with_hidden`, so coverage survives across
+  submissions, renderers and restores. RDRAM writes outside the RDP do not
+  update it yet. The session renderer keeps only the two ninth bits of each
+  returned value. Upstream's I4 color store writes a whole alpha byte there and
+  its I4/I8 loads read it back as memory alpha, so that path can differ from
+  upstream; no test renders an I4 color image yet. Each submission and field
+  now also uploads, reads back and diffs all hidden RDRAM; the cost is
+  unmeasured. The shim writes only the unscaled hidden buffer, so enabling
+  upscaling would also need the upscaled one refreshed.
   The machine's RAM is in guest byte order, while upstream addresses RDRAM as
   little-endian 32-bit words (guest byte `a` at host byte `a ^ 3`; the crate
   builds only for little-endian hosts). Zero-copy import needs a canonical word
   layout or an explicit copy at synchronization points; the crate keeps the
   upstream layout private and exposes guest byte order.
 - *State.* Upstream keeps RDP state (other modes, combiner, tiles, scissor,
-  colors) inside `CommandProcessor` without a serialization API. TMEM and hidden
-  RDRAM are readable buffers; `Rdp::tmem` reads TMEM, but nothing writes it back
-  yet. Snapshot restore needs a materialization strategy;
+  colors) inside `CommandProcessor` without a serialization API. Hidden RDRAM
+  is machine state now (see above). TMEM is a readable buffer; `Rdp::tmem`
+  reads it, but nothing writes it back yet. Snapshot restore needs a materialization strategy;
   host handles stay outside guest state. Until one exists, a session using
   `RdpOutput::Host` must report any restore as unsupported rather than render
   from an empty renderer.
