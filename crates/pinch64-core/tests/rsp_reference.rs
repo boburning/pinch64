@@ -1015,7 +1015,7 @@ fn vector_move_writes_one_lane_and_vnop_preserves_vector_state() {
 #[test]
 fn unqualified_cop2_encodings_preserve_vector_state_and_the_pending_slot() {
     for word in [
-        vector_op(0x03, 0, 1, 1, 1), // VMULQ
+        vector_op(0x02, 0, 1, 1, 1), // VRNDP
         0x4842_1001,                 // noncanonical CFC2
         0x48c1_1801,                 // noncanonical CTC2
         mtc2(1, 1, 0) | 1,           // noncanonical MTC2
@@ -2028,6 +2028,133 @@ fn vector_products_restore_all_accumulator_slices() {
             machine = Machine::new(VirtualAddress(0));
             machine.restore(&snapshot);
             assert_eq!(machine.state_digest(), digest);
+        }
+    }
+}
+
+#[test]
+fn vector_quantization_rounds_and_preserves_live_accumulator_bits() {
+    // SGI RSP Programmer's Guide p. 62 and nemu64-test VMULQ/VMACQ
+    // give the quantized destination and the distinct accumulator effects.
+    for (function, element, destination, left, right, selected, accumulator) in [
+        (
+            0x03,
+            2,
+            2,
+            [64, 0xffc0, 0xffff, 2, 0xfffe, 0, 0x8000, 0x7fff],
+            [1, 1, 3, 31, 31, 123, 0x8000, 0x7fff],
+            [0x20u16, 0xffe0, 0, 0, 0xfff0, 0, 0x7ff0, 0x8000],
+            [
+                0x0000_0040_0000u64,
+                0xffff_ffdf_0000,
+                0x0000_001c_0000,
+                0x0000_0006_0000,
+                0xffff_ffe1_0000,
+                0,
+                0x4000_0000_0000,
+                0xc000_801f_0000,
+            ],
+        ),
+        (
+            0x0b,
+            13,
+            2,
+            [0x8000; 8],
+            [64, 33, 32, 1, 0, 0xffe1, 0xffe0, 0xffc0],
+            [0xfff0, 0xfff0, 0xfff0, 0xfff0, 0, 0, 0x10, 0x10],
+            [
+                0xffff_ffe0_8000,
+                0xffff_ffff_8000,
+                0xffff_ffe0_8000,
+                0xffff_ffff_8000,
+                0x0000_0000_8000,
+                0x0000_001f_8000,
+                0x0000_0020_8000,
+                0x0000_0020_8000,
+            ],
+        ),
+    ] {
+        let mut words = Vec::new();
+        for (register, values) in [(1, left), (2, right)] {
+            for (lane, value) in values.into_iter().enumerate() {
+                words.extend([0x3401_0000 | value, mtc2(1, register, 2 * lane as u32)]);
+            }
+        }
+        words.extend([
+            0x3401_81a5,
+            0x48c1_0000,
+            0x3401_8103,
+            0x48c1_0800,
+            0x3401_00fe,
+            0x48c1_1000,
+        ]);
+        words.push(vector_op(0, 0, 7, 1, 2)); // seed nonzero low bits before quantizing
+        let checkpoint = words.len() as u64;
+        words.push(vector_op(function, element, destination, 1, 2));
+        words.extend([
+            vector_op(0x1d, 8, 3, 0, 0),
+            vector_op(0x1d, 9, 4, 0, 0),
+            vector_op(0x1d, 10, 5, 0, 0),
+            0xe800_2000 | (destination << 16),
+            0xe803_2001,
+            0xe804_2002,
+            0xe805_2003,
+            0x4844_0000,
+            0x4845_0800,
+            0x4846_1000,
+            0xac04_0040,
+            0xac05_0044,
+            0xac06_0048,
+            0x0000_000d,
+        ]);
+        let registers: [u8; 19] = std::array::from_fn(|i| 4 + i as u8 + u8::from(i >= 11));
+        let readback: [u32; 19] =
+            std::array::from_fn(|i| 0x8de0_0000 | (u32::from(registers[i]) << 16) | (i as u32 * 4));
+        let mut machine = load_with_readback(&words, &readback);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(checkpoint),
+            Some(RspRunReport {
+                exit: RspExit::BudgetExhausted,
+                retired: checkpoint
+            }),
+            "function {function:#04x}"
+        );
+        let snapshot = machine.snapshot();
+        let remaining = words.len() as u64 - checkpoint;
+        for attempt in 0..2 {
+            if attempt == 1 {
+                machine = Machine::new(VirtualAddress(0));
+                machine.restore(&snapshot);
+            }
+            assert_eq!(
+                machine.run_rsp(remaining),
+                Some(RspRunReport {
+                    exit: RspExit::Break,
+                    retired: remaining
+                })
+            );
+            run_cpu(&mut machine, ENTRY + 0x50 + 4 * readback.len() as u64);
+            let cpu = machine.observe_cpu();
+            let expected = [
+                selected,
+                accumulator.map(|lane| (lane >> 32) as u16),
+                accumulator.map(|lane| (lane >> 16) as u16),
+                accumulator.map(|lane| lane as u16),
+            ];
+            for (group, lanes) in expected.into_iter().enumerate() {
+                for (pair, [hi, lo]) in lanes.as_chunks::<2>().0.iter().enumerate() {
+                    let word = (u32::from(*hi) << 16) | u32::from(*lo);
+                    assert_eq!(
+                        cpu.register(registers[4 * group + pair]),
+                        Some(word as i32 as i64 as u64),
+                        "function {function:#04x}, group {group}, pair {pair}"
+                    );
+                }
+            }
+            assert_eq!(cpu.register(registers[16]), Some(0xffff_ffff_ffff_81a5));
+            assert_eq!(cpu.register(registers[17]), Some(0xffff_ffff_ffff_8103));
+            assert_eq!(cpu.register(registers[18]), Some(0xfe));
         }
     }
 }

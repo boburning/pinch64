@@ -118,6 +118,7 @@ impl VectorUnit {
         let vt = ((word >> 16) & 31) as usize;
         let value = match function {
             0x00 | 0x01 | 0x08 | 0x09 => self.multiply_fraction(function, element, vs, vt),
+            0x03 | 0x0b => self.quantize(function, element, vs, vt),
             0x04..=0x07 | 0x0c..=0x0f => self.multiply_partial(function, element, vs, vt),
             0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
             0x13 => self.apply_sign(element, vs, vt),
@@ -212,6 +213,40 @@ impl VectorUnit {
                 middle.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as u16
             };
             result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
+        }
+        result
+    }
+
+    fn quantize(&mut self, function: u32, element: usize, vs: usize, vt: usize) -> [u8; 16] {
+        let left = &self.registers[vs];
+        let right = &self.registers[vt];
+        let mut result = [0; 16];
+        for lane in 0..8 {
+            let byte = 2 * lane;
+            let accumulator = if function == 0x03 {
+                let selected = 2 * Self::source_lane(element, lane);
+                let a = i64::from(i16::from_be_bytes([left[byte], left[byte + 1]]));
+                let b = i64::from(i16::from_be_bytes([right[selected], right[selected + 1]]));
+                let product = a * b;
+                (product + 31 * i64::from(product < 0)) << 16
+            } else {
+                let prior = Self::read_accumulator_lane(&self.accumulator, byte);
+                // If bit 21 is clear, move the upper part toward zero by 32.
+                // Positive values below 64 already occupy the zero bin.
+                let adjustment = if prior & (1 << 21) != 0 {
+                    0
+                } else if prior < 0 {
+                    1 << 21
+                } else if prior >= 1 << 22 {
+                    -(1 << 21)
+                } else {
+                    0
+                };
+                prior + adjustment
+            };
+            Self::write_accumulator_lane(&mut self.accumulator, byte, accumulator);
+            let output = (accumulator >> 17).clamp(i64::from(i16::MIN), i64::from(i16::MAX));
+            result[byte..byte + 2].copy_from_slice(&(output as u16 & 0xfff0).to_be_bytes());
         }
         result
     }
