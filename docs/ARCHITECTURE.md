@@ -402,9 +402,21 @@ lines are virtually indexed by bits 13:5 and physically tagged by bits
 CACHE Index Invalidate and Hit Invalidate for cached KSEG0 use the virtual
 index, with Hit Invalidate also comparing the physical tag. Cache fills
 for uncovered instructions or uncovered data accesses are reverted at
-the unsupported boundary. Cycle timing, cached data accesses and TLB
-cacheable mappings remain uncovered. See NEC §5.4.6, §11.2–3 and the
+the unsupported boundary. See NEC §5.4.6, §11.2–3 and the
 [pinned uncached-patch probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/icache_functional.rs).
+
+Aligned integer and COP1 data transfers through cached KSEG0 RDRAM use
+the separate 8 KiB write-back, write-allocate data cache. Its 16-byte
+lines use virtual index bits 12:4 and physical tag bits 31:12. Eviction
+writes a dirty line to the RAM address reconstructed from its own tag and
+page offset. Hit Write Back writes a dirty line and keeps it valid and
+clean. Hit Invalidate discards it. Hit Write Back Invalidate writes a
+dirty line and invalidates it. All three leave a missed line alone.
+KSEG1 and physical inspection see RAM, including writes from eviction
+or a cache operation. Cached merge instructions, other CACHE operations,
+cacheable TLB mappings and physical cache transfer timing remain uncovered.
+See NEC §11.2–5, the CACHE operation table and the
+[pinned D-cache visibility probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/dcache_cache.rs).
 
 In the BEV-clear profile, a first TLB miss selects the 32-bit refill vector
 at `0xFFFFFFFF80000000`. Invalid and modification faults and a miss under
@@ -420,7 +432,7 @@ their defined writes from MTC0/DMTC0. See NEC §6.3.1, §6.3.9 and
 §6.4.8 and the [pinned exception cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb/exceptions.rs).
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v10` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v11` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC (u64), Count offset
 (u32), Compare (u32), WatchLo (u32), WatchHi (one byte), HI (u64) and LO
 (u64), all big-endian. The offset is relative to the low
@@ -432,11 +444,13 @@ and, if present, the entry in the same order. Context and XContext follow
 as two BE u64s, then the 32 raw COP1 registers as BE u64s in index order
 and FCSR (BE u32). Config (BE u32) follows. Each indexed instruction
 cache line contributes a Valid byte. Valid lines also contribute their
-physical tag (BE u32) and 32 guest-order bytes. Invalid tags and data
-are omitted because the covered instructions cannot observe them.
-An unallocated cache encodes the same way as 512 invalid lines.
-Snapshots preserve every register, including the unused odd registers
-under the FR-clear view.
+physical tag (BE u32) and 32 guest-order bytes. The data cache follows
+in index order with a Valid byte per line. A valid data line contributes
+a Dirty byte, its physical tag (BE u32), and its 16 guest-order bytes.
+Invalid tags and data are omitted because the covered instructions
+cannot observe them. An unallocated cache encodes like 512 invalid lines.
+Snapshots preserve both caches and every register, including unused odd
+registers under the FR-clear view.
 
 ### Direct cartridge execution test
 
@@ -599,7 +613,7 @@ and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
 SP local memory, scalar and vector state, SP status and semaphore, and any
 pending branch. The fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v20` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v21` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a

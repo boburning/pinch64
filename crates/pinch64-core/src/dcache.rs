@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use crate::{PhysicalAddress, VirtualAddress};
+use sha2::{Digest, Sha256};
+use std::ops::Range;
+
+pub(crate) const LINE_BYTES: usize = 16;
+const LINE_COUNT: usize = 8 * 1024 / LINE_BYTES;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DataLine {
+    valid: bool,
+    dirty: bool,
+    tag: u32,
+    data: [u8; LINE_BYTES],
+}
+
+impl DataLine {
+    fn matches(&self, physical: PhysicalAddress) -> bool {
+        self.valid && self.tag == physical.0 >> 12
+    }
+
+    fn write_back(&mut self, index: usize, ram: &mut [u8]) {
+        if self.valid && self.dirty {
+            let page_offset = (index * LINE_BYTES) & 0xfff;
+            let start = ((self.tag as usize) << 12) | page_offset;
+            ram[start..start + LINE_BYTES].copy_from_slice(&self.data);
+            self.dirty = false;
+        }
+    }
+
+    pub(crate) fn read<const WIDTH: usize>(&self, physical: PhysicalAddress) -> [u8; WIDTH] {
+        let offset = physical.0 as usize & (LINE_BYTES - 1);
+        self.data[offset..offset + WIDTH]
+            .try_into()
+            .expect("aligned data fits within the line")
+    }
+
+    pub(crate) fn write(&mut self, physical: PhysicalAddress, bytes: &[u8]) {
+        let offset = physical.0 as usize & (LINE_BYTES - 1);
+        self.data[offset..offset + bytes.len()].copy_from_slice(bytes);
+        self.dirty = true;
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct DataCache {
+    lines: [DataLine; LINE_COUNT],
+}
+
+impl Default for DataCache {
+    fn default() -> Self {
+        Self {
+            lines: [DataLine::default(); LINE_COUNT],
+        }
+    }
+}
+
+impl DataCache {
+    fn index(address: VirtualAddress) -> usize {
+        (address.0 as usize / LINE_BYTES) & (LINE_COUNT - 1)
+    }
+
+    pub(crate) fn line(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        fill_range: Range<usize>,
+        ram: &mut [u8],
+    ) -> &mut DataLine {
+        let index = Self::index(address);
+        let line = &mut self.lines[index];
+        if !line.matches(physical) {
+            // All resident lines were filled from the same RAM using a direct
+            // alias, so tag plus the index's page offset reconstructs its backing address.
+            line.write_back(index, ram);
+            *line = DataLine {
+                valid: true,
+                dirty: false,
+                tag: physical.0 >> 12,
+                data: ram[fill_range]
+                    .try_into()
+                    .expect("checked data cache range"),
+            };
+        }
+        line
+    }
+
+    pub(crate) fn hit_operation(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        write_back: bool,
+        invalidate: bool,
+        ram: &mut [u8],
+    ) {
+        let index = Self::index(address);
+        let line = &mut self.lines[index];
+        if line.matches(physical) {
+            if write_back {
+                line.write_back(index, ram);
+            }
+            if invalidate {
+                line.valid = false;
+                line.dirty = false;
+            }
+        }
+    }
+
+    pub(crate) fn hash_state(cache: Option<&Self>, hash: &mut Sha256) {
+        if let Some(cache) = cache {
+            for line in &cache.lines {
+                hash.update([u8::from(line.valid)]);
+                if line.valid {
+                    hash.update([u8::from(line.dirty)]);
+                    hash.update(line.tag.to_be_bytes());
+                    hash.update(line.data);
+                }
+            }
+        } else {
+            hash.update([0; LINE_COUNT]);
+        }
+    }
+}
