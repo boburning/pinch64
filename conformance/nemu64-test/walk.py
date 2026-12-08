@@ -6,9 +6,10 @@ Each round builds the ROM with the tests that stopped Pinch64 so far listed
 in NEMU64_SKIP_TESTS (see skip.patch), runs it until the ROM prints its
 summary, and on a halt or a missing summary records the test that was
 running as blocked. The walk ends when the summary appears. It writes
-baseline.json (per-test results) and output.txt (the final IS-Viewer text).
+baseline.json (per-test results), output.txt (the final IS-Viewer text) and
+skips.json (the stops so far).
 
-Usage: walk.py NEMU_DIR PINCH64_BIN OUT_DIR [--fields N] [--no-render]
+Usage: walk.py NEMU_DIR PINCH64_BIN OUT_DIR [--fields N] [--no-render] [--resume]
 NEMU_DIR is a checkout of the pinned revision with skip.patch applied and
 nust64 on PATH. PINCH64_BIN is a headless build with the `rdp` feature
 unless --no-render is given.
@@ -84,12 +85,12 @@ def results(output, skips):
     # blank line, so lines before it continue a multi-line message.
     message = None
     for line in output.splitlines():
+        started = re.fullmatch(r"(Running|Skipping) (.*)\.\.\.", line)
         if message is not None:
-            if line:
+            if line and not started:
                 message["message"] += "\n" + line
                 continue
             message = None
-        started = re.fullmatch(r"(Running|Skipping) (.*)\.\.\.", line)
         if started:
             name = started[2]
             seen[name] = seen.get(name, 0) + 1
@@ -114,8 +115,9 @@ def results(output, skips):
             current.setdefault("failures", []).append(failure)
             message = failure
             failed += 1
-    # One `Failed N of M` per enabled category, all on the summary line.
-    summary = re.search(r"^Finished in .*$", output, re.M)
+    # One `Failed N of M` per enabled category: Base on the `Finished in`
+    # line, any other category on a line of its own after it.
+    summary = re.search(r"^Finished in .*", output, re.M | re.S)
     reported = sum(int(n) for n in re.findall(r"Failed (\d+) of", summary[0])) if summary else 0
     if failed != reported:
         sys.exit(f"parsed {failed} failure reports, but the ROM's summary disagrees")
@@ -148,6 +150,8 @@ def main():
     if args.resume:
         with open(skips_path) as file:
             skips = json.load(file)
+    elif os.path.exists(skips_path):
+        os.remove(skips_path)
     while True:
         command, report = run_rom(args, skips)
         output = report["is_viewer"]["output"]

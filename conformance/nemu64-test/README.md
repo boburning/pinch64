@@ -67,7 +67,8 @@ diff conformance/nemu64-test/baseline.json /tmp/nemu64-walk/baseline.json
 The walk also writes the ROM's full text to `output.txt` and the stops found
 so far to `skips.json`. `--resume` starts from that `skips.json`, so an
 interrupted walk can continue, and a finished one can be parsed again in one
-round.
+round. Resume only with the same Pinch64 binary: a newer one may no longer
+stop at a recorded test, so a refresh is always a full walk.
 
 `baseline.json` is a dated record: it describes the `main` commit named under
 [Current result](#current-result), and `main` can be ahead of it. When a change
