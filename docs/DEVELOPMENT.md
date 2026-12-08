@@ -743,8 +743,8 @@ model, effort, usage, and notifications. See [Claude Code usage](https://code.cl
 and [subagents](https://code.claude.com/docs/en/sub-agents), and
 [Codex commands](https://learn.chatgpt.com/docs/developer-commands) and
 [subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents).
-Read native usage in its reported scope: context occupancy, cached input, reasoning
-or other output, API charges, and plan usage/credits answer different questions.
+Interpret native usage in its reported scope. Context occupancy, cached input,
+reasoning or other output, API charges, and plan usage answer different questions.
 
 ### Coordinate delegated work
 
