@@ -473,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn authenticated_ipl3_calibrates_rdram_and_loads_a_cartridge_payload() {
+    fn authenticated_ipl3_loads_and_executes_a_cartridge_payload() {
         // Libdragon's compatibility IPL3 copies the flat binary at ROM
         // $1000 to the header entry, with length from header offset $10.
         // Neither this header field nor the payload changes authenticated IPL3.
@@ -506,6 +506,24 @@ mod tests {
             machine.observe_word(PhysicalAddress(0x318)),
             Some(4 * 1024 * 1024)
         );
+        let checkpoint = machine.observe_cpu();
+        let snapshot = machine.snapshot();
+        let mut digest = None;
+        for _ in 0..2 {
+            machine.restore(&snapshot);
+            assert_eq!(machine.observe_cpu(), checkpoint);
+            assert_eq!(machine.observe_word(PhysicalAddress(0x2000)), Some(0));
+            let result = machine.run(RunRequest {
+                stop_at: Some(VirtualAddress(0xffff_ffff_8000_040c)),
+                instruction_budget: 2_000_000,
+                event_at: None,
+            });
+            assert_eq!(result.exit, ExecutionExit::ReachedPc);
+            assert!(result.retired > 0);
+            assert_eq!(machine.observe_word(PhysicalAddress(0x2000)), Some(0x2468));
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+        }
     }
 
     #[test]

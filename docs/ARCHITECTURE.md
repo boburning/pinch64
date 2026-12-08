@@ -1434,8 +1434,10 @@ while masked. When enabled it drives the RCP interrupt in COP0 Cause.IP2
 at the next guest boundary. The same level feeds the CPU exception check
 and Cause reads. A guest clears the PI source with PI_STATUS bit 1,
 including while servicing the interrupt. The MI mask is initialized to
-zero. The cartridge profile also connects SI. The source register is
-read-only.
+zero. The cartridge profile also connects SI. CPU stores to the read-only
+MI_VERSION and MI_INTERRUPT registers complete without changing the
+version, pending sources or mask. MI_MODE accepts the write-only ClearDP
+command in the current reference, which has no DP interrupt producer.
 See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753),
 the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763),
 NEC U10504EJ7V0UM00 §6.3.6, and
