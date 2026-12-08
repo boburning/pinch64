@@ -5,6 +5,7 @@ use crate::cop0::{Cop0, Cop0Move, OperatingMode};
 use crate::cop1::{BinaryOperation, Cop1};
 use crate::dcache::{self, DataLine};
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
+use crate::integer_ir::HiLoOperation;
 use crate::integer_ir::{
     CheckedArithmetic, DataWidth, IntegerEffect, IntegerOp, MergeTransfer, direct_jump_target,
     supported_cache_op,
@@ -174,6 +175,18 @@ impl Machine {
                 IntegerEffect::MoveCop0 { gpr, transfer } => {
                     self.execute_cop0_move(instruction, gpr, transfer)
                 }
+                IntegerEffect::HiLo {
+                    operation,
+                    destination,
+                    left,
+                    right,
+                } => self.execute_hi_lo(
+                    operation,
+                    destination,
+                    left,
+                    right,
+                    ExecutionExit::UnsupportedInstruction { word: instruction },
+                ),
                 IntegerEffect::Merge {
                     register,
                     address,
@@ -837,7 +850,8 @@ impl Machine {
                 return Ok(InstructionFlow::Sequential);
             }
             0x10..=0x13 | 0x18..=0x1f if self.cop0.is_some() => {
-                return self.hi_lo_instruction(instruction, rd, left, right, unsupported);
+                let operation = HiLoOperation::decode(instruction).ok_or(unsupported)?;
+                return self.execute_hi_lo(operation, rd, left, right, unsupported);
             }
             0x14 if shift == 0 => right << doubleword_count,
             0x16 if shift == 0 => right >> doubleword_count,
@@ -884,22 +898,21 @@ impl Machine {
         Ok(InstructionFlow::Sequential)
     }
 
-    fn hi_lo_instruction(
+    fn execute_hi_lo(
         &mut self,
-        instruction: u32,
+        operation: HiLoOperation,
         rd: usize,
         left: u64,
         right: u64,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        let funct = instruction & 63;
-        match funct {
-            0x10 if instruction & 0x03ff_07c0 == 0 => self.write_register(rd, self.hi_lo.hi),
-            0x12 if instruction & 0x03ff_07c0 == 0 => self.write_register(rd, self.hi_lo.lo),
-            0x11 if instruction & 0x001f_ffc0 == 0 => self.hi_lo.hi = left,
-            0x13 if instruction & 0x001f_ffc0 == 0 => self.hi_lo.lo = left,
-            0x18 | 0x19 if instruction & 0x0000_ffc0 == 0 => {
-                let product = if funct == 0x18 {
+        match operation {
+            HiLoOperation::ReadHi => self.write_register(rd, self.hi_lo.hi),
+            HiLoOperation::ReadLo => self.write_register(rd, self.hi_lo.lo),
+            HiLoOperation::WriteHi => self.hi_lo.hi = left,
+            HiLoOperation::WriteLo => self.hi_lo.lo = left,
+            HiLoOperation::MultiplyWord { signed } => {
+                let product = if signed {
                     // The VR4300 uses full RS and a signed 35-bit RT.
                     let multiplier = ((right << 29) as i64) >> 29;
                     (left as i64).wrapping_mul(multiplier) as u64
@@ -909,8 +922,8 @@ impl Machine {
                 self.hi_lo.hi = sign_extend_word((product >> 32) as u32);
                 self.hi_lo.lo = sign_extend_word(product as u32);
             }
-            0x1c | 0x1d if instruction & 0x0000_ffc0 == 0 => {
-                let product = if funct == 0x1c {
+            HiLoOperation::MultiplyDoubleword { signed } => {
+                let product = if signed {
                     (i128::from(left as i64) * i128::from(right as i64)) as u128
                 } else {
                     u128::from(left) * u128::from(right)
@@ -918,16 +931,14 @@ impl Machine {
                 self.hi_lo.hi = (product >> 64) as u64;
                 self.hi_lo.lo = product as u64;
             }
-            0x1a | 0x1b | 0x1e | 0x1f if instruction & 0x0000_ffc0 == 0 => {
-                let word = matches!(funct, 0x1a | 0x1b);
-                let signed = matches!(funct, 0x1a | 0x1e);
-                let (dividend, divisor) = match funct {
-                    0x1a => {
+            HiLoOperation::Divide { word, signed } => {
+                let (dividend, divisor) = match (word, signed) {
+                    (true, true) => {
                         let dividend = word_operand(left).ok_or(unsupported)?;
                         let divisor = word_operand(right).ok_or(unsupported)?;
                         (sign_extend_word(dividend), sign_extend_word(divisor))
                     }
-                    0x1b => (u64::from(left as u32), u64::from(right as u32)),
+                    (true, false) => (u64::from(left as u32), u64::from(right as u32)),
                     _ => (left, right),
                 };
                 let (quotient, remainder) = divide(dividend, divisor, signed);
@@ -939,7 +950,6 @@ impl Machine {
                     self.hi_lo.hi = remainder;
                 }
             }
-            _ => return Err(unsupported),
         }
         Ok(InstructionFlow::Sequential)
     }
