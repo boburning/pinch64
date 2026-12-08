@@ -1511,8 +1511,8 @@ and Cause reads. A guest clears the PI source with PI_STATUS bit 1,
 including while servicing the interrupt. The MI mask is initialized to
 zero. The cartridge profile also connects SI. CPU stores to the read-only
 MI_VERSION and MI_INTERRUPT registers complete without changing the
-version, pending sources or mask. MI_MODE accepts the write-only ClearDP
-command in the current reference, which has no DP interrupt producer.
+version, pending sources or mask. MI_MODE write bit 11 (ClearDP) acknowledges the DP source that
+the RDP command interface below raises.
 See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753),
 the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763),
 NEC U10504EJ7V0UM00 §6.3.6, and
@@ -1532,13 +1532,38 @@ The store uses the existing guest instruction boundary. EBus mode, DP
 acknowledgment and physical burst timing remain open. See [MI bus modes rev. 5753](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753)
 and the [pinned ares MI bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/mi/bus.hpp).
 
+The cartridge profile connects the RDP command interface (DPC) at
+`0x04100000`, with its eight registers mirrored every 0x20 bytes through
+`0x041fffff`. DPC_START latches an 8-byte-aligned 24-bit address and sets
+START_PENDING. DPC_END starts the pending transfer when none runs, marks
+END_PENDING while one runs or FREEZE is set, and otherwise extends the last
+transfer. DPC_CURRENT equals DPC_END after a transfer. DPC_STATUS writes
+set or clear XBUS and FREEZE. XBUS selects SP DMEM, with wrapping offsets,
+instead of RDRAM; RDRAM reads use the RI chip map. Command DMA and RDP
+execution take no guest time: a transfer completes within the store that
+allows it, and a SYNC_FULL raises MI source 5 at that boundary. This is a
+modeling simplification, not a hardware timing claim. PIPE_BUSY spans from
+the first fetched command doubleword to SYNC_FULL. GCLK, TMEM_BUSY,
+CMD_BUSY, CBUF_READY and DMA_BUSY read 0 because the modeled work is
+finished. The guest stops before any effect on a DPC_CLOCK or busy-counter
+read, SET_FLUSH, a simultaneous set and clear, or a transfer reaching
+outside the available memory. Counter clears have no visible effect. A command whose remaining
+doublewords lie beyond DPC_END waits for a later transfer. Framed commands,
+with opcode lengths from [RDP commands rev. 5947](https://n64brew.dev/wiki/Reality_Display_Processor/Commands?oldid=5947),
+go to a host capture drained by `Machine::take_rdp_commands`. The capture
+never stalls the guest. Past 2^20 doublewords between drains it records
+`incomplete` and drops later commands. Draining changes neither guest
+state nor the fingerprint. Rendering the captured commands, RDP writes to
+the core's RDRAM and SP COP0 access to the DPC registers are not connected
+yet. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
+
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, execution clock, SP DMA
-cursor, progress and queued state, and cartridge SI, AI and save state
-when present. The
+cursor, progress and queued state, the DPC registers, partial command and
+host command capture, and cartridge SI, AI and save state when present. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v46` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v47` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1578,7 +1603,7 @@ in half CPU ticks (BE u64 each).
 The MI mask
 and packed Repeat flag and count follow, one byte each. When Upper is
 set, the bytes `MIUP` and a zero follow. Cause.IP2 is derived from the
-stored SP, PI, SI and AI flags and the MI mask.
+stored SP, PI, SI, AI and DP flags and the MI mask.
 The RI registers follow as individual bytes in MODE, CONFIG, SELECT
 order. The next RI byte is the applied current source. Values 0–63
 represent a latched manual input, 0x40 is automatic and 0x80 is unloaded.
@@ -1590,6 +1615,11 @@ RefRow in chain order as BE u32 values. Nonzero RasInterval state adds
 Nonzero RI_REFRESH adds `RIRF`, a zero byte and the BE u32 register value.
 The cold chip-address map adds `RIDM` and a zero byte. The map derives
 from the saved RI and chip registers.
+If the DPC differs from reset, `DPCS` and a zero byte precede DPC_START,
+DPC_END, DPC_CURRENT and the running transfer's end (BE u32 each). A flags
+byte follows with START_PENDING, END_PENDING, XBUS, FREEZE, PIPE_BUSY and
+the DP interrupt in bits 0–5. Then the partial command's word count (one
+byte) and its words (BE u32) follow. The host command capture is excluded.
 The cartridge fingerprint then
 appends the SI, EEPROM and Controller Pak fields described below, followed
 by the cartridge AI fields and then the parallel save

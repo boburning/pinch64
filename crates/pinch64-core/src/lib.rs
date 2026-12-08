@@ -13,6 +13,7 @@ mod cop0;
 mod cop1;
 mod dcache;
 mod diagnostic;
+mod dp;
 mod execution;
 mod flash;
 mod icache;
@@ -35,6 +36,7 @@ pub use cartridge::{
     CARTRIDGE_ROM_MAX_BYTES, CartridgeHeader, CartridgeImage, CartridgeImageError,
 };
 pub use diagnostic::{Snapshot, TestLoadError, TestWrite, TestWriteError};
+pub use dp::{RdpCapture, RdpCommand};
 pub use execution::{Access, ExecutionExit, RunReport, RunRequest, SoftwareException, TlbFault};
 pub use m1::{AudioBatch, ControllerState, SnapshotError, VideoError, VideoFrame};
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
