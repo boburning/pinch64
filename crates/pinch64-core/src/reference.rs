@@ -1214,15 +1214,21 @@ impl Machine {
         if self.mi_repeat_active() && matches!(operation, 1 | 0x0d | 0x14 | 0x15 | 0x18 | 0x19) {
             return Err(unsupported);
         }
-        // The covered direct uncached aliases also select a D-cache index.
-        let direct_index =
-            operation == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
-        let kseg1_instruction_cache =
-            matches!(operation, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
-        if !cached && !direct_index && !kseg1_instruction_cache {
-            return Err(unsupported);
-        }
         let layout = self.rdram_map();
+        if !cached {
+            let direct_data_index =
+                operation == 1 && (address.direct_physical(true).is_some() || address.0 >> 62 == 2);
+            let kseg1_instruction_cache =
+                matches!(operation, 0 | 4 | 8 | 0x10 | 0x14) && address.kseg1_physical().is_some();
+            // The split-page guest uses both index invalidations through
+            // uncached RDRAM mappings. The operand still selects a virtual index.
+            let supported = direct_data_index
+                || kseg1_instruction_cache
+                || (matches!(operation, 0 | 1) && layout.range(physical, 4).is_some());
+            if !supported {
+                return Err(unsupported);
+            }
+        }
         match operation {
             0 => {
                 self.icache
