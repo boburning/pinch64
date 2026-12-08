@@ -1072,7 +1072,7 @@ pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, and cartridge
 SI, EEPROM or SRAM state when present. The
 fingerprint uses the kernel test field order with 4 MiB
-of RAM and tag `pinch64/cartridge-test-state/v41` plus a zero byte. It appends
+of RAM and tag `pinch64/cartridge-test-state/v42` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -1119,13 +1119,25 @@ prepared response bytes. The controller sample, wire response and DMA
 progress are represented in the cartridge SI state. Controller resets and
 accessories are outside the covered commands.
 
-An aligned uncached CPU word load can read the committed 64-byte PIF RAM
-at `0x1FC007C0–0x1FC007FF`. The PIF region
-`0x1FC00000–0x1FCFFFFF` mirrors this window using the low 11 address
-bits. The read returns the existing PIF bytes without running Joybus,
-sampling input or raising an SI interrupt. Reads before a frame is
-configured or during a pending SI transfer remain unsupported, as do
-direct CPU writes and the physical serial read latency.
+Aligned uncached CPU word accesses use PIF RAM at `0x1FC007C0–0x1FC007FF`.
+The PIF region `0x1FC00000–0x1FCFFFFF` mirrors this window using the low 11
+address bits. A direct read returns committed bytes without running Joybus,
+sampling input or raising an SI interrupt. A direct write stays pending for
+the existing two nominal SI ticks. While pending, SI_STATUS reports both
+DMA_BUSY and IO_BUSY and a second direct RAM write is ignored. Completion
+commits the word and raises the same SI interrupt as a DMA completion.
+
+The cartridge profile tracks which of the initial PIF RAM words were
+written. A complete DMA write initializes all of them. Direct reads
+before that point can see individually initialized words. A write to
+the last word can set control bit 0 to parse a complete, supported frame.
+The PIF clears the bit on completion and remembers the packet ranges.
+The subsequent RD64B can use edits that preserve those ranges and packet
+validity. The modeled RD64B stops on an edited layout until another parse.
+Reads during a pending SI transfer, DMA overlap, other control commands,
+ROM writes, and physical serial timing remain uncovered. See
+[N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
+[N64brew SI rev. 5663](https://n64brew.dev/wiki/Serial_Interface?oldid=5663).
 
 The cartridge profile selects EEPROM when the normalized homebrew header
 has `ED` at ROM offsets `0x3C–0x3D` and the high nibble at `0x3F` is 1
@@ -1153,7 +1165,11 @@ events. `cartridge_eeprom_bytes` exposes committed contents for the caller
 to keep and supply at the next launch. `cartridge_eeprom` returns the
 fixed 512-byte view when a 4-Kibit device is active. The cartridge
 fingerprint appends an SI presence byte after RI. With SI present, the
-existing diagnostic SI encoding is followed by an EEPROM presence byte.
+diagnostic SI field order is followed by the initialized-word mask (BE u16),
+a layout presence byte and, when present, five start/end byte pairs in
+channel order (`ff ff` for an absent packet). A direct-write presence byte
+precedes its deadline (BE u64), byte offset and four data bytes when pending.
+An EEPROM presence byte follows.
 An attached EEPROM appends its capacity (0 for 4 Kibits or 1 for 16 Kibits),
 the complete EEPROM bytes, a pending-write flag, and, when pending, the
 deadline (BE u64), block index (one byte) and eight bytes of latched data.

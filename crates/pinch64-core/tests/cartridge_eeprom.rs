@@ -554,3 +554,172 @@ fn direct_pif_read_during_inflight_si_write_stops_before_readback() {
     );
     assert_eq!(machine.state_digest(), before);
 }
+
+#[test]
+fn direct_pif_write_is_resumable_and_while_busy_ignores_a_second_store() {
+    // N64brew Serial Interface rev 5663 and Memory Map's SI external bus
+    // describe an asynchronous WR4B that sets both busy bits and raises SI.
+    let program = [
+        0x3c08_a480, // lui t0, $a480 (SI)
+        0x3c09_bfc0, // lui t1, $bfc0 (PIF)
+        0x3c0a_1122, // lui t2, $1122
+        0x354a_3344, // ori t2, t2, $3344
+        0x3c0b_5566, // lui t3, $5566
+        0x356b_7788, // ori t3, t3, $7788
+        0xad2a_07c0, // sw t2, PIF_RAM, snapshot while pending
+        0x8d02_0018, // lw v0, SI_STATUS, both busy bits set
+        0x8d23_07c0, // lw v1, PIF_RAM, first write now visible
+        0x8d04_0018, // lw a0, SI_STATUS, IRQ complete
+        0xad00_0018, // sw zero, SI_STATUS, acknowledge
+        0xad2a_07c4, // sw t2, PIF_RAM+4
+        0,
+        0xad2b_07c0, // sw t3, PIF_RAM
+        0xad2b_07c4, // sw t3, PIF_RAM+4, ignored when busy
+        0x8d25_07c0, // lw a1, PIF_RAM
+        0x3c0c_bfcf, // lui t4, $bfcf
+        0x358c_ffc0, // ori t4, t4, $ffc0, highest RAM mirror
+        0x8d86_0004, // lw a2, PIF_RAM+4 through the mirror
+        0x3c0d_a430, // lui t5, $a430 (MI)
+        0x8da7_0008, // lw a3, MI_INTR
+        0xad00_0018, // acknowledge SI again
+        0x8db0_0008, // lw s0, MI_INTR, clear
+    ];
+    let mut machine = Machine::load_cartridge_test_program(cartridge(&program), ENTRY).unwrap();
+    run(&mut machine, 7);
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    for candidate in [&mut machine, &mut replay] {
+        run(candidate, 16);
+        let cpu = candidate.observe_cpu();
+        assert_eq!(cpu.register(2), Some(3));
+        assert_eq!(cpu.register(3), Some(0x1122_3344));
+        assert_eq!(cpu.register(4), Some(0x1000));
+        assert_eq!(cpu.register(5), Some(0x5566_7788));
+        assert_eq!(cpu.register(6), Some(0x1122_3344));
+        assert_eq!(cpu.register(7), Some(2));
+        assert_eq!(cpu.register(16), Some(0));
+        assert_eq!(candidate.last_controller_sample(), None);
+    }
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+fn write_pif_frame(program: &mut Vec<u32>, frame: [u8; 64]) {
+    program.extend([
+        0x3c0b_bfc0, // lui t3, $bfc0 (PIF)
+        0x3c08_a480, // lui t0, $a480 (SI)
+        0x3c0a_1fc0, // lui t2, $1fc0
+        0x354a_07c0, // ori t2, t2, $07c0 (SI PIF RAM address)
+    ]);
+    for (index, bytes) in frame.as_chunks::<4>().0.iter().enumerate() {
+        let value = u32::from_be_bytes(*bytes);
+        program.extend([
+            0x3c09_0000 | (value >> 16),    // lui t1, upper
+            0x3529_0000 | (value & 0xffff), // ori t1, t1, lower
+            0xad69_07c0 + index as u32 * 4, // sw t1, word(t3)
+            0,                              // nominal WR4B completion boundary
+        ]);
+    }
+}
+
+#[test]
+fn direct_word_writes_prepare_but_only_rd64_samples_controller_input() {
+    let held = ControllerState {
+        buttons: 0x8120,
+        x: -26,
+        y: 97,
+    };
+    for control in [0, 1] {
+        // PIF-NUS rev 5759 specifies bit 0 as the parse command for any
+        // PIF RAM write. RD4B returns bytes and RD64B executes the command.
+        let mut frame = [0x55; 64];
+        frame[..8].copy_from_slice(&[1, 4, 1, 0x33, 0x44, 0x55, 0x66, 0xfe]);
+        frame[60..].copy_from_slice(&[0x72, 0xe0, 0xa1, control]);
+        let mut program = Vec::new();
+        write_pif_frame(&mut program, frame);
+        program.extend([
+            0x8d62_07c0, // lw v0, first PIF RAM word
+            0x8d63_07fc, // lw v1, last PIF RAM word
+            0xad00_0018, // sw zero, SI_STATUS, acknowledge WR4B
+        ]);
+        let staged = program.len() as u64;
+        program.extend(REPEAT_READ);
+        let mut machine = Machine::load_cartridge_test_program(cartridge(&program), ENTRY).unwrap();
+        assert!(machine.set_controller(held));
+        run(&mut machine, staged);
+        assert_eq!(machine.observe_cpu().register(2), Some(0x0104_0133));
+        assert_eq!(machine.observe_cpu().register(3), Some(0x72e0_a100));
+        assert_eq!(machine.last_controller_sample(), None);
+        if control == 1 {
+            run(&mut machine, 4);
+            frame[3..7].copy_from_slice(&[0x81, 0x20, 230, 97]);
+            frame[63] = 0;
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(REPLY), 64),
+                Some(frame.as_slice())
+            );
+            assert_eq!(
+                machine.last_controller_sample(),
+                Some(GuestTime::from_retired(staged + 2))
+            );
+        } else {
+            run(&mut machine, 2);
+            let before = machine.state_digest();
+            assert_eq!(
+                machine.run(RunRequest {
+                    instruction_budget: 1,
+                    stop_at: None,
+                    event_at: None,
+                }),
+                RunReport {
+                    exit: ExecutionExit::UnsupportedAddress {
+                        address: VirtualAddress(0xffff_ffff_a480_0004),
+                        access: Access::Store,
+                    },
+                    retired: 0,
+                }
+            );
+            assert_eq!(machine.state_digest(), before);
+        }
+    }
+}
+
+#[test]
+fn direct_edits_do_not_implicitly_replace_the_prepared_joybus_layout() {
+    let mut identify = [0; 64];
+    identify[..7].copy_from_slice(&[1, 3, 0, 0, 0, 0, 0xfe]);
+    identify[63] = 1;
+    let mut program = Vec::new();
+    write_pif_frame(&mut program, identify);
+    program.extend([
+        0x3c09_0104, // lui t1, $0104 (one transmit byte, four receive bytes)
+        0x3529_0100, // ori t1, t1, $0100 (poll, first reply byte)
+        0xad69_07c0, // sw t1, PIF_RAM
+        0,
+        0x3409_00fe, // ori t1, zero, $fe, end marker moves one byte later
+        0xad69_07c4, // sw t1, PIF_RAM+4
+        0,
+        0x8d62_07c0, // lw v0, raw changed poll header is visible
+    ]);
+    let staged = program.len() as u64;
+    program.extend(REPEAT_READ);
+    let mut machine = Machine::load_cartridge_test_program(cartridge(&program), ENTRY).unwrap();
+    run(&mut machine, staged + 2);
+    assert_eq!(machine.observe_cpu().register(2), Some(0x0104_0100));
+    let before = machine.state_digest();
+    assert_eq!(
+        machine.run(RunRequest {
+            instruction_budget: 1,
+            stop_at: None,
+            event_at: None,
+        }),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a480_0004),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+    assert_eq!(machine.last_controller_sample(), None);
+}
