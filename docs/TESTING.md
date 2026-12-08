@@ -290,6 +290,17 @@ or an IPL3 authentication error exits with status 1. The command records
 the execution prefix for the supplied image and budget. Gameplay
 qualification uses separate full-machine evidence.
 
+The native test `production_ipl3_loads_and_executes_a_big_endian_mips_elf`
+uses the pinned production IPL3 with an authored single-segment ELF.
+The ELF entry differs from both the cartridge header entry and the start
+of the segment. The test checks the loaded bytes and the guest's executed
+RAM store.
+
+```sh
+cargo test --locked -p pinch64-core --test cartridge_ipl3 \
+  production_ipl3_loads_and_executes_a_big_endian_mips_elf
+```
+
 ## Performance and automatic quality
 
 ### Development targets and release qualification

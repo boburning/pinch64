@@ -19,3 +19,18 @@ checksum. Pinch64 core owns this test fixture.
 
 Libdragon distributes this artifact under the Unlicense.
 [License text](libdragon-ipl3-LICENSE.txt)
+
+## libdragon IPL3 production image
+
+`libdragon-ipl3-prod.z64` is the unchanged 6,344-byte
+`boot/bin/ipl3_prod.z64` from the same pinned libdragon revision. Its
+Git blob is `1702dfb90f9c8c624bc8f5a36c112817b85cde2c` and SHA-256 is
+`7e4a1506edc288823d3cdbf5850a12e3a952b1d8ce0708cdda32e5a53c898c07`.
+The guest test appends an authored MIPS ELF at a 256-byte boundary after
+two empty aligned locations following the IPL3. The test builds that payload directly using the ELF32
+header and program-header fields and requires only the Pinch64 Rust toolchain.
+It runs the authenticated guest bootstrap through the production loader and
+checks the resulting loaded and executed bytes in RDRAM.
+[Upstream binary](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/bin/ipl3_prod.z64) ·
+[Loader format](https://github.com/DragonMinded/libdragon/tree/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot#using-ipl3) ·
+[Unlicense](libdragon-ipl3-LICENSE.txt)
