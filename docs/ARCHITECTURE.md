@@ -246,7 +246,7 @@ COP1 opcode dispatch with CU1 clear delivers Cause.CpU and CE=1 through
 the general vector. It follows the existing bounded EPC, BD and EXL
 contract and leaves the operands and retirement coordinate unchanged.
 The handler can enable CU1 and retry with ERET. Floating-point
-arithmetic, memory transfers and pipeline timing remain
+arithmetic and pipeline timing remain
 uncovered. See NEC VR4300 U10504EJ7V0UM00 §6.4.12 and §7.2.2 and
 the [pinned COP1 register cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs).
 
@@ -260,6 +260,16 @@ Reserved control registers remain outside the enabled COP1 profile.
 Pipeline-specific Cause.CE lookahead is outside the nominal clock.
 See NEC §6.4.16, §7.2.3–4 and the
 [pinned FCSR control cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
+
+LWC1, LDC1, SWC1 and SDC1 move raw bits through the same aligned
+big-endian access paths as integer word and doubleword operations.
+They use the transfer register view above, including low/high word
+selection and even-pair doubleword aliasing with FR clear. CU1 is
+checked before alignment, translation or bus access. A faulting load
+preserves the FPR. Store faults preserve memory. Doubleword transfers
+cover canonical RAM and use the same bounds as LD/SD. See the NEC
+VR4300 memory instruction definitions and the
+[pinned half-mode memory cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/full_vs_half_mode.rs).
 
 Big-endian LWL/LWR, LDL/LDR, SWL/SWR and SDL/SDR merge the selected byte
 lanes of canonical RAM and the register. LWL and complete LWR sign-extend
