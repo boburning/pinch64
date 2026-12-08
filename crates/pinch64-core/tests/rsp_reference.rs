@@ -1015,7 +1015,7 @@ fn vector_move_writes_one_lane_and_vnop_preserves_vector_state() {
 #[test]
 fn unqualified_cop2_encodings_preserve_vector_state_and_the_pending_slot() {
     for word in [
-        vector_op(0x0f, 0, 1, 1, 1), // VMADH
+        vector_op(0x03, 0, 1, 1, 1), // VMULQ
         0x4842_1001,                 // noncanonical CFC2
         0x48c1_1801,                 // noncanonical CTC2
         mtc2(1, 1, 0) | 1,           // noncanonical MTC2
@@ -1876,6 +1876,72 @@ fn vector_products_restore_all_accumulator_slices() {
             [0x4000, 0, 1, 0, 0, 0xffff, 0, 0x4000],
             accumulated_broadcast,
         ),
+        (
+            12,
+            0,
+            1,
+            [0xffff, 0, 0, 0, 0, 0xffff, 0xdfff, 0xffff],
+            [
+                0x4000_0000_4000,
+                0xc000_8000_3fff,
+                0x0000_4000_0000,
+                0xffff_c000_0000,
+                0xffff_bfff_0000,
+                0x3fff_0001_3fff,
+                0x0000_2000_dfff,
+                0x1000_0000_1000,
+            ],
+        ),
+        (
+            13,
+            0,
+            2,
+            [0x7fff, 0x8000, 0x4000, 0xc000, 0xbfff, 0x7fff, 0, 0x7fff],
+            [
+                0x3fff_c000_0000,
+                0xc000_4000_8000,
+                0x0000_4000_4000,
+                0xffff_c000_c000,
+                0xffff_bfff_bfff,
+                0x3fff_4000_0001,
+                0x0000_0000_2000,
+                0x1000_1000_0000,
+            ],
+        ),
+        (
+            14,
+            8,
+            2,
+            [0xffff, 0, 0x8000, 0x8000, 0x8000, 0xffff, 0, 0xffff],
+            [
+                0x3fff_c000_0000,
+                0xc000_4000_0000,
+                0x0000_3fff_8000,
+                0xffff_bfff_8000,
+                0xffff_bffe_8000,
+                0x3ffe_c001_8000,
+                0xffff_b000_0000,
+                0x0fff_e000_0000,
+            ],
+        ),
+        (
+            15,
+            0,
+            1,
+            [
+                0x8000, 0x8000, 0x7fff, 0x8000, 0x8000, 0x7fff, 0x4000, 0x7fff,
+            ],
+            [
+                0x8000_0000_0000,
+                0x8001_0000_0000,
+                0x0000_8000_0000,
+                0xffff_8000_0000,
+                0xffff_7ffe_0000,
+                0x7ffe_0002_0000,
+                0x0000_4000_0000,
+                0x2000_0000_0000,
+            ],
+        ),
     ] {
         let mut words = Vec::new();
         for (register, values) in [(1, left), (2, right)] {
@@ -1887,10 +1953,13 @@ fn vector_products_restore_all_accumulator_slices() {
             0x3401_81a5,
             0x48c1_0000, // ctc2 r1, VCO
         ]);
-        let accumulate = matches!(function, 8 | 9);
-        if matches!(function, 4..=9) {
+        let accumulate = matches!(function, 8 | 9 | 12..=15);
+        match function {
             // VMUD overwrites this prior accumulator, whereas VMAC adds to it.
-            words.push(vector_op(0, 0, 7, 1, 2));
+            4..=9 => words.push(vector_op(0, 0, 7, 1, 2)),
+            // VMUDH seeds the high product. The VMADH case wraps lane 0 at bit 47.
+            12..=15 => words.push(vector_op(7, 0, 7, 1, 2)),
+            _ => {}
         }
         words.push(vector_op(function, element, destination, 1, 2));
         // Resume MAC with a nonzero accumulator in the snapshot.

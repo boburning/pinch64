@@ -505,8 +505,12 @@ double-precision partial products. VMUDL keeps the upper half of the
 unsigned product in the low slice. VMUDM and VMUDN multiply a signed and
 an unsigned operand in opposite orders and return the middle or low
 slice respectively. VMUDH places the signed product in the high and
-middle slices and saturates the destination. These operations preserve
-the vector flags.
+middle slices and saturates the destination. VMADL, VMADM, VMADN and
+VMADH add the matching partial product to the live accumulator and wrap
+at 48 bits before destination saturation. VMADL and VMADN clamp the low
+slice to 0 or 0xffff when the signed upper 32 bits exceed the middle
+slice's range. VMADM and VMADH saturate the signed middle result. These
+operations preserve the vector flags.
 
 VCH writes the high-precision clip conditions to VCC, records sign and
 comparison flags in VCO, and records the opposite-sign sum of minus one
