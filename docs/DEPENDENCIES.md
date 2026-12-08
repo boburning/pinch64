@@ -664,6 +664,15 @@ this conversion and maps invalid rounded results to E. Guest-specific
 NaN, subnormal and long-range restrictions come from the VR4300 sources
 cited in the architecture guide.
 
+Fixed-point to floating-point conversion reuses APFloat's `Float::from_i128_r`
+with the selected single or double precision and FCSR rounding mode.
+The helper matched raw result bits and Inexact status from the pinned
+SoftFloat build on all 392 numeric cases. They cover signed word and
+long inputs, ties at 2^24 and 2^53, and both sides of the 2^55 cutoff.
+The VR4300 word extraction, signed long source range, and exception
+behavior remain guest policy. The comparison includes full-width
+integer inputs the guest rejects before calling APFloat.
+
 ### IPL2 bootcode checksum
 
 The cartridge inspection path adapts the MIT-licensed

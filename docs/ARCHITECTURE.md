@@ -310,6 +310,16 @@ produces the positive default NaN (`7fbfffff` or
 instructions replace Cause and retain FCSR.C. See NEC ABS.fmt/NEG.fmt
 and the [pinned sign-operation cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
 
+CVT.S.W/L and CVT.D.W/L convert signed word or long operands with
+FCSR.RM. A long source is a sign-extended 56-bit integer in the interval
+[−2^55, +2^55). Outside that interval the operation takes E. An in-range
+result can round to +2^55. An inexact conversion raises Inexact, and an
+enabled exception preserves the full destination. Word inputs use only
+the low 32 bits and single outputs clear the high word. In FR-clear mode
+the source uses its even alias and the destination uses its exact raw
+register. See NEC CVT.S.fmt/CVT.D.fmt and the
+[pinned CvtS/CvtD vectors](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop1/mod.rs).
+
 ADD, SUB, MUL and DIV in both precisions use the guest rounding bits
 and the same FPR operand classification, FCSR causes and precise FPE
 path as the other computations. For FR clear, fs uses its even alias and ft and fd
