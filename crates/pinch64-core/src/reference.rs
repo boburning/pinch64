@@ -1054,7 +1054,7 @@ impl Machine {
         } else {
             fall_through
         };
-        let slot = self.delay_slot(resume_pc, unsupported)?;
+        let slot = self.delay_slot(resume_pc, !likely, unsupported)?;
         if likely && !taken {
             Ok(InstructionFlow::Redirect(VirtualAddress(fall_through)))
         } else {
@@ -1079,7 +1079,7 @@ impl Machine {
                 InstructionFlow::Sequential,
             )
         } else {
-            let slot = self.delay_slot(target.0, unsupported)?;
+            let slot = self.delay_slot(target.0, false, unsupported)?;
             (
                 self.cpu.pc.0.wrapping_add(8),
                 InstructionFlow::Delayed(slot),
@@ -1094,9 +1094,14 @@ impl Machine {
     fn delay_slot(
         &self,
         resume_pc: u64,
+        allow_sequential_chain: bool,
         unsupported: ExecutionExit,
     ) -> Result<DelaySlot, ExecutionExit> {
-        if self.cpu.delay_slot.is_some() {
+        if let Some(prior) = self.cpu.delay_slot
+            && (!allow_sequential_chain
+                || self.cop0.is_none()
+                || prior.resume_pc.0 != self.cpu.pc.0.wrapping_add(4))
+        {
             return Err(unsupported);
         }
         Ok(DelaySlot {
