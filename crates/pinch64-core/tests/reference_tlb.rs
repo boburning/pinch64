@@ -196,7 +196,21 @@ fn translation_checks_asid_and_page_permissions_before_bus_access() {
             Access::Store,
             Some(TlbFault::Modification),
         ),
-        (0xde, 0x31, 0x8ca2_0000, Access::Load, None), // C=3 cached
+        (
+            0xdc,
+            0x31,
+            0xbcb5_0000,
+            Access::Load,
+            Some(TlbFault::Invalid),
+        ), // CACHE on an invalid page
+        (
+            0xda,
+            0x31,
+            0xaca0_0000,
+            Access::Store,
+            Some(TlbFault::Modification),
+        ), // cached read-only
+        (0x11e, 0x31, 0x8ca2_0000, Access::Load, None), // Cached PFN 4 beyond RAM
     ] {
         let mut program = Vec::new();
         write_pair(&mut program, 31, 0, 0x0040_2031, 0x96, lo1);
@@ -441,4 +455,104 @@ fn random_write_uses_the_slot_above_wired_entries_and_the_indexed_install_masks(
     ] {
         assert_eq!(cpu.register(register), Some(value), "GPR {register}");
     }
+}
+
+#[test]
+fn mapped_aliases_keep_separate_dirty_lines_and_write_back_to_the_shared_physical_page() {
+    // Pinned nemu64-test CacheLineIndexPtagConflict maps two 4 KiB
+    // pages to one physical page. VA bit 12 selects distinct D-cache lines.
+    for (lo0, lo1) in [(0xde, 0xde), (0xc6, 0xfe)] {
+        let mut program = Vec::new();
+        write_pair(&mut program, 0, 0, 0x0040_2031, lo0, lo1);
+        program.extend([
+            0x3c05_0040, // lui a1, $0040
+            0x34a5_2000, // ori a1, a1, $2000 (first alias)
+            0x3c09_a000, // lui t1, $a000
+            0x3529_3000, // ori t1, t1, $3000 (backing physical page)
+            0x8ca2_0000, // lw v0, 0(a1)
+            0x8ca3_1000, // lw v1, $1000(a1)
+            0x3406_1234, // ori a2, zero, $1234
+            0xaca6_0000, // sw a2, 0(a1)
+            0x3407_5678, // ori a3, zero, $5678
+            0xaca7_1000, // sw a3, $1000(a1)
+        ]);
+        let first = program.len();
+        program.extend([
+            0xbcb5_0000, // cache Hit_Write_Back_Invalidate_D, 0(a1)
+            0x8d26_0000, // lw a2, 0(t1)
+            0xbcb5_1000, // cache Hit_Write_Back_Invalidate_D, $1000(a1)
+            0x8d27_0000, // lw a3, 0(t1)
+        ]);
+        let mut machine = load(&program, &[]);
+        assert_eq!(
+            run(&mut machine, None, first as u64).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        assert_eq!(
+            machine.observe_cpu().register(2),
+            Some(0xffff_ffff_8142_5364)
+        );
+        assert_eq!(
+            machine.observe_cpu().register(3),
+            Some(0xffff_ffff_8142_5364)
+        );
+        assert_eq!(
+            machine.observe_word(PhysicalAddress(0x3000)),
+            Some(0x8142_5364)
+        );
+        let snapshot = machine.snapshot();
+        let saved = machine.state_digest();
+        for _ in 0..2 {
+            assert_eq!(
+                run(&mut machine, None, 4).exit,
+                ExecutionExit::BudgetExhausted
+            );
+            assert_eq!(machine.observe_cpu().register(6), Some(0x1234));
+            assert_eq!(machine.observe_cpu().register(7), Some(0x5678));
+            assert_eq!(machine.observe_word(PhysicalAddress(0x3000)), Some(0x5678));
+            machine = Machine::new(VirtualAddress(0));
+            machine.restore(&snapshot);
+            assert_eq!(machine.state_digest(), saved);
+        }
+    }
+}
+
+#[test]
+fn mapped_instruction_cache_keeps_an_uncached_patch_invisible_until_hit_invalidate() {
+    let mut program = Vec::new();
+    write_pair(&mut program, 0, 0, 0x0040_2031, 0x9e, 0xd6);
+    program.extend([
+        0x3c05_0040, // lui a1, $0040
+        0x34a5_2000, // ori a1, a1, $2000 (mapped stub)
+        0x3c09_a000, // lui t1, $a000
+        0x3529_2000, // ori t1, t1, $2000 (uncached alias)
+        0x00a0_f809, // jalr a1
+        0,
+        0x0040_1825, // or v1, v0, zero
+        0x3c0a_3402, // lui t2, $3402
+        0x354a_2222, // ori t2, t2, $2222
+        0xad2a_0000, // sw t2, 0(t1)
+        0x00a0_f809, // jalr a1
+        0,
+        0x0040_3025, // or a2, v0, zero
+        0xbcb0_0000, // cache Hit_Invalidate_I, 0(a1)
+        0x00a0_f809, // jalr a1
+        0,
+    ]);
+    let mut machine = load(&program, &[0x3402_1111, 0x03e0_0008, 0]);
+    let budget = (program.len() + 9) as u64;
+    assert_eq!(
+        run(&mut machine, None, budget),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: budget
+        }
+    );
+    assert_eq!(machine.observe_cpu().register(3), Some(0x1111));
+    assert_eq!(machine.observe_cpu().register(6), Some(0x1111));
+    assert_eq!(machine.observe_cpu().register(2), Some(0x2222));
+    assert_eq!(
+        machine.observe_word(PhysicalAddress(0x2000)),
+        Some(0x3402_2222)
+    );
 }

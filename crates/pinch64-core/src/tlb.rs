@@ -14,8 +14,13 @@ const GLOBAL: u32 = 1;
 const VALID: u32 = 2;
 const DIRTY: u32 = 4;
 
+pub(crate) struct TranslatedAddress {
+    pub(crate) physical: PhysicalAddress,
+    pub(crate) cached: bool,
+}
+
 pub(crate) enum Translation {
-    Mapped(PhysicalAddress),
+    Mapped(TranslatedAddress),
     Fault(TlbFault),
     Uncovered,
 }
@@ -202,14 +207,13 @@ impl Tlb {
         if access == Access::Store && lo & DIRTY == 0 {
             return Translation::Fault(TlbFault::Modification);
         }
-        if (lo >> 3) & 7 != 2 {
-            return Translation::Uncovered;
-        }
         let offset_mask = page_size - 1;
         let physical_base = ((lo >> 6) << 12) & !offset_mask;
-        Translation::Mapped(PhysicalAddress(
-            physical_base | (virtual_word & offset_mask),
-        ))
+        Translation::Mapped(TranslatedAddress {
+            physical: PhysicalAddress(physical_base | (virtual_word & offset_mask)),
+            // NEC Table 5-6: C=2 bypasses the cache.
+            cached: (lo >> 3) & 7 != 2,
+        })
     }
 
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
