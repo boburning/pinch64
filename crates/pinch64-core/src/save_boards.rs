@@ -68,7 +68,7 @@ const BOARDS: [([u8; 3], SaveConfiguration); 176] = [
 ];
 
 /// The save chip of the retail board with this header ID, region code
-/// (0x3e) and revision (0x3f), or `None` for boards without one.
+/// (0x3e) and revision (0x3f), or `None` for unknown IDs and boards without one.
 pub(crate) fn retail_save(id: [u8; 3], region: u8, revision: u8) -> Option<SaveConfiguration> {
     let japan = region == b'J';
     match &id {

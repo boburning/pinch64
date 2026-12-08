@@ -144,8 +144,9 @@ impl CartridgeImage {
             };
         }
 
-        let [id @ .., region] = self.header().game_code;
-        crate::save_boards::retail_save(id, region, self.bytes[0x3f])
+        let header = self.header();
+        let [id @ .., region] = header.game_code;
+        crate::save_boards::retail_save(id, region, header.version)
     }
 
     /// The six-byte checksum IPL2 computes over the canonical IPL3 bootcode

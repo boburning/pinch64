@@ -1615,8 +1615,8 @@ page data. [Pinned ares](https://github.com/ares-emulator/ares/blob/99a40a486770
 corroborates the selected ID, bit-clearing buffer and status fields while
 applying array changes at issue. The reference publishes on completion.
 PIO addresses outside the covered modes, DMA bursts that wrap within a
-flash burst region, other chip variants, retail board selection and physical
-PI I/O timing remain open.
+flash burst region, other chip variants such as the Macronix IDs on some retail
+boards, and physical PI I/O timing remain open.
 
 In the cartridge profile, uncached byte and halfword accesses to supported
 MI, AI, PI, RI and SI register words use the on-chip RCP lane rules. A
@@ -1969,7 +1969,8 @@ has `ED` at ROM offsets `0x3C–0x3D` and the high nibble at `0x3F` is 1
 for 4 Kibits or 2 for 16 Kibits. This applies to direct entry and the
 authenticated NTSC/PAL IPL3 handoffs in any supported byte order. New
 storage begins with 512 or 2,048 bytes of `ff`. Unrecognized save declarations
-and ordinary headers keep the generic cartridge path. The explicit
+and ordinary headers without a recognized retail ID (below) keep the generic
+cartridge path. The explicit
 `load_cartridge_test_program_with_eeprom` and
 `load_cartridge_test_program_with_eeprom_16k` entries take caller-owned
 bytes for the respective devices and take precedence over a different
@@ -1982,8 +1983,9 @@ retail board table in `save_boards.rs`. Kirby 64 uses its region and
 revision, and five other IDs use the Japanese region code, as in the source.
 Unknown IDs keep the generic path with no save chip.
 The facts come from [pinned ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749)
-under its ISC notice. Every listed FlashRAM board uses the one modeled
-Matsushita device. The header record selects hardware. The cold path still
+under its ISC notice. Pinch64 attaches its one modeled Matsushita device
+(`0032:00f1`) to every listed FlashRAM board. ares records Macronix
+MX29L1100 for some of them, which is not modeled. The header record selects hardware. The cold path still
 authenticates IPL3 and preserves the whole image identity. The guest SI
 probe uses the redistributable IPL3 fixture with the identifying header
 fields of North American Super Mario 64.

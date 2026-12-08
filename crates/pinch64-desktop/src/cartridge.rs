@@ -169,7 +169,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         && session.save().is_none()
     {
         eprintln!(
-            "{} declares no save board; {} is not used",
+            "{} has no recognized save board; {} is not used",
             options.program.display(),
             path.display()
         );
