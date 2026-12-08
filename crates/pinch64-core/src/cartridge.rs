@@ -10,24 +10,24 @@ const HEADER_AND_IPL3_BYTES: usize = 0x1000;
 pub(crate) const EEPROM_4K_BYTES: usize = 512;
 pub(crate) const EEPROM_16K_BYTES: usize = 2048;
 pub(crate) const SRAM_BYTES: usize = 32 * 1024;
+pub(crate) const BANKED_SRAM_BYTES: usize = 3 * SRAM_BYTES;
 
 #[derive(Clone)]
 pub(crate) enum ParallelSave {
-    Sram(Box<[u8; SRAM_BYTES]>),
+    Sram(Box<[u8]>),
     Flash(Box<crate::flash::Flash>),
 }
 
 pub(crate) enum DeclaredSave {
     Eeprom(usize),
-    Sram,
+    Sram(usize),
     Flash,
 }
 
 impl DeclaredSave {
     pub(crate) fn byte_count(&self) -> usize {
         match *self {
-            Self::Eeprom(bytes) => bytes,
-            Self::Sram => SRAM_BYTES,
+            Self::Eeprom(bytes) | Self::Sram(bytes) => bytes,
             Self::Flash => crate::flash::FLASH_BYTES,
         }
     }
@@ -129,7 +129,8 @@ impl CartridgeImage {
         match self.bytes[0x3f] >> 4 {
             1 => Some(DeclaredSave::Eeprom(EEPROM_4K_BYTES)),
             2 => Some(DeclaredSave::Eeprom(EEPROM_16K_BYTES)),
-            3 => Some(DeclaredSave::Sram),
+            3 => Some(DeclaredSave::Sram(SRAM_BYTES)),
+            4 => Some(DeclaredSave::Sram(BANKED_SRAM_BYTES)),
             5 => Some(DeclaredSave::Flash),
             _ => None,
         }

@@ -285,21 +285,20 @@ mod tests {
 
     #[test]
     fn cold_save_import_rejects_undeclared_or_wrong_size_saves_and_authenticates_ipl3() {
-        for code in [0, 4] {
+        for code in [0, 6] {
             let image = CartridgeImage::from_bytes(save_fixture(code)).unwrap();
             assert!(matches!(
                 Machine::start_cartridge_ipl3_with_save(image, vec![0; 512].into_boxed_slice()),
                 Err(Ipl3BootError::SaveNotDeclared)
             ));
         }
-        let image = CartridgeImage::from_bytes(save_fixture(2)).unwrap();
-        assert!(matches!(
-            Machine::start_cartridge_ipl3_with_save(image, vec![0; 512].into_boxed_slice()),
-            Err(Ipl3BootError::SaveSizeMismatch {
-                expected: 2048,
-                actual: 512
-            })
-        ));
+        for (code, capacity) in [(2, 2048), (4, 96 * 1024)] {
+            let image = CartridgeImage::from_bytes(save_fixture(code)).unwrap();
+            assert!(matches!(
+                Machine::start_cartridge_ipl3_with_save(image, vec![0; 512].into_boxed_slice()),
+                Err(Ipl3BootError::SaveSizeMismatch { expected, actual: 512 }) if expected == capacity
+            ));
+        }
 
         let mut rom = save_fixture(1);
         rom[0x40] ^= 1;

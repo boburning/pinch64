@@ -778,7 +778,8 @@ and [pinned ares region mapping](https://github.com/ares-emulator/ares/blob/99a4
 `start_cartridge_ipl3_with_save` uses the same region and authentication
 path. After authentication, it accepts raw committed bytes for a supported
 save type declared by the normalized `ED` header. The exact capacities are
-512 bytes and 2 KiB for EEPROM, 32 KiB for SRAM and 128 KiB for FlashRAM.
+512 bytes and 2 KiB for EEPROM, 32 KiB or 96 KiB for SRAM and 128 KiB
+for FlashRAM.
 Wrong sizes and declarations without a supported device fail before a
 machine starts. ROM normalization does not reorder save bytes. The same
 committed-byte accessors used by the direct-test profile let a caller export
@@ -1077,12 +1078,22 @@ committed buffers and prevents later buffers from committing.
 Idle PI_RD_LEN reads `0x7f`, and reverse DMA advances both address
 cursors as in the pinned Mupen64Plus comparator. The pinned ares model
 retains its reverse starting cursors and handles odd lengths differently.
-`cartridge_sram` exposes committed bytes for restart. Direct CPU bus
-accesses and SRAM banking or aliasing remain outside this profile. See
+`cartridge_sram` exposes committed bytes for the 32 KiB board. Direct CPU
+bus accesses and additional aliases remain outside this profile. See
 the [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763),
 [libdragon DMA directions](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/dma.c),
 [ares SRAM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp),
 and [Mupen64Plus PI](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/rcp/pi/pi_controller.c).
+
+The `ED` save nibble 4 selects 96 KiB of SRAM in three 32 KiB banks. The
+bank windows begin at physical `0x08000000`, `0x08040000` and `0x08080000`.
+Both Domain 2 DMA directions use the same alignment, buffer deadlines and
+completion IRQ as the single-window board. The entire request must fit the
+selected bank, including requests near the holes between windows.
+`cartridge_sram_bytes` exposes committed storage in ascending bank order
+for either SRAM device. The cold save import uses the same order. See
+[the pinned ares bank mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp#L20)
+and the [pinned SummerCart64 address decoder](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/fw/rtl/n64/n64_pi.sv#L211).
 
 The normalized homebrew `ED` header with save nibble 5 selects a blank
 1-Mibit FlashRAM in the direct and authenticated cold IPL3 profiles. The
@@ -1182,8 +1193,9 @@ The shared broadcast Delay follows as a big-endian u32, with zero
 representing the initial unprogrammed phase. The cartridge fingerprint
 appends the SI, EEPROM and Controller Pak fields described below, followed
 by the cartridge AI fields and then the parallel save
-board type (0 absent, 1 SRAM, 2 FlashRAM). SRAM appends all 32 KiB in guest
-address order. FlashRAM appends all committed 128 KiB, the page buffer,
+board type (0 absent, 1 single-window SRAM, 2 FlashRAM, 3 banked SRAM).
+The two SRAM types append all 32 KiB or 96 KiB, respectively, in ascending
+window/address order. FlashRAM appends all committed 128 KiB, the page buffer,
 mode, status, encoded erase setup and a pending flag. An erase setup is
 0 when absent, 1 for the chip or 2 plus the sector number. Pending state
 appends the deadline (BE u64) and an operation byte. Operation 0 appends
