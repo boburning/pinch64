@@ -26,6 +26,7 @@ pub(crate) struct Rsp {
     vector: VectorUnit,
     halted: bool,
     broke: bool,
+    signals: u8,
     semaphore: bool,
 }
 
@@ -39,6 +40,7 @@ impl Default for Rsp {
             vector: VectorUnit::default(),
             halted: true,
             broke: false,
+            signals: 0,
             semaphore: false,
         }
     }
@@ -46,6 +48,8 @@ impl Default for Rsp {
 
 impl Rsp {
     const PC_MASK: u16 = 0x0ffc;
+    // Eight clear/set pairs in SP_STATUS writes, starting with signal 0.
+    const SIGNAL_COMMANDS: u32 = 0xffff << 9;
     const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
     const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
     const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
@@ -60,8 +64,19 @@ impl Rsp {
         self.halted && self.memory.write_word(address, value)
     }
 
-    fn status(&self) -> u8 {
-        u8::from(self.halted) | u8::from(self.broke) << 1
+    fn status(&self) -> u16 {
+        u16::from(self.halted) | (u16::from(self.broke) << 1) | (u16::from(self.signals) << 7)
+    }
+
+    fn write_signals(&mut self, commands: u32) {
+        for signal in 0..8 {
+            let pair = (commands >> (9 + 2 * signal)) & 3;
+            match pair {
+                1 => self.signals &= !(1 << signal),
+                2 => self.signals |= 1 << signal,
+                _ => {}
+            }
+        }
     }
 
     fn read_semaphore(&mut self) -> u32 {
@@ -79,7 +94,7 @@ impl Rsp {
 
     pub(crate) fn write_reg(&mut self, address: PhysicalAddress, value: u32) -> bool {
         match address {
-            Self::SP_STATUS if value & !7 == 0 => {
+            Self::SP_STATUS if value & !(Self::SIGNAL_COMMANDS | 7) == 0 => {
                 match value & 3 {
                     1 => self.halted = false,
                     2 => self.halted = true,
@@ -88,6 +103,7 @@ impl Rsp {
                 if value & 4 != 0 {
                     self.broke = false;
                 }
+                self.write_signals(value);
             }
             Self::SP_SEMAPHORE => self.semaphore = false,
             Self::SP_PC if self.halted => {
@@ -188,12 +204,14 @@ impl Rsp {
             0x0d => self.write_register(rt, left | immediate),
             0x0e => self.write_register(rt, left ^ immediate),
             0x0f if rs == 0 => self.write_register(rt, immediate << 16),
-            0x10 if word & 0xffff == 7 << 11 => match rs {
-                0 => {
+            0x10 if word & 0x7ff == 0 => match ((word >> 11) & 31, rs) {
+                (4, 0) => self.write_register(rt, u32::from(self.status())),
+                (4, 4) if right & !Self::SIGNAL_COMMANDS == 0 => self.write_signals(right),
+                (7, 0) => {
                     let value = self.read_semaphore();
                     self.write_register(rt, value);
                 }
-                4 => self.semaphore = false,
+                (7, 4) => self.semaphore = false,
                 _ => return Err(unsupported),
             },
             0x12 if rs & 16 != 0 => {
@@ -315,7 +333,8 @@ impl Rsp {
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {
         hash.update(self.memory.bytes());
         hash.update(self.pc.to_be_bytes());
-        hash.update([self.status(), u8::from(self.semaphore)]);
+        hash.update(self.status().to_be_bytes());
+        hash.update([u8::from(self.semaphore)]);
         for value in self.registers {
             hash.update(value.to_be_bytes());
         }

@@ -389,8 +389,11 @@ access requires a halted RSP in this profile. Simultaneous access and
 additional CPU access widths remain outside the covered behavior.
 
 The RSP starts halted. CPU word accesses to SP_PC and SP_STATUS
-cover PC replacement while halted and the set/clear HALT and clear BROKE
-controls. CPU code can upload words to IMEM, select a start PC and release
+cover PC replacement while halted, set/clear HALT, clear BROKE, and the
+eight signal flags. The RSP reads the same status through MFC0 and can
+write signal commands through MTC0. A paired set and clear leaves its
+signal unchanged. RSP writes that request other status commands
+remain unsupported. CPU code can upload words to IMEM, select a start PC and release
 HALT. The direct test driver advances the RSP with its own retirement
 budget. This does not advance the VR4300 retirement position or define
 interprocessor clock scheduling. BREAK latches HALT and BROKE. Instructions
@@ -479,15 +482,16 @@ See [MI register definitions](https://n64brew.dev/wiki/MIPS_Interface?oldid=5753
 and the [physical memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
 
 The in-memory snapshot shares immutable ROM and copies the PI fields, mutable
-SP local memory, scalar and vector state, the SP semaphore, and any pending
-branch. The fingerprint uses the kernel test field order with 4 MiB of RAM and
-tag `pinch64/cartridge-test-state/v17` plus a zero byte. It appends the
-canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and IMEM
-in guest byte order, RSP PC (BE u16), SP_STATUS and semaphore (one byte each),
-the 32 scalar registers (BE u32s), a one-byte pending-slot flag and, if pending,
-the BE u16 slot resume PC. The 32 vector registers and the high, middle and low
-accumulator slices follow, each as sixteen bytes in guest lane order, followed by
-VCO and VCC (BE u16 each).
+SP local memory, scalar and vector state, SP status and semaphore, and any
+pending branch. The fingerprint uses the kernel test field order with 4 MiB
+of RAM and tag `pinch64/cartridge-test-state/v18` plus a zero byte. It appends
+the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
+IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
+semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
+one-byte pending-slot flag and, if pending, the BE u16 slot resume PC.
+The 32 vector registers and the high, middle and low accumulator slices
+follow, each as sixteen bytes in guest lane order, then VCO and VCC (BE u16
+each).
 It appends the eight PI values as individual bytes in
 ascending register address order.
 
