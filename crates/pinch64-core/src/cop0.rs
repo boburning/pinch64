@@ -513,8 +513,10 @@ mod timer_tests {
     fn next_timer_tick_matches_stepping() {
         for now in [0, 1, 2, 3, 1_000, 1_001, u64::from(u32::MAX) * 2 - 3] {
             for count_offset in [0, 1, 0x8000_0000, u32::MAX, u32::MAX - 7] {
-                let mut cop0 = Cop0::default();
-                cop0.count_offset = count_offset;
+                let mut cop0 = Cop0 {
+                    count_offset,
+                    ..Cop0::default()
+                };
                 let count = cop0.count(GuestTime::from_retired(now));
                 // At, just after, ahead of and just behind the current Count.
                 for delta in [0u32, 1, 2, 3, 40, u32::MAX] {
