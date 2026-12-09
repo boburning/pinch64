@@ -39,6 +39,23 @@ compatibility and catalogs remain later work. The [delivery map](ENHANCEMENTS.md
 retains existing input, state, rewind, replay and libretro ownership. This is
 approved planning; each capability still needs its own implementation evidence.
 
+## Production artwork — December 9, 2026
+
+Extend [M6-19 / #419](https://github.com/boburning/pinch64/issues/419) with the
+[production artwork plan](ARTWORK.md). Begin with local images, explicit roles,
+verified identity mappings and a small qualified libretro baseline/cache.
+SteamGridDB is the preferred richer-art candidate once a supported access model
+is established. Authenticated imports and additional providers follow evidenced
+gaps; independent catalog corrections follow a useful first integration.
+
+Keep matching, acquisition and cache policy in shared Rust host services; QML
+consumes local results. Preserve explicit overrides, offline cached art and
+account-free direct Open. Catalog/artwork records cannot govern progress,
+effective content or compatibility. The first pilot needs no always-on proxy,
+paid capacity or whole-catalog mirror. Provider access and asset rights remain
+qualification work. This stages optional M6 delivery without changing beta gates
+or coupling the existing library, patch and capture slices.
+
 ## December 2026 baseline
 
 Implementation was audited on [`7a20757`](https://github.com/boburning/pinch64/tree/7a20757f34ad2c96cac0a74524d89678bd71af70).
@@ -110,7 +127,8 @@ path. The beta can ship without a library, converters for other emulators,
 achievements, a replay editor, new graphics modes or an online service.
 
 **First mature release.** After beta, prioritize switcher migration (M6-18),
-local content discovery and verified patches (the initial M6-19 slices), and
+local content discovery, its small artwork pilot and verified patches (the
+independent initial M6-19 slices), and
 accessible controller/keyboard recovery (M6-23). Promote launch contracts and
 one measured integration (M6-24) when built packages and user demand justify it.
 Use the existing M5-02 data to publish a readable, offline-capable view before
@@ -127,7 +145,7 @@ host and distribution evidence for their actual use.
 | Opportunity | Existing coverage and decision | First deliverable, cost and evidence |
 | --- | --- | --- |
 | A. Migration | M4-03 already owns persistence and restore. Adopt reversible software save interchange in M6-18. Physical adapters stay in M6-12. | Qualify a short list of exact source versions and medium types. Conversion is cheap compared with maintaining format fixtures and recovery behavior. Test both directions where lossless, conflict handling and cold game reload. |
-| B. Library | M4-01 owns raw identity and hardware detection. Adopt an optional local index in M6-19. | Recents, favorites, location repair, known revision and hardware hints, and direct open every time. Start with user folders and rebuildable index data. A bounded ZIP pilot must earn its complexity. Add collections/play history only when the basic model and privacy controls hold. |
+| B. Library | M4-01 owns raw identity and hardware detection. Adopt an optional local index and staged artwork in M6-19. | Recents, favorites, location repair, known revision and hardware hints, and direct open every time. Start with user folders, rebuildable indexes and the [local-art/libretro pilot](ARTWORK.md#delivery-sequence-and-ownership). Richer provider data follows qualified access and demonstrated value. A bounded ZIP pilot must earn its complexity. Add collections/play history only when the basic model and privacy controls hold. |
 | C. Mods | D21 separates guest changes and hints. M6-19 owns verified patch preparation; D28 plans scoped game enhancements/cheats in M6-25 and texture-pack pilots in M6-20. | Exact base, ordered content recipe and derived identity. Qualify activation/removal, baseline recovery and state/replay/peer compatibility for the actual modification. Keep display-only preferences distinct from changed content. [Feature scope](ENHANCEMENTS.md) |
 | D. AV | D07–D09, D22 and M3/M4 cover correctness, clocks, runtime limits and performance. Adopt predictable presentation and device recovery within existing scope. Stage richer output in M6-20. | Start from a measured native/filtered baseline with correct display geometry. Consider capture stage, aspect options, platform presentation and display simulation independently. Native memory effects, stable cadence, latency and first-use cost control acceptance. |
 | E. Deterministic tools | M1/M2 diagnostics, M4-07 restore experiment and multiplayer share engine state. Adopt a versioned, opt-in input movie and verifier in M6-21 after shared checkpoints qualify. | Portable-within-scope start identity, all guest input events, first divergence, isolated effects and explicit build/compatibility scope. Add frame advance and overlays before editor, scripting or hardware replay. Treat community acceptance separately. |
@@ -160,8 +178,8 @@ they own the choice, without making technical setup a prerequisite.
 | M2/M3 | **Strengthen** shared machine behavior and exact compatibility evidence. **Investigate** dependency-aware GPU visibility, scanout deduplication, vector execution and resource reuse only on matched workloads. Use existing E01–E16 and package owners where applicable. Device/driver capabilities and qualified renderer transitions feed D22. |
 | M4 | **Adopt** the effective settings, bounded startup recovery and progress guarantees in the [architecture](ARCHITECTURE.md#automatic-player-decisions). **Strengthen** input defaults, clock/device recovery and the clean standalone journey. Establish a tested route to recover ordinary progress. Qualify continuation at its snapshot boundary. Startup-only Auto remains valid. Android adds its own device evidence later, and libretro keeps frontend authority. |
 | M5 | **Strengthen** exact applicability, recovery and recommendation evidence under existing compatibility, comparison, sustained performance and release owners. Use the [qualification protocol](TESTING.md#automatic-behavior-qualification) for measurable scoped claims. |
-| M6 | **Adopt** migration and optional local discovery within their staged packages. **Plan** D28's scoped visual and game-enhancement delivery; evaluate advanced presentation independently. **Investigate** launcher interoperability and accessible alternatives after the relevant base workflows. Multiplayer stays gated by deterministic continuation and confirmed persistence, with optional assisted connections after LAN/direct. |
-| Outside baseline | **Defer** extra renderer/driver distribution, VRR certification, extensive catalog/artwork, broad enhancement/cheat catalogs and hardware-specific enhancements until their scoped pilots demonstrate value. **Reject** a competing governor, silent guest changes, unvalidated executable imports, automatic save reassignment, mandatory accounts or feeds, and public network exposure by default. |
+| M6 | **Adopt** migration, optional local discovery and staged artwork within their existing packages. **Plan** D28's scoped visual and game-enhancement delivery; evaluate advanced presentation independently. **Investigate** launcher interoperability and accessible alternatives after the relevant base workflows. Multiplayer stays gated by deterministic continuation and confirmed persistence, with optional assisted connections after LAN/direct. |
+| Outside baseline | **Defer** extra renderer/driver distribution, VRR certification, extensive catalog/artwork aggregation beyond M6-19's qualified slices, broad enhancement/cheat catalogs and hardware-specific enhancements until their scoped pilots demonstrate value. **Reject** a competing governor, silent guest changes, unvalidated executable imports, automatic save reassignment, mandatory accounts or feeds, and public network exposure by default. |
 
 The [Joey64 audit](JOEY64_RESEARCH.md) maps behaviors, evidence gaps and
 historical failure cases to existing owners. The beta still follows the
@@ -173,7 +191,7 @@ declared PC desktop/libretro path and the existing milestone scope.
 | --- | --- | --- |
 | Unsupported | Cross-emulator snapshots and universal emulator format detection | Internal guest and host representations have distinct semantics. Preserve ordinary save interchange and scoped Pinch64 checkpoint compatibility. Consider a specific portable artifact only when both formats publish a meaningful continuation contract and independent evidence exists. |
 | Unsupported | ROM/BIOS, mod, save or screenshot hosting and a mandatory account, telemetry or cloud sync | Local imports, ordinary user backups, existing distribution sites and deliberate sharing serve these workflows. Any change to the privacy or cost promise needs its own product decision. |
-| Defer | 7z/solid archives, remote library/art scraping, automatic cross-device conflict merging | ZIP and raw-open evidence must establish a real gap. Require bounded selection/extraction and verified data/art rights. Binary save conflicts preserve both copies; a supported format-specific merge would need independent semantic evidence. |
+| Defer | 7z/solid archives, general remote-library/HTML art scraping and bulk artwork mirrors, automatic cross-device conflict merging | M6-19's [supported-source artwork pilot](ARTWORK.md) is planned separately. Broader acquisition needs demonstrated value and qualified access/distribution rights. ZIP and raw-open evidence must establish a real archive gap. Binary save conflicts preserve both copies; a supported format-specific merge would need independent semantic evidence. |
 | Defer | Automatic patch stacking, IPS/UPS/xdelta, broad texture-pack compatibility and native mod ABI | M6-19's exact-base pilot and M6-20's scoped pack workflow come first. Each added format/pack needs demand, bounded parsing and provenance. M6-25 owns scoped enhancement/cheat delivery; broad catalogs remain deferred. Native-port plugins belong to the separate runtime discussion. |
 | Evaluate later | HDR, VRR certification, encoder/streaming suite and interpolation | M6-20 qualifies native cadence, display recovery and capture first; prefer existing capture tools. Evaluate advanced presentation by visual, latency and guest-behavior evidence. Scoped game-specific widescreen/FPS pilots are planned in M6-25, separate from interpolation. |
 | Defer | Universal movies, cross-version deterministic guarantees, arbitrary remote scripting, TAS editor and hardware playback | Confirm deterministic observation and restore, establish a small movie scope and validate input-poll correspondence on actual hardware. Revisit after verified community use and agreed integrity rules. |

@@ -198,6 +198,15 @@ expansion with independent acceptance. Use the [product roadmap](PRODUCT_ROADMAP
 for delivery choices and the conditions for reconsidering deferred features.
 No optional dependency or new platform is required for the first beta.
 
+The December 9, 2026 [production artwork direction](ARTWORK.md) extends M6-19
+within this boundary. Start with local images and a qualified libretro pilot;
+prefer SteamGridDB for later richer art and add other sources only for measured
+gaps. Keep provider mappings, cache and explicit selections in Rust host
+services, with QML consuming local results. Source access and distribution
+rights must qualify; neither confidential client credentials nor a mandatory
+hosted proxy belongs in the baseline. Library, artwork and patch slices remain
+independent, with no change to effective content or save ownership.
+
 ## D27 delivery boundaries
 
 Use the [automatic player decisions contract](ARCHITECTURE.md#automatic-player-decisions)
