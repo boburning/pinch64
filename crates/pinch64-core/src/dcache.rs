@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::{PhysicalAddress, VirtualAddress, ri::RdramMap};
+use crate::{PhysicalAddress, VirtualAddress, hidden_rdram::Rdram, ri::RdramMap};
 use sha2::{Digest, Sha256};
 
 pub(crate) const LINE_BYTES: usize = 16;
@@ -28,13 +28,14 @@ impl DataLine {
     /// Write a dirty line to its backing chip. A successful result reports
     /// whether a chip-bus write went unanswered. A tag outside the modeled
     /// RDRAM address range cannot complete a writeback.
-    fn write_back(&self, index: usize, ram: &mut [u8], layout: RdramMap) -> Option<bool> {
+    fn write_back(&self, index: usize, ram: &mut Rdram<'_>, layout: RdramMap) -> Option<bool> {
         if !self.valid || !self.dirty {
             return Some(false);
         }
         let backing = backing_address(index, self.tag);
         if let Some(range) = layout.range(backing, LINE_BYTES) {
-            ram[range].copy_from_slice(&self.data);
+            ram.data[range.clone()].copy_from_slice(&self.data);
+            crate::hidden_rdram::transfer(ram.hidden.as_deref_mut(), ram.data, range);
             return Some(false);
         }
         layout.unanswered(backing, LINE_BYTES).then_some(true)
@@ -82,7 +83,7 @@ impl DataCache {
         &mut self,
         address: VirtualAddress,
         physical: PhysicalAddress,
-        ram: &mut [u8],
+        ram: &mut Rdram<'_>,
         layout: RdramMap,
         register_fill: Option<[u8; LINE_BYTES]>,
     ) -> Option<(&mut DataLine, bool)> {
@@ -100,7 +101,7 @@ impl DataCache {
             unanswered = line.write_back(index, ram, layout)? | !answered;
             let mut data = register_fill.unwrap_or([0; LINE_BYTES]);
             if let Some(fill_range) = fill_range {
-                layout.copy_read(ram, fill_range, &mut data);
+                layout.copy_read(ram.data, fill_range, &mut data);
             }
             *line = DataLine {
                 valid: true,
@@ -116,7 +117,7 @@ impl DataCache {
         &mut self,
         address: VirtualAddress,
         physical: PhysicalAddress,
-        ram: &mut [u8],
+        ram: &mut Rdram<'_>,
         layout: RdramMap,
     ) -> Option<bool> {
         let index = Self::index(address);
@@ -135,7 +136,7 @@ impl DataCache {
         &mut self,
         address: VirtualAddress,
         physical: PhysicalAddress,
-        ram: &mut [u8],
+        ram: &mut Rdram<'_>,
         layout: RdramMap,
     ) -> Option<bool> {
         let index = Self::index(address);
@@ -155,7 +156,7 @@ impl DataCache {
         physical: PhysicalAddress,
         write_back: bool,
         invalidate: bool,
-        ram: &mut [u8],
+        ram: &mut Rdram<'_>,
         layout: RdramMap,
     ) -> Option<bool> {
         let index = Self::index(address);
@@ -202,14 +203,18 @@ impl DataCache {
 #[cfg(test)]
 mod tests {
     use super::{DataCache, LINE_BYTES};
-    use crate::{GuestTime, PhysicalAddress, VirtualAddress, ri::RdramMap};
+    use crate::{GuestTime, PhysicalAddress, VirtualAddress, hidden_rdram::Rdram, ri::RdramMap};
 
     #[test]
     fn dirty_writeback_requires_active_rdram_bus_for_an_unanswered_transfer() {
         let address = VirtualAddress(0xffff_ffff_8000_0000);
         let physical = PhysicalAddress(0);
         let mut cache = DataCache::default();
-        let mut ram = [0; LINE_BYTES];
+        let mut data = [0; LINE_BYTES];
+        let mut ram = Rdram {
+            data: &mut data,
+            hidden: None,
+        };
         let (line, _) = cache
             .line(
                 address,
@@ -237,6 +242,6 @@ mod tests {
             Some(true)
         );
         assert_eq!(cache.read_indexed_tag(address), 0);
-        assert_eq!(ram, [0; LINE_BYTES]);
+        assert_eq!(data, [0; LINE_BYTES]);
     }
 }

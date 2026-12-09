@@ -6,6 +6,7 @@ use crate::cop1::{
     Cop1, Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1TransferKind, Cop1Unary,
 };
 use crate::dcache::{self, DataLine};
+use crate::hidden_rdram::Rdram;
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
 use crate::integer_ir::HiLoOperation;
 use crate::integer_ir::{
@@ -331,7 +332,12 @@ impl Machine {
         }
         let layout = self.rdram_map();
         if let Some(si) = self.cartridge_si.as_mut() {
-            si.advance(time, &mut self.ram, layout);
+            si.advance(
+                time,
+                &mut self.ram,
+                self.hidden_rdram.as_deref_mut(),
+                layout,
+            );
         }
         if let Some(ai) = self.cartridge_ai.as_mut() {
             ai.advance(time.retired(), &self.ram, layout);
@@ -342,7 +348,10 @@ impl Machine {
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref()) {
             pi.advance(
                 time,
-                &mut self.ram,
+                Rdram {
+                    data: &mut self.ram,
+                    hidden: self.hidden_rdram.as_deref_mut(),
+                },
                 cartridge,
                 self.cartridge_save.as_mut(),
                 self.is_viewer.as_mut(),
@@ -350,7 +359,7 @@ impl Machine {
             );
         }
         if let Some(rsp) = &mut self.rsp {
-            rsp.advance_dma(&mut self.ram, layout);
+            rsp.advance_dma(&mut self.ram, self.hidden_rdram.as_deref_mut(), layout);
         }
     }
 
@@ -1265,7 +1274,15 @@ impl Machine {
             1 => {
                 if let Some(cache) = &mut self.dcache
                     && cache
-                        .index_write_back_invalidate(address, physical, &mut self.ram, layout)
+                        .index_write_back_invalidate(
+                            address,
+                            physical,
+                            &mut Rdram {
+                                data: &mut self.ram,
+                                hidden: self.hidden_rdram.as_deref_mut(),
+                            },
+                            layout,
+                        )
                         .ok_or(unsupported)?
                 {
                     self.record_unacknowledged();
@@ -1310,7 +1327,15 @@ impl Machine {
                 if self
                     .dcache
                     .get_or_insert_with(Box::default)
-                    .create_dirty_exclusive(address, physical, &mut self.ram, layout)
+                    .create_dirty_exclusive(
+                        address,
+                        physical,
+                        &mut Rdram {
+                            data: &mut self.ram,
+                            hidden: self.hidden_rdram.as_deref_mut(),
+                        },
+                        layout,
+                    )
                     .ok_or(unsupported)?
                 {
                     self.record_unacknowledged();
@@ -1331,7 +1356,12 @@ impl Machine {
                     .and_then(|cache| cache.line_bytes(address, physical))
                 {
                     let range = self.instruction_line_range(address, physical, Access::Store)?;
-                    self.ram[range].copy_from_slice(data);
+                    self.ram[range.clone()].copy_from_slice(data);
+                    crate::hidden_rdram::transfer(
+                        self.hidden_rdram.as_deref_mut(),
+                        &self.ram,
+                        range,
+                    );
                 }
             }
             _ => {
@@ -1342,7 +1372,10 @@ impl Machine {
                             physical,
                             operation != 0x11,
                             operation != 0x19,
-                            &mut self.ram,
+                            &mut Rdram {
+                                data: &mut self.ram,
+                                hidden: self.hidden_rdram.as_deref_mut(),
+                            },
                             layout,
                         )
                         .ok_or(unsupported)?
@@ -1941,6 +1974,7 @@ impl Machine {
             physical,
             pattern,
             &mut self.ram,
+            self.hidden_rdram.as_deref_mut(),
             layout,
         ) {
             Ok(())
@@ -1968,7 +2002,8 @@ impl Machine {
         } else {
             let layout = self.rdram_map();
             if let Some(range) = layout.range(physical, bytes.len()) {
-                self.ram[range].copy_from_slice(bytes);
+                self.ram[range.clone()].copy_from_slice(bytes);
+                crate::hidden_rdram::transfer(self.hidden_rdram.as_deref_mut(), &self.ram, range);
             } else if layout.unanswered(physical, bytes.len()) {
                 self.record_unacknowledged();
             } else {
@@ -2097,7 +2132,16 @@ impl Machine {
         };
         let cache = self.dcache.get_or_insert_with(Box::default);
         let (line, unanswered) = cache
-            .line(address, physical, &mut self.ram, layout, register_fill)
+            .line(
+                address,
+                physical,
+                &mut Rdram {
+                    data: &mut self.ram,
+                    hidden: self.hidden_rdram.as_deref_mut(),
+                },
+                layout,
+                register_fill,
+            )
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
         if unanswered {
             // `line` borrows the cache, so record through the RI field rather

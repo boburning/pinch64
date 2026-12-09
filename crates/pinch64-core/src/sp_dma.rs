@@ -108,6 +108,7 @@ impl SpDma {
         &mut self,
         memory: &mut SpLocalMemory,
         dram: &mut [u8],
+        hidden: Option<&mut [u8]>,
         layout: crate::ri::RdramMap,
     ) {
         let Some(active) = &mut self.active else {
@@ -126,7 +127,10 @@ impl SpDma {
         match (active.direction, range) {
             (Direction::ToSp, Some(range)) => layout.copy_read(dram, range, sp),
             (Direction::ToSp, None) => sp.fill(0),
-            (Direction::ToRdram, Some(range)) => dram[range].copy_from_slice(sp),
+            (Direction::ToRdram, Some(range)) => {
+                dram[range.clone()].copy_from_slice(sp);
+                crate::hidden_rdram::transfer(hidden, dram, range);
+            }
             (Direction::ToRdram, None) => {}
         }
         self.current.sp = (self.current.sp & 0x1000) | ((self.current.sp + 8) & 0x0ff8);

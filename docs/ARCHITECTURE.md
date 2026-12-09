@@ -1083,8 +1083,12 @@ and [pinned ares LL](https://github.com/ares-emulator/ares/blob/99a40a48677075c4
 Physical addresses from `0x80000000` onward are outside the modeled PI bus.
 A CPU store in the PI aperture drives the PI write latch and expires without
 a device effect, or a covered PIO read consumes the latch first. This
-lets guest software probe for absent flashcarts. PIF addresses, ROM
-fetch, partial ROM words and DMA coverage use their existing rules.
+lets guest software probe for absent flashcarts. A PI DMA wholly within the
+unpopulated upper aperture uses the same resumable open-bus transfer as
+other empty windows, with Domain 1 timing and page strobes. A halfword
+transfer can end at `0x80000000`, the exclusive end of the qualified
+window. Transfer validation includes the rounded halfword span. Mounted
+ROM decoding and DMA across its image boundary require separate evidence.
 See [N64brew Memory Map rev. 5763](https://n64brew.dev/wiki/Memory_map?oldid=5763)
 and [libdragon flashcart detection](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/usb.c#L480-L547).
 
@@ -1866,10 +1870,28 @@ Expansion Pak adds values at the same power-on state.
 setting. `Machine::complete_rdp_with_hidden` applies a submission's hidden
 writes after its data writes. It rejects an odd start or a value above
 `0b11`, and nothing is applied on error. `complete_rdp` leaves hidden RDRAM
-unchanged. CPU stores, cache writebacks and DMA writes do not change hidden
-RDRAM yet, although hardware sets the ninth bits from the written data.
-Until they do, hidden RDRAM can disagree with the data after RDRAM writes
-outside the RDP. Restore brings hidden RDRAM back with the rest of RAM.
+unchanged. Restore brings hidden RDRAM back with the rest of RAM.
+
+Other RDRAM writes set the ninth bits from the written data, following ares
+`n64/rdram/hidden.hpp`. A transfer whose byte mask covers both bytes of a
+halfword sets both bits to the odd byte's LSB. A masked byte alone sets bit 0
+to its LSB if it is the odd byte, or clears bit 1 if it is the even byte.
+HailToDodongo's repeater64 "RDRAM 9th Bit" demo relies on the uncached
+halfword and odd-byte cases on hardware
+([HiddenBits.cpp](https://github.com/HailToDodongo/repeater64/blob/main/src/demos/HiddenBits.cpp),
+MIT); the other cases are comparator evidence. Uncached CPU stores are one
+transfer each, so partial stores (SWL, SWR, SDL, SDR) apply their byte mask;
+ares splits them into byte and halfword writes with the same ninth bits.
+Data and instruction cache writebacks write their whole line, at writeback
+and not at the cached store. SP and SI DMA write whole beats. An MI repeat
+write covers the bytes from its store lane to its count, split in two where
+it wraps to the start of its RDRAM row, as ares `writeRdramRepeat` does. PI
+DMA writes one byte at a time, as ares does, so a halfword it writes keeps
+bit 1 clear and bit 0 at its odd byte's LSB. This is the least supported
+case: no hardware source covers it. Test writes (`record_test_write`) and
+direct program loads are host input and leave hidden RDRAM unchanged. MI
+EBUS test mode reads and writes the ninth bits directly; MI_MODE writes with
+an EBUS bit still stop as unsupported.
 
 #### Direct cartridge snapshot
 
