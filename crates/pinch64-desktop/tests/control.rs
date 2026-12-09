@@ -284,7 +284,11 @@ fn four_virtual_pads_play_four_controllers_through_sdl() {
     assert_eq!(hello["field"], 0);
     assert_eq!(hello["start"], "start boot");
     assert_eq!(hello["cartridge"].as_str().unwrap().len(), 64);
-    assert_eq!(hello["ports"][1]["device"], Value::Null);
+    // An empty port has every key, each null.
+    assert_eq!(
+        hello["ports"][1],
+        json!({ "port": 2, "device": null, "path": null, "pad": null, "sdl": null, "rumble": null })
+    );
     for (pad, port) in [("p1", 1), ("p2", 2), ("p3", 3), ("p4", 4)] {
         client.attach(pad, port);
     }

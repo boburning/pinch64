@@ -807,7 +807,14 @@ fn ports_json(gamepads: Option<&Gamepads>, pads: &[Pad]) -> Value {
     let ports: Vec<Value> = (0..gamepad::PORTS)
         .map(|port| {
             let Some(sdl) = gamepads.and_then(|gamepads| gamepads.pad(port)) else {
-                return json!({ "port": port + 1, "device": null, "pad": null });
+                return json!({
+                    "port": port + 1,
+                    "device": null,
+                    "path": null,
+                    "pad": null,
+                    "sdl": null,
+                    "rumble": null,
+                });
             };
             let id = sdl.id().ok();
             let owned = pads

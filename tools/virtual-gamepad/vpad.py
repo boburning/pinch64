@@ -680,8 +680,8 @@ def ports(args):
         checks["port 1's pad was stopped through SDL at exit"] = last_on is not None and any(
             kind == "upload" and (d["strong"], d["weak"]) == (0, 0)
             for _, kind, d in log[last_on + 1:])
-    except (RuntimeError, control.ControlError, OSError, subprocess.TimeoutExpired) as error:
-        report["error"] = str(error)
+    except Exception as error:  # any failure still writes the report
+        report["error"] = f"{type(error).__name__}: {error}"
         checks.setdefault("completed", False)
     finally:
         if session is not None:
