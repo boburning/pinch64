@@ -174,6 +174,9 @@ own SDL instance. SDL discovers it, [Gamepads](#gamepads) assigns it the
 lowest free port and maps it, and each field polls it, as for a physical pad.
 The control code only calls SDL's virtual-device setters. Requests name pads
 by the client's own pad names. SDL calls every agent pad `Pinch64 agent pad`.
+`observe` also reports pads that the client did not attach, such as physical
+pads, with their port, SDL state and device path, but the session never
+changes or detaches them.
 
 The session starts paused. Fields run only inside a `step`, and SDL events
 are pumped all the time, paused or not. Pad states hold until changed. A `set`
@@ -251,7 +254,7 @@ What each kind of evidence shows:
 
 | Evidence | Covers | Does not cover |
 | --- | --- | --- |
-| Control replies (`pads.*.sdl`, `ports`) | Host-controller input through SDL: discovery, port assignment, mapping and polling | The OS device path and physical pads |
+| Control replies (`pads.*.sdl`, `ports`) with the client's SDL virtual pads | Host-controller input through SDL: discovery, port assignment, mapping and polling | The OS device path and physical pads |
 | `--record` under `--control` | The mapped N64 input per field, which `--input` replays to the same `--trace` | Host input: a replay bypasses SDL pads |
 | `read_memory`, `--trace`, `screenshot` | What the guest read and did | — |
 | [`tools/virtual-gamepad`](../../tools/virtual-gamepad/README.md) (Linux uinput) | The OS-visible device path: `verify` for controller 1 and rumble, `ports` for four pads through a `--control` session | Other frontends such as RetroArch, other OSes |

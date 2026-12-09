@@ -136,8 +136,9 @@ python3 -I tools/virtual-gamepad/vpad.py ports \
 ```
 
 It refuses to run while another device with the pad's identity is connected,
-because the desktop would open that one too (`--allow-other-pads` overrides).
-Each pad gets a name with the tool's process id. The checks:
+because the desktop would open that one too. For the same reason, run one
+`ports` at a time on a host. Each pad gets a name with the tool's process id.
+The checks:
 - the kernel publishes each of four pads as a `/dev/input/event*` node before
   any input is sent, and the session reports each node (`path`) on its own
   port;
@@ -147,8 +148,10 @@ Each pad gets a name with the tool's process id. The checks:
   before the tool steps one field. Then each N64 port must receive the state
   that the [desktop gamepad table](../../crates/pinch64-desktop/README.md#gamepads)
   gives, so every player's state passes through every port;
-- with a Rumble Pak in controller 1, only the pad on port 1 gets force-feedback
-  requests and plays a non-zero effect;
+- with a Rumble Pak in controller 1, the session reports port 1's motor on and
+  the pad on port 1 plays a non-zero effect. After the desktop exits, no other
+  pad, including the unplugged one and its replacement, has had any
+  force-feedback request;
 - unplugging port 2's pad while its A button is held empties port 2, and a new
   pad takes port 2 as a connected, neutral controller;
 - the run exits cleanly, and SDL stops port 1's pad (a zero-magnitude upload
@@ -156,7 +159,8 @@ Each pad gets a name with the tool's process id. The checks:
 
 `ports-report.json` in `--out` holds the checks, each pad's node and port,
 every round's received and expected states, the desktop's stderr and any
-error. The tool writes it whatever stops the run. On the owner's PC (WSL 2,
+error. The tool writes it whatever stops the run, Ctrl+C included, and
+closes every pad it created. On the owner's PC (WSL 2,
 kernel 6.18.58.1, Ubuntu 24.04) every check passed in two runs at d0ab068.
 
 `vpad.py serve` keeps a pad connected and prints each rumble request until
@@ -174,3 +178,8 @@ install and is not part of this tool. `ports` exercises ports 2–4 and shows
 that rumble reaches only port 1's pad; Paks are port 1 only, so rumble on ports
 2–4 is not exercised. Neither command drives another frontend such as
 RetroArch yet.
+
+The per-field `ports` in a step reply are the adapter's controller states as
+handed to the core for that field, not what the guest read; the
+[control tests](../../crates/pinch64-desktop/tests/control.rs) check guest reads
+with a probe ROM.
