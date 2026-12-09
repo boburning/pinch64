@@ -1,0 +1,132 @@
+# Standalone frontend direction
+
+## Decision and current baseline
+
+The December 9, 2026 revision of D13 selects **Qt Quick/QML for the product
+frontend, shared Rust application/session services, and a narrow native
+presentation boundary**. Windows is the primary desktop integration target;
+Linux remains a desktop target. Shared QML components with platform-appropriate
+layouts are the preferred Android direction, subject to qualification. The
+[current host scope](TESTING.md#current-host-verification-scope) still governs
+progress and support claims.
+
+This replaces the planned egui product UI and the assumption of a separate
+Kotlin product UI. At the inspected [baseline](https://github.com/boburning/pinch64/tree/5d7e5a44a1a17c3d30ece0efdeb911b92d6b4ee7),
+the SDL3 desktop diagnostic and Kotlin Android diagnostic exist; egui and the
+Qt product frontend do not. Retain useful diagnostic paths and qualified SDL
+input/audio services while the product integration is developed. Remove
+superseded paths when their actual consumers and evidence have a replacement,
+without maintaining several complete product frontends.
+
+This is an accepted direction and staged work, not a completed integration,
+performance result, or Android support claim. M4-09 owns implementation and
+qualification; issues and Project #3 own live status.
+
+## Rationale and alternatives
+
+The choice prioritizes predictable gameplay presentation and maintenance of the
+whole application. Qt's documented existing-Vulkan-device and image integration
+fits the native paraLLEl-RDP/Granite direction more directly than an additional
+graphics abstraction. Its SDK and Rust bridge are real costs to qualify and
+contain. Neither documentation nor framework reputation proves low latency,
+small packages, effortless deployment, or correct resource ownership.
+
+| Candidate | Disposition and reason |
+| --- | --- |
+| Qt Quick/QML | Selected. Qualify integrated gameplay, overlays, native presentation, the Rust bridge, development setup and distribution before expanding the UI. Prefer shared desktop/Android components where actual platform behavior supports them. |
+| Slint | Strongest alternative. Direct Rust integration, Android support, ordinary controls and translations make it a credible permanent frontend. Its documented wgpu integration requires shared device/queue ownership, while Pinch64 uses Granite/Vulkan. A small real-renderer integration demonstrating lower total maintenance cost could overturn the choice. No claim that Slint lacks emulator features, accessibility, or free automation. |
+| Tauri and other web shells | Useful candidates for web-heavy application requirements. An integrated native player still needs its own presentation, focus, overlay and lifecycle evidence. They are not selected for this rendering-focused product; this is not a claim that a web shell cannot host an emulator. |
+| Flutter and other cross-platform toolkits | Reconsider for a concrete unmet requirement with a working native-renderer and Rust integration. Sharing UI code alone does not establish lower total integration cost. |
+| egui, immediate-mode and other Rust-native UI toolkits | Remain possible tools for a justified diagnostic view. Do not add a second product UI or require an intermediate egui implementation before Qt. |
+| Separate platform-native product interfaces | A contingency for demonstrated platform needs, particularly Android if shared Qt cannot satisfy its requirements. Do not build parallel complete interfaces in anticipation of an unproven limitation. |
+
+Qt native interfaces have explicit compatibility limitations. CXX-Qt is a
+candidate maintained bridge, not an already-qualified Android dependency: its
+documented regular CI covers desktop x86-64. Slint's version-specific wgpu
+integration also has explicit stability limits. Record exact chosen versions,
+supported targets and update checks at adoption rather than describing either
+route as maintenance-free.
+
+## Architecture to build toward
+
+Apply the [standalone UI boundary](ARCHITECTURE.md#standalone-ui-and-presentation)
+and reuse existing services instead of inventing a universal frontend framework.
+
+| Owner | Responsibilities |
+| --- | --- |
+| Rust machine and renderer integration | Guest state/time, CPU/RSP/devices, required graphics effects and qualified restore. No UI object, window handle or toolkit type in canonical state. |
+| Shared Rust application/session services | Launch resolution, settings policy, session operations, controller/Pak assignment, progress and recovery, capabilities and effective state. Reuse these services from standalone and appropriate diagnostic callers. |
+| Qt Quick/QML | Screens, navigation, player-facing explanations, accessibility semantics, game view and overlays. Request operations and display their actual result; keep application policy in Rust. |
+| Narrow Qt bridge and presentation adapter | Typed translation, thread handoff, resource lifetime and native graphics integration. Keep borrowed handles, synchronization and version-specific interfaces here. |
+| Platform services | File grants/storage, input devices, audio devices and OS lifecycle. Reuse qualified SDL services where useful, with explicit event and focus ownership under Qt. |
+| Libretro and headless adapters | Preserve their independent deployment and ownership contracts. Qt must not become a dependency of the core, headless tooling or libretro artifact. |
+
+Keep ordinary save/settings identity and compatibility outside toolkit models.
+Changing a screen or presentation library must not require an ordinary-save
+migration. A toolkit replacement would still require UI work; isolation does
+not promise a free migration or justify speculative wrapper layers.
+
+## Delivery through existing work packages
+
+| Stage | Owner and dependencies | Completion |
+| --- | --- | --- |
+| Qualify the first integrated slice | [M4-09 / #370](https://github.com/boburning/pinch64/issues/370), using runnable M2/M3 session and renderer behavior or representative fixtures. Coordinate graphics ownership with M3-04/05/06. | Before broad desktop screen work, establish a thin Rust bridge, the intended game view plus overlay, event/input/audio ownership, resource recreation, basic access and automation, and a packaged launch. Use the [frontend qualification](TESTING.md#frontend-integration-qualification). Do not wait for all of M3 or every later M4 service to finish. |
+| Complete the normal player journey | M4-09 consumes M4-01/02/03/04 and M4-08 behavior as it becomes usable. | Open, play, pause, return, progress/Pak management and actionable recovery through the same Rust services. Preserve offline/account-free direct open. The optional M6 library, achievements, online services and advanced presentation are not prerequisites. |
+| Prepare and deliver Android | [M4-05 / #12](https://github.com/boburning/pinch64/issues/12), with the existing M1/M3 preparation owners. | Investigate the Qt/Rust Android build and storage/lifecycle boundaries early, before extensive Android UI work. Shared QML remains preferred but unverified until exercised. Build/model checks and optional AVD execution retain their evidence limits; missing device/AVD coverage does not gate qualified PC work. Android release acceptance still requires its own actual path. |
+| Deliver and maintain packages | [M5-05 / #41](https://github.com/boburning/pinch64/issues/41), with M5-04 performance evidence. | Extend the early packaging proof into reproducible artifacts, runtime/plugin deployment, notices, deliberate diagnostics and safe upgrade/recovery. Users do not need the development SDK. Keep dependency updates and relevant integration checks reproducible. |
+
+The [agent-control work / #454](https://github.com/boburning/pinch64/issues/454)
+owns production session commands, completion, observations and reproducible
+failures. The UI consumes those operations and adds actual interaction evidence;
+it does not introduce another session protocol or private test-only behavior.
+Headless/service tests cannot establish that a visible control, focus transfer,
+screen reader or gamepad navigation works. M6-23 retains deeper accessibility
+and localization expansion; basic accessible operation stays in M4-09.
+
+Build the initial UI around available behavior, with unavailable features
+explicit. A representative renderer fixture can qualify an integration without
+pretending a retail workload, save-state path or release has qualified.
+
+## Decision checkpoint
+
+Record the evaluated Qt modules, Rust bridge, native build inputs, rendering
+path, host/backend and actual results in the owning issue/PR. Continue with Qt
+when the intended path is understandable, meets the scoped player requirements
+and has a sustainable build/distribution route. Keep unverified host claims
+separate rather than blocking independent PC delivery.
+
+Reconsider D13 if evidence shows substantial renderer surgery, a large permanent
+interop subsystem, unacceptable presentation/input/access behavior, or an
+unsustainable build/distribution burden. Use one bounded alternative evaluation
+to resolve the actual failure. Slint needs real-renderer evidence; a native
+Android alternative needs an actual Android limitation. Update D13 and its
+owners with the result and remove failed experimental production paths.
+
+Do not require zero-copy presentation by name. Existing CPU scanout can be a
+useful first integration, but qualify its measured copies/readbacks, latency,
+memory and output behavior at the intended settings. A pixel-buffer demo alone
+does not establish an efficient long-term GPU path. Retain the renderer and its
+guest contract unless a separate measured need justifies changing them.
+
+## Primary evidence
+
+These sources support capabilities and limitations, not a Pinch64 benchmark.
+Recheck them and pin the adopted integration inputs during implementation.
+
+- [Qt existing graphics device](https://doc.qt.io/qt-6/qquickgraphicsdevice.html)
+  and [Vulkan texture integration](https://doc.qt.io/qt-6/qnativeinterface-qsgvulkantexture.html):
+  native device/image adoption, thread and lifetime obligations.
+- [Qt native interfaces](https://doc.qt.io/qt-6/native-interfaces.html):
+  source/binary compatibility limitations.
+- [CXX-Qt](https://kdab.github.io/cxx-qt/book/): Rust/Qt integration and the scope
+  of regular platform testing.
+- [Qt Quick Test](https://doc.qt.io/qt-6/qtquicktest-index.html) and
+  [accessible Qt Quick](https://doc.qt.io/qt-6/accessible-qtquick.html): available
+  testing and accessibility mechanisms; custom controls still need semantics.
+- [Slint wgpu integration](https://docs.slint.dev/latest/docs/rust/slint/wgpu_30/),
+  [CPU images](https://docs.slint.dev/latest/docs/rust/slint/struct.Image), and
+  [Android](https://docs.slint.dev/latest/docs/slint/guide/platforms/mobile/android/):
+  alternative rendering and application integration paths.
+- [Slint Rust testing backend](https://docs.slint.dev/latest/docs/rust/i_slint_backend_testing/):
+  preliminary free testing and agent inspection; distinguish it from the
+  separately licensed system-testing add-on.
