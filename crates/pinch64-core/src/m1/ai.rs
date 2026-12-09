@@ -37,6 +37,11 @@ struct CartridgeFifo {
     interrupt: bool,
     delayed_carry: bool,
     paused: bool,
+    /// Ticks from the active buffer's start to its first remaining sample
+    /// deadline, kept from the old rate when `AI_DACRATE` changed before that
+    /// sample. Later deadlines follow at the new rate. `None` counts every
+    /// deadline from the start at the current rate.
+    phase_ticks: Option<u64>,
 }
 
 /// The last computed sample deadline, keyed by every input it depends on.
@@ -46,6 +51,7 @@ struct SampleDeadline {
     frame: u128,
     clocks_per_sample: u16,
     clock_hz: u32,
+    phase_ticks: Option<u64>,
     ticks: u128,
 }
 
@@ -77,6 +83,7 @@ impl Ai {
                 interrupt: false,
                 delayed_carry: false,
                 paused: false,
+                phase_ticks: None,
             }),
             ..Self::default()
         }
@@ -128,41 +135,50 @@ impl Ai {
             }
             0x10 => {
                 let rate = (value & 0x3fff) as u16;
-                if rate != self.dac_rate
-                    && let Some(dma) = &mut self.transfer
-                {
-                    let Some(fifo) = &mut self.cartridge else {
-                        return false;
-                    };
-                    // A zero-length entry already has a deadline, and a paused
-                    // buffer's phase is still running.
-                    if fifo.paused || dma.next_address == dma.end {
+                if self.transfer.is_some() {
+                    if self.cartridge.is_none() {
                         return false;
                     }
-                    if self.enabled {
-                        // A running buffer accepts a new rate only before its
-                        // first sample. The new period then counts from the
-                        // last sample deadline, or from the buffer's start
-                        // if there was none: the anchor this model already uses
-                        // for each buffer's phase. Later in a buffer the
-                        // in-progress period has a phase that no published
-                        // evidence yet decides (#377).
-                        if dma.samples_read != 0 {
-                            return false;
-                        }
-                        let taken =
-                            u128::from(fifo.samples_before_active) * u128::from(self.dac_rate + 1);
-                        dma.start_tick += cpu_ticks_at(taken, u128::from(fifo.clock_hz)) as u64;
-                        fifo.samples_before_active = 0;
+                    if rate != self.dac_rate && !self.rate_change() {
+                        return false;
                     }
-                    // Otherwise an unstarted buffer takes its phase from the
-                    // initial enable.
                 }
                 self.dac_rate = rate;
             }
             0x14 if value == 15 || (self.cartridge.is_some() && value & 0x0f == 15) => (),
             _ => return false,
         }
+        true
+    }
+
+    /// Whether a cartridge buffer takes a new rate now; if so, keep its
+    /// phase. A zero-length entry already has a deadline, and a paused
+    /// buffer's phase is still running. An unstarted buffer takes its phase
+    /// from the initial enable. A running buffer accepts a new rate only
+    /// before its first sample: the deadline in progress stays where the old
+    /// rate put it, and the new period applies after it, as in the pinned
+    /// ares comparator's already scheduled event. Later in a buffer no
+    /// published evidence yet decides the phase (#377).
+    fn rate_change(&mut self) -> bool {
+        let (Some(dma), Some(fifo)) = (&self.transfer, &self.cartridge) else {
+            return false;
+        };
+        if fifo.paused || dma.next_address == dma.end {
+            return false;
+        }
+        if !self.enabled {
+            return true;
+        }
+        if dma.samples_read != 0 {
+            return false;
+        }
+        let first = self.next_sample_ticks();
+        let Ok(first) = u64::try_from(first) else {
+            return false;
+        };
+        let fifo = self.cartridge.as_mut().expect("cartridge AI");
+        fifo.samples_before_active = 0;
+        fifo.phase_ticks = Some(first);
         true
     }
 
@@ -188,8 +204,14 @@ impl Ai {
                     // sampling deadlines without consuming DMA bytes.
                     let ticks = u128::from(tick - dma.start_tick);
                     let clocks_per_sample = u128::from(self.dac_rate + 1);
-                    let elapsed_frames =
-                        (ticks * u128::from(fifo.clock_hz) / (clocks_per_sample * CPU_HZ)) as u64;
+                    let frames_in = |ticks: u128| {
+                        (ticks * u128::from(fifo.clock_hz) / (clocks_per_sample * CPU_HZ)) as u64
+                    };
+                    let elapsed_frames = match fifo.phase_ticks {
+                        None => frames_in(ticks),
+                        Some(first) if ticks < u128::from(first) => 0,
+                        Some(first) => 1 + frames_in(ticks - u128::from(first)),
+                    };
                     fifo.samples_before_active = elapsed_frames - u64::from(dma.samples_read);
                     fifo.paused = false;
                 }
@@ -272,25 +294,36 @@ impl Ai {
     fn next_sample_ticks(&mut self) -> u128 {
         let dma = self.transfer.as_ref().expect("an AI transfer");
         let clocks_per_sample = self.dac_rate + 1;
-        let (clock_hz, prior_frames) = self
+        let (clock_hz, prior_frames, phase_ticks) = self
             .cartridge
             .as_ref()
-            .map_or((NTSC_VIDEO_HZ as u32, 0), |fifo| {
-                (fifo.clock_hz, fifo.samples_before_active)
+            .map_or((NTSC_VIDEO_HZ as u32, 0, None), |fifo| {
+                (fifo.clock_hz, fifo.samples_before_active, fifo.phase_ticks)
             });
         let frame = u128::from(prior_frames) + u128::from(dma.samples_read) + 1;
         if let Some(deadline) = self.deadline
             && deadline.frame == frame
             && deadline.clocks_per_sample == clocks_per_sample
             && deadline.clock_hz == clock_hz
+            && deadline.phase_ticks == phase_ticks
         {
             return deadline.ticks;
         }
-        let ticks = cpu_ticks_at(frame * u128::from(clocks_per_sample), u128::from(clock_hz));
+        let ticks = match phase_ticks {
+            None => cpu_ticks_at(frame * u128::from(clocks_per_sample), u128::from(clock_hz)),
+            Some(first) => {
+                u128::from(first)
+                    + cpu_ticks_at(
+                        (frame - 1) * u128::from(clocks_per_sample),
+                        u128::from(clock_hz),
+                    )
+            }
+        };
         self.deadline = Some(SampleDeadline {
             frame,
             clocks_per_sample,
             clock_hz,
+            phase_ticks,
             ticks,
         });
         ticks
@@ -364,6 +397,7 @@ impl Ai {
                     })
                 } else {
                     fifo.samples_before_active = 0;
+                    fifo.phase_ticks = None;
                     fifo.delayed_carry = carry;
                     fifo.paused = false;
                     None
@@ -404,12 +438,17 @@ impl Ai {
         output.extend(fifo.samples_before_active.to_be_bytes());
         output.extend([
             u8::from(fifo.interrupt),
-            u8::from(fifo.delayed_carry) | (u8::from(fifo.paused) << 1),
+            u8::from(fifo.delayed_carry)
+                | (u8::from(fifo.paused) << 1)
+                | (u8::from(fifo.phase_ticks.is_some()) << 2),
             u8::from(fifo.queued.is_some()),
         ]);
         if let Some(buffer) = &fifo.queued {
             output.extend((buffer.start as u32).to_be_bytes());
             output.extend((buffer.end as u32).to_be_bytes());
+        }
+        if let Some(first) = fifo.phase_ticks {
+            output.extend(first.to_be_bytes());
         }
     }
 
