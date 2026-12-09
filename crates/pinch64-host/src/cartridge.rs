@@ -374,10 +374,9 @@ impl CartridgeSession {
 
     /// Hold `input` on controller port 1, leave ports 2–4 empty, and run to
     /// the next VI field start. Emptying a port unplugs its controller, so a
-    /// caller that alternates this with
-    /// [`run_field_with_controllers`](Self::run_field_with_controllers) power-cycles
-    /// the Paks of ports 2–4 each time: they report insertion again, and a
-    /// Rumble Pak's motor stops.
+    /// caller that alternates this with [`Self::run_field_with_controllers`]
+    /// power-cycles, each time, the Paks of the ports that call connects:
+    /// they report insertion again, and a Rumble Pak's motor stops.
     ///
     /// Exceptions the guest handles and RDP submissions are serviced inside the
     /// request; any other stop halts the session.
