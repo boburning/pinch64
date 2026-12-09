@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! 1-cycle rectangles through the color combiner, blender and Z buffer,
-//! executed by paraLLEl-RDP on a real Vulkan device.
+//! Rectangles through the color combiner (1- and 2-cycle), blender and Z
+//! buffer, executed by paraLLEl-RDP on a real Vulkan device.
 //!
 //! Field positions come from N64brew "Reality Display Processor/Commands"
-//! revision 5947 (see `common`): Set Other Modes, Set Combine Mode (inputs A, B,
-//! C, D with D = 3 for PRIMITIVE and A/B/C fixed zero), Set Primitive Depth,
-//! Set Fog/Blend Color and the blender selectors (P/M: 0 combined color,
-//! 1 framebuffer, 2 blend color, 3 fog color; A: 1 fog alpha; B: 0 one minus
-//! A). "No dither" is value 3
-//! of both dither selectors (libdragon `SOM_RGBDITHER_NONE`,
-//! `SOM_ALPHADITHER_NONE`).
+//! revision 5947 (see `common`): Set Other Modes (cycle type 53:52, 1 for
+//! 2-cycle), Set Combine Mode (inputs A, B, C, D: 0 COMBINED, 3 PRIMITIVE,
+//! 5 ENVIRONMENT; zero is RGB A and B 15, RGB C 31, RGB D 7 and alpha 7),
+//! Set Primitive Depth, Set Fog/Blend/Environment Color and the blender
+//! selectors (P/M: 0 combined color, 1 framebuffer, 2 blend color, 3 fog
+//! color; A: 0 combined alpha, 1 fog alpha; B: 0 one minus A, 3 zero). "No
+//! dither" is value 3 of both dither selectors (libdragon
+//! `SOM_RGBDITHER_NONE`, `SOM_ALPHADITHER_NONE`).
 //!
 //! Behavior comes from the Nintendo 64 Programming Manual, 15.5 "Blender"
 //! (<https://ultra64.ca/files/documentation/online-manuals/man-v5-1/pro-man/pro15/15-05.htm>):
@@ -301,4 +302,97 @@ fn a_forced_blend_at_partial_fog_alpha_mixes_p_and_memory() {
         }
         assert_eq!(color(&mut rdp, 4, 12), background & !1, "outside");
     }
+}
+
+/// One combiner cycle, `(a - b) * c + d` for RGB and for alpha, as Set
+/// Combine Mode's input numbers.
+struct Cycle {
+    rgb: [u32; 4],
+    alpha: [u32; 4],
+}
+
+/// Set Combine Mode (0x3C) with separate cycles. High word: RGB A0 23:20,
+/// RGB C0 19:15, alpha A0 14:12, alpha C0 11:9, RGB A1 8:5, RGB C1 4:0. Low
+/// word: RGB B0 31:28, RGB B1 27:24, alpha A1 23:21, alpha C1 20:18, RGB D0
+/// 17:15, alpha B0 14:12, alpha D0 11:9, RGB D1 8:6, alpha B1 5:3, alpha D1
+/// 2:0 (as `combine_d` in `common`).
+fn combine(first: &Cycle, second: &Cycle) -> [u32; 2] {
+    let ([a0, b0, c0, d0], [aa0, ab0, ac0, ad0]) = (first.rgb, first.alpha);
+    let ([a1, b1, c1, d1], [aa1, ab1, ac1, ad1]) = (second.rgb, second.alpha);
+    [
+        0x3c00_0000 | a0 << 20 | c0 << 15 | aa0 << 12 | ac0 << 9 | a1 << 5 | c1,
+        b0 << 28
+            | b1 << 24
+            | aa1 << 21
+            | ac1 << 18
+            | d0 << 15
+            | ab0 << 12
+            | ad0 << 9
+            | d1 << 6
+            | ab1 << 3
+            | ad1,
+    ]
+}
+
+/// Set Environment Color (0x3B): RGBA 31:0.
+fn set_env_color(rgba: u32) -> [u32; 2] {
+    [0x3b00_0000, rgba]
+}
+
+/// Set Other Modes with cycle type 1 (2-cycle, bits 53:52), no dither, and
+/// `low` as bits 31:0.
+fn two_cycle(low: u32) -> [u32; 2] {
+    [one_cycle(low)[0] | 1 << 20, low]
+}
+
+/// In 2-cycle mode the second combiner cycle takes the first cycle's result
+/// as COMBINED. The first cycle passes the primitive color; the second
+/// multiplies COMBINED by the environment color: `(A - B) * C + D` with A
+/// COMBINED, B and D zero and C ENVIRONMENT (N64brew "Reality Display
+/// Processor/Commands", Set Combine Mode; libdragon `rdpq_macros.h` and
+/// angrylion-rdp-plus `rdp_set_combine` agree on the inputs).
+///
+/// Each product is chosen so that `p * e / 256` is a whole number that also
+/// survives `/ 255` and rounding (`+ 0x80 >> 8` in paraLLEl-RDP and
+/// angrylion-rdp-plus) within the same 5-bit step. The blender passes the
+/// combined color unchanged through both cycles: P and M are the combined
+/// color (cycle 0) or the first cycle's blend (cycle 1), A is combined alpha
+/// (0xff from the primitive) and B is zero, so `(p * a + m * b) / (a + b)`
+/// is P, and without force blend the second cycle writes P.
+#[test]
+fn two_cycle_mode_feeds_the_first_combiner_cycle_into_the_second() {
+    const COMBINED: u32 = 0;
+    const PRIMITIVE: u32 = 3;
+    const ENVIRONMENT: u32 = 5;
+    const ZERO_A: u32 = 15;
+    const ZERO_B: u32 = 15;
+    const ZERO_C: u32 = 31;
+    const ZERO_D: u32 = 7;
+    const ZERO_ALPHA: u32 = 7;
+    let mut rdp = renderer();
+    let background = 1;
+    setup(&mut rdp, background);
+    let first = Cycle {
+        rgb: [ZERO_A, ZERO_B, ZERO_C, PRIMITIVE],
+        alpha: [ZERO_ALPHA, ZERO_ALPHA, ZERO_ALPHA, PRIMITIVE],
+    };
+    let second = Cycle {
+        rgb: [COMBINED, ZERO_B, ENVIRONMENT, ZERO_D],
+        alpha: [ZERO_ALPHA, ZERO_ALPHA, ZERO_ALPHA, COMBINED],
+    };
+    // Primitive 200, 64, 248 times environment 128, 192, 64 over 256:
+    // 100, 48 and 62, 5-bit 12, 6 and 7. Unmultiplied, the primitive would
+    // give 25, 8 and 31.
+    submit(
+        &mut rdp,
+        &[
+            two_cycle(blender(0, 0, 0, 3)),
+            combine(&first, &second),
+            set_primitive_color(0xc840_f8ff),
+            set_env_color(0x80c0_40ff),
+            rectangle(8, 8),
+            sync_full(),
+        ],
+    );
+    assert_rectangle(&mut rdp, (8, 8), rgb5(12, 6, 7), background);
 }
