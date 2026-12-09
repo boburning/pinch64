@@ -872,6 +872,19 @@ fn a_rumble_pak_runs_its_motor_and_is_named_in_recordings() {
     // does not replay; nor does it with a Controller Pak.
     let stderr = expect(&dir, &["--cartridge".as_ref(), rom.as_os_str()], true);
     assert!(!stderr.contains(no_pad), "{stderr}");
+    // A Rumble Pak whose motor the guest never starts stays still.
+    let still = dir.join("still.z64");
+    std::fs::write(&still, image()).unwrap();
+    let stderr = expect(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--rumble-pak".as_ref(),
+            still.as_os_str(),
+        ],
+        true,
+    );
+    assert!(!stderr.contains(no_pad), "{stderr}");
     for extra in [
         &[][..],
         &[

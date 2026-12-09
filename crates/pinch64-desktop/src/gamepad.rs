@@ -81,8 +81,10 @@ pub fn combine(keyboard: ControllerState, pad: Option<ControllerState>) -> Contr
     }
 }
 
-/// How long one vibration request lasts. Each field renews it while the
-/// motor runs, so a host stall longer than this stops the pad by itself.
+/// How long one vibration request lasts; each field renews it while the
+/// motor runs. Because it expires, SDL stops the pad when it is closed, on an
+/// error exit too. SDL enforces the expiry only when the adapter pumps
+/// events, so a stall inside a field does not stop the pad.
 const RUMBLE_MS: u32 = 250;
 
 /// The SDL request, `(strength, milliseconds)` for both motors, that moves a

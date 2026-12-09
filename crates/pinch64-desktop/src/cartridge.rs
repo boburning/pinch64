@@ -303,8 +303,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         let before = session.machine().observe_cpu().time.retired();
         let outcome = session.run_field_with_controllers(state, others);
         let started = matches!(outcome, CartridgeField::Field);
-        // A halted guest no longer drives the motor: the pad stops until a reset.
-        let motor = session.rumble() == Some(true) && !matches!(outcome, CartridgeField::Halted(_));
+        let motor = motor_on(session.rumble(), &outcome);
         let felt = gamepads
             .as_mut()
             .is_some_and(|gamepads| gamepads.rumble(0, motor));
@@ -402,6 +401,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             pacer.wait_for(pace_for(elapsed));
         }
     }
+    // An error exit above relies on SDL, which stops a pad when it is closed.
     if let Some(gamepads) = gamepads.as_mut() {
         gamepads.stop_rumble();
     }
@@ -426,6 +426,12 @@ pub fn run(options: &Options) -> Result<(), String> {
         eprintln!("{note}");
     }
     Ok(())
+}
+
+/// Whether controller 1's pad vibrates after a request: while a Rumble Pak's
+/// motor runs, and not once the guest halted, which no longer drives it.
+fn motor_on(rumble: Option<bool>, outcome: &CartridgeField) -> bool {
+    rumble == Some(true) && !matches!(outcome, CartridgeField::Halted(_))
 }
 
 /// Where `path` points: the canonical path, or for a file that does not exist
@@ -520,6 +526,19 @@ mod tests {
         let field = pace_for(1_562_500);
         assert!((field.as_secs_f64() - 1.0 / 60.0).abs() < 1e-9, "{field:?}");
         assert_eq!(pace_for(93_750_000), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn only_a_running_motor_of_a_live_guest_vibrates() {
+        for outcome in [CartridgeField::Field, CartridgeField::NoField] {
+            assert!(motor_on(Some(true), &outcome));
+            assert!(!motor_on(Some(false), &outcome));
+            assert!(!motor_on(None, &outcome));
+        }
+        let halted = CartridgeField::Halted(host::Halt::Machine(
+            pinch64_core::ExecutionExit::UnsupportedInstruction { word: 0 },
+        ));
+        assert!(!motor_on(Some(true), &halted));
     }
 
     #[test]
