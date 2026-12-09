@@ -627,9 +627,17 @@ standalone subset Pinch64 compiles.
   there and also unasserted.
 - *Host-visible buffers.* See the creation-flag note above; readback on a
   device-local GPU buffer is unverified.
-- *Not yet covered.* Load Block, Load TLUT, other texel formats and sizes,
-  1/2-cycle texturing and filtering, rasterization, depth/coverage, hidden-RDRAM
-  contents, VI filters, interlace, upscaling and per-scanline registers.
+- *1-cycle blending and depth* (`blend_depth.rs`). These fixtures cover:
+  - a primitive-color combiner, unblended without force blend;
+  - the blender's P and M selectors at full fog alpha;
+  - primitive-depth Z compare (`PixZ < MemZ`), with and without Z update.
+
+  Their expectations are robust to undocumented blender rounding: channels `8k + 7`, and black memory wherever memory feeds the blender. Upstream lets a small part of M through even when B is one minus a full A. White memory under a fog color `8k + 7` came out one 5-bit step brighter. That is not asserted. Neither are coverage bits or stored Z values.
+- *Not yet covered.* Load TLUT, other texel formats and sizes, 1/2-cycle
+  texturing and filtering, partial blends, rasterization, coverage, stored Z
+  values, hidden-RDRAM contents, VI filters, interlace, upscaling and
+  per-scanline registers. Load Block has one fixture: a 16-bit load with
+  `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
 
 ## Planned adoption
 
