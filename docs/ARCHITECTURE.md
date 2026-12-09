@@ -1490,9 +1490,16 @@ bits shifted into the addressed lane. A doubleword store writes its
 high word and leaves the following word intact. These rules follow the
 [pinned SP memory probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/sp_memory/mod.rs)
 and [N64brew bus rules](https://n64brew.dev/wiki/Memory_Map?oldid=5763#Physical_Memory_Map_accesses).
-CPU local memory access requires a halted RSP in this profile. Cached
-accesses, doubleword reads, CPU merge accesses and simultaneous local
-memory activity remain outside the covered behavior.
+CPU local memory loads, stores and uncached instruction fetches do
+not wait for HALT. A CPU access at a
+retirement completes before that tick's RSP issue, and an IMEM write is
+visible to the next fetch. The X105 IPL3 needs this: it keeps its stack
+at the top of IMEM and stores to it while its RSP stage runs, as in the
+[N-IPL decomp](https://github.com/decompals/N64-IPL/blob/928f59089c18a95cbffa59938a18fa6032c5d78c/src/ipl3.s).
+The pinned [ares bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/bus.hpp)
+also serves CPU local memory without checking HALT. Cached accesses,
+doubleword reads, CPU merge accesses, any RSP fetch buffering of IMEM
+and same-cycle bank arbitration remain outside the covered behavior.
 
 The CPU accesses implemented SP DMA, status and semaphore registers
 through 32-byte mirrors in `0x04040000–0x0407ffff`. SP_PC has its own
