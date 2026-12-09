@@ -776,7 +776,7 @@ mapping and polling. They do not exercise the OS device path, a physical
 USB/Bluetooth pad, hardware latency, another frontend or Android input. Report
 those separately. A `--record` made under control is mapped N64 input: its
 replay checks deterministic guest behavior, not host input handling. An OS-level
-virtual device (Linux uinput) covers the device-discovery path and external
+virtual device, such as Linux uinput (planned in #445), covers the device-discovery path and external
 frontends such as RetroArch.
 
 ### Focused regression cases

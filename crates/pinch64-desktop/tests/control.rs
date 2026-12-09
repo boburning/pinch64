@@ -492,6 +492,10 @@ fn a_client_that_disconnects_leaves_no_pads_or_held_input() {
     // Disconnecting in the middle of a step cancels it.
     writeln!(first.writer, r#"{{"op":"step","fields":600}}"#).unwrap();
     std::thread::sleep(Duration::from_millis(300));
+    first.writer.shutdown(std::net::Shutdown::Write).unwrap();
+    let cancelled = first.reply();
+    assert_eq!(cancelled["id"], Value::Null, "{cancelled}");
+    assert_eq!(cancelled["error"], "the step was cancelled: disconnected");
     drop(first);
 
     let (mut second, hello) = desktop.client();

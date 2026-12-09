@@ -230,8 +230,8 @@ When the client disconnects, sends `quit`, or the run ends, its pads are
 released, their vibration is stopped and their virtual devices are detached.
 A step in progress, or an attach or detach waiting for SDL, is cancelled and
 answered with an error. Closing the connection is how a client cancels, so a
-client keeps its sending side open until its last reply: requests still
-unread when it closes, or half-closes, are not run. Another client can then
+client keeps its sending side open until its last reply: requests not yet
+answered when it closes, or half-closes, may not run. Another client can then
 connect. The session never touches pads that
 it did not attach. SDL virtual pads exist only inside the process that made
 them, so concurrent sessions cannot see each other's pads. Each session needs

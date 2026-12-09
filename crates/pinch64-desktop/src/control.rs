@@ -403,7 +403,11 @@ impl Endpoint {
         });
         writeln!(out, "{contents}")
             .and_then(|()| out.sync_all())
-            .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+            .map_err(|e| {
+                // Not ours to keep: a retry would find it and refuse.
+                let _ = std::fs::remove_file(file);
+                format!("cannot write {}: {e}", file.display())
+            })?;
         eprintln!("control: listening on {address} (see {})", file.display());
         Ok(Self {
             listener,
@@ -450,6 +454,8 @@ impl Control {
         if let Some(client) = self.client.as_mut()
             && !client.hello
             && client.connected.elapsed() > HELLO_TIMEOUT
+            // A request already received is answered first.
+            && !client.input[client.start..].contains(&b'\n')
         {
             client.send(failure(Value::Null, "no `hello` in time".into()));
             self.disconnect(view.gamepads.as_deref_mut(), "no hello");
