@@ -48,6 +48,8 @@ fn desktop(name: &str, args: &[&str], paths: &[(&str, &Path)]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"));
     command
         .env("SDL_VIDEO_DRIVER", "offscreen")
+        // A host's own gamepads stay out of the run.
+        .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
         .env("SDL_AUDIO_DRIVER", "dummy")
         .args(["--scale", "1", "--no-pacing"])
         .args(args)
@@ -559,6 +561,8 @@ fn a_state_save_the_run_does_not_reach_is_an_error() {
     std::fs::write(&early, "0 0x0 0 0\nend 2\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
         .env("SDL_VIDEO_DRIVER", "offscreen")
+        // A host's own gamepads stay out of the run.
+        .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
         .env("SDL_AUDIO_DRIVER", "dummy")
         .args([
             "--scale",
@@ -587,6 +591,8 @@ fn a_state_save_the_run_does_not_reach_is_an_error() {
 fn run_desktop(args: &[&std::ffi::OsStr]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
         .env("SDL_VIDEO_DRIVER", "offscreen")
+        // A host's own gamepads stay out of the run.
+        .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
         .env("SDL_AUDIO_DRIVER", "dummy")
         .args(["--scale", "1", "--no-pacing"])
         .args(args)
@@ -603,6 +609,10 @@ fn a_state_saved_through_a_symlink_replaces_the_file_it_names() {
     let plain = scratch("unlinked.state");
     let _ = std::fs::remove_file(&link);
     std::fs::write(&target, b"an older state").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     std::os::unix::fs::symlink(&target, &link).unwrap();
     for state in [&link, &plain] {
         let output = run_desktop(&[
@@ -620,6 +630,12 @@ fn a_state_saved_through_a_symlink_replaces_the_file_it_names() {
         );
     }
     assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    // The replaced target kept its mode.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     // The same field's state, saved without a link.
     assert_eq!(
         std::fs::read(&target).unwrap(),
@@ -665,4 +681,24 @@ fn an_empty_replay_names_the_screenshot_it_did_not_take() {
     assert!(output.status.success(), "{stderr}");
     assert!(stderr.contains("no screenshot was taken"), "{stderr}");
     assert!(!shot.exists());
+}
+
+#[test]
+fn the_diagnostic_ignores_lines_for_controllers_2_to_4_with_a_note() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("desktop-replay-ports");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("ports.script");
+    std::fs::write(&script, "0 0x0000 0 0\n0 port 2 0x8000 0 0\n").unwrap();
+    let output = run_desktop(&[
+        "--frames".as_ref(),
+        "1".as_ref(),
+        "--input".as_ref(),
+        script.as_os_str(),
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("the diagnostic reads controller 1 only"),
+        "{stderr}"
+    );
 }

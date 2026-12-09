@@ -283,8 +283,20 @@ fn the_save_file_carries_the_guest_save_across_boots() {
     // The next boot reads the file and the guest counts on from it.
     run();
     assert_eq!(first_word(&save).0, 1);
+    // A replaced file keeps the permissions the user gave it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&save, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     run();
     assert_eq!(first_word(&save).0, 2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&save).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     assert!(!dir.join("counter.sav.partial").exists());
 }
 
@@ -911,4 +923,53 @@ fn a_rumble_pak_runs_its_motor_and_is_named_in_recordings() {
 
 fn refs(args: &[std::ffi::OsString]) -> Vec<&std::ffi::OsStr> {
     args.iter().map(AsRef::as_ref).collect()
+}
+
+#[test]
+fn a_recording_replays_controllers_2_to_4() {
+    let dir = out_dir("desktop-cartridge-ports");
+    let z64 = image();
+    let rom = dir.join("counter.z64");
+    std::fs::write(&rom, &z64).unwrap();
+    let path = |name: &str| dir.join(name);
+    std::fs::write(
+        path("ports.script"),
+        "0 0x0000 0 0\n1 port 3 0x8000 10 -10\n2 port 3 none\n",
+    )
+    .unwrap();
+    std::fs::write(path("alone.script"), "0 0x0000 0 0\n").unwrap();
+    let run = |script: &str, record: Option<&str>, trace: &str| {
+        let mut args: Vec<&std::ffi::OsStr> = vec!["--cartridge".as_ref()];
+        let (script, trace) = (path(script), path(trace));
+        let record = record.map(path);
+        args.extend(["--input".as_ref(), script.as_os_str()]);
+        args.extend(["--trace".as_ref(), trace.as_os_str()]);
+        if let Some(record) = &record {
+            args.extend(["--record".as_ref(), record.as_os_str()]);
+        }
+        args.push(rom.as_os_str());
+        expect(&dir, &args, true);
+        std::fs::read_to_string(trace).unwrap()
+    };
+    let digests = |trace: &str| -> Vec<String> {
+        trace
+            .lines()
+            .map(|line| line.split(' ').nth(1).unwrap().to_owned())
+            .collect()
+    };
+    let ports = run("ports.script", Some("ports.record"), "ports.trace");
+    let program = pinch64_host::sha256_hex(&z64);
+    assert_eq!(
+        std::fs::read_to_string(path("ports.record")).unwrap(),
+        format!(
+            "program {program}\nstart boot\n0 0x0000 0 0\n1 port 3 0x8000 10 -10\n2 port 3 none\nend 3\n"
+        )
+    );
+    // Controller 3 is in the machine only during field 1.
+    let alone = run("alone.script", None, "alone.trace");
+    let (ports_digests, alone_digests) = (digests(&ports), digests(&alone));
+    assert_eq!(ports_digests[0], alone_digests[0]);
+    assert_ne!(ports_digests[1], alone_digests[1]);
+    // The recording replays to the same trace.
+    assert_eq!(run("ports.record", None, "replay.trace"), ports);
 }

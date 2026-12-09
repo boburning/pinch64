@@ -156,6 +156,11 @@ fn run(options: &Options) -> Result<(), String> {
         .as_deref()
         .map(|path| load_script(path, &program_id, &start))
         .transpose()?;
+    if script.as_ref().is_some_and(script::Script::has_ports) {
+        eprintln!(
+            "the diagnostic reads controller 1 only: the script's lines for controllers 2-4 are ignored"
+        );
+    }
     let mut recorder = script::Recorder::new(&program_id, &start);
     let mut trace = match &options.trace {
         Some(path) => Some(std::io::BufWriter::new(
@@ -260,15 +265,16 @@ fn run(options: &Options) -> Result<(), String> {
         let pads = gamepads
             .as_ref()
             .map_or([None; gamepad::PORTS], gamepad::Gamepads::states);
-        // The diagnostic program reads port 1 only.
-        let (state, _, _) = gamepad::field_input(
-            script.as_ref().map(|script| script.state_at(fields)),
+        // The diagnostic program reads port 1 only, and records only it.
+        let (state, _) = gamepad::field_input(
+            script
+                .as_ref()
+                .map(|script| (script.state_at(fields), [None; gamepad::PORTS - 1])),
             input::controller(|key| held.is_scancode_pressed(key)),
             pads,
-            true,
         );
         if replayable {
-            recorder.record(fields, state);
+            recorder.record(fields, state, [None; gamepad::PORTS - 1]);
         }
         if let FieldOutcome::Halted(exit) = session.run_field(state)
             && !reported.halt
@@ -517,8 +523,10 @@ struct Reported {
 /// write leaves the previous state in place and no temporary file it created
 /// behind. The data is flushed to disk before the rename, and on Unix the
 /// rename itself after it; a failure of that last step is reported but does
-/// not fail the save, which has already replaced the file. A symlinked path
-/// keeps its link: the file it names is replaced.
+/// not fail the save, which has already replaced the file. The new file
+/// takes the mode (on Windows, the read-only flag) of the one it replaces,
+/// and a failure to set it fails the write; owner and ACLs are not copied. A
+/// symlinked path keeps its link: the file it names is replaced.
 fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let shown = path;
@@ -536,15 +544,28 @@ fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     } else {
         path
     };
+    // The replacement takes the mode (on Windows, the read-only flag) of the
+    // file it replaces.
+    let permissions = match std::fs::metadata(path) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
     let partial = path.with_added_extension("partial");
     let mut file = std::fs::File::create(&partial)?;
-    let written = file
-        .write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| {
-            drop(file);
-            std::fs::rename(&partial, path)
-        });
+    // Before any data, so a private save is never readable by others. Write
+    // access was fixed when the file was opened, so a read-only mode does not
+    // stop the writes below.
+    let written = match permissions {
+        Some(permissions) => file.set_permissions(permissions),
+        None => Ok(()),
+    }
+    .and_then(|()| file.write_all(bytes))
+    .and_then(|()| file.sync_all())
+    .and_then(|()| {
+        drop(file);
+        std::fs::rename(&partial, path)
+    });
     // Only the temporary file this call opened (and truncated) is removed.
     if let Err(e) = written {
         let _ = std::fs::remove_file(&partial);

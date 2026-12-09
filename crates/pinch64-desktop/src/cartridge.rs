@@ -231,10 +231,6 @@ pub fn run(options: &Options) -> Result<(), String> {
         sound.dump = Some(std::io::BufWriter::new(file));
     }
     let mut gamepads = open_gamepads(&sdl);
-    // Recordings and traces hold port 1 only, so ports 2–4 stay empty while
-    // either runs, and an input script plays port 1 alone.
-    let port_1_only = script.is_some() || options.record.is_some() || trace.is_some();
-    let mut reported_port_1_only = false;
     let mut reported_no_pad_rumble = false;
     let mut pump = sdl.event_pump().map_err(|e| e.to_string())?;
     let mut pacer = Pacer::new(60.0);
@@ -286,19 +282,15 @@ pub fn run(options: &Options) -> Result<(), String> {
             .map_or([None; gamepad::PORTS], gamepad::Gamepads::states);
         let held = pump.keyboard_state();
         let keyboard = input::controller(|key| held.is_scancode_pressed(key));
-        let (state, others, emptied) = gamepad::field_input(
-            script.as_ref().map(|script| script.state_at(run)),
+        let (state, others) = gamepad::field_input(
+            script
+                .as_ref()
+                .map(|script| (script.state_at(run), script.ports_at(run))),
             keyboard,
             pads,
-            port_1_only,
         );
-        if emptied && !std::mem::replace(&mut reported_port_1_only, true) {
-            eprintln!(
-                "controllers 2-4 are left empty: input scripts, recordings and traces hold controller 1 only"
-            );
-        }
         if replayable {
-            recorder.record(run, state);
+            recorder.record(run, state, others);
         }
         let before = session.machine().observe_cpu().time.retired();
         let outcome = session.run_field_with_controllers(state, others);
