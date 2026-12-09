@@ -65,6 +65,21 @@ struct Options {
     /// controller 1's gamepad vibrates.
     #[arg(long, requires = "cartridge", conflicts_with = "controller_pak")]
     rumble_pak: bool,
+    /// Insert a Controller Pak in controller PORT (2 to 4), with FILE as its
+    /// memory, as --controller-pak does for controller 1. Repeat for more
+    /// controllers.
+    #[arg(long, value_name = "PORT=FILE", requires = "cartridge", value_parser = port_file)]
+    port_controller_pak: Vec<(usize, PathBuf)>,
+    /// Insert a Rumble Pak in controller PORT (2 to 4). While the guest runs
+    /// its motor, that controller's gamepad vibrates. Repeat for more
+    /// controllers.
+    #[arg(
+        long,
+        value_name = "PORT",
+        requires = "cartridge",
+        value_parser = clap::value_parser!(u8).range(2..=4)
+    )]
+    port_rumble_pak: Vec<u8>,
     /// Window size as a multiple of 320x240.
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=8))]
     scale: u32,
@@ -116,6 +131,18 @@ struct Options {
     /// Number the first field after --restore, as the field the state was saved before.
     #[arg(long, value_name = "FIELD", default_value_t = 0, requires = "restore")]
     from_field: u64,
+}
+
+/// A `PORT=FILE` argument: a controller port from 2 to 4 and a file.
+fn port_file(text: &str) -> Result<(usize, PathBuf), String> {
+    let (port, file) = text
+        .split_once('=')
+        .ok_or("expected PORT=FILE, such as 2=player2.pak")?;
+    match port.parse() {
+        Ok(port @ 2..=4) if !file.is_empty() => Ok((port, PathBuf::from(file))),
+        Ok(2..=4) => Err("expected a file after PORT=".to_owned()),
+        _ => Err(format!("{port} is not a controller port from 2 to 4")),
+    }
 }
 
 fn main() -> ExitCode {

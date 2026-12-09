@@ -41,6 +41,9 @@ struct Parts {
     /// Branch back to the start instead of idling, so the guest keeps
     /// counting.
     repeat: bool,
+    /// The controller the Pak and motor frames address, from 0 for
+    /// controller 1.
+    channel: usize,
 }
 
 const FB: u32 = 0x0010_0000;
@@ -63,6 +66,7 @@ fn image() -> Vec<u8> {
         pak: false,
         rumble: false,
         repeat: false,
+        channel: 0,
     })
 }
 
@@ -72,7 +76,7 @@ fn build(parts: Parts) -> Vec<u8> {
         code.extend(count_sram());
     }
     if parts.pak {
-        code.extend(count_pak());
+        code.extend(count_pak(parts.channel as u32));
     }
     if parts.rumble {
         code.extend(pif_exchange(PAK_FRAMES, PIF_REPLY)); // status
@@ -97,14 +101,15 @@ fn build(parts: Parts) -> Vec<u8> {
     code.extend(list);
     if parts.pak || parts.rumble {
         code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
-        code.extend(pif_frame(&[1, 3, 0], 3)); // controller status
-        code.extend(pif_frame(&[3, 33, 2, 0x7f, 0xec], 33)); // read the block
+        let channel = parts.channel;
+        code.extend(pif_frame(channel, &[1, 3, 0], 3)); // controller status
+        code.extend(pif_frame(channel, &[3, 33, 2, 0x7f, 0xec], 33)); // read the block
         let mut write = [0; 37];
         write[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
-        code.extend(pif_frame(&write, 1)); // write it back
+        code.extend(pif_frame(channel, &write, 1)); // write it back
         let mut motor = [1; 37];
         motor[..5].copy_from_slice(&[35, 1, 3, 0xc0, 0x1b]);
-        code.extend(pif_frame(&motor, 1)); // run the Rumble Pak motor
+        code.extend(pif_frame(channel, &motor, 1)); // run the Rumble Pak motor
         code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
     }
     rom(code)
@@ -134,12 +139,13 @@ fn count_sram() -> Vec<u32> {
     code
 }
 
-/// A PIF frame for channel 0: `packet`, `reply` bytes, the end marker and the
-/// PIF configure bit, as big-endian words.
-fn pif_frame(packet: &[u8], reply: usize) -> Vec<u32> {
+/// A PIF frame for `channel`: a skip byte for each channel before it,
+/// `packet`, `reply` bytes, the end marker and the PIF configure bit, as
+/// big-endian words.
+fn pif_frame(channel: usize, packet: &[u8], reply: usize) -> Vec<u32> {
     let mut frame = [0; 64];
-    frame[..packet.len()].copy_from_slice(packet);
-    frame[packet.len() + reply] = 0xfe;
+    frame[channel..channel + packet.len()].copy_from_slice(packet);
+    frame[channel + packet.len() + reply] = 0xfe;
     frame[63] = 1;
     frame
         .as_chunks::<4>()
@@ -150,17 +156,18 @@ fn pif_frame(packet: &[u8], reply: usize) -> Vec<u32> {
         .collect()
 }
 
-/// Ask controller 1 for its status, read the Pak block at `PAK_COUNTER`, and
-/// write it back with its first byte plus one and the rest zero.
-fn count_pak() -> Vec<u32> {
+/// Ask controller `channel + 1` for its status, read the Pak block at
+/// `PAK_COUNTER`, and write it back with its first byte plus one and the rest
+/// zero.
+fn count_pak(channel: u32) -> Vec<u32> {
     let (status, read, write) = (PAK_FRAMES, PAK_FRAMES + 0x40, PAK_FRAMES + 0x80);
     let mut code = pif_exchange(status, PIF_REPLY);
     code.extend(pif_exchange(read, PIF_REPLY));
     code.extend([
-        0x3c0d_a000,                   // t5 = uncached RDRAM
-        0x91ae_0000 | (PIF_REPLY + 5), // lbu t6, the block's first byte
-        0x25ce_0001,                   // addiu t6, t6, 1
-        0xa1ae_0000 | (write + 5),     // sb t6, into the write frame
+        0x3c0d_a000,                             // t5 = uncached RDRAM
+        0x91ae_0000 | (PIF_REPLY + channel + 5), // lbu t6, the block's first byte
+        0x25ce_0001,                             // addiu t6, t6, 1
+        0xa1ae_0000 | (write + channel + 5),     // sb t6, into the write frame
     ]);
     code.extend(pif_exchange(write, PIF_REPLY));
     code
@@ -270,6 +277,7 @@ fn a_killed_session_leaves_a_whole_save_that_the_next_boot_continues() {
             pak: false,
             rumble: false,
             repeat: true,
+            channel: 0,
         }),
     )
     .unwrap();
@@ -427,6 +435,7 @@ fn both_files_are_tried_at_exit_when_both_writes_fail() {
             pak: true,
             rumble: false,
             repeat: false,
+            channel: 0,
         }),
     )
     .unwrap();
@@ -509,6 +518,7 @@ fn a_save_write_that_fails_then_recovers_keeps_the_guest_progress() {
             pak: false,
             rumble: false,
             repeat: true,
+            channel: 0,
         }),
     )
     .unwrap();
@@ -575,6 +585,7 @@ fn a_save_the_guest_never_changes_is_not_written() {
             pak: false,
             rumble: false,
             repeat: false,
+            channel: 0,
         }),
     )
     .unwrap();
@@ -604,6 +615,7 @@ fn a_drawing_guest_is_rendered_or_stops_with_a_report() {
             pak: false,
             rumble: false,
             repeat: false,
+            channel: 0,
         }),
     )
     .unwrap();
@@ -694,6 +706,12 @@ fn cartridge_options_are_refused_where_they_do_not_apply() {
             rom.as_os_str(),
         ],
         &["--rumble-pak".as_ref(), rom.as_os_str()],
+        &[
+            "--port-controller-pak".as_ref(),
+            "2=x.pak".as_ref(),
+            rom.as_os_str(),
+        ],
+        &["--port-rumble-pak".as_ref(), "2".as_ref(), rom.as_os_str()],
         &[
             "--cartridge".as_ref(),
             "--rumble-pak".as_ref(),
@@ -929,6 +947,7 @@ fn a_halted_session_is_traced_and_recorded_per_request() {
             pak: false,
             rumble: false,
             repeat: false,
+            channel: 0,
         }),
     )
     .unwrap();
@@ -972,6 +991,7 @@ fn the_controller_pak_file_carries_the_pak_across_boots() {
             pak: true,
             rumble: false,
             repeat: false,
+            channel: 0,
         }),
     )
     .unwrap();
@@ -1107,6 +1127,7 @@ fn a_rumble_pak_runs_its_motor_and_is_named_in_recordings() {
             pak: false,
             rumble: true,
             repeat: false,
+            channel: 0,
         }),
     )
     .unwrap();
@@ -1227,4 +1248,211 @@ fn a_recording_replays_controllers_2_to_4() {
     assert_ne!(ports_digests[1], alone_digests[1]);
     // The recording replays to the same trace.
     assert_eq!(run("ports.record", None, "replay.trace"), ports);
+}
+
+/// Hold controller 1 and connect controller `port`, both at rest, from the
+/// first field.
+fn connect(dir: &Path, port: usize) -> PathBuf {
+    let script = dir.join(format!("port{port}.script"));
+    std::fs::write(&script, format!("0 0x0000 0 0\n0 port {port} 0x0000 0 0\n")).unwrap();
+    script
+}
+
+#[test]
+fn controller_2_keeps_its_own_controller_pak_file() {
+    let dir = out_dir("desktop-cartridge-port-pak");
+    let rom = dir.join("pak2.z64");
+    std::fs::write(
+        &rom,
+        build(Parts {
+            count: false,
+            fill: false,
+            pak: true,
+            rumble: false,
+            repeat: false,
+            channel: 1,
+        }),
+    )
+    .unwrap();
+    let script = connect(&dir, 2);
+    let (pak, other) = (dir.join("player2.pak"), dir.join("player1.pak"));
+    let record = dir.join("pak2.record");
+    let mut named = std::ffi::OsString::from("2=");
+    named.push(&pak);
+    let with = |extra: &[&std::ffi::OsStr]| -> Vec<std::ffi::OsString> {
+        [
+            &[
+                "--cartridge".as_ref(),
+                "--input".as_ref(),
+                script.as_os_str(),
+            ][..],
+            extra,
+            &[rom.as_os_str()],
+        ]
+        .concat()
+        .into_iter()
+        .map(ToOwned::to_owned)
+        .collect()
+    };
+    let counter = || std::fs::read(&pak).unwrap()[PAK_COUNTER];
+    // A missing file is a new Pak, which the guest counts in through
+    // controller 2; the recording names it.
+    let first = with(&[
+        "--port-controller-pak".as_ref(),
+        named.as_os_str(),
+        "--record".as_ref(),
+        record.as_os_str(),
+    ]);
+    expect(&dir, &refs(&first), true);
+    assert_eq!(counter(), 1);
+    let blank = pinch64_host::sha256_hex(&[0; PAK_BYTES]);
+    let recording = std::fs::read_to_string(&record).unwrap();
+    assert_eq!(
+        recording.lines().nth(1),
+        Some(format!("start boot port 2 pak {blank}").as_str())
+    );
+    expect(
+        &dir,
+        &refs(&with(&[
+            "--port-controller-pak".as_ref(),
+            named.as_os_str(),
+        ])),
+        true,
+    );
+    assert_eq!(counter(), 2);
+    // Controller 1's Pak is another file, which this guest never writes.
+    expect(
+        &dir,
+        &refs(&with(&[
+            "--controller-pak".as_ref(),
+            other.as_os_str(),
+            "--port-controller-pak".as_ref(),
+            named.as_os_str(),
+        ])),
+        true,
+    );
+    assert_eq!(counter(), 3);
+    assert!(!other.exists());
+    // Without the option controller 2 has no Pak, and nothing is written.
+    expect(&dir, &refs(&with(&[])), true);
+    assert_eq!(counter(), 3);
+    // The recording does not replay without that Pak.
+    let stderr = expect(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--input".as_ref(),
+            record.as_os_str(),
+            rom.as_os_str(),
+        ],
+        false,
+    );
+    assert!(
+        stderr.contains("declares `start boot port 2 pak"),
+        "{stderr}"
+    );
+    // No two options share a file, and no controller holds two Paks.
+    let mut same = std::ffi::OsString::from("3=");
+    same.push(dir.join(".").join("player2.pak"));
+    for (extra, error) in [
+        (
+            vec![
+                "--port-controller-pak".as_ref(),
+                named.as_os_str(),
+                "--port-controller-pak".as_ref(),
+                same.as_os_str(),
+            ],
+            "each needs its own file",
+        ),
+        (
+            vec![
+                "--save".as_ref(),
+                pak.as_os_str(),
+                "--port-controller-pak".as_ref(),
+                named.as_os_str(),
+            ],
+            "--save and --port-controller-pak 2 both name",
+        ),
+        (
+            vec![
+                "--port-controller-pak".as_ref(),
+                named.as_os_str(),
+                "--port-rumble-pak".as_ref(),
+                "2".as_ref(),
+            ],
+            "controller 2 is given more than one Pak",
+        ),
+        (
+            vec!["--port-controller-pak".as_ref(), "1=x.pak".as_ref()],
+            "1 is not a controller port from 2 to 4",
+        ),
+        (
+            vec!["--port-controller-pak".as_ref(), "x.pak".as_ref()],
+            "expected PORT=FILE",
+        ),
+        (vec!["--port-rumble-pak".as_ref(), "5".as_ref()], "5"),
+    ] {
+        let stderr = expect(&dir, &refs(&with(&extra)), false);
+        assert!(stderr.contains(error), "{stderr}");
+    }
+    assert_eq!(counter(), 3);
+}
+
+#[test]
+fn a_rumble_pak_in_controller_3_names_that_controller() {
+    let dir = out_dir("desktop-cartridge-port-rumble");
+    let rom = dir.join("rumble3.z64");
+    std::fs::write(
+        &rom,
+        build(Parts {
+            count: false,
+            fill: false,
+            pak: false,
+            rumble: true,
+            repeat: false,
+            channel: 2,
+        }),
+    )
+    .unwrap();
+    let script = connect(&dir, 3);
+    let record = dir.join("rumble3.record");
+    let no_pad = "the Rumble Pak motor runs, but controller 3 has no gamepad to vibrate";
+    let stderr = expect(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--port-rumble-pak".as_ref(),
+            "3".as_ref(),
+            "--input".as_ref(),
+            script.as_os_str(),
+            "--record".as_ref(),
+            record.as_os_str(),
+            rom.as_os_str(),
+        ],
+        true,
+    );
+    assert_eq!(stderr.matches(no_pad).count(), 1, "{stderr}");
+    assert!(!stderr.contains("controller 1 has no gamepad"), "{stderr}");
+    let recording = std::fs::read_to_string(&record).unwrap();
+    assert_eq!(recording.lines().nth(1), Some("start boot port 3 rumble"));
+    // Controller 1's Rumble Pak does not answer for controller 3, and a
+    // Pak in an empty port does not answer at all.
+    for args in [
+        vec![
+            "--cartridge".as_ref(),
+            "--rumble-pak".as_ref(),
+            "--input".as_ref(),
+            script.as_os_str(),
+            rom.as_os_str(),
+        ],
+        vec![
+            "--cartridge".as_ref(),
+            "--port-rumble-pak".as_ref(),
+            "3".as_ref(),
+            rom.as_os_str(),
+        ],
+    ] {
+        let stderr = expect(&dir, &args, true);
+        assert!(!stderr.contains("has no gamepad to vibrate"), "{stderr}");
+    }
 }

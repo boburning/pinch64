@@ -143,10 +143,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ),
         None => None,
     };
-    // A cartridge run cold-boots with no accessory in controller 1.
+    // A cartridge run cold-boots with no accessory in any controller.
     let start = Start::Boot {
         save: save.as_deref().map(sha256_hex),
         pak: None,
+        ports: Default::default(),
     };
     let mut session = CartridgeSession::boot_with_hardware(bytes, save, options.hardware)
         .map_err(|error| format!("{}: {error}", options.image.display()))?;

@@ -17,10 +17,12 @@
 //! Two optional lines, before the first change, say what the sequence applies
 //! to, and a replay checks them: `program SHA256` names the loaded program, and
 //! `start fresh`, `start state SHA256 FIELD` or
-//! `start boot [save SHA256] [pak SHA256 | rumble]` the starting point (a fresh
-//! direct load at field 0, a state file restored before field `FIELD`, or a
-//! cartridge cold-booted at field 0 with these save contents, if named, and in
-//! controller 1 a Controller Pak with these contents, a Rumble Pak, or no
+//! `start boot [save SHA256] [pak SHA256 | rumble] [port P pak SHA256 | port P
+//! rumble]...` the starting point (a fresh direct load at field 0, a state file
+//! restored before field `FIELD`, or a cartridge cold-booted at field 0 with
+//! these save contents, if named, and in controller 1 a Controller Pak with
+//! these contents, a Rumble Pak, or no accessory; the `port` parts do the same
+//! for controllers 2–4, in increasing port order, and a port not named has no
 //! accessory). Direct-load and cartridge
 //! starts never match, so neither mode replays the other's recordings.
 //! An optional last line `end FIELD` says that the sequence covers only the
@@ -39,14 +41,16 @@ pub enum Start {
     /// The state file with this SHA-256, restored before this field.
     State { sha256: String, field: u64 },
     /// A cartridge cold-booted at field 0, with the save file of this SHA-256
-    /// or without one, and this accessory in controller 1 or none.
+    /// or without one, this accessory in controller 1 or none, and these in
+    /// controllers 2–4.
     Boot {
         save: Option<String>,
         pak: Option<Pak>,
+        ports: [Option<Pak>; 3],
     },
 }
 
-/// The accessory in controller 1 at a cartridge boot.
+/// The accessory in a controller at a cartridge boot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pak {
     /// A Controller Pak with contents of this SHA-256.
@@ -70,16 +74,25 @@ impl std::fmt::Display for Start {
         match self {
             Self::Fresh => write!(f, "start fresh"),
             Self::State { sha256, field } => write!(f, "start state {sha256} {field}"),
-            Self::Boot { save, pak } => {
+            Self::Boot { save, pak, ports } => {
                 write!(f, "start boot")?;
                 if let Some(sha256) = save {
                     write!(f, " save {sha256}")?;
                 }
-                match pak {
-                    Some(Pak::Controller(sha256)) => write!(f, " pak {sha256}"),
-                    Some(Pak::Rumble) => write!(f, " rumble"),
-                    None => Ok(()),
+                let write_pak = |f: &mut std::fmt::Formatter<'_>, pak: &Pak| match pak {
+                    Pak::Controller(sha256) => write!(f, " pak {sha256}"),
+                    Pak::Rumble => write!(f, " rumble"),
+                };
+                if let Some(first) = pak {
+                    write_pak(f, first)?;
                 }
+                for (index, other) in ports.iter().enumerate() {
+                    if let Some(other) = other {
+                        write!(f, " port {}", index + 2)?;
+                        write_pak(f, other)?;
+                    }
+                }
+                Ok(())
             }
         }
     }
@@ -171,13 +184,35 @@ impl Script {
                             ["save", id, rest @ ..] => (Some(sha256(id).ok_or_else(bad)?), rest),
                             _ => (None, rest),
                         };
-                        let pak = match rest {
-                            [] => None,
-                            ["pak", id] => Some(Pak::Controller(sha256(id).ok_or_else(bad)?)),
-                            ["rumble"] => Some(Pak::Rumble),
-                            _ => return Err(bad()),
+                        // A leading accessory, if any, and how many words it used.
+                        let accessory = |rest: &[&str]| -> Result<(Option<Pak>, usize), String> {
+                            Ok(match rest {
+                                ["pak", id, ..] => {
+                                    (Some(Pak::Controller(sha256(id).ok_or_else(bad)?)), 2)
+                                }
+                                ["rumble", ..] => (Some(Pak::Rumble), 1),
+                                _ => (None, 0),
+                            })
                         };
-                        start = Some(Start::Boot { save, pak });
+                        let (pak, used) = accessory(rest)?;
+                        let mut rest = &rest[used..];
+                        let mut ports: [Option<Pak>; 3] = Default::default();
+                        // The next port a `port` part may name.
+                        let mut next = 2;
+                        while let ["port", port, tail @ ..] = rest {
+                            let port: usize = port.parse().map_err(|_| bad())?;
+                            if !(next..=4).contains(&port) {
+                                return Err(bad());
+                            }
+                            let (other, used) = accessory(tail)?;
+                            ports[port - 2] = Some(other.ok_or_else(bad)?);
+                            next = port + 1;
+                            rest = &tail[used..];
+                        }
+                        if !rest.is_empty() {
+                            return Err(bad());
+                        }
+                        start = Some(Start::Boot { save, pak, ports });
                     }
                     _ => return Err(bad()),
                 }
@@ -485,10 +520,12 @@ mod tests {
         let save = Start::Boot {
             save: Some(state.clone()),
             pak: None,
+            ports: Default::default(),
         };
         let blank = Start::Boot {
             save: None,
             pak: None,
+            ports: Default::default(),
         };
         assert_eq!((save.field(), blank.field()), (0, 0));
         assert_eq!(saved.check(&program, &save), Ok(()));
@@ -498,14 +535,17 @@ mod tests {
             Start::Boot {
                 save: Some("00".repeat(32)),
                 pak: None,
+                ports: Default::default(),
             },
             Start::Boot {
                 save: Some(state.clone()),
                 pak: Some(Pak::Controller(state.clone())),
+                ports: Default::default(),
             },
             Start::Boot {
                 save: Some(state.clone()),
                 pak: Some(Pak::Rumble),
+                ports: Default::default(),
             },
         ] {
             assert!(saved.check(&program, &other).is_err(), "{other}");
@@ -527,6 +567,7 @@ mod tests {
             let start = Start::Boot {
                 save: save.cloned(),
                 pak: pak.cloned(),
+                ports: Default::default(),
             };
             let script = Script::parse(&format!("{start}\n")).unwrap();
             assert_eq!(script.check(&program, &start), Ok(()));
@@ -535,6 +576,7 @@ mod tests {
             Start::Boot {
                 save: Some(state.clone()),
                 pak: Some(Pak::Rumble),
+                ports: Default::default(),
             }
             .to_string(),
             format!("start boot save {state} rumble")
@@ -545,6 +587,7 @@ mod tests {
         let with_pak = Start::Boot {
             save: None,
             pak: Some(controller.clone()),
+            ports: Default::default(),
         };
         assert!(rumble.check(&program, &with_pak).is_err());
         // A recording stopped before its first field covers nothing.
@@ -582,6 +625,61 @@ mod tests {
             "end 2\nend 3",
             "2 0x0 0 0\nend 2",
             &format!("start state {state} 3\nend 2", state = "cd".repeat(32)),
+        ] {
+            assert!(Script::parse(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_boot_start_names_the_paks_of_controllers_2_to_4() {
+        let (a, b) = ("ab".repeat(32), "cd".repeat(32));
+        let start = Start::Boot {
+            save: None,
+            pak: Some(Pak::Rumble),
+            ports: [Some(Pak::Controller(a.clone())), None, Some(Pak::Rumble)],
+        };
+        let text = format!("start boot rumble port 2 pak {a} port 4 rumble");
+        assert_eq!(start.to_string(), text);
+        let script = Script::parse(&format!("{text}\n0 0x0 0 0\n")).unwrap();
+        assert_eq!(script.check(&a, &start), Ok(()));
+        // Each port's accessory must match: none, another kind, other
+        // contents, or another port.
+        for ports in [
+            [None, None, None],
+            [Some(Pak::Rumble), None, Some(Pak::Rumble)],
+            [Some(Pak::Controller(b.clone())), None, Some(Pak::Rumble)],
+            [None, Some(Pak::Controller(a.clone())), Some(Pak::Rumble)],
+        ] {
+            let other = Start::Boot {
+                save: None,
+                pak: Some(Pak::Rumble),
+                ports,
+            };
+            assert!(script.check(&a, &other).is_err(), "{other}");
+        }
+        // Controller 1's part is optional before the ports.
+        let only = Start::Boot {
+            save: Some(b.clone()),
+            pak: None,
+            ports: [None, Some(Pak::Rumble), None],
+        };
+        assert_eq!(
+            only.to_string(),
+            format!("start boot save {b} port 3 rumble")
+        );
+        let script = Script::parse(&format!("{only}\n")).unwrap();
+        assert_eq!(script.check(&a, &only), Ok(()));
+        for text in [
+            "start boot port 1 rumble",
+            "start boot port 5 rumble",
+            "start boot port 3 rumble port 2 rumble",
+            "start boot port 2 rumble port 2 rumble",
+            "start boot port 2",
+            "start boot port x rumble",
+            "start boot port 2 pak abc",
+            &format!("start boot port 2 rumble pak {a}"),
+            &format!("start boot port 2 rumble save {a}"),
+            "start boot port 2 rumble 0",
         ] {
             assert!(Script::parse(text).is_err(), "{text:?}");
         }
