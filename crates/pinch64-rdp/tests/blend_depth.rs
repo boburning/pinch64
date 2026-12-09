@@ -6,8 +6,9 @@
 //! Field positions come from N64brew "Reality Display Processor/Commands"
 //! revision 5947 (see `common`): Set Other Modes, Set Combine Mode (inputs A, B,
 //! C, D with D = 3 for PRIMITIVE and A/B/C fixed zero), Set Primitive Depth,
-//! Set Fog/Blend Color and the blender selectors (P/M: 1 framebuffer, 2 blend
-//! color, 3 fog color; A: 1 fog alpha; B: 0 one minus A). "No dither" is value 3
+//! Set Fog/Blend Color and the blender selectors (P/M: 0 combined color,
+//! 1 framebuffer, 2 blend color, 3 fog color; A: 1 fog alpha; B: 0 one minus
+//! A). "No dither" is value 3
 //! of both dither selectors (libdragon `SOM_RGBDITHER_NONE`,
 //! `SOM_ALPHADITHER_NONE`).
 //!
@@ -25,8 +26,9 @@
 //! documented either. Blended expectations therefore use `a` = fog alpha 0xff
 //! with `b = 1 - a` and 8-bit channels `8k + 7` for `k` up to 27, which give
 //! 5-bit channel `k` whether the blender divides by 31 or 32 and truncates,
-//! with black memory. Or they use fog alpha 0, where `b` is whole and the
-//! result is exactly M.
+//! with memory channels of at most 3 (5-bit) so that a small leak of M does
+//! not carry. A `b` of one, rather than `1 - a`, would add all of that memory.
+//! Or they use fog alpha 0, where `b` is whole and the result is exactly M.
 //!
 //! 16-bit pixels are RGBA 5/5/5/1, and their low bit holds coverage, which is
 //! not asserted. Rectangles stay away from the scissor's bounds, and only
@@ -43,11 +45,6 @@ const ZB: u32 = 0x0012_0000;
 const WIDTH: u32 = 32;
 const HEIGHT: u32 = 32;
 
-/// Set Other Modes, 1-cycle with no RGB or alpha dither, and `low` as bits 31:0.
-fn one_cycle(low: u32) -> [u32; 2] {
-    [0x2f00_0000 | 3 << 6 | 3 << 4, low]
-}
-
 /// Blender selectors for both cycles: P 31:30, A 27:26, M 23:22, B 19:18.
 fn blender(p: u32, a: u32, m: u32, b: u32) -> u32 {
     p << 30 | p << 28 | a << 26 | a << 24 | m << 22 | m << 20 | b << 18 | b << 16
@@ -58,19 +55,6 @@ const IMAGE_READ: u32 = 1 << 6;
 const Z_UPDATE: u32 = 1 << 5;
 const Z_COMPARE: u32 = 1 << 4;
 const Z_SOURCE_PRIMITIVE: u32 = 1 << 2;
-
-/// Set Combine Mode: RGB and alpha are D = PRIMITIVE in both cycles, with A, B
-/// and C fixed zero.
-fn combine_primitive() -> [u32; 2] {
-    let high = 0x3c00_0000 | 15 << 20 | 31 << 15 | 7 << 12 | 7 << 9 | 15 << 5 | 31;
-    let low =
-        15 << 28 | 15 << 24 | 7 << 21 | 7 << 18 | 3 << 15 | 7 << 12 | 3 << 9 | 3 << 6 | 7 << 3 | 3;
-    [high, low]
-}
-
-fn set_primitive_color(rgba: u32) -> [u32; 2] {
-    [0x3a00_0000, rgba]
-}
 
 fn set_fog_color(rgba: u32) -> [u32; 2] {
     [0x3800_0000, rgba]
@@ -88,11 +72,6 @@ fn set_z_image(address: u32) -> [u32; 2] {
 /// Set Primitive Depth: z 31:16, dz 15:0.
 fn set_primitive_depth(z: u16, dz: u16) -> [u32; 2] {
     [0x2e00_0000, u32::from(z) << 16 | u32::from(dz)]
-}
-
-/// An RGBA 5/5/5/1 pixel without its coverage bit.
-fn rgb5(r: u16, g: u16, b: u16) -> u16 {
-    r << 11 | g << 6 | b << 1
 }
 
 /// Fills the color image with `color` and sets the image, scissor and combiner.
@@ -163,9 +142,10 @@ fn without_force_blend_a_covered_pixel_takes_p_unblended() {
 #[test]
 fn a_forced_blend_at_full_fog_alpha_writes_p() {
     let mut rdp = renderer();
-    // Black memory: how much of M a B of 1 - 0xff still lets through is
-    // not documented (see the module notes).
-    let background = 1;
+    // Gray memory 3: how much of M a B of 1 - 0xff still lets through is not
+    // documented, but it stays below one step (see the module notes), while a
+    // B of one would add 3 to each channel.
+    let background = rgb5(3, 3, 3) | 1;
     setup(&mut rdp, background);
     submit(
         &mut rdp,
@@ -191,7 +171,7 @@ fn a_forced_blend_at_zero_fog_alpha_writes_m() {
     submit(
         &mut rdp,
         &[
-            one_cycle(blender(3, 1, 2, 0) | FORCE_BLEND | IMAGE_READ),
+            one_cycle(blender(3, 1, 2, 0) | FORCE_BLEND),
             set_primitive_color(0x00f8_00ff),
             set_fog_color(0xf800_0000),
             set_blend_color(0x8040_c0ff),
@@ -204,7 +184,8 @@ fn a_forced_blend_at_zero_fog_alpha_writes_m() {
 
 /// The host clears the Z buffer to its farthest value; then primitive-depth
 /// rectangles overlap: red, a farther green, a nearer blue without Z update,
-/// and white beside blue at a depth between blue's and the cleared value.
+/// and white overlapping blue's right half at a depth between blue's and the
+/// cleared value.
 #[test]
 fn primitive_depth_passes_only_nearer_pixels_and_updates_only_when_enabled() {
     let mut rdp = renderer();
@@ -232,12 +213,12 @@ fn primitive_depth_passes_only_nearer_pixels_and_updates_only_when_enabled() {
     commands.extend(draw(0x2000, z | Z_UPDATE, red, 8)); // x 8..16: passes the cleared buffer
     commands.extend(draw(0x6000, z | Z_UPDATE, green, 8)); // farther: rejected
     commands.extend(draw(0x1000, z, blue, 12)); // x 12..20: nearer than red, no update
-    commands.extend(draw(0x1800, z | Z_UPDATE, white, 16)); // x 16..24: over blue's pixels
+    commands.extend(draw(0x1800, z | Z_UPDATE, white, 16)); // x 16..24: over blue's right half
     commands.push(sync_full());
     submit(&mut rdp, &commands);
 
     // Red from x 9 to 11, blue over red from 13 to 15, and white from 17
-    // to 22, where blue drew but left the cleared Z.
+    // to 22: over blue from 17 to 19, where blue left the cleared Z.
     for y in 9..15 {
         for x in 9..12 {
             assert_eq!(color(&mut rdp, x, y), rgb5(31, 0, 0), "red ({x}, {y})");

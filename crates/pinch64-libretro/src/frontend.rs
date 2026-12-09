@@ -291,10 +291,13 @@ impl Cartridge {
     /// their audio (and restart recordings). The ratio stays 1: the frontend
     /// owns rate control and buffering.
     /// A field in which the guest changed its rate yields one batch per
-    /// rate; they are resampled in order into one continuous stream.
+    /// rate; they are resampled in order into one continuous stream. A field
+    /// without guest PCM resets the resampler, so the input it still holds
+    /// from before a guest gap is not played after it.
     fn audio(&mut self) -> Option<AudioBatch> {
         let batches = self.session.take_audio();
         if batches.is_empty() {
+            self.resampler.reset();
             return None;
         }
         let mut samples = Vec::new();
