@@ -669,8 +669,8 @@ impl QueuePlan {
 /// control clients.
 #[derive(Default)]
 struct SoundStats {
-    /// Fields at which the queue had run dry although the guest had produced
-    /// PCM in the previous field.
+    /// Deliveries (one per AI rate in a field) at which the queue had run dry
+    /// although the guest had produced PCM in the previous field.
     underruns: u64,
     /// Output frames discarded because the queue was already at its bound.
     dropped_frames: u64,
