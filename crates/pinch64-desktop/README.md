@@ -175,8 +175,8 @@ lowest free port and maps it, and each field polls it, as for a physical pad.
 The control code only calls SDL's virtual-device setters. Requests name pads
 by the client's own pad names. SDL calls every agent pad `Pinch64 agent pad`.
 `observe` also reports pads that the client did not attach, such as physical
-pads, with their port, SDL state and device path, but the session never
-changes or detaches them.
+pads, with their port, SDL state and device path, but control requests never
+change or detach them.
 
 The session starts paused. Fields run only inside a `step`, and SDL events
 are pumped all the time, paused or not. Pad states hold until changed. A `set`

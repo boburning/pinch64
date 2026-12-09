@@ -155,13 +155,14 @@ The checks:
 - unplugging port 2's pad while its A button is held empties port 2, and a new
   pad takes port 2 as a connected, neutral controller;
 - the run exits cleanly, and SDL stops port 1's pad (a zero-magnitude upload
-  after its last play) before the node closes.
+  after its last play) before the node closes. As in `verify`, SDL's own
+  rumble expiry also uploads zeros, so this cannot tell the two apart.
 
 `ports-report.json` in `--out` holds the checks, each pad's node and port,
 every round's received and expected states, the desktop's stderr and any
-error. The tool writes it whatever stops the run, Ctrl+C included, and
+error. The tool writes it whatever stops the run, a single Ctrl+C included, and
 closes every pad it created. On the owner's PC (WSL 2,
-kernel 6.18.58.1, Ubuntu 24.04) every check passed in two runs at d0ab068.
+kernel 6.18.58.1, Ubuntu 24.04) every check passed in two runs at 6675803.
 
 `vpad.py serve` keeps a pad connected and prints each rumble request until
 Ctrl+C. Use it for manual sessions, for example a game with `--rumble-pak` in a
