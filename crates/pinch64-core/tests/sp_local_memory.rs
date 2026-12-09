@@ -180,7 +180,9 @@ fn halted_sp_banks_share_cpu_word_lanes_and_store_only_the_high_doubleword() {
 fn cpu_sp_accesses_complete_while_the_rsp_runs() {
     // The X105 IPL3 keeps its stack at the top of IMEM and stores to it
     // while its RSP stage runs. CPU word accesses and their narrow lanes
-    // do not wait for HALT. IMEM holds NOPs here, so the RSP keeps running.
+    // do not wait for HALT. This test driver clocks the RSP manually, so
+    // it stays released without issuing; tick ordering is covered by the
+    // CPU-clocked probe in boot.rs.
     let program = [
         0x3c08_a400, // lui t0, $a400
         0x3c09_1122, // lui t1, $1122
@@ -205,7 +207,7 @@ fn cpu_sp_accesses_complete_while_the_rsp_runs() {
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.register(2), Some(0x22));
     assert_eq!(cpu.register(3), Some(0x1122_3344));
-    assert_eq!(cpu.register(4), Some(0), "the RSP is still running");
+    assert_eq!(cpu.register(4), Some(0), "HALT stays clear");
 }
 
 #[test]
