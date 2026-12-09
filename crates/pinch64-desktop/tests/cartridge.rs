@@ -446,6 +446,42 @@ fn both_files_are_tried_at_exit_when_both_writes_fail() {
 }
 
 #[test]
+fn an_error_exit_still_tries_the_save() {
+    // The save's writes fail, then a screenshot into a missing directory
+    // ends the fields with an error: the save is tried again at exit, and
+    // the screenshot error is the one the session fails with.
+    let dir = out_dir("desktop-cartridge-error-exit");
+    let rom = dir.join("counter.z64");
+    std::fs::write(&rom, image()).unwrap();
+    let save = blocked_save(&dir, "counter.sav", 5);
+    let shot = dir.join("missing").join("shot.bmp");
+    let output = desktop(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--save".as_ref(),
+            save.as_os_str(),
+            "--screenshot".as_ref(),
+            shot.as_os_str(),
+            rom.as_os_str(),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr.matches("cannot write the save").count(),
+        2,
+        "{stderr}"
+    );
+    let last = stderr.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with("pinch64-desktop: cannot save") && last.contains("shot.bmp"),
+        "{stderr}"
+    );
+    assert_eq!(first_word(&save).0, 5);
+}
+
+#[test]
 fn a_save_write_that_fails_then_recovers_keeps_the_guest_progress() {
     let dir = out_dir("desktop-cartridge-recovers");
     let rom = dir.join("loop.z64");

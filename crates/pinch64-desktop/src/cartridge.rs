@@ -508,26 +508,34 @@ pub fn run(options: &Options) -> Result<(), String> {
         }
         Ok(())
     })();
-    // Both files are tried, whichever fails. Write failures are reported and
-    // an error that ended the fields, if any, is the one returned.
+    // An error exit relies on SDL, which stops a pad when it is closed. The
+    // motors stop before the writes, which can block on stalled storage.
+    if let Some(gamepads) = gamepads.as_mut() {
+        gamepads.stop_rumble();
+    }
+    // Both files are tried, whichever fails, before a control client's
+    // step is answered, so an answered step's files are up to date.
     let written = [
         save.sync(session.save()),
         pak_file.sync(session.controller_pak().map(|pak| pak.as_slice())),
     ];
     let mut failures: Vec<String> = written.into_iter().filter_map(Result::err).collect();
-    failures.extend(looped.err());
+    match looped {
+        // The step in progress is answered, and a failed write still fails
+        // the session.
+        Ok(()) => {
+            if let Some(control) = control.as_mut() {
+                control.finish(stop, run, gamepads.as_mut());
+            }
+        }
+        // An error that ended the fields is the one returned.
+        Err(e) => failures.push(e),
+    }
     if let Some(returned) = failures.pop() {
         for e in failures {
             eprintln!("{e}");
         }
         return Err(returned);
-    }
-    if let Some(control) = control.as_mut() {
-        control.finish(stop, run, gamepads.as_mut());
-    }
-    // An error exit above relies on SDL, which stops a pad when it is closed.
-    if let Some(gamepads) = gamepads.as_mut() {
-        gamepads.stop_rumble();
     }
     if let Some(trace) = &mut trace {
         trace
