@@ -179,11 +179,11 @@ impl Flash {
     }
 
     fn begin(&mut self, time: GuestTime, ticks: u64, operation: Operation, busy: u8) -> bool {
-        let Some(due) = time.retired().checked_add(ticks) else {
+        let Some(due) = time.ticks().checked_add(ticks) else {
             return false;
         };
         self.pending = Some(Pending {
-            due: GuestTime::from_retired(due),
+            due: GuestTime::from_ticks(due),
             operation,
         });
         self.mode = Mode::Status;
@@ -198,7 +198,7 @@ impl Flash {
 
     /// The earliest tick at which [`Self::due`] becomes true, if any.
     pub(crate) fn next_due(&self) -> Option<u64> {
-        self.pending.map(|pending| pending.due.retired())
+        self.pending.map(|pending| pending.due.ticks())
     }
 
     pub(crate) fn advance(&mut self, time: GuestTime) {
@@ -283,7 +283,7 @@ impl Flash {
             None => hash.update([0]),
             Some(Pending { due, operation }) => {
                 hash.update([1]);
-                hash.update(due.retired().to_be_bytes());
+                hash.update(due.ticks().to_be_bytes());
                 match operation {
                     Operation::Erase(erase) => hash.update([0, erase.encoded()]),
                     Operation::Program(page) => {
@@ -310,19 +310,19 @@ mod tests {
             (0x3c00_0000, 28_125_000, 0..FLASH_BYTES),
         ] {
             let mut flash = Flash::new(Box::new([0x36; FLASH_BYTES]));
-            assert!(flash.write_word(cir, 0x7800_0000, GuestTime::from_retired(0)));
+            assert!(flash.write_word(cir, 0x7800_0000, GuestTime::from_ticks(0)));
             assert_eq!(flash.read_word(status), Some(0x3636_3636)); // erase without setup ignored
-            assert!(flash.write_word(cir, setup, GuestTime::from_retired(1)));
-            assert!(flash.write_word(cir, 0x7800_0000, GuestTime::from_retired(2)));
+            assert!(flash.write_word(cir, setup, GuestTime::from_ticks(1)));
+            assert!(flash.write_word(cir, 0x7800_0000, GuestTime::from_ticks(2)));
             assert_eq!(flash.read_word(status), Some(0x0002_0002));
-            assert!(flash.write_word(cir, 0xf000_0000, GuestTime::from_retired(3)));
+            assert!(flash.write_word(cir, 0xf000_0000, GuestTime::from_ticks(3)));
             assert_eq!(flash.read_word(status), Some(0x0002_0002)); // command while busy ignored
 
-            flash.advance(GuestTime::from_retired(duration + 1));
+            flash.advance(GuestTime::from_ticks(duration + 1));
             assert!(flash.contents().iter().all(|&byte| byte == 0x36));
             let mut replay = flash.clone();
             for copy in [&mut flash, &mut replay] {
-                copy.advance(GuestTime::from_retired(duration + 2));
+                copy.advance(GuestTime::from_ticks(duration + 2));
                 assert_eq!(copy.read_word(status), Some(0x0088_0088));
                 let bytes = copy.contents();
                 assert!(bytes[..erased.start].iter().all(|&byte| byte == 0x36));

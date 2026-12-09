@@ -798,7 +798,7 @@ fn compares_execution_across_a_pending_branch_and_an_aligned_store() {
         0xad09_2000, // sw t1, $2000(t0)
     ];
     let mut machine = Machine::load_test_program(LOAD, ENTRY, &encode(&words)).unwrap();
-    let at = GuestTime::from_retired(2);
+    let at = GuestTime::from_ticks(2);
     let slot = VirtualAddress(ENTRY.0 + 8);
     let middle = machine.run_integer_ir(RunRequest {
         stop_at: Some(slot),

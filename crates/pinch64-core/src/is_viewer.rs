@@ -154,7 +154,7 @@ impl Machine {
         if !IsViewer::fits_after_rom(cartridge.bytes().len()) {
             return Err(IsViewerAttachError::OverlapsRom);
         }
-        if self.cpu.time.retired() != 0 {
+        if self.cpu.time.ticks() != 0 {
             return Err(IsViewerAttachError::NotCold);
         }
         self.is_viewer.get_or_insert_with(IsViewer::new);

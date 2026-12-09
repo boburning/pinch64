@@ -658,7 +658,7 @@ impl Pi {
     /// otherwise is exact.
     pub(crate) fn due(&self, time: GuestTime, save: Option<&ParallelSave>) -> bool {
         let elapsed = |start: GuestTime, half_ticks: u64| {
-            time.retired() - start.retired() >= half_ticks.div_ceil(2)
+            time.ticks() - start.ticks() >= half_ticks.div_ceil(2)
         };
         matches!(save, Some(ParallelSave::Flash(flash)) if flash.due(time))
             || self
@@ -673,7 +673,7 @@ impl Pi {
     /// register access intervenes, if any.
     pub(crate) fn next_due(&self, save: Option<&ParallelSave>) -> Option<u64> {
         let finish = |start: GuestTime, half_ticks: u64| {
-            start.retired().saturating_add(half_ticks.div_ceil(2))
+            start.ticks().saturating_add(half_ticks.div_ceil(2))
         };
         [
             match save {
@@ -707,14 +707,14 @@ impl Pi {
             flash.advance(time);
         }
         if let Some(transfer) = self.pio_write
-            && time.retired() - transfer.start.retired() >= transfer.half_ticks.div_ceil(2)
+            && time.ticks() - transfer.start.ticks() >= transfer.half_ticks.div_ceil(2)
         {
             self.finish_pio_write(transfer, save.as_deref_mut(), is_viewer);
         }
         let Some(mut transfer) = self.pending else {
             return;
         };
-        if time.retired() - transfer.start.retired() < transfer.half_ticks.div_ceil(2) {
+        if time.ticks() - transfer.start.ticks() < transfer.half_ticks.div_ceil(2) {
             return;
         }
 
@@ -827,7 +827,7 @@ impl Pi {
                 hash.update(transfer.remaining.to_be_bytes());
                 hash.update(transfer.buffer.fetched.to_be_bytes());
                 hash.update(transfer.buffer.published.to_be_bytes());
-                hash.update(transfer.start.retired().to_be_bytes());
+                hash.update(transfer.start.ticks().to_be_bytes());
                 hash.update(transfer.half_ticks.to_be_bytes());
                 if transfer.kind == DmaKind::OpenBusToRdram {
                     hash.update(transfer.open_bus_latch.to_be_bytes());
@@ -848,7 +848,7 @@ impl Pi {
                 }
             }
             hash.update(transfer.word.to_be_bytes());
-            hash.update(transfer.start.retired().to_be_bytes());
+            hash.update(transfer.start.ticks().to_be_bytes());
             hash.update(transfer.half_ticks.to_be_bytes());
         }
     }
@@ -864,7 +864,7 @@ mod tests {
             kind: DmaKind::OpenBusToRdram,
             remaining: 10,
             buffer: DmaBuffer::plan(10, 0x800, BUFFER_BYTES, false),
-            start: GuestTime::from_retired(10),
+            start: GuestTime::from_ticks(10),
             half_ticks: 150,
             open_bus_latch: 0x1300,
         };

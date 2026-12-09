@@ -116,7 +116,7 @@ impl RdramMap {
             // a host random source or a separate mutable generator state.
             let mut hash = Sha256::new();
             hash.update(b"pinch64/rdram-current/v1\0");
-            hash.update(time.retired().to_be_bytes());
+            hash.update(time.ticks().to_be_bytes());
             hash.update((backing as u32).to_be_bytes());
             let samples = hash.finalize();
             for (bit, &sample) in samples[..8].iter().enumerate() {
@@ -625,7 +625,7 @@ impl crate::Machine {
     /// Boot code discovers and maps the extra devices as guest code.
     pub fn install_expansion_pak(&mut self) -> Result<(), ExpansionPakError> {
         let ri = self.ri.as_mut().ok_or(ExpansionPakError::NoCartridge)?;
-        if self.cpu.time.retired() != 0 {
+        if self.cpu.time.ticks() != 0 {
             return Err(ExpansionPakError::NotCold);
         }
         ri.install_expansion_pak();

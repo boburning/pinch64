@@ -77,6 +77,21 @@ impl DataCache {
         (address.0 as usize / LINE_BYTES) & (LINE_COUNT - 1)
     }
 
+    /// The stall PClocks that [`Self::line`] incurs at `physical`: a fill on a
+    /// miss, plus writing back a dirty line that the fill replaces.
+    pub(crate) fn miss_stall(&self, address: VirtualAddress, physical: PhysicalAddress) -> u32 {
+        let line = &self.lines[Self::index(address)];
+        if line.matches(physical) {
+            return 0;
+        }
+        let write_back = if line.valid && line.dirty {
+            crate::cpu_stall::DATA_LINE_WRITE_BACK
+        } else {
+            0
+        };
+        crate::cpu_stall::DATA_LINE_FILL + write_back
+    }
+
     /// `register_fill` supplies a miss's bytes outside RDRAM memory space,
     /// such as the RDRAM chip registers.
     pub(crate) fn line(
@@ -230,7 +245,7 @@ mod tests {
             selected: [None; 4],
             bus_active,
             current: [0; 4],
-            time: GuestTime::from_retired(0),
+            time: GuestTime::from_ticks(0),
         };
         assert_eq!(
             cache.index_write_back_invalidate(address, physical, &mut ram, layout(false)),

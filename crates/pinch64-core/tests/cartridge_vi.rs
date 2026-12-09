@@ -94,7 +94,7 @@ fn load(words: &[u32]) -> Machine {
 }
 
 fn run_until(machine: &mut Machine, tick: u64) {
-    let retired = tick - machine.observe_cpu().time.retired();
+    let retired = tick - machine.observe_cpu().time.ticks();
     assert_eq!(
         machine.run(RunRequest {
             stop_at: None,
@@ -250,7 +250,7 @@ fn run_to_field_stops_at_each_active_image_start() {
         machine.run_to_field(FIRST_FIELD_START_TICK),
         Some(RunReport {
             exit: ExecutionExit::EventDue {
-                at: GuestTime::from_retired(FIRST_FIELD_START_TICK)
+                at: GuestTime::from_ticks(FIRST_FIELD_START_TICK)
             },
             retired: FIRST_FIELD_START_TICK
         })
@@ -272,7 +272,7 @@ fn run_to_field_stops_at_each_active_image_start() {
         machine.run_to_field(1),
         Some(RunReport {
             exit: ExecutionExit::EventDue {
-                at: GuestTime::from_retired(SECOND_FIELD_START_TICK)
+                at: GuestTime::from_ticks(SECOND_FIELD_START_TICK)
             },
             retired: 1
         })
@@ -305,7 +305,7 @@ fn restore_with_a_pending_interrupt_continues_identically() {
         assert_eq!(
             machine.run_to_field(u64::MAX).unwrap().exit,
             ExecutionExit::EventDue {
-                at: GuestTime::from_retired(FIRST_FIELD_START_TICK)
+                at: GuestTime::from_ticks(FIRST_FIELD_START_TICK)
             }
         );
         assert_eq!(machine.observe_cpu().register(17), Some(8));
@@ -354,7 +354,7 @@ fn interrupt_enters_the_guest_vector_and_a_v_current_store_acknowledges() {
         let report = run(&mut machine, u64::MAX);
         assert_eq!(report.exit, ExecutionExit::InterruptDelivered);
         let cpu = machine.observe_cpu();
-        assert_eq!(cpu.time, GuestTime::from_retired(tick));
+        assert_eq!(cpu.time, GuestTime::from_ticks(tick));
         assert_eq!(cpu.pc, VirtualAddress(0xffff_ffff_8000_0180));
         assert_eq!(run(&mut machine, 5).exit, ExecutionExit::BudgetExhausted);
         let cpu = machine.observe_cpu();
@@ -376,7 +376,7 @@ fn interlaced_fields_alternate_parity_and_length() {
         assert_eq!(
             report.exit,
             ExecutionExit::EventDue {
-                at: GuestTime::from_retired(ticks(clocks))
+                at: GuestTime::from_ticks(ticks(clocks))
             }
         );
         let field = index as u32 & 1;
@@ -459,7 +459,7 @@ fn interrupts(machine: &mut Machine) -> Vec<(u64, u32)> {
                 event_at: None,
             });
             assert_eq!(report.exit, ExecutionExit::InterruptDelivered);
-            let tick = machine.observe_cpu().time.retired();
+            let tick = machine.observe_cpu().time.ticks();
             let report = machine.run(RunRequest {
                 stop_at: None,
                 instruction_budget: 3,
@@ -537,7 +537,7 @@ fn line_1_follows_the_five_step_leap_pattern() {
         assert_eq!(
             report.exit,
             ExecutionExit::EventDue {
-                at: GuestTime::from_retired(ticks(clocks + line_1 + 16 * 3094))
+                at: GuestTime::from_ticks(ticks(clocks + line_1 + 16 * 3094))
             },
             "field {field}"
         );
