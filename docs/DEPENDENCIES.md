@@ -632,17 +632,26 @@ standalone subset Pinch64 compiles.
   unblended (cross-checked with angrylion-rdp-plus), forced blends at fog
   alpha 0xff (P: fog color) and 0 (M: blend color), and primitive-depth Z
   compare and update ordered by `PixZ < MemZ`. Expectations avoid
-  undocumented blender rounding: channels `8k + 7` with `k` up to 27 and black
-  memory at alpha 0xff, or alpha 0 where the result is exactly M. Upstream,
-  like angrylion's `+ 1` on the B weight, lets a small part of M through when
-  B is one minus a full A: white memory under fog `8k + 7` came out one 5-bit
-  step brighter (unasserted). The framebuffer as a blender input, equal
-  depths, coverage bits and stored Z values are not asserted.
+  undocumented blender rounding: channels `8k + 7` with `k` up to 27 and
+  framebuffer memory of 3 per 5-bit channel at alpha 0xff, or alpha 0 where
+  the result is exactly M. Upstream, like angrylion's `+ 1` on the B weight,
+  lets a small part of M through when B is one minus a full A: white memory
+  under fog `8k + 7` came out one 5-bit step brighter (unasserted), while
+  memory of 3 stays below a step and still catches a B of one. Equal depths,
+  coverage bits and stored Z values are not asserted.
+- *Flat triangles* (`triangle.rs`). Fill Triangle (0x08) in 1-cycle mode with
+  a primitive-color combiner: left-major and right-major triangles with
+  vertical major edges, one with three slanted edges, and one with a flat
+  bottom. Expectations come
+  from the vertices alone; only pixels at least one pixel clear of every edge
+  are asserted, inside and outside, because edge pixels depend on subpixel
+  coverage. Shaded, textured and Z triangles, edge inclusion and coverage
+  values are not asserted.
 - *Not yet covered.* Load TLUT, other texel formats and sizes, 1/2-cycle
-  texturing and filtering, partial blends, rasterization, coverage, stored Z
-  values, hidden-RDRAM contents, VI filters, interlace, upscaling and
-  per-scanline registers. Load Block has one fixture: a 16-bit load with
-  `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
+  texturing and filtering, partial blends, triangle edges and attributes,
+  coverage, stored Z values, hidden-RDRAM contents, VI filters, interlace,
+  upscaling and per-scanline registers. Load Block has one fixture: a 16-bit
+  load with `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
 
 ## Planned adoption
 

@@ -2704,11 +2704,12 @@ written into the renderer's own RDRAM and loaded with one 16-bit Load Block
 of 2048 texels and `dxt` 0 into tile 0, which copies RDRAM to TMEM
 unchanged. Then the recorded state commands replay in order and overwrite
 every register the upload set. TMEM can only be nonzero after a Set Texture
-Image, so the record holds the texture image. The upload never sets tile 0:
-the fresh renderer's power-on tile (RGBA 16-bit at TMEM 0, no clamp flags),
-which no Set Tile can produce, already suits the load. Zero TMEM is not
-uploaded, so the 4-bit power-on texture image stays too. Tile 0's size returns to the record's, or to the power-on
-zeros through a Set Tile Size. The next submission or field then sends all
+Image, so the record holds the texture image. The upload sends no Set Tile
+for tile 0: the fresh renderer's power-on tile settings (RGBA 16-bit at TMEM
+0, no clamp flags), which no Set Tile can produce, already suit the load.
+Zero TMEM is not uploaded, so the 4-bit power-on texture image stays too.
+Tile 0's size returns to the record's, or to the power-on zeros through a
+Set Tile Size. The next submission or field then sends all
 of RDRAM and hidden RDRAM. Debug builds compare the rebuilt TMEM with the
 record. A rebuild that fails halts the session with the render error. Each
 restore creates a new paraLLEl-RDP instance, with its Vulkan device and
