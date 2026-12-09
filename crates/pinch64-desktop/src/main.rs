@@ -515,8 +515,9 @@ struct Reported {
 /// write leaves the previous state in place and no temporary file it created
 /// behind. The data is flushed to disk before the rename, and on Unix the
 /// rename itself after it; a failure of that last step is reported but does
-/// not fail the save, which has already replaced the file. The new file keeps
-/// the permissions of the one it replaces. A symlinked path keeps its link:
+/// not fail the save, which has already replaced the file. The new file takes
+/// the mode (on Windows, the read-only flag) of the one it replaces, and a
+/// failure to set it fails the write; owner and ACLs are not copied. A symlinked path keeps its link:
 /// the file it names is replaced.
 fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -543,17 +544,19 @@ fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     };
     let partial = path.with_added_extension("partial");
     let mut file = std::fs::File::create(&partial)?;
-    let written = file
-        .write_all(bytes)
-        .and_then(|()| match permissions {
-            Some(permissions) => file.set_permissions(permissions),
-            None => Ok(()),
-        })
-        .and_then(|()| file.sync_all())
-        .and_then(|()| {
-            drop(file);
-            std::fs::rename(&partial, path)
-        });
+    // Before any data, so a private save is never readable by others. Write
+    // access was fixed when the file was opened, so a read-only mode does not
+    // stop the writes below.
+    let written = match permissions {
+        Some(permissions) => file.set_permissions(permissions),
+        None => Ok(()),
+    }
+    .and_then(|()| file.write_all(bytes))
+    .and_then(|()| file.sync_all())
+    .and_then(|()| {
+        drop(file);
+        std::fs::rename(&partial, path)
+    });
     // Only the temporary file this call opened (and truncated) is removed.
     if let Err(e) = written {
         let _ = std::fs::remove_file(&partial);
