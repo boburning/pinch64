@@ -45,7 +45,7 @@ SDL's standard gamepad layout, as the libretro core maps a RetroPad:
 
 | Gamepad | Controller | Gamepad | Controller |
 | --- | --- | --- | --- |
-| South (A on Xbox, Cross) | A | Left stick | Stick (the high byte of SDL's value, up is +Y) |
+| South (A on Xbox, Cross) | A | Left stick | Stick (the high byte of SDL's value, with Y negated first so that up is +Y) |
 | West (X on Xbox, Square) | B | Right stick past half | C up / down / left / right |
 | Left trigger past half | Z | Left / right shoulder | L / R |
 | Start | Start | D-pad | D-pad |

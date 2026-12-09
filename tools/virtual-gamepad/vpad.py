@@ -8,7 +8,7 @@ presses buttons and moves sticks, and it answers SDL's force-feedback uploads
 and records every rumble request. Python 3 standard library only.
 
     vpad.py check
-    vpad.py verify --desktop BIN --program PROGRAM --rumble-image IMAGE [--out DIR]
+    vpad.py verify --desktop BIN --rumble-image IMAGE [--program PROGRAM] [--out DIR]
     vpad.py serve
 
 See README.md in this directory.
@@ -111,6 +111,7 @@ class VirtualPad:
         self.effects = {}  # id -> (strong, weak, length)
         self.playing = set()
         self.closed = False
+        self.error = None  # what stopped the force-feedback thread, if anything
         self.thread = threading.Thread(target=self._serve, daemon=True)
         self.thread.start()
 
@@ -132,6 +133,13 @@ class VirtualPad:
 
     def _serve(self):
         """Answer force-feedback uploads and erasures and record plays."""
+        try:
+            self._serve_loop()
+        except Exception as error:  # reported by `verify`; SDL's next upload would hang
+            self.error = repr(error)
+            print(f"virtual pad force-feedback thread failed: {error!r}", file=sys.stderr)
+
+    def _serve_loop(self):
         while not self.closed:
             ready, _, _ = select.select([self.fd], [], [], 0.05)
             if not ready:
@@ -151,7 +159,9 @@ class VirtualPad:
                 elif kind == EV_FF:
                     with self.lock:
                         (self.playing.add if value else self.playing.discard)(code)
-                    self._record("play" if value else "stop", effect=code, count=value)
+                        strong, weak, _ = self.effects.get(code, (0, 0, 0))
+                    self._record("play" if value else "stop", effect=code, count=value,
+                                 strong=strong, weak=weak)
 
     def _upload(self, request):
         buffer = bytearray(FF_UPLOAD.pack(request, 0, b"", b""))
@@ -285,7 +295,8 @@ class Desktop:
         env["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = f"0x{VENDOR:04x}/0x{PRODUCT:04x}"
         self.command = [binary, *args]
         self.process = subprocess.Popen(self.command, env=env, stderr=subprocess.PIPE,
-                                        stdout=subprocess.DEVNULL, text=True)
+                                        stdout=subprocess.DEVNULL, text=True,
+                                        errors="replace")
         self.lines = []
         self.out = out
         self.reader = threading.Thread(target=self._read, daemon=True)
@@ -398,13 +409,14 @@ def collapse(states):
 
 
 def rumble_phase(args, pad, report):
+    with pad.lock:
+        start = len(pad.log)
     desktop = Desktop(args.desktop, ["--scale", "1", "--frames", str(args.rumble_frames),
                                      "--cartridge", "--rumble-pak", args.rumble_image],
                       args.out, args.window)
     phase = {"command": desktop.command, "checks": {}}
     report["rumble"] = phase
     named = desktop.wait_for(CONTROLLER_1, 30)
-    start = len(pad.log)
     seen_vibrating = False
     while desktop.process.poll() is None:
         seen_vibrating |= pad.vibrating()
@@ -418,13 +430,24 @@ def rumble_phase(args, pad, report):
     phase["force feedback"] = summarize(log)
     full = [d for _, kind, d in log if kind == "upload" and d["accepted"]
             and d["strong"] == 0xFFFF and d["weak"] == 0xFFFF]
-    plays = [d for _, kind, d in log if kind == "play"]
+    plays = [d for _, kind, d in log if kind == "play" and (d["strong"], d["weak"]) != (0, 0)]
+    # Closing the event node makes the kernel stop and erase every effect,
+    # so the pad going still proves nothing by itself. The desktop's own stop
+    # is SDL's zero-magnitude rumble: an upload of zeros after the last
+    # non-zero play and before the first erase.
+    erase = next((i for i, (_, kind, _) in enumerate(log) if kind == "erase"), len(log))
+    last_on = max((i for i, (_, kind, d) in enumerate(log[:erase]) if kind == "play"
+                   and (d["strong"], d["weak"]) != (0, 0)), default=None)
+    stopped = last_on is not None and any(
+        kind == "upload" and (d["strong"], d["weak"]) == (0, 0)
+        for _, kind, d in log[last_on + 1:erase])
     checks = phase["checks"]
     checks["controller 1 named"] = named
     checks["clean exit"] = code == 0
     checks["full-strength rumble uploaded"] = bool(full)
     checks["rumble played"] = bool(plays)
     checks["pad vibrated while the guest ran"] = seen_vibrating
+    checks["desktop stopped the pad before closing it"] = stopped
     checks["pad still after exit"] = not pad.vibrating()
     checks["no vibration refusal"] = not any("cannot vibrate" in line for line in desktop.lines)
     checks["motor never ran without the pad"] = not any(
@@ -457,6 +480,9 @@ def verify(args):
         rumble_phase(args, pad, report)
     finally:
         pad.close()
+    report["pad"]["force-feedback thread error"] = pad.error
+    if pad.error and "rumble" in report:
+        report["rumble"]["checks"]["force-feedback thread healthy"] = False
     passed = all(all(report[p]["checks"].values()) for p in ("input", "rumble") if p in report)
     report["passed"] = passed
     path = os.path.join(args.out, "report.json")
@@ -503,7 +529,7 @@ def main():
     run.add_argument("--rumble-image", required=True,
                      help="a cartridge image whose guest runs a Rumble Pak motor")
     run.add_argument("--out", default="target/virtual-gamepad", help="output directory")
-    run.add_argument("--hold", type=float, default=0.25, help="seconds per pad state")
+    run.add_argument("--hold", type=float, default=0.5, help="seconds per pad state")
     run.add_argument("--rumble-frames", type=int, default=120, help="fields in the rumble run")
     run.add_argument("--window", action="store_true", help="show the window instead of offscreen video")
     sub.add_parser("serve", help="keep a pad connected and print rumble requests")
