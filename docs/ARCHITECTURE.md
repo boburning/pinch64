@@ -45,7 +45,7 @@ These are ownership boundaries, not a mandate for one crate per row. Start with 
 | CPU execution | Decode, reference semantics, executable IR, selected native lowering | Uses the machine's memory and observation contract |
 | RSP execution | Scalar/vector semantics, accumulators/flags, local memory, DMA/status and execution progress | Retains distinct semantics; no required per-game graphics/audio substitute |
 | RDP/VI integration | paraLLEl-RDP integration, rendering/scanout state and required state materialization | Host GPU completion does not define guest time |
-| Host runtime | Work queues, compilation jobs, resource lifetime, output delivery and adaptive-quality policy | No second guest scheduler or compatibility model |
+| Host runtime | Shared launch resolution, work queues, compilation jobs, resource lifetime, output delivery and adaptive-quality policy | No second guest scheduler or compatibility model |
 | Desktop/Android adapters | Files/storage, input, audio devices, presentation, lifecycle and user settings | No fork of CPU/RSP or machine behavior |
 | Libretro adapter | C ABI, callbacks, capability negotiation, frontend synchronization and serialization | Respects frontend pacing, graphics and save ownership |
 | Developer tools | Diagnostics, observations, comparison, replay and measurements | Inspection does not alter guest behavior |
@@ -2579,14 +2579,170 @@ workflow identifies the effect of restoring an older state on later in-game
 saves or Pak commits. See [beta acceptance](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
 and the [measurement protocol](TESTING.md#player-experience-measurement-and-release-budgets).
 
-Verified image revisions can select required boot hardware through M4-01.
-Present optional peripherals as recommendations with the affected mode and a
-way to configure it. Preserve ordinary play with useful defaults and allow
-manual selection for unknown images, mods and homebrew. If hardware is
-unavailable, explain whether base gameplay or a named mode is affected and
-show the available next action. Automatic changes to guest configuration
-require evidence and a defined boundary. Keep frontend-owned selection,
-persistence and pacing inside each frontend's contract.
+### Automatic hardware configuration
+
+M4-01 owns one deterministic Rust resolver at the shared host/session launch
+boundary. Headless, standalone desktop, Android and libretro supply normalized
+inputs and use the same policy. Use `CartridgeImage`'s whole normalized-image
+SHA-256 for cartridge identity. Media such as DD disks and Game Boy cartridges
+use the applicable validated media identity in their own format domain. Resolve
+the hardware before opening a writable save destination or starting the machine.
+Adapters discover host capabilities, translate explicit user/frontend selections,
+validate media access and own presentation. The core validates and applies the
+resolved machine configuration and implements device behavior. Keep file I/O,
+host discovery, renderer selection, backend selection and D22 quality decisions
+outside resolution.
+
+Inputs distinguish revision-scoped hardware claims, chosen mode, user defaults
+and overrides, validated media and existing assignments, the build's qualified
+device paths and negotiated host capabilities. Outputs distinguish the effective
+boot hardware, four independent device/slot assignments, media bindings, and
+reasons or conflicts. Distinguish verified required, verified optional, observed
+incompatible, and unknown claims for each relevant revision, mode and port. A
+qualified protocol implementation, an available host route and a verified game
+claim are separate facts. Temporary exceptions use the existing exact-trigger,
+reason, regression and removal contract, with no effect on the underlying claim.
+
+**Launch policy.** Auto is the default for each hardware choice. The adapter
+supplies the values and their origins within its authority. For standalone,
+resolve a session choice first, then the saved choice for the exact content in
+the current profile, then the profile default. Apply this per port to devices
+and slots. An explicit Auto at any layer invokes the resolver for that choice.
+An absent override inherits the next layer. For example, if a profile has
+Rumble Pak and a title's port 2 is set to Empty, saving Auto for port 2 makes
+it resolve automatically on relaunch. Clearing the title override instead
+inherits the profile's Rumble Pak. The adapter persists preferences separately
+from media and from a checkpoint's concrete topology. Libretro supplies choices
+under the frontend's own option and device ownership. A feasible explicit
+manual setting, including empty, wins over a recommendation. If it conflicts
+with a known requirement, show the conflict and offer Auto, compatible choices
+or a qualified alternate mode. Allow an intentional supported override with its
+limitation. If a choice is impossible or unsafe (for example conflicting writers
+or a different save board for existing progress), require an explicit safe path
+before proceeding with the affected operation. Keep the requested value visible.
+For each unresolved Auto choice, use this order within the feasible candidates.
+
+1. Choose verified hardware needed to boot and run the selected mode. If a base
+   requirement cannot be met, explain that before ordinary launch. If only an
+   optional mode is affected, offer the supported base path and what the mode
+   needs. Ask for a grant or a new media selection when an existing validated
+   binding cannot satisfy it.
+2. Favor the game's verified save path. Keep a previously assigned compatible
+   card where applicable. Use a new virtual card only on the owning storage path
+   and with an unambiguous new identity. Automatically initialize only a new
+   card. When verified progress requires a Pak, provide it without a setup step
+   where the adapter can safely do so. A requirement that shares a slot with a
+   mounted save is a visible conflict. Retain the original assignment and durable data
+   until a qualified, authorized transition can preserve them. Never select a
+   card by guessing from arbitrary saves, a file size or a matching filename.
+3. Honor other selected supported features, then choose verified optional
+   enhancements for applicable ports when they leave the save path available.
+   For example, use a verified optional Rumble Pak when no higher-priority
+   choice occupies the slot. Host vibration is a separate output route. A pad
+   without haptics can still drive the same emulated Rumble Pak and guest state.
+4. Use a stable generic baseline for unknown, conflicting or missing evidence.
+   Preserve safe, explicitly assigned media and controls. Default to the base
+   machine, ordinary controller and empty unassigned slots where no verified
+   need applies. Allow manual selection and documented software-declared
+   homebrew configuration within its validated scope. Rejecting a malformed
+   image or unsupported boot path remains a loader or machine decision.
+
+One standard pad has one accessory slot. Consider valid cross-port placements
+only for a verified game/mode/seat arrangement. A banked or combination device
+enters as its own qualified protocol. A modern wheel, keyboard or touch control
+can map to a standard pad. A differently reporting mouse, VRU, keyboard or
+specialty controller instead needs its own guest device. Render a short,
+actionable status only when helpful. Make per-port device, accessory, mode,
+media, origin and reason inspectable. M4-09 exposes those details and reset to
+Auto in settings and puts supported manual changes within reach of Pause.
+Show whether a change applies to this session or is saved for the next launch.
+Returning a choice to Auto reevaluates that choice at its supported boundary
+without deleting saved data. A restored checkpoint uses its validated concrete
+configuration and topology, independent of the saved preference.
+
+**Evidence and data.** Maintain one source of launch hardware facts consumed
+through M4-01, with M5-02 compatibility observations referencing the same
+revision, mode and facts. Keep test outcomes by build/backend/host, external
+identity aliases and optional performance hints out of the selection rules.
+Resolve imported CRC, MD5, SHA-1, header and product-code candidates against
+verified normalized local identity. Verify each revision before transcribing a
+claim or explicitly establish equivalence for that claim. Filename, short title,
+same serial, and upstream inheritance alone establish no equivalence. Keep
+unsettled and missing fields unknown and record conflicts and qualified negative
+observations separately. Never treat an upstream default or omitted flag as
+positive or negative hardware evidence.
+
+Keep field- or behavior-level source revision, locator, scope, evidence status,
+rights and rationale alongside a record or shared source reference. Favor
+existing typed Rust data/build tools for a small corpus. Evaluate a checked-in
+declarative format with the workspace's supported tooling if growth warrants
+one. At adoption require schema and semantic validation, unique keys, alias and
+equivalence checks, deterministic ordering and reproducible output from pinned,
+cleared inputs. Bundle a versioned offline release; no network, service, AI or
+filename inference is required for play. Distribute only cleared data. Review
+community corrections as ordinary source changes with a scoped evidence record
+and regression, without requiring a separate service. See the
+[source audit](HARDWARE_RESEARCH.md#data-sources-and-adoption).
+
+M2-02's existing ares-derived header board lookup and `ED` declaration are
+separate evidence mechanisms inside the current boot path. Inventory their
+covered cases and converge on one selection path before switching product
+launch. An unresolved header board can be presented as a hint. Preserve
+existing supported boot behavior and progress through explicit, tested
+compatibility and recovery. Never use a legacy header-only match to silently
+claim an exact revision or adopt existing writable progress for modified or
+unknown bytes. M4-03 owns any durable identity/layout migration and its backup,
+validation, refusal and rollback paths. Preserve installed old profiles, saves
+and recoverable originals when a catalog correction changes a default.
+
+**Moves, persistence and continuation.** Pin the effective startup hardware and
+the data/policy versions used to choose it for the session. Record mutable
+topology and accessory protocol/media state at each checkpoint, with changes
+ordered as guest-visible events. Catalog versions and explanation text can
+explain a choice. Continuation and peer agreement depend on the actual hardware,
+media and behavior/schema contracts. An update cannot re-resolve an active
+session, change its persistence ownership or invalidate compatible state solely
+because the catalog version changed. At restore, validate the saved boot
+configuration, actual devices, media identity, in-flight work and compatible
+schemas before replacing a live session. If safe recovery requires an old
+configuration or compatible media, offer an explicit recovery action. Preserve
+the current session and durable bytes on refusal.
+
+Use M4-02's per-port manual swap at a device-specific qualified guest boundary.
+Validate both sides before a change. Preserve pending SI/device work, outgoing
+media, last durable progress and ownership. Complete or defer pending work
+according to the modeled protocol, check the outgoing commit or retain a
+recoverable copy before releasing it, and publish the qualified removal and
+insertion status/order. Refuse or defer on failure without silently switching
+or losing bytes. Stop or reconcile host haptics at the committed boundary.
+Memory, cartridge-board and other reset-only changes apply through an explicit
+restart once ongoing progress is safe. Support change while running only for
+qualified device/adapter operations. Guest probes or commands may support a
+user-facing hint. They provide no consent or reliable intent to swap. Defer any
+future automatic in-session switch until a repeatable revision/mode-specific
+trigger, user-authorized intent, safe boundary and deterministic replay all
+qualify. A host reconnect can rebind an input source without changing its guest
+port or assigned card.
+
+Keep one write owner per cartridge, virtual Pak, GB save or other writable
+medium, with independent durable identity and validated format. A Transfer Pak
+can be present with no GB cartridge. Limit selected compatibility to evidenced
+pairings. Let users choose the ROM and separate save, or explicitly select a
+read-only or isolated copy where meaningful. Two ports can mount separate
+instances and media. Never share a writable destination between them. Persist
+only confirmed writes and isolate speculative, replayed and verifier execution.
+Raw I/O or other effects that cannot be replayed safely restrict the affected
+features. Use the [multiplayer contract](MULTIPLAYER.md#deterministic-session-contract)
+for peer agreement and event ordering.
+
+Libretro supplies its device negotiation and explicit frontend options to the
+resolver. It retains frontend-owned persistence, pacing and device authority.
+Qualify the loaded-game serialization envelope before offering live topology
+changes. Honor incompatible or refused routes with a clear limitation and a
+qualified fallback if one exists. Android recovery uses the saved effective
+configuration and binding identities, revalidates grants and capabilities,
+and offers recovery if they changed. A changed input source or output route
+alone cannot remount media or change guest hardware.
 
 ### Multiplayer boundaries
 

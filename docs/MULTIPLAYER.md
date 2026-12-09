@@ -70,6 +70,13 @@ claims require their native evidence under the existing host scope.
    expansion memory, controller/accessory topology, applied content patch
    identity, reset rules and deterministic options, initial cartridge/Pak
    digests and the accepted engine/renderer and host-equivalence envelope.
+   Use the [resolved hardware contract](ARCHITECTURE.md#automatic-hardware-configuration).
+   Compare the effective boot hardware and initialized media state, including
+   mounted identities and relevant writable contents for supported devices.
+   Peers may use different catalog versions or host haptic routes when effective
+   hardware, accepted behavior and input contracts agree. Keep topology fixed
+   online until every affected transition can be ordered, agreed and replayed
+   with compatible media and independently verified effects.
    Exchange no ROM or firmware. Reject incompatibilities before boot with
    a player-facing explanation. Qualify broader cross-version or cross-host
    interoperability through evidence and explicit compatibility rules.

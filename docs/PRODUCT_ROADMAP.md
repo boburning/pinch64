@@ -25,6 +25,10 @@ govern PC progression.
 | Frontends | The repository contains the SDL3 desktop diagnostic and the Android M1 diagnostic shell. D13 selects egui as an initial/developer UI and Kotlin for Android. M4-09 owns the product journey. The audit found no separate visual prototype in the repository or linked PRs, so visual fidelity and accessibility of a separate prototype remain unverified. |
 | Concurrent delivery | Multiplayer [#415](https://github.com/boburning/pinch64/pull/415) and hardware/peripherals [#417](https://github.com/boburning/pinch64/pull/417) landed D24/D25 and own M6-03 through M6-17. They share machine restore, ports, timing, evidence and save ownership with this work. Player experience [#366](https://github.com/boburning/pinch64/pull/366), compatibility [#39](https://github.com/boburning/pinch64/issues/39), and recompilation [#2](https://github.com/boburning/pinch64/issues/2) retain their existing implementation owners. |
 
+The subsequent [automatic hardware audit](HARDWARE_RESEARCH.md#pinch64-audit)
+checks the integrated product, peripheral and multiplayer baseline against the
+shared session and live backlog.
+
 ## What to demonstrate
 
 Use M5-03's matched journey and M5-04's scoped baselines. Select budgets from
@@ -34,7 +38,7 @@ paths. Measure each pillar independently.
 
 | Product pillar | Demonstration |
 | --- | --- |
-| Dependable defaults | Time clean-profile Open to usable output and first control response. Count required choices, restarts and workarounds. The declared default cohort needs zero technical per-title changes. |
+| Dependable defaults | Time clean-profile Open to usable output and first control response. Count required choices, restarts and workarounds. The declared default cohort needs zero technical per-title changes. Verify applicable memory, save hardware and per-port accessory defaults, with an intelligible recovery path when media or capabilities are missing. |
 | Intelligent performance | Compare Auto with qualified fixed native settings under actual pacing. Report 1× guest progression, deadline and audio misses, latency, effective quality, transition costs and recovery. Admit a smaller set of controls when a transition cannot preserve the guest contract. |
 | Modern execution | Run the same workload and observations through reference, IR and actual native execution. Attribute cold cost, coverage, fallback, tail stalls, memory and sustained benefit. Measure local preparation before crediting external hints. |
 | Preservation and player progress | Interrupt ordinary save commits and verify the last durable or complete new save. Restore unfinished guest work and compare continuation. For each claimed import, show progress on the exact revision after cold reload, byte-level reversibility where claimed, and original preservation. |
@@ -54,7 +58,11 @@ independently wherever their consumed contracts already hold.
 **Initial beta.** Use the existing M4/M5 owners for direct open, understandable
 recovery, controller and keyboard basics, dependable native presentation and
 audio, safe ordinary saves, frontend-owned libretro delivery, a scoped
-compatibility inventory and verified packages. Provide a documented launch
+compatibility inventory and verified packages. Ship default offline automatic
+hardware configuration for the declared cartridge, memory, standard-controller,
+Controller Pak and Rumble Pak scope through M4-01. Use the same resolution in
+standalone and libretro, with their own presentation and ownership. Additional
+protocols join as their existing M6 packages qualify them. Provide a documented launch
 invocation when the standalone package exposes one. Test the actual shipped
 path. The beta can ship without a library, converters for other emulators,
 achievements, a replay editor, new graphics modes or an online service.

@@ -32,7 +32,7 @@ This is a navigation summary of the accepted [Implementation Plan v1.5 decision 
 | D22 | Automatic performance and quality outside the guest machine | Approved architecture and staged roadmap | Adapt only qualified host quality; preserve guest timing, correctness and user intent. |
 | D23 | Engineering tradeoffs, default experience, and development targets | Approved policy | One fidelity contract; sustained native-resolution 1× target before optional quality. Applicable local/cloud execution evidence supports routine work without owner-PC access; the PC remains the hardware-specific product/performance reference and other-device claims remain separately scoped. |
 | D24 | First-class multiplayer on one deterministic machine | Approved for staged delivery | Qualify local play on the existing release path. Use frontend-owned libretro input synchronization as the early online route when qualified. Stage standalone rollback, connectivity and recovery in M6. Keep original console networking under hardware expansion. [Multiplayer contract](MULTIPLAYER.md) |
-| D25 | Documented N64 peripherals in the shared guest machine | Approved objective and staged roadmap | Use observed bus/device behavior, explicit media/state and host commit boundaries. Qualify by game mode and preserve beta scope. |
+| D25 | Documented N64 peripherals in the shared guest machine | Approved objective and staged roadmap | Use observed bus/device behavior, explicit media/state and host commit boundaries. Qualify by game mode. Default to shared evidence-based hardware selection within the declared beta scope. |
 | D26 | Player-owned progress, effective content identity and staged product integration | Approved architecture and roadmap | Keep direct open, one save owner and one deterministic machine. Qualify host trust boundaries and integrations in the existing stages. [Product roadmap](PRODUCT_ROADMAP.md) |
 
 ## D21 delivery boundaries
@@ -139,6 +139,14 @@ the affected session. [M6](IMPLEMENTATION_PLAN.md#m6--enhancement-and-hardware-e
 stages expanded device families, with native 64DD reference and product work
 having different acceptance. The [inventory](PERIPHERALS.md) records source
 confidence, and [testing](TESTING.md#peripheral-qualification) owns support claims.
+
+M4-01 owns the [automatic hardware configuration contract](ARCHITECTURE.md#automatic-hardware-configuration)
+and one normalized-identity launch policy for all adapters. The first PC beta
+requires that default experience for its declared cartridge, memory, controller
+and standard Pak paths. Preserve user overrides, progress and deterministic
+continuation. M2 owns boot/device behavior and the existing M6 packages add
+qualified capabilities to the same resolver. The [hardware research](HARDWARE_RESEARCH.md)
+records evidence and open questions.
 
 ## D26 delivery boundaries
 

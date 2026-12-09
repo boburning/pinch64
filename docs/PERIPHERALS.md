@@ -40,6 +40,27 @@ slices. Bring up writable storage, physical I/O, kiosk, multimedia and
 communications incrementally once each has a grounded interface and a
 qualification path. Historical and unreleased research remains evidence-led.
 
+## Configuration entry points
+
+Use the [shared launch resolver](ARCHITECTURE.md#automatic-hardware-configuration)
+as each existing package qualifies its guest device, mode and host path. This
+table maps inventory families to attachment and delivery boundaries.
+
+| Attachment or route | Configuration concern and owner |
+| --- | --- |
+| Console memory and cartridge board | Model power-on base/Jumper Pak or Expansion Pak and the evidenced cartridge board, including EEPROM, SRAM variants, FlashRAM and later board protocols. Use exact content and keep the board distinct from its writable data. M2-02 supplies supported behavior; M4-01 resolves the initial scope. |
+| Four Joybus ports and standard Pak slots | Resolve occupancy and pad type separately from each slot's Controller Pak, Rumble Pak or empty state. M2-06/M4-02 supply behavior and user control. Multi-port controls use independently sampled ports and a verified seat layout. |
+| Transfer Pak, GB cartridges and Game Boy Camera | M6-07 qualifies the independently mounted bridge, GB media and save bindings. M6-16 owns the relevant camera/capture workflow. Saved images and live camera input have distinct requirements. |
+| Native mouse, VRU, keyboard and specialty inputs | M6-08/09/16 qualify genuinely distinct devices. Bind host ability and permission to the appropriate input route. Wheels, pedals, flight sticks, alternate pads, keyboards and touch can also supply standard pad values when the guest sees standard pad behavior. |
+| Other Pak protocols | M6-10 qualifies the Bio Sensor, banked and combination cards and other documented Joybus variants. Only qualified physical combinations can provide combined functions. |
+| EXT, cartridge, other buses and removable media | M6-14/15 own DD controller/IPL/disk and media workflows. M6-16 owns Capture Cassette, SmartMedia and multimedia routes. Model independent media identities, valid pairings, write owners and live versus reset changes per interface. |
+| Interchange, communication, kiosk, flashcart and development | M6-06/11/12/13/17 qualify their specific link, adapter, printing, modern board or preservation paths. Model a guest device when the guest observes it. Physical input, save interchange and external services use their respective host boundaries. Historical or separate-machine evidence can remain inventory-only. |
+
+The first beta covers the declared cartridge, memory, ordinary pad and
+standard Pak scope. A known requirement beyond that scope supplies a clear
+limitation and, where verified, a playable alternate mode. See the
+[revision and mode research](HARDWARE_RESEARCH.md#representative-revisions-and-modes).
+
 ## Controller ports and memory hardware
 
 Treat a pad's identity, protocol, input range and accessory behavior as
