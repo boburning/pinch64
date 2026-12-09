@@ -839,3 +839,98 @@ fn extra_paks_change_the_digest_and_refuse_other_ports() {
     let mut diagnostic = Machine::new(VirtualAddress(0));
     assert!(!diagnostic.set_extra_pak(1, Some(Accessory::RumblePak)));
 }
+
+/// Configure `configured`, then write `rewrite` without the configure bit
+/// and stop before its RD64B issues.
+fn rewrite_after_configure(machine: &mut Machine, configured: [u8; 64], rewrite: [u8; 64]) {
+    transfer(machine, configured);
+    install(machine, rewrite);
+    run(machine, READ_ISSUE);
+}
+
+#[test]
+fn an_all_zero_rewrite_after_a_configure_reads_back_unchanged() {
+    // The SM5 PIF keeps the configured channel offsets and reads each TX
+    // and RX length again at a read. `00 00` sends and receives nothing,
+    // so PIF RAM reads back as written and no input is sampled. See the
+    // pinned SM5 cmodel, joybusTransferChannel and joybusCopySendCount.
+    let mut machine = machine(3);
+    assert!(machine.set_extra_controller(1, Some(ControllerState::default())));
+    rewrite_after_configure(&mut machine, every_port(&POLL, 4), [0; 64]);
+    let sampled = machine.last_controller_sample();
+    assert_eq!(sampled, Some(GuestTime::from_retired(READ_ISSUE)));
+    run(&mut machine, 3);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY), 64),
+        Some(&[0; 64][..])
+    );
+    assert_eq!(machine.last_controller_sample(), sampled);
+
+    // The same offsets stay prepared: a frame that only restores the
+    // packets, still without the configure bit, polls again.
+    let mut again = every_port(&POLL, 4);
+    again[63] = 0;
+    let reply = transfer(&mut machine, again);
+    assert_eq!(&reply[rx(0, 3, 4)..rx(0, 3, 4) + 4], &[0; 4]);
+    assert_eq!(
+        machine.last_controller_sample(),
+        Some(GuestTime::from_retired(
+            2 * TRANSFER.len() as u64 + READ_ISSUE
+        ))
+    );
+}
+
+#[test]
+fn a_read_takes_the_lengths_now_at_each_prepared_offset() {
+    // Identify prepares packets of 3 + 3 bytes. A raw rewrite puts a poll
+    // with a four-byte reply at the same offsets, reaching into each
+    // port's trailing NOP, and the read runs it.
+    let mut machine = machine(2);
+    assert!(machine.set_extra_controller(
+        1,
+        Some(ControllerState {
+            buttons: 0x0200,
+            x: 0,
+            y: 0
+        })
+    ));
+    let configured = every_port(&IDENTIFY, 3);
+    let mut rewrite = configured;
+    for port in 0..4 {
+        let start = rx(port, 3, 3) - 3;
+        rewrite[start..start + 3].copy_from_slice(&POLL);
+    }
+    rewrite[63] = 0;
+    rewrite_after_configure(&mut machine, configured, rewrite);
+    run(&mut machine, 3);
+    let reply = machine.observe_bytes(PhysicalAddress(REPLY), 64).unwrap();
+    let at = |port| rx(port, 3, 3);
+    assert_eq!(&reply[at(0)..at(0) + 4], &[0; 4]);
+    assert_eq!(&reply[at(1)..at(1) + 4], &[0x02, 0, 0, 0]);
+    // Ports 3 and 4 are empty: No Device in the RX length, data kept. The
+    // last reply now covers the end marker.
+    for (port, kept) in [(2, [0xff; 4]), (3, [0xff, 0xff, 0xff, 0xfe])] {
+        assert_eq!(reply[at(port) - 2], 0x84);
+        assert_eq!(reply[at(port)..at(port) + 4], kept);
+    }
+}
+
+#[test]
+fn a_rewrite_the_model_does_not_cover_stops_before_the_read() {
+    // A receive with no command byte, a TX reset flag, and a packet that
+    // now overlaps the next prepared one are left unqualified.
+    let configured = every_port(&IDENTIFY, 3);
+    let start = rx(0, 3, 3) - 3;
+    let mut receive_only = configured;
+    receive_only[start..start + 2].copy_from_slice(&[0, 3]);
+    let mut reset_flag = configured;
+    reset_flag[start] = 0x41;
+    let mut overlapping = configured;
+    overlapping[start + 1] = 9; // Reaches into port 2's packet.
+    for mut rewrite in [receive_only, reset_flag, overlapping] {
+        rewrite[63] = 0;
+        let mut machine = machine(2);
+        rewrite_after_configure(&mut machine, configured, rewrite);
+        assert_read_refused(&mut machine);
+    }
+}
