@@ -718,7 +718,13 @@ the tested envelope.
   Verify committed effects exactly once and observe audio correction,
   rumble shutoff, reset, and achievement policy at the host API boundary.
   Stock frontend sessions exercise actual negotiation, save rules, hardware
-  context/lifecycle and content mismatch in separate processes. Qualify
+  context/lifecycle in separate processes. Exercise different content and
+  core versions, refused loads, and intentional divergence. Observe actual
+  admission, simulation, save publication and disconnect after each failure;
+  a frontend warning alone does not establish rejection. Seed unused
+  chip/Pak regions with synthetic sentinels and verify online host-to-client
+  transfer excludes them in the sanitized workflow. Compare both peers'
+  original files to prove persistence isolation separately. Qualify
   controller identity on physical devices and close the loop from actual
   buttons to observed output.
 

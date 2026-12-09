@@ -210,7 +210,29 @@ revision, core-info metadata and content, including the selected scanout and
 hardware context. State size alone establishes neither performance nor mode.
 [RetroArch selection](https://github.com/libretro/RetroArch/blob/06b66c23d923f86e7220675f49bbd88b58dbc0bb/network/netplay/netplay_frontend.c#L8298-L8313)
 
-Validate real frontend save/restore behavior with SRAM and all supported Paks,
+Standard input sync is a distinct trust envelope from standalone. The
+reviewed RetroArch code can warn and continue on a different core version or
+content CRC, log a failed state load and keep running, or disable state CRC
+checks after an initial mismatch. The adapter must atomically reject invalid
+state; qualification must also check what the session and frontend do next.
+Document which admission, disconnect and recovery guarantees the actual
+frontend provides. Require a supported preflight or a clearly scoped workflow
+where the frontend cannot enforce a required check. Withhold that mode if its
+required safety behaviors cannot be demonstrated.
+[Handshake and failure handling](https://github.com/libretro/RetroArch/blob/06b66c23d923f86e7220675f49bbd88b58dbc0bb/network/netplay/netplay_frontend.c)
+
+Before hosting, use a sanitized session-specific save envelope by default.
+If sharing a populated envelope is supported, require deliberate consent to
+the data included. The reviewed RetroArch sync path sends the whole
+`RETRO_MEMORY_SAVE_RAM` buffer to the joining peer. A preserved chip region
+or unassigned Pak can contain unrelated progress even when disabled for this
+game. Never use ordinary profiles as the default online setup. Separately
+verify host-to-client disclosure and preservation of both parties' on-disk
+progress. Test the frontend's save-path fallback when it cannot create an
+isolated session directory. [RetroArch save sync](https://github.com/libretro/RetroArch/blob/06b66c23d923f86e7220675f49bbd88b58dbc0bb/network/netplay/netplay_frontend.c#L1540-L1649) ·
+[Current save envelope](../crates/pinch64-libretro/src/save.rs)
+
+Validate real frontend save/restore behavior with cartridge save RAM and all supported Paks,
 including startup import, netplay initial-state sync, autosave, client unload,
 disconnect and subsequent offline launch. Keep frontend-owned stable save
 memory separate from speculative writes as the ABI permits. A core observes
