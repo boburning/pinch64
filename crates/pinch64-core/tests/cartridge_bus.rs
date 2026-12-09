@@ -535,6 +535,75 @@ fn unpopulated_cartridge_addresses_return_the_pi_bus_address() {
 }
 
 #[test]
+fn xkphys_upper_pi_linked_word_uses_open_bus_and_records_the_translated_address() {
+    // N64brew Memory Map rev. 5763 routes the upper physical domain to PI.
+    // Pinned Nemu LimitsOf0x90 expects LLAddr = 0x07ffffff for this LL.
+    let mut reference = pio_program(&[
+        0x3408_9000, // ori t0, zero, XKPHYS CCA 2 prefix
+        0x0008_443c, // dsll32 t0, t0, 16
+        0x3c09_7fff, // lui t1, $7fff
+        0x3529_fff8, // ori t1, t1, $fff8
+        0x0128_4825, // or t1, t1, t0
+        0x340a_0080, // ori t2, zero, Status.KX
+        0x408a_6000, // mtc0 t2, Status
+        0,
+        0,
+        0xc122_0000, // ll v0, the last aligned PI doubleword address
+        0x4003_8800, // mfc0 v1, LLAddr
+        0x8d24_0004, // lw a0, final PI word
+        0x3c0d_a000, // lui t5, $a000 (installed uncached RDRAM)
+        0x340e_4567, // ori t6, zero, $4567
+        0xe1ae_0300, // sc t6, RDRAM (tests that LL set LLBit)
+        0x3c0b_2000, // lui t3, $2000 (first upper PI word beyond KSEG1)
+        0x0168_5825, // or t3, t3, t0
+        0xc165_0000, // ll a1, upper PI start
+        0x4006_8800, // mfc0 a2, LLAddr
+        0xad63_0000, // sw v1, upper PI word starts a latch
+        0xc16f_0000, // ll t7, consumes the PI latch
+        0x9d70_0000, // lwu s0, upper PI idle again
+        0xc127_0008, // ll a3, physical $80000000 has no responder
+    ]);
+    assert_eq!(run(&mut reference, 9).retired, 9);
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&reference.snapshot());
+    let completion = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 13,
+    };
+    assert_eq!(run(&mut reference, 13), completion);
+    let after = mixed.run_integer_ir(RunRequest {
+        instruction_budget: 13,
+        stop_at: None,
+        event_at: None,
+    });
+    assert_eq!(after.run, completion);
+    assert_eq!(after.ir_retired, 13);
+    let cpu = mixed.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0xffff_ffff_fff8_fff8));
+    assert_eq!(cpu.register(3), Some(0x07ff_ffff));
+    assert_eq!(cpu.register(4), Some(0xffff_ffff_fffc_fffc));
+    assert_eq!(cpu.register(14), Some(1));
+    assert_eq!(mixed.observe_word(PhysicalAddress(0x300)), Some(0x4567));
+    assert_eq!(cpu.register(5), Some(0));
+    assert_eq!(cpu.register(6), Some(0x0200_0000));
+    assert_eq!(cpu.register(15), Some(0x07ff_ffff));
+    assert_eq!(cpu.register(16), Some(0));
+    let before = reference.state_digest();
+    assert_eq!(mixed.state_digest(), before);
+    assert_eq!(
+        run(&mut reference, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0x9000_0000_8000_0000),
+                access: Access::Load,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(reference.state_digest(), before);
+}
+
+#[test]
 fn upper_cartridge_pio_write_latches_once_and_has_no_device_recipient() {
     let program = [
         0x3c08_bfff, // t0 = upper PI aperture, no attached device

@@ -228,7 +228,7 @@ impl Pi {
     pub(crate) fn upper_cartridge_pio_word(address: PhysicalAddress) -> bool {
         // Domain 1 resumes above the PIF/reserved window. Both halfwords
         // of this PIO word must stay on the external bus.
-        (0x1fd0_0000..=0x1fff_fffc).contains(&address.0)
+        (0x1fd0_0000..=0x7fff_fffc).contains(&address.0)
     }
 
     pub(crate) fn cartridge_pio_word(address: PhysicalAddress) -> bool {
