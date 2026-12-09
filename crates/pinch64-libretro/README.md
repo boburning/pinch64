@@ -68,16 +68,18 @@ frontend owns pacing, presentation, audio buffering and state files.
 
 ## Save file layout
 
-RetroArch keeps one `saves/<content>.srm` per game, shared by every N64 core
-by default. It copies a file of another size in truncated or partly, and
-writes it back at the core's size. So that a save made by another N64 core is
-neither misread nor destroyed, save memory uses Mupen64Plus-Next's combined
-`save_memory_data` (`libretro/libretro_memory.h` at
-[`8623e490`](https://github.com/libretro/mupen64plus-libretro-nx/blob/8623e490a8773fcb6c10f424cebbdb0ac44e88ea/libretro/libretro_memory.h)),
-which [ParaLLEl-N64's source](https://github.com/libretro/parallel-n64/blob/9c419e3bd0437bdc73430b3fca19a6a8aaf07081/libretro/libretro.c#L4636-L4650)
-also exposes for cartridges without a mounted 64DD disk. Its 64DD layout
-includes a disk suffix outside this scope. Source agreement leaves an actual
-frontend round trip to be qualified:
+RetroArch v1.22.2 [sorts saves into per-core directories by default](https://github.com/libretro/RetroArch/blob/v1.22.2/config.def.h#L917-L921).
+A shared save directory is a frontend configuration. Treat a file copied
+between core directories as explicit interchange and copy it while both
+sessions are closed. Preserve the original. RetroArch may read only what fits
+and write the file back at the receiving core's buffer size.
+
+Pinch64's cartridge save memory uses Mupen64Plus-Next's combined
+[`save_memory_data` layout](https://github.com/libretro/mupen64plus-libretro-nx/blob/8623e490a8773fcb6c10f424cebbdb0ac44e88ea/libretro/libretro_memory.h).
+[ParaLLEl-N64's source](https://github.com/libretro/parallel-n64/blob/9c419e3bd0437bdc73430b3fca19a6a8aaf07081/libretro/libretro.c#L4636-L4650)
+exposes the same size for cartridges without a mounted 64DD disk. Its 64DD
+layout includes a disk suffix. A real frontend round trip is separate
+qualification.
 
 | Offset | Bytes | Contents |
 | --- | --- | --- |
@@ -89,8 +91,8 @@ frontend round trip to be qualified:
 The file is `0x48800` bytes. Mupen64Plus addresses SRAM and FlashRAM as
 host-order words (`^S8`, which is 3 on little-endian hosts, in
 `osal/preproc.h`), so its files hold each word's bytes reversed; it copies
-EEPROM bytewise. Regions the cartridge does not use stay as loaded, so another
-core's data survives a session here. A new file holds an all-zero Pak 1 and
+EEPROM bytewise. Pinch64 retains loaded data in inactive regions of the
+combined layout. A new file holds an all-zero Pak 1 and
 all ones elsewhere outside the board, where Mupen64Plus-Next would have
 formatted every Controller Pak. A file written by a Pinch64 build before the
 Controller Pak was inserted holds an all-ones Pak 1, which games also treat as
@@ -101,9 +103,8 @@ bytes follow it, at `0x48800` in cartridge byte order. Mupen64Plus-Next treats
 those header types as 32 KiB SRAM, so a file it made loads into its own place
 and is kept: Pinch64 starts such a board erased instead of misreading that
 data, and Pinch64 retains its extended regions. A core that rewrites only the
-combined layout drops these bytes. Use a separate core save directory or
-preserve a copy before switching cores for these boards or for 64DD media.
-This advice does not change frontend save ownership.
+combined layout drops these bytes. Keep separate core save directories and
+original copies for these boards or 64DD media.
 
 ## Pinned libretro interface
 
