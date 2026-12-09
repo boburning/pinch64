@@ -190,7 +190,7 @@ step wait until it ends, so all of a step's fields see the same pad states.
 | `{"op":"set","pads":{NAME:STATE,…}}` | Replaces each named pad's complete state. Other pads keep theirs. All or nothing. |
 | `{"op":"release"}` | Sets every pad of this client to neutral. |
 | `{"op":"step","fields":N}` | Runs up to N (1–600) fields. See below. |
-| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, owning `pad` and `rumble`, and each pad's `requested` and `sdl` state. |
+| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad, and each of the client's pads' `requested` and `sdl` state. |
 | `{"op":"read_memory","address":A,"length":L}` | `L` (1–4096) bytes of guest physical memory at `A`, as hex, through the core's observation interface. |
 | `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports its `image` serial and `image_field`. Refused before any image was presented. |
 | `{"op":"quit"}` | Ends the run, as Esc does. |

@@ -292,6 +292,7 @@ fn four_virtual_pads_play_four_controllers_through_sdl() {
     assert!(full.contains("all four controller ports"), "{full}");
     let observed = client.ok(json!({ "op": "observe" }));
     assert_eq!(observed["ports"][3]["pad"], "p4");
+    assert_eq!(observed["ports"][3]["sdl"]["left_trigger"], 0);
     assert_eq!(
         observed["pads"].as_object().unwrap().len(),
         4,
