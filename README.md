@@ -70,7 +70,7 @@ research gaps and which devices can share a protocol or host mapping.
 
 ## Roadmap
 
-The approved plan contains 56 work packages. GitHub Issues and the linked Project
+The approved plan contains 63 work packages. GitHub Issues and the linked Project
 own assignment, dependencies, evidence, and current status.
 
 | Milestone | Intended outcome | Packages |
@@ -81,13 +81,14 @@ own assignment, dependencies, evidence, and current status.
 | M3 | Qualified accelerated execution and rendering | 9 |
 | M4 | Complete desktop/libretro workflows, followed by Android | 9 |
 | M5 | Compatibility evidence, performance qualification, and packages | 5 |
-| M6 | Optional standalone netplay, enhancements and hardware expansion | 17 |
+| M6 | Optional player tools, standalone netplay and hardware expansion | 24 |
 
 M3 includes two optional cache/preparation evaluations. Optional rewind/runahead
 and M6 work do not block beta. Four-port local play belongs to the beta path. [Multiplayer delivery](docs/MULTIPLAYER.md) also defines when frontend-owned online play can qualify. Full Android product qualification applies to
 the Android release. Current milestones advance on their relevant PC-qualified
 behavior; unverified hosts do not block that path. The [milestone exit criteria](docs/IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
-define the evidence required; merging code alone does not satisfy them.
+define the evidence required. The [product roadmap](docs/PRODUCT_ROADMAP.md)
+links the measured outcomes and phased expansion.
 
 ### Current focus
 

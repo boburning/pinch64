@@ -593,6 +593,15 @@ private game assets. Publish cleared metadata and aggregate observations,
 without distributing ROMs, firmware, save files or proprietary captures. Use
 the inventory to explain compatibility. Unknown images retain generic launch.
 
+Keep the release inventory in one versioned, machine-readable source. Record
+observation origin, title revision, mode, tested build/backend, scenario,
+outcome and evidence links. Link comparable observations and regressions
+without overwriting contradictory or older results. A later static or offline
+view can filter the same records. A submitted report names a candidate case.
+Promote its evidence only after reproduction and applicable independent
+qualification. Deduplicate by content, scenario and first failing boundary
+while preserving material differences.
+
 ### Peripheral qualification
 
 Apply the existing evidence levels to a concrete device, mode and host path.

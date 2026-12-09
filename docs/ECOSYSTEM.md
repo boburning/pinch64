@@ -12,6 +12,9 @@ to hardware and adapter interfaces. It records pinned software comparators,
 hardware observations and prospective reuse by family. Peripheral acceptance
 uses the [device and mode qualification policy](TESTING.md#peripheral-qualification).
 
+For save, content, presentation, deterministic-tooling and distribution
+comparisons, see [product and interoperability research](PRODUCT_RESEARCH.md).
+
 ## Pinch64 baseline and opportunity
 
 | Boundary | Evidence at the investigation base | Next useful result |

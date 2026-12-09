@@ -10,7 +10,8 @@ records the upstream comparisons. This roadmap makes no compatibility or release
 
 Implementation was audited on [`7a20757`](https://github.com/boburning/pinch64/tree/7a20757f34ad2c96cac0a74524d89678bd71af70).
 GitHub issues, milestones, Project fields and active PRs were inspected on
-December 9. M0 was closed. M1 PC diagnostics had landed, with separate native
+December 9. The initial capture contained 53 open and 24 closed issues,
+75 visible Project cards and seven milestones. M0 was closed. M1 PC diagnostics had landed, with separate native
 ARM64 and Android verification remaining on [#24](https://github.com/boburning/pinch64/issues/24).
 The [current host scope](TESTING.md#current-host-verification-scope) continues to
 govern PC progression.
@@ -22,7 +23,7 @@ govern PC progression.
 | Renderer and host | paraLLEl-RDP/Vulkan-backed headless and desktop work exists within test coverage. Libretro has an interim core-owned Vulkan device with a software video callback and frontend-owned save memory. Negotiated Vulkan, renderer-capable checkpoints, device timing and actual product pacing remain owned by M2–M4. |
 | Persistence and input | Desktop can pass exact-size ordinary saves and one Pak by file. Libretro exposes a combined save-memory envelope. Desktop field scripts and M1 portable diagnostics exist. The current cartridge replay diagnostic can write to the supplied save paths. The renderer-backed cartridge snapshot, general save management, four-port product workflows, and product replay do not follow from those diagnostics. |
 | Frontends | The repository contains the SDL3 desktop diagnostic and the Android M1 diagnostic shell. D13 selects egui as an initial/developer UI and Kotlin for Android. M4-09 owns the product journey. The audit found no separate visual prototype in the repository or linked PRs, so visual fidelity and accessibility of a separate prototype remain unverified. |
-| Concurrent delivery | Multiplayer [#415](https://github.com/boburning/pinch64/pull/415) and hardware/peripherals [#397](https://github.com/boburning/pinch64/issues/397) own their expansion packages. They share machine restore, ports, timing, evidence and save ownership with this work. Player experience [#366](https://github.com/boburning/pinch64/pull/366), compatibility [#39](https://github.com/boburning/pinch64/issues/39), and recompilation [#2](https://github.com/boburning/pinch64/issues/2) retain their existing implementation owners. |
+| Concurrent delivery | Multiplayer [#415](https://github.com/boburning/pinch64/pull/415) and hardware/peripherals [#417](https://github.com/boburning/pinch64/pull/417) landed D24/D25 and own M6-03 through M6-17. They share machine restore, ports, timing, evidence and save ownership with this work. Player experience [#366](https://github.com/boburning/pinch64/pull/366), compatibility [#39](https://github.com/boburning/pinch64/issues/39), and recompilation [#2](https://github.com/boburning/pinch64/issues/2) retain their existing implementation owners. |
 
 ## What to demonstrate
 

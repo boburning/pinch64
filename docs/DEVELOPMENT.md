@@ -933,6 +933,16 @@ discarding recoverable work. Already removed owned resources count as completed
 cleanup, not proof of merge. Preserve uncertain resources, identify blockers, and
 continue unrelated work in a clean worktree when safe.
 
+## Release and support handoff
+
+In M5-05, record who can reproduce and verify the shipped artifact, where
+build inputs, corresponding source and matching symbols are available, and
+how the project can recover signing or publish from a clean authorized
+environment. Keep private signing material outside Git. In the existing release
+record, link the declared platform and version support, where to report issues
+or vulnerabilities, and the recovery route. Route ordinary regressions to the
+existing package and preserve evidence and responsibility during handoff.
+
 ## Improve the workflow from existing evidence
 
 Use existing PRs, issues, review records, and CI timings when a workflow problem
