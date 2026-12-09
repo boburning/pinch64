@@ -8,8 +8,8 @@ mod run;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use pinch64_core::{
-    CARTRIDGE_ROM_MAX_BYTES, CartridgeImage, ExecutionExit, IsViewerOutput, Machine, RunReport,
-    RunRequest, VirtualAddress,
+    CARTRIDGE_ROM_MAX_BYTES, CartridgeCic, CartridgeImage, ExecutionExit, IsViewerOutput, Machine,
+    RunReport, RunRequest, VirtualAddress,
 };
 use result::Budgets;
 use std::path::{Path, PathBuf};
@@ -89,8 +89,9 @@ enum CartridgeAction {
     /// Reports each request's outcome, the retirement total and, with a
     /// renderer, the SHA-256 of the field's scanout as RGB8. Exits 0 when every
     /// request ran without halting (with --until-output: when the text
-    /// appeared), every --memory range was observable and any --scanout file
-    /// was written; otherwise 1.
+    /// appeared), every --memory range was observable and any --scanout and
+    /// --save-out file was written; otherwise 1. Reports the save board's
+    /// kind and the digests of its committed bytes at boot and at the end.
     Run {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
@@ -122,6 +123,17 @@ enum CartridgeAction {
         /// pixel bytes are exactly those the field's digest covers.
         #[arg(long, value_name = "FILE", requires = "render")]
         scanout: Option<PathBuf>,
+        /// Boot with this file as the cartridge save board's committed bytes.
+        /// Its size must match the board, and an image without a recognized
+        /// save board refuses it. The file is only read.
+        #[arg(long, value_name = "FILE")]
+        save: Option<PathBuf>,
+        /// After the last request, write the save board's committed bytes to
+        /// this file, whether or not they changed. A diagnostic output, not a
+        /// durable save writer. Fails the run for an image without a save
+        /// board.
+        #[arg(long, value_name = "FILE")]
+        save_out: Option<PathBuf>,
         /// Output encoding.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -230,6 +242,8 @@ fn main() -> ExitCode {
                     render,
                     memory,
                     scanout,
+                    save,
+                    save_out,
                     expansion_pak,
                     is_viewer,
                     until_output,
@@ -240,6 +254,8 @@ fn main() -> ExitCode {
                     render,
                     memory: &memory,
                     scanout: scanout.as_ref(),
+                    save: save.as_deref(),
+                    save_out: save_out.as_deref(),
                     hardware: pinch64_host::LaunchHardware {
                         expansion_pak,
                         is_viewer,
@@ -278,8 +294,8 @@ fn inspect_cartridge(path: &Path) -> Result<(), String> {
     println!("Header entry {}", result::hex32(header.entry_word));
     println!("Game code {}", result::lower_hex(&header.game_code));
     println!("Version {}", header.version);
-    let checksum = image.ipl2_checksum(0x3f);
-    let check = if checksum == [0xa5, 0x36, 0xc0, 0xf1, 0xd8, 0x59] {
+    let checksum = image.ipl2_checksum(CartridgeCic::Nus6102.seed());
+    let check = if checksum == CartridgeCic::Nus6102.checksum() {
         "match"
     } else {
         "mismatch"
@@ -288,6 +304,10 @@ fn inspect_cartridge(path: &Path) -> Result<(), String> {
         "IPL2 checksum (CIC 6102/7101) {} ({check})",
         result::lower_hex(&checksum)
     );
+    match CartridgeCic::identify(&image) {
+        Some(cic) => println!("CIC {}", cic.name()),
+        None => println!("CIC unrecognized"),
+    }
     Ok(())
 }
 

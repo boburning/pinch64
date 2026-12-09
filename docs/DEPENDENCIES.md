@@ -596,8 +596,10 @@ standalone subset Pinch64 compiles.
   RDRAM and with `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`.
 - *State.* Upstream keeps RDP state (other modes, combiner, tiles, scissor,
   colors) inside `CommandProcessor` without a serialization API. Hidden RDRAM
-  is machine state now (see above). TMEM is a readable buffer; `Rdp::tmem`
-  reads it, but nothing writes it back yet. Snapshot restore needs a materialization strategy;
+  is machine state now (see above). The machine also records the latest
+  state commands and the TMEM that `Rdp::tmem` returns at each completion
+  (`Machine::rdp_state`), but nothing writes TMEM or that state back into a
+  renderer yet. Snapshot restore needs a materialization strategy;
   host handles stay outside guest state. Until one exists, a session using
   `RdpOutput::Host` must report any restore as unsupported rather than render
   from an empty renderer.
@@ -669,7 +671,7 @@ current releases, maintenance, features, and compatibility at adoption.
 | Commands and structured evidence | Clap; Serde/serde_json (adopted in M0-04; see [adopted inputs](#adopted-inputs)) | Command package and typed result/manifests. Define stable consumed schemas; do not grow a custom parser or report encoder unnecessarily. |
 | Errors, identity, observation | thiserror; BLAKE3; tracing | Add where useful. Preserve explicit guest outcomes, canonical bytes for digests, and bounded host logging separate from deterministic guest records. |
 | Compact snapshots | Postcard evaluation if a binary codec is needed | Check maintenance/advisories and optional features. The audit found Bincode unmaintained and Postcard defaults selecting an older heapless; reassess the actual graph. A codec does not define schema compatibility, bounded decoding, complete state, or canonical floating-point bits. |
-| Standalone save replacement | atomic-write-file evaluation; tempfile for fixtures | Qualify durability/recovery and platform semantics. Atomic rename alone does not establish durable storage; retain exactly one save owner per adapter. |
+| Standalone save replacement | Desktop adapter writer (`write_state`); atomic-write-file evaluated and deferred; tempfile for fixtures | Qualify durability/recovery and platform semantics. Atomic rename alone does not establish durable storage; retain exactly one save owner per adapter. The [atomic-write-file 0.3.1](https://docs.rs/atomic-write-file/0.3.1/atomic_write_file/) trial (#36, Dec 2026) passed the desktop save, Pak and symlink tests, but a failed `commit()` (for example a rename onto a directory) leaves its randomly named temporary file behind, which the caller cannot name to remove, and it adds `rand`, `chacha20`, `rand_core`, `nix` and `cfg_aliases` and a BSD-3-Clause license. Its directory-relative calls and mode/owner preservation do not outweigh that for one single-writer adapter. Reassess when a second standalone writer or a fixed release removes the leak. |
 | CPU floating-point reference | Berkeley SoftFloat/TestFloat; rustc_apfloat evaluation | Bounded M2 COP1 comparison/slow-path investigation. Check operation coverage, guest NaN/rounding/flag behavior, and instance state. These do not replace RSP vector semantics or require all runtime arithmetic in software. |
 | Focused testing and measurement | cargo test first; Proptest, cargo-fuzz, Criterion, or another tool at an actual need | Reuse generation/shrinking/benchmarks instead of custom frameworks. Preserve minimized regression inputs and independent expectations. Keep specialist toolchains separate when appropriate. |
 | Host audio queue | Existing host queue; rtrb only for a demonstrated SPSC gap | Preserve ownership and bounded full/empty/lifecycle behavior; avoid a second audio stack or a custom lock-free buffer. |

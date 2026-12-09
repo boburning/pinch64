@@ -36,14 +36,14 @@ mod sp_memory;
 mod tlb;
 mod vi;
 
-pub use boot::Ipl3BootError;
+pub use boot::{CartridgeCic, Ipl3BootError};
 pub use cartridge::{
     CARTRIDGE_ROM_MAX_BYTES, CartridgeHeader, CartridgeImage, CartridgeImageError,
 };
 pub use diagnostic::{Snapshot, TestLoadError, TestWrite, TestWriteError};
 pub use dp::{
-    HIDDEN_RDRAM_POWER_ON, RdpCapture, RdpCommand, RdpCompletionError, RdpHiddenWrite, RdpOutput,
-    RdpWrite,
+    HIDDEN_RDRAM_POWER_ON, RDP_TMEM_BYTES, RdpCapture, RdpCommand, RdpCompletion,
+    RdpCompletionError, RdpHiddenWrite, RdpOutput, RdpStateRecord, RdpWrite,
 };
 pub use execution::{
     Access, ExecutionExit, IntegerIrReport, RunReport, RunRequest, SoftwareException, TlbFault,

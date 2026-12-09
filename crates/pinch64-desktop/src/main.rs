@@ -87,8 +87,8 @@ struct Options {
     /// Write the controller input used, per field, as a script on exit.
     #[arg(long, value_name = "SCRIPT")]
     record: Option<PathBuf>,
-    /// Write the guest PCM handed to SDL, as interleaved signed 16-bit
-    /// little-endian stereo, before SDL converts it for the device.
+    /// Write the guest PCM, as interleaved signed 16-bit little-endian
+    /// stereo, before host resampling.
     #[arg(long, value_name = "FILE")]
     audio_dump: Option<PathBuf>,
     /// Write one line per field: the canonical state digest, the field's new
@@ -289,6 +289,8 @@ fn run(options: &Options) -> Result<(), String> {
                 eprintln!("guest audio capture was incomplete: delivering what was captured");
             }
             sound.play(audio.as_ref(), batch)?;
+        } else {
+            sound.guest_silent();
         }
         // The field's new scanout, for the trace; the window keeps showing
         // the last one when there is none.
@@ -521,8 +523,10 @@ struct Reported {
 /// write leaves the previous state in place and no temporary file it created
 /// behind. The data is flushed to disk before the rename, and on Unix the
 /// rename itself after it; a failure of that last step is reported but does
-/// not fail the save, which has already replaced the file. A symlinked path
-/// keeps its link: the file it names is replaced.
+/// not fail the save, which has already replaced the file. The new file
+/// takes the mode (on Windows, the read-only flag) of the one it replaces,
+/// and a failure to set it fails the write; owner and ACLs are not copied. A
+/// symlinked path keeps its link: the file it names is replaced.
 fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let shown = path;
@@ -540,15 +544,28 @@ fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     } else {
         path
     };
+    // The replacement takes the mode (on Windows, the read-only flag) of the
+    // file it replaces.
+    let permissions = match std::fs::metadata(path) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
     let partial = path.with_added_extension("partial");
     let mut file = std::fs::File::create(&partial)?;
-    let written = file
-        .write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| {
-            drop(file);
-            std::fs::rename(&partial, path)
-        });
+    // Before any data, so a private save is never readable by others. Write
+    // access was fixed when the file was opened, so a read-only mode does not
+    // stop the writes below.
+    let written = match permissions {
+        Some(permissions) => file.set_permissions(permissions),
+        None => Ok(()),
+    }
+    .and_then(|()| file.write_all(bytes))
+    .and_then(|()| file.sync_all())
+    .and_then(|()| {
+        drop(file);
+        std::fs::rename(&partial, path)
+    });
     // Only the temporary file this call opened (and truncated) is removed.
     if let Err(e) = written {
         let _ = std::fs::remove_file(&partial);
@@ -569,31 +586,92 @@ fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Host audio output. Opened when the guest first produces PCM, at the guest's
-/// own rate rounded to whole hertz; SDL converts to the device format.
-#[derive(Default)]
+/// Host audio output. Opened when the guest first produces PCM, at
+/// [`host::OUTPUT_RATE`]; guest PCM at any guest rate is resampled to it, so a
+/// guest rate change continues the same stream without a gap. The conversion
+/// ratio is steered by the measured queue (at most 0.5%) to hold about
+/// [`Sound::TARGET_QUEUE`] of output, which absorbs drift between guest-time
+/// pacing and the device clock without accumulating latency.
 struct Sound {
-    /// The output stream for the guest rate, or `None` at that rate if the
-    /// host could not open one.
-    stream: Option<(Option<AudioStreamOwner>, (u32, u16))>,
+    /// The output stream, or `None` inside if the host could not open one.
+    stream: Option<Option<AudioStreamOwner>>,
     dump: Option<std::io::BufWriter<std::fs::File>>,
     reported: bool,
+    resampler: host::Resampler,
+    steering: host::QueueSteering,
+    /// Reused resampler output.
+    output: Vec<[i16; 2]>,
+    /// Whether output has been queued since the stream opened, was cleared or
+    /// the guest went silent, so a queue below [`Sound::DRY_QUEUE`] afterwards
+    /// is an underrun.
+    started: bool,
+    stats: SoundStats,
+}
+
+/// Host output health over the run, reported on exit when not clean.
+#[derive(Default)]
+struct SoundStats {
+    /// Fields at which the queue had run dry although the guest had produced
+    /// PCM in the previous field.
+    underruns: u64,
+    /// Output frames discarded because the queue was already at its bound.
+    dropped_frames: u64,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self {
+            stream: None,
+            dump: None,
+            reported: false,
+            resampler: host::Resampler::new(host::OUTPUT_RATE),
+            steering: host::QueueSteering {
+                target_frames: Self::TARGET_QUEUE,
+                max_deviation: host::QueueSteering::DEFAULT_MAX_DEVIATION,
+            },
+            output: Vec::new(),
+            started: false,
+            stats: SoundStats::default(),
+        }
+    }
 }
 
 impl Sound {
+    /// Queue depth to hold, in output frames: 50 ms, three NTSC fields.
+    const TARGET_QUEUE: u32 = host::OUTPUT_RATE / 20;
+    /// Bound on queued output, in output frames: 250 ms. A host running
+    /// ahead of the device (such as `--no-pacing`) drops new output here
+    /// instead of growing the queue and its latency without limit.
+    const MAX_QUEUE: u32 = host::OUTPUT_RATE / 4;
+    /// A queue below this many frames has run dry: SDL's resampler holds up
+    /// to 7 padding frames that never play until the stream is flushed.
+    const DRY_QUEUE: u32 = 16;
+
+    /// The guest produced no PCM this field. A queue that drains during a
+    /// guest gap is a producer stall, not a host underrun, so the next output
+    /// starts afresh instead of being counted.
+    fn guest_silent(&mut self) {
+        self.started = false;
+    }
+
     fn play(&mut self, audio: Option<&AudioSubsystem>, batch: &AudioBatch) -> Result<(), String> {
         if batch.samples.is_empty() {
+            self.guest_silent();
             return Ok(());
         }
-        let rate = (batch.clock_hz, batch.clocks_per_sample);
-        if self
-            .stream
-            .as_ref()
-            .is_none_or(|(_, current)| *current != rate)
-        {
-            let hz = (f64::from(rate.0) / f64::from(rate.1)).round() as i32;
+        if let Some(dump) = &mut self.dump {
+            let bytes: Vec<u8> = batch
+                .samples
+                .as_flattened()
+                .iter()
+                .flat_map(|s| s.to_le_bytes())
+                .collect();
+            dump.write_all(&bytes)
+                .map_err(|e| format!("cannot write the audio dump: {e}"))?;
+        }
+        if self.stream.is_none() {
             let spec = AudioSpec {
-                freq: Some(hz),
+                freq: Some(host::OUTPUT_RATE as i32),
                 channels: Some(2),
                 format: Some(AudioFormat::s16_sys()),
             };
@@ -614,30 +692,63 @@ impl Sound {
                     }
                 })
                 .ok();
-            self.stream = Some((stream, rate));
+            self.stream = Some(stream);
         }
-        let pcm = batch.samples.as_flattened();
-        if let Some(dump) = &mut self.dump {
-            let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
-            dump.write_all(&bytes)
-                .map_err(|e| format!("cannot write the audio dump: {e}"))?;
+        let Some(Some(stream)) = &self.stream else {
+            return Ok(());
+        };
+        // An unmeasurable queue is neither steered, bounded nor counted.
+        let queued = stream
+            .queued_bytes()
+            .ok()
+            .map(|bytes| u32::try_from(bytes / 4).unwrap_or(0));
+        // SDL keeps a few resampler padding frames queued when the device
+        // rate is not 48 kHz, so a starved stream never reads exactly empty.
+        let dry = queued.is_some_and(|queued| queued < Self::DRY_QUEUE);
+        if self.started && dry {
+            self.stats.underruns += 1;
+        }
+        self.output.clear();
+        // Starting, or restarting after the queue ran dry, begins with silence
+        // up to the target, so steering need not refill it slowly.
+        if let Some(queued) = queued
+            && (!self.started || dry)
+        {
+            let silence = self.steering.target_frames.saturating_sub(queued);
+            self.output.resize(silence as usize, [0, 0]);
+        }
+        let ratio = queued.map_or(1.0, |queued| self.steering.ratio(queued));
+        self.resampler.process(batch, ratio, &mut self.output);
+        if let Some(queued) = queued {
+            let room = Self::MAX_QUEUE.saturating_sub(queued) as usize;
+            if self.output.len() > room {
+                self.stats.dropped_frames += (self.output.len() - room) as u64;
+                self.output.truncate(room);
+            }
+        }
+        if self.output.is_empty() {
+            return Ok(());
         }
         // Like a device that does not open, a failed write costs only sound; the
         // requested audio dump above stays a hard error.
-        if let Some((Some(stream), _)) = &self.stream
-            && let Err(e) = stream.put_data_i16(pcm)
-            && !std::mem::replace(&mut self.reported, true)
-        {
-            eprintln!("audio output failed ({e}); continuing without sound");
+        match stream.put_data_i16(self.output.as_flattened()) {
+            Ok(()) => self.started = true,
+            Err(e) => {
+                if !std::mem::replace(&mut self.reported, true) {
+                    eprintln!("audio output failed ({e}); continuing without sound");
+                }
+            }
         }
         Ok(())
     }
 
     /// Drop queued output, so a reset or restore does not play the old timeline.
     fn clear(&mut self) {
-        if let Some((Some(stream), _)) = &self.stream {
+        if let Some(Some(stream)) = &self.stream {
             let _ = stream.clear();
         }
+        self.resampler.reset();
+        self.started = false;
     }
 
     /// Finish the dump, and with `play_out` let queued output play for at
@@ -647,10 +758,19 @@ impl Sound {
             dump.flush()
                 .map_err(|e| format!("cannot write the audio dump: {e}"))?;
         }
+        let SoundStats {
+            underruns,
+            dropped_frames,
+        } = self.stats;
+        if underruns > 0 || dropped_frames > 0 {
+            eprintln!(
+                "audio output: {underruns} underruns, {dropped_frames} frames dropped at the queue bound"
+            );
+        }
         if !play_out {
             return Ok(());
         }
-        let Some((Some(stream), _)) = &self.stream else {
+        let Some(Some(stream)) = &self.stream else {
             return Ok(());
         };
         let _ = stream.flush();

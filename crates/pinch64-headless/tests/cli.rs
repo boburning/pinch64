@@ -60,6 +60,7 @@ fn cartridge_inspection_normalizes_dump_order_and_identifies_revision() {
         assert!(text.contains("Game code 4e5a5445\n"));
         assert!(text.contains("Version 7\n"));
         assert!(text.contains("IPL2 checksum (CIC 6102/7101) 1636fed6ff8c (mismatch)\n"));
+        assert!(text.contains("CIC unrecognized\n"));
         assert!(text.contains("332a055b0ae49ffe12afc09f5f70e4410ca679ca173a7906ed900c9669585cb1"));
     }
 
@@ -237,8 +238,27 @@ fn cartridge_boot_distinguishes_a_requested_stop_from_budget_and_rejects_bad_ipl
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("CIC 6102/7101 IPL2 checksum mismatch")
+        String::from_utf8_lossy(&output.stderr).contains(
+            "IPL2 checksum matches no accepted CIC; CIC 6102/7101 IPL2 checksum mismatch"
+        )
     );
+}
+
+#[test]
+fn cartridge_inspection_names_the_authenticating_cic() {
+    let fixture = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-cic");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("libdragon.z64");
+    std::fs::write(&path, fixture).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .args(["cartridge", "inspect"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("IPL2 checksum (CIC 6102/7101) a536c0f1d859 (match)\nCIC 6102/7101\n"));
 }
 
 /// The production libdragon IPL3 followed by one authored ELF segment at

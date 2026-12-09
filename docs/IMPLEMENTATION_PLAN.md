@@ -13,7 +13,7 @@
 **Version:** 1.5  
 **Prepared:** December 6, 2026  
 **Updated:** December 9, 2026  
-**Status:** The product and engineering slate described as approved below has been accepted. Additional agent-development tools are proposed and staged; their detailed interfaces remain design recommendations. Read live implementation and acceptance evidence in the Project.  
+**Status:** The product and engineering slate described as approved below has been accepted. D20 agent-control and investigation scope is approved for staged delivery; detailed interfaces remain design choices. Read live implementation and acceptance evidence in the Project.  
 **Scope:** A new N64 emulator for Windows, Linux, and Android, with a first-class libretro core.
 
 **Project identity:** Pinch64, selected by the user. Use `pinch64` for the repository and executable, `pinch64-` for project crate names, and `pinch64_libretro` for the libretro binary stem. The public repository is [boburning/pinch64](https://github.com/boburning/pinch64), and the live delivery board is [Pinch64 Project #3](https://github.com/users/boburning/projects/3). The application namespace is `io.github.boburning.pinch64`. Keep user-data paths independent of package versions and development runs isolated from ordinary user data.
@@ -47,6 +47,15 @@ online work to their owners. Preserve the beta sequence, active machine work,
 and existing milestone/work-package identities. The
 [source audit](MULTIPLAYER_RESEARCH.md) records gaps and technology choices
 pending measured qualification.
+
+**Agent-control roadmap update — December 9, 2026:** D20 now has an explicit
+delivery owner, [M2-07 #454](https://github.com/boburning/pinch64/issues/454),
+for local session control, coherent observations and reproducible failures.
+The [agent testing roadmap](AGENT_TESTING.md) maps controller, persistence,
+frontend, host-output and platform acceptance to the existing M4/M5 owners.
+Reuse delivered diagnostics and virtual-controller tools. Start on runnable
+slices without waiting for complete renderer restore, changing D13, reopening
+closed M0/M1 work or blocking independent M2/M3 progress.
 
 ## 1. Product goal
 
@@ -146,7 +155,7 @@ Games requiring unsupported peripherals must be labeled accordingly. The first r
 | D17 | Parallel guest execution | Later experiment | Start with deterministic ordering; add overlap only when dependencies and equivalence are established. |
 | D18 | Evaluate paraLLEl-RSP against our execution/state contracts | Approved for M2-03: comparator | Retain it as a comparator while accelerating our reference implementation. On a scalar probe program, the [bounded integration spike](DEPENDENCIES.md#bounded-integration-spike) showed that a small local patch can supply an exact retirement budget, a pending delay slot at the stop and pointer-free restore. It also found that upstream resolves a conditional branch in an unconditional jump's delay slot differently by code position. M3-01 reconsiders integration only if measured audio or graphics microcode needs more than the Pinch64 path provides. |
 | D19 | Pinch64; public project; GPL-3.0-or-later original code | Approved | Keep exact dependency provenance and third-party terms. Review the files and revisions actually incorporated. Use the identity conventions recorded above. |
-| D20 | Structured, reproducible agent investigation tools | Proposed incremental design | Add inspection, explicit diagnostic outcomes, replay, first-divergence comparison, and reduction in the stages described below. Measure debugging usefulness; no AI productivity gain is assumed. |
+| D20 | Structured, reproducible agent investigation tools | Approved staged scope; detailed APIs open | M2-07 owns local session control, observations and reproducible failures; existing M4/M5 owners qualify their integrations. Reuse delivered cases/input tools. Stage richer divergence and reduction by demonstrated usefulness. [Delivery map](AGENT_TESTING.md). |
 | D21 | Optional persistent compilation and AOT over the same N64 machine | Approved architecture and staged roadmap | Interpreter, IR, JIT, and cached/precompiled code obey one guest-state, time, memory, and device contract. Start with qualified demand compilation, then evaluate persistent reuse and known-code preparation. Missing compiled coverage returns safely to ordinary execution. Broader static discovery and native exports remain M6 work; a libultra-replacing host runtime requires a separate decision. |
 | D22 | Automatic performance and quality control outside the guest machine | Approved architecture and staged roadmap | Preserve canonical state and intended guest timing; prioritize full-speed execution, healthy audio, presentation deadlines, and bounded latency before maximizing permitted quality. Use measured pressure, qualified backend-advertised controls, reversible trials, and slower recovery. No automatic guest clock/timing/accuracy changes or execution-runtime switching. Live resolution requires state/history and transition-cost qualification; otherwise select it at startup. Local hints, session adjustments, and manual preferences remain distinct. |
 | D23 | Engineering tradeoffs, default experience, and development targets | Approved policy | Preserve data/safety and one guest-fidelity contract; target sustained native-resolution 1× play, stable audio/delivery and low added latency before optional quality. Choose measured, maintainable implementations and bounded resource costs. Applicable local/cloud execution evidence supports routine work without owner-PC access; the PC remains the hardware-specific product/performance reference and other-device claims stay separately scoped. Apply the [accepted defaults](ARCHITECTURE.md#engineering-tradeoffs), [host evidence boundaries](TESTING.md#current-host-verification-scope), and [decision authority](DEVELOPMENT.md#resolving-tradeoffs). |
@@ -230,6 +239,21 @@ Add checkpoint interval comparison and first-divergence search after meaningful 
 For graphics, first use paraLLEl-RDP's existing tests/capture facilities where suitable. Extend capture/replay to retain the RDP commands, memory inputs and updates, auxiliary/TMEM state, VI state, and history needed for the selected workload. A frame's commands alone may not reproduce feedback-dependent behavior. Captures may contain game-derived data and remain local unless the user deliberately exports them; public fixtures need separate redistribution provenance.
 
 Use stable text/JSON diagnostic output and normal CLI commands. No schema DSL, agent-only emulator framework, custom agent orchestrator, MCP server, or dozens of empty crates are prerequisites. Existing emulators, including Gopher64 and RustyN64, already demonstrate relevant Rust or explicit-state/tooling approaches; this plan makes no novelty claim or proven claim of faster AI development.
+
+### 4.3 Agent-control delivery and qualification
+
+The [D20 delivery map](AGENT_TESTING.md#baseline-and-ownership) makes shared
+session control, observable completion, isolated scenarios and bounded failure
+reports explicit work. M2-07 provides the reusable mechanism. M4-02/03/04/05/06/09
+qualify input, durable progress, actual host output, Android, libretro and UI
+interaction through their production paths. M3 and M5 reuse their existing
+backend/performance and regression evidence. M5-05 verifies packaged handoff.
+
+Use the [agent qualification protocol](TESTING.md#agent-control-and-reproduction-qualification).
+Separate direct guest scripts, SDL virtual devices, OS-visible input, actual UI
+actions and physical hardware evidence. Basic control and cold-start reproductions
+do not depend on optional M6 movie, debugger or launcher products. APIs illustrated
+above remain explanatory; this scope selects no new transport or toolkit.
 
 ## 5. Contracts that every implementation must preserve
 
@@ -646,6 +670,7 @@ D21 adds no compiler or cache requirement to M1. Thin adapters use the same core
 | M2-04 | Expand device timing and resumable transfers at observed N64 boundaries | M2-01, M2-03 | Selected DMA/cache/interrupt interactions and interrupted operations resume correctly. |
 | M2-05 | Integrate paraLLEl-RDP and VI output with existing comparison facilities | M1-02 | Command fixtures compare relevant memory, auxiliary state, and output; integration/state gaps are explicit. No complete new software RDP is required. |
 | M2-06 | Integrate real audio, controller accessories, persistence, and complete modeled-state snapshots | M2-02 through M2-05 | A recorded gameplay scenario can execute, save, stop, restart, and restore deterministically for covered behavior, even below real-time speed. Preserve unfinished modeled operations and independent port, accessory and media state for the declared scope. Compare guest input and ordering around pending SI and Pak operations for later checkpoint consumers. Snapshots exclude host compiled artifacts. Cross-backend continuation is qualified when M3 supplies those backends. |
+| [M2-07](https://github.com/boburning/pinch64/issues/454) | Deliver agent session control, observations and reproducible failures | Accepted M0/M1 contracts and runnable M2 host/session slices | Two isolated agents control the same public diagnostic and reproduce an intentional failure from documented inputs. Use production session operations, explicit readiness/completion and capabilities, coherent progress/freshness, cancellation/watchdog cleanup and bounded reports. Cold boot plus input is valid before qualified renderer restore. [Detailed acceptance](AGENT_TESTING.md). |
 
 **Exit:** a coherent machine with reference CPU/RSP execution and the integrated renderer runs selected real workloads and targeted hardware tests with documented limitations. Use source evidence to investigate mismatches instead of immediately adding title-specific patches.
 
@@ -662,6 +687,9 @@ probes and an ordinary unknown-content path. Keep diagnostic work available whil
 native execution and persistent reuse are being evaluated.
 
 M2 is not a demand to finish every obscure timing case before acceleration starts. M3 begins per subsystem once a meaningful reference and comparison fixture exist.
+M2-07 also advances by available session slices and is not a prerequisite for
+independent M2/M3 implementation. Existing M4/M5 owners qualify the delivered
+control and evidence mechanisms when their corresponding features ship.
 
 ### M3 — Select and integrate accelerated execution and rendering
 

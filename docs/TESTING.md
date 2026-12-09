@@ -280,6 +280,34 @@ it, and exercise a selected compatible integration before building substantial
 code around it. Expand combinations only for a concrete risk or existing gate.
 See [dependency updates](DEPENDENCIES.md#updates-and-verification).
 
+## Agent control and reproduction qualification
+
+Use the [D20 delivery map](AGENT_TESTING.md) and its existing package owners.
+M2-07 qualifies reusable control and run evidence; each adapter still qualifies
+its real behavior. Reuse current cases/results and virtual-controller tools.
+Observe conditions with bounded deadlines under the reliability policy above.
+
+| Claim | Required evidence |
+| --- | --- |
+| A command completed | Request/session/timeline identity and the actual application or consumed-input boundary. Receipt alone is insufficient; distinguish failure, unavailability and unfinished work. |
+| Input worked | Attribute direct guest script, in-process SDL device, OS-visible device or physical input. Match requested state to assignment and sampled guest input; cover neutral/disconnect, concurrent ports and cleanup on the path under test. |
+| The UI worked | Select a semantic control and exercise actual UI input/callback routing. Observe resulting state, focus/modal ownership and readiness. Shared session calls may prepare a case but do not prove UI interaction. |
+| Output is correct and current | Associate captures with the session/boundary and capture stage. Distinguish guest framebuffer/PCM, composed window, presented output and host audio delivery. Stale frames, dummy devices and unpaced output do not qualify missing host behavior. |
+| Progress survived | Use the normal persistence owner, observe commit outcome, stop and cold relaunch into the saved result. Distinguish graceful shutdown, forced termination, checkpoint restore and ordinary-save reload. |
+| Lifecycle recovery worked | Exercise the real transition, including actual picker/lifecycle callbacks where claimed; reject obsolete work after replacement or resource recreation and report scoped native/AVD evidence. |
+| The requested backend ran | Record executed work, actual backend/device, fallback and missing capabilities. Separate cold/warm, traced/untraced and paced/unpaced results; account for concurrent load in performance claims. |
+| A failure is reproducible | A second isolated session follows the report's command with declared public inputs and reproduces a deliberate mismatch, with explicit outcome, expected/actual values and bounded evidence. |
+
+The initial end-to-end check runs two independent isolated sessions without
+colliding profiles, writable saves/Paks, devices, outputs or local endpoints.
+Exercise a structured startup failure, guest budget exhaustion, cancellation
+with held input and a supervised nonresponsive process. Verify owned-resource
+cleanup and preserve the last available evidence. Unavailable required
+capabilities cannot pass; qualified cold-start replay remains useful without
+renderer checkpoints. Broader platform, physical-device and sustained checks
+retain their existing cadence and acceptance owners. No universal PR matrix
+or new mandatory service follows from this roadmap.
+
 ## Cold cartridge boot diagnostic
 
 Run the repository's redistributable libdragon IPL3 through the reference core
@@ -291,7 +319,7 @@ cargo run --locked -p pinch64-headless -- cartridge boot \
   --instruction-budget 4000 --stop-at 0xFFFFFFFFA40003D4 --format json
 ```
 
-The command starts at the authenticated CIC-6102/7101 IPL2 handoff. It
+The command starts at the authenticated IPL2 handoff (CIC 6102/7101 for this fixture). It
 reports the normalized cartridge SHA-256, stop reason, final virtual PC,
 retirement count and machine digest. For this fixture the requested stop
 is reached after 2,413 guest instructions in each of the three supported
@@ -438,10 +466,12 @@ unless a test derives the expected PCM from the guest's own data.
 
 The report is printed once the field requests have run. Exit status 1 means
 a halt, a range that is not observable guest memory (its `sha256` is `null`),
-or a `--scanout` file that was not written, because no field was scanned out
-or the write failed (`scanout_written` is `false`); the reason is also written
-to stderr. An error before any field request, such as an unreadable image or
-no usable Vulkan device, also exits 1 but prints no report. `--render` in a
+a `--scanout` file that was not written, because no field was scanned out
+or the write failed (`scanout_written` is `false`), or a `--save-out` file that
+was not written, because the image has no save board or the write failed
+(`save_written` is `false`); the reason is also written to stderr. An error
+before any field request, such as an unreadable image, no usable Vulkan device,
+or a `--save` file the board refuses, also exits 1 but prints no report. `--render` in a
 build without the `rdp` feature is such an error. Usage errors exit 2.
 
 `--expansion-pak` and `--is-viewer` choose the session's launch hardware, as
@@ -468,8 +498,23 @@ stopped and `pc` is the CPU's next, unexecuted instruction: the faulting
 instruction for a CPU stop, the exception vector being re-entered for
 `stalled_*`, and the instruction after the last retirement for RSP and render
 halts), `memory[]` (`physical`, `length`, `sha256`), `scanout_written` and
-`state_digest`, `expansion_pak`, and with `--is-viewer`, `is_viewer`. Consumers ignore unknown fields; removing or changing one
+`state_digest`, `expansion_pak`, `save` (`null` for an image without a
+recognized save board, otherwise `{kind, bytes, initial_sha256, final_sha256,
+changed}`: `kind` is `eeprom`, `sram` or `flashram`, and the digests cover the
+board's committed bytes at boot and after the last request), `save_written`,
+and with `--is-viewer`, `is_viewer`. Consumers ignore unknown fields; removing or changing one
 needs version 2.
+
+`--save FILE` boots with the file as the board's committed bytes (exact board
+size, at most 128 KiB; an image without a board refuses it) and only reads it.
+`--save-out FILE` writes the committed bytes after the run, changed or not; it
+is a plain diagnostic write, not the desktop adapter's replacing save writer,
+and fails the run for an image without a board. The two must name different
+files, so a failed write cannot destroy the input. Only committed bytes are
+digested and written: a FlashRAM erase or program, or an SRAM DMA or PIO
+write, still in flight after the last request is left out, as at power-off.
+Together they show whether a program that saves without input writes its save
+in a run and reads it back after a cold restart.
 
 The two digests are different kinds of evidence. A guest memory digest, such
 as the framebuffer the VI reads, can be derived from the program's source.
