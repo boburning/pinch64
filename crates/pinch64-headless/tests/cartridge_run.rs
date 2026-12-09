@@ -283,11 +283,79 @@ fn a_blank_vi_reports_no_field_in_text() {
     assert!(lines[3].starts_with("Field 2 no_field retired "), "{text}");
     // The IPL3 copied the payload, the idle loop, to physical 0x400.
     let idle: Vec<u8> = IDLE.iter().flat_map(|word| word.to_be_bytes()).collect();
+    // No AI DMA ran, so the whole-run digest covers zero bytes.
+    assert_eq!(lines[4], format!("Audio 0 frames {}", sha256_hex(&[])));
     assert_eq!(
-        lines[4],
+        lines[5],
         format!("Memory 0x00000400+0x8 {}", sha256_hex(&idle))
     );
-    assert!(lines[5].starts_with("State digest "));
+    assert!(lines[6].starts_with("State digest "));
+}
+
+/// 64 stereo frames: left counts up from 0, right is its negation scaled.
+/// The payload places them at `RDP_LIST`, which AI then reads.
+fn pcm_frames() -> Vec<u32> {
+    (0..64i16)
+        .map(|n| (u32::from((n * 256) as u16) << 16) | u32::from((-n * 3) as u16))
+        .collect()
+}
+
+/// AI_DACRATE value: 1523 VI clocks per sample, about 31.96 kHz on NTSC.
+const DACRATE: u32 = 1522;
+
+/// Program AI to play the 256-byte buffer at `RDP_LIST` once, then the VI.
+fn audio_image() -> Vec<u8> {
+    let mut code = vec![0x3c08_a450]; // lui t0, AI
+    for (offset, value) in [
+        (0x10, DACRATE),
+        (0x14, 15), // AI_BITRATE
+        (0x08, 1),  // AI_CONTROL: DMA enable
+        (0x00, RDP_LIST),
+        (0x04, 4 * pcm_frames().len() as u32), // AI_LEN starts the buffer
+    ] {
+        code.extend(store(offset, value));
+    }
+    image(&[code, video(), IDLE.to_vec()].concat(), &pcm_frames())
+}
+
+#[test]
+fn guest_audio_is_reported_per_field_and_for_the_run() {
+    let scratch = Scratch::new("audio");
+    let rom = scratch.file("audio.z64", &audio_image());
+    let (output, json) = run_json(&rom, &["--fields", "3"]);
+    assert!(output.status.success(), "{json}");
+    // The guest stored these words big-endian, the order AI reads them.
+    let expected: Vec<u8> = pcm_frames().iter().flat_map(|w| w.to_be_bytes()).collect();
+    let mut delivered = 0;
+    for field in json["fields"].as_array().unwrap() {
+        let audio = &field["audio"];
+        if audio.is_null() {
+            continue;
+        }
+        let frames = audio["frames"].as_u64().unwrap() as usize;
+        // NTSC VI clock (N64brew "Audio Interface"); DACRATE + 1 per sample.
+        assert_eq!(audio["clock_hz"], 48_681_818);
+        assert_eq!(audio["clocks_per_sample"], DACRATE + 1);
+        assert_eq!(audio["incomplete"], false);
+        assert_eq!(
+            audio["pcm_sha256"],
+            sha256_hex(&expected[4 * delivered..4 * (delivered + frames)]).as_str()
+        );
+        delivered += frames;
+    }
+    assert_eq!(delivered, 64, "{json}");
+    assert_eq!(json["audio"]["frames"], 64);
+    assert_eq!(json["audio"]["incomplete"], false);
+    assert_eq!(json["audio"]["pcm_sha256"], sha256_hex(&expected).as_str());
+
+    // The text form reports the same run digest.
+    let text = pinch64(&["cartridge", "run", "--fields", "3", rom.to_str().unwrap()]);
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        text.contains(&format!("\nAudio 64 frames {}\n", sha256_hex(&expected))),
+        "{text}"
+    );
 }
 
 #[test]
