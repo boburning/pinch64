@@ -637,7 +637,11 @@ standalone subset Pinch64 compiles.
   the result is exactly M. Upstream, like angrylion's `+ 1` on the B weight,
   lets a small part of M through when B is one minus a full A: white memory
   under fog `8k + 7` came out one 5-bit step brighter (unasserted), while
-  memory of 3 stays below a step and still catches a B of one. Equal depths,
+  memory of 3 stays below a step and still catches a B of one. Partial
+  blends at fog alpha 0x80 and 0x40 over memory must land within the
+  5-bit results of the documented formula and of the 5-bit weights with one
+  added to B (paraLLEl-RDP `blender.h`, angrylion), for either widening of
+  memory; the bracket lies strictly between P and M. Equal depths,
   coverage bits and stored Z values are not asserted.
 - *Triangles* (`triangle.rs`). Fill Triangle (0x08) in 1-cycle mode with a
   primitive-color combiner: left-major and right-major triangles with
@@ -654,8 +658,8 @@ standalone subset Pinch64 compiles.
   compare and update: green must win where its plane at the pixel center is
   clearly nearer (`PixZ < MemZ`), red must stay where it is clearly farther,
   and pixels whose plane lies within twice its change over one pixel in X
-  and one scanline in Y of red's depth are skipped. A slanted major edge checks DzDe. Stored Z values and their
-  compression, dz, the DzDy words, edge inclusion, coverage values and shade
+  and one scanline in Y of red's depth are skipped. A slanted major edge
+  checks DzDe. Stored Z values and their compression, dz, the DzDy words, edge inclusion, coverage values and shade
   alpha are not asserted. Texture Triangle (0x0A) samples an 8x8 RGBA 16-bit
   texture with a TEXEL0 combiner, RGB filtering, point sampling and no
   perspective, with S and T as 10.5 texels (libdragon scales by 32). Each
@@ -663,11 +667,15 @@ standalone subset Pinch64 compiles.
   fixture); only pixels whose neighborhood, half a pixel
   beyond them on every side, selects one texel are asserted, because the
   sampling point is undocumented. A slanted major edge with S changing in Y
-  checks DsDe. Perspective, W, the DsDy and DtDy words, shifts under one
-  pixel, filtering, wrapping, clamping and mirroring are not asserted.
-- *Not yet covered.* Load TLUT, other texel formats and sizes, 1/2-cycle
-  texturing and filtering, partial blends, triangle edges, perspective,
-  coverage, stored Z values, hidden-RDRAM contents, VI filters,
+  checks DsDe. Only texels with S and T from 1 to 3 are reached, so each
+  read stays in a row's first TMEM word and the tile line is not
+  discriminated here (`texture.rs` covers Load Tile rows). Perspective, W,
+  the DsDy and DtDy words, shifts of up to one pixel, filtering, wrapping,
+  clamping and mirroring are not asserted.
+- *Not yet covered.* Load TLUT, other texel formats and sizes, 2-cycle
+  texturing, 1-cycle filtering, texture shift, palette, mask, clamp and
+  mirror, blends other than fog-alpha forced blends, triangle edges,
+  perspective, coverage, stored Z values, hidden-RDRAM contents, VI filters,
   interlace, upscaling and per-scanline registers. Load Block has one fixture:
   a 16-bit load with `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
 

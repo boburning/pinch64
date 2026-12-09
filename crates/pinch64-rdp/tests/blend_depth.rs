@@ -29,6 +29,8 @@
 //! with memory channels of at most 3 (5-bit) so that a small leak of M does
 //! not carry. A `b` of one, rather than `1 - a`, would add all of that memory.
 //! Or they use fog alpha 0, where `b` is whole and the result is exactly M.
+//! Partial blends are bracketed instead: the pixel must lie within the 5-bit
+//! results of the documented formula and of those 5-bit weights.
 //!
 //! 16-bit pixels are RGBA 5/5/5/1, and their low bit holds coverage, which is
 //! not asserted. Rectangles stay away from the scissor's bounds, and only
@@ -221,4 +223,75 @@ fn primitive_depth_passes_only_nearer_pixels_and_updates_only_when_enabled() {
         }
     }
     assert_eq!(color(&mut rdp, 4, 12), 0, "outside");
+}
+
+/// The 5-bit results a partial blend may give for one channel: the
+/// Programming Manual's `(p * a + m * b) / (a + b)` with `b = 1 - a` over
+/// 8-bit weights, and the 5-bit weights with one added to B that
+/// angrylion-rdp-plus and paraLLEl-RDP use (`(p * a0 + m * (b0 + 1)) >> 5`),
+/// with 5-bit memory widened either as `m << 3` or by repeating its top bits.
+fn partial_blend_range(p: u32, m5: u32, alpha: u32) -> (u16, u16) {
+    let documented = |m: u32| (f64::from(p * alpha) + f64::from(m * (255 - alpha))) / 255.0;
+    let weighted = |m: u32| f64::from((p * (alpha >> 3) + m * (((255 - alpha) >> 3) + 1)) >> 5);
+    let memory = [m5 << 3, m5 << 3 | m5 >> 2];
+    let results: Vec<u16> = memory
+        .iter()
+        .flat_map(|&m| [documented(m), weighted(m)])
+        .map(|value| (value / 8.0).floor() as u16)
+        .collect();
+    (
+        *results.iter().min().unwrap(),
+        *results.iter().max().unwrap(),
+    )
+}
+
+/// Forced blends of a fog color over memory at fog alpha 0x80 and 0x40 land
+/// between P and M, where the documented formula and the 5-bit weights
+/// agree to within a step, and away from both P and M.
+#[test]
+fn a_forced_blend_at_partial_fog_alpha_mixes_p_and_memory() {
+    let memory = [2, 30, 16];
+    let fog = [30 * 8 + 4, 2 * 8 + 4, 16 * 8 + 4];
+    for alpha in [0x80, 0x40] {
+        let mut rdp = renderer();
+        let background = rgb5(memory[0], memory[1], memory[2]) | 1;
+        setup(&mut rdp, background);
+        submit(
+            &mut rdp,
+            &[
+                // P fog color, A fog alpha, M framebuffer, B 1 - A.
+                one_cycle(blender(3, 1, 1, 0) | FORCE_BLEND | IMAGE_READ),
+                set_primitive_color(0x0000_00ff),
+                set_fog_color(fog[0] << 24 | fog[1] << 16 | fog[2] << 8 | alpha),
+                rectangle(8, 8),
+                sync_full(),
+            ],
+        );
+        let ranges: Vec<(u16, u16)> = (0..3)
+            .map(|c| partial_blend_range(fog[c], u32::from(memory[c]), alpha))
+            .collect();
+        for (c, &(low, high)) in ranges.iter().enumerate().take(2) {
+            // Red and green start far apart, so a blend lies strictly
+            // between them.
+            let (p5, m5) = ((fog[c] >> 3) as u16, memory[c]);
+            assert!(
+                p5.min(m5) < low && high < p5.max(m5),
+                "alpha {alpha:#x} channel {c}: {low}..={high} not between P and M"
+            );
+        }
+        for y in 9..15 {
+            for x in 9..15 {
+                let pixel = color(&mut rdp, x, y);
+                let channels = [pixel >> 11, pixel >> 6 & 31, pixel >> 1 & 31];
+                for (c, &(low, high)) in ranges.iter().enumerate() {
+                    assert!(
+                        (low..=high).contains(&channels[c]),
+                        "alpha {alpha:#x} ({x}, {y}) channel {c}: {} not in {low}..={high}",
+                        channels[c]
+                    );
+                }
+            }
+        }
+        assert_eq!(color(&mut rdp, 4, 12), background & !1, "outside");
+    }
 }
