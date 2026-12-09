@@ -138,11 +138,16 @@ fn port_file(text: &str) -> Result<(usize, PathBuf), String> {
     let (port, file) = text
         .split_once('=')
         .ok_or("expected PORT=FILE, such as 2=player2.pak")?;
-    match port.parse() {
-        Ok(port @ 2..=4) if !file.is_empty() => Ok((port, PathBuf::from(file))),
-        Ok(2..=4) => Err("expected a file after PORT=".to_owned()),
-        _ => Err(format!("{port} is not a controller port from 2 to 4")),
+    let port = match port {
+        "2" => 2,
+        "3" => 3,
+        "4" => 4,
+        _ => return Err(format!("{port} is not a controller port from 2 to 4")),
+    };
+    if file.is_empty() {
+        return Err("expected a file after PORT=".to_owned());
     }
+    Ok((port, PathBuf::from(file)))
 }
 
 fn main() -> ExitCode {

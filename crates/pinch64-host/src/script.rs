@@ -200,8 +200,13 @@ impl Script {
                         // The next port a `port` part may name.
                         let mut next = 2;
                         while let ["port", port, tail @ ..] = rest {
-                            let port: usize = port.parse().map_err(|_| bad())?;
-                            if !(next..=4).contains(&port) {
+                            let port = match *port {
+                                "2" => 2,
+                                "3" => 3,
+                                "4" => 4,
+                                _ => return Err(bad()),
+                            };
+                            if port < next {
                                 return Err(bad());
                             }
                             let (other, used) = accessory(tail)?;
@@ -676,6 +681,8 @@ mod tests {
             "start boot port 2 rumble port 2 rumble",
             "start boot port 2",
             "start boot port x rumble",
+            "start boot port +2 rumble",
+            "start boot port 02 rumble",
             "start boot port 2 pak abc",
             &format!("start boot port 2 rumble pak {a}"),
             &format!("start boot port 2 rumble save {a}"),

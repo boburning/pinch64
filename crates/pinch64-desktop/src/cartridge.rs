@@ -176,9 +176,9 @@ fn read_pak(path: &Path) -> Result<PakFile, String> {
 
 /// Names of controllers 2–4's Pak files in reports.
 const PORT_PAK_NAMES: [&str; 3] = [
-    "controller 2's Controller Pak",
-    "controller 3's Controller Pak",
-    "controller 4's Controller Pak",
+    "Controller Pak of controller 2",
+    "Controller Pak of controller 3",
+    "Controller Pak of controller 4",
 ];
 
 pub fn run(options: &Options) -> Result<(), String> {

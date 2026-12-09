@@ -1336,6 +1336,22 @@ fn controller_2_keeps_its_own_controller_pak_file() {
     // Without the option controller 2 has no Pak, and nothing is written.
     expect(&dir, &refs(&with(&[])), true);
     assert_eq!(counter(), 3);
+    // A Pak the guest never writes is never written, though it is new.
+    let unused = dir.join("player3.pak");
+    let mut third = std::ffi::OsString::from("3=");
+    third.push(&unused);
+    expect(
+        &dir,
+        &refs(&with(&[
+            "--port-controller-pak".as_ref(),
+            named.as_os_str(),
+            "--port-controller-pak".as_ref(),
+            third.as_os_str(),
+        ])),
+        true,
+    );
+    assert_eq!(counter(), 4);
+    assert!(!unused.exists());
     // The recording does not replay without that Pak.
     let stderr = expect(
         &dir,
@@ -1387,15 +1403,26 @@ fn controller_2_keeps_its_own_controller_pak_file() {
             "1 is not a controller port from 2 to 4",
         ),
         (
+            vec!["--port-controller-pak".as_ref(), "02=x.pak".as_ref()],
+            "02 is not a controller port from 2 to 4",
+        ),
+        (
+            vec!["--port-controller-pak".as_ref(), "2=".as_ref()],
+            "expected a file after PORT=",
+        ),
+        (
             vec!["--port-controller-pak".as_ref(), "x.pak".as_ref()],
             "expected PORT=FILE",
         ),
-        (vec!["--port-rumble-pak".as_ref(), "5".as_ref()], "5"),
+        (
+            vec!["--port-rumble-pak".as_ref(), "5".as_ref()],
+            "invalid value '5'",
+        ),
     ] {
         let stderr = expect(&dir, &refs(&with(&extra)), false);
         assert!(stderr.contains(error), "{stderr}");
     }
-    assert_eq!(counter(), 3);
+    assert_eq!(counter(), 4);
 }
 
 #[test]
@@ -1455,4 +1482,52 @@ fn a_rumble_pak_in_controller_3_names_that_controller() {
         let stderr = expect(&dir, &args, true);
         assert!(!stderr.contains("has no gamepad to vibrate"), "{stderr}");
     }
+}
+
+#[test]
+fn a_port_pak_file_that_cannot_be_written_fails_the_session() {
+    // Controller 2's Pak file with its temporary path blocked: the failure is
+    // reported once during the fields and again at exit, the file is kept,
+    // and the session fails.
+    let dir = out_dir("desktop-cartridge-port-pak-blocked");
+    let rom = dir.join("pak2.z64");
+    std::fs::write(
+        &rom,
+        build(Parts {
+            count: false,
+            fill: false,
+            pak: true,
+            rumble: false,
+            repeat: false,
+            channel: 1,
+        }),
+    )
+    .unwrap();
+    let script = connect(&dir, 2);
+    let pak = dir.join("player2.pak");
+    std::fs::write(&pak, vec![0; PAK_BYTES]).unwrap();
+    std::fs::create_dir(pak.with_added_extension("partial")).unwrap();
+    let mut named = std::ffi::OsString::from("2=");
+    named.push(&pak);
+    let output = desktop(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--input".as_ref(),
+            script.as_os_str(),
+            "--port-controller-pak".as_ref(),
+            named.as_os_str(),
+            rom.as_os_str(),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr
+            .matches("cannot write the Controller Pak of controller 2")
+            .count(),
+        2,
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read(&pak).unwrap(), vec![0; PAK_BYTES]);
 }
