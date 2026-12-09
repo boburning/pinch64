@@ -6,23 +6,59 @@ const BLOCK_BYTES: usize = 32;
 const ADDRESS_MASK: u16 = !0x1f;
 const DATA_START: usize = 5;
 const CRC_OFFSET: usize = DATA_START + BLOCK_BYTES;
+/// Rumble Pak blocks that answer reads with its identifier. Guest libraries
+/// read only 0x8000; ares and Mupen64Plus both answer 0x8000 through 0x8fff.
+const RUMBLE_PROBE: std::ops::Range<usize> = 0x8000..0x9000;
+/// libdragon `JOYBUS_ACCESSORY_PROBE_RUMBLE_PAK`; libultra `osMotorInit`
+/// checks the same value.
+const RUMBLE_IDENTIFIER: u8 = 0x80;
+/// The first Rumble Pak block that drives the motor.
+const RUMBLE_MOTOR: usize = 0xc000;
 
+/// What an accessory in the controller's Pak slot holds.
+#[derive(Clone)]
+enum Kind {
+    Memory(Box<[u8; CONTROLLER_PAK_BYTES]>),
+    Rumble { motor: bool },
+}
+
+/// An accessory in the controller's Pak slot: a Controller Pak or a Rumble Pak.
+/// (The name predates the Rumble Pak.)
 #[derive(Clone)]
 pub(super) struct ControllerPak {
-    bytes: Box<[u8; CONTROLLER_PAK_BYTES]>,
+    kind: Kind,
     inserted: bool,
 }
 
 impl ControllerPak {
     pub(super) fn new(bytes: Box<[u8; CONTROLLER_PAK_BYTES]>) -> Self {
         Self {
-            bytes,
+            kind: Kind::Memory(bytes),
             inserted: true,
         }
     }
 
-    pub(super) fn contents(&self) -> &[u8; CONTROLLER_PAK_BYTES] {
-        &self.bytes
+    /// A Rumble Pak with its motor stopped.
+    pub(super) fn rumble() -> Self {
+        Self {
+            kind: Kind::Rumble { motor: false },
+            inserted: true,
+        }
+    }
+
+    pub(super) fn contents(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        match &self.kind {
+            Kind::Memory(bytes) => Some(bytes),
+            Kind::Rumble { .. } => None,
+        }
+    }
+
+    /// Whether a Rumble Pak's motor runs, or `None` for a Controller Pak.
+    pub(super) fn motor(&self) -> Option<bool> {
+        match self.kind {
+            Kind::Memory(_) => None,
+            Kind::Rumble { motor } => Some(motor),
+        }
     }
 
     pub(super) fn status(&mut self) -> u8 {
@@ -41,18 +77,44 @@ impl ControllerPak {
         let ready = pak.filter(|pak| !pak.inserted && !bad_address_crc);
         let absent = ready.is_none();
         let offset = usize::from(address & ADDRESS_MASK);
-        let block = ready.and_then(|pak| pak.bytes.get_mut(offset..offset + BLOCK_BYTES));
         let has_crc = packet.len() > CRC_OFFSET;
         let end = packet.len().min(CRC_OFFSET);
         let data = &mut packet[DATA_START..end];
-        if read {
-            if let Some(block) = block {
-                data.copy_from_slice(&block[..data.len()]);
-            } else {
-                data.fill(0);
+        match ready.map(|pak| &mut pak.kind) {
+            Some(Kind::Memory(bytes)) => {
+                let block = bytes.get_mut(offset..offset + BLOCK_BYTES);
+                if read {
+                    if let Some(block) = block {
+                        data.copy_from_slice(&block[..data.len()]);
+                    } else {
+                        data.fill(0);
+                    }
+                } else if let Some(block) = block {
+                    block.copy_from_slice(data);
+                }
             }
-        } else if let Some(block) = block {
-            block.copy_from_slice(data);
+            // The Rumble Pak has no memory. Reads from the probe blocks return
+            // its identifier and others 0; writes below the motor blocks are
+            // ignored. Guests write 32 equal bytes to the motor, and bit 0 of
+            // the first one sets it.
+            Some(Kind::Rumble { motor }) => {
+                if read {
+                    data.fill(if RUMBLE_PROBE.contains(&offset) {
+                        RUMBLE_IDENTIFIER
+                    } else {
+                        0
+                    });
+                } else if offset >= RUMBLE_MOTOR
+                    && let Some(&first) = data.first()
+                {
+                    *motor = first & 1 != 0;
+                }
+            }
+            None => {
+                if read {
+                    data.fill(0);
+                }
+            }
         }
         if has_crc {
             let crc = data_crc(data);
@@ -61,9 +123,19 @@ impl ControllerPak {
         bad_address_crc
     }
 
+    /// Encode a Controller Pak as before Rumble Paks existed, and a Rumble
+    /// Pak as a tagged extension, so states without one keep their encoding.
     pub(super) fn encode(&self, output: &mut Vec<u8>) {
-        output.push(u8::from(self.inserted));
-        output.extend(self.bytes.as_slice());
+        match &self.kind {
+            Kind::Memory(bytes) => {
+                output.push(u8::from(self.inserted));
+                output.extend(bytes.as_slice());
+            }
+            Kind::Rumble { motor } => {
+                output.extend(b"JRMB\0");
+                output.extend([u8::from(self.inserted), u8::from(*motor)]);
+            }
+        }
     }
 }
 

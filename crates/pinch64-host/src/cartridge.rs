@@ -19,6 +19,15 @@ use pinch64_core::{
 /// The memory of one Controller Pak.
 pub type ControllerPak = Box<[u8; CONTROLLER_PAK_BYTES]>;
 
+/// An accessory in the Pak slot of port 1's controller.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Accessory {
+    /// A Controller Pak with these committed contents.
+    ControllerPak(ControllerPak),
+    /// A Rumble Pak, its motor stopped at power-on.
+    RumblePak,
+}
+
 #[cfg(feature = "rdp")]
 use crate::render::{RenderError, Renderer};
 
@@ -169,14 +178,26 @@ impl CartridgeSession {
         hardware: LaunchHardware,
         pak: ControllerPak,
     ) -> Result<Self, CartridgeLoadError> {
-        Self::launch(image, save, hardware, Some(pak))
+        Self::launch(image, save, hardware, Some(Accessory::ControllerPak(pak)))
+    }
+
+    /// [`Self::boot_with_hardware`] with `accessory`, if any, in port 1's
+    /// controller. Its insertion is reported on the guest's first status
+    /// request, and it stays inserted across resets.
+    pub fn boot_with_accessory(
+        image: Vec<u8>,
+        save: Option<Box<[u8]>>,
+        hardware: LaunchHardware,
+        accessory: Option<Accessory>,
+    ) -> Result<Self, CartridgeLoadError> {
+        Self::launch(image, save, hardware, accessory)
     }
 
     fn launch(
         image: Vec<u8>,
         save: Option<Box<[u8]>>,
         hardware: LaunchHardware,
-        pak: Option<ControllerPak>,
+        pak: Option<Accessory>,
     ) -> Result<Self, CartridgeLoadError> {
         let cartridge =
             CartridgeImage::from_bytes(image.clone()).map_err(CartridgeLoadError::Image)?;
@@ -198,11 +219,14 @@ impl CartridgeSession {
         cartridge: CartridgeImage,
         save: Option<Box<[u8]>>,
         hardware: LaunchHardware,
-        pak: Option<ControllerPak>,
+        pak: Option<Accessory>,
     ) -> Result<Machine, CartridgeLoadError> {
         let mut machine = match (save, pak) {
-            (save, Some(pak)) => {
+            (save, Some(Accessory::ControllerPak(pak))) => {
                 Machine::start_cartridge_ipl3_with_controller_pak(cartridge, save, pak)
+            }
+            (save, Some(Accessory::RumblePak)) => {
+                Machine::start_cartridge_ipl3_with_rumble_pak(cartridge, save)
             }
             (Some(contents), None) => Machine::start_cartridge_ipl3_with_save(cartridge, contents),
             (None, None) => Machine::start_cartridge_ipl3(cartridge),
@@ -222,7 +246,8 @@ impl CartridgeSession {
     }
 
     /// Cold-boot the same image again, keeping the committed save bytes, as a console
-    /// reset keeps the cartridge's save, and the Controller Pak's. An attached renderer
+    /// reset keeps the cartridge's save, and port 1's accessory: a Controller Pak with
+    /// its contents, or a Rumble Pak with its motor stopped. An attached renderer
     /// stays attached with fresh RDP state and no frame; if that state cannot be
     /// created, the session halts with the error until the next reset.
     pub fn reset(&mut self) {
@@ -246,21 +271,32 @@ impl CartridgeSession {
     /// holding `pak` in port 1, as plugging another Pak in before power-on
     /// would; a session without a Pak gains one, and keeps it across resets.
     pub fn reset_with_controller_pak(&mut self, pak: ControllerPak) {
+        self.reset_with_accessory(Some(Accessory::ControllerPak(pak)));
+    }
+
+    /// Cold-boot the same image with the committed save and `accessory`, if
+    /// any, in port 1, as changing the Pak before power-on would. A Rumble
+    /// Pak's motor starts stopped.
+    pub fn reset_with_accessory(&mut self, accessory: Option<Accessory>) {
         let save = self.save().map(Box::from);
         // The image booted once with this save layout, and a Pak never
         // changes whether it boots.
-        self.cold_boot(save, Some(pak))
+        self.cold_boot(save, accessory)
             .expect("a booted image boots again");
     }
 
-    fn pak_copy(&self) -> Option<ControllerPak> {
-        self.controller_pak().map(|pak| Box::new(*pak))
+    /// The accessory in port 1, with its current contents, for a reset.
+    fn pak_copy(&self) -> Option<Accessory> {
+        if let Some(pak) = self.controller_pak() {
+            return Some(Accessory::ControllerPak(Box::new(*pak)));
+        }
+        self.rumble().map(|_| Accessory::RumblePak)
     }
 
     fn cold_boot(
         &mut self,
         save: Option<Box<[u8]>>,
-        pak: Option<ControllerPak>,
+        pak: Option<Accessory>,
     ) -> Result<(), CartridgeLoadError> {
         let cartridge = CartridgeImage::from_bytes(self.image.clone()).expect("a loaded image");
         self.machine = Self::start(cartridge, save, self.hardware, pak)?;
@@ -397,6 +433,13 @@ impl CartridgeSession {
     /// store. `None` when the session has none.
     pub fn controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         self.machine.cartridge_controller_pak()
+    }
+
+    /// Whether port 1's Rumble Pak motor runs, or `None` without a Rumble Pak.
+    /// The guest sets it; an adapter mirrors it to the player's device and
+    /// stops that device itself when play pauses or the session ends.
+    pub fn rumble(&self) -> Option<bool> {
+        self.machine.cartridge_rumble_motor()
     }
 
     pub fn machine(&self) -> &Machine {

@@ -11,7 +11,7 @@ use pinch64_core::{
     SoftwareException, VirtualAddress,
 };
 use pinch64_host::{
-    CARTRIDGE_FIELD_BUDGET, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeLoadError,
+    Accessory, CARTRIDGE_FIELD_BUDGET, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeLoadError,
     CartridgeSession, Halt, LaunchHardware, RestoreError,
 };
 
@@ -227,6 +227,26 @@ impl Guest {
         frames.extend(pif_frame(&[3, 33, 2, 0x7f, 0xec], 33));
         let mut write = [0; 37];
         write[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
+        frames.extend(pif_frame(&write, 1));
+        self.data.push((PAK_FRAMES, frames));
+        self
+    }
+
+    /// Query controller status, then start a Rumble Pak's motor by writing
+    /// 32 bytes of 1 to 0xc000 (CRC5 0x1b), as libultra `osMotorStart` does.
+    fn rumble_on(mut self) -> Self {
+        let jal = 0x0c00_0000 | kseg0(EXCHANGE) >> 2 & 0x03ff_ffff;
+        let (status, motor) = (PAK_FRAMES, PAK_FRAMES + 0x40);
+        self.code.extend([
+            jal,
+            0x3404_0000 | status, // a0 = frame
+            jal,
+            0x3404_0000 | motor,
+        ]);
+        self.data.push((EXCHANGE, exchange_routine()));
+        let mut frames = pif_frame(&[1, 3, 0], 3);
+        let mut write = [1; 37];
+        write[..5].copy_from_slice(&[35, 1, 3, 0xc0, 0x1b]);
         frames.extend(pif_frame(&write, 1));
         self.data.push((PAK_FRAMES, frames));
         self
@@ -1128,4 +1148,43 @@ fn reset_with_controller_pak_inserts_those_contents() {
         CartridgeField::Field
     );
     assert_eq!(pak_byte(&session), Some(1));
+}
+
+#[test]
+fn a_rumble_pak_reports_the_guests_motor_and_stops_at_reset() {
+    let guest = Guest::default().rumble_on().video().idle();
+    let mut session = CartridgeSession::boot_with_accessory(
+        guest.image(),
+        None,
+        LaunchHardware::default(),
+        Some(Accessory::RumblePak),
+    )
+    .unwrap();
+    assert_eq!(session.rumble(), Some(false));
+    assert_eq!(session.controller_pak(), None);
+    let snapshot = session.snapshot().unwrap();
+    let field = |session: &mut CartridgeSession| session.run_field(ControllerState::default());
+    assert_eq!(field(&mut session), CartridgeField::Field);
+    assert_eq!(session.rumble(), Some(true));
+    session.restore(&snapshot).unwrap();
+    assert_eq!(session.rumble(), Some(false));
+    assert_eq!(field(&mut session), CartridgeField::Field);
+    assert_eq!(session.rumble(), Some(true));
+
+    // A reset keeps the Rumble Pak with its motor stopped.
+    session.reset();
+    assert_eq!(session.rumble(), Some(false));
+    assert_eq!(field(&mut session), CartridgeField::Field);
+    assert_eq!(session.rumble(), Some(true));
+
+    // Swapping accessories replaces it.
+    session.reset_with_accessory(Some(Accessory::ControllerPak(Box::new(
+        [0; CONTROLLER_PAK_BYTES],
+    ))));
+    assert_eq!(session.rumble(), None);
+    assert!(session.controller_pak().is_some());
+    session.reset_with_accessory(None);
+    assert_eq!((session.rumble(), session.controller_pak()), (None, None));
+    assert_eq!(field(&mut session), CartridgeField::Field);
+    assert_eq!(session.rumble(), None);
 }

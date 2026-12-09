@@ -145,12 +145,26 @@ impl Si {
         cartridge.controller_pak = Some(ControllerPak::new(contents));
     }
 
+    pub(crate) fn attach_rumble_pak(&mut self) {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            unreachable!("Rumble Pak is attached only to cartridge SI")
+        };
+        cartridge.controller_pak = Some(ControllerPak::rumble());
+    }
+
+    pub(crate) fn rumble_motor(&self) -> Option<bool> {
+        match &self.joybus {
+            Joybus::Cartridge(cartridge) => cartridge.controller_pak.as_ref()?.motor(),
+            Joybus::Diagnostic => None,
+        }
+    }
+
     pub(crate) fn controller_pak_contents(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         match &self.joybus {
             Joybus::Cartridge(cartridge) => cartridge
                 .controller_pak
                 .as_ref()
-                .map(ControllerPak::contents),
+                .and_then(ControllerPak::contents),
             Joybus::Diagnostic => None,
         }
     }
@@ -197,13 +211,24 @@ impl Si {
             eeprom.encode(output);
         }
         output.push(u8::from(cartridge.controller_address_error));
-        output.push(u8::from(cartridge.controller_pak.is_some()));
-        if let Some(pak) = &cartridge.controller_pak {
+        let memory = cartridge
+            .controller_pak
+            .as_ref()
+            .filter(|pak| pak.motor().is_none());
+        output.push(u8::from(memory.is_some()));
+        if let Some(pak) = memory {
             pak.encode(output);
         }
         if cartridge.controller_origin != [0, 0] {
             output.extend(b"JORI\0");
             output.extend(cartridge.controller_origin.map(|axis| axis as u8));
+        }
+        if let Some(pak) = cartridge
+            .controller_pak
+            .as_ref()
+            .filter(|pak| pak.motor().is_some())
+        {
+            pak.encode(output);
         }
     }
 
