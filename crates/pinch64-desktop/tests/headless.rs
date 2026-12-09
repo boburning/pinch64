@@ -52,6 +52,8 @@ fn fixture_inputs_reach_the_window_and_the_audio_stream() {
     );
     let status = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
         .env("SDL_VIDEO_DRIVER", "offscreen")
+        // A host's own gamepads stay out of the run.
+        .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
         .env("SDL_AUDIO_DRIVER", "disk")
         .env("SDL_AUDIO_DISK_OUTPUT_FILE", &disk)
         .args(["--scale", "1", "--frames", "6", "--no-pacing", "--input"])
@@ -120,6 +122,8 @@ fn the_diagnostic_runs_without_an_audio_output() {
     // An audio driver SDL does not have: no output can be opened.
     let output = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
         .env("SDL_VIDEO_DRIVER", "offscreen")
+        // A host's own gamepads stay out of the run.
+        .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
         .env("SDL_AUDIO_DRIVER", "pinch64-no-such-driver")
         .args([
             "--scale",
@@ -155,6 +159,8 @@ fn a_zero_field_limit_is_rejected_before_any_field_runs() {
     // `--frames` is the number of fields to run; zero would still run one.
     let output = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
         .env("SDL_VIDEO_DRIVER", "offscreen")
+        // A host's own gamepads stay out of the run.
+        .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
         .env("SDL_AUDIO_DRIVER", "dummy")
         .arg(repo().join("cases/m1-input-video-audio/program.bin"))
         .args(["--frames", "0", "--no-pacing"])
