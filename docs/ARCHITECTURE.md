@@ -1040,7 +1040,8 @@ unchanged, as in the
 The response follows X-Scale's algorithm in the pinned ares
 `CIC::challenge` and mupen64plus `n64_cic_nus_6105.c`. The read completes on
 the normal RD64B schedule rather than waiting for the serial CIC
-exchange, and the CIC timeout nibbles stay out of PIF RAM. The Joybus
+exchange. As in the SM5 model, the CIC timeout nibbles stay out of
+PIF RAM. The Joybus
 layout survives the challenge. Other CIC
 families refuse the request as an unsupported access.
 

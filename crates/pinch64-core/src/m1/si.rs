@@ -853,4 +853,17 @@ mod tests {
         si.pending.as_mut().unwrap().rdram_destination = Some(72);
         assert!(!can_decode(&si));
     }
+
+    #[test]
+    fn the_x105_challenge_appends_its_digest_tag() {
+        let mut plain = Si::cartridge(None);
+        plain.enter_cold_handoff();
+        let mut x105 = plain.clone();
+        x105.attach_x105_challenge();
+        let mut without = Vec::new();
+        plain.encode_cartridge(&mut without);
+        let mut with = Vec::new();
+        x105.encode_cartridge(&mut with);
+        assert_eq!(with, [without.as_slice(), b"JCHL\0"].concat());
+    }
 }
