@@ -552,6 +552,7 @@ fn pi_dma_past_the_image_end_stops_where_an_is_viewer_board_answers() {
         (0x13fe_ff00, 0x13fe_fef0, 0x120, false, true),
         (0x13fe_ff00, 0x13fe_fef0, 0x110, true, true),
         (0x13ff_0000, 0x13fe_fff8, 16, true, false),
+        (0x13ff_0000, 0x13fe_fff8, 16, false, true),
     ] {
         let start = start_rom_open_bus(source, length);
         let payload = vec![0xa5; (image_end - 0x1000_0000) as usize - PAYLOAD_START];
@@ -560,17 +561,23 @@ fn pi_dma_past_the_image_end_stops_where_an_is_viewer_board_answers() {
             machine.attach_is_viewer().unwrap();
         }
         complete(&mut machine, start.len() as u64 - 1);
-        let report = run(&mut machine, 1);
-        let refused = RunReport {
-            exit: ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a460_000c),
-                access: Access::Store,
-            },
-            retired: 0,
+        let expected = if runs {
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 1,
+            }
+        } else {
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a460_000c),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
         };
         assert_eq!(
-            report != refused,
-            runs,
+            run(&mut machine, 1),
+            expected,
             "{source:#x} + {length:#x}, viewer {viewer}"
         );
     }
