@@ -698,12 +698,22 @@ standalone subset Pinch64 compiles.
   triangles, partial coverage, DeltaZ other than a power of two (where
   angrylion and paraLLEl-RDP OR the bit positions instead of encoding the
   priority) and Z compare against stored values are not asserted.
+- *Coverage* (`coverage.rs`). Fully covered pixels of primitive-color
+  rectangles over a 16-bit color image whose memory coverage is 2 store a
+  3-bit coverage value, its top bit in pixel bit 0 and its low two bits as the
+  hidden bits (angrylion-rdp-plus `fbwrite_16`): 7 with clamp (no blending)
+  and zap, the memory coverage with wrap and save under image read, and 7 with
+  wrap without image read, where memory coverage reads as 7. The modes and
+  their bits follow the Programming Manual's Table 15-1 and libdragon; the
+  arithmetic and storage follow angrylion. Edge pixels, blended clamping,
+  coverage times alpha, alpha from coverage, color on coverage overflow and
+  32-bit color images are not asserted.
 - *Not yet covered.* YUV, RGBA 32-bit and the other texel sizes, 2-cycle
   texturing, 1-cycle filtering, texture shift, mask, clamp and mirror, blends
-  other than fog-alpha forced blends, triangle edges, perspective, coverage,
-  Z stored by triangles, other hidden-RDRAM contents, VI filters, interlace,
-  upscaling and per-scanline registers. Load Block has one fixture: a 16-bit load with `dxt`
-  0 copies 4 KiB unchanged (`texture.rs`).
+  other than fog-alpha forced blends, triangle edges, perspective, partial
+  coverage, Z stored by triangles, other hidden-RDRAM contents, VI filters, interlace,
+  upscaling and per-scanline registers. Load Block has one fixture: a 16-bit
+  load with `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
 
 ## Planned adoption
 
