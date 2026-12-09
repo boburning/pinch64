@@ -177,36 +177,39 @@ fn halted_sp_banks_share_cpu_word_lanes_and_store_only_the_high_doubleword() {
 }
 
 #[test]
-fn cpu_sp_lanes_require_halt_and_reuse_original_address_checks() {
-    for (suffix, expected) in [
-        (
-            0x9102_0000,
-            ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a400_0000),
-                access: Access::Load,
-            },
-        ),
-        (
-            0xfd00_0000,
-            ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a400_0000),
-                access: Access::Store,
-            },
-        ),
-    ] {
-        let program = [0x3c08_a404, 0x2409_0001, 0xad09_0010, 0x3c08_a400, suffix];
-        let mut machine = load(&program);
-        assert_eq!(run(&mut machine, None, 4).retired, 4);
-        let digest = machine.state_digest();
-        assert_eq!(
-            run(&mut machine, None, 1),
-            RunReport {
-                exit: expected,
-                retired: 0
-            }
-        );
-        assert_eq!(machine.state_digest(), digest);
-    }
+fn cpu_sp_accesses_complete_while_the_rsp_runs() {
+    // The X105 IPL3 keeps its stack at the top of IMEM and stores to it
+    // while its RSP stage runs. CPU word accesses and their narrow lanes
+    // do not wait for HALT. IMEM holds NOPs here, so the RSP keeps running.
+    let program = [
+        0x3c08_a400, // lui t0, $a400
+        0x3c09_1122, // lui t1, $1122
+        0x3529_3344, // ori t1, t1, $3344
+        0xad09_0ff0, // sw t1, $ff0(t0), DMEM while halted
+        0x3c0a_a404, // lui t2, $a404
+        0x240b_0001, // addiu t3, zero, 1
+        0xad4b_0010, // sw t3, SP_STATUS(t2), clear HALT
+        0x9102_0ff1, // lbu v0, $ff1(t0)
+        0xad09_1fec, // sw t1, $1fec(t0), IMEM stack word
+        0x8d03_1fec, // lw v1, $1fec(t0)
+        0x8d44_0010, // lw a0, SP_STATUS(t2)
+    ];
+    let mut machine = load(&program);
+    assert_eq!(
+        run(&mut machine, None, program.len() as u64),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: program.len() as u64,
+        }
+    );
+    let cpu = machine.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0x22));
+    assert_eq!(cpu.register(3), Some(0x1122_3344));
+    assert_eq!(cpu.register(4), Some(0), "the RSP is still running");
+}
+
+#[test]
+fn cpu_sp_lanes_reuse_original_address_checks() {
     let mut machine = load(&[0x3c08_a400, 0x9502_0001]); // unaligned LHU
     assert_eq!(run(&mut machine, None, 1).retired, 1);
     assert_eq!(
