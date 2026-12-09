@@ -548,10 +548,11 @@ impl Rsp {
 
         self.pc = self.resume_pc.unwrap_or(slot_pc);
         self.resume_pc = next_slot;
-        self.pipeline.issue(
-            Operands::decode(word),
-            std::mem::replace(&mut self.taken_slot, taken),
-        );
+        let taken_slot = std::mem::replace(&mut self.taken_slot, taken);
+        // The manual test driver counts instructions, not cycles.
+        if !self.manually_clocked() {
+            self.pipeline.issue(Operands::decode(word), taken_slot);
+        }
         self.halted |= self.single_step || broke;
         if self.halted {
             self.pipeline.halt();

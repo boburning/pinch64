@@ -65,7 +65,8 @@ impl Operands {
                 store: true,
                 ..none
             },
-            0x32 => Self {
+            // LWV (subtype 0x0a) retires without a transfer and has no operands.
+            0x32 if !matches!((word >> 11) & 31, 0x0a | 0x0c..) => Self {
                 reads: rs,
                 load: true,
                 ..none
@@ -214,6 +215,64 @@ mod tests {
                 cycles
             })
             .collect()
+    }
+
+    #[test]
+    fn operands_follow_the_pinned_ares_table() {
+        let op = |reads: u32, late_writes: u32, load, store| Operands {
+            reads,
+            late_writes,
+            load,
+            store,
+        };
+        let (r1, r2, r3) = (1 << 1, 1 << 2, 1 << 3);
+        for (word, expected) in [
+            (0x0002_1840, op(r2, 0, false, false)),      // sll $3, $2, 1
+            (0x0062_0821, op(r2 | r3, 0, false, false)), // addu $1, $3, $2
+            (0x0020_0008, op(r1, 0, false, false)),      // jr $1
+            (0x0020_1809, op(r1, 0, false, false)),      // jalr $3, $1
+            (0x0000_000d, op(0, 0, false, false)),       // break
+            (0x0c00_0010, op(0, 0, false, false)),       // jal
+            (0x1022_0004, op(r1 | r2, 0, false, false)), // beq $1, $2
+            (0x0420_0004, op(r1, 0, false, false)),      // bltz $1
+            (0x3c01_1234, op(0, 0, false, false)),       // lui $1
+            (0x2422_0001, op(r1, 0, false, false)),      // addiu $2, $1, 1
+            (0x8c22_0000, op(r1, r2, true, false)),      // lw $2, 0($1)
+            (0x9022_0000, op(r1, r2, true, false)),      // lbu $2, 0($1)
+            (0xa022_0000, op(r1 | r2, 0, false, true)),  // sb $2, 0($1)
+            (0x4002_2000, op(0, r2, true, true)),        // mfc0 $2, $c4
+            (0x4082_2000, op(r2, 0, true, true)),        // mtc0 $2, $c4
+            (0x4802_0800, op(0, r2, true, true)),        // mfc2 $2, $v1[0]
+            (0x4842_0800, op(0, r2, true, true)),        // cfc2 $2, $vcc
+            (0x4882_0800, op(r2, 0, true, true)),        // mtc2 $2, $v1[0]
+            (0x48c2_0800, op(r2, 0, true, true)),        // ctc2 $2, $vcc
+            (0x4a00_0010, op(0, 0, false, false)),       // vadd
+            (0xc821_2000, op(r1, 0, true, false)),       // lqv $v1, 0($1)
+            (0xc821_5000, op(0, 0, false, false)),       // lwv retires as a no-op
+            (0xe821_2000, op(r1, 0, false, true)),       // sqv $v1, 0($1)
+            (0x8c00_0000, op(1, 0, true, false)),        // lw $0, 0($0): r0 never late
+        ] {
+            assert_eq!(Operands::decode(word), expected, "{word:#010x}");
+        }
+    }
+
+    #[test]
+    fn halting_drops_idle_cycles_and_a_new_pc_rechecks() {
+        let mut pipeline = Pipeline::default();
+        pipeline.issue(Operands::decode(NOP), true);
+        pipeline.halt();
+        assert!(!pipeline.wait(Operands::decode(NOP)));
+
+        let mut pipeline = Pipeline::default();
+        pipeline.issue(Operands::decode(LW_1), false);
+        assert!(pipeline.wait(Operands::decode(ADDU_1)));
+        assert!(pipeline.wait(Operands::decode(ADDU_1)));
+        assert!(!pipeline.wait(Operands::decode(ADDU_1)), "paid once");
+        pipeline.restart();
+        assert!(
+            pipeline.wait(Operands::decode(ADDU_1)),
+            "a new PC checks again"
+        );
     }
 
     #[test]
