@@ -599,8 +599,8 @@ fn cpu_loads_of_any_width_read_the_chip_register_file() {
         0x3529_3210, // ori t1, $3210
         0x89c9_0001, // lwl t1, 1(t6)
         0xdc78_0000, // ld t8, 0(v1): cached line fill
-        0x8c79_0008, // lw t9, 8(v1): same line
-        0x8c7a_0018, // lw k0, $18(v1): next line, RasInterval
+        0x8c79_0008, // lw t9, 8(v1): same line (model choice, see ARCHITECTURE)
+        0x8c7a_0018, // lw k0, $18(v1): next line, RasInterval (model choice)
     ];
     let mut machine = load(&[DELAY_SETUP.as_slice(), &TWO_CHIP_SETUP, &readback].concat());
     let initial = (DELAY_SETUP.len() + TWO_CHIP_SETUP.len()) as u64;
@@ -645,13 +645,23 @@ fn cpu_loads_of_any_width_read_the_chip_register_file() {
 
 #[test]
 fn chip_register_stores_outside_the_programmed_words_stop_before_effects() {
-    for (store, address) in [
-        (0xac60_0000, 0xffff_ffff_83f0_0000), // cached sw: no register write-back
-        (0xadc0_0010, 0xffff_ffff_a3f0_0010), // RefInterval is unmodeled
-        (0xadc0_0008, 0xffff_ffff_a3f0_0008), // Delay changes only by broadcast
+    const LOAD_LINE: u32 = 0x8c79_0000; // lw t9, 0(v1): cached register line
+    const SET_UPPER: [u32; 2] = [0x240d_2000, 0xad2d_0000]; // MI Upper on
+    for (prefix, store, address) in [
+        (&[][..], 0xac60_0000, 0xffff_ffff_83f0_0000), // cached sw: no register write-back
+        (&[][..], 0xadc0_0010, 0xffff_ffff_a3f0_0010), // RefInterval is unmodeled
+        (&[][..], 0xadc0_0008, 0xffff_ffff_a3f0_0008), // Delay changes only by broadcast
+        // A resident register line cannot be dirtied once Upper changes
+        // the decoded block read.
+        (
+            &[LOAD_LINE, SET_UPPER[0], SET_UPPER[1]][..],
+            0xac60_0004,
+            0xffff_ffff_83f0_0004,
+        ),
     ] {
-        let mut machine = load(&[DELAY_SETUP.as_slice(), &TWO_CHIP_SETUP, &[store]].concat());
-        let initial = (DELAY_SETUP.len() + TWO_CHIP_SETUP.len()) as u64;
+        let mut machine =
+            load(&[DELAY_SETUP.as_slice(), &TWO_CHIP_SETUP, prefix, &[store]].concat());
+        let initial = (DELAY_SETUP.len() + TWO_CHIP_SETUP.len() + prefix.len()) as u64;
         assert_eq!(
             run(&mut machine, initial).exit,
             ExecutionExit::BudgetExhausted
@@ -665,5 +675,30 @@ fn chip_register_stores_outside_the_programmed_words_stop_before_effects() {
             }
         );
         assert_eq!(machine.state_digest(), before);
+    }
+}
+
+#[test]
+fn uncached_word_loads_with_upper_read_delay_and_zero_registers() {
+    // With Upper, a word load reads the odd half of the addressed
+    // doubleword. Delay keeps its value; MinInterval and the odd reserved
+    // words hold the zero that pinned ares powers them at, since the model
+    // accepts no store to them.
+    let readback = [
+        0x240d_2000,
+        0xad2d_0000, // MI Upper on
+        0x8dd1_0008, // lw s1, 8(t6): Delay
+        0x8dd2_001c, // lw s2, $1c(t6): MinInterval
+        0x8dd3_002c, // lw s3, $2c(t6): reserved odd word
+    ];
+    let mut machine = load(&[DELAY_SETUP.as_slice(), &TWO_CHIP_SETUP, &readback].concat());
+    let total = (DELAY_SETUP.len() + TWO_CHIP_SETUP.len() + readback.len()) as u64;
+    assert_eq!(
+        run(&mut machine, total).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let cpu = machine.observe_cpu();
+    for (reg, value) in [(17, 0x2b3b_1a0b), (18, 0), (19, 0)] {
+        assert_eq!(cpu.register(reg), Some(value), "r{reg}");
     }
 }

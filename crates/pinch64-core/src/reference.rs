@@ -15,6 +15,7 @@ use crate::integer_ir::{
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
+use crate::ri;
 use crate::tlb::{TlbOperation, TranslatedAddress, Translation};
 use crate::{
     Access, DelaySlot, ExecutionExit, IntegerIrReport, Machine, PhysicalAddress, RunReport,
@@ -2062,16 +2063,19 @@ impl Machine {
         }
         let layout = self.rdram_map();
         let line_start = PhysicalAddress(physical.0 & !(dcache::LINE_BYTES as u32 - 1));
-        let register_fill = if layout.range(line_start, dcache::LINE_BYTES).is_none() {
+        let in_aperture = ri::in_register_aperture(line_start);
+        if in_aperture && access == Access::Store {
+            // A dirty register line would write back to registers that the
+            // model only programs through uncached words. Refuse by address,
+            // so a line filled earlier cannot be dirtied after MI Upper or
+            // the RI bus state changes.
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
+        }
+        let register_fill = if in_aperture {
             self.chip_register_bytes::<{ dcache::LINE_BYTES }>(line_start)
         } else {
             None
         };
-        if register_fill.is_some() && access == Access::Store {
-            // A dirty register line would write back to registers that the
-            // model only programs through uncached words.
-            return Err(ExecutionExit::UnsupportedAddress { address, access });
-        }
         let cache = self.dcache.get_or_insert_with(Box::default);
         let (line, unanswered) = cache
             .line(address, physical, &mut self.ram, layout, register_fill)

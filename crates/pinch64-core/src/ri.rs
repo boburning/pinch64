@@ -25,6 +25,12 @@ const MAX_CHIPS: usize = 4;
 const BASE_CHIPS: usize = 2;
 const REGISTER_APERTURE: u32 = 0x03f0_0000;
 
+/// Whether a physical address lies in the RDRAM chip register aperture,
+/// whatever the RI or MI state decodes there.
+pub(crate) fn in_register_aperture(physical: PhysicalAddress) -> bool {
+    (REGISTER_APERTURE..=0x03ff_ffff).contains(&physical.0)
+}
+
 /// Address decoding from the RI state at a memory access.
 #[derive(Clone, Copy)]
 pub(crate) enum RdramMap {
