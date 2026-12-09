@@ -269,11 +269,11 @@ impl Machine {
 
         let mut machine =
             Self::cartridge_profile(cartridge, IPL3_ENTRY, television_type == 0, save_contents);
-        machine
-            .cartridge_si
-            .as_mut()
-            .expect("cartridge SI")
-            .enter_cold_handoff();
+        let si = machine.cartridge_si.as_mut().expect("cartridge SI");
+        si.enter_cold_handoff();
+        if cic == CartridgeCic::Nus6105 {
+            si.attach_x105_challenge();
+        }
         machine
             .ri
             .as_mut()
@@ -1652,6 +1652,198 @@ mod tests {
                 restored.restore(&machine.snapshot());
                 assert_eq!(restored.state_digest(), machine.state_digest());
             }
+        }
+    }
+
+    // Terminate boot, write a challenge frame with WR64B and read it back
+    // with RD64B into RDRAM 0x280.
+    const CHALLENGE_EXCHANGE: [u32; 24] = [
+        0x3c08_a480, // lui t0, $a480, SI
+        0x3c09_bfc0, // lui t1, $bfc0, PIF
+        0x340a_0008, // ori t2, zero, 8
+        0xad2a_07fc, // sw t2, terminate boot
+        0x8d22_07fc, // lw v0, waits for the WR4B
+        0xad00_0018, // acknowledge SI
+        0x340a_0200, // ori t2, zero, $200
+        0xad0a_0000, // sw t2, SI_DRAM_ADDR
+        0x3c0b_1fc0, // lui t3, $1fc0
+        0x356b_07c0, // ori t3, t3, $07c0
+        0xad0b_0010, // sw t3, WR64B
+        0,
+        0x8d23_07fc, // lw v1, PIF control word after the write
+        0xad00_0018, // acknowledge SI
+        0x340a_0280, // ori t2, zero, $280
+        0xad0a_0000, // sw t2, SI_DRAM_ADDR
+        0xad0b_0004, // sw t3, RD64B
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x8d24_07fc, // lw a0, PIF control word after the read
+        0,
+    ];
+
+    fn x105_probe(cic: CartridgeCic, program: &[u32], challenge: [u8; 15]) -> Machine {
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let mut machine = Machine::start_authenticated_ipl3(
+            CartridgeImage::from_bytes(image.to_vec()).unwrap(),
+            cic,
+            1,
+            None,
+        )
+        .unwrap();
+        install_probe(&mut machine, program);
+        let mut frame = [0; 64];
+        frame[0x30..0x3f].copy_from_slice(&challenge);
+        frame[63] = 2;
+        write_joybus_frame(&mut machine, frame);
+        machine
+    }
+
+    // Response from a separate transcription of mupen64plus
+    // n64_cic_nus_6105.c at eb40331 (X-Scale's algorithm). For an all-zero
+    // challenge the first nibbles follow by hand: key $b gives $b and
+    // selects the second table, whose $f entry gives 9, and the first
+    // table then alternates $9 and $f.
+    const X105_CHALLENGE: [u8; 15] = [
+        0x5a, 0x3c, 0x96, 0x0f, 0xf0, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf1, 0x23, 0x45,
+    ];
+    const X105_RESPONSE: [u8; 15] = [
+        0x40, 0x33, 0x4c, 0x69, 0x4e, 0xbf, 0x80, 0xd1, 0xa0, 0x13, 0xe8, 0xd9, 0xad, 0xd2, 0xe5,
+    ];
+
+    #[test]
+    fn x105_answers_the_pif_challenge_on_the_64_byte_read() {
+        let mut machine = x105_probe(CartridgeCic::Nus6105, &CHALLENGE_EXCHANGE, X105_CHALLENGE);
+        let report = run_probe(&mut machine, CHALLENGE_EXCHANGE.len() as u64);
+        assert_eq!(report.exit, ExecutionExit::BudgetExhausted, "{report:?}");
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(2), Some(0), "boot terminated");
+        // The last PIF word holds challenge bytes $3c..$3e and the command.
+        assert_eq!(
+            cpu.register(3),
+            Some(0xffff_ffff_f123_4502),
+            "the write keeps the request"
+        );
+        assert_eq!(
+            cpu.register(4),
+            Some(0xffff_ffff_add2_e500),
+            "the read clears it"
+        );
+        let read = machine.observe_bytes(PhysicalAddress(0x280), 64).unwrap();
+        assert_eq!(read[0x30..0x3f], X105_RESPONSE);
+        assert_eq!(read[0x3f], 0);
+        assert!(read[..0x30].iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn only_x105_handoffs_add_the_challenge_to_the_digest() {
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let start = |cic| {
+            Machine::start_authenticated_ipl3(
+                CartridgeImage::from_bytes(image.to_vec()).unwrap(),
+                cic,
+                1,
+                None,
+            )
+            .unwrap()
+            .state_digest()
+        };
+        let x105 = start(CartridgeCic::Nus6105);
+        assert_ne!(x105, start(CartridgeCic::Nus6102));
+        // Seeds only reach s6, so the other families differ from 6102 only
+        // there; the challenge tag is X105's alone.
+        assert_eq!(start(CartridgeCic::Nus6101), start(CartridgeCic::Nus7102),);
+    }
+
+    #[test]
+    fn a_challenge_read_needs_a_complete_written_frame() {
+        // WR4B terminate, WR4B the challenge bit alone, then RD64B. The
+        // earlier PIF RAM words were never written and stay unmodeled.
+        let program = [
+            0x3c08_a480, // lui t0, $a480, SI
+            0x3c09_bfc0, // lui t1, $bfc0, PIF
+            0x340a_0008, // ori t2, zero, 8
+            0xad2a_07fc, // sw t2, terminate boot
+            0x8d22_07fc, // lw v0, waits for the WR4B
+            0x340a_0002, // ori t2, zero, 2
+            0xad2a_07fc, // sw t2, challenge request
+            0x8d23_07fc, // lw v1, waits for the WR4B
+            0xad00_0018, // acknowledge SI
+            0x340a_0280, // ori t2, zero, $280
+            0xad0a_0000, // sw t2, SI_DRAM_ADDR
+            0x3c0b_1fc0, // lui t3, $1fc0
+            0x356b_07c0, // ori t3, t3, $07c0
+            0xad0b_0004, // sw t3, RD64B
+            0,
+        ];
+        let mut machine = x105_probe(CartridgeCic::Nus6105, &program, X105_CHALLENGE);
+        let report = run_probe(&mut machine, program.len() as u64);
+        assert_ne!(report.exit, ExecutionExit::BudgetExhausted, "{report:?}");
+        assert_eq!(machine.observe_cpu().register(3), Some(2));
+        assert_eq!(machine.observe_cpu().pc.0, 0xffff_ffff_a400_0074, "RD64B");
+    }
+
+    #[test]
+    fn terminating_boot_with_a_challenge_drops_the_request() {
+        // A WR64B with bits 3 and 1 during boot clears the whole command,
+        // as the SM5 termination does, so the read only copies PIF RAM.
+        let mut program = CHALLENGE_EXCHANGE;
+        program[3] = 0;
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let mut machine = Machine::start_authenticated_ipl3(
+            CartridgeImage::from_bytes(image.to_vec()).unwrap(),
+            CartridgeCic::Nus6105,
+            1,
+            None,
+        )
+        .unwrap();
+        install_probe(&mut machine, &program);
+        let mut frame = [0; 64];
+        frame[0x30..0x3f].copy_from_slice(&X105_CHALLENGE);
+        frame[63] = 0x0a;
+        write_joybus_frame(&mut machine, frame);
+        let report = run_probe(&mut machine, program.len() as u64);
+        assert_eq!(report.exit, ExecutionExit::BudgetExhausted, "{report:?}");
+        assert_eq!(
+            machine.observe_cpu().register(3),
+            Some(0xffff_ffff_f123_4500)
+        );
+        let read = machine.observe_bytes(PhysicalAddress(0x280), 64).unwrap();
+        assert_eq!(read[0x30..0x3f], X105_CHALLENGE);
+        assert_eq!(read[0x3f], 0);
+    }
+
+    #[test]
+    fn the_challenge_waits_for_boot_termination() {
+        // Skip the terminating store. The SM5 firmware returns PIF RAM
+        // unchanged and leaves the request pending.
+        let mut program = CHALLENGE_EXCHANGE;
+        program[3] = 0;
+        let mut machine = x105_probe(CartridgeCic::Nus6105, &program, X105_CHALLENGE);
+        let report = run_probe(&mut machine, program.len() as u64);
+        assert_eq!(report.exit, ExecutionExit::BudgetExhausted, "{report:?}");
+        assert_eq!(
+            machine.observe_cpu().register(4),
+            Some(0xffff_ffff_f123_4502)
+        );
+        let read = machine.observe_bytes(PhysicalAddress(0x280), 64).unwrap();
+        assert_eq!(read[0x30..0x3f], X105_CHALLENGE);
+        assert_eq!(read[0x3f], 2);
+    }
+
+    #[test]
+    fn other_cics_refuse_the_challenge_command() {
+        for cic in [CartridgeCic::Nus6102, CartridgeCic::Nus6103] {
+            let mut machine = x105_probe(cic, &CHALLENGE_EXCHANGE, X105_CHALLENGE);
+            let report = run_probe(&mut machine, CHALLENGE_EXCHANGE.len() as u64);
+            assert_ne!(report.exit, ExecutionExit::BudgetExhausted, "{cic:?}");
+            assert_eq!(
+                machine.observe_cpu().pc.0,
+                0xffff_ffff_a400_0068,
+                "{cic:?} WR64B"
+            );
         }
     }
 }
