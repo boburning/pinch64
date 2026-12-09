@@ -9,7 +9,8 @@ pub use controller_pak::CONTROLLER_PAK_BYTES;
 use controller_pak::ControllerPak;
 use eeprom::Eeprom;
 
-const PIF_RAM_ADDRESS: u32 = 0x1fc0_07c0;
+const PIF_ROM_ADDRESS: u32 = 0x1fc0_0000;
+const PIF_RAM_ADDRESS: u32 = PIF_ROM_ADDRESS + crate::machine::PIF_ROM_BYTES as u32;
 const PIF_BYTES: usize = 64;
 const RDRAM_BEAT_BYTES: usize = 8;
 const CONFIGURE_JOYBUS: u8 = 1;
@@ -66,11 +67,17 @@ impl CartridgeJoybus {
         if command & CONFIGURE_JOYBUS != 0 {
             self.layout = self.packet_layout(frame);
         }
-        if command & TERMINATE_BOOT != 0 && self.awaiting_boot_termination {
+        frame[PIF_BYTES - 1] = self.completed_command(command);
+        if command & TERMINATE_BOOT != 0 {
             self.awaiting_boot_termination = false;
-            frame[PIF_BYTES - 1] = 0;
+        }
+    }
+
+    fn completed_command(&self, command: u8) -> u8 {
+        if command & TERMINATE_BOOT != 0 && self.awaiting_boot_termination {
+            0
         } else {
-            frame[PIF_BYTES - 1] &= !CONFIGURE_JOYBUS;
+            command & !CONFIGURE_JOYBUS
         }
     }
 }
@@ -78,8 +85,8 @@ impl CartridgeJoybus {
 #[derive(Clone)]
 struct WordWrite {
     due: GuestTime,
-    offset: usize,
-    bytes: [u8; 4],
+    // The locked ROM still occupies the serial bus without altering PIF RAM.
+    ram: Option<(usize, [u8; 4])>,
 }
 
 #[derive(Clone)]
@@ -176,8 +183,14 @@ impl Si {
         output.push(u8::from(cartridge.word_write.is_some()));
         if let Some(write) = &cartridge.word_write {
             output.extend(write.due.retired().to_be_bytes());
-            output.push(write.offset as u8);
-            output.extend(write.bytes);
+            if let Some((offset, bytes)) = write.ram {
+                output.push(offset as u8);
+                output.extend(bytes);
+            } else {
+                // Outside the RAM offset range and distinct from every WR4B to RAM.
+                output.push(0xff);
+                output.extend([0; 4]);
+            }
         }
         output.push(u8::from(cartridge.eeprom.is_some()));
         if let Some(eeprom) = &cartridge.eeprom {
@@ -214,27 +227,40 @@ impl Si {
     }
 
     pub(crate) fn is_pif_address(physical: PhysicalAddress) -> bool {
-        physical.0 & 0xfff0_0000 == 0x1fc0_0000
+        physical.0 & 0xfff0_0000 == PIF_ROM_ADDRESS
     }
 
-    fn pif_word_offset(physical: PhysicalAddress) -> Option<usize> {
+    fn pif_word_address(physical: PhysicalAddress) -> Option<u32> {
         if !Self::is_pif_address(physical) || !physical.0.is_multiple_of(4) {
             return None;
         }
-        (physical.0 & 0x7ff)
-            .checked_sub(PIF_RAM_ADDRESS & 0x7ff)
-            .map(|offset| offset as usize)
+        Some(PIF_ROM_ADDRESS | (physical.0 & 0x7ff))
     }
 
-    pub(crate) fn read_pif_word(&self, physical: PhysicalAddress) -> Option<u32> {
+    pub(crate) fn read_pif_word(&self, physical: PhysicalAddress, time: GuestTime) -> Option<u32> {
         let Joybus::Cartridge(cartridge) = &self.joybus else {
             return None;
         };
-        let offset = Self::pif_word_offset(physical)?;
-        if self.pending.is_some()
-            || cartridge.word_write.is_some()
-            || cartridge.written_words & (1 << (offset / 4)) == 0
-        {
+        let offset = Self::pif_word_address(physical)?.checked_sub(PIF_RAM_ADDRESS)? as usize;
+        if self.pending.is_some() {
+            return None;
+        }
+        if let Some(write) = &cartridge.word_write {
+            // RD4B waits behind WR4B. The queued write is due by this load's
+            // nominal retirement, where the usual SI advance commits it and IRQ.
+            if write.due > time.checked_next()? {
+                return None;
+            }
+            if let Some((written_offset, mut bytes)) = write.ram
+                && offset == written_offset
+            {
+                if offset == PIF_BYTES - 4 {
+                    bytes[3] = cartridge.completed_command(bytes[3]);
+                }
+                return Some(u32::from_be_bytes(bytes));
+            }
+        }
+        if cartridge.written_words & (1 << (offset / 4)) == 0 {
             return None;
         }
         let word = self.pif.as_ref()?[offset..offset + 4]
@@ -249,8 +275,8 @@ impl Si {
         value: u32,
         time: GuestTime,
     ) -> bool {
-        let (Some(offset), Joybus::Cartridge(cartridge)) =
-            (Self::pif_word_offset(physical), &mut self.joybus)
+        let (Some(address), Joybus::Cartridge(cartridge)) =
+            (Self::pif_word_address(physical), &mut self.joybus)
         else {
             return false;
         };
@@ -264,7 +290,11 @@ impl Si {
             return false;
         };
         let bytes = value.to_be_bytes();
-        if offset == PIF_BYTES - 4 {
+        let offset = address
+            .checked_sub(PIF_RAM_ADDRESS)
+            .map(|offset| offset as usize);
+        if offset == Some(PIF_BYTES - 4) {
+            let offset = PIF_BYTES - 4;
             if !cartridge.supports_control(bytes[3]) {
                 return false;
             }
@@ -279,7 +309,10 @@ impl Si {
                 }
             }
         }
-        cartridge.word_write = Some(WordWrite { due, offset, bytes });
+        cartridge.word_write = Some(WordWrite {
+            due,
+            ram: offset.map(|offset| (offset, bytes)),
+        });
         true
     }
 
@@ -364,11 +397,13 @@ impl Si {
                 eeprom.advance(time);
             }
             if let Some(write) = cartridge.word_write.take_if(|write| write.due <= time) {
-                let frame = self.pif.get_or_insert([0; PIF_BYTES]);
-                frame[write.offset..write.offset + 4].copy_from_slice(&write.bytes);
-                cartridge.written_words |= 1 << (write.offset / 4);
-                if write.offset == PIF_BYTES - 4 {
-                    cartridge.apply_control(frame);
+                if let Some((offset, bytes)) = write.ram {
+                    let frame = self.pif.get_or_insert([0; PIF_BYTES]);
+                    frame[offset..offset + 4].copy_from_slice(&bytes);
+                    cartridge.written_words |= 1 << (offset / 4);
+                    if offset == PIF_BYTES - 4 {
+                        cartridge.apply_control(frame);
+                    }
                 }
                 self.interrupt = true;
             }

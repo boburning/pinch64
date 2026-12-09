@@ -995,6 +995,50 @@ fn narrow_cpu_pif_ram_writes_publish_a_shifted_full_word_on_si_completion() {
 }
 
 #[test]
+fn direct_pif_ram_read_observes_a_write_due_at_its_retirement() {
+    // Pinned Nemu tests issue LW, LB and LH immediately after WR4B.
+    // N64brew SI rev. 5663 also orders a read of another word after WR4B.
+    let program = [
+        0x3c08_a480, // lui t0, $a480 (SI)
+        0x3c09_bfc0, // lui t1, $bfc0 (PIF)
+        0x3c0a_81ab, // lui t2, $81ab
+        0x354a_cd67, // ori t2, t2, $cd67
+        0xad2a_07c0, // sw t2, PIF_RAM (initially unwritten)
+        0x8d22_07c0, // lw v0, PIF_RAM immediately after WR4B
+        0x8d03_0018, // lw v1, SI_STATUS after retirement
+        0xad00_0018, // sw zero, SI_STATUS, acknowledge
+        0xad2a_07c4, // sw t2, PIF_RAM+4
+        0x8124_07c4, // lb a0, PIF_RAM+4 immediately after WR4B
+        0xad20_07c0, // sw zero, PIF_RAM to replace the old word
+        0x8525_07c6, // lh a1, the distinct PIF_RAM+4 halfword
+        0xad2a_07c0, // sw t2, PIF_RAM to replace the old word again
+        0x9526_07c0, // lhu a2, PIF_RAM immediately after WR4B
+        0x8d07_0018, // lw a3, SI_STATUS after retirement
+    ];
+    let mut machine = Machine::load_cartridge_test_program(cartridge(&program), ENTRY).unwrap();
+    run(&mut machine, 5);
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    run(&mut machine, 10);
+    let mixed = replay.run_integer_ir(RunRequest {
+        instruction_budget: 10,
+        stop_at: None,
+        event_at: None,
+    });
+    assert_eq!(mixed.run.retired, 10);
+    assert_eq!(mixed.ir_retired, 10);
+    let cpu = replay.observe_cpu();
+    assert_eq!(cpu.register(2), Some(0xffff_ffff_81ab_cd67));
+    assert_eq!(cpu.register(3), Some(0x1000));
+    assert_eq!(cpu.register(4), Some(0xffff_ffff_ffff_ff81));
+    assert_eq!(cpu.register(5), Some(0xffff_ffff_ffff_cd67));
+    assert_eq!(cpu.register(6), Some(0x81ab));
+    assert_eq!(cpu.register(7), Some(0x1000));
+    assert_eq!(replay.last_controller_sample(), None);
+    assert_eq!(machine.state_digest(), replay.state_digest());
+}
+
+#[test]
 fn direct_pif_read_during_inflight_si_write_stops_before_readback() {
     let next_frame = [
         0x3c0b_bfc0, // lui t3, $bfc0

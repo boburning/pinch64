@@ -2031,17 +2031,26 @@ to committed PIF RAM and the supplied bootstrap ROM word path. SI aligns
 to a word boundary before fetching, while PI starts its external read at
 a halfword boundary. See the
 [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763#Physical_Memory_Map_accesses).
-A direct read returns committed bytes without running Joybus,
-sampling input or raising an SI interrupt. A direct write stays pending for
-the existing two nominal SI ticks. Uncached SB and SH to cartridge PIF RAM
-also issue WR4B. The low 32 bits of the source are shifted into the addressed
-lane before the whole word is handed to SI. The PIF replaces all four bytes.
+A direct read returns PIF RAM bytes without running Joybus, sampling input
+or raising a new SI interrupt. If a direct write is pending, RD4B sees the
+completed word as the existing two-tick WR4B reaches its retirement boundary.
+That WR4B still commits and raises SI through the normal device tick.
+A pending WR64B or RD64B remains outside this read path. See the
+[Serial Interface ordering](https://n64brew.dev/wiki/Serial_Interface?oldid=5663#Mapped_PIF-ROM_and_PIF-RAM)
+and [pinned PIF RAM probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/pif_memory/mod.rs).
+Uncached SB and SH to the cartridge PIF window also issue WR4B. The low
+32 bits of the source are shifted into the addressed lane before SI sends
+the whole word. For a RAM destination, the PIF replaces all four bytes.
 For example, storing `0x12345678` with SB at lane 1 presents
 `0x56780000` as the new word. See the
 [pinned ares RCP lane mapping](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp).
 While pending, SI_STATUS reports both
-DMA_BUSY and IO_BUSY and a second direct RAM write is ignored. Completion
+DMA_BUSY and IO_BUSY and a second direct PIF write is ignored. Completion
 commits the word and raises the same SI interrupt as a DMA completion.
+A store to the locked PIF ROM portion of the window also keeps SI busy
+until completion and raises SI. There are no PIF RAM contents to commit
+for that store. The independent PI latch starts with the cartridge write,
+as observed by the [pinned PIO isolation probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cart_memory/write.rs#L172-L206).
 
 The cartridge profile tracks which of the initial PIF RAM words were
 written. A complete DMA write initializes all of them. Direct reads
@@ -2054,8 +2063,8 @@ initialized 64 bytes unchanged, without sampling input or advancing a
 save command. With a layout, RD64B can use edits that preserve the
 configured ranges and packet validity. The modeled RD64B stops on an
 incompatible edit until another parse.
-Reads during a pending SI transfer, DMA overlap, other control commands,
-ROM writes, and physical serial timing remain uncovered. See
+Reads during a pending WR64B or RD64B, DMA overlap, other control commands,
+locked ROM readback, and physical serial timing remain uncovered. See
 [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
 [N64brew SI rev. 5663](https://n64brew.dev/wiki/Serial_Interface?oldid=5663).
 
@@ -2111,7 +2120,8 @@ a layout presence byte and, when present, five entries in channel order.
 Each entry is a start/end byte pair, `ff ff` for a skipped channel, or
 `ff fe` for a line-reset escape. A direct-write presence byte
 precedes its deadline (BE u64), byte offset and four data bytes when pending.
-An EEPROM presence byte follows.
+A pending write to locked ROM uses offset `ff` and four zero bytes because
+it has no RAM destination. An EEPROM presence byte follows.
 An attached EEPROM appends its capacity (0 for 4 Kibits or 1 for 16 Kibits),
 the complete EEPROM bytes, a pending-write flag, and, when pending, the
 deadline (BE u64), block index (one byte) and eight bytes of latched data.
