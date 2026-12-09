@@ -641,7 +641,8 @@ standalone subset Pinch64 compiles.
   blends at fog alpha 0x80 and 0x40 over memory must land within the
   5-bit results of the documented formula and of the 5-bit weights with one
   added to B (paraLLEl-RDP `blender.h`, angrylion), for either widening of
-  memory; the bracket lies strictly between P and M. Equal depths,
+  memory; for red and green the bracket lies strictly between P and M,
+  and blue, equal in both, must stay put. Equal depths,
   coverage bits and stored Z values are not asserted.
 - *Triangles* (`triangle.rs`). Fill Triangle (0x08) in 1-cycle mode with a
   primitive-color combiner: left-major and right-major triangles with
@@ -659,9 +660,9 @@ standalone subset Pinch64 compiles.
   clearly nearer (`PixZ < MemZ`), red must stay where it is clearly farther,
   and pixels whose plane lies within twice its change over one pixel in X
   and one scanline in Y of red's depth are skipped. A slanted major edge
-  checks DzDe. Stored Z values and their compression, dz, the DzDy words, edge inclusion, coverage values and shade
-  alpha are not asserted. Texture Triangle (0x0A) samples an 8x8 RGBA 16-bit
-  texture with a TEXEL0 combiner, RGB filtering, point sampling and no
+  checks DzDe. Stored Z values and their compression, dz, the DzDy words,
+  edge inclusion, coverage values and shade alpha are not asserted. Texture
+  Triangle (0x0A) samples an 8x8 RGBA 16-bit texture with a TEXEL0 combiner, RGB filtering, point sampling and no
   perspective, with S and T as 10.5 texels (libdragon scales by 32). Each
   texel covers 8x8 pixels (a parallelogram of that area in the slanted
   fixture); only pixels whose neighborhood, half a pixel

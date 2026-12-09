@@ -246,8 +246,15 @@ fn partial_blend_range(p: u32, m5: u32, alpha: u32) -> (u16, u16) {
 }
 
 /// Forced blends of a fog color over memory at fog alpha 0x80 and 0x40 land
-/// between P and M, where the documented formula and the 5-bit weights
-/// agree to within a step, and away from both P and M.
+/// where the documented formula and the 5-bit weights agree. For red and
+/// green, which start far apart, that is strictly between P and M; blue
+/// starts equal in both and must stay put.
+///
+/// Here the 5-bit-weight model, which is the arithmetic of paraLLEl-RDP
+/// `blender.h` and angrylion-rdp-plus, never widens the bracket the
+/// documented formula gives, so the expectation does not rest on the
+/// backend's own arithmetic. paraLLEl-RDP reads memory color without image
+/// read, so this fixture cannot catch a missing IMAGE_READ.
 #[test]
 fn a_forced_blend_at_partial_fog_alpha_mixes_p_and_memory() {
     let memory = [2, 30, 16];

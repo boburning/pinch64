@@ -449,9 +449,9 @@ impl Depth {
 /// covered, and with image read off memory coverage reads as 7. It also
 /// passes any pixel over the farthest stored Z, which here matters only for
 /// red's draw over the cleared buffer. Where in a pixel Z is sampled, how
-/// stored Z is compressed and how dz widens the nearer test are not modeled: pixels whose plane at the center lies within
-/// twice the plane's change over one pixel in X and one scanline in Y of
-/// `RED_Z` are skipped.
+/// stored Z is compressed and how dz widens the nearer test are not modeled:
+/// pixels whose plane at the center lies within twice the plane's change over
+/// one pixel in X and one scanline in Y of `RED_Z` are skipped.
 fn assert_depth_triangle(triangle: &Triangle, green: &Depth) {
     const RED_Z: f64 = 16384.0;
     let red = Depth {
