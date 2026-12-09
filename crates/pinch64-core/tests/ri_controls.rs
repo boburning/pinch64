@@ -680,10 +680,10 @@ fn chip_register_stores_outside_the_programmed_words_stop_before_effects() {
 
 #[test]
 fn uncached_word_loads_with_upper_read_delay_and_zero_registers() {
-    // With Upper, a word load reads the odd half of the addressed
-    // doubleword. Delay keeps its value; MinInterval and the odd reserved
-    // words hold the zero that pinned ares powers them at, since the model
-    // accepts no store to them.
+    // With Upper, a word load reads the addressed register, so odd words
+    // become visible. Delay at an even word follows pinned ares, which does
+    // not model Upper; MinInterval and the odd reserved words hold the zero
+    // that ares powers them at, since the model accepts no store to them.
     let readback = [
         0x240d_2000,
         0xad2d_0000, // MI Upper on
