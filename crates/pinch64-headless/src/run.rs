@@ -11,6 +11,7 @@
 use crate::Format;
 use crate::result::{hex32, hex64, lower_hex, stop_reason};
 use pinch64_core::{ControllerState, IsViewerOutput, PhysicalAddress};
+use pinch64_host::script::{Script, Start};
 use pinch64_host::{CartridgeField, CartridgeSession, Halt, LaunchHardware, sha256_hex};
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -66,6 +67,8 @@ pub struct RunOptions<'a> {
     pub hardware: LaunchHardware,
     /// With an IS-Viewer: stop after the request in which this text appears.
     pub until_output: Option<&'a str>,
+    /// A per-field controller script for ports 1–4, in the desktop's format.
+    pub input: Option<&'a Path>,
     pub format: Format,
 }
 
@@ -140,8 +143,23 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ),
         None => None,
     };
+    // A cartridge run cold-boots with no accessory in controller 1.
+    let start = Start::Boot {
+        save: save.as_deref().map(sha256_hex),
+        pak: None,
+    };
     let mut session = CartridgeSession::boot_with_hardware(bytes, save, options.hardware)
         .map_err(|error| format!("{}: {error}", options.image.display()))?;
+    let script = match options.input {
+        Some(path) => Some(load_script(
+            path,
+            &lower_hex(&session.cartridge_sha256()),
+            &start,
+            options.fields,
+            options.hardware,
+        )?),
+        None => None,
+    };
     let initial_save = session.save().map(sha256_hex);
     let device = if options.render {
         Some(attach_renderer(
@@ -162,8 +180,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut pcm = Sha256::new();
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
-    for _ in 0..options.fields {
-        let outcome = session.run_field(ControllerState::default());
+    for index in 0..options.fields {
+        let outcome = match &script {
+            Some(script) => {
+                let field = u64::from(index);
+                session.run_field_with_controllers(script.state_at(field), script.ports_at(field))
+            }
+            None => session.run_field(ControllerState::default()),
+        };
         // Drain the capture every request so it never fills and drops frames.
         let batches = session.take_audio();
         let audio = batches.last().map(|last| {
@@ -532,6 +556,46 @@ fn scanout(session: &CartridgeSession) -> Option<Scanout> {
 #[cfg(not(feature = "rdp"))]
 fn scanout(_: &CartridgeSession) -> Option<Scanout> {
     None
+}
+
+/// Largest controller script read by `--input`.
+const INPUT_READ_LIMIT: u64 = 16 * 1024 * 1024;
+
+/// Read `--input` and refuse a script for another cartridge or start, or one
+/// whose declared end comes before the last requested field.
+fn load_script(
+    path: &Path,
+    cartridge: &str,
+    start: &Start,
+    fields: u32,
+    hardware: LaunchHardware,
+) -> Result<Script, String> {
+    let bytes = crate::case::read_bounded(path, INPUT_READ_LIMIT, "input script")
+        .map_err(|error| error.to_string())?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| format!("{}: the input script is not UTF-8", path.display()))?;
+    let script = Script::parse(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    script
+        .check(cartridge, start)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    // `start boot` does not record launch hardware. Recordings come from the
+    // desktop, which boots without an Expansion Pak or IS-Viewer, so such a
+    // script could not replay the same machine here.
+    if script.start().is_some() && hardware != LaunchHardware::default() {
+        return Err(format!(
+            "{}: the input script declares its start, which assumes no Expansion Pak or IS-Viewer; drop its `start` line to replay it with this hardware",
+            path.display()
+        ));
+    }
+    if let Some(end) = script.end()
+        && end < u64::from(fields)
+    {
+        return Err(format!(
+            "{}: the input script ends before field {end}; request at most {end} fields",
+            path.display()
+        ));
+    }
+    Ok(script)
 }
 
 /// Largest save board: 128 KiB of FlashRAM or linear SRAM.

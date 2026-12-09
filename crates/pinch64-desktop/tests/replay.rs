@@ -13,12 +13,8 @@
 //! (cases/m1-input-video-audio/README.md), not a run, gives the images and the
 //! PCM the trace must contain.
 
-#[path = "../src/script.rs"]
-#[allow(dead_code, reason = "the replay test uses the parser only")]
-mod script;
-
 use pinch64_core::ControllerState;
-use pinch64_host::{self as host, Session};
+use pinch64_host::{self as host, Session, script};
 use pinch64_libretro::retro;
 use std::ffi::{c_char, c_uint, c_void};
 use std::path::{Path, PathBuf};
