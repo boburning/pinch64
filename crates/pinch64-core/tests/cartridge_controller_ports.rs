@@ -617,3 +617,44 @@ fn only_a_later_configure_clears_a_refused_one() {
         }
     }
 }
+
+#[test]
+fn a_plain_pif_word_write_keeps_a_refused_configure() {
+    // Rewrite the first word unchanged, without the configure bit.
+    let rewrite = [
+        0x3c0b_bfc0, // lui t3, $bfc0 (PIF)
+        0x3c09_0002, // lui t1, $0002
+        0x3529_0242, // ori t1, t1, $0242
+        0xad69_07c0, // sw t1, first PIF RAM word
+        0,           // WR4B completes
+        0xad00_0018, // acknowledge it
+    ];
+    let program = [&TRANSFER[..8], &rewrite, &TRANSFER[8..]].concat();
+    let mut rom = vec![0; 0x1000 + program.len() * 4];
+    rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    for (chunk, word) in rom[0x1000..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(&program)
+    {
+        *chunk = word.to_be_bytes();
+    }
+    let image = CartridgeImage::from_bytes(rom).unwrap();
+    let mut machine = Machine::load_cartridge_test_program(image, ENTRY).unwrap();
+    install(&mut machine, foreign_command());
+    run(&mut machine, 6);
+    assert!(machine.set_extra_controller(1, Some(ControllerState::default())));
+    run(&mut machine, READ_ISSUE + rewrite.len() as u64 - 6);
+    assert_read_refused(&mut machine);
+}
+
+#[test]
+fn connecting_after_a_configure_commits_refuses_the_next_read() {
+    let mut machine = machine(1);
+    install(&mut machine, foreign_command());
+    run(&mut machine, 8); // The configure has committed.
+    assert!(machine.set_extra_controller(1, Some(ControllerState::default())));
+    run(&mut machine, READ_ISSUE - 8);
+    assert_read_refused(&mut machine);
+}
