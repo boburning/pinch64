@@ -304,6 +304,11 @@ impl Machine {
         // and PIF version. The IPL1 stack points into SP IMEM.
         machine.cpu.gpr[19..24].copy_from_slice(&[0, television_type, 0, u64::from(cic.seed()), 1]);
         machine.cpu.gpr[29] = 0xffff_ffff_a400_1ff0;
+        // IPL2 runs from SP IMEM and enters IPL3 through t3, leaving its
+        // return address in ra. The X105 IPL3 reads its own words through
+        // t3 before anything sets it.
+        machine.cpu.gpr[11] = IPL3_ENTRY.0;
+        machine.cpu.gpr[31] = 0xffff_ffff_a400_1550;
         Ok(machine)
     }
 }

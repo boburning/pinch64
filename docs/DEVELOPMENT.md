@@ -236,13 +236,16 @@ Inspection also computes the six-byte IPL2 checksum over normalized IPL3 bytes
 [CIC 6102/7101](https://n64brew.dev/wiki/PIF-NUS#Checksum_Information)
 value `a536c0f1d859`. A mismatch means the image fails this particular
 bootcode check. Inspection still reports its image identity and metadata.
-Full PIF/CIC handshaking and normal boot require separate qualification.
+A following `CIC` line names the supported family whose seed and checksum
+match, as listed in the
+[IPL3 handoff](ARCHITECTURE.md#cartridge-ipl3-handoff), or `unrecognized`.
 
 For a positive check, run the command above on a local copy of
 [`boot/bin/ipl3_compat.z64`](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/bin/ipl3_compat.z64).
 Its SHA-256 is
 `f522db2e31a701f82597f399e76d55c9487760d015aff9d90176b463ae39a068`.
-The command prints `IPL2 checksum (CIC 6102/7101) a536c0f1d859 (match)`.
+The command prints `IPL2 checksum (CIC 6102/7101) a536c0f1d859 (match)`
+and `CIC 6102/7101`.
 The dev and prod bootcode images at the same revision give the same
 checksum. The authored CLI test uses a mismatch and checks byte order,
 the first and last IPL3 bytes, and the surrounding header and payload.

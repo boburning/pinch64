@@ -999,11 +999,36 @@ address order.
 
 ### Cartridge IPL3 handoff
 
-The cartridge core implements the cold IPL2 handoff for NTSC CIC-6102
-and PAL CIC-7101. Both explicit entries and `start_cartridge_ipl3` verify the shared six-byte
-IPL2 checksum over normalized ROM bytes `0x40` through `0xfff` with seed
-`0x3f` before constructing a machine. A mismatch returns the computed
-checksum and starts no code.
+The cartridge core implements the cold IPL2 handoff for the retail
+cartridge CIC families. IPL2 computes a six-byte checksum over normalized
+ROM bytes `0x40` through `0xfff` with the CIC's seed and compares it with
+the value the CIC reports. `start_cartridge_ipl3` tries each supported
+family before constructing a machine and passes the matching seed to IPL3
+in `s6`:
+
+| `CartridgeCic` | Seed | IPL2 checksum |
+|---|---|---|
+| 6102 and 7101 | `0x3f` | `a536c0f1d859` |
+| 6101 | `0x3f` | `45cc73ee317a` |
+| 7102 | `0x3f` | `44160ec5d9af` |
+| 6103 and 7103 | `0x78` | `586fd4709867` |
+| 6105 and 7105 | `0x91` | `8618a45bc2d3` |
+| 6106 and 7106 | `0x85` | `2bbad4e6eb74` |
+
+The values come from the
+[pinned ares CIC table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cic/cic.cpp)
+and [PIF-NUS checksum information](https://n64brew.dev/wiki/PIF-NUS?oldid=5759#Checksum_Information).
+IPL2 runs from SP IMEM and enters IPL3 through `t3`, so the handoff
+leaves `t3` at the IPL3 entry `0xffffffffa4000040` and `ra` at
+`0xffffffffa4001550`, as the
+[mupen64plus boot ROM HLE](https://github.com/mupen64plus/mupen64plus-core/blob/master/src/device/pif/bootrom_hle.c)
+does. The X105 IPL3 reads its own words through `t3` before setting it.
+The rest of each family's boot differences are guest IPL3 code. The
+television type still comes from the cartridge header, as below. The
+explicit `start_ntsc_6102_ipl3` and `start_pal_7101_ipl3` entries accept
+only the 6102/7101 checksum. A mismatch returns the checksum computed
+with seed `0x3f` and starts no code. 64DD, Aleck64 and 5167 seeds are not
+cartridge boot variants here. The X105 challenge command is not modeled.
 
 `start_cartridge_ipl3` selects PAL for the normalized ROM destination
 codes `D`, `F`, `H`, `I`, `L`, `P`, `S`, `U`, `W`, `X`, `Y` and `Z`.
