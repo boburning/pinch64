@@ -1732,9 +1732,23 @@ caller-owned contents and takes precedence over a different header
 declaration. PI_RD_LEN sends bytes from
 physical RDRAM to SRAM and PI_WR_LEN receives bytes in the other
 direction. Both use PI Domain 2 registers and the nominal deadlines
-above. The test profile covers even lengths, eight-byte-aligned RDRAM
-and the physical window `0x08000000–0x08007FFF`. These requests are
-validated through the end of both windows when issued. Each buffer reads
+above. The test profile covers even lengths and eight-byte-aligned RDRAM.
+Following the pinned ares RAM device, the board answers throughout Domain 2
+Address 2 (`0x08000000–0x0FFFFFFF`) and an address beyond its 32 KiB
+selects the aliased byte (offset modulo 32 KiB). A DMA that crosses the
+end of the chip continues at its start when the request's Domain 2 PGS is
+at most 13 (libultra's SRAM setting is 13), because each 32 KiB boundary is
+then a PI page boundary where ares strobes the aliased address. Crossings
+with PGS 14 or 15 are refused conservatively, even where a strobe would
+land, as is a PIO word whose second halfword would pass the end. Sources
+disagree on this decode, and no probe of an original board is available:
+pinned Mupen64Plus and gopher64 mask SRAM addresses with `0xFFFF` (gopher64
+reads zeros above 32 KiB), and the pinned SummerCart64 decoder maps its
+32 KiB type linearly over `0x08000000–0x0801FFFF` with no alias. Some retail
+games read all 32 KiB from offset `0x20` after loading a valid save, so the
+request must be accepted; the 32 bytes past the chip are ares's model, not
+established hardware behavior. These requests are validated through the
+end of both windows when issued. Each buffer reads
 physical bytes and commits at its scheduled boundary. Dirty CPU cache
 lines remain separate from physical RAM. Resetting the PI preserves the
 committed buffers and prevents later buffers from committing.
@@ -1751,11 +1765,15 @@ PI_CART_ADDR, sets IO_BUSY and publishes to SRAM at the nominal Domain 2
 deadline. Further valid stores while busy leave it intact. A covered SRAM
 or ROM data read can consume an SRAM write latch early and commit its word
 at the original store address. A pending ROM store still stops reads of
-configured SRAM before effects. Additional aliases and combined physical
-bus arbitration remain outside this profile. See
+configured SRAM before effects. Aliases of the banked and 128 KiB
+boards and combined physical bus arbitration remain outside this profile. See
 the [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763),
 [libdragon DMA directions](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/dma.c),
 [ares SRAM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp),
+[ares PI DMA page strobes](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp),
+[Mupen64Plus SRAM](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/cart/sram.c),
+[gopher64 SRAM](https://github.com/gopher64/gopher64/blob/adcde0fb76c13d9d0d0e5a985c7623b5e87420cf/src/device/cart/sram.rs),
+[SummerCart64 PI decoder](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/fw/rtl/n64/n64_pi.sv#L211-L230),
 and [Mupen64Plus PI](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/rcp/pi/pi_controller.c).
 
 The `ED` save nibble 4 selects 96 KiB of SRAM in three 32 KiB banks. The
