@@ -2579,7 +2579,7 @@ workflow identifies the effect of restoring an older state on later in-game
 saves or Pak commits. See [beta acceptance](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
 and the [measurement protocol](TESTING.md#player-experience-measurement-and-release-budgets).
 
-#### Automatic hardware configuration
+### Automatic hardware configuration
 
 M4-01 owns one deterministic Rust resolver at the shared host/session launch
 boundary. Headless, standalone desktop, Android and libretro supply normalized
@@ -2603,11 +2603,19 @@ qualified protocol implementation, an available host route and a verified game
 claim are separate facts. Temporary exceptions use the existing exact-trigger,
 reason, regression and removal contract, with no effect on the underlying claim.
 
-**Launch policy.** Auto is the default for each hardware choice. An adapter
-supplies its effective explicit setting, including empty. Honor the frontend's
-authority and apply specific user choices before broader user defaults, showing
-their origin. A feasible explicit setting wins over a recommendation. If it
-conflicts with a known requirement, show the conflict and offer Auto, compatible choices
+**Launch policy.** Auto is the default for each hardware choice. The adapter
+supplies the values and their origins within its authority. For standalone,
+resolve a session choice first, then the saved choice for the exact content in
+the current profile, then the profile default. Apply this per port to devices
+and slots. An explicit Auto at any layer invokes the resolver for that choice.
+An absent override inherits the next layer. For example, if a profile has
+Rumble Pak and a title's port 2 is set to Empty, saving Auto for port 2 makes
+it resolve automatically on relaunch. Clearing the title override instead
+inherits the profile's Rumble Pak. The adapter persists preferences separately
+from media and from a checkpoint's concrete topology. Libretro supplies choices
+under the frontend's own option and device ownership. A feasible explicit
+manual setting, including empty, wins over a recommendation. If it conflicts
+with a known requirement, show the conflict and offer Auto, compatible choices
 or a qualified alternate mode. Allow an intentional supported override with its
 limitation. If a choice is impossible or unsafe (for example conflicting writers
 or a different save board for existing progress), require an explicit safe path
@@ -2623,8 +2631,8 @@ For each unresolved Auto choice, use this order within the feasible candidates.
    card where applicable. Use a new virtual card only on the owning storage path
    and with an unambiguous new identity. Automatically initialize only a new
    card. When verified progress requires a Pak, provide it without a setup step
-   where the adapter can safely do so. A requirement that shares a slot with a mounted
-   save is a visible conflict. Retain the original assignment and durable data
+   where the adapter can safely do so. A requirement that shares a slot with a
+   mounted save is a visible conflict. Retain the original assignment and durable data
    until a qualified, authorized transition can preserve them. Never select a
    card by guessing from arbitrary saves, a file size or a matching filename.
 3. Honor other selected supported features, then choose verified optional
@@ -2647,7 +2655,10 @@ specialty controller instead needs its own guest device. Render a short,
 actionable status only when helpful. Make per-port device, accessory, mode,
 media, origin and reason inspectable. M4-09 exposes those details and reset to
 Auto in settings and puts supported manual changes within reach of Pause.
-Returning a choice to Auto reevaluates that choice without deleting saved data.
+Show whether a change applies to this session or is saved for the next launch.
+Returning a choice to Auto reevaluates that choice at its supported boundary
+without deleting saved data. A restored checkpoint uses its validated concrete
+configuration and topology, independent of the saved preference.
 
 **Evidence and data.** Maintain one source of launch hardware facts consumed
 through M4-01, with M5-02 compatibility observations referencing the same
