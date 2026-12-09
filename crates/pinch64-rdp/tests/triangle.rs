@@ -20,7 +20,8 @@
 //! which these fixtures do not model. So they assert only pixels whose square,
 //! grown by one pixel on every side, lies wholly inside or wholly outside the
 //! triangle's geometry: inside pixels take the primitive color, follow the
-//! shade plane, the depth order or the texel the S/T plane selects, and outside pixels keep the background.
+//! shade plane, the depth order or the texel the S/T plane selects, and outside
+//! pixels keep the background.
 
 mod common;
 
@@ -149,10 +150,10 @@ impl Triangle {
     }
 }
 
-/// Fills the color image with a background and the Z buffer with its
-/// farthest value, writes each of `memory` to RDRAM, sends `setup`, draws `commands` in order, and checks every
-/// pixel `triangle` can classify: outside pixels keep the background, and
-/// `inside` checks each inside pixel.
+/// Fills the color image with a background and the Z buffer with its farthest
+/// value, writes each of `memory` to RDRAM, sends `setup`, draws `commands` in
+/// order, and checks every pixel `triangle` can classify: outside pixels keep
+/// the background, and `inside` checks each inside pixel.
 fn check_triangle(
     triangle: &Triangle,
     memory: &[(u32, &[u8])],
@@ -445,11 +446,12 @@ impl Depth {
 /// Nearer passes (`InFront = PixZ < MemZ`, Programming Manual 15.5). In
 /// angrylion-rdp-plus `z_compare`, opaque mode compares exactly that whenever
 /// coverage overflows, and it always does here: inside pixels are fully
-/// covered, and with image read off memory coverage reads as 7. Where in a
-/// pixel Z is sampled, how stored Z is compressed and how dz widens the
-/// nearer test are not modeled: pixels whose plane at the center lies within
-/// twice the plane's change over one pixel in X and one scanline in Y of
-/// `RED_Z` are skipped.
+/// covered, and with image read off memory coverage reads as 7. It also
+/// passes any pixel over the farthest stored Z, which here matters only for
+/// red's draw over the cleared buffer. Where in a pixel Z is sampled, how
+/// stored Z is compressed and how dz widens the nearer test are not modeled:
+/// pixels whose plane at the center lies within twice the plane's change over
+/// one pixel in X and one scanline in Y of `RED_Z` are skipped.
 fn assert_depth_triangle(triangle: &Triangle, green: &Depth) {
     const RED_Z: f64 = 16384.0;
     let red = Depth {
@@ -549,8 +551,8 @@ fn texture_texel(s: u32, t: u32) -> u16 {
 }
 
 /// Draws `triangle` as Texture Triangle (0x0A) with a 1-cycle TEXEL0 combiner,
-/// RGB texture filtering, point sampling and perspective correction off, then checks inside pixels
-/// against the texel the S/T plane selects.
+/// RGB texture filtering, point sampling and perspective correction off, then
+/// checks inside pixels against the texel the S/T plane selects.
 ///
 /// The texture coefficients follow the shade layout with S, T, W and a zero
 /// fourth channel in place of R, G, B and A (angrylion-rdp-plus
