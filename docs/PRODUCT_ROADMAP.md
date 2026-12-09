@@ -102,6 +102,28 @@ and artwork stay bounded. Rendering modes, portable rollback, interactive debug,
 mobile/store packaging, and full accessibility cross-host qualification cost
 more because their support matrices and regressions remain after initial delivery.
 
+## Automatic player experience
+
+D27 makes dependable automatic decisions part of the product, alongside
+accuracy, performance, preservation, privacy, portability and maintainability.
+Ordinary Open should identify the game's requirements, select a qualified
+host configuration, make controls and presentation usable, show how progress
+is protected, and surface available optional features. Explain exceptions in
+terms of the player's next action. Give players reversible overrides where
+they own the choice, without making technical setup a prerequisite.
+
+| Stage | Decisions and delivery |
+| --- | --- |
+| M2/M3 | **Strengthen** shared machine behavior and exact compatibility evidence. **Investigate** dependency-aware GPU visibility, scanout deduplication, vector execution and resource reuse only on matched workloads. Use existing E01–E16 and package owners where applicable. Device/driver capabilities and qualified renderer transitions feed D22. |
+| M4 | **Adopt** the effective settings, bounded startup recovery and progress guarantees in the [architecture](ARCHITECTURE.md#automatic-player-decisions). **Strengthen** input defaults, clock/device recovery and the clean standalone journey. Establish a tested route to recover ordinary progress. Qualify continuation at its snapshot boundary. Startup-only Auto remains valid. Android adds its own device evidence later, and libretro keeps frontend authority. |
+| M5 | **Strengthen** exact applicability, recovery and recommendation evidence under existing compatibility, comparison, sustained performance and release owners. Use the [qualification protocol](TESTING.md#automatic-behavior-qualification) for measurable scoped claims. |
+| M6 | **Adopt** migration and optional local discovery within their staged packages. **Investigate** revision-safe opt-in enhancements, richer presentation, launcher interoperability and accessible alternatives after the relevant base workflows. Multiplayer stays gated by deterministic continuation and confirmed persistence, with optional assisted connections after LAN/direct. |
+| Outside baseline | **Defer** extra renderer/driver distribution, VRR certification, extensive catalog/artwork, rich cheats/mod management and hardware-specific enhancements until the affected package demonstrates user value. **Reject** a competing governor, silent guest changes, unvalidated executable imports, automatic save reassignment, mandatory accounts or feeds, and public network exposure by default. |
+
+The [Joey64 audit](JOEY64_RESEARCH.md) maps behaviors, evidence gaps and
+historical failure cases to existing owners. The beta still follows the
+declared PC desktop/libretro path and the existing milestone scope.
+
 ## Deferred and unsupported proposals
 
 | Disposition | Proposal | Reason and reconsideration |

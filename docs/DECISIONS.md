@@ -34,6 +34,7 @@ This is a navigation summary of the accepted [Implementation Plan v1.5 decision 
 | D24 | First-class multiplayer on one deterministic machine | Approved for staged delivery | Qualify local play on the existing release path. Use frontend-owned libretro input synchronization as the early online route when qualified. Stage standalone rollback, connectivity and recovery in M6. Keep original console networking under hardware expansion. [Multiplayer contract](MULTIPLAYER.md) |
 | D25 | Documented N64 peripherals in the shared guest machine | Approved objective and staged roadmap | Use observed bus/device behavior, explicit media/state and host commit boundaries. Qualify by game mode. Default to shared evidence-based hardware selection within the declared beta scope. |
 | D26 | Player-owned progress, effective content identity and staged product integration | Approved architecture and roadmap | Keep direct open, one save owner and one deterministic machine. Qualify host trust boundaries and integrations in the existing stages. [Product roadmap](PRODUCT_ROADMAP.md) |
+| D27 | Evidence-based automatic player decisions | Approved product principle and staged roadmap | Resolve by owner and scope. Explain effective behavior and protect progress. Reuse D22 and D24–D26, preserve the beta scope, and qualify claims at the affected adapter. [Automation contract](ARCHITECTURE.md#automatic-player-decisions) |
 
 ## D21 delivery boundaries
 
@@ -161,6 +162,20 @@ journey, compatibility record and release. M6-18 through M6-24 stage
 expansion with independent acceptance. Use the [product roadmap](PRODUCT_ROADMAP.md)
 for delivery choices and the conditions for reconsidering deferred features.
 No optional dependency or new platform is required for the first beta.
+
+## D27 delivery boundaries
+
+Use the [automatic player decisions contract](ARCHITECTURE.md#automatic-player-decisions)
+for authority, lifecycle and progress. D22 remains the single shared performance
+policy. D25 owns guest hardware requirements. D26 owns effective content and
+persistence identity. D24 owns session agreement and confirmed multiplayer
+effects. Each adapter reports its effective behavior within its authority.
+
+M3 measures and qualifies controls. M4 sharpens existing configuration, input,
+persistence, pacing and player workflows. M5 records outcome, comparator and
+release evidence. Optional library, migration, enhancements, connectivity and
+other expansion stay with their existing M6 packages. Source leads and
+reconsideration criteria are in the [Joey64 audit](JOEY64_RESEARCH.md).
 
 ## Reconsidering a choice
 

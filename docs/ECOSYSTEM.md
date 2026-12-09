@@ -383,6 +383,17 @@ only what the fallback delivered.
   sources of controls for experiments. None measures Pinch64's payoff.
   [Dolphin prototype](https://github.com/aharonahdoot/RecompCore/releases/tag/v0.1.0) · [Lockstep source](https://github.com/aharonahdoot/RecompCore/blob/283baee01e54b6c3f71e441bb78fc77b260512fa/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp) · [DolRecomp](https://github.com/ExpansionPak/DolRecomp/tree/02e27aca1c408cfcb2a4079a3a5b5ab3ae39d340) · [RPCS3](https://github.com/RPCS3/rpcs3/blob/b42e424bfda29b12c35a9f7f704d5a4edb304e01/rpcs3/Emu/Cell/SPUCommonRecompiler.cpp#L880-L995) · [QEMU](https://github.com/qemu/qemu/blob/7223ad1c9ba358d5ead37c5b536061dfe2b3257c/docs/devel/tcg.rst) · [XenonRecomp](https://github.com/hedge-dev/XenonRecomp/blob/ddd128bcca99fe8bfbb99bea583c972351fa6ace/README.md)
 
+### Joey64 app and core
+
+The [automation audit](JOEY64_RESEARCH.md) compares the Android host, its
+Mupen64Plus-Next fork and companion data by exact revision. Its strongest
+research leads are bounded startup recovery, attributable output-cost
+measurements, burst-aware audio, exact failure reproductions and scoped
+game investigations. Treat externally authored compatibility rules and
+benchmark settings as evidence leads. Reuse the selected SDL and renderer
+interfaces, shared Pinch64 policy, and existing M2/M3 correctness work before
+adding backends or an independent compatibility layer.
+
 ### Hardware and independently authored fixtures
 
 - **libdragon** moved from the archived DragonMinded repository to n64brew.

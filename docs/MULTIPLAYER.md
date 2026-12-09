@@ -192,6 +192,13 @@ No rewind implementation is a prerequisite for rollback.
 | Achievements and cheats | Disable standalone achievement submission and hardcore claims in initial online modes. A later integration needs explicit provider rules and confirmed, deduplicated events with account consent. Disable runtime cheats initially. A supported pre-applied ROM patch must have identical negotiated identity and explicit consent. Treat modified content separately in qualification. |
 | State slots, rewind, runahead and controls | Disable manual state loads, rewind, runahead and unilateral fast-forward/reset during standalone online play. Initially leave manual save states unavailable in online play. Schedule pause/resume and reset for an agreed boundary with acknowledgments and epoch changes where appropriate. Keep approved replay/export distinct from hotkeys. Ordinary offline controls remain available where independently qualified. |
 
+Check the loaded effective guest configuration and its integrity policy
+before disclosing any player media. An automatic recommendation, selected
+revision or unavailable effect cannot change the admitted session. Keep
+seat identity independent of save ownership and confirm consent for assisted
+network exposure. If discovery or traversal is denied or unavailable,
+retain an actionable direct or local path where supported.
+
 ## Libretro qualification path
 
 Use the frontend's established input-frame synchronization. The core owns four

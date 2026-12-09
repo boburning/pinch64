@@ -2769,6 +2769,80 @@ Use comparable observation windows, sustained pressure, hysteresis and slower re
 
 M0 defines the ownership seam only. M3 qualifies measurements and controls; M4-08 supplies policy after pacing exists; M4-05/M4-06 integrate Android/libretro; M5-04 supplies sustained evidence. Optional caches/AOT and live internal-resolution changes do not become baseline prerequisites.
 
+## Automatic player decisions
+
+D27 makes evidence-based automation part of the normal launch. The player
+can see applicable hardware, how the host will run and present the game,
+which controls are assigned, whether progress is protected or recoverable,
+and which optional capabilities are available. Select conservatively with
+missing evidence and make manual choices accessible. Keep ordinary play
+available offline. Use the existing machine, session and frontend boundaries.
+
+### Authority and effective settings
+
+Resolve by decision owner and setting type. A list of preference layers
+cannot express guest requirements, host constraints or frontend authority.
+
+| Authority | Resolution |
+| --- | --- |
+| Content and fidelity | M4-01 owns offline resolution of verified guest hardware through the [shared launch resolver](#automatic-hardware-configuration). A requirement supplies guest configuration, while recommendations remain advisory. When an explicit choice conflicts with a known requirement, explain the affected scope and use the resolver's supported override or refusal. Unknown content retains generic supported execution and explicit choices. |
+| Capability and frontend contract | Identify actual backend/device support, permissions, eligible controls and negotiated frontend ownership. Constrain combinations and report unsupported ones. Libretro honors its frontend-owned input, audio, presentation, persistence and session contract. Standalone preferences have no authority over those controls. |
+| Player intent for an owned control | Use the first present choice from the applicable session choice, exact-content override and global intent. Explicit Auto at any of those scopes requests automatic resolution for that choice. Session constraints such as admitted netplay configuration can reject a choice with a reason. A per-game reset inherits the global choice. A separate action selects Auto at the appropriate scope. Preserve unavailable choices as intent until the player changes them. |
+| Automatic choice | For an inherited or explicit Auto, start from qualified built-in defaults for the capabilities in use. Apply scoped evidence and, for qualified host performance choices, current local hints within the user's bounds. A recommendation can be offered without changing execution. D22 owns performance learning and acknowledged session adjustments. |
+| Effective value | Attribute the applied value to its owner, scope, reason and automatic or explicit origin. Show pending application and unavailable preferences separately, with the usable fallback or next action. Publish only the current resolution. Reject stale requests and callbacks after a user choice, content switch, restore or resource recreation. |
+
+Keep durable intent separate from session choices, effective observations and
+disposable hints. Key per-content preferences to exact effective identity where
+they could affect behavior or ownership. A grouped library title supplies no
+implicit choice of revision, save, patch or checkpoint. Automatic fallback
+does not rewrite saved preferences. Native presentation is the baseline.
+Automatically applying an optional guest-visible modification requires an
+explicit opt-in covering that class and an exact validated recipe, current
+integrity policy and compatible session agreement. First evaluate that opt-in
+in M6 after explicit single-title launch and restore identity qualify.
+
+### Recovery and optional resources
+
+Treat a proposed content, media or configuration switch as a transaction at
+the owning session boundary. Prepare and validate bounded inputs and preserve
+the running session where supported, or retain a verified recovery route
+before releasing it. If a supported path can recover only committed ordinary
+progress, tell the player before replacing the live session and preserve that
+progress. Commit the replacement only when the candidate is ready
+for its claimed start path and the outgoing progress has a known durable
+outcome. Failed or canceled preparation, initialization or restoration leaves
+recoverable originals and valid prior recovery data. Delayed writes and
+cleanup belong to the correct session and storage generation.
+
+Protect ordinary committed game and accessory saves independently of
+checkpoint support. The owning adapter retains the previous recoverable
+version through replacement, reports write failure and lets the player retry
+or export when possible. Protect the affected prior version before destructive
+restore, overwrite, migration or upgrade. Treat free-space queries as hints
+and check actual write/commit results. On storage conflict, preserve both
+versions for explicit resolution. Reconcile interrupted commits during reopen.
+
+Periodic or background checkpoints require qualified snapshot continuation
+and a supported lifecycle and storage route. Capture a coherent boundary;
+perform compression, durable publication and bounded rotation off the
+foreground path where possible. Schedule by useful progress and available
+budget, coalesce pending work and retain the last validated checkpoint until
+a newer one commits. Crash handlers have no role in guaranteeing recovery.
+Keep user snapshots and their undo/history, automatic recovery, ordinary
+saves, preferences and caches independently identifiable with retention
+appropriate to their owner. Apply frontend-owned persistence rules.
+
+Use existing owners for optional firmware, local speech models, texture and
+shader resources, and generated renderer or execution caches. On acquisition
+show the source, size and purpose and obtain the applicable permission or
+consent. Validate identity, format, integrity and provenance before use, and
+qualify license, distribution and update authority for that channel. Use
+bounded, recoverable staging and scope removal to owned data. User-supplied
+files stay recoverable. Generated caches are rebuildable, use versioned
+input/implementation/capability identity where relevant and can be cleared
+independently of saves, installed assets and settings. Offline play, ordinary
+Open and local recovery do not depend on an optional feed or a download.
+
 ## Investigation and evidence
 
 Inspection is side-effect-free: a diagnostic peek is not a guest bus read. Materialize relevant JIT/renderer-held state at a documented comparison boundary without advancing guest behavior. Compare observable effects and ordering as well as registers/memory; a partial struct hash is not complete machine equality.
