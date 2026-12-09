@@ -166,11 +166,12 @@ fn the_rsp_submits_an_xbus_list_through_its_dpc_registers() {
 }
 
 #[test]
-fn the_rsp_reads_status_while_freeze_holds_an_xbus_command() {
-    // Retail microcode polls $c11 here. FREEZE holds one unfetched command,
-    // and STATUS reports the started transfer (nemu64-test
-    // StatusFlagsDuringRun) with FREEZE and XBUS set and no DMA activity
-    // (pinned ares RDP). CURRENT stays unqualified and is not read.
+fn the_rsp_reads_status_and_current_while_freeze_holds_an_xbus_command() {
+    // Retail microcode polls $c11 and then $c10 here. FREEZE holds one
+    // unfetched command. As in the pinned ares RDP, nothing is fetched:
+    // CURRENT stays at START and STATUS shows FREEZE and XBUS with no DMA
+    // activity. PIPE_BUSY | START_GCLK extrapolate nemu64-test
+    // StatusFlagsDuringRun, which runs without FREEZE.
     let mut code = store_commands(0x100, &[SET_FILL_COLOR]);
     code.extend(set(11, 1 << 1 | 1 << 3)); // SET_XBUS, SET_FREEZE
     code.extend(set(8, 0x100));
@@ -178,6 +179,8 @@ fn the_rsp_reads_status_while_freeze_holds_an_xbus_command() {
     code.extend([
         mfc0(4, 11), // STATUS
         0xac04_0000, // sw r4, 0(zero)
+        mfc0(5, 10), // CURRENT
+        0xac05_0004, // sw r5, 4(zero)
         0x0000_000d, // break
     ]);
     let mut machine = load(&code);
@@ -192,6 +195,7 @@ fn the_rsp_reads_status_while_freeze_holds_an_xbus_command() {
     assert_eq!(run_cpu(&mut machine, DONE).exit, ExecutionExit::ReachedPc);
     // XBUS | FREEZE | START_GCLK | PIPE_BUSY | CBUF_READY
     assert_eq!(machine.observe_cpu().register(4), Some(0xab));
+    assert_eq!(machine.observe_cpu().register(5), Some(0x100));
 }
 
 #[test]

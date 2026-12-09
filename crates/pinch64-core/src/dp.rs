@@ -30,19 +30,24 @@
 //! while the DPC is idle (no START latched, no transfer or command unfinished,
 //! PIPE_BUSY clear), and a START or END write while it is set stops as
 //! unsupported. While FREEZE holds an unfetched transfer, hardware may fetch ahead
-//! of execution, and how far is not qualified. Reading DPC_CURRENT there stops,
-//! and so do writes whose outcome depends on that progress: a START
+//! of execution, and how far is not qualified. Reads there report this model,
+//! which fetches nothing while frozen, except that DPC_CURRENT and DPC_STATUS
+//! stop while an END waits behind the held transfer, and so do writes whose
+//! outcome depends on that progress: a START
 //! while an END waits behind the held transfer, an incremental END below the held
 //! end, a lower END for the waiting transfer, and an XBUS change. Guest stores
 //! or DMA writes into held command memory (RDRAM, or DMEM under XBUS) are not
 //! checked: they reach the later fetch, which hardware may have made earlier.
-//! DPC_STATUS under such a hold reads FREEZE, the pending bits, CBUF_READY and the
-//! PIPE_BUSY and START_GCLK of the started transfer, with CMD_BUSY, DMA_BUSY and
-//! TMEM_BUSY clear. The pinned ares RDP
+//! Under such a hold DPC_CURRENT reads the first unfetched address and
+//! DPC_STATUS reads FREEZE, the pending bits, CBUF_READY and PIPE_BUSY and
+//! START_GCLK as modeled (set from a transfer's start until SYNC_FULL), with
+//! CMD_BUSY, DMA_BUSY and TMEM_BUSY clear. The pinned ares RDP
 //! (<https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp>)
-//! likewise fetches and executes nothing while frozen and reports DMA_BUSY and
-//! the buffer-busy bit clear. A transient DMA_BUSY during hardware fetch-ahead is
-//! not modeled. Unlike this model, ares sets PIPE_BUSY and START_GCLK only when
+//! likewise fetches nothing while frozen, so its CURRENT stays put and it reports
+//! DMA_BUSY and the buffer-busy bit clear. It agrees only because it models no
+//! fetch-ahead either: hardware may advance CURRENT (nemu64-test's FREEZE TODO
+//! suggests up to 240 bytes) and show DMA_BUSY, CMD_BUSY or CBUF_READY
+//! differently. Unlike this model, ares sets PIPE_BUSY and START_GCLK only when
 //! a frozen transfer is released.
 //! CBUF_READY also reads 1 before any transfer; the pinned
 //! cases show it only from a transfer's start on, so that value is extrapolated
@@ -303,15 +308,16 @@ impl Dpc {
 
     pub(crate) fn read(&self, register: u32, time: GuestTime) -> Option<u32> {
         let cursor = &self.cursor;
-        // FREEZE holds a transfer whose fetch-ahead is not qualified, so
-        // CURRENT is unknown there. STATUS reports the modeled bits, which do
-        // not depend on that progress.
-        let held = self.freeze && cursor.current < cursor.run_end;
+        // FREEZE holds a transfer whose fetch-ahead is not qualified. Reads
+        // report the model, which fetches nothing while frozen, as ares does.
+        // With an END waiting behind the hold, a fetch-ahead could already
+        // have promoted it, so CURRENT and the pending bits are unknown.
+        let unknown = self.freeze && cursor.current < cursor.run_end && cursor.end_pending;
         match register {
             0x00 => Some(cursor.start),
             0x04 => Some(cursor.end),
-            0x08 if !held => Some(cursor.current),
-            0x0c => Some(self.status()),
+            0x08 if !unknown => Some(cursor.current),
+            0x0c if !unknown => Some(self.status()),
             0x10 => Some(counter_elapsed(rcp_counter_clock(time), self.clock_origin)),
             0x14 | 0x1c => Some(0), // Zero-time command execution and TMEM loads.
             0x18 => Some(self.pipe_counter(rcp_counter_clock(time))),
