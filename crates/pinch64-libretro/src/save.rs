@@ -20,11 +20,12 @@
 //! bytes reversed; EEPROM is copied bytewise. Regions the cartridge does not
 //! use are kept as the frontend loaded them, so another core's data survives.
 //!
-//! Controller *n*'s Controller Pak is kept bytewise in the *n*th Pak region.
-//! By default only controller 1 holds one, as in Mupen64Plus-Next; a region
-//! whose controller holds no Controller Pak is kept as loaded. Every cartridge
-//! therefore has save memory, with or without a save board. A new Pak (no file loaded) is all zeros: unformatted, where
-//! Mupen64Plus-Next writes a formatted file system. Pinch64 does not invent
+//! The layout always has four Controller Pak regions, so every cartridge has
+//! save memory, with or without a save board. Controller *n*'s Controller Pak
+//! is kept bytewise in the *n*th region. By default only controller 1 holds
+//! one, as in Mupen64Plus-Next; a region whose controller holds no Controller
+//! Pak is kept as loaded. A new Pak (no file loaded) is all zeros:
+//! unformatted, where Mupen64Plus-Next writes a formatted file system. Pinch64 does not invent
 //! file-system contents; most games offer to initialize such a Pak, and a
 //! file another core formatted keeps its formatted Paks.
 //!

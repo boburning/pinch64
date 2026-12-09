@@ -300,9 +300,9 @@ impl CartridgeSession {
     /// empty and across resets; the accessory answers only through a
     /// connected controller, and reports its insertion on the next status
     /// request, and again after its controller is plugged in or out, which
-    /// also stops a Rumble Pak's motor. Returns `false`,
-    /// changing nothing, for another port or while a halted session's
-    /// machine stopped inside an unfinished tick.
+    /// also stops a Rumble Pak's motor. Returns `false`, changing nothing,
+    /// for another port or while a halted session's machine stopped inside
+    /// an unfinished tick.
     pub fn set_extra_accessory(&mut self, port: usize, accessory: Option<Accessory>) -> bool {
         let accessory = accessory.map(|accessory| match accessory {
             Accessory::ControllerPak(pak) => pinch64_core::Accessory::ControllerPak(pak),
@@ -373,7 +373,11 @@ impl CartridgeSession {
     }
 
     /// Hold `input` on controller port 1, leave ports 2–4 empty, and run to
-    /// the next VI field start.
+    /// the next VI field start. Emptying a port unplugs its controller, so a
+    /// caller that alternates this with
+    /// [`run_field_with_controllers`](Self::run_field_with_controllers) power-cycles
+    /// the Paks of ports 2–4 each time: they report insertion again, and a
+    /// Rumble Pak's motor stops.
     ///
     /// Exceptions the guest handles and RDP submissions are serviced inside the
     /// request; any other stop halts the session.
