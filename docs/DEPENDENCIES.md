@@ -596,8 +596,10 @@ standalone subset Pinch64 compiles.
   RDRAM and with `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`.
 - *State.* Upstream keeps RDP state (other modes, combiner, tiles, scissor,
   colors) inside `CommandProcessor` without a serialization API. Hidden RDRAM
-  is machine state now (see above). TMEM is a readable buffer; `Rdp::tmem`
-  reads it, but nothing writes it back yet. Snapshot restore needs a materialization strategy;
+  is machine state now (see above). The machine also records the latest
+  state commands and the TMEM that `Rdp::tmem` returns at each completion
+  (`Machine::rdp_state`), but nothing writes TMEM or that state back into a
+  renderer yet. Snapshot restore needs a materialization strategy;
   host handles stay outside guest state. Until one exists, a session using
   `RdpOutput::Host` must report any restore as unsupported rather than render
   from an empty renderer.

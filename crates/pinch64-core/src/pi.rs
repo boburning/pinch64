@@ -19,11 +19,85 @@ const UPPER_PI_START: u32 = 0x1fd0_0000;
 const UPPER_PI_END: u32 = 0x8000_0000;
 const SRAM_BANK_STRIDE: usize = 0x40000;
 
-fn sram_range(cart: u32, length: usize, capacity: usize) -> Option<Range<usize>> {
+/// Where the SRAM bytes of a PI request at `cart` fall in committed storage:
+/// request byte `i` is `base + (start + i) % size`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SramSpan {
+    base: usize,
+    start: usize,
+    size: usize,
+    length: usize,
+}
+
+impl SramSpan {
+    /// The storage ranges of the request in order: one, or more where a
+    /// single 32 KiB chip's address wraps to its start.
+    fn segments(self) -> impl Iterator<Item = Range<usize>> {
+        let mut done = 0;
+        std::iter::from_fn(move || {
+            (done < self.length).then(|| {
+                let at = (self.start + done) % self.size;
+                let take = (self.size - at).min(self.length - done);
+                done += take;
+                self.base + at..self.base + at + take
+            })
+        })
+    }
+
+    fn read(self, sram: &[u8], out: &mut [u8]) {
+        let mut done = 0;
+        for range in self.segments() {
+            out[done..done + range.len()].copy_from_slice(&sram[range.clone()]);
+            done += range.len();
+        }
+    }
+
+    fn write(self, sram: &mut [u8], bytes: &[u8]) {
+        let mut done = 0;
+        for range in self.segments() {
+            sram[range.clone()].copy_from_slice(&bytes[done..done + range.len()]);
+            done += range.len();
+        }
+    }
+}
+
+/// The SRAM bytes `length` bytes at `cart` reach, or `None` when the
+/// selected board does not decode all of them.
+///
+/// Following the pinned ares RAM device, the single 32 KiB board answers
+/// throughout Domain 2 Address 2 and an address beyond it selects the aliased
+/// byte. A request whose bytes cross the end of the chip continues at its
+/// start only when `page_shift` (the domain's PGS + 2) is at most 15, so
+/// every crossing is a PI page boundary where ares strobes the aliased
+/// address; longer pages are refused conservatively. Other emulators and
+/// SummerCart64 decode this board differently, and no probe of an original
+/// board is available (see docs/ARCHITECTURE.md). The banked and 128 KiB
+/// boards keep their exact windows. See the pinned ares
+/// [cartridge RAM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp#L20-L40)
+/// and [PI DMA page addressing](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp).
+fn sram_span(cart: u32, length: usize, capacity: usize, page_shift: u32) -> Option<SramSpan> {
     let offset = usize::try_from(cart.checked_sub(SRAM_BASE)?).ok()?;
+    let end = offset.checked_add(length)?;
+    if capacity == SRAM_BYTES {
+        let start = offset % SRAM_BYTES;
+        let wraps = start + length > SRAM_BYTES;
+        if end > (SAVE_WINDOW_END - SRAM_BASE) as usize || wraps && page_shift > 15 {
+            return None;
+        }
+        return Some(SramSpan {
+            base: 0,
+            start,
+            size: SRAM_BYTES,
+            length,
+        });
+    }
     if capacity == LINEAR_SRAM_BYTES {
-        let end = offset.checked_add(length)?;
-        return (end <= capacity).then_some(offset..end);
+        return (end <= capacity).then_some(SramSpan {
+            base: 0,
+            start: offset,
+            size: capacity,
+            length,
+        });
     }
     let bank_start = (offset / SRAM_BANK_STRIDE) * SRAM_BYTES;
     let start_in_bank = offset % SRAM_BANK_STRIDE;
@@ -31,7 +105,18 @@ fn sram_range(cart: u32, length: usize, capacity: usize) -> Option<Range<usize>>
     if end_in_bank > SRAM_BYTES || bank_start + end_in_bank > capacity {
         return None;
     }
-    Some(bank_start + start_in_bank..bank_start + end_in_bank)
+    Some(SramSpan {
+        base: bank_start,
+        start: start_in_bank,
+        size: SRAM_BYTES,
+        length,
+    })
+}
+
+/// A PIO word's SRAM bytes. The PI strobes one address for both of the
+/// word's halfwords, so a word cannot wrap past the chip's end.
+fn sram_word(address: PhysicalAddress, capacity: usize) -> Option<SramSpan> {
+    sram_span(address.0, 4, capacity, u32::MAX)
 }
 
 fn bytes_to_row_end(dram: u32) -> u32 {
@@ -259,7 +344,7 @@ impl Pi {
     }
 
     pub(crate) fn sram_pio_word(address: PhysicalAddress, save: Option<&ParallelSave>) -> bool {
-        matches!(save, Some(ParallelSave::Sram(sram)) if sram_range(address.0, 4, sram.len()).is_some())
+        matches!(save, Some(ParallelSave::Sram(sram)) if sram_word(address, sram.len()).is_some())
     }
 
     pub(crate) fn take_pio_write_latch(
@@ -291,8 +376,9 @@ impl Pi {
                 let Some(ParallelSave::Sram(sram)) = save else {
                     unreachable!("accepted SRAM PIO must have a save board");
                 };
-                let range = sram_range(address.0, 4, sram.len()).expect("validated SRAM PIO word");
-                sram[range].copy_from_slice(&transfer.word.to_be_bytes());
+                sram_word(address, sram.len())
+                    .expect("validated SRAM PIO word")
+                    .write(sram, &transfer.word.to_be_bytes());
             }
             PioTarget::IsViewer(address) => is_viewer
                 .expect("accepted IS-Viewer PIO must have the board")
@@ -311,11 +397,11 @@ impl Pi {
         if !self.dma_idle() || self.pio_write.is_some() {
             return None;
         }
-        let range = sram_range(address.0, 4, sram.len())?;
+        let span = sram_word(address, sram.len())?;
         self.advance_pio_cursor(address);
-        Some(u32::from_be_bytes(
-            sram[range].try_into().expect("checked PI SRAM word"),
-        ))
+        let mut word = [0; 4];
+        span.read(sram, &mut word);
+        Some(u32::from_be_bytes(word))
     }
 
     fn offset(physical: PhysicalAddress) -> Option<u32> {
@@ -421,7 +507,7 @@ impl Pi {
                     (0x08, Some(ParallelSave::Sram(_))) => DmaKind::RdramToSram,
                     (0x08, Some(ParallelSave::Flash(_))) => DmaKind::RdramToFlash,
                     (_, Some(ParallelSave::Sram(sram)))
-                        if sram_range(self.cart, 2, sram.len()).is_some() =>
+                        if sram_span(self.cart, 2, sram.len(), 0).is_some() =>
                     {
                         DmaKind::SramToRdram
                     }
@@ -441,7 +527,13 @@ impl Pi {
                     (
                         DmaKind::SramToRdram | DmaKind::RdramToSram,
                         Some(ParallelSave::Sram(sram)),
-                    ) => sram_range(self.cart, length as usize, sram.len()).is_some(),
+                    ) => sram_span(
+                        self.cart,
+                        length as usize,
+                        sram.len(),
+                        u32::from(self.domains[6]) + 2,
+                    )
+                    .is_some(),
                     (DmaKind::FlashToRdram, Some(ParallelSave::Flash(flash))) => {
                         let page_bytes = 1 << (self.domains[6] + 2);
                         flash.can_read_dma(self.cart, length as usize, page_bytes)
@@ -538,12 +630,13 @@ impl Pi {
                 ram_bytes.copy_from_slice(&bytes[..length]);
             }
             (DmaKind::SramToRdram | DmaKind::RdramToSram, Some(ParallelSave::Sram(sram))) => {
-                let window =
-                    sram_range(self.cart, length, sram.len()).expect("validated PI SRAM range");
+                // Validated for the whole request when it was issued.
+                let span =
+                    sram_span(self.cart, length, sram.len(), 0).expect("validated PI SRAM range");
                 if transfer.kind == DmaKind::SramToRdram {
-                    ram_bytes.copy_from_slice(&sram[window]);
+                    span.read(sram, ram_bytes);
                 } else {
-                    sram[window].copy_from_slice(ram_bytes);
+                    span.write(sram, ram_bytes);
                 }
             }
             (DmaKind::FlashToRdram, Some(ParallelSave::Flash(flash))) => {

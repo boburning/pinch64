@@ -72,6 +72,15 @@ of canonical guest state. Apply file and execution trust boundaries when their
 owning paths are introduced. Existing M2/M3 and M4 packages can advance
 independently wherever their consumed contracts already hold.
 
+**Agent control and testing.** [M2-07](https://github.com/boburning/pinch64/issues/454)
+adds local production-session control, observable completion and reproducible
+failures from runnable slices. The [delivery map](AGENT_TESTING.md) assigns
+virtual-controller extensions, isolated save/relaunch, semantic frontend actions,
+actual output and platform evidence to existing M4/M5 owners. Reuse current
+diagnostics and toolkit facilities. Qualify the packaged path separately; basic
+agent operation does not depend on optional movie/debugger products or a toolkit
+change.
+
 **Initial beta.** Use the existing M4/M5 owners for direct open, understandable
 recovery, controller and keyboard basics, dependable native presentation and
 audio, safe ordinary saves, frontend-owned libretro delivery, a scoped

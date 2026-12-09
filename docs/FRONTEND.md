@@ -75,7 +75,8 @@ not promise a free migration or justify speculative wrapper layers.
 | Prepare and deliver Android | [M4-05 / #12](https://github.com/boburning/pinch64/issues/12), with the existing M1/M3 preparation owners. | Investigate the Qt/Rust Android build and storage/lifecycle boundaries early, before extensive Android UI work. Shared QML remains preferred but unverified until exercised. Build/model checks and optional AVD execution retain their evidence limits; missing device/AVD coverage does not gate qualified PC work. Android release acceptance still requires its own actual path. |
 | Deliver and maintain packages | [M5-05 / #41](https://github.com/boburning/pinch64/issues/41), with M5-04 performance evidence. | Extend the early packaging proof into reproducible artifacts, runtime/plugin deployment, notices, deliberate diagnostics and safe upgrade/recovery. Users do not need the development SDK. Keep dependency updates and relevant integration checks reproducible. |
 
-The [agent-control work / #454](https://github.com/boburning/pinch64/issues/454)
+The [agent-control roadmap](AGENT_TESTING.md) and
+[M2-07 / #454](https://github.com/boburning/pinch64/issues/454)
 owns production session commands, completion, observations and reproducible
 failures. The UI consumes those operations and adds actual interaction evidence;
 it does not introduce another session protocol or private test-only behavior.
