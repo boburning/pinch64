@@ -358,7 +358,8 @@ fn returns(core: PakCore, entry: unsafe extern "C" fn()) -> PakCore {
         // libtest captures `eprintln!`; write to the process's stderr itself.
         let _ = writeln!(
             std::io::stderr(),
-            "the entry point did not return: a lock is held across a callback"
+            "{}: the entry point did not return: a lock is held across a callback",
+            std::thread::current().name().unwrap_or("a test")
         );
         std::process::exit(101);
     }

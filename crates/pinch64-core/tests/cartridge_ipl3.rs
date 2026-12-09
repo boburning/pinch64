@@ -1890,8 +1890,9 @@ fn expansion_pak_needs_a_cold_cartridge_machine() {
 
 #[test]
 fn an_rdp_host_resyncs_everything_until_the_ipl3_maps_rdram_in_order() {
-    // Until IPL3 has mapped every chip in order at stable current, the RDP's
-    // view of RAM is not RAM itself, so an RDP host must take all of it.
+    // Until IPL3 has mapped RDRAM, the RDP's view of RAM is not RAM itself,
+    // so an RDP host must take all of it. (Low current with chips in order is
+    // covered by the `ri.rs` unit test.)
     let mut machine =
         Machine::start_ntsc_6102_ipl3(CartridgeImage::from_bytes(LIBDRAGON.to_vec()).unwrap())
             .unwrap();
