@@ -2599,6 +2599,13 @@ by libdragon's EEPROM reader. See [Joybus command 0x04](https://n64brew.dev/wiki
 [PIF receive timeout](https://n64brew.dev/wiki/PIF-NUS?oldid=5759#Joybus_frame_(controller_and_EEPROM_communication))
 and [the pinned libdragon request](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/joybus/joybus_commands.h#L262-L285).
 
+Real-time clock commands `06` status (one byte sent, three received), `07`
+block read (two sent, nine received) and `08` block write (ten sent, one
+received) reach channel 4 too, because games probe for a clock. No modeled
+board has one, so the PIF sets receive bit 7 and leaves the receive bytes
+in place, as the [pinned ares cartridge Joybus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/joybus.cpp#L54-L83)
+does without a clock. The frame is accepted, and EEPROM state does not change.
+
 An accepted write latches its block and data. It commits 562,500 nominal
 CPU ticks after the initiating read DMA, using the documented 6 ms upper
 bound at 93.75 MHz. EEPROM programming and SI DMA completion are separate
