@@ -7,8 +7,8 @@
 //! libdragon's `vi_ntsc_p` preset (`src/vi.h` at e356bf3f).
 
 use pinch64_core::{
-    Access, CartridgeImageError, ControllerState, ExecutionExit, Ipl3BootError, PhysicalAddress,
-    SoftwareException, VirtualAddress,
+    Access, CartridgeImageError, ControllerState, ExecutionExit, GuestTime, Ipl3BootError, Machine,
+    PhysicalAddress, RunRequest, SoftwareException, VirtualAddress,
 };
 use pinch64_host::{
     Accessory, CARTRIDGE_FIELD_BUDGET, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeLoadError,
@@ -1596,4 +1596,150 @@ fn ports_2_to_4_keep_their_accessories_across_resets() {
         CartridgeField::Field
     );
     assert_eq!(session.extra_rumble(1), Some(false));
+}
+
+/// Timer and VI interrupt counts the idle-loop handler keeps.
+const TIMER_COUNT: u32 = 0xa94;
+const VI_COUNT: u32 = 0xa98;
+
+/// A guest that idles with timer and VI line interrupts enabled. The
+/// handler counts each kind, re-arms Compare and acknowledges the VI.
+/// `delay_slot` is the idle branch's delay-slot word.
+fn interrupting_idle_guest(delay_slot: u32) -> Guest {
+    Guest::default()
+        .video()
+        .tap(|code| code.extend(store(0x0c, 2))) // VI_V_INTR at line 2
+        .handler(&[
+            0x401b_6800,               // mfc0 k1, Cause
+            0x337b_8000,               // andi k1, k1, IP7 (timer)
+            0x1360_0009,               // beqz k1, vi
+            0,                         //
+            0x401b_5800,               // mfc0 k1, Compare
+            0x277b_4000,               // addiu k1, k1, 0x4000
+            0x409b_5800,               // mtc0 k1, Compare
+            0x3c1a_a000,               // lui k0, uncached RDRAM
+            0x8f5b_0000 | TIMER_COUNT, // lw k1, timer count
+            0x277b_0001,               // addiu k1, k1, 1
+            0xaf5b_0000 | TIMER_COUNT, // sw k1, timer count
+            0x4200_0018,               // eret
+            0x3c1a_a440,               // vi: lui k0, VI
+            0xaf40_0010,               // sw zero, VI_CURRENT acknowledges
+            0x3c1a_a000,               // lui k0, uncached RDRAM
+            0x8f5b_0000 | VI_COUNT,    // lw k1, VI count
+            0x277b_0001,               // addiu k1, k1, 1
+            0xaf5b_0000 | VI_COUNT,    // sw k1, VI count
+            0x4200_0018,               // eret
+        ])
+        .tap(|code| {
+            code.push(0x3c08_a430); // lui t0, MI
+            code.extend(store(0x0c, 0x80)); // MI_MASK sets the VI bit
+            code.extend([
+                0x4009_4800, // mfc0 t1, Count
+                0x2529_4000, // addiu t1, t1, 0x4000
+                0x4089_5800, // mtc0 t1, Compare
+                0x3409_8401, // ori t1, zero, IE | IM2 | IM7
+                0x4089_6000, // mtc0 t1, Status
+                0x1000_ffff, // beq zero, zero, self
+                delay_slot,
+            ]);
+        })
+}
+
+#[test]
+fn skipped_idle_loops_match_an_unskippable_equivalent() {
+    // `or zero, zero, zero` behaves as `nop` but is not the idle pattern the
+    // reference skips, so this pair compares skipping against stepping.
+    let mut skipped = interrupting_idle_guest(0).boot();
+    let mut stepped = interrupting_idle_guest(0x0000_0025).boot();
+    for _ in 0..5 {
+        assert_eq!(
+            skipped.run_field(ControllerState::default()),
+            stepped.run_field(ControllerState::default())
+        );
+        let (a, b) = (skipped.machine(), stepped.machine());
+        assert_eq!(a.observe_cpu(), b.observe_cpu());
+        for counter in [TIMER_COUNT, VI_COUNT] {
+            assert_eq!(
+                a.observe_word(PhysicalAddress(counter)),
+                b.observe_word(PhysicalAddress(counter))
+            );
+        }
+    }
+    let counts = [TIMER_COUNT, VI_COUNT]
+        .map(|counter| skipped.machine().observe_word(PhysicalAddress(counter)));
+    // About 24 timer interrupts and one VI interrupt per field.
+    assert!(counts[0] > Some(100) && counts[1] >= Some(4), "{counts:?}");
+    // Most of each field idles, and only the `nop` loop is skipped.
+    assert!(skipped.machine().idle_ticks_skipped() > 5 * 1_000_000);
+    assert_eq!(stepped.machine().idle_ticks_skipped(), 0);
+}
+
+#[test]
+fn skipped_idle_loops_match_the_stepping_ir_engine_at_every_boundary() {
+    // The integer IR engine never skips, so from one snapshot it is a
+    // full-state oracle for the reference's skip. Requests end at short
+    // budgets, events and a stop on the delay slot, and a long chain of
+    // requests crosses timer and VI interrupts.
+    let mut session = interrupting_idle_guest(0).boot();
+    session.run_field(ControllerState::default());
+    let snapshot = session.machine().snapshot();
+    let mut reference = Machine::new(VirtualAddress(0));
+    let mut ir = Machine::new(VirtualAddress(0));
+    reference.restore(&snapshot);
+    ir.restore(&snapshot);
+    let pc = reference.observe_cpu().pc;
+    let request = |budget: u64, stop_at: Option<VirtualAddress>, event_in: Option<u64>| {
+        move |now: u64| RunRequest {
+            instruction_budget: budget,
+            stop_at,
+            event_at: event_in.map(|offset| GuestTime::from_retired(now + offset)),
+        }
+    };
+    let mut requests = Vec::new();
+    for budget in (1..=12).chain([5_000, 70_001, 200_000]) {
+        requests.push(request(budget, None, None));
+    }
+    for offset in (1..=12).chain([4_097, 65_536]) {
+        requests.push(request(u64::MAX, None, Some(offset)));
+    }
+    requests.extend((0..200).map(|_| request(7_777, None, None)));
+    for (index, make) in requests.into_iter().enumerate() {
+        let now = reference.observe_cpu().time.retired();
+        assert_eq!(now, ir.observe_cpu().time.retired(), "request {index}");
+        let skipped = reference.run(make(now));
+        let stepped = ir.run_integer_ir(make(now)).run;
+        assert_eq!(skipped, stepped, "request {index}");
+        assert_eq!(
+            reference.state_digest(),
+            ir.state_digest(),
+            "request {index}"
+        );
+    }
+    assert!(reference.idle_ticks_skipped() > 1_000_000);
+    assert_eq!(ir.idle_ticks_skipped(), 0);
+
+    // A stop on the delay slot ends the request there from either word.
+    // (The skip also refuses a window with a stop on its delay slot. Each
+    // request clears the idle hint, so the delay-slot boundary of the same
+    // request is checked first and that guard stays defensive.)
+    let branch = PhysicalAddress((pc.0 & 0x1fff_ffff) as u32);
+    assert_eq!(snapshot_word(&snapshot, branch), Some(0x1000_ffff));
+    let delay_slot = VirtualAddress(pc.0.wrapping_add(4));
+    for lead in 3..=8 {
+        reference.restore(&snapshot);
+        ir.restore(&snapshot);
+        let bounds = request(lead, None, None)(0);
+        assert_eq!(reference.run(bounds), ir.run_integer_ir(bounds).run);
+        let stop = request(1_000_000, Some(delay_slot), None)(0);
+        let skipped = reference.run(stop);
+        assert_eq!(skipped, ir.run_integer_ir(stop).run, "lead {lead}");
+        assert_eq!(skipped.exit, ExecutionExit::ReachedPc, "lead {lead}");
+        assert_eq!(reference.state_digest(), ir.state_digest(), "lead {lead}");
+    }
+}
+
+fn snapshot_word(snapshot: &pinch64_core::Snapshot, address: PhysicalAddress) -> Option<u32> {
+    let mut machine = Machine::new(VirtualAddress(0));
+    machine.restore(snapshot);
+    machine.observe_word(address)
 }

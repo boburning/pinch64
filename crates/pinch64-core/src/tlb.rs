@@ -120,6 +120,28 @@ impl Tlb {
         self.pending_wired = self.current_wired_write.take();
     }
 
+    /// Equivalent to `ticks` calls of [`Self::advance`].
+    pub(crate) fn advance_by(&mut self, mut ticks: u64) {
+        // Settle a Wired write and any Random value outside its cycle one
+        // tick at a time; both take at most a few dozen ticks.
+        while ticks > 0
+            && (self.pending_wired.is_some()
+                || self.current_wired_write.is_some()
+                || (31u8.wrapping_sub(self.random) & 63) > (31u8.wrapping_sub(self.wired) & 63))
+        {
+            self.advance();
+            ticks -= 1;
+        }
+        if ticks == 0 {
+            return;
+        }
+        // Random now counts down from 31 to Wired and wraps back to 31.
+        let period = u64::from(31u8.wrapping_sub(self.wired) & 63) + 1;
+        let position = u64::from(31u8.wrapping_sub(self.random) & 63);
+        let position = (position + ticks % period) % period;
+        self.random = 31u8.wrapping_sub(position as u8) & 63;
+    }
+
     pub(crate) fn entry_hi(&self) -> u64 {
         self.staging.hi
     }
@@ -270,6 +292,46 @@ impl Tlb {
                     entry.hash(hash);
                 }
                 None => hash.update([0]),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod advance_tests {
+    use super::Tlb;
+
+    #[test]
+    fn advance_by_matches_repeated_advance() {
+        for wired in 0..64u8 {
+            for random in 0..64u8 {
+                for (pending, current) in [
+                    (None, None),
+                    (None, Some(wired ^ 5)),
+                    (Some(wired ^ 9), None),
+                    (Some(wired ^ 9), Some(wired ^ 5)),
+                ] {
+                    let start = Tlb {
+                        random,
+                        wired,
+                        pending_wired: pending,
+                        current_wired_write: current,
+                        ..Tlb::default()
+                    };
+                    for ticks in [0, 1, 2, 3, 31, 32, 33, 64, 65, 97, 200, 1_003] {
+                        let mut stepped = start;
+                        for _ in 0..ticks {
+                            stepped.advance();
+                        }
+                        let mut jumped = start;
+                        jumped.advance_by(ticks);
+                        assert_eq!(
+                            (jumped.random, jumped.wired, jumped.pending_wired),
+                            (stepped.random, stepped.wired, stepped.pending_wired),
+                            "wired {wired} random {random} {pending:?} {current:?} ticks {ticks}"
+                        );
+                    }
+                }
             }
         }
     }
