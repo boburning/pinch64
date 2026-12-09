@@ -2573,22 +2573,22 @@ a session with the same renderer choice (`RestoreError::OtherRenderer`). On
 restore the session replaces the renderer's RDP state with a fresh instance
 and forgets its frame. A fresh renderer holds zero TMEM. Other TMEM is
 written into the renderer's own RDRAM and loaded with one 16-bit Load Block
-of 2048 texels and `dxt` 0, which copies RDRAM to TMEM unchanged. The load
-uses a tile whose Set Tile and size the record holds, and only when the
-record holds a texture image too, so the replay of the recorded state
-commands that follows overwrites every register the upload set. Tiles the
-guest never set keep paraLLEl-RDP's power-on value (16-bit, no clamp flags),
-which no Set Tile can produce. The next submission or field then sends all
+of 2048 texels and `dxt` 0 into tile 0, which copies RDRAM to TMEM
+unchanged. Then the recorded state commands replay in order and overwrite
+every register the upload set. TMEM can only be nonzero after a Set Texture
+Image, so the record holds the texture image. The upload sets tile 0 only
+when the record holds its Set Tile: paraLLEl-RDP's power-on tile (RGBA
+16-bit at TMEM 0, no clamp flags), which no Set Tile can produce, already
+suits the load. Tile 0's size returns to the record's, or to the power-on
+zeros through a Set Tile Size. The next submission or field then sends all
 of RDRAM and hidden RDRAM. Debug builds compare the rebuilt TMEM with the
 record. A rebuild that fails halts the session with the render error. Each
 restore creates a new paraLLEl-RDP instance, with its Vulkan device and
 shaders, so it costs far more than a machine restore; rewind and rollback
-need a cheaper path. Two cases can still differ from an uninterrupted
-session. A load that paraLLEl-RDP treats as a no-op keeps its tile's old size
+need a cheaper path. One case can still differ from an uninterrupted
+session: a load that paraLLEl-RDP treats as a no-op keeps its tile's old size
 there, while the record and so the rebuilt renderer take the load's
-coordinates, as angrylion-rdp-plus does. And a guest that loaded TMEM only
-through tiles it never set leaves no recorded tile for the upload, which then
-uses tile 7 and leaves it, its size and the texture image as it set them. Without a renderer, a guest submission that reaches RDRAM
+coordinates, as angrylion-rdp-plus does. Without a renderer, a guest submission that reaches RDRAM
 halts with the core's unsupported-access exit. `cargo test -p pinch64-host
 --test cartridge`, plus `--features rdp` on a Vulkan device, runs authored
 guests booted through libdragon's compatibility IPL3.

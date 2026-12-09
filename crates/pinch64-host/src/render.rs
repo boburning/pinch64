@@ -142,19 +142,22 @@ impl Renderer {
     /// Replace the RDP state with one rebuilt from the machine's record, for a
     /// restore of the machine it serves, and forget the frame.
     ///
-    /// A fresh renderer holds zero TMEM. Other TMEM arrives through one 16-bit
-    /// Load Block of 2048 texels with `dxt` 0, which copies RDRAM to TMEM
-    /// unchanged, from the renderer's own RDRAM before the next sync replaces
-    /// that with the machine's. The load uses a tile whose Set Tile and size
-    /// the record holds, and only when it holds a texture image too: the
-    /// replay then overwrites every register the upload set. Then the
-    /// recorded state commands replay in order. paraLLEl-RDP's power-on tile
-    /// (16-bit, no clamp flags) is one no Set Tile can produce, so the upload
-    /// must not touch a tile the record leaves at power-on. Without such a
-    /// tile, which needs a guest that loaded TMEM through a tile it never set,
-    /// the upload uses tile 7 and leaves it, its size and the texture image
-    /// as the upload set them. Debug builds compare the rebuilt TMEM with the
-    /// record.
+    /// A fresh renderer holds zero TMEM (`CommandProcessor` clears it). Other
+    /// TMEM arrives through one 16-bit Load Block of 2048 texels with `dxt` 0
+    /// into tile 0, which copies RDRAM to TMEM unchanged, from the renderer's
+    /// own RDRAM before the next sync replaces that with the machine's. Then
+    /// the recorded state commands replay in order and overwrite every
+    /// register the upload set:
+    /// - The texture image. TMEM can only be nonzero after a Set Texture
+    ///   Image, because paraLLEl-RDP refuses loads from its 4-bit power-on
+    ///   image, so the record holds one.
+    /// - Tile 0's settings, which the upload sets only when the record holds
+    ///   them. paraLLEl-RDP's power-on tile (RGBA 16-bit at TMEM 0, no clamp
+    ///   flags) is one no Set Tile produces, but it already suits the upload.
+    /// - Tile 0's size, which the load sets: the record's, or the power-on
+    ///   zeros from a Set Tile Size after the load.
+    ///
+    /// Debug builds compare the rebuilt TMEM with the record.
     pub(crate) fn restore(&mut self, machine: &Machine) -> Result<(), RenderError> {
         let state = machine
             .rdp_state()
@@ -167,21 +170,20 @@ impl Renderer {
                 .map_err(RenderError::Renderer)?
                 .write(0, &state.tmem[..])
                 .expect("TMEM fits in RDRAM");
-            let recorded = |opcode: u32, tile: Option<u32>| {
-                state.commands.iter().any(|[high, low]| {
-                    high >> 24 & 0x3f == opcode && tile.is_none_or(|tile| low >> 24 & 7 == tile)
-                })
+            let recorded = |opcode: u32| {
+                state
+                    .commands
+                    .iter()
+                    .any(|[high, low]| high >> 24 & 0x3f == opcode && low >> 24 & 7 == 0)
             };
-            let tile = (0..8)
-                .find(|&tile| {
-                    recorded(0x3d, None) && recorded(0x35, Some(tile)) && recorded(0x32, Some(tile))
-                })
-                .unwrap_or(7);
-            upload.extend([
-                [0x3d10_0000, 0],          // Set Texture Image: RGBA 16-bit, width 1, at 0
-                [0x3510_0000, tile << 24], // Set Tile: RGBA 16-bit at TMEM 0
-                [0x3300_0000, tile << 24 | 0x007f_f000], // Load Block: texels 0..=2047, dxt 0
-            ]);
+            upload.push([0x3d10_0000, 0]); // Set Texture Image: RGBA 16-bit, width 1, at 0
+            if recorded(0x35) {
+                upload.push([0x3510_0000, 0]); // Set Tile 0: RGBA 16-bit at TMEM 0
+            }
+            upload.push([0x3300_0000, 0x007f_f000]); // Load Block tile 0: texels 0..=2047, dxt 0
+            if !recorded(0x32) {
+                upload.push([0x3200_0000, 0]); // Set Tile Size 0: power-on zeros
+            }
         }
         for command in upload.iter().chain(&state.commands) {
             self.targets.observe(command);
