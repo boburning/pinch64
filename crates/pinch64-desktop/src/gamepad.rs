@@ -347,8 +347,9 @@ mod tests {
 
     #[test]
     fn a_running_motor_renews_and_a_stop_is_sent_once() {
-        assert_eq!(rumble_request(false, true), Some((u16::MAX, RUMBLE_MS)));
-        assert_eq!(rumble_request(true, true), Some((u16::MAX, RUMBLE_MS)));
+        // A nonzero duration makes SDL stop the pad when it is closed.
+        assert_eq!(rumble_request(false, true), Some((u16::MAX, 250)));
+        assert_eq!(rumble_request(true, true), Some((u16::MAX, 250)));
         assert_eq!(rumble_request(true, false), Some((0, 0)));
         assert_eq!(rumble_request(false, false), None);
     }

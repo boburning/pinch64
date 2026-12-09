@@ -237,6 +237,8 @@ fn out_dir(name: &str) -> PathBuf {
 fn desktop(dir: &Path, args: &[&std::ffi::OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
         .env("SDL_VIDEO_DRIVER", "offscreen")
+        // A host's own gamepads stay out of the run.
+        .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
         .env("SDL_AUDIO_DRIVER", "disk")
         .env("SDL_AUDIO_DISK_OUTPUT_FILE", dir.join("disk.raw"))
         .args(["--scale", "1", "--frames", "3", "--no-pacing"])
