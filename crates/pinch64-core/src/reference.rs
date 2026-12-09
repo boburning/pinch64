@@ -460,13 +460,12 @@ impl Machine {
         };
         // Both words must be valid instruction-cache hits at cached kernel
         // addresses whose fetch translation succeeds without side effects,
-        // so fetching them changes no state.
-        if cop0.address_mode() != (OperatingMode::Kernel, false)
-            || cop0.error_level()
-            || !pc.0.is_multiple_of(4)
-        {
+        // so fetching them changes no state. Kernel mode also rules out
+        // reverse endianness, so `memory_lane` leaves the address as is.
+        if cop0.address_mode().0 != OperatingMode::Kernel || !pc.0.is_multiple_of(4) {
             return;
         }
+        debug_assert!(!cop0.reverse_endian());
         let Some(icache) = self.icache.as_ref() else {
             return;
         };
@@ -504,21 +503,24 @@ impl Machine {
         );
     }
 
-    /// The physical address a kernel-mode, 32-bit, ERL-clear fetch at
-    /// `address` reads through the instruction cache, when `access_address`
-    /// would return it without side effects: cached KSEG0, or a valid cached
-    /// TLB mapping in KUSEG, KSSEG or KSEG3. Anything else is `None`.
+    /// The physical address a kernel-mode fetch at `address` reads through
+    /// the instruction cache, when `access_address` would return it without
+    /// side effects: cached KSEG0, or, with 32-bit addressing and ERL clear,
+    /// a valid cached TLB mapping in KUSEG, KSSEG or KSEG3. Anything else is
+    /// `None`.
     fn idle_fetch_physical(cop0: &Cop0, address: VirtualAddress) -> Option<PhysicalAddress> {
-        if address.0 != address.0 as i32 as i64 as u64 {
-            return None;
-        }
+        // `access_address` translates compatibility KSEG0 and KSEG1 first.
         if address.is_kseg0() {
             return cop0
                 .cached_kseg0()
                 .then(|| address.direct_physical(true))
                 .flatten();
         }
-        if address.kseg1_physical().is_some() {
+        if address.kseg1_physical().is_some()
+            || cop0.address_mode().1
+            || cop0.error_level()
+            || address.0 != address.0 as i32 as i64 as u64
+        {
             return None;
         }
         match cop0.tlb.translate(address, Access::Fetch) {
