@@ -893,6 +893,21 @@ The library could not identify the pinned libdragon bootcode, and the
 header checksum requires the payload through offset `0x100fff`.
 The six-byte IPL2 check serves a different boot step over the IPL3 area.
 
+### IPL2 IMEM residue (owner-approved firmware exception)
+
+The cold IPL3 handoff writes eight 32-bit words to SP IMEM `0x04001000`
+(32 bytes). They are the first eight instructions of the PIF ROM's IPL2,
+which IPL1 copies to IMEM and which stay there when IPL2 enters IPL3. The
+CIC-6105/7105 IPL3 XORs them into its RSP stage as a decryption key, so
+without them all 19 owned 6105/7105 images run still-encrypted RSP code.
+They are firmware bytes, an exception to the rule above. Rob approved
+embedding them on December 9, 2026 (#27), as the smallest functional key
+other emulators also ship. Source: `IPL2_IMEM_RESIDUE` is copied from
+[mupen64plus bootrom_hle.c](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/bootrom_hle.c)
+at `eb403312affbf1e17ad3338367e9a998b2dc90a0` (GPL-2.0-or-later,
+"required by CIC x105"). No other PIF ROM bytes are included, and
+Pinch64 still needs no firmware file.
+
 ### RSP upstream reuse evaluation
 
 Use the paraLLEl-RSP runner and selected vector helpers as external

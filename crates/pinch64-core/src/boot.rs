@@ -9,6 +9,23 @@ const IPL3_ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_a400_0040);
 const IPL3_DMEM_START: u32 = 0x0400_0040;
 const IPL3_ROM_START: usize = 0x40;
 const IPL3_ROM_END: usize = 0x1000;
+const IMEM_START: u32 = 0x0400_1000;
+/// The first eight IPL2 instructions, which IPL1 copied to SP IMEM and which
+/// stay there when IPL2 enters IPL3. The X105 IPL3 uses them as the key that
+/// decrypts its RSP stage. Firmware bytes, embedded with the owner's approval
+/// and provenance in docs/DEPENDENCIES.md; copied from mupen64plus
+/// `src/device/pif/bootrom_hle.c` at eb403312affbf1e17ad3338367e9a998b2dc90a0
+/// (GPL-2.0-or-later).
+const IPL2_IMEM_RESIDUE: [u32; 8] = [
+    0x3c0d_bfc0,
+    0x8da8_07fc,
+    0x25ad_07c0,
+    0x3108_0080,
+    0x5500_fffc,
+    0x3c0d_bfc0,
+    0x8da8_0024,
+    0x3c0b_b000,
+];
 
 /// Retail cartridge CIC families that the cold IPL2 handoff authenticates.
 ///
@@ -295,6 +312,10 @@ impl Machine {
         {
             let address = PhysicalAddress(IPL3_DMEM_START + index as u32 * 4);
             assert!(rsp.write_local_word(address, u32::from_be_bytes(*word)));
+        }
+        for (index, &word) in IPL2_IMEM_RESIDUE.iter().enumerate() {
+            let address = PhysicalAddress(IMEM_START + index as u32 * 4);
+            assert!(rsp.write_local_word(address, word));
         }
         rsp.enable_cpu_clock();
 
@@ -1526,7 +1547,9 @@ mod tests {
             (0x0400_003c, 0),
             (0x0400_0040, 0x3044_d236),
             (0x0400_0ffc, 0x6560_86b9),
-            (0x0400_1000, 0),
+            (0x0400_1000, 0x3c0d_bfc0), // IPL2 residue
+            (0x0400_101c, 0x3c0b_b000),
+            (0x0400_1020, 0),
         ] {
             assert_eq!(rsp.read_local_word(PhysicalAddress(address)), Some(word));
         }
@@ -1648,6 +1671,31 @@ mod tests {
                         "{cic:?} r{register}"
                     );
                 }
+                // IPL2's first instructions remain in IMEM (mupen64plus
+                // bootrom_hle.c at eb40331). The X105 IPL3 key loop stops at
+                // the first word with zero low 12 bits, the eighth.
+                let rsp = machine.rsp.as_ref().unwrap();
+                let residue: Vec<u32> = (0..9)
+                    .map(|index| {
+                        rsp.read_local_word(PhysicalAddress(0x0400_1000 + 4 * index))
+                            .unwrap()
+                    })
+                    .collect();
+                assert_eq!(
+                    residue,
+                    [
+                        0x3c0d_bfc0, // lui t5, $bfc0
+                        0x8da8_07fc, // lw t0, $7fc(t5)
+                        0x25ad_07c0, // addiu t5, t5, $7c0
+                        0x3108_0080, // andi t0, t0, $80
+                        0x5500_fffc, // bnezl t0, -4
+                        0x3c0d_bfc0, // lui t5, $bfc0
+                        0x8da8_0024, // lw t0, $24(t5)
+                        0x3c0b_b000, // lui t3, $b000
+                        0,
+                    ]
+                );
+                assert_eq!(residue.iter().position(|word| word & 0xfff == 0), Some(7));
                 let mut restored = Machine::new(VirtualAddress(0));
                 restored.restore(&machine.snapshot());
                 assert_eq!(restored.state_digest(), machine.state_digest());
