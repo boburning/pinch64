@@ -329,12 +329,12 @@ impl Renderer {
         for range in &targets {
             let values = hidden_range(range);
             let masked = &self.hidden_masked[values.clone()];
-            if self.hidden_scratch[values] != *masked {
+            if self.hidden_scratch[values.clone()] != *masked {
                 // Completions are not reported as written, so the next sync
                 // would not replace a wider value: replace it now, before the
                 // machine completes, so a failure leaves the submission pending.
                 self.rdp
-                    .write_hidden_rdram(hidden_range(range).start, masked)
+                    .write_hidden_rdram(values.start, masked)
                     .map_err(RenderError::Renderer)?;
             }
         }
@@ -616,7 +616,9 @@ mod tests {
             commands.push(&draw);
             assert_eq!(targets(&commands).len(), 2, "opcode {opcode:#x}");
         }
-        for opcode in (0..0x40).filter(|opcode| !matches!(opcode, 0x08..=0x0f | 0x24 | 0x25 | 0x36))
+        // Every other command byte, with or without the ignored top bits.
+        for opcode in
+            (0..0x100).filter(|opcode| !matches!(opcode & 0x3f, 0x08..=0x0f | 0x24 | 0x25 | 0x36))
         {
             let other = [opcode << 24, 0, 0, 0];
             let mut commands = setup.to_vec();

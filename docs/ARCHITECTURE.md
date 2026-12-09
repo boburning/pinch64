@@ -1939,10 +1939,10 @@ is not the identity at this call or the previous one (other chip decoding, or
 a device below stable current, whose reads change over time). RDP completions
 are not recorded, since their host made them. The record is host
 bookkeeping, not guest state: snapshots and digests leave it out, and it never
-changes guest behavior. Taking the record clears it, so one host owns it. The core writer tests
-(`tests/hidden_rdram_writes.rs`) check each writer's record, and debug builds
-of the session renderer check after each update that the renderer holds
-exactly the machine's RDRAM and hidden RDRAM.
+changes guest behavior. Taking the record clears it, so one host owns it. The
+core writer tests (`tests/hidden_rdram_writes.rs`) check each writer's record,
+and debug builds of the session renderer check after each update that the
+renderer holds exactly the machine's RDRAM and hidden RDRAM.
 
 Other RDRAM writes set the ninth bits from the written data, following ares
 `n64/rdram/hidden.hpp`. A transfer whose byte mask covers both bytes of a
@@ -2146,8 +2146,8 @@ no Controller Pak for a Rumble Pak and appends `JRMB`, a zero byte, the
 insertion latch and the motor after any `JORI` fields, so states without a
 Rumble Pak keep their encoding. A restore brings back the motor state; a reset
 starts it stopped. Host vibration belongs to the adapters, which stop it at
-reset, unload, deinit and a guest halt. The libretro core drives it (its README); the desktop does
-not yet.
+reset, unload, deinit and a guest halt. The libretro core drives it (its
+README); the desktop does not yet.
 See [libreultra motor.c](https://github.com/n64decomp/libreultra/blob/1aca5c13ca041cef86f8dc194b727361dad9c09b/src/io/motor.c)
 and libdragon `src/joybus/joypad_accessory.c`.
 See [N64brew Joybus rev. 5942](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942),
