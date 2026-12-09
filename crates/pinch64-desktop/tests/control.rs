@@ -800,6 +800,7 @@ fn steps_and_observations_report_guest_and_host_audio() {
     // SDL's disk driver lists one playback device at startup.
     assert_eq!(host["playback_devices"], 1, "{audio}");
     assert_eq!(host["devices_removed"], 0, "{audio}");
+    assert_eq!(host["outputs_lost"], 0, "{audio}");
     desktop.quit(&mut client);
 }
 

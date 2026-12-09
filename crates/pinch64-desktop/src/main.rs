@@ -606,15 +606,19 @@ fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// [`Sound::TARGET_QUEUE`] of output, which absorbs drift between guest-time
 /// pacing and the device clock without accumulating latency.
 ///
-/// The stream is opened on SDL's default playback device. When that device
-/// is removed or the default changes, SDL itself moves the stream to the new
-/// default, or to a silent stand-in that keeps consuming output in real time
-/// until a device returns; the queue measurement and underrun count cover
-/// the transition. Only an output that could not open at all is retried here,
-/// when a playback device appears.
+/// The stream is opened on SDL's default playback device. When the backend
+/// reports a new default, SDL moves the stream there. When the default device
+/// is removed, SDL holds the stream on a silent stand-in that consumes output
+/// in real time until the backend reports a new default; while it does, the
+/// counters here look like normal playback. If SDL cannot move the stream, it
+/// reports the stream's own device removed, and the desktop reopens it at the
+/// next guest PCM. An output that could not open at all is retried when a
+/// playback device appears; a failed retry is not reported again.
 struct Sound {
     /// The output stream, or `None` inside if the host could not open one.
     stream: Option<Option<AudioStreamOwner>>,
+    /// SDL's id for the stream's logical device, as its device events carry it.
+    device: Option<u32>,
     dump: Option<std::io::BufWriter<std::fs::File>>,
     reported: bool,
     resampler: host::Resampler,
@@ -688,11 +692,20 @@ struct SoundStats {
     silence_frames: u64,
     /// Writes to the stream that SDL refused; their output was lost.
     failed_writes: u64,
-    /// Playback devices present, from SDL's added and removed events. SDL
-    /// reports each device present at startup as added.
+    /// Playback devices SDL lists, from its added and removed events as of
+    /// the last event pump. SDL reports each device present at startup as
+    /// added; a driver without enumeration lists one default device.
     playback_devices: u32,
     /// Playback devices SDL reported removed, such as an unplugged headset.
     devices_removed: u64,
+    /// Times SDL removed the output's own device, so it was reopened.
+    outputs_lost: u64,
+}
+
+/// Whether an SDL audio device id names a physical device rather than a
+/// logical one an application opened: SDL sets bit 1 for physical devices.
+fn is_physical_device(id: u32) -> bool {
+    id & 2 != 0
 }
 
 /// The SDL queue in output frames, or `None` if SDL cannot say. A queue too
@@ -708,6 +721,7 @@ impl Default for Sound {
     fn default() -> Self {
         Self {
             stream: None,
+            device: None,
             dump: None,
             reported: false,
             resampler: host::Resampler::new(host::OUTPUT_RATE),
@@ -781,6 +795,10 @@ impl Sound {
                     }
                 })
                 .ok();
+            self.device = stream
+                .as_ref()
+                .and_then(|stream| stream.device_id())
+                .map(|id| id.id().0);
             self.stream = Some(stream);
         }
         let Some(Some(stream)) = &self.stream else {
@@ -822,26 +840,47 @@ impl Sound {
     }
 
     /// Note a playback device appearing or disappearing. An output that could
-    /// not open is retried at the next PCM once a device appears; an open one
-    /// follows the default device inside SDL.
+    /// not open is retried at the next PCM once a device appears. An open
+    /// output normally follows the default device inside SDL; if SDL instead
+    /// reports the output's own device removed, it is left behind on a device
+    /// that plays nothing, so it is closed and reopened at the next PCM.
     fn event(&mut self, event: &Event) {
         match *event {
             Event::AudioDeviceAdded {
-                iscapture: false, ..
-            } => {
+                iscapture: false,
+                which,
+                ..
+            } if is_physical_device(which) => {
                 self.stats.playback_devices = self.stats.playback_devices.saturating_add(1);
                 if matches!(self.stream, Some(None)) {
                     self.stream = None;
                 }
             }
             Event::AudioDeviceRemoved {
-                iscapture: false, ..
+                iscapture: false,
+                which,
+                ..
             } => {
-                self.stats.playback_devices = self.stats.playback_devices.saturating_sub(1);
-                self.stats.devices_removed += 1;
+                if is_physical_device(which) {
+                    self.stats.playback_devices = self.stats.playback_devices.saturating_sub(1);
+                    self.stats.devices_removed += 1;
+                } else if self.stream.is_some() && self.device == Some(which) {
+                    self.lost();
+                }
             }
             _ => {}
         }
+    }
+
+    /// SDL removed the output's own device: drop the stream and its queue,
+    /// so the next PCM opens the default device afresh.
+    fn lost(&mut self) {
+        self.stream = None;
+        self.device = None;
+        self.resampler.reset();
+        self.started = false;
+        self.stats.outputs_lost += 1;
+        eprintln!("audio output device removed; reopening at the next guest audio");
     }
 
     /// Drop queued output, so a reset or restore does not play the old timeline.
@@ -873,6 +912,7 @@ impl Sound {
             failed_writes: self.stats.failed_writes,
             playback_devices: self.stats.playback_devices,
             devices_removed: self.stats.devices_removed,
+            outputs_lost: self.stats.outputs_lost,
         }
     }
 
@@ -998,20 +1038,54 @@ mod tests {
         );
     }
 
+    /// A physical playback device id, as SDL assigns them: bit 0 playback,
+    /// bit 1 physical.
+    const PHYSICAL: u32 = (5 << 2) | 3;
+    /// A logical playback device id, such as the desktop's own stream.
+    const LOGICAL: u32 = (6 << 2) | 1;
+
     fn device(added: bool, iscapture: bool) -> Event {
+        device_id(added, iscapture, PHYSICAL)
+    }
+
+    fn device_id(added: bool, iscapture: bool, which: u32) -> Event {
         if added {
             Event::AudioDeviceAdded {
                 timestamp: 0,
-                which: 1,
+                which,
                 iscapture,
             }
         } else {
             Event::AudioDeviceRemoved {
                 timestamp: 0,
-                which: 1,
+                which,
                 iscapture,
             }
         }
+    }
+
+    #[test]
+    fn a_removed_output_device_is_dropped_and_reopened() {
+        let mut sound = Sound {
+            stream: Some(None),
+            device: Some(LOGICAL),
+            started: true,
+            ..Sound::default()
+        };
+        // Another application's logical device is no concern of ours.
+        sound.event(&device_id(false, false, LOGICAL + 4));
+        assert!(sound.stream.is_some());
+        assert_eq!(sound.stats.devices_removed, 0);
+        sound.event(&device_id(false, false, LOGICAL));
+        assert!(
+            sound.stream.is_none(),
+            "the next PCM opens the default device"
+        );
+        assert_eq!(sound.device, None);
+        assert!(!sound.started, "the reopened queue starts from silence");
+        assert_eq!(sound.stats.outputs_lost, 1);
+        assert_eq!(sound.stats.devices_removed, 0, "not a physical device");
+        assert_eq!(sound.stats.playback_devices, 0);
     }
 
     #[test]
