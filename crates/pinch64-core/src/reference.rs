@@ -1631,7 +1631,9 @@ impl Machine {
             layout.copy_read(&self.ram, range, &mut bytes);
             return Ok(u32::from_be_bytes(bytes));
         }
-        self.reschedule_devices();
+        // Register reads borrow SI, AI, VI and PI immutably, so they cannot
+        // move the device deadline. The RI and RSP changes on these paths do
+        // not feed `next_device_deadline`.
         if access == Access::Load
             && layout.unanswered(physical, 4)
             && !self.mi_repeat_active()
@@ -1936,8 +1938,17 @@ impl Machine {
         Ok(u64::from_be_bytes(self.read_data(address)?))
     }
 
+    /// PI changes only on a read that this answers. Those changes do not feed
+    /// `Pi::next_due` today; rescheduling them is defensive.
     fn read_pi_open_bus(&mut self, physical: PhysicalAddress) -> Option<u32> {
-        self.reschedule_devices();
+        let word = self.read_pi_open_bus_unscheduled(physical);
+        if word.is_some() {
+            self.reschedule_devices();
+        }
+        word
+    }
+
+    fn read_pi_open_bus_unscheduled(&mut self, physical: PhysicalAddress) -> Option<u32> {
         let pi = self.pi.as_mut().filter(|pi| pi.dma_idle())?;
         let existing_window = Pi::open_bus_window_end(physical.0, self.cartridge_save.is_some());
         if existing_window.is_none()
@@ -1963,8 +1974,17 @@ impl Machine {
         self.write_data::<8>(address, value)
     }
 
+    /// PI changes only on a read that this answers. Those changes do not feed
+    /// `Pi::next_due` today; rescheduling them is defensive.
     fn read_cartridge_data_word(&mut self, address: PhysicalAddress) -> Option<u32> {
-        self.reschedule_devices();
+        let word = self.read_cartridge_data_word_unscheduled(address);
+        if word.is_some() {
+            self.reschedule_devices();
+        }
+        word
+    }
+
+    fn read_cartridge_data_word_unscheduled(&mut self, address: PhysicalAddress) -> Option<u32> {
         if let Some(word) = self.pi.as_mut().and_then(|pi| {
             pi.take_pio_write_latch(
                 address,
