@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Flat 1-cycle triangles (Fill Triangle, 0x08) rasterized by paraLLEl-RDP on a
-//! real Vulkan device.
+//! 1-cycle triangles (Fill Triangle 0x08 and Shade Triangle 0x0C) rasterized
+//! by paraLLEl-RDP on a real Vulkan device.
 //!
 //! The command layout comes from N64brew "Reality Display Processor/Commands"
 //! revision 5947 (see `common`): bit 55 `lft` (set when the major edge H is on
@@ -18,8 +18,8 @@
 //! Which pixels along an edge a triangle writes depends on subpixel coverage,
 //! which these fixtures do not model. So they assert only pixels whose square,
 //! grown by one pixel on every side, lies wholly inside or wholly outside the
-//! triangle's geometry: inside pixels take the primitive color and outside
-//! pixels keep the background.
+//! triangle's geometry: inside pixels take the primitive color or follow the
+//! shade plane, and outside pixels keep the background.
 
 mod common;
 
@@ -75,8 +75,10 @@ impl Triangle {
         (major.min(minor), major.max(minor))
     }
 
-    /// Fill Triangle (0x08) with tile 0 and level 0.
-    fn command(&self) -> [u32; 8] {
+    /// The edge words of a triangle command: `opcode` 0x08 (Fill Triangle)
+    /// or another triangle opcode whose coefficients follow, with tile 0 and
+    /// level 0.
+    fn command(&self, opcode: u32) -> [u32; 8] {
         fn y(value: i32) -> u32 {
             (value << 2) as u32 & 0x3fff
         }
@@ -93,7 +95,7 @@ impl Triangle {
         let (top, middle, bottom) = (self.top, self.middle, self.bottom);
         let lft = u32::from(self.left_major()) << 23;
         [
-            0x0800_0000 | lft | y(bottom.y),
+            opcode << 24 | lft | y(bottom.y),
             y(middle.y) << 16 | y(top.y),
             x(middle.x),
             step(middle, bottom),
@@ -143,9 +145,15 @@ impl Triangle {
     }
 }
 
-/// Fills the color image with `background`, draws `triangle` in the 1-cycle
-/// primitive color `rgba`, and checks every pixel it can classify.
-fn assert_triangle(triangle: &Triangle, rgba: u32, inside: u16) {
+/// Fills the color image with a background, sends `setup`, draws `command`,
+/// and checks every pixel `triangle` can classify: outside pixels keep the
+/// background, and `inside` checks each inside pixel.
+fn check_triangle(
+    triangle: &Triangle,
+    setup: &[[u32; 2]],
+    command: &[u32],
+    mut inside: impl FnMut(u32, u32, u16),
+) {
     let mut rdp = renderer();
     let background = rgb5(1, 2, 3) | 1;
     let bytes: Vec<u8> = std::iter::repeat_n(background.to_be_bytes(), (WIDTH * HEIGHT) as usize)
@@ -157,12 +165,11 @@ fn assert_triangle(triangle: &Triangle, rgba: u32, inside: u16) {
         &[
             set_color_image(FORMAT_RGBA, SIZE_16, WIDTH, FB),
             set_scissor(0, 0, px(WIDTH), px(HEIGHT)),
-            combine_primitive(),
             one_cycle(0),
-            set_primitive_color(rgba),
         ],
     );
-    submit_words(&mut rdp, &[&triangle.command()]);
+    submit(&mut rdp, setup);
+    submit_words(&mut rdp, &[command]);
     submit(&mut rdp, &[sync_full()]);
 
     let (mut inner, mut outer) = (0, 0);
@@ -174,7 +181,7 @@ fn assert_triangle(triangle: &Triangle, rgba: u32, inside: u16) {
             let pixel = pixel16(&mut rdp, FB, WIDTH, x, y) & !1;
             if covered {
                 inner += 1;
-                assert_eq!(pixel, inside, "inside ({x}, {y})");
+                inside(x, y, pixel);
             } else {
                 outer += 1;
                 assert_eq!(pixel, background & !1, "outside ({x}, {y})");
@@ -186,6 +193,17 @@ fn assert_triangle(triangle: &Triangle, rgba: u32, inside: u16) {
     assert!(
         inner >= 60 && outer >= 500,
         "{inner} inside, {outer} outside"
+    );
+}
+
+/// Draws `triangle` in the 1-cycle primitive color `rgba` and checks that
+/// every inside pixel is `inside`.
+fn assert_triangle(triangle: &Triangle, rgba: u32, inside: u16) {
+    check_triangle(
+        triangle,
+        &[combine_primitive(), set_primitive_color(rgba)],
+        &triangle.command(0x08),
+        |x, y, pixel| assert_eq!(pixel, inside, "inside ({x}, {y})"),
     );
 }
 
@@ -230,7 +248,7 @@ fn a_triangle_with_three_slanted_edges_fills_between_them() {
 
 /// A flat bottom (YM equal to YL, so L has no height) and the major edge on
 /// the right: full-width rows just above the bottom edge catch a triangle
-/// that stops scanlines early.
+/// that stops two or more scanlines early.
 #[test]
 fn a_flat_bottomed_triangle_fills_down_to_its_bottom_edge() {
     let triangle = Triangle {
@@ -240,4 +258,131 @@ fn a_flat_bottomed_triangle_fills_down_to_its_bottom_edge() {
     };
     assert!(!triangle.left_major());
     assert_triangle(&triangle, 0x4787_c7ff, rgb5(8, 16, 24));
+}
+
+/// Gouraud shade: each of R, G, B and A as a value at the triangle's top
+/// vertex and its change per pixel in X and per scanline in Y, in 8-bit color
+/// units.
+struct Shade {
+    top: [f64; 4],
+    per_x: [f64; 4],
+    per_y: [f64; 4],
+}
+
+impl Shade {
+    /// The shade at (`x`, `y`) from the plane through the top vertex.
+    fn at(&self, triangle: &Triangle, x: f64, y: f64) -> [f64; 4] {
+        let (dx, dy) = (x - f64::from(triangle.top.x), y - f64::from(triangle.top.y));
+        std::array::from_fn(|c| self.top[c] + self.per_x[c] * dx + self.per_y[c] * dy)
+    }
+
+    /// The shade coefficients that follow the edges of Shade Triangle (0x0C):
+    /// R, G, B, A, then their DxDx, DxDe and DxDy, each as signed 15.16 split
+    /// into integer and fraction halfword groups. DxDe is the change along
+    /// the major edge per scanline, DxDy plus DxDx times the edge's step.
+    fn coefficients(&self, triangle: &Triangle) -> [u32; 16] {
+        let step = f64::from(triangle.bottom.x - triangle.top.x)
+            / f64::from(triangle.bottom.y - triangle.top.y);
+        let per_edge: [f64; 4] = std::array::from_fn(|c| self.per_y[c] + self.per_x[c] * step);
+        let fixed = |values: [f64; 4]| values.map(|value| (value * 65536.0) as i32 as u32);
+        let (value, per_x, per_edge, per_y) = (
+            fixed(self.top),
+            fixed(self.per_x),
+            fixed(per_edge),
+            fixed(self.per_y),
+        );
+        let integer = |v: [u32; 4]| {
+            [
+                v[0] & 0xffff_0000 | v[1] >> 16,
+                v[2] & 0xffff_0000 | v[3] >> 16,
+            ]
+        };
+        let fraction = |v: [u32; 4]| [v[0] << 16 | v[1] & 0xffff, v[2] << 16 | v[3] & 0xffff];
+        let mut words = [0; 16];
+        for (i, pair) in [
+            integer(value),
+            integer(per_x),
+            fraction(value),
+            fraction(per_x),
+            integer(per_edge),
+            integer(per_y),
+            fraction(per_edge),
+            fraction(per_y),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            words[i * 2..i * 2 + 2].copy_from_slice(&pair);
+        }
+        words
+    }
+}
+
+/// Draws `triangle` as Shade Triangle (0x0C) with the 1-cycle combiner on
+/// SHADE, and checks every inside pixel's channels against the shade plane.
+///
+/// Where in a pixel the rasterizer samples shade is not documented, so each
+/// channel may differ from the plane at the pixel's center by what the plane
+/// changes over one pixel in X and one scanline in Y, plus one for rounding,
+/// before RGBA 5/5/5/1 truncation. Within that slack the fixtures do not
+/// tell DxDy from DxDe: angrylion-rdp-plus walks color down the major edge
+/// with DxDe and uses DxDy only for subscanline and partial-coverage
+/// corrections.
+fn assert_shaded_triangle(triangle: &Triangle, shade: &Shade) {
+    let mut command = triangle.command(0x0c).to_vec();
+    command.extend(shade.coefficients(triangle));
+    let mut sampled = 0;
+    check_triangle(triangle, &[combine_d(4)], &command, |x, y, pixel| {
+        let center = shade.at(triangle, f64::from(x) + 0.5, f64::from(y) + 0.5);
+        let channels = [pixel >> 11, pixel >> 6 & 31, pixel >> 1 & 31];
+        for c in 0..3 {
+            let slack = shade.per_x[c].abs() + shade.per_y[c].abs() + 1.0;
+            let low = ((center[c] - slack).max(0.0) / 8.0).floor() as u16;
+            let high = ((center[c] + slack).min(255.0) / 8.0).floor() as u16;
+            assert!(
+                (low..=high).contains(&channels[c]),
+                "({x}, {y}) channel {c}: {} not in {low}..={high} (plane {:.1})",
+                channels[c],
+                center[c]
+            );
+        }
+        sampled += 1;
+    });
+    assert!(sampled > 0);
+}
+
+/// Red rises by 8 per pixel to the right and green by 8 per scanline down,
+/// from a left-major triangle with a vertical major edge, so DxDe equals DxDy.
+#[test]
+fn a_shaded_triangle_follows_its_shade_plane_in_x_and_y() {
+    let triangle = Triangle {
+        top: Vertex { x: 8, y: 4 },
+        middle: Vertex { x: 24, y: 12 },
+        bottom: Vertex { x: 8, y: 28 },
+    };
+    let shade = Shade {
+        top: [4.0, 4.0, 131.0, 255.0],
+        per_x: [8.0, 0.0, 0.0, 0.0],
+        per_y: [0.0, 8.0, 0.0, 0.0],
+    };
+    assert_shaded_triangle(&triangle, &shade);
+}
+
+/// A slanted major edge, so DxDe differs from DxDy, and a gradient that
+/// falls in X: blue drops by 6 per pixel and 2.5 per scanline (a negative
+/// fraction), while red and
+/// green rise along Y.
+#[test]
+fn a_shaded_triangle_walks_its_slanted_major_edge_with_dxde() {
+    let triangle = Triangle {
+        top: Vertex { x: 12, y: 2 },
+        middle: Vertex { x: 29, y: 22 },
+        bottom: Vertex { x: 3, y: 30 },
+    };
+    let shade = Shade {
+        top: [20.0, 4.0, 200.0, 255.0],
+        per_x: [0.0, 2.0, -6.0, 0.0],
+        per_y: [6.0, 5.0, -2.5, 0.0],
+    };
+    assert_shaded_triangle(&triangle, &shade);
 }

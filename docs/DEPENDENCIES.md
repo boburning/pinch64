@@ -639,19 +639,23 @@ standalone subset Pinch64 compiles.
   under fog `8k + 7` came out one 5-bit step brighter (unasserted), while
   memory of 3 stays below a step and still catches a B of one. Equal depths,
   coverage bits and stored Z values are not asserted.
-- *Flat triangles* (`triangle.rs`). Fill Triangle (0x08) in 1-cycle mode with
-  a primitive-color combiner: left-major and right-major triangles with
+- *Triangles* (`triangle.rs`). Fill Triangle (0x08) in 1-cycle mode with a
+  primitive-color combiner: left-major and right-major triangles with
   vertical major edges, one with three slanted edges, and one with a flat
-  bottom. Expectations come
-  from the vertices alone; only pixels at least one pixel clear of every edge
-  are asserted, inside and outside, because edge pixels depend on subpixel
-  coverage. Shaded, textured and Z triangles, edge inclusion and coverage
-  values are not asserted.
+  bottom. Expectations come from the vertices alone; only pixels at least one
+  pixel clear of every edge are asserted, inside and outside, because edge
+  pixels depend on subpixel coverage. Shade Triangle (0x0C) with a SHADE
+  combiner follows a shade plane given at the top vertex, with a vertical and
+  a slanted major edge, so DxDe is checked. Each channel may differ from the
+  plane at the pixel center by one pixel's change in X and Y plus one, since
+  the sampling point is undocumented; within that slack DxDy is not told from
+  DxDe. Textured and Z triangles, edge inclusion, coverage values and shade
+  alpha are not asserted.
 - *Not yet covered.* Load TLUT, other texel formats and sizes, 1/2-cycle
-  texturing and filtering, partial blends, triangle edges and attributes,
-  coverage, stored Z values, hidden-RDRAM contents, VI filters, interlace,
-  upscaling and per-scanline registers. Load Block has one fixture: a 16-bit
-  load with `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
+  texturing and filtering, partial blends, triangle edges, texture and Z
+  attributes, coverage, stored Z values, hidden-RDRAM contents, VI filters,
+  interlace, upscaling and per-scanline registers. Load Block has one fixture:
+  a 16-bit load with `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
 
 ## Planned adoption
 
