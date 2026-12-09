@@ -1597,3 +1597,76 @@ fn ports_2_to_4_keep_their_accessories_across_resets() {
     );
     assert_eq!(session.extra_rumble(1), Some(false));
 }
+
+/// Timer and VI interrupt counts the idle-loop handler keeps.
+const TIMER_COUNT: u32 = 0xa94;
+const VI_COUNT: u32 = 0xa98;
+
+/// A guest that idles with timer and VI line interrupts enabled. The
+/// handler counts each kind, re-arms Compare and acknowledges the VI.
+/// `delay_slot` is the idle branch's delay-slot word.
+fn interrupting_idle_guest(delay_slot: u32) -> Guest {
+    Guest::default()
+        .video()
+        .tap(|code| code.extend(store(0x0c, 2))) // VI_V_INTR at line 2
+        .handler(&[
+            0x401b_6800,               // mfc0 k1, Cause
+            0x337b_8000,               // andi k1, k1, IP7 (timer)
+            0x1360_0009,               // beqz k1, vi
+            0,                         //
+            0x401b_5800,               // mfc0 k1, Compare
+            0x277b_4000,               // addiu k1, k1, 0x4000
+            0x409b_5800,               // mtc0 k1, Compare
+            0x3c1a_a000,               // lui k0, uncached RDRAM
+            0x8f5b_0000 | TIMER_COUNT, // lw k1, timer count
+            0x277b_0001,               // addiu k1, k1, 1
+            0xaf5b_0000 | TIMER_COUNT, // sw k1, timer count
+            0x4200_0018,               // eret
+            0x3c1a_a440,               // vi: lui k0, VI
+            0xaf40_0010,               // sw zero, VI_CURRENT acknowledges
+            0x3c1a_a000,               // lui k0, uncached RDRAM
+            0x8f5b_0000 | VI_COUNT,    // lw k1, VI count
+            0x277b_0001,               // addiu k1, k1, 1
+            0xaf5b_0000 | VI_COUNT,    // sw k1, VI count
+            0x4200_0018,               // eret
+        ])
+        .tap(|code| {
+            code.push(0x3c08_a430); // lui t0, MI
+            code.extend(store(0x0c, 0x80)); // MI_MASK sets the VI bit
+            code.extend([
+                0x4009_4800, // mfc0 t1, Count
+                0x2529_4000, // addiu t1, t1, 0x4000
+                0x4089_5800, // mtc0 t1, Compare
+                0x3409_8401, // ori t1, zero, IE | IM2 | IM7
+                0x4089_6000, // mtc0 t1, Status
+                0x1000_ffff, // beq zero, zero, self
+                delay_slot,
+            ]);
+        })
+}
+
+#[test]
+fn skipped_idle_loops_match_an_unskippable_equivalent() {
+    // `or zero, zero, zero` behaves as `nop` but is not the idle pattern the
+    // reference skips, so this pair compares skipping against stepping.
+    let mut skipped = interrupting_idle_guest(0).boot();
+    let mut stepped = interrupting_idle_guest(0x0000_0025).boot();
+    for _ in 0..5 {
+        assert_eq!(
+            skipped.run_field(ControllerState::default()),
+            stepped.run_field(ControllerState::default())
+        );
+        let (a, b) = (skipped.machine(), stepped.machine());
+        assert_eq!(a.observe_cpu(), b.observe_cpu());
+        for counter in [TIMER_COUNT, VI_COUNT] {
+            assert_eq!(
+                a.observe_word(PhysicalAddress(counter)),
+                b.observe_word(PhysicalAddress(counter))
+            );
+        }
+    }
+    let counts = [TIMER_COUNT, VI_COUNT]
+        .map(|counter| skipped.machine().observe_word(PhysicalAddress(counter)));
+    // About 24 timer interrupts and one VI interrupt per field.
+    assert!(counts[0] > Some(100) && counts[1] >= Some(4), "{counts:?}");
+}

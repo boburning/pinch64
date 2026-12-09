@@ -231,6 +231,13 @@ impl Rsp {
             && time.retired() % 3 != 1
     }
 
+    /// Whether CPU retirement can clock the RSP at no tick: it is halted or
+    /// manually clocked, and owes no retried tick.
+    pub(crate) fn cpu_clock_idle(&self) -> bool {
+        !self.cpu_clock_tick_pending()
+            && (self.halted || !matches!(self.clock, ExecutionClock::CpuRetirement { .. }))
+    }
+
     pub(crate) fn cpu_clock_tick_pending(&self) -> bool {
         matches!(
             self.clock,

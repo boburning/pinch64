@@ -381,6 +381,23 @@ impl Cop0 {
         true
     }
 
+    /// The first tick after `now` at which [`Self::advance`] finds Count
+    /// equal to Compare and raises the timer interrupt.
+    pub(crate) fn next_timer_tick(&self, now: GuestTime) -> u64 {
+        // Count is (tick / 2) + count_offset, sampled at even ticks.
+        let first = now.retired() / 2 + 1;
+        let target = self.compare.wrapping_sub(self.count_offset);
+        let half = first + u64::from(target.wrapping_sub(first as u32));
+        half.saturating_mul(2)
+    }
+
+    /// Equivalent to calling [`Self::advance`] at each of the `ticks` ticks
+    /// after `now`, none of which may be [`Self::next_timer_tick`].
+    pub(crate) fn advance_without_timer(&mut self, now: GuestTime, ticks: u64) {
+        debug_assert!(self.next_timer_tick(now) > now.retired() + ticks);
+        self.tlb.advance_by(ticks);
+    }
+
     pub(crate) fn advance(&mut self, time: GuestTime) {
         self.tlb.advance();
         if time.retired().is_multiple_of(2) && self.count(time) == self.compare {
