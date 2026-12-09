@@ -356,7 +356,7 @@ impl CartridgeSession {
     fn present(&mut self) -> CartridgeField {
         #[cfg(feature = "rdp")]
         if let Some(renderer) = self.renderer.as_mut()
-            && let Err(error) = renderer.scan_out(&self.machine)
+            && let Err(error) = renderer.scan_out(&mut self.machine)
         {
             return self.halt(Halt::Render(error));
         }

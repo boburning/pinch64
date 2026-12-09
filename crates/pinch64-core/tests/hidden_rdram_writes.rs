@@ -13,6 +13,9 @@
 //! hardware
 //! (<https://github.com/HailToDodongo/repeater64/blob/main/src/demos/HiddenBits.cpp>,
 //! `writeHiddenU16`, MIT). The other cases are comparator evidence only.
+//!
+//! Every writer here also records its RAM pages for an RDP host
+//! (`Machine::take_rdram_writes_for_rdp`), which the tests check as well.
 
 use pinch64_core::{
     CartridgeImage, ExecutionExit, HIDDEN_RDRAM_POWER_ON, Machine, RunReport, RunRequest,
@@ -55,6 +58,22 @@ fn machine(words: &[u32], payload: &[u8]) -> Machine {
     image[PAYLOAD..PAYLOAD + payload.len()].copy_from_slice(payload);
     Machine::load_cartridge_test_program(CartridgeImage::from_bytes(image).unwrap(), ENTRY).unwrap()
 }
+
+/// The 4 KiB pages written since the previous call. The first call after
+/// creation reports every page as possibly written.
+fn written(machine: &mut Machine) -> Option<Vec<std::ops::Range<u32>>> {
+    machine.take_rdram_writes_for_rdp()
+}
+
+/// A fresh machine, its initial "everything" record already collected.
+fn collected(mut machine: Machine) -> Machine {
+    assert_eq!(written(&mut machine), None, "new contents");
+    assert_eq!(written(&mut machine), Some(vec![]));
+    machine
+}
+
+const PAGE_0: std::ops::Range<u32> = 0..0x1000;
+const PAGE_2: std::ops::Range<u32> = 0x2000..0x3000;
 
 fn run(machine: &mut Machine, budget: usize) {
     assert_eq!(
@@ -104,7 +123,7 @@ fn uncached_cpu_stores_set_ninth_bits_by_access_width() {
         0x0000_0025 | 10 << 21 | 11 << 16 | 10 << 11, // or t2, t2, t3
         SD << 26 | T0 << 21 | 10 << 16 | 0x2010,
     ]);
-    let mut machine = machine(&words, &[]);
+    let mut machine = collected(machine(&words, &[]));
     assert_eq!(hidden::<8>(&machine, 0x2000), [P; 8]);
     run(&mut machine, words.len());
     assert_eq!(
@@ -116,6 +135,7 @@ fn uncached_cpu_stores_set_ninth_bits_by_access_width() {
         ]
     );
     assert_eq!(hidden::<2>(&machine, 0x2018), [P; 2], "past the stores");
+    assert_eq!(written(&mut machine), Some(vec![PAGE_2]));
 }
 
 #[test]
@@ -129,10 +149,12 @@ fn a_cached_store_sets_ninth_bits_only_when_its_line_is_written_back() {
     words.extend(store(SW, 0x2010, 0x0000_0001));
     let before_writeback = words.len();
     words.push(0xbc00_0000 | T0 << 21 | 0x19 << 16 | 0x2010); // cache Hit Write Back D
-    let mut machine = machine(&words, &[]);
+    let mut machine = collected(machine(&words, &[]));
     run(&mut machine, before_writeback);
     assert_eq!(hidden::<8>(&machine, 0x2010), [P; 8], "still in the cache");
+    assert_eq!(written(&mut machine), Some(vec![]), "still in the cache");
     run(&mut machine, 1);
+    assert_eq!(written(&mut machine), Some(vec![PAGE_2]));
     // The whole 16-byte line is written back as one burst.
     assert_eq!(hidden::<8>(&machine, 0x2010), [0, 0b11, 0, 0, 0, 0, 0, 0]);
     assert_eq!(hidden::<1>(&machine, 0x2020), [P]);
@@ -153,9 +175,10 @@ fn sp_dma_to_rdram_sets_ninth_bits_per_halfword() {
         0xad09_000c, // sw t1, SP_WR_LEN(t0): DMEM to RDRAM, 8 bytes
     ]);
     words.extend([0; 64]);
-    let mut machine = machine(&words, &[]);
+    let mut machine = collected(machine(&words, &[]));
     run(&mut machine, words.len());
     assert_eq!(hidden::<5>(&machine, 0x2100), [0b11, 0, 0, 0b11, P]);
+    assert_eq!(written(&mut machine), Some(vec![PAGE_2]));
 }
 
 #[test]
@@ -180,7 +203,7 @@ fn pi_dma_to_rdram_sets_ninth_bits_one_byte_at_a_time() {
         0xad09_000c, // PI_WR_LEN: cartridge to RDRAM
     ];
     words.extend([0; 400]);
-    let mut machine = machine(&words, &payload);
+    let mut machine = collected(machine(&words, &payload));
     run(&mut machine, words.len());
     assert_eq!(
         machine.observe_bytes(pinch64_core::PhysicalAddress(0x2200), 8),
@@ -189,6 +212,7 @@ fn pi_dma_to_rdram_sets_ninth_bits_one_byte_at_a_time() {
     );
     // Even bytes clear bit 1; odd bytes set bit 0 to their LSB.
     assert_eq!(hidden::<5>(&machine, 0x2200), [0b01, 0, 0b01, 0, P]);
+    assert_eq!(written(&mut machine), Some(vec![PAGE_2]));
 }
 
 #[test]
@@ -207,7 +231,7 @@ fn an_instruction_cache_write_back_sets_ninth_bits_for_its_line() {
     ]);
     let before_writeback = words.len();
     words.push(0xbc00_0000 | T0 << 21 | 0x18 << 16 | 0x2040); // cache Hit Write Back I
-    let mut machine = machine(&words, &[]);
+    let mut machine = collected(machine(&words, &[]));
     run(&mut machine, before_writeback);
     assert_eq!(hidden::<2>(&machine, 0x2040), [0b01, P]);
     run(&mut machine, 1);
@@ -216,6 +240,7 @@ fn an_instruction_cache_write_back_sets_ninth_bits_for_its_line() {
     expected[0] = 0b11;
     assert_eq!(hidden::<16>(&machine, 0x2040), expected);
     assert_eq!(hidden::<1>(&machine, 0x2060), [P]);
+    assert_eq!(written(&mut machine), Some(vec![PAGE_2]));
 }
 
 #[test]
@@ -229,7 +254,7 @@ fn an_mi_repeat_write_sets_ninth_bits_over_its_whole_range() {
         ori(11, 11, 0xcdef), //
         0xad2b_0100,         // sw t3, $100(t1)
     ];
-    let mut machine = machine(&words, &[]);
+    let mut machine = collected(machine(&words, &[]));
     run(&mut machine, words.len());
     assert_eq!(
         machine.observe_bytes(pinch64_core::PhysicalAddress(0x100), 11),
@@ -246,6 +271,7 @@ fn an_mi_repeat_write_sets_ninth_bits_over_its_whole_range() {
         hidden::<7>(&machine, 0x100),
         [0b11, 0b11, 0b11, 0b11, 0b11, 0b01, P]
     );
+    assert_eq!(written(&mut machine), Some(vec![PAGE_0]));
 }
 
 #[test]
@@ -266,7 +292,7 @@ fn si_dma_to_rdram_sets_ninth_bits_per_halfword() {
         0,                   // let the reply commit
         0xad00_0018,         // acknowledge the completed RD64B
     ];
-    let mut machine = machine(&words, &[]);
+    let mut machine = collected(machine(&words, &[]));
     // Controller 1 identify (send 1, receive 3), end marker, then a frame
     // whose control byte asks the PIF to run it.
     let mut frame = [0u8; 64];
@@ -278,7 +304,11 @@ fn si_dma_to_rdram_sets_ninth_bits_per_halfword() {
             .record_test_write(pinch64_core::PhysicalAddress(0x200 + offset as u32), byte)
             .unwrap();
     }
+    // Replayed test writes change RAM, so they are recorded too.
+    assert_eq!(written(&mut machine), Some(vec![PAGE_0]));
+    assert_eq!(written(&mut machine), Some(vec![]));
     run(&mut machine, words.len());
+    assert_eq!(written(&mut machine), Some(vec![PAGE_0]));
     let data = machine
         .observe_bytes(pinch64_core::PhysicalAddress(0x280), 64)
         .unwrap()
@@ -365,4 +395,24 @@ fn mi_repeat_ninth_bits_follow_the_store_lane_and_the_row_wrap() {
     assert_eq!(hidden::<1>(&m, 0x800), [P], "next row untouched");
     assert_eq!(hidden::<60>(&m, 0), [0; 60]);
     assert_eq!(hidden::<1>(&m, 120), [P]);
+}
+
+#[test]
+fn a_restore_counts_as_writing_every_page() {
+    let words = [lui(T0, 0xa000), 0xad00_2000]; // sw zero, $2000(t0)
+    let mut machine = collected(machine(&words, &[]));
+    let snapshot = machine.snapshot();
+    run(&mut machine, words.len());
+    assert_eq!(written(&mut machine), Some(vec![PAGE_2]));
+    machine.restore(&snapshot);
+    assert_eq!(written(&mut machine), None);
+    assert_eq!(written(&mut machine), Some(vec![]));
+}
+
+#[test]
+fn installing_the_expansion_pak_counts_as_writing_every_page() {
+    let mut machine = collected(machine(&[], &[]));
+    machine.install_expansion_pak().unwrap();
+    assert_eq!(written(&mut machine), None);
+    assert_eq!(written(&mut machine), Some(vec![]));
 }

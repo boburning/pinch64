@@ -326,7 +326,9 @@ impl Machine {
         machine.pi = Some(Pi::default());
         machine.mi = Some(MipsInterface::default());
         machine.dp = Some(crate::dp::Dpc::default());
-        machine.hidden_rdram = Some(crate::dp::power_on_hidden_rdram(machine.ram.len()));
+        machine.hidden_rdram = Some(crate::hidden_rdram::HiddenRdram::new(
+            crate::dp::power_on_hidden_rdram(machine.ram.len()),
+        ));
         machine.ri = Some(RdramInterface::default());
         machine
     }
@@ -406,6 +408,11 @@ impl Machine {
             .rdram_range(record.address, 1)
             .ok_or(TestWriteError::OutsideRam)?;
         self.ram[range.start] = record.value;
+        // A replayed observation is no bus transfer and leaves the ninth bits,
+        // but an RDP host still has to see the byte.
+        if let Some(hidden) = self.hidden_rdram.as_mut() {
+            hidden.record(range.start..range.start + 1);
+        }
         Ok(())
     }
 
@@ -431,7 +438,10 @@ impl Machine {
             vi: self.vi.clone(),
             mi: self.mi,
             dp: self.dp.clone(),
-            hidden_rdram: self.hidden_rdram.clone(),
+            hidden_rdram: self
+                .hidden_rdram
+                .as_ref()
+                .map(|hidden| hidden.values().into()),
             ri: self.ri,
         }
     }
@@ -466,7 +476,11 @@ impl Machine {
         self.vi.clone_from(&snapshot.vi);
         self.mi = snapshot.mi;
         self.dp.clone_from(&snapshot.dp);
-        self.hidden_rdram.clone_from(&snapshot.hidden_rdram);
+        // A restore replaces every page, so the RDP host resends all of RDRAM.
+        self.hidden_rdram = snapshot
+            .hidden_rdram
+            .clone()
+            .map(crate::hidden_rdram::HiddenRdram::new);
         self.ri = snapshot.ri;
     }
 
@@ -556,7 +570,7 @@ impl Machine {
         }
         if let Some(hidden) = &self.hidden_rdram {
             hash.update(b"HRDR\0");
-            hash.update(hidden.as_ref());
+            hash.update(hidden.values());
         }
         if self.cartridge.is_some() {
             hash.update([u8::from(self.cartridge_si.is_some())]);

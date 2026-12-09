@@ -883,6 +883,11 @@ mod rendered {
         guest.code.push(0x3c08_a020); // lui t0, uncached TEX
         guest.code.extend(store(0, 0xf801_f801));
         submit(&mut guest.code, RDP_LIST, first.len());
+        // A distant page changes too, so one sync sends hidden values from
+        // two separate ranges (checked in debug builds).
+        // Boot cleared it, so odd LSBs set its ninth bits.
+        guest.code.push(0x3c08_a030); // lui t0, uncached $30_0000
+        guest.code.extend(store(0, 0x0001_0001));
         guest.code.push(0x3c08_a020);
         // Alpha 0 also clears the texel's ninth bits in the machine, which
         // the renderer must then receive too (checked in debug builds).

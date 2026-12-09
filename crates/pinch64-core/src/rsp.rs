@@ -208,7 +208,7 @@ impl Rsp {
     pub(crate) fn advance_dma(
         &mut self,
         dram: &mut [u8],
-        hidden: Option<&mut [u8]>,
+        hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
         layout: crate::ri::RdramMap,
     ) {
         self.dma.advance(&mut self.memory, dram, hidden, layout);

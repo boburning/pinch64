@@ -87,7 +87,7 @@ impl MipsInterface {
         physical: PhysicalAddress,
         pattern: [u8; 8],
         ram: &mut [u8],
-        mut hidden: Option<&mut [u8]>,
+        mut hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
         layout: crate::ri::RdramMap,
     ) -> bool {
         let count = u32::from(self.repeat_count) + 1;

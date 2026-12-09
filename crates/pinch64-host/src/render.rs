@@ -11,8 +11,8 @@
 //!
 //! Neither direction transfers all of RDRAM each time. The renderer keeps a
 //! mirror of what its RDRAM and hidden RDRAM hold and sends only what differs
-//! from the machine (finding that still copies and compares all of the
-//! machine's RDRAM on the CPU). After a submission it reads back only the images its commands can
+//! from the machine, comparing only the pages the machine reports as written
+//! since the previous update. After a submission it reads back only the images its commands can
 //! write ([`WriteTargets`]), and debug builds check that nothing else changed.
 //! TMEM and pipeline state stay inside the renderer and are not part of machine
 //! snapshots yet.
@@ -77,16 +77,21 @@ pub struct Renderer {
     rdp: Rdp,
     /// What the renderer's RDRAM holds, in guest byte order, while `synced`.
     rdram: Vec<u8>,
-    /// What the renderer's hidden RDRAM holds, unmasked, while `synced`.
+    /// What the renderer's hidden RDRAM holds while `synced`: the machine's
+    /// two-bit values.
     hidden: Vec<u8>,
     /// The machine's RDRAM at the latest sync, then the readback.
     scratch: Vec<u8>,
-    /// The machine's hidden RDRAM at the latest sync, then the raw readback.
+    /// The machine's hidden RDRAM at the latest sync, then the raw readback,
+    /// then the masked readback once the machine has it.
     hidden_scratch: Vec<u8>,
     /// The readback with only the two ninth bits of each halfword.
     hidden_masked: Vec<u8>,
-    /// Whether `rdram` and `hidden` match the renderer. Cleared by a reset and
-    /// while an exchange that can fail midway is in progress.
+    /// Whether `rdram` and `hidden` match the renderer, `scratch` and
+    /// `hidden_scratch` match them, and the machine matches them outside the
+    /// pages it has not yet reported as written. The incremental sync relies
+    /// on all three. Cleared by a reset and while an exchange that can fail
+    /// midway is in progress.
     synced: bool,
     targets: WriteTargets,
     frame: Option<Scanout>,
@@ -141,11 +146,28 @@ impl Renderer {
 
     /// Make the renderer's RDRAM and hidden RDRAM equal to the machine's,
     /// sending only what changed since the renderer last matched it.
-    fn sync(&mut self, machine: &Machine) -> Result<(), RenderError> {
-        if !machine.read_rdram_for_rdp(0, &mut self.scratch)
-            || !machine.read_hidden_rdram_for_rdp(0, &mut self.hidden_scratch)
-        {
-            return Err(RenderError::UnmappedRdram);
+    ///
+    /// The machine reports which pages anything other than this renderer's
+    /// completions may have written ([`Machine::take_rdram_writes_for_rdp`]),
+    /// and only those are compared. Outside them, `scratch` and
+    /// `hidden_scratch` already equal the mirrors.
+    fn sync(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
+        let written = machine.take_rdram_writes_for_rdp();
+        let full = 0..self.rdram.len() as u32;
+        let ranges = match written {
+            Some(ranges) if self.synced => ranges,
+            _ => vec![full.clone()],
+        };
+        for range in &ranges {
+            let bytes = range.start as usize..range.end as usize;
+            let values = hidden_range(&bytes);
+            if !machine.read_rdram_for_rdp(range.start, &mut self.scratch[bytes])
+                || !machine.read_hidden_rdram_for_rdp(range.start, &mut self.hidden_scratch[values])
+            {
+                // Nothing was sent, but the scratch buffers may have changed.
+                self.synced = false;
+                return Err(RenderError::UnmappedRdram);
+            }
         }
         if !std::mem::take(&mut self.synced) {
             // The renderer's contents are unknown: send everything.
@@ -161,39 +183,61 @@ impl Renderer {
             self.hidden.copy_from_slice(&self.hidden_scratch);
             self.synced = true;
             #[cfg(debug_assertions)]
-            self.check_synced()?;
+            self.check_synced(machine)?;
             return Ok(());
         }
-        if let Some(span) = changed_span(&self.rdram, &self.scratch) {
-            let mut access = self.rdp.rdram().map_err(RenderError::Renderer)?;
-            for run in changed_runs(&self.rdram[span.clone()], &self.scratch[span.clone()]) {
-                access
-                    .write(
-                        span.start + run.start,
-                        &self.scratch[span.start + run.start..span.start + run.end],
-                    )
-                    .expect("renderer RDRAM has the machine's size");
+        let mut runs = Vec::new();
+        let mut hidden_hull: Option<Range<usize>> = None;
+        for range in &ranges {
+            let bytes = range.start as usize..range.end as usize;
+            let start = bytes.start;
+            runs.extend(
+                changed_runs(&self.rdram[bytes.clone()], &self.scratch[bytes.clone()])
+                    .map(|run| start + run.start..start + run.end),
+            );
+            let values = hidden_range(&bytes);
+            if let Some(span) = changed_span(
+                &self.hidden[values.clone()],
+                &self.hidden_scratch[values.clone()],
+            ) {
+                let span = values.start + span.start..values.start + span.end;
+                hidden_hull = Some(match hidden_hull {
+                    Some(hull) => hull.start.min(span.start)..hull.end.max(span.end),
+                    None => span,
+                });
             }
-            drop(access);
-            self.rdram[span.clone()].copy_from_slice(&self.scratch[span]);
         }
-        let hidden_span = changed_span(&self.hidden, &self.hidden_scratch);
-        if let Some(span) = hidden_span {
+        if !runs.is_empty() {
+            let mut access = self.rdp.rdram().map_err(RenderError::Renderer)?;
+            for run in runs {
+                access
+                    .write(run.start, &self.scratch[run.clone()])
+                    .expect("renderer RDRAM has the machine's size");
+                self.rdram[run.clone()].copy_from_slice(&self.scratch[run]);
+            }
+        }
+        if let Some(hull) = hidden_hull {
+            // Between the changed ranges the two buffers are equal, so one
+            // write covers them all.
             self.rdp
-                .write_hidden_rdram(span.start, &self.hidden_scratch[span.clone()])
+                .write_hidden_rdram(hull.start, &self.hidden_scratch[hull.clone()])
                 .map_err(RenderError::Renderer)?;
-            self.hidden[span.clone()].copy_from_slice(&self.hidden_scratch[span]);
+            self.hidden[hull.clone()].copy_from_slice(&self.hidden_scratch[hull]);
         }
         self.synced = true;
         #[cfg(debug_assertions)]
-        self.check_synced()?;
+        self.check_synced(machine)?;
         Ok(())
     }
 
-    /// Debug builds confirm that a sync leaves the renderer holding exactly
-    /// the machine's RDRAM and hidden RDRAM, which `scratch` holds.
+    /// Debug builds confirm that a sync leaves the renderer and its mirrors
+    /// holding exactly the machine's RDRAM and hidden RDRAM, read afresh.
     #[cfg(debug_assertions)]
-    fn check_synced(&mut self) -> Result<(), RenderError> {
+    fn check_synced(&mut self, machine: &Machine) -> Result<(), RenderError> {
+        let mut expected = vec![0; self.rdram.len()];
+        let mut expected_hidden = vec![0; self.hidden.len()];
+        assert!(machine.read_rdram_for_rdp(0, &mut expected));
+        assert!(machine.read_hidden_rdram_for_rdp(0, &mut expected_hidden));
         let mut rdram = vec![0; self.rdram.len()];
         self.rdp
             .rdram()
@@ -202,8 +246,16 @@ impl Renderer {
             .expect("renderer RDRAM has the machine's size");
         let hidden = self.rdp.hidden_rdram().map_err(RenderError::Renderer)?;
         assert!(
-            rdram == self.scratch && hidden == self.hidden_scratch,
+            rdram == expected && hidden == expected_hidden,
             "the renderer does not hold the machine's RDRAM after a sync"
+        );
+        assert!(
+            self.rdram == expected && self.hidden == expected_hidden,
+            "the mirrors do not hold the machine's RDRAM after a sync"
+        );
+        assert!(
+            self.scratch == expected && self.hidden_scratch == expected_hidden,
+            "the scratch buffers do not hold the machine's RDRAM after a sync"
         );
         Ok(())
     }
@@ -237,11 +289,11 @@ impl Renderer {
             self.rdp
                 .read_hidden_rdram(values.start, &mut self.hidden_scratch[values.clone()])
                 .map_err(RenderError::Renderer)?;
-            // A halfword has two ninth bits, so only those are returned. Any
-            // wider value stays in the renderer and its mirror, so the next
-            // sync replaces it with the machine's. This is a safeguard:
-            // paraLLEl-RDP's I4 store writes back the alpha it loaded from
-            // hidden RDRAM, or 0 in COPY mode, so no wider value is expected.
+            // A halfword has two ninth bits, so only those are returned, and
+            // any wider value is replaced in the renderer below. This is a
+            // safeguard: paraLLEl-RDP's I4 store writes back the alpha it
+            // loaded from hidden RDRAM, or 0 in COPY mode, so no wider value
+            // is expected.
             for (masked, &raw) in self.hidden_masked[values.clone()]
                 .iter_mut()
                 .zip(&self.hidden_scratch[values])
@@ -274,13 +326,26 @@ impl Renderer {
                 ),
             );
         }
+        for range in &targets {
+            let values = hidden_range(range);
+            let masked = &self.hidden_masked[values.clone()];
+            if self.hidden_scratch[values] != *masked {
+                // Completions are not reported as written, so the next sync
+                // would not replace a wider value: replace it now, before the
+                // machine completes, so a failure leaves the submission pending.
+                self.rdp
+                    .write_hidden_rdram(hidden_range(range).start, masked)
+                    .map_err(RenderError::Renderer)?;
+            }
+        }
         machine
             .complete_rdp_with_hidden(&writes, &hidden_writes)
             .map_err(RenderError::Completion)?;
         for range in &targets {
             self.rdram[range.clone()].copy_from_slice(&self.scratch[range.clone()]);
             let values = hidden_range(range);
-            self.hidden[values.clone()].copy_from_slice(&self.hidden_scratch[values]);
+            self.hidden[values.clone()].copy_from_slice(&self.hidden_masked[values.clone()]);
+            self.hidden_scratch[values.clone()].copy_from_slice(&self.hidden_masked[values]);
         }
         self.synced = true;
         Ok(())
@@ -310,7 +375,7 @@ impl Renderer {
     }
 
     /// Scan out the field that just started.
-    pub(crate) fn scan_out(&mut self, machine: &Machine) -> Result<(), RenderError> {
+    pub(crate) fn scan_out(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
         self.sync(machine)?;
         let registers = machine
             .video_registers()

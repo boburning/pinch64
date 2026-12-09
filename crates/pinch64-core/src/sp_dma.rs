@@ -108,7 +108,7 @@ impl SpDma {
         &mut self,
         memory: &mut SpLocalMemory,
         dram: &mut [u8],
-        hidden: Option<&mut [u8]>,
+        hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
         layout: crate::ri::RdramMap,
     ) {
         let Some(active) = &mut self.active else {

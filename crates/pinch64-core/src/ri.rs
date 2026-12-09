@@ -73,6 +73,20 @@ impl RdramMap {
         Some(chip * CHIP_BYTES + offset..chip * CHIP_BYTES + end)
     }
 
+    /// Whether every RAM byte reads unchanged at its own physical address:
+    /// linear decoding, or chips mapped in order at stable current.
+    pub(crate) fn is_identity(self, ram_bytes: usize) -> bool {
+        match self {
+            Self::Linear(bytes) => bytes == ram_bytes,
+            Self::Chips { current, .. } => {
+                self.range(PhysicalAddress(0), ram_bytes) == Some(0..ram_bytes)
+                    && current[..ram_bytes.div_ceil(CHIP_BYTES)]
+                        .iter()
+                        .all(|&level| level >= CURRENT_STABLE)
+            }
+        }
+    }
+
     pub(crate) fn copy_read(self, ram: &[u8], range: Range<usize>, output: &mut [u8]) {
         let start = range.start;
         let last = range.end.saturating_sub(1);
@@ -571,8 +585,8 @@ impl crate::Machine {
         self.ram = ram;
         if let Some(hidden) = self.hidden_rdram.as_mut() {
             let mut grown = crate::dp::power_on_hidden_rdram(bytes);
-            grown[..hidden.len()].copy_from_slice(hidden);
-            *hidden = grown;
+            grown[..hidden.values().len()].copy_from_slice(hidden.values());
+            *hidden = crate::hidden_rdram::HiddenRdram::new(grown);
         }
         Ok(())
     }
@@ -598,5 +612,41 @@ mod tests {
         assert_eq!(ri.broadcast_delay, Some(0x0000_0008));
         assert!(!ri.write_word(PhysicalAddress(0x0470_0000), 0));
         assert_eq!(ri.broadcast_delay, Some(0x0000_0008));
+    }
+
+    fn chips(selected: [Option<u32>; MAX_CHIPS], current: [u8; MAX_CHIPS]) -> RdramMap {
+        RdramMap::Chips {
+            selected,
+            bus_active: true,
+            current,
+            time: GuestTime::default(),
+        }
+    }
+
+    #[test]
+    fn identity_needs_every_installed_chip_in_order_at_stable_current() {
+        const BASE: usize = BASE_CHIPS * CHIP_BYTES;
+        const FULL: usize = MAX_CHIPS * CHIP_BYTES;
+        let stable = [CURRENT_STABLE; MAX_CHIPS];
+        let in_order = [Some(0), Some(1), Some(2), Some(3)];
+        assert!(RdramMap::Linear(BASE).is_identity(BASE));
+        assert!(!RdramMap::Linear(BASE).is_identity(FULL));
+        assert!(chips(in_order, stable).is_identity(BASE));
+        assert!(chips(in_order, stable).is_identity(FULL));
+        // Base RAM ignores the absent Expansion Pak chips.
+        assert!(chips([Some(0), Some(1), None, None], stable).is_identity(BASE));
+        assert!(!chips([Some(0), Some(1), None, None], stable).is_identity(FULL));
+        assert!(!chips([Some(1), Some(0), Some(2), Some(3)], stable).is_identity(BASE));
+        assert!(!chips([Some(0), None, Some(2), Some(3)], stable).is_identity(BASE));
+        for chip in 0..MAX_CHIPS {
+            let mut low = stable;
+            low[chip] = CURRENT_STABLE - 1;
+            assert!(!chips(in_order, low).is_identity(FULL), "chip {chip}");
+            assert_eq!(
+                chips(in_order, low).is_identity(BASE),
+                chip >= BASE_CHIPS,
+                "chip {chip}"
+            );
+        }
     }
 }
