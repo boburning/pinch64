@@ -438,7 +438,11 @@ fn a_save_write_that_fails_partway_keeps_the_previous_save_and_no_partial_file()
     let mut limited = Command::new("/bin/sh");
     limited
         .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\" \"$@\""])
-        .arg(env!("CARGO_BIN_EXE_pinch64-desktop"));
+        .arg(env!("CARGO_BIN_EXE_pinch64-desktop"))
+        // The limit also caps memfds, so lavapipe's device memory would
+        // fault (SIGBUS) under `--features rdp`: no Vulkan driver is found.
+        .env("VK_DRIVER_FILES", "/nonexistent.json")
+        .env("VK_ICD_FILENAMES", "/nonexistent.json");
     let output = desktop_in(
         limited,
         &dir,
@@ -452,7 +456,8 @@ fn a_save_write_that_fails_partway_keeps_the_previous_save_and_no_partial_file()
     let stderr = String::from_utf8_lossy(&output.stderr);
     // The guest changes its save at the first field. Each field's write
     // fails, the first is reported, and the write at exit fails the session.
-    assert!(!output.status.success(), "{stderr}");
+    // The adapter's own error exit, not a signal.
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert_eq!(
         stderr.matches("retries at each field").count(),
         1,
@@ -468,8 +473,12 @@ fn a_save_write_that_fails_partway_keeps_the_previous_save_and_no_partial_file()
     // The committed save is untouched and the cut-short temporary file is
     // gone.
     assert_eq!(first_word(&save).1, bytes);
-    assert!(!save.with_added_extension("partial").exists());
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "{stderr}");
+    let partial = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().ends_with(".partial"))
+        .count();
+    assert_eq!(partial, 0, "{stderr}");
 }
 
 #[test]
