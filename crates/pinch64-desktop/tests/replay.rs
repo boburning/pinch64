@@ -48,6 +48,8 @@ fn desktop(name: &str, args: &[&str], paths: &[(&str, &Path)]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"));
     command
         .env("SDL_VIDEO_DRIVER", "offscreen")
+        // A host's own gamepads stay out of the run.
+        .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
         .env("SDL_AUDIO_DRIVER", "dummy")
         .args(["--scale", "1", "--no-pacing"])
         .args(args)
@@ -559,6 +561,8 @@ fn a_state_save_the_run_does_not_reach_is_an_error() {
     std::fs::write(&early, "0 0x0 0 0\nend 2\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
         .env("SDL_VIDEO_DRIVER", "offscreen")
+        // A host's own gamepads stay out of the run.
+        .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
         .env("SDL_AUDIO_DRIVER", "dummy")
         .args([
             "--scale",
@@ -587,6 +591,8 @@ fn a_state_save_the_run_does_not_reach_is_an_error() {
 fn run_desktop(args: &[&std::ffi::OsStr]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
         .env("SDL_VIDEO_DRIVER", "offscreen")
+        // A host's own gamepads stay out of the run.
+        .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
         .env("SDL_AUDIO_DRIVER", "dummy")
         .args(["--scale", "1", "--no-pacing"])
         .args(args)

@@ -260,15 +260,16 @@ fn run(options: &Options) -> Result<(), String> {
         let pads = gamepads
             .as_ref()
             .map_or([None; gamepad::PORTS], gamepad::Gamepads::states);
-        // The diagnostic program reads port 1 only.
-        let (state, _, _) = gamepad::field_input(
-            script.as_ref().map(|script| script.state_at(fields)),
+        // The diagnostic program reads port 1 only, and records only it.
+        let (state, _) = gamepad::field_input(
+            script
+                .as_ref()
+                .map(|script| (script.state_at(fields), [None; gamepad::PORTS - 1])),
             input::controller(|key| held.is_scancode_pressed(key)),
             pads,
-            true,
         );
         if replayable {
-            recorder.record(fields, state);
+            recorder.record(fields, state, [None; gamepad::PORTS - 1]);
         }
         if let FieldOutcome::Halted(exit) = session.run_field(state)
             && !reported.halt
