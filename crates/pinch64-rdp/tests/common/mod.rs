@@ -13,6 +13,11 @@ use pinch64_core::{Machine, RdpCommand, RdpHiddenWrite, RdpWrite};
 use pinch64_rdp::{RDRAM_BASE_BYTES, Rdp};
 
 pub const FORMAT_RGBA: u32 = 0;
+pub const FORMAT_CI: u32 = 2;
+pub const FORMAT_IA: u32 = 3;
+pub const FORMAT_I: u32 = 4;
+pub const SIZE_4: u32 = 0;
+pub const SIZE_8: u32 = 1;
 pub const SIZE_16: u32 = 2;
 pub const CYCLE_COPY: u32 = 2;
 pub const CYCLE_FILL: u32 = 3;
@@ -75,6 +80,16 @@ pub fn set_tile(format: u32, size: u32, line: u32, tmem_word: u32, tile: u32) ->
 /// t 11:0, all u10.2.
 pub fn load_tile(tile: u32, uls: u32, ult: u32, lrs: u32, lrt: u32) -> [u32; 2] {
     [op(0x34) | uls << 12 | ult, tile << 24 | lrs << 12 | lrt]
+}
+
+/// Set Tile Size (0x32): the same fields as Load Tile.
+pub fn set_tile_size(tile: u32, uls: u32, ult: u32, lrs: u32, lrt: u32) -> [u32; 2] {
+    [op(0x32) | uls << 12 | ult, tile << 24 | lrs << 12 | lrt]
+}
+
+/// Load TLUT (0x30): the same fields as Load Tile; s indexes palette entries.
+pub fn load_tlut(tile: u32, uls: u32, ult: u32, lrs: u32, lrt: u32) -> [u32; 2] {
+    [op(0x30) | uls << 12 | ult, tile << 24 | lrs << 12 | lrt]
 }
 
 /// Texture Rectangle (0x24): lower-right x 55:44, y 43:32; tile 26:24; upper-left
