@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build the original throughput benchmark cartridges.
+"""Build the throughput benchmark cartridges.
 
 Each image is the repository's libdragon compatibility IPL3 fixture
-followed by a small original guest:
+(Unlicense) followed by a small original guest:
 
 - compute.z64: a register and cached-RAM loop that touches no device.
 - tone.z64: keeps the AI fed with a square wave by polling AI_STATUS.
@@ -54,7 +54,7 @@ def store(base, off, value):
 
 
 def branch_back(code, target):
-    """`b target; nop` appended at the end of `code`."""
+    """The words `b target; nop`, to place at the end of `code`."""
     return [beq(0, 0, target - (len(code) + 1)), NOP]
 
 
@@ -92,7 +92,9 @@ def tone():
     code += store(T0, 0x00, 0x2000)  # AI_DRAM_ADDR: the samples below
     code += store(T0, 0x04, 4096)  # AI_LEN queues 1,024 stereo frames
     code += branch_back(code, loop)
-    payload = code + [0] * ((0x2000 - 0x400) // 4 - len(code))
+    samples_word = (0x2000 - 0x400) // 4  # IPL3 loads the payload at RDRAM 0x400
+    assert len(code) <= samples_word, "the code would overlap the samples"
+    payload = code + [0] * (samples_word - len(code))
     for n in range(1024):
         v = 8000 if (n // 32) % 2 == 0 else -8000
         payload.append(((v & 0xFFFF) << 16) | ((v // 2) & 0xFFFF))
@@ -121,14 +123,13 @@ def idle():
     return code + [0] * 16
 
 
-def image(payload, pad=True):
+def image(payload):
     ipl3 = IPL3.read_bytes()
     assert len(ipl3) == 4096
     rom = bytearray(ipl3)
     rom[0x10:0x14] = (4 * len(payload)).to_bytes(4, "big")  # bytes IPL3 loads
     rom += b"".join(word.to_bytes(4, "big") for word in payload)
-    if pad:
-        rom += bytes(-len(rom) % 0x1000)
+    rom += bytes(-len(rom) % 0x1000)
     return bytes(rom)
 
 
@@ -137,12 +138,9 @@ def main():
         sys.exit(__doc__)
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    # The tone image keeps its original unpadded size so its guest audio
-    # digest stays comparable with earlier measurements.
-    for name, build, pad in [("compute", compute, True), ("tone", tone, False),
-                             ("idle", idle, True)]:
+    for name, build in [("compute", compute), ("tone", tone), ("idle", idle)]:
         path = out / f"{name}.z64"
-        path.write_bytes(image(build(), pad))
+        path.write_bytes(image(build()))
         print(f"wrote {path}")
 
 
