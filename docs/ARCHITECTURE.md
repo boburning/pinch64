@@ -2129,7 +2129,8 @@ profile.
 `start_cartridge_ipl3_with_rumble_pak` put a Rumble Pak in port 1 instead. It
 has the same insertion latch, address CRC and data CRC replies, but no memory.
 Reads of blocks 0x8000 through 0x8fe0 return 0x80, its identifier, and other
-reads return zero. A write at 0xc000 or above sets the motor from bit 0 of
+reads return zero, as in Mupen64Plus (ares returns the motor state from
+0x9000). A write at 0xc000 or above sets the motor from bit 0 of
 the first data byte; other writes are ignored. Guests write 32 equal bytes:
 libultra `osMotorInit` writes 0xfe and then 0x80 to 0x8000, requiring byte 31
 to read back as other than 0xfe and then as 0x80, and `osMotorStart` and
@@ -2144,8 +2145,9 @@ block in the zero reads and reports the Pak as unusable.
 no Controller Pak for a Rumble Pak and appends `JRMB`, a zero byte, the
 insertion latch and the motor after any `JORI` fields, so states without a
 Rumble Pak keep their encoding. A restore brings back the motor state; a reset
-starts it stopped. Host vibration belongs to the adapters, which are to stop
-it at pause, reset and unload; none drives it yet.
+starts it stopped. Host vibration belongs to the adapters, which stop it at
+reset and unload. The libretro core drives it (its README); the desktop does
+not yet.
 See [libreultra motor.c](https://github.com/n64decomp/libreultra/blob/1aca5c13ca041cef86f8dc194b727361dad9c09b/src/io/motor.c)
 and libdragon `src/joybus/joypad_accessory.c`.
 See [N64brew Joybus rev. 5942](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942),

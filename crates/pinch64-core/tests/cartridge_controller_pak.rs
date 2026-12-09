@@ -507,8 +507,8 @@ fn rumble_pak_answers_libdragon_accessory_detection() {
 fn rumble_pak_answers_libultra_motor_init_and_drives_the_motor() {
     // libultra `osMotorInit` writes 0xfe to the probe address and fails if
     // byte 31 reads back as 0xfe (a Controller Pak), then writes 0x80 and
-    // requires 0x80. `osMotorStart` and `osMotorStop` write 32 bytes of 1 or 0 to 0xc000
-    // and checks the returned data CRC (libreultra `src/io/motor.c`, addresses
+    // requires 0x80. `osMotorStart` and `osMotorStop` write 32 bytes of 1 or
+    // 0 to 0xc000 and check the returned data CRC (libreultra `src/io/motor.c`, addresses
     // 1024 and 1536 in 32-byte blocks). Games call `osContInit` first, whose
     // status query ends the Pak's insertion report.
     let mut machine = with_rumble_pak(8);
@@ -569,4 +569,19 @@ fn the_digest_tells_the_motor_states_apart() {
         machine.state_digest()
     };
     assert_ne!(digest(1), digest(0));
+}
+
+#[test]
+fn the_motor_follows_bit_0_of_writes_at_0xc000_and_above() {
+    // The model's choice, following ares: guest libraries write only 0 or 1
+    // at 0xc000. 0xe000 carries CRC5 0x16 (libdragon's table).
+    let mut machine = with_rumble_pak(4);
+    assert_eq!(exchange(&mut machine, &[1, 3, 0], 3), [5, 0, 3]);
+    assert_eq!(exchange(&mut machine, &fill_write(MOTOR, 0xfe), 1), [0xe1]);
+    assert_eq!(machine.cartridge_rumble_motor(), Some(false));
+    assert_eq!(exchange(&mut machine, &fill_write(0xe016, 1), 1), [0xeb]);
+    assert_eq!(machine.cartridge_rumble_motor(), Some(true));
+    // Reads above the identifier return zero even while the motor runs, as
+    // in Mupen64Plus (ares returns the motor state there).
+    assert_eq!(exchange(&mut machine, &[3, 33, 2, 0xc0, 0x1b], 33), [0; 33]);
 }
