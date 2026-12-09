@@ -2643,18 +2643,29 @@ after the carry. The profile covers transfers with stable configuration and
 the 16-bit PCM path. Rewriting the same 14-bit `AI_DACRATE` while the
 cartridge DMA is queued or running preserves sample phase. Cartridge
 `AI_BITRATE` writes ignore bits above the four-bit field. The covered
-setting is 15 and writing it preserves the active FIFO and phase. Rate
-changes while active, other bit-clock settings and physical bit-clock
-output remain uncovered.
+setting is 15 and writing it preserves the active FIFO and phase. A new
+`AI_DACRATE` while DMA runs is accepted only before the current buffer's
+first sample (#377). The deadline in progress stays where the old rate put
+it, and the new period applies from that deadline on, as with the pinned
+ares comparator's already scheduled event. Mupen64Plus-style models that
+precompute one deadline per buffer, and a hardware reload or rescale on the
+write, would place that one sample differently, by less than one old
+period (about 31,500 CPU ticks for DACRATE 16383); later samples keep the
+new period either way. A pause after the change resumes on the same phase.
+Rate changes after a buffer's first sample, rate changes while paused or on
+a zero-length entry, other bit-clock settings and physical bit-clock output
+remain uncovered.
 
 The in-memory cartridge snapshot retains active and queued DMA state, the
 clock phase, delayed carry, IRQ and any undrained capture. The fingerprint
 appends an AI presence byte after SI. When present it appends the M1 AI
 register and active transfer fields, video clock (BE u32), and frame count
 from prior buffers and skipped DAC deadlines (BE u64). It then appends an
-interrupt byte, a byte with delayed-carry in bit 0 and paused in bit 1, and
-a queued flag byte. A queued transfer appends start and exclusive end
-physical addresses (BE u32 each). The undrained capture is excluded from
+interrupt byte, a byte with delayed-carry in bit 0, paused in bit 1 and a
+kept rate-change deadline in bit 2, and a queued flag byte. A queued
+transfer appends start and exclusive end physical addresses (BE u32 each).
+A kept deadline then appends its offset from the active buffer's start
+(BE u64). The undrained capture is excluded from
 the fingerprint, as in M1. See
 [N64brew Audio Interface rev. 5924](https://n64brew.dev/wiki/Audio_Interface?oldid=5924),
 [pinned ares AI](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ai/ai.cpp),
