@@ -7,8 +7,8 @@
 //! libdragon's `vi_ntsc_p` preset (`src/vi.h` at e356bf3f).
 
 use pinch64_core::{
-    Access, CartridgeImageError, ControllerState, ExecutionExit, GuestTime, Ipl3BootError, Machine,
-    PhysicalAddress, RunRequest, SoftwareException, VirtualAddress,
+    Access, AudioBatch, CartridgeImageError, ControllerState, ExecutionExit, GuestTime,
+    Ipl3BootError, Machine, PhysicalAddress, RunRequest, SoftwareException, VirtualAddress,
 };
 use pinch64_host::{
     Accessory, CARTRIDGE_FIELD_BUDGET, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeLoadError,
@@ -36,6 +36,14 @@ const SYSCALLS: u32 = 0xa90;
 const SYSCALL: u32 = 0x0000_000c;
 const PAYLOAD_END: u32 = 0xd00;
 const FB: u32 = 0x0010_0000;
+/// The PCM buffer the audio guest writes and plays, `PCM_FRAMES` long.
+const PCM: u32 = 0x2000;
+const PCM_FRAMES: u32 = 1000;
+// The guest loads the buffer length as a 16-bit immediate, and the buffer
+// must not end on a 0x2000 page, where the AI's delayed address carry acts.
+const _: () = assert!(4 * PCM_FRAMES <= 0xffff && !(PCM + 4 * PCM_FRAMES).is_multiple_of(0x2000));
+/// AI_DACRATE 1520: 48,681,818 / (1520 + 1), about 32,006 Hz.
+const PCM_DACRATE: u32 = 1520;
 const SRAM_32K: u8 = 0x30;
 
 /// A guest program: code from `SEGMENT`, then data at fixed physical addresses.
@@ -319,6 +327,40 @@ impl Guest {
             0x152a_fffd, // bne t1, t2, loop
             0,
         ]);
+        self
+    }
+
+    /// Write a stereo ramp of `PCM_FRAMES` frames at `PCM`, then keep the
+    /// AI fed with it forever: queue the buffer whenever AI_STATUS is not
+    /// full. Ends the program, like `idle`.
+    fn play_pcm(mut self) -> Self {
+        self.code.extend([
+            0x3c09_a000 | PCM >> 16, // t1 = uncached PCM
+            0x3529_0000 | PCM & 0xffff,
+            0x340a_0000 | (4 * PCM_FRAMES), // t2 = PCM end
+            0x012a_5021,                    // addu t2, t1, t2
+            0x3c0b_0102,                    // t3 = first frame, left 0x0102
+            0x356b_0304,                    //      right 0x0304
+            0x3c0c_0003,                    // t4 = per-frame step
+            0x358c_0007,
+            0xad2b_0000, // fill: sw t3, 0(t1)
+            0x016c_5821, // addu t3, t3, t4
+            0x2529_0004, // addiu t1, t1, 4
+            0x152a_fffc, // bne t1, t2, fill
+            0,
+            0x3c08_a450, // t0 = AI
+        ]);
+        for (offset, value) in [(0x10, PCM_DACRATE), (0x14, 15), (0x08, 1)] {
+            self.code.extend(store(offset, value));
+        }
+        self.code.extend([
+            0x8d0d_000c, // feed: lw t5, AI_STATUS
+            0x05a0_fffe, // bltz t5, feed (full)
+            0,
+        ]);
+        self.code.extend(store(0x00, PCM));
+        self.code.extend(store(0x04, 4 * PCM_FRAMES));
+        self.code.extend([0x1000_fff6, 0]); // b feed
         self
     }
 
@@ -620,6 +662,95 @@ fn restoring_a_snapshot_replays_the_same_fields() {
         assert_eq!(session.run_field(input), CartridgeField::Field);
         assert_eq!(session.machine().state_digest(), digest);
     }
+}
+
+/// The PCM `take_audio` returns after each of `fields` fields.
+fn pcm_fields(session: &mut CartridgeSession, fields: usize) -> Vec<Vec<AudioBatch>> {
+    (0..fields)
+        .map(|_| {
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::Field
+            );
+            session.take_audio()
+        })
+        .collect()
+}
+
+#[test]
+fn a_playing_guest_delivers_its_pcm_field_by_field() {
+    let mut session = Guest::default().video().play_pcm().boot();
+    let fields = pcm_fields(&mut session, 4);
+    let played: Vec<[i16; 2]> = fields
+        .iter()
+        .flatten()
+        .flat_map(|batch| {
+            assert_eq!(batch.clock_hz, 48_681_818);
+            assert_eq!(u32::from(batch.clocks_per_sample), PCM_DACRATE + 1);
+            assert!(!batch.incomplete);
+            batch.samples.iter().copied()
+        })
+        .collect();
+    // One batch per field at the one rate, about 535 frames at the
+    // ~59.83 Hz field this VI program sets, after the first field, which
+    // also ran the boot.
+    for field in &fields[1..] {
+        assert_eq!(field.len(), 1);
+        assert!(
+            (520..=550).contains(&field[0].samples.len()),
+            "{}",
+            field[0].samples.len()
+        );
+    }
+    // The ramp, frame after frame, wrapping at the buffer end.
+    let ramp = |frame: u32| {
+        let frame = frame % PCM_FRAMES;
+        [(0x0102 + 3 * frame) as i16, (0x0304 + 7 * frame) as i16]
+    };
+    assert!(played.len() > PCM_FRAMES as usize, "{}", played.len());
+    for (frame, sample) in played.iter().enumerate() {
+        assert_eq!(*sample, ramp(frame as u32), "frame {frame}");
+    }
+}
+
+#[test]
+fn restoring_a_snapshot_replays_the_same_pcm() {
+    let mut session = Guest::default().video().play_pcm().boot();
+    pcm_fields(&mut session, 2);
+    let snapshot = session.snapshot().unwrap();
+    let continuation = pcm_fields(&mut session, 4);
+    assert!(continuation.iter().all(|field| !field.is_empty()));
+    session.restore(&snapshot).unwrap();
+    assert_eq!(pcm_fields(&mut session, 4), continuation);
+
+    // PCM produced after the snapshot but not yet taken belongs to the
+    // abandoned timeline: a restore leaves only what the snapshot held.
+    session.restore(&snapshot).unwrap();
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    session.restore(&snapshot).unwrap();
+    assert_eq!(session.take_audio(), Vec::new());
+    assert_eq!(pcm_fields(&mut session, 4), continuation);
+
+    // A snapshot taken with PCM still untaken holds that PCM: the restored
+    // session delivers it, then continues as before.
+    session.restore(&snapshot).unwrap();
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    let pending = session.snapshot().unwrap();
+    let held = session.take_audio();
+    assert_eq!(held, continuation[0]);
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    session.restore(&pending).unwrap();
+    assert_eq!(session.take_audio(), held);
+    assert_eq!(pcm_fields(&mut session, 3), continuation[1..]);
 }
 
 #[test]
