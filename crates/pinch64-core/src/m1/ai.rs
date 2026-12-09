@@ -588,7 +588,9 @@ mod tests {
         };
         let (with, without) = (fingerprint(&kept), fingerprint(&plain));
         assert_eq!(with.len(), without.len() + 16);
-        assert_ne!(with[..without.len()], without[..]);
+        // Frame 1 of the chain, kept 16 ticks after its start.
+        let kept_phase: Vec<u8> = [1u64, 16].iter().flat_map(|v| v.to_be_bytes()).collect();
+        assert_eq!(with[without.len()..], kept_phase[..]);
         let mut sampled = Vec::new();
         for tick in 6..60 {
             let before = kept.output.iter().map(|b| b.samples.len()).sum::<usize>();
