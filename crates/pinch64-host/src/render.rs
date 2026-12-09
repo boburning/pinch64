@@ -146,16 +146,19 @@ impl Renderer {
     /// TMEM arrives through one 16-bit Load Block of 2048 texels with `dxt` 0
     /// into tile 0, which copies RDRAM to TMEM unchanged, from the renderer's
     /// own RDRAM before the next sync replaces that with the machine's. Then
-    /// the recorded state commands replay in order and overwrite every
-    /// register the upload set:
+    /// the recorded state commands replay in order and overwrite the two
+    /// registers the upload set:
     /// - The texture image. TMEM can only be nonzero after a Set Texture
     ///   Image, because paraLLEl-RDP refuses loads from its 4-bit power-on
-    ///   image, so the record holds one.
-    /// - Tile 0's settings, which the upload sets only when the record holds
-    ///   them. paraLLEl-RDP's power-on tile (RGBA 16-bit at TMEM 0, no clamp
-    ///   flags) is one no Set Tile produces, but it already suits the upload.
+    ///   image, so the record holds one. With zero TMEM nothing is uploaded,
+    ///   so that power-on image stays where the guest never replaced it.
     /// - Tile 0's size, which the load sets: the record's, or the power-on
     ///   zeros from a Set Tile Size after the load.
+    ///
+    /// Tile 0's settings stay as the fresh renderer has them, paraLLEl-RDP's
+    /// power-on tile (RGBA 16-bit at TMEM 0, no clamp flags), which suits the
+    /// load; the replay then sets them if the guest did. No Set Tile produces
+    /// that power-on tile.
     ///
     /// Debug builds compare the rebuilt TMEM with the record.
     pub(crate) fn restore(&mut self, machine: &Machine) -> Result<(), RenderError> {
@@ -170,18 +173,13 @@ impl Renderer {
                 .map_err(RenderError::Renderer)?
                 .write(0, &state.tmem[..])
                 .expect("TMEM fits in RDRAM");
-            let recorded = |opcode: u32| {
-                state
-                    .commands
-                    .iter()
-                    .any(|[high, low]| high >> 24 & 0x3f == opcode && low >> 24 & 7 == 0)
-            };
+            let size_recorded = state
+                .commands
+                .iter()
+                .any(|[high, low]| high >> 24 & 0x3f == 0x32 && low >> 24 & 7 == 0);
             upload.push([0x3d10_0000, 0]); // Set Texture Image: RGBA 16-bit, width 1, at 0
-            if recorded(0x35) {
-                upload.push([0x3510_0000, 0]); // Set Tile 0: RGBA 16-bit at TMEM 0
-            }
             upload.push([0x3300_0000, 0x007f_f000]); // Load Block tile 0: texels 0..=2047, dxt 0
-            if !recorded(0x32) {
+            if !size_recorded {
                 upload.push([0x3200_0000, 0]); // Set Tile Size 0: power-on zeros
             }
         }

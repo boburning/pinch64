@@ -1220,9 +1220,10 @@ mod rendered {
 
     /// paraLLEl-RDP's power-on tile is 16-bit with no clamp flags, which no
     /// Set Tile produces (`TileMeta` in `rdp_common.hpp`). A guest whose
-    /// second submission loads through tile 0, never set, must see that tile
-    /// after a restore too: the TMEM upload may only use a tile that the
-    /// replay sets again (tile 3 here).
+    /// second submission loads 16-bit texels through tile 0, never set, must
+    /// still be able to after a restore, which uploads TMEM through tile 0.
+    /// The test does not sample the tile, so it does not check its clamp
+    /// flags or size.
     #[test]
     fn a_restore_leaves_tiles_the_guest_never_set_at_power_on() {
         const TEX: u32 = 0x0020_0000;
@@ -1303,6 +1304,51 @@ mod rendered {
             restored.machine().state_digest(),
             session.machine().state_digest()
         );
+    }
+
+    /// paraLLEl-RDP's power-on texture image is 4-bit, and it refuses any load
+    /// from one ("4-bit VRAM pointer" in `rdp_renderer.cpp`). A restore of a
+    /// state with zero TMEM must keep that image: a load without a Set
+    /// Texture Image still loads nothing afterwards.
+    #[test]
+    fn a_restore_keeps_the_power_on_texture_image() {
+        let list = vec![
+            0x3300_0000, // LOAD_BLOCK tile 0, texels 0..=15, dxt 0
+            0x0000_f000,
+            0x2900_0000, // SYNC_FULL
+            0,
+        ];
+        let mut guest = Guest::default().video();
+        guest.code.push(0x3c08_a000); // lui t0, uncached RDRAM
+        guest.code.extend(store(0, 0x1234_5678)); // what a 16-bit image at 0 would load
+        guest.code.push(0x3c08_a410); // lui t0, DPC
+        guest.code.extend(store(0x00, RDP_LIST));
+        guest
+            .code
+            .extend(store(0x04, RDP_LIST + 4 * list.len() as u32));
+        guest.data.push((RDP_LIST, list));
+        let guest = guest.idle();
+        let run = |session: &mut CartridgeSession| {
+            let mut fields = 0;
+            while session.machine().rdp_state().unwrap().commands.is_empty() {
+                assert_eq!(
+                    session.run_field(ControllerState::default()),
+                    CartridgeField::Field
+                );
+                fields += 1;
+                assert!(fields < 4, "the load ran");
+            }
+            assert_eq!(
+                session.machine().rdp_state().unwrap().tmem,
+                &[0; pinch64_core::RDP_TMEM_BYTES]
+            );
+        };
+        let mut session = guest.boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        let snapshot = session.snapshot().unwrap();
+        run(&mut session);
+        assert_eq!(session.restore(&snapshot), Ok(()));
+        run(&mut session);
     }
 
     #[test]
