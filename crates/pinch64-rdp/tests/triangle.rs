@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! 1-cycle triangles (Fill Triangle 0x08, with Z 0x09, and Shade Triangle
-//! 0x0C) rasterized by paraLLEl-RDP on a real Vulkan device.
+//! 1-cycle triangles (Fill Triangle 0x08, with Z 0x09, Texture Triangle 0x0A
+//! and Shade Triangle 0x0C) rasterized by paraLLEl-RDP on a real Vulkan
+//! device.
 //!
 //! The command layout comes from N64brew "Reality Display Processor/Commands"
 //! revision 5947 (see `common`): bit 55 `lft` (set when the major edge H is on
@@ -19,7 +20,7 @@
 //! which these fixtures do not model. So they assert only pixels whose square,
 //! grown by one pixel on every side, lies wholly inside or wholly outside the
 //! triangle's geometry: inside pixels take the primitive color, follow the
-//! shade plane or the depth order, and outside pixels keep the background.
+//! shade plane, the depth order or the texel the S/T plane selects, and outside pixels keep the background.
 
 mod common;
 
@@ -149,11 +150,12 @@ impl Triangle {
 }
 
 /// Fills the color image with a background and the Z buffer with its
-/// farthest value, sends `setup`, draws `commands` in order, and checks every
+/// farthest value, writes each of `memory` to RDRAM, sends `setup`, draws `commands` in order, and checks every
 /// pixel `triangle` can classify: outside pixels keep the background, and
 /// `inside` checks each inside pixel.
 fn check_triangle(
     triangle: &Triangle,
+    memory: &[(u32, &[u8])],
     setup: &[[u32; 2]],
     commands: &[&[u32]],
     mut inside: impl FnMut(u32, u32, u16),
@@ -164,6 +166,9 @@ fn check_triangle(
         .flatten()
         .collect();
     rdp.rdram().unwrap().write(FB as usize, &bytes).unwrap();
+    for &(address, bytes) in memory {
+        rdp.rdram().unwrap().write(address as usize, bytes).unwrap();
+    }
     submit(
         &mut rdp,
         &[
@@ -173,10 +178,7 @@ fn check_triangle(
         ],
     );
     submit(&mut rdp, setup);
-    let z_bytes: Vec<u8> = std::iter::repeat_n(0xfffc_u16.to_be_bytes(), (WIDTH * HEIGHT) as usize)
-        .flatten()
-        .collect();
-    rdp.rdram().unwrap().write(ZB as usize, &z_bytes).unwrap();
+    clear_z(&mut rdp, ZB, WIDTH * HEIGHT);
     submit_words(&mut rdp, commands);
     submit(&mut rdp, &[sync_full()]);
 
@@ -209,6 +211,7 @@ fn check_triangle(
 fn assert_triangle(triangle: &Triangle, rgba: u32, inside: u16) {
     check_triangle(
         triangle,
+        &[],
         &[combine_primitive(), set_primitive_color(rgba)],
         &[&triangle.command(0x08)],
         |x, y, pixel| assert_eq!(pixel, inside, "inside ({x}, {y})"),
@@ -339,22 +342,28 @@ fn assert_shaded_triangle(triangle: &Triangle, shade: &Shade) {
     let mut command = triangle.command(0x0c).to_vec();
     command.extend(shade.coefficients(triangle));
     let mut sampled = 0;
-    check_triangle(triangle, &[combine_d(4)], &[&command], |x, y, pixel| {
-        let center = shade.at(triangle, f64::from(x) + 0.5, f64::from(y) + 0.5);
-        let channels = [pixel >> 11, pixel >> 6 & 31, pixel >> 1 & 31];
-        for c in 0..3 {
-            let slack = shade.per_x[c].abs() + shade.per_y[c].abs() + 1.0;
-            let low = ((center[c] - slack).max(0.0) / 8.0).floor() as u16;
-            let high = ((center[c] + slack).min(255.0) / 8.0).floor() as u16;
-            assert!(
-                (low..=high).contains(&channels[c]),
-                "({x}, {y}) channel {c}: {} not in {low}..={high} (plane {:.1})",
-                channels[c],
-                center[c]
-            );
-        }
-        sampled += 1;
-    });
+    check_triangle(
+        triangle,
+        &[],
+        &[combine_d(4)],
+        &[&command],
+        |x, y, pixel| {
+            let center = shade.at(triangle, f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let channels = [pixel >> 11, pixel >> 6 & 31, pixel >> 1 & 31];
+            for c in 0..3 {
+                let slack = shade.per_x[c].abs() + shade.per_y[c].abs() + 1.0;
+                let low = ((center[c] - slack).max(0.0) / 8.0).floor() as u16;
+                let high = ((center[c] + slack).min(255.0) / 8.0).floor() as u16;
+                assert!(
+                    (low..=high).contains(&channels[c]),
+                    "({x}, {y}) channel {c}: {} not in {low}..={high} (plane {:.1})",
+                    channels[c],
+                    center[c]
+                );
+            }
+            sampled += 1;
+        },
+    );
     assert!(sampled > 0);
 }
 
@@ -428,17 +437,17 @@ impl Depth {
     }
 }
 
-const Z_UPDATE: u32 = 1 << 5;
-const Z_COMPARE: u32 = 1 << 4;
-
 /// Draws `triangle` twice as Fill Triangle with Z (0x09), with Z compare and
 /// update from pixel Z: red at constant depth `RED_Z`, then green at `green`.
 /// Green must cover every inside pixel where its plane lies clearly nearer
 /// than red's, and red must remain where it lies clearly farther.
 ///
-/// Nearer passes (`InFront = PixZ < MemZ`, Programming Manual 15.5). Where in
-/// a pixel Z is sampled, how stored Z is compressed and how dz widens the
-/// compare are not modeled: pixels whose plane at the center lies within
+/// Nearer passes (`InFront = PixZ < MemZ`, Programming Manual 15.5). In
+/// angrylion-rdp-plus `z_compare`, opaque mode compares exactly that whenever
+/// coverage overflows, and it always does here: inside pixels are fully
+/// covered, and with image read off memory coverage reads as 7. Where in a
+/// pixel Z is sampled, how stored Z is compressed and how dz widens the
+/// nearer test are not modeled: pixels whose plane at the center lies within
 /// twice the plane's change over one pixel in X and one scanline in Y of
 /// `RED_Z` are skipped.
 fn assert_depth_triangle(triangle: &Triangle, green: &Depth) {
@@ -458,6 +467,7 @@ fn assert_depth_triangle(triangle: &Triangle, green: &Depth) {
     let slack = 2.0 * (green.per_x.abs() + green.per_y.abs());
     check_triangle(
         triangle,
+        &[],
         &[
             set_z_image(ZB),
             one_cycle(Z_COMPARE | Z_UPDATE),
@@ -493,11 +503,6 @@ fn assert_depth_triangle(triangle: &Triangle, green: &Depth) {
     );
 }
 
-/// Set Mask (Z) Image: address 23:0.
-fn set_z_image(address: u32) -> [u32; 2] {
-    [0x3e00_0000, address & 0x00ff_ffff]
-}
-
 /// Green's depth rises left to right through red's: green wins on the left
 /// half, red keeps the right. The major edge is vertical, so DzDe is DzDy.
 #[test]
@@ -530,4 +535,128 @@ fn a_z_triangle_walks_its_slanted_major_edge_with_dzde() {
         per_y: 384.0,
     };
     assert_depth_triangle(&triangle, &green);
+}
+
+/// The 8x8 RGBA 16-bit texture, in RDRAM past the color and Z images.
+const TEX: u32 = 0x0014_0000;
+const TEXTURE_SIZE: u32 = 8;
+/// Pixels per texel along each axis.
+const TEXEL_PIXELS: f64 = 8.0;
+
+/// A distinct opaque texel for every (`s`, `t`).
+fn texture_texel(s: u32, t: u32) -> u16 {
+    rgb5((s * 4 + 1) as u16, (t * 4 + 2) as u16, (31 - s - t) as u16) | 1
+}
+
+/// Draws `triangle` as Texture Triangle (0x0A) with a 1-cycle TEXEL0 combiner,
+/// RGB texture filtering, point sampling and perspective correction off, then checks inside pixels
+/// against the texel the S/T plane selects.
+///
+/// The texture coefficients follow the shade layout with S, T, W and a zero
+/// fourth channel in place of R, G, B and A (angrylion-rdp-plus
+/// `rdp_tri_tex` copies them to the slots `edgewalker_for_prims` reads as S,
+/// T and W; libdragon `rdpq_tri.c` writes S and T as 10.5 texels, that is
+/// scaled by 32). `st` gives S and T in texels at the top vertex and their
+/// change per pixel and per scanline; W stays zero, which perspective-off
+/// sampling ignores.
+///
+/// Where in a pixel the rasterizer samples S and T is not documented, so a
+/// pixel is asserted only when every point from half a pixel before to half
+/// a pixel past it, in X and Y, selects the same texel.
+fn assert_textured_triangle(triangle: &Triangle, st: &Shade) {
+    let mut texels = Vec::new();
+    for t in 0..TEXTURE_SIZE {
+        for s in 0..TEXTURE_SIZE {
+            texels.extend(texture_texel(s, t).to_be_bytes());
+        }
+    }
+    let scaled = Shade {
+        top: st.top.map(|value| value * 32.0),
+        per_x: st.per_x.map(|value| value * 32.0),
+        per_y: st.per_y.map(|value| value * 32.0),
+    };
+    let mut command = triangle.command(0x0a).to_vec();
+    command.extend(scaled.coefficients(triangle));
+    let line = TEXTURE_SIZE * 2 / 8;
+    let setup = [
+        set_texture_image(FORMAT_RGBA, SIZE_16, TEXTURE_SIZE, TEX),
+        set_tile(FORMAT_RGBA, SIZE_16, line, 0, 0),
+        load_tile(0, 0, 0, px(TEXTURE_SIZE - 1), px(TEXTURE_SIZE - 1)),
+        sync_load(),
+        combine_d(1),
+        // RGB texture filtering in both cycles (libdragon `SOM_TF0_RGB` bit 43
+        // and `SOM_TF1_RGB` bit 42), not YUV conversion; point sampling and
+        // perspective correction stay off (bits 44 and 51 clear).
+        [one_cycle(0)[0] | 3 << 10, 0],
+    ];
+    let mut sampled = 0;
+    check_triangle(
+        triangle,
+        &[(TEX, &texels)],
+        &setup,
+        &[&command],
+        |x, y, pixel| {
+            let texel = |px: f64, py: f64| {
+                let [s, t, _, _] = st.at(triangle, px, py);
+                (s.floor(), t.floor())
+            };
+            let (x, y) = (f64::from(x), f64::from(y));
+            let corners = [
+                texel(x - 0.5, y - 0.5),
+                texel(x + 1.5, y - 0.5),
+                texel(x - 0.5, y + 1.5),
+                texel(x + 1.5, y + 1.5),
+            ];
+            let (s, t) = corners[0];
+            let size = f64::from(TEXTURE_SIZE);
+            if corners.iter().any(|&corner| corner != (s, t))
+                || !(0.0..size).contains(&s)
+                || !(0.0..size).contains(&t)
+            {
+                return;
+            }
+            let expected = texture_texel(s as u32, t as u32) & !1;
+            assert_eq!(pixel, expected, "({x}, {y}) texel ({s}, {t})");
+            sampled += 1;
+        },
+    );
+    assert!(sampled >= 40, "{sampled} pixels sampled");
+}
+
+/// S grows by an eighth of a texel per pixel in X and T per scanline in Y,
+/// from a triangle with a vertical major edge, so each texel covers 8x8
+/// pixels.
+#[test]
+fn a_textured_triangle_maps_texels_along_x_and_y() {
+    let triangle = Triangle {
+        top: Vertex { x: 8, y: 4 },
+        middle: Vertex { x: 24, y: 12 },
+        bottom: Vertex { x: 8, y: 28 },
+    };
+    let step = 1.0 / TEXEL_PIXELS;
+    let st = Shade {
+        top: [8.0 * step, 4.0 * step, 0.0, 0.0],
+        per_x: [step, 0.0, 0.0, 0.0],
+        per_y: [0.0, step, 0.0, 0.0],
+    };
+    assert_textured_triangle(&triangle, &st);
+}
+
+/// A slanted major edge, so DsDe and DtDe differ from DsDy and DtDy, and S
+/// that also changes along Y: texel columns slant across the triangle.
+#[test]
+fn a_textured_triangle_walks_its_slanted_major_edge_with_dsde() {
+    let triangle = Triangle {
+        top: Vertex { x: 12, y: 2 },
+        middle: Vertex { x: 29, y: 22 },
+        bottom: Vertex { x: 3, y: 30 },
+    };
+    // S = x / 8 - y / 16 + 2 and T = y / 8, both within the texture.
+    let step = 1.0 / TEXEL_PIXELS;
+    let st = Shade {
+        top: [12.0 * step - 2.0 / 16.0 + 2.0, 2.0 * step, 0.0, 0.0],
+        per_x: [step, 0.0, 0.0, 0.0],
+        per_y: [-1.0 / 16.0, step, 0.0, 0.0],
+    };
+    assert_textured_triangle(&triangle, &st);
 }
