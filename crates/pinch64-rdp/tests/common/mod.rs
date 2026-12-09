@@ -13,6 +13,11 @@ use pinch64_core::{Machine, RdpCommand, RdpHiddenWrite, RdpWrite};
 use pinch64_rdp::{RDRAM_BASE_BYTES, Rdp};
 
 pub const FORMAT_RGBA: u32 = 0;
+pub const FORMAT_CI: u32 = 2;
+pub const FORMAT_IA: u32 = 3;
+pub const FORMAT_I: u32 = 4;
+pub const SIZE_4: u32 = 0;
+pub const SIZE_8: u32 = 1;
 pub const SIZE_16: u32 = 2;
 pub const CYCLE_COPY: u32 = 2;
 pub const CYCLE_FILL: u32 = 3;
@@ -77,6 +82,16 @@ pub fn load_tile(tile: u32, uls: u32, ult: u32, lrs: u32, lrt: u32) -> [u32; 2] 
     [op(0x34) | uls << 12 | ult, tile << 24 | lrs << 12 | lrt]
 }
 
+/// Set Tile Size (0x32): the same fields as Load Tile.
+pub fn set_tile_size(tile: u32, uls: u32, ult: u32, lrs: u32, lrt: u32) -> [u32; 2] {
+    [op(0x32) | uls << 12 | ult, tile << 24 | lrs << 12 | lrt]
+}
+
+/// Load TLUT (0x30): the same fields as Load Tile; s indexes palette entries.
+pub fn load_tlut(tile: u32, uls: u32, ult: u32, lrs: u32, lrt: u32) -> [u32; 2] {
+    [op(0x30) | uls << 12 | ult, tile << 24 | lrs << 12 | lrt]
+}
+
 /// Texture Rectangle (0x24): lower-right x 55:44, y 43:32; tile 26:24; upper-left
 /// x 23:12, y 11:0 (u10.2); then s 63:48 and t 47:32 (s10.5), dsdx 31:16 and
 /// dtdy 15:0 (s5.10, as in the page's field table and libdragon `98154da`).
@@ -136,6 +151,15 @@ pub fn set_primitive_color(rgba: u32) -> [u32; 2] {
 /// libdragon `SOM_Z_WRITE` and `SOM_Z_COMPARE`.
 pub const Z_UPDATE: u32 = 1 << 5;
 pub const Z_COMPARE: u32 = 1 << 4;
+
+/// Set Other Modes low-word bit 2: Z from Set Primitive Depth (libdragon
+/// `SOM_ZSOURCE_PRIM`).
+pub const Z_SOURCE_PRIMITIVE: u32 = 1 << 2;
+
+/// Set Primitive Depth (0x2E): z 31:16, dz 15:0.
+pub fn set_primitive_depth(z: u16, dz: u16) -> [u32; 2] {
+    [op(0x2e), u32::from(z) << 16 | u32::from(dz)]
+}
 
 /// Set Mask (Z) Image (0x3E): address 23:0.
 pub fn set_z_image(address: u32) -> [u32; 2] {

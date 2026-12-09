@@ -359,8 +359,8 @@ impl Guest {
     }
 }
 
-fn retired(session: &CartridgeSession) -> u64 {
-    session.machine().observe_cpu().time.retired()
+fn session_ticks(session: &CartridgeSession) -> u64 {
+    session.machine().observe_cpu().time.ticks()
 }
 
 #[test]
@@ -423,7 +423,7 @@ fn fields_follow_the_ntsc_video_clock() {
         session.run_field(ControllerState::default()),
         CartridgeField::Field
     );
-    let first = retired(&session);
+    let first = session_ticks(&session);
     let start = (1..)
         .map(|check| check * 0x800 + TO_IMAGE)
         .find(|&clocks| ticks(clocks) >= first)
@@ -434,7 +434,7 @@ fn fields_follow_the_ntsc_video_clock() {
             session.run_field(ControllerState::default()),
             CartridgeField::Field
         );
-        assert_eq!(retired(&session), ticks(start + field * FIELD));
+        assert_eq!(session_ticks(&session), ticks(start + field * FIELD));
         // VI_V_CURRENT reports the half-line of the image's first line.
         assert_eq!(session.machine().video_registers().unwrap()[4], 36);
     }
@@ -443,12 +443,24 @@ fn fields_follow_the_ntsc_video_clock() {
 #[test]
 fn blank_video_ends_each_request_at_the_budget() {
     let mut session = Guest::default().idle().boot();
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::NoField
+    );
+    // The budget counts retirements. The first request also spends the
+    // IPL3's memory stall ticks; the cached idle loop that follows stalls
+    // for none, so each later request lasts exactly the budget.
+    let first = session_ticks(&session);
+    assert!(first > CARTRIDGE_FIELD_BUDGET, "{first}");
     for request in 1..3 {
         assert_eq!(
             session.run_field(ControllerState::default()),
             CartridgeField::NoField
         );
-        assert_eq!(retired(&session), request * CARTRIDGE_FIELD_BUDGET);
+        assert_eq!(
+            session_ticks(&session),
+            first + request * CARTRIDGE_FIELD_BUDGET
+        );
     }
 }
 
@@ -467,10 +479,10 @@ fn guest_reads_the_input_held_for_each_field() {
             y: -128,
         },
     ] {
-        let requested = retired(&session);
+        let requested = session_ticks(&session);
         assert_eq!(session.run_field(input), CartridgeField::Field);
         let sample = session.machine().last_controller_sample().unwrap();
-        assert!(sample.retired() >= requested);
+        assert!(sample.ticks() >= requested);
         let [high, low] = input.buttons.to_be_bytes();
         assert_eq!(
             session.machine().observe_bytes(PhysicalAddress(BUTTONS), 4),
@@ -536,7 +548,7 @@ fn reset_and_reboot_keep_the_committed_save() {
     assert!(committed[8..].iter().all(|&byte| byte == blank[8]));
 
     session.reset();
-    assert_eq!(retired(&session), 0);
+    assert_eq!(session_ticks(&session), 0);
     assert_eq!(session.save(), Some(committed.as_slice()));
     let rebooted = CartridgeSession::boot(guest.image(), Some(committed.clone().into())).unwrap();
     assert_eq!(rebooted.save(), Some(committed.as_slice()));
@@ -567,7 +579,7 @@ fn reset_with_save_boots_with_those_bytes_or_changes_nothing() {
 
     let loaded: Box<[u8]> = (0..32 * 1024).map(|i| (i % 251) as u8).collect();
     session.reset_with_save(loaded.clone()).unwrap();
-    assert_eq!(retired(&session), 0);
+    assert_eq!(session_ticks(&session), 0);
     assert_eq!(session.save(), Some(&loaded[..]));
     let booted = CartridgeSession::boot(guest.image(), Some(loaded)).unwrap();
     assert_eq!(
@@ -624,18 +636,18 @@ fn drawing_without_a_renderer_halts_until_reset() {
     };
     let halted = session.run_field(ControllerState::default());
     assert!(unsupported(&halted), "{halted:?}");
-    let at = retired(&session);
+    let at = session_ticks(&session);
     let again = session.run_field(ControllerState::default());
     assert_eq!(again, halted);
-    assert_eq!(retired(&session), at);
+    assert_eq!(session_ticks(&session), at);
     // A refused save leaves the halt in place too.
     assert!(session.reset_with_save(vec![0; 32].into()).is_err());
     assert_eq!(session.run_field(ControllerState::default()), halted);
-    assert_eq!(retired(&session), at);
+    assert_eq!(session_ticks(&session), at);
     session.reset();
-    assert_eq!(retired(&session), 0);
+    assert_eq!(session_ticks(&session), 0);
     assert_eq!(session.run_field(ControllerState::default()), halted);
-    assert_eq!(retired(&session), at);
+    assert_eq!(session_ticks(&session), at);
 }
 
 #[test]
@@ -667,7 +679,9 @@ fn exceptions_count_against_a_blank_request() {
         session.run_field(ControllerState::default()),
         CartridgeField::NoField
     );
-    assert_eq!(retired(&session), CARTRIDGE_FIELD_BUDGET);
+    // The budget counts retirements, so memory stalls make the request
+    // last longer than the budget in ticks.
+    assert!(session_ticks(&session) > CARTRIDGE_FIELD_BUDGET);
     // Each iteration retires ten instructions (eight in the handler, the
     // branch and its delay slot; the syscall itself retires nothing), so at
     // most one delivery per ten ticks; well over ten thousand ran inside the
@@ -697,9 +711,9 @@ fn an_exception_that_never_retires_halts_the_session() {
             exception: SoftwareException::Syscall,
         }));
     assert_eq!(session.run_field(ControllerState::default()), stalled);
-    let at = retired(&session);
+    let at = session_ticks(&session);
     assert_eq!(session.run_field(ControllerState::default()), stalled);
-    assert_eq!(retired(&session), at);
+    assert_eq!(session_ticks(&session), at);
 }
 
 #[test]
@@ -708,7 +722,7 @@ fn restore_clears_a_halt_and_refuses_another_cartridge() {
     let boot = session.snapshot().unwrap();
     let halted = session.run_field(ControllerState::default());
     assert!(matches!(halted, CartridgeField::Halted(_)));
-    let at = retired(&session);
+    let at = session_ticks(&session);
 
     let other = Guest::default().video().idle().boot();
     let digest = session.machine().state_digest();
@@ -721,9 +735,9 @@ fn restore_clears_a_halt_and_refuses_another_cartridge() {
     // The restored boot runs again to the same stop instead of reporting
     // the earlier halt without running.
     session.restore(&boot).unwrap();
-    assert_eq!(retired(&session), 0);
+    assert_eq!(session_ticks(&session), 0);
     assert_eq!(session.run_field(ControllerState::default()), halted);
-    assert_eq!(retired(&session), at);
+    assert_eq!(session_ticks(&session), at);
 }
 
 /// Stores a marker at 7 MiB and sends "ok" through the IS-Viewer.
@@ -1427,7 +1441,7 @@ fn a_controller_pak_is_read_written_and_kept_across_resets() {
 
     // A reset keeps the pak, and the guest counts on from it.
     session.reset();
-    assert_eq!(retired(&session), 0);
+    assert_eq!(session_ticks(&session), 0);
     assert_eq!(pak_byte(&session), Some(1));
     let save = session.save().unwrap().to_vec();
     let rebooted = CartridgeSession::boot_with_controller_pak(
@@ -1480,7 +1494,7 @@ fn reset_with_controller_pak_inserts_those_contents() {
     let mut loaded = Box::new([0; CONTROLLER_PAK_BYTES]);
     loaded[PAK_COUNTER] = 41;
     session.reset_with_controller_pak(loaded.clone());
-    assert_eq!(retired(&session), 0);
+    assert_eq!(session_ticks(&session), 0);
     assert_eq!(session.save(), Some(save.as_slice()));
     let booted = CartridgeSession::boot_with_controller_pak(
         guest.image(),
@@ -1604,8 +1618,11 @@ const VI_COUNT: u32 = 0xa98;
 
 /// A guest that idles with timer and VI line interrupts enabled. The
 /// handler counts each kind, re-arms Compare and acknowledges the VI.
-/// `delay_slot` is the idle branch's delay-slot word.
-fn interrupting_idle_guest(delay_slot: u32) -> Guest {
+/// `delay_slot` is the idle branch's delay-slot word. With `mapped`, it
+/// idles at the KUSEG alias of the branch through a cached TLB entry that
+/// maps virtual 0..32 KiB onto physical 0..32 KiB, as GoldenEye idles in
+/// TLB-mapped code.
+fn interrupting_idle_guest(delay_slot: u32, mapped: bool) -> Guest {
     Guest::default()
         .video()
         .tap(|code| code.extend(store(0x0c, 2))) // VI_V_INTR at line 2
@@ -1639,6 +1656,29 @@ fn interrupting_idle_guest(delay_slot: u32) -> Guest {
                 0x4089_5800, // mtc0 t1, Compare
                 0x3409_8401, // ori t1, zero, IE | IM2 | IM7
                 0x4089_6000, // mtc0 t1, Status
+            ]);
+            if mapped {
+                code.extend([
+                    0x4080_0000, // mtc0 zero, Index
+                    0x4080_5000, // mtc0 zero, EntryHi: VPN2 0, ASID 0
+                    0x3409_6000, // ori t1, zero, 16 KiB pages
+                    0x4089_2800, // mtc0 t1, PageMask
+                    0x3409_001f, // ori t1, zero, PFN 0, cached, D, V, G
+                    0x4089_1000, // mtc0 t1, EntryLo0
+                    0x3409_011f, // ori t1, zero, PFN 4, cached, D, V, G
+                    0x4089_1800, // mtc0 t1, EntryLo1
+                    0x4200_0002, // tlbwi
+                    0x0411_0001, // bal next: ra = next
+                    0,           //
+                    0x3c0a_1fff, // next: lui t2, 0x1fff
+                    0x354a_ffff, // ori t2, t2, 0xffff
+                    0x03ea_f824, // and ra, ra, t2: the KUSEG alias
+                    0x27ff_0018, // addiu ra, ra, 24: the idle branch
+                    0x03e0_0008, // jr ra
+                    0,           //
+                ]);
+            }
+            code.extend([
                 0x1000_ffff, // beq zero, zero, self
                 delay_slot,
             ]);
@@ -1647,10 +1687,16 @@ fn interrupting_idle_guest(delay_slot: u32) -> Guest {
 
 #[test]
 fn skipped_idle_loops_match_an_unskippable_equivalent() {
+    for mapped in [false, true] {
+        idle_loops_match_an_unskippable_equivalent(mapped);
+    }
+}
+
+fn idle_loops_match_an_unskippable_equivalent(mapped: bool) {
     // `or zero, zero, zero` behaves as `nop` but is not the idle pattern the
     // reference skips, so this pair compares skipping against stepping.
-    let mut skipped = interrupting_idle_guest(0).boot();
-    let mut stepped = interrupting_idle_guest(0x0000_0025).boot();
+    let mut skipped = interrupting_idle_guest(0, mapped).boot();
+    let mut stepped = interrupting_idle_guest(0x0000_0025, mapped).boot();
     for _ in 0..5 {
         assert_eq!(
             skipped.run_field(ControllerState::default()),
@@ -1669,6 +1715,9 @@ fn skipped_idle_loops_match_an_unskippable_equivalent() {
         .map(|counter| skipped.machine().observe_word(PhysicalAddress(counter)));
     // About 24 timer interrupts and one VI interrupt per field.
     assert!(counts[0] > Some(100) && counts[1] >= Some(4), "{counts:?}");
+    // The loop runs at the requested alias.
+    let pc = skipped.machine().observe_cpu().pc.0;
+    assert_eq!(pc < 0x8000_0000, mapped, "{pc:#x}");
     // Most of each field idles, and only the `nop` loop is skipped.
     assert!(skipped.machine().idle_ticks_skipped() > 5 * 1_000_000);
     assert_eq!(stepped.machine().idle_ticks_skipped(), 0);
@@ -1676,11 +1725,17 @@ fn skipped_idle_loops_match_an_unskippable_equivalent() {
 
 #[test]
 fn skipped_idle_loops_match_the_stepping_ir_engine_at_every_boundary() {
+    for mapped in [false, true] {
+        idle_loops_match_the_stepping_ir_engine(mapped);
+    }
+}
+
+fn idle_loops_match_the_stepping_ir_engine(mapped: bool) {
     // The integer IR engine never skips, so from one snapshot it is a
     // full-state oracle for the reference's skip. Requests end at short
     // budgets, events and a stop on the delay slot, and a long chain of
     // requests crosses timer and VI interrupts.
-    let mut session = interrupting_idle_guest(0).boot();
+    let mut session = interrupting_idle_guest(0, mapped).boot();
     session.run_field(ControllerState::default());
     let snapshot = session.machine().snapshot();
     let mut reference = Machine::new(VirtualAddress(0));
@@ -1692,7 +1747,7 @@ fn skipped_idle_loops_match_the_stepping_ir_engine_at_every_boundary() {
         move |now: u64| RunRequest {
             instruction_budget: budget,
             stop_at,
-            event_at: event_in.map(|offset| GuestTime::from_retired(now + offset)),
+            event_at: event_in.map(|offset| GuestTime::from_ticks(now + offset)),
         }
     };
     let mut requests = Vec::new();
@@ -1704,8 +1759,8 @@ fn skipped_idle_loops_match_the_stepping_ir_engine_at_every_boundary() {
     }
     requests.extend((0..200).map(|_| request(7_777, None, None)));
     for (index, make) in requests.into_iter().enumerate() {
-        let now = reference.observe_cpu().time.retired();
-        assert_eq!(now, ir.observe_cpu().time.retired(), "request {index}");
+        let now = reference.observe_cpu().time.ticks();
+        assert_eq!(now, ir.observe_cpu().time.ticks(), "request {index}");
         let skipped = reference.run(make(now));
         let stepped = ir.run_integer_ir(make(now)).run;
         assert_eq!(skipped, stepped, "request {index}");

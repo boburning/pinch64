@@ -68,7 +68,7 @@ fn run_to_field(machine: &mut Machine) {
     assert_eq!(
         report.exit,
         ExecutionExit::EventDue {
-            at: GuestTime::from_retired(FIRST_FIELD)
+            at: GuestTime::from_ticks(FIRST_FIELD)
         }
     );
 }
@@ -116,10 +116,7 @@ fn guest_devices_sample_input_and_restore_pending_si() {
     });
     assert_eq!(report.exit, ExecutionExit::ReachedPc);
     let last_sample = machine.last_controller_sample().unwrap();
-    assert_eq!(
-        last_sample.retired() + 1,
-        machine.observe_cpu().time.retired()
-    );
+    assert_eq!(last_sample.ticks() + 1, machine.observe_cpu().time.ticks());
     assert_eq!(
         machine.observe_bytes(PhysicalAddress(0x2003), 4),
         Some([0, 0, 0, 0].as_slice())

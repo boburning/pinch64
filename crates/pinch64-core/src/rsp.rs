@@ -242,7 +242,7 @@ impl Rsp {
         // Two RSP ticks per three nominal CPU clocks, rounded down.
         !self.halted
             && matches!(self.clock, ExecutionClock::CpuRetirement { .. })
-            && time.retired() % 3 != 1
+            && time.ticks() % 3 != 1
     }
 
     /// Whether CPU retirement can clock the RSP at no tick: it is halted or

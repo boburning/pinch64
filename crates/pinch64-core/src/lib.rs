@@ -11,6 +11,7 @@ mod boot;
 mod cartridge;
 mod cop0;
 mod cop1;
+mod cpu_stall;
 mod dcache;
 mod diagnostic;
 mod dp;
@@ -51,8 +52,8 @@ pub use execution::{
 };
 pub use is_viewer::{IsViewerAttachError, IsViewerOutput};
 pub use m1::{
-    Accessory, AudioBatch, CONTROLLER_PAK_BYTES, ControllerState, SnapshotError, VideoError,
-    VideoFrame,
+    Accessory, AudioBatch, CONTROLLER_PAK_BYTES, ControllerState, GameBoyCartridge,
+    GameBoyCartridgeError, GameBoyMapper, SnapshotError, VideoError, VideoFrame,
 };
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 

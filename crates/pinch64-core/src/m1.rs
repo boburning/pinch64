@@ -10,7 +10,9 @@ pub use ai::AudioBatch;
 pub use codec::SnapshotError;
 pub use si::ControllerState;
 pub(crate) use si::Si;
-pub use si::{Accessory, CONTROLLER_PAK_BYTES};
+pub use si::{
+    Accessory, CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyMapper,
+};
 pub use vi::{VideoError, VideoFrame};
 
 use crate::{GuestTime, Machine, RunReport, RunRequest, ri::RdramMap};
@@ -47,15 +49,15 @@ impl Devices {
 
     fn decode(reader: &mut codec::Reader<'_>, time: GuestTime) -> Option<Self> {
         Some(Self {
-            vi: vi::Vi::decode(reader, time.retired())?,
+            vi: vi::Vi::decode(reader, time.ticks())?,
             si: si::Si::decode(reader, time)?,
-            ai: ai::Ai::decode(reader, time.retired())?,
+            ai: ai::Ai::decode(reader, time.ticks())?,
         })
     }
 
     pub(crate) fn read(&self, address: u32, time: GuestTime) -> Option<u32> {
         match address & 0xfff0_0000 {
-            0x0440_0000 => self.vi.read(address - 0x0440_0000, time.retired()),
+            0x0440_0000 => self.vi.read(address - 0x0440_0000, time.ticks()),
             0x0450_0000 => self.ai.read(address - 0x0450_0000),
             0x0480_0000 => self.si.read(address - 0x0480_0000),
             _ => None,
@@ -68,7 +70,7 @@ impl Devices {
             0x0440_0000 => self.vi.write(address - 0x0440_0000, value),
             0x0450_0000 => self
                 .ai
-                .write(address - 0x0450_0000, value, time.retired(), layout),
+                .write(address - 0x0450_0000, value, time.ticks(), layout),
             0x0480_0000 => self
                 .si
                 .write(address - 0x0480_0000, value, time, ram, layout),
@@ -79,8 +81,8 @@ impl Devices {
     pub(crate) fn advance(&mut self, time: GuestTime, ram: &mut [u8]) {
         let layout = RdramMap::Linear(ram.len());
         self.si.advance(time, ram, None, layout);
-        self.ai.advance(time.retired(), ram, layout);
-        self.vi.advance(time.retired(), ram);
+        self.ai.advance(time.ticks(), ram, layout);
+        self.vi.advance(time.ticks(), ram);
     }
 }
 
@@ -111,7 +113,7 @@ impl Machine {
         Some(self.run(RunRequest {
             stop_at: None,
             instruction_budget,
-            event_at: at.map(GuestTime::from_retired),
+            event_at: at.map(GuestTime::from_ticks),
         }))
     }
 
@@ -163,10 +165,11 @@ impl Machine {
     /// or 4, numbered as in [`Self::set_extra_controller`]. The slot keeps
     /// its accessory while the port is empty; the accessory answers only
     /// through a connected controller. An inserted accessory, a Controller
-    /// Pak with these contents or a Rumble Pak with its motor stopped,
-    /// reports its insertion on the next status request that controller
-    /// answers, and again after the port's controller is connected or
-    /// disconnected, which also stops a Rumble Pak's motor. Returns `false`,
+    /// Pak with these contents, a Rumble Pak with its motor stopped or an
+    /// unpowered Transfer Pak, reports its insertion on the next status
+    /// request that controller answers, and again after the port's
+    /// controller is connected or disconnected, which also stops a Rumble
+    /// Pak's motor and powers a Transfer Pak down. Returns `false`,
     /// changing nothing, for another port, without cartridge SI, or inside
     /// an unfinished tick.
     pub fn set_extra_pak(&mut self, port: usize, accessory: Option<Accessory>) -> bool {
@@ -184,6 +187,14 @@ impl Machine {
         self.cartridge_si
             .as_ref()?
             .extra_controller_pak_contents(port)
+    }
+
+    /// The Transfer Pak in port 2, 3 or 4 (`port` 1–3): `Some(None)` when it
+    /// is empty, `Some(Some(cartridge))` with the Game Boy cartridge in it,
+    /// and `None` without a Transfer Pak there. The cartridge's
+    /// [`GameBoyCartridge::save`] holds its committed battery-backed RAM.
+    pub fn extra_transfer_pak(&self, port: usize) -> Option<Option<&GameBoyCartridge>> {
+        self.cartridge_si.as_ref()?.extra_transfer_pak(port)
     }
 
     /// Whether the Rumble Pak in port 2, 3 or 4 (`port` 1–3) runs its motor,

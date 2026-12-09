@@ -15,15 +15,18 @@ const RUMBLE_IDENTIFIER: u8 = 0x80;
 /// The first Rumble Pak block that drives the motor.
 const RUMBLE_MOTOR: usize = 0xc000;
 
+use super::{game_boy::GameBoyCartridge, transfer_pak::TransferPak};
+
 /// What an accessory in the controller's Pak slot holds.
 #[derive(Clone)]
 enum Kind {
     Memory(Box<[u8; CONTROLLER_PAK_BYTES]>),
     Rumble { motor: bool },
+    Transfer(Box<TransferPak>),
 }
 
-/// An accessory in the controller's Pak slot: a Controller Pak or a Rumble Pak.
-/// (The name predates the Rumble Pak.)
+/// An accessory in the controller's Pak slot: a Controller Pak, a Rumble Pak
+/// or a Transfer Pak. (The name predates the other two.)
 #[derive(Clone)]
 pub(super) struct ControllerPak {
     kind: Kind,
@@ -46,28 +49,52 @@ impl ControllerPak {
         }
     }
 
+    /// A Transfer Pak, unpowered, holding this Game Boy cartridge if any.
+    pub(super) fn transfer(cartridge: Option<GameBoyCartridge>) -> Self {
+        Self {
+            kind: Kind::Transfer(Box::new(TransferPak::new(cartridge))),
+            inserted: true,
+        }
+    }
+
     /// Its controller lost or gained power: the accessory reports its
-    /// insertion again, and a Rumble Pak's motor stops.
+    /// insertion again, a Rumble Pak's motor stops and a Transfer Pak
+    /// powers down.
     pub(super) fn power_cycle(&mut self) {
         self.inserted = true;
-        if let Kind::Rumble { motor } = &mut self.kind {
-            *motor = false;
+        match &mut self.kind {
+            Kind::Memory(_) => {}
+            Kind::Rumble { motor } => *motor = false,
+            Kind::Transfer(pak) => pak.power_cycle(),
         }
     }
 
     pub(super) fn contents(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         match &self.kind {
             Kind::Memory(bytes) => Some(bytes),
-            Kind::Rumble { .. } => None,
+            Kind::Rumble { .. } | Kind::Transfer(_) => None,
         }
     }
 
-    /// Whether a Rumble Pak's motor runs, or `None` for a Controller Pak.
+    /// Whether a Rumble Pak's motor runs, or `None` for another accessory.
     pub(super) fn motor(&self) -> Option<bool> {
         match self.kind {
-            Kind::Memory(_) => None,
             Kind::Rumble { motor } => Some(motor),
+            Kind::Memory(_) | Kind::Transfer(_) => None,
         }
+    }
+
+    /// A Transfer Pak's Game Boy cartridge, or `None` for another accessory
+    /// or an empty Transfer Pak.
+    pub(super) fn game_boy_cartridge(&self) -> Option<&GameBoyCartridge> {
+        match &self.kind {
+            Kind::Transfer(pak) => pak.cartridge(),
+            Kind::Memory(_) | Kind::Rumble { .. } => None,
+        }
+    }
+
+    pub(super) fn is_transfer_pak(&self) -> bool {
+        matches!(self.kind, Kind::Transfer(_))
     }
 
     pub(super) fn status(&mut self) -> u8 {
@@ -119,6 +146,14 @@ impl ControllerPak {
                     *motor = first & 1 != 0;
                 }
             }
+            Some(Kind::Transfer(pak)) => {
+                let address = offset as u16;
+                if read {
+                    pak.read(address, data);
+                } else {
+                    pak.write(address, data);
+                }
+            }
             None => {
                 if read {
                     data.fill(0);
@@ -133,7 +168,7 @@ impl ControllerPak {
     }
 
     /// Encode a Controller Pak as before Rumble Paks existed, and a Rumble
-    /// Pak as a tagged extension, so states without one keep their encoding.
+    /// or Transfer Pak as a tagged extension, so states without one keep their encoding.
     pub(super) fn encode(&self, output: &mut Vec<u8>) {
         match &self.kind {
             Kind::Memory(bytes) => {
@@ -143,6 +178,11 @@ impl ControllerPak {
             Kind::Rumble { motor } => {
                 output.extend(b"JRMB\0");
                 output.extend([u8::from(self.inserted), u8::from(*motor)]);
+            }
+            Kind::Transfer(pak) => {
+                output.extend(b"JTPK\0");
+                output.push(u8::from(self.inserted));
+                pak.encode(output);
             }
         }
     }

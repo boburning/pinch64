@@ -447,6 +447,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                 if let Some(gamepads) = gamepads.as_mut() {
                     gamepads.event(&event);
                 }
+                sound.event(&event);
                 match event {
                     Event::Quit { .. }
                     | Event::KeyDown {
@@ -533,7 +534,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             if replayable {
                 recorder.record(run, state, others);
             }
-            let before = session.machine().observe_cpu().time.retired();
+            let before = session.machine().observe_cpu().time.ticks();
             let outcome = session.run_field_with_controllers(state, others);
             let started = matches!(outcome, CartridgeField::Field);
             for (port, reported) in reported_no_pad_rumble.iter_mut().enumerate() {
@@ -576,7 +577,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                 }
                 CartridgeField::Halted(_) => {}
             }
-            let elapsed = session.machine().observe_cpu().time.retired() - before;
+            let elapsed = session.machine().observe_cpu().time.ticks() - before;
             save.sync_field(session.save());
             pak_file.sync_field(session.controller_pak().map(|pak| pak.as_slice()));
             for (index, file) in port_files.iter_mut().enumerate() {

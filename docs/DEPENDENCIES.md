@@ -627,23 +627,26 @@ standalone subset Pinch64 compiles.
   there and also unasserted.
 - *Host-visible buffers.* See the creation-flag note above; readback on a
   device-local GPU buffer is unverified.
-- *1-cycle blending and depth* (`blend_depth.rs`). Fixtures cover a
+- *Blending, depth and 2-cycle combining* (`blend_depth.rs`). Fixtures cover a
   primitive-color combiner, a covered pixel without force blend taking P
-  unblended (cross-checked with angrylion-rdp-plus), forced blends at fog
-  alpha 0xff (P: fog color) and 0 (M: blend color), and primitive-depth Z
-  compare and update ordered by `PixZ < MemZ`. Expectations avoid
-  undocumented blender rounding: channels `8k + 7` with `k` up to 27 and
-  framebuffer memory of 3 per 5-bit channel at alpha 0xff, or alpha 0 where
-  the result is exactly M. Upstream, like angrylion's `+ 1` on the B weight,
-  lets a small part of M through when B is one minus a full A: white memory
-  under fog `8k + 7` came out one 5-bit step brighter (unasserted), while
-  memory of 3 stays below a step and still catches a B of one. Partial
-  blends at fog alpha 0x80 and 0x40 over memory must land within the
-  5-bit results of the documented formula and of the 5-bit weights with one
-  added to B (paraLLEl-RDP `blender.h`, angrylion), for either widening of
-  memory; for red and green the bracket lies strictly between P and M,
-  and blue, equal in both, must stay put. Equal depths,
-  coverage bits and stored Z values are not asserted.
+  unblended (cross-checked with angrylion-rdp-plus), forced blends at fog alpha
+  0xff (P: fog color) and 0 (M: blend color), and primitive-depth Z compare and
+  update ordered by `PixZ < MemZ`. Expectations avoid undocumented blender
+  rounding: channels `8k + 7` with `k` up to 27 and framebuffer memory of 3 per
+  5-bit channel at alpha 0xff, or alpha 0 where the result is exactly M.
+  Upstream, like angrylion's `+ 1` on the B weight, lets a small part of M
+  through when B is one minus a full A: white memory under fog `8k + 7` came out
+  one 5-bit step brighter (unasserted), while memory of 3 stays below a step and
+  still catches a B of one. Partial blends at fog alpha 0x80 and 0x40 over
+  memory must land within the 5-bit results of the documented formula and of the
+  5-bit weights with one added to B (paraLLEl-RDP `blender.h`, angrylion), for
+  either widening of memory; for red and green the bracket lies strictly between
+  P and M, and blue, equal in both, must stay put. In 2-cycle mode, the second
+  combiner cycle multiplies the first cycle's result (COMBINED, here the
+  primitive color) by the environment color, with products that are whole over
+  256 and stay in the same 5-bit step over 255 or with rounding; the blender
+  passes the color through both cycles. Equal depths, coverage bits, stored Z
+  values and 2-cycle blending are not asserted.
 - *Triangles* (`triangle.rs`). Fill Triangle (0x08) in 1-cycle mode with a
   primitive-color combiner: left-major and right-major triangles with vertical
   major edges, one with three slanted edges, and one with a flat bottom.
@@ -672,12 +675,35 @@ standalone subset Pinch64 compiles.
   line is not discriminated here (`texture.rs` covers Load Tile rows).
   Perspective, W, the DsDy and DtDy words, shifts of up to one pixel, filtering,
   wrapping, clamping and mirroring are not asserted.
-- *Not yet covered.* Load TLUT, other texel formats and sizes, 2-cycle
-  texturing, 1-cycle filtering, texture shift, palette, mask, clamp and
-  mirror, blends other than fog-alpha forced blends, triangle edges,
-  perspective, coverage, stored Z values, hidden-RDRAM contents, VI filters,
-  interlace, upscaling and per-scanline registers. Load Block has one fixture:
-  a 16-bit load with `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
+- *Texel formats* (`texel_formats.rs`). 1-cycle texture rectangles with a
+  TEXEL0 combiner draw an 8x8 texture at one texel per pixel, and every pixel
+  of the framebuffer is checked. Load TLUT puts a 256-entry palette at TMEM
+  byte 0x800 through a 4-bit tile, as libdragon does. CI8 texels look up RGBA
+  16-bit entries and ignore the tile's palette number; with TLUT type IA 16 the
+  same entries show their high byte as intensity. CI4 texels read entry
+  `palette * 16 + index`, high nibble first, after a half-width 8-bit load. I8
+  texels put their byte in every channel and IA8 texels widen the high nibble
+  to `i << 4 | i`. Expectations follow angrylion-rdp-plus `fetch_texel` and
+  `fetch_texel_entlut_quadro_nearest`. Coverage bits, filtering, 4-bit I and
+  IA, 16-bit IA and CI, TLUT lookups of I and IA textures and palette loads
+  that start past entry 0 are not asserted.
+- *Stored Z* (`stored_z.rs`). Primitive-depth rectangles with Z update and
+  no compare store one 15.3 Z in each exponent's range of the Programming
+  Manual's 14-bit floating-point format (15.5.9: 3-bit exponent, 11-bit
+  mantissa, its decoding table read backwards with the mantissa truncated),
+  with Set Primitive Depth's z as `z << 3`. Power-of-two DeltaZ values, as
+  libdragon requires, are stored as `log2`: the top two bits in the
+  halfword's bits 1:0 and the low two as its hidden bits, the layout of
+  angrylion-rdp-plus `z_store`. Every encoding of both halves is used. Z from
+  triangles, partial coverage, DeltaZ other than a power of two (where
+  angrylion and paraLLEl-RDP OR the bit positions instead of encoding the
+  priority) and Z compare against stored values are not asserted.
+- *Not yet covered.* YUV, RGBA 32-bit and the other texel sizes, 2-cycle
+  texturing, 1-cycle filtering, texture shift, mask, clamp and mirror, blends
+  other than fog-alpha forced blends, triangle edges, perspective, coverage,
+  Z stored by triangles, other hidden-RDRAM contents, VI filters, interlace,
+  upscaling and per-scanline registers. Load Block has one fixture: a 16-bit load with `dxt`
+  0 copies 4 KiB unchanged (`texture.rs`).
 
 ## Planned adoption
 

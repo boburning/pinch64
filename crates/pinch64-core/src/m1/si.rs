@@ -3,12 +3,15 @@
 mod cic;
 mod controller_pak;
 mod eeprom;
+mod game_boy;
 mod joybus;
+mod transfer_pak;
 
 use crate::{GuestTime, PhysicalAddress, ri::RdramMap};
 pub use controller_pak::CONTROLLER_PAK_BYTES;
 use controller_pak::ControllerPak;
 use eeprom::Eeprom;
+pub use game_boy::{GameBoyCartridge, GameBoyCartridgeError, GameBoyMapper};
 
 const PIF_ROM_ADDRESS: u32 = 0x1fc0_0000;
 const PIF_RAM_ADDRESS: u32 = PIF_ROM_ADDRESS + crate::machine::PIF_ROM_BYTES as u32;
@@ -47,6 +50,8 @@ pub enum Accessory {
     ControllerPak(Box<[u8; CONTROLLER_PAK_BYTES]>),
     /// A Rumble Pak, its motor stopped.
     RumblePak,
+    /// A Transfer Pak, unpowered, with this Game Boy cartridge or none.
+    TransferPak(Option<GameBoyCartridge>),
 }
 
 /// A standard controller in port 2, 3 or 4.
@@ -289,6 +294,7 @@ impl Si {
         *slot = accessory.map(|accessory| match accessory {
             Accessory::ControllerPak(contents) => ControllerPak::new(contents),
             Accessory::RumblePak => ControllerPak::rumble(),
+            Accessory::TransferPak(cartridge) => ControllerPak::transfer(cartridge),
         });
         true
     }
@@ -298,6 +304,13 @@ impl Si {
             return None;
         };
         cartridge.paks.get(port.checked_sub(1)?)?.as_ref()
+    }
+
+    /// Whether port 2, 3 or 4 (`port` 1–3) holds a Transfer Pak, and its
+    /// Game Boy cartridge if it has one.
+    pub(crate) fn extra_transfer_pak(&self, port: usize) -> Option<Option<&GameBoyCartridge>> {
+        let pak = self.extra_pak(port)?;
+        pak.is_transfer_pak().then(|| pak.game_boy_cartridge())
     }
 
     pub(crate) fn extra_rumble_motor(&self, port: usize) -> Option<bool> {
@@ -355,7 +368,7 @@ impl Si {
         }
         output.push(u8::from(cartridge.word_write.is_some()));
         if let Some(write) = &cartridge.word_write {
-            output.extend(write.due.retired().to_be_bytes());
+            output.extend(write.due.ticks().to_be_bytes());
             if let Some((offset, bytes)) = write.ram {
                 output.push(offset as u8);
                 output.extend(bytes);
@@ -373,7 +386,7 @@ impl Si {
         let memory = cartridge
             .controller_pak
             .as_ref()
-            .filter(|pak| pak.motor().is_none());
+            .filter(|pak| pak.contents().is_some());
         output.push(u8::from(memory.is_some()));
         if let Some(pak) = memory {
             pak.encode(output);
@@ -385,7 +398,7 @@ impl Si {
         if let Some(pak) = cartridge
             .controller_pak
             .as_ref()
-            .filter(|pak| pak.motor().is_some())
+            .filter(|pak| pak.contents().is_none())
         {
             pak.encode(output);
         }
@@ -622,14 +635,11 @@ impl Si {
     /// The earliest tick at which [`Self::due`] becomes true while no
     /// register access intervenes, if any.
     pub(crate) fn next_due(&self) -> Option<u64> {
-        let mut next = self.pending.as_ref().map(|transfer| transfer.due.retired());
+        let mut next = self.pending.as_ref().map(|transfer| transfer.due.ticks());
         if let Joybus::Cartridge(cartridge) = &self.joybus {
             for due in [
                 cartridge.eeprom.as_ref().and_then(Eeprom::next_due),
-                cartridge
-                    .word_write
-                    .as_ref()
-                    .map(|write| write.due.retired()),
+                cartridge.word_write.as_ref().map(|write| write.due.ticks()),
             ]
             .into_iter()
             .flatten()
@@ -840,7 +850,7 @@ impl Si {
         output.extend([self.controller.x as u8, self.controller.y as u8]);
         output.push(u8::from(self.sampled_at.is_some()));
         if let Some(time) = self.sampled_at {
-            output.extend(time.retired().to_be_bytes());
+            output.extend(time.ticks().to_be_bytes());
         }
         output.push(u8::from(self.pif.is_some()));
         if let Some(pif) = self.pif {
@@ -854,7 +864,7 @@ impl Si {
                 } else {
                     1
                 });
-                output.extend(transfer.due.retired().to_be_bytes());
+                output.extend(transfer.due.ticks().to_be_bytes());
                 output.extend(transfer.bytes);
                 if let Some(address) = transfer.rdram_destination {
                     output.extend((address as u32).to_be_bytes());
@@ -875,7 +885,7 @@ impl Si {
             y: reader.byte()? as i8,
         };
         let sampled_at = if reader.flag()? {
-            let sample = GuestTime::from_retired(reader.u64()?);
+            let sample = GuestTime::from_ticks(reader.u64()?);
             if sample >= time {
                 return None;
             }
@@ -896,7 +906,7 @@ impl Si {
         let pending = match tag {
             0 => None,
             1 | 2 => {
-                let due = GuestTime::from_retired(reader.u64()?);
+                let due = GuestTime::from_ticks(reader.u64()?);
                 let bytes: [u8; PIF_BYTES] = reader.bytes()?;
                 if Some(due) != time.checked_next()
                     || bytes[..3] != [1, 4, 1]
@@ -957,11 +967,11 @@ mod tests {
         ram[7] = 0xfe;
         ram[63] = 1;
         let mut si = Si::default();
-        assert!(si.write(0x10, 0x7c0, GuestTime::from_retired(0), &ram, layout));
-        si.advance(GuestTime::from_retired(2), &mut ram, None, layout);
-        assert!(si.write(0, 64, GuestTime::from_retired(3), &ram, layout));
-        assert!(si.write(0x04, 0x7c0, GuestTime::from_retired(4), &ram, layout));
-        let time = GuestTime::from_retired(5);
+        assert!(si.write(0x10, 0x7c0, GuestTime::from_ticks(0), &ram, layout));
+        si.advance(GuestTime::from_ticks(2), &mut ram, None, layout);
+        assert!(si.write(0, 64, GuestTime::from_ticks(3), &ram, layout));
+        assert!(si.write(0x04, 0x7c0, GuestTime::from_ticks(4), &ram, layout));
+        let time = GuestTime::from_ticks(5);
         let can_decode = |state: &Si| {
             let mut bytes = Vec::new();
             state.encode(&mut bytes);

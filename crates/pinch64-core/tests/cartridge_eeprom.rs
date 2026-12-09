@@ -182,7 +182,7 @@ fn cartridge_si_dma_keeps_configured_joybus_layout_when_control_is_zero() {
     );
     assert_eq!(
         machine.last_controller_sample(),
-        Some(GuestTime::from_retired(20))
+        Some(GuestTime::from_ticks(20))
     );
 
     // A raw write may change the byte at a prepared offset. The PIF reads
@@ -198,7 +198,7 @@ fn cartridge_si_dma_keeps_configured_joybus_layout_when_control_is_zero() {
     );
     assert_eq!(
         machine.last_controller_sample(),
-        Some(GuestTime::from_retired(20))
+        Some(GuestTime::from_ticks(20))
     );
 }
 
@@ -411,7 +411,7 @@ fn check_controller_poll_reply(receive_bytes: usize) {
     run(&mut machine, 12);
     assert_eq!(
         machine.last_controller_sample(),
-        Some(GuestTime::from_retired(11))
+        Some(GuestTime::from_ticks(11))
     );
     let mut replay = Machine::new(VirtualAddress(0));
     replay.restore(&machine.snapshot());
@@ -441,7 +441,7 @@ fn check_controller_poll_reply(receive_bytes: usize) {
         );
         assert_eq!(
             candidate.last_controller_sample(),
-            Some(GuestTime::from_retired(15))
+            Some(GuestTime::from_ticks(15))
         );
     }
     assert_eq!(machine.state_digest(), replay.state_digest());
@@ -1170,7 +1170,7 @@ fn direct_word_writes_prepare_but_only_rd64_samples_controller_input() {
             frame[3..7].copy_from_slice(&[0x81, 0x20, 230, 97]);
             assert_eq!(
                 machine.last_controller_sample(),
-                Some(GuestTime::from_retired(staged + 2))
+                Some(GuestTime::from_ticks(staged + 2))
             );
         } else {
             assert_eq!(machine.last_controller_sample(), None);
@@ -1215,7 +1215,7 @@ fn a_direct_edit_runs_the_lengths_now_at_the_prepared_offset() {
     );
     assert_eq!(
         machine.last_controller_sample(),
-        Some(GuestTime::from_retired(staged + 2))
+        Some(GuestTime::from_ticks(staged + 2))
     );
 }
 
@@ -1270,7 +1270,7 @@ fn joybus_tx_skip_preserves_reply_bytes_and_can_be_cleared_without_reparsing() {
         );
         assert_eq!(
             candidate.last_controller_sample(),
-            Some(GuestTime::from_retired(20))
+            Some(GuestTime::from_ticks(20))
         );
         assert_eq!(candidate.cartridge_eeprom(), Some(&save));
     }
