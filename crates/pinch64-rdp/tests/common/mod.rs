@@ -132,6 +132,28 @@ pub fn set_primitive_color(rgba: u32) -> [u32; 2] {
     [op(0x3a), rgba]
 }
 
+/// Set Other Modes low-word bits: Z update (5) and Z compare (4), as in
+/// libdragon `SOM_Z_WRITE` and `SOM_Z_COMPARE`.
+pub const Z_UPDATE: u32 = 1 << 5;
+pub const Z_COMPARE: u32 = 1 << 4;
+
+/// Set Mask (Z) Image (0x3E): address 23:0.
+pub fn set_z_image(address: u32) -> [u32; 2] {
+    [op(0x3e), address & 0x00ff_ffff]
+}
+
+/// Fills `pixels` Z-buffer halfwords at `address` with libultra's farthest
+/// value, 0xfffc (`G_MAXFBZ` with zero dz, `GPACK_ZDZ`).
+pub fn clear_z(rdp: &mut Rdp, address: u32, pixels: u32) {
+    let bytes: Vec<u8> = std::iter::repeat_n(0xfffc_u16.to_be_bytes(), pixels as usize)
+        .flatten()
+        .collect();
+    rdp.rdram()
+        .unwrap()
+        .write(address as usize, &bytes)
+        .unwrap();
+}
+
 /// An RGBA 5/5/5/1 pixel without its coverage bit.
 pub fn rgb5(r: u16, g: u16, b: u16) -> u16 {
     r << 11 | g << 6 | b << 1

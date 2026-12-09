@@ -52,8 +52,6 @@ fn blender(p: u32, a: u32, m: u32, b: u32) -> u32 {
 
 const FORCE_BLEND: u32 = 1 << 14;
 const IMAGE_READ: u32 = 1 << 6;
-const Z_UPDATE: u32 = 1 << 5;
-const Z_COMPARE: u32 = 1 << 4;
 const Z_SOURCE_PRIMITIVE: u32 = 1 << 2;
 
 fn set_fog_color(rgba: u32) -> [u32; 2] {
@@ -62,11 +60,6 @@ fn set_fog_color(rgba: u32) -> [u32; 2] {
 
 fn set_blend_color(rgba: u32) -> [u32; 2] {
     [0x3900_0000, rgba]
-}
-
-/// Set Mask (Z) Image: address 23:0.
-fn set_z_image(address: u32) -> [u32; 2] {
-    [0x3e00_0000, address & 0x00ff_ffff]
 }
 
 /// Set Primitive Depth: z 31:16, dz 15:0.
@@ -191,10 +184,7 @@ fn primitive_depth_passes_only_nearer_pixels_and_updates_only_when_enabled() {
     let mut rdp = renderer();
     let background = rgb5(0, 0, 0) | 1;
     setup(&mut rdp, background);
-    let z_bytes: Vec<u8> = std::iter::repeat_n(0xfffc_u16.to_be_bytes(), (WIDTH * HEIGHT) as usize)
-        .flatten()
-        .collect();
-    rdp.rdram().unwrap().write(ZB as usize, &z_bytes).unwrap();
+    clear_z(&mut rdp, ZB, WIDTH * HEIGHT);
     let z = Z_SOURCE_PRIMITIVE | Z_COMPARE;
     let draw = |depth: u16, modes: u32, rgba: u32, x: u32| {
         [
