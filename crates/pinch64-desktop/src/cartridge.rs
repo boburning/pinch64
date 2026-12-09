@@ -595,12 +595,12 @@ fn command(
         Scancode::F5 => {
             match session.snapshot() {
                 Some(snapshot) => *slot = Some(snapshot),
-                None => eprintln!("states are unavailable while the RDP renderer is attached"),
+                None => eprintln!("no state while an RDP submission awaits the renderer"),
             }
             false
         }
-        // The slot holds only this session's states, taken without a renderer,
-        // which is never attached later.
+        // The slot holds only this session's states, taken with the renderer
+        // choice it keeps for its whole run.
         Scancode::F7 => match slot {
             Some(snapshot) => {
                 session
