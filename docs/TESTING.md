@@ -291,7 +291,7 @@ cargo run --locked -p pinch64-headless -- cartridge boot \
   --instruction-budget 4000 --stop-at 0xFFFFFFFFA40003D4 --format json
 ```
 
-The command starts at the authenticated CIC-6102/7101 IPL2 handoff. It
+The command starts at the authenticated IPL2 handoff (CIC 6102/7101 for this fixture). It
 reports the normalized cartridge SHA-256, stop reason, final virtual PC,
 retirement count and machine digest. For this fixture the requested stop
 is reached after 2,413 guest instructions in each of the three supported

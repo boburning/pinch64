@@ -1068,7 +1068,7 @@ and the PAL entry supplies type 0. The CPU stack pointer starts at
 guest retirement time starts at this handoff. Other volatile GPRs, DMEM
 below offset 0x40 and initial IMEM start at zero in this profile. The
 X105 IPL3 decrypts its RSP code with the IPL2 words that hardware leaves
-at IMEM `0x1000`, so 6105/7105 images authenticate but do not yet boot.
+in the first eight words of SP IMEM (`0xA4001000`), so 6105/7105 images authenticate but do not yet boot.
 
 The handoff exposes the initialized zero word at PIF RAM offset `0x3C`.
 Guest code can set control bit 3 in that word to terminate cold boot.

@@ -102,8 +102,8 @@ impl CartridgeCic {
 /// Rejection before the cartridge's boot code can run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Ipl3BootError {
-    /// No supported CIC authenticates the IPL3. `actual` is the checksum
-    /// with the 6102/7101 seed.
+    /// No CIC the entry accepts authenticates the IPL3. `actual` is the
+    /// checksum with the 6102/7101 seed.
     ChecksumMismatch {
         actual: [u8; 6],
     },
@@ -119,7 +119,7 @@ impl fmt::Display for Ipl3BootError {
         match self {
             Self::ChecksumMismatch { actual } => {
                 formatter.write_str(
-                    "no supported CIC authenticates the IPL3; CIC 6102/7101 IPL2 checksum mismatch (calculated ",
+                    "IPL2 checksum matches no accepted CIC; CIC 6102/7101 IPL2 checksum mismatch (calculated ",
                 )?;
                 for byte in actual {
                     write!(formatter, "{byte:02x}")?;

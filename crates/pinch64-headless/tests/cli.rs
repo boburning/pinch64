@@ -238,7 +238,9 @@ fn cartridge_boot_distinguishes_a_requested_stop_from_budget_and_rejects_bad_ipl
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("CIC 6102/7101 IPL2 checksum mismatch")
+        String::from_utf8_lossy(&output.stderr).contains(
+            "IPL2 checksum matches no accepted CIC; CIC 6102/7101 IPL2 checksum mismatch"
+        )
     );
 }
 
