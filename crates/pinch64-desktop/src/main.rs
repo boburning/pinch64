@@ -13,11 +13,10 @@
 mod cartridge;
 mod gamepad;
 mod input;
-mod script;
 
 use clap::Parser;
 use pinch64_core::AudioBatch;
-use pinch64_host::{self as host, FieldOutcome, Session};
+use pinch64_host::{self as host, FieldOutcome, Session, script};
 use sdl3::AudioSubsystem;
 use sdl3::audio::{AudioFormat, AudioSpec, AudioStreamOwner};
 use sdl3::event::Event;

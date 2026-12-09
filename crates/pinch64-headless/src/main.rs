@@ -134,6 +134,13 @@ enum CartridgeAction {
         /// board.
         #[arg(long, value_name = "FILE")]
         save_out: Option<PathBuf>,
+        /// Replay this per-field controller script, in the desktop's
+        /// `--input` format, for controllers 1–4. Without it every request
+        /// holds controller 1 at rest and ports 2–4 empty. A script that
+        /// names another cartridge or start, or ends before the last
+        /// request, is refused.
+        #[arg(long, value_name = "SCRIPT")]
+        input: Option<PathBuf>,
         /// Output encoding.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -247,6 +254,7 @@ fn main() -> ExitCode {
                     expansion_pak,
                     is_viewer,
                     until_output,
+                    input,
                     format,
                 } => run::run(&run::RunOptions {
                     image: &image,
@@ -261,6 +269,7 @@ fn main() -> ExitCode {
                         is_viewer,
                     },
                     until_output: until_output.as_deref(),
+                    input: input.as_deref(),
                     format,
                 }),
             };

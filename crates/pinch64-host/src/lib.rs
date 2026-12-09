@@ -6,8 +6,9 @@
 //! holds the small amount of adapter logic that the desktop, libretro and
 //! headless adapters would otherwise duplicate: the M1 direct-load session
 //! (load, reset, one guest field per request, halting), its saved-state
-//! envelope, the RGBA5551 → XRGB8888 host conversion, and the cartridge
-//! session ([`CartridgeSession`]).
+//! envelope, the RGBA5551 → XRGB8888 host conversion, the cartridge
+//! session ([`CartridgeSession`]) and per-field controller scripts
+//! ([`script`]).
 //! It has no host-platform dependencies except, with the optional `rdp` feature,
 //! paraLLEl-RDP and Vulkan through `pinch64-rdp`. Pacing, presentation, audio
 //! buffering, input devices and where state or saves are stored stay with each
@@ -18,6 +19,7 @@
 mod cartridge;
 #[cfg(feature = "rdp")]
 mod render;
+pub mod script;
 
 pub use cartridge::{
     Accessory, CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession,
