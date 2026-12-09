@@ -227,7 +227,11 @@ fn channel_reset_frames_continue_and_preserve_their_no_reply_slots() {
 }
 
 #[test]
-fn a_raw_edit_cannot_replace_a_prepared_line_reset_with_a_skip() {
+fn a_raw_edit_keeps_a_prepared_line_reset() {
+    // SM5 keeps each channel's reset status from the configure and runs it
+    // on every read, whatever the bytes now hold. A line reset has no
+    // frame bytes, so the zeroed frame reads back unchanged.
+    // See the pinned SM5 cmodel (joybusTransferChannel) and ares joyRun.
     let mut control = Machine::load_cartridge_test_program(image(2), ENTRY).unwrap();
     let mut reset = Machine::load_cartridge_test_program(image(2), ENTRY).unwrap();
     for (machine, first) in [(&mut control, 0), (&mut reset, 0xfd)] {
@@ -241,26 +245,29 @@ fn a_raw_edit_cannot_replace_a_prepared_line_reset_with_a_skip() {
         run(machine, 10); // Stop before the second RD64B.
     }
     assert_ne!(control.state_digest(), reset.state_digest());
-    run(&mut control, 3);
-    let before = reset.state_digest();
     let mut restored = Machine::new(VirtualAddress(0));
     restored.restore(&reset.snapshot());
     let report = restored.run_integer_ir(RunRequest {
-        instruction_budget: 1,
+        instruction_budget: 3,
         stop_at: None,
         event_at: None,
     });
     assert_eq!(
         report.run,
         RunReport {
-            exit: ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a480_0004),
-                access: Access::Store,
-            },
-            retired: 0,
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 3,
         }
     );
-    assert_eq!(restored.state_digest(), before);
+    run(&mut control, 3);
+    run(&mut reset, 3);
+    assert_eq!(restored.state_digest(), reset.state_digest());
+    for machine in [&control, &reset] {
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY), 64),
+            Some(&[0; 64][..])
+        );
+    }
 }
 
 #[test]

@@ -76,8 +76,7 @@ struct Parts {
     /// Poll all four controller ports and copy the 32-byte reply to SRAM.
     ports: bool,
     /// Play [`AUDIO_FRAMES`] through AI at [`FIRST_DACRATE`], wait for the
-    /// buffer to finish and a field start, then play them again at
-    /// [`SECOND_DACRATE`].
+    /// buffer to finish, then play them again at [`SECOND_DACRATE`].
     audio: bool,
 }
 
@@ -201,15 +200,8 @@ fn build(parts: Parts) -> Vec<u8> {
         code.extend(pi_wait());
     }
     if parts.audio {
+        // Both within one field request: the rate changes inside it.
         code.extend(play_buffer(FIRST_DACRATE));
-        // Spin past a field start: the core drops a request's PCM after a
-        // rate change within that request (#452), so each rate gets its own.
-        code.extend([
-            0x3c0b_0010, // lui t3, 0x10
-            0x256b_ffff, // addiu t3, t3, -1
-            0x1560_fffe, // bnez t3, back one
-            0,
-        ]);
         code.extend(play_buffer(SECOND_DACRATE));
     }
     code.extend([0x1000_ffff, 0]); // idle

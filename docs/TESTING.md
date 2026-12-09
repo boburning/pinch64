@@ -308,6 +308,29 @@ renderer checkpoints. Broader platform, physical-device and sustained checks
 retain their existing cadence and acceptance owners. No universal PR matrix
 or new mandatory service follows from this roadmap.
 
+## Timing-model qualification
+
+M2-04 owns the accuracy of the guest clock and device schedule. A deterministic
+retirement coordinate and matching reference/IR results do not establish N64
+cycle timing. Keep retired work, modeled elapsed guest time and host elapsed
+time distinguishable in observations and performance claims. State their units
+and the timing model used; do not freeze a diagnostic one-retirement-per-tick
+assumption into a durable host or native-code contract as hardware truth.
+
+For the claimed workloads, use independently derived or hardware-backed cases
+for relevant Count/Compare, VI region/cadence, AI production and DMA/interrupt
+ordering. Refine costs, stalls or contention when evidence requires them rather
+than imposing a universal cycle simulator. Across a refinement, preserve precise
+next-event exits, unfinished transfers and restored continuation on the covered
+reference/IR/native paths. Retain the declared semantics of historical diagnostic
+fixtures and identify the scope of newer evidence.
+
+M3-02 can start a bounded real-native experiment on qualified semantics while
+these checks advance. Host pacing in M4-04 consumes the declared guest-time
+contract; faster host execution or a chosen presentation rate cannot qualify
+1× guest speed or repair incorrect guest timing. Final release claims still
+require the applicable timing and host evidence.
+
 ## Cold cartridge boot diagnostic
 
 Run the repository's redistributable libdragon IPL3 through the reference core
@@ -453,11 +476,14 @@ lines are not included. The command also prints the machine state digest.
 
 Each field request also drains the guest audio the AI read from RDRAM during
 it, before any host resampling. A request with captured audio reports its
-frame count, AI clock (`clock_hz`), `clocks_per_sample` (DACRATE + 1),
-`pcm_sha256` and `incomplete`. The digest covers the frames as interleaved
-big-endian signed 16-bit left/right pairs, the byte order AI reads. A capture
-is `incomplete` when the core dropped frames: after a rate change within the
-request, or past 65,534 frames in one request. Frame counts include only
+frame count, the AI clock (`clock_hz`) and `clocks_per_sample` (DACRATE + 1)
+of its last frame, `segments` (`frames`, `clock_hz`, `clocks_per_sample` for
+each contiguous rate in order; two or more when the guest changed its rate
+during the request, with the text form adding `segments
+F@CLOCK/CPS+...`), `pcm_sha256` and `incomplete`. The digest covers all the
+request's frames as interleaved big-endian signed 16-bit left/right pairs,
+the byte order AI reads. A capture is `incomplete` when the core dropped
+frames past 65,534 in one request. Frame counts include only
 captured frames. The report also gives the run's total `frames`, the digest of all
 frames in order and whether any request was incomplete. Because the capture
 is drained each request, it does not fill across requests. Like the scanout
@@ -491,7 +517,7 @@ The JSON form is `{"format": "pinch64-cartridge-run", "version": 1, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
 `requested_fields`, `fields[]` (`index`, `outcome`, `retired`, `scanout`:
 `null` or `{width, height, rgb_sha256}`, `audio`: `null` or `{frames,
-clock_hz, clocks_per_sample, pcm_sha256, incomplete}`), `audio` (`frames`,
+clock_hz, clocks_per_sample, segments, pcm_sha256, incomplete}`), `audio` (`frames`,
 `pcm_sha256`, `incomplete` for the whole run), `halt` (`null` or `{kind,
 detail, pc, retired}`; `retired` is the retirement total where the session
 stopped and `pc` is the CPU's next, unexecuted instruction: the faulting
@@ -545,7 +571,9 @@ exits with status 1.
 A third guest plays one 64-frame AI buffer from its own payload at the
 slowest rate, so it spans field requests. The test expects those exact
 frames, in order, at the programmed rate, from the field digests and the run
-digest.
+digest. A fourth plays its buffer at
+DACRATE 1522, waits for AI_LEN 0 and plays it again at DACRATE 2207 within
+one request; the test expects all 128 frames and both segments.
 
 ## nemu64-test baseline
 
@@ -558,6 +586,17 @@ prints its summary. The tracked `baseline.json` lists every test as `pass`,
 come from the ROM, not from Pinch64. The walk needs the ROM's own toolchain
 and a Vulkan device, so CI does not run it. A PR that changes a listed result
 refreshes the file and explains the change.
+
+M5-01 and M2-07 own the runner reliability follow-up identified in the
+[December 9 audit](audits/2026-12-09-roadmap.md#qualification-and-agent-workflow).
+Bound build and emulator subprocesses with explicit host deadlines and owned
+process cleanup; reject a repeated blocking test when the skip set made no
+progress. Retain the last useful output and distinguish host timeout, harness
+failure and guest-budget exhaustion. Recurring reports should identify the tested
+Pinch64 source/binary, fixture/patch/skip inputs and actual host/backend/device
+scope in the existing evidence record. A historical baseline must retain its
+original identity. These are pending acceptance requirements, not a claim that
+the current walker implements them or a new per-PR conformance job.
 
 ## Decompilation-assisted diagnostics
 
@@ -821,8 +860,9 @@ mapping and polling. They do not exercise the OS device path, a physical
 USB/Bluetooth pad, hardware latency, another frontend or Android input. Report
 those separately. A `--record` made under control is mapped N64 input: its
 replay checks deterministic guest behavior, not host input handling. An OS-level
-virtual device, such as Linux uinput (planned in #445), covers the device-discovery path and external
-frontends such as RetroArch.
+virtual device, such as the Linux uinput pads of
+[`tools/virtual-gamepad`](../tools/virtual-gamepad/README.md), covers the OS device-discovery path. Driving an
+external frontend such as RetroArch with them is not qualified yet.
 
 ### Focused regression cases
 

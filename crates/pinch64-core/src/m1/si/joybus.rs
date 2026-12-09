@@ -70,25 +70,87 @@ pub(super) fn packets(
                 return None;
             }
             let command = *bytes.get(start + 2)?;
-            let supported = match channel {
-                port if port < PORTS && controllers[port] => matches!(
-                    (tx, rx, command),
-                    (1, 3, 0 | RESET_INFO) | (1, 1..=4, 1) | (3, 1..=33, 2) | (35, 1, 3)
-                ),
-                EEPROM_CHANNEL if has_eeprom => {
-                    matches!(
-                        (tx, rx, command),
-                        (1, 3, 0 | RESET_INFO) | (2, 8.., 4) | (10, 1, 5)
-                    )
-                }
-                _ => rx != 0, // An absent device cannot supply any requested reply.
-            };
-            if !supported {
+            if !supported(channel, tx, rx, command, controllers, has_eeprom) {
                 return None;
             }
         }
         *prepared = Channel::Packet(start..end);
         start = end;
+    }
+    Some(channels)
+}
+
+/// Whether the cartridge profile models a handshake on `channel`.
+fn supported(
+    channel: usize,
+    tx: u8,
+    rx: u8,
+    command: u8,
+    controllers: [bool; PORTS],
+    has_eeprom: bool,
+) -> bool {
+    match channel {
+        port if port < PORTS && controllers[port] => matches!(
+            (tx, rx, command),
+            (1, 3, 0 | RESET_INFO) | (1, 1..=4, 1) | (3, 1..=33, 2) | (35, 1, 3)
+        ),
+        EEPROM_CHANNEL if has_eeprom => {
+            matches!(
+                (tx, rx, command),
+                (1, 3, 0 | RESET_INFO) | (2, 8.., 4) | (10, 1, 5)
+            )
+        }
+        _ => rx != 0, // An absent device cannot supply any requested reply.
+    }
+}
+
+/// The handshakes a read runs, given the channel offsets that the last
+/// configure prepared.
+///
+/// The SM5 PIF keeps each channel's start offset and skip or reset status
+/// from the configure. At each read it takes the TX and RX lengths again
+/// from the bytes now at that offset. A `00 00` header sends and receives
+/// nothing. Pinch64 models the TX skip flag, the idle header and complete
+/// supported packets that do not overlap. It returns `None` for a TX
+/// reset flag, a receive without a command, or a packet that would reach
+/// the control byte or wrap past PIF RAM.
+pub(super) fn prepared_packets(
+    frame: &[u8; PIF_BYTES],
+    prepared: &PacketLayout,
+    controllers: [bool; PORTS],
+    has_eeprom: bool,
+) -> Option<PacketLayout> {
+    let bytes = &frame[..PIF_BYTES - 1];
+    let mut channels = prepared.clone();
+    let mut claimed = [false; PIF_BYTES - 1];
+    for (channel, current) in channels.iter_mut().enumerate() {
+        let Channel::Packet(window) = current else {
+            continue;
+        };
+        let start = window.start;
+        let tx_header = bytes[start];
+        if tx_header & TX_SKIP != 0 {
+            *current = Channel::Skip;
+            continue;
+        }
+        if tx_header & TX_RESET != 0 {
+            return None;
+        }
+        let tx = tx_header & LENGTH;
+        let rx = *bytes.get(start + 1)? & LENGTH;
+        let end = start + 2 + usize::from(tx) + usize::from(rx);
+        if end > bytes.len() || tx == 0 && rx != 0 {
+            return None;
+        }
+        if tx != 0 && !supported(channel, tx, rx, bytes[start + 2], controllers, has_eeprom) {
+            return None;
+        }
+        let span = &mut claimed[start..end];
+        if span.iter().any(|&taken| taken) {
+            return None;
+        }
+        span.fill(true);
+        *current = Channel::Packet(start..end);
     }
     Some(channels)
 }

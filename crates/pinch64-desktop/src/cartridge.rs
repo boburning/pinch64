@@ -47,6 +47,8 @@ struct SaveFile<'a> {
     path: Option<&'a Path>,
     persisted: Option<Vec<u8>>,
     unsaved_reported: bool,
+    /// The last write failed; reported once until a write succeeds.
+    failing: bool,
 }
 
 impl SaveFile<'_> {
@@ -74,6 +76,26 @@ impl SaveFile<'_> {
             None => {}
         }
         Ok(())
+    }
+
+    /// [`Self::sync`] at the end of a field. A failed write is reported once
+    /// and retried at the end of each later field, so a transient failure
+    /// (a full disk, a removed volume) does not end the session and lose the
+    /// guest's progress. The file keeps its last committed contents. The
+    /// write at exit still fails the session if it cannot be made.
+    fn sync_field(&mut self, current: Option<&[u8]>) {
+        match self.sync(current) {
+            Ok(()) if self.failing => {
+                self.failing = false;
+                eprintln!("the {} is up to date again", self.what);
+            }
+            Ok(()) => {}
+            Err(e) if !self.failing => {
+                self.failing = true;
+                eprintln!("{e}; the session continues and retries at each field");
+            }
+            Err(_) => {}
+        }
     }
 }
 
@@ -176,6 +198,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         path: options.save.as_deref(),
         persisted: existing.or_else(|| session.save().map(<[u8]>::to_vec)),
         unsaved_reported: false,
+        failing: false,
     };
     // A new Pak file is written at the first change, as a new save file is.
     let mut pak_file = SaveFile {
@@ -185,6 +208,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             .flatten()
             .or_else(|| session.controller_pak().map(|pak| pak.to_vec())),
         unsaved_reported: false,
+        failing: false,
     };
     if let Some(path) = &options.save
         && session.save().is_none()
@@ -263,238 +287,275 @@ pub fn run(options: &Options) -> Result<(), String> {
     let mut run = 0u64;
     let mut screenshot_taken = false;
 
-    'fields: loop {
-        for event in pump.poll_iter() {
-            if let Some(gamepads) = gamepads.as_mut() {
-                gamepads.event(&event);
-            }
-            match event {
-                Event::Quit { .. }
-                | Event::KeyDown {
-                    scancode: Some(Scancode::Escape),
-                    ..
-                } => break 'fields,
-                Event::KeyDown {
-                    scancode: Some(key),
-                    repeat: false,
-                    ..
-                } if command(key, &mut session, &mut slot) => {
-                    sound.clear();
-                    // The next field's motor state decides, from the new timeline.
-                    if let Some(gamepads) = gamepads.as_mut() {
-                        gamepads.stop_rumble();
-                    }
-                    reported.halt = false;
-                    halt = None;
-                    if replayable && let Some(note) = timeline_left(options, trace.is_some(), false)
-                    {
-                        replayable = false;
-                        recorded_until = Some(run);
-                        eprintln!("{note} before field {run}");
-                    }
+    // The fields run in a closure so that the save and Pak are written below
+    // whichever way they end, an error exit included.
+    let looped = (|| -> Result<(), String> {
+        'fields: loop {
+            for event in pump.poll_iter() {
+                if let Some(gamepads) = gamepads.as_mut() {
+                    gamepads.event(&event);
                 }
-                _ => {}
+                match event {
+                    Event::Quit { .. }
+                    | Event::KeyDown {
+                        scancode: Some(Scancode::Escape),
+                        ..
+                    } => break 'fields,
+                    Event::KeyDown {
+                        scancode: Some(key),
+                        repeat: false,
+                        ..
+                    } if command(key, &mut session, &mut slot) => {
+                        sound.clear();
+                        // The next field's motor state decides, from the new timeline.
+                        if let Some(gamepads) = gamepads.as_mut() {
+                            gamepads.stop_rumble();
+                        }
+                        reported.halt = false;
+                        halt = None;
+                        if replayable
+                            && let Some(note) = timeline_left(options, trace.is_some(), false)
+                        {
+                            replayable = false;
+                            recorded_until = Some(run);
+                            eprintln!("{note} before field {run}");
+                        }
+                    }
+                    _ => {}
+                }
             }
-        }
-        // An empty recording: it ends where this run starts.
-        if script_end.is_some_and(|end| run >= end) {
-            eprintln!("the input script ends before field {run}: no field was run");
-            ended = true;
-            break;
-        }
-        let focus = keyboard_focus.focused_window_id().is_some();
-        if let Some(control) = control.as_mut() {
-            let mut screenshot = |path: &Path| -> Result<(), String> {
-                draw(&mut canvas, texture.as_ref().map(|(target, _)| target))?;
+            // An empty recording: it ends where this run starts.
+            if script_end.is_some_and(|end| run >= end) {
+                eprintln!("the input script ends before field {run}: no field was run");
+                ended = true;
+                break;
+            }
+            let focus = keyboard_focus.focused_window_id().is_some();
+            if let Some(control) = control.as_mut() {
+                let mut screenshot = |path: &Path| -> Result<(), String> {
+                    draw(&mut canvas, texture.as_ref().map(|(target, _)| target))?;
+                    let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
+                    shot.save_bmp(path)
+                        .map_err(|e| format!("cannot save {}: {e}", path.display()))
+                };
+                let next = control.serve(&mut control::View {
+                    gamepads: gamepads.as_mut(),
+                    session: &session,
+                    field: run,
+                    image,
+                    focus,
+                    halted: halt.clone(),
+                    screenshot: &mut screenshot,
+                });
+                match next {
+                    control::Next::Run => {}
+                    control::Next::Pump => continue 'fields,
+                    control::Next::Idle => {
+                        std::thread::sleep(Duration::from_millis(2));
+                        continue 'fields;
+                    }
+                    control::Next::Quit => break 'fields,
+                }
+            }
+            let readings = control
+                .as_ref()
+                .map(|control| control.readings(gamepads.as_ref()));
+            let pads = gamepads
+                .as_ref()
+                .map_or([None; gamepad::PORTS], gamepad::Gamepads::states);
+            let held = pump.keyboard_state();
+            let keyboard = input::controller(|key| held.is_scancode_pressed(key));
+            let (state, others) = gamepad::field_input(
+                script
+                    .as_ref()
+                    .map(|script| (script.state_at(run), script.ports_at(run))),
+                keyboard,
+                pads,
+            );
+            if replayable {
+                recorder.record(run, state, others);
+            }
+            let before = session.machine().observe_cpu().time.retired();
+            let outcome = session.run_field_with_controllers(state, others);
+            let started = matches!(outcome, CartridgeField::Field);
+            let motor = motor_on(session.rumble(), &outcome);
+            let felt = gamepads
+                .as_mut()
+                .is_some_and(|gamepads| gamepads.rumble(0, motor));
+            if motor && !felt && !std::mem::replace(&mut reported_no_pad_rumble, true) {
+                eprintln!("the Rumble Pak motor runs, but controller 1 has no gamepad to vibrate");
+            }
+            let outcome_name = match &outcome {
+                CartridgeField::Field => "field",
+                CartridgeField::NoField => "no_field",
+                CartridgeField::Halted(stopped) => {
+                    halt = Some(format!("{stopped:?}"));
+                    "halted"
+                }
+            };
+            let field_halt = matches!(outcome, CartridgeField::Halted(_))
+                .then(|| halt.clone())
+                .flatten();
+            match outcome {
+                CartridgeField::Field => {}
+                CartridgeField::NoField if !reported.video => {
+                    reported.video = true;
+                    eprintln!("the guest VI is blank: no field started this request");
+                }
+                CartridgeField::NoField => {}
+                CartridgeField::Halted(halt) if !reported.halt => {
+                    reported.halt = true;
+                    eprintln!("guest stopped: {halt:?} (F1 resets)");
+                }
+                CartridgeField::Halted(_) => {}
+            }
+            let elapsed = session.machine().observe_cpu().time.retired() - before;
+            save.sync_field(session.save());
+            pak_file.sync_field(session.controller_pak().map(|pak| pak.as_slice()));
+            // One batch per AI rate the guest used this request, in order.
+            let batches = session.take_audio();
+            for batch in &batches {
+                if batch.incomplete && !reported.audio_gap {
+                    reported.audio_gap = true;
+                    eprintln!("guest audio capture was incomplete: delivering what was captured");
+                }
+                sound.play(audio.as_ref(), batch)?;
+            }
+            if batches.is_empty() {
+                sound.guest_silent();
+            }
+            // The request's new scanout, for the trace: only a request that
+            // reached a field start has one, whatever the window still shows.
+            let mut scanout = None;
+            if let Some((size, rgba)) = frame(&session) {
+                pixels.clear();
+                pixels
+                    .extend(rgba.iter().map(|&[r, g, b, _]| {
+                        u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
+                    }));
+                if started {
+                    let narrow =
+                        |side: u32| u16::try_from(side).expect("a VI scanout side fits u16");
+                    scanout = Some((narrow(size.0), narrow(size.1)));
+                    image = Some(control::Image {
+                        serial: image.map_or(1, |image| image.serial + 1),
+                        field: run,
+                    });
+                }
+                if texture.as_ref().is_none_or(|(_, current)| *current != size) {
+                    let mut created = creator
+                        .create_texture_streaming(PixelFormat::XRGB8888, size.0, size.1)
+                        .map_err(|e| e.to_string())?;
+                    created.set_scale_mode(ScaleMode::Nearest);
+                    texture = Some((created, size));
+                }
+                let (target, _) = texture.as_mut().expect("created above");
+                let bytes: Vec<u8> = pixels.iter().flat_map(|p| p.to_ne_bytes()).collect();
+                target
+                    .update(None, &bytes, size.0 as usize * 4)
+                    .map_err(|e| e.to_string())?;
+            }
+            draw(&mut canvas, texture.as_ref().map(|(target, _)| target))?;
+            if let Some(trace) = trace.as_mut().filter(|_| replayable) {
+                let line = host::trace_line(
+                    run,
+                    &session.machine().state_digest(),
+                    scanout.map(|(width, height)| (width, height, pixels.as_slice())),
+                    &batches
+                        .iter()
+                        .flat_map(|batch| batch.samples.iter().copied())
+                        .collect::<Vec<_>>(),
+                );
+                writeln!(trace, "{line}").map_err(|e| format!("cannot write the trace: {e}"))?;
+            }
+            run += 1;
+            // The run ends after --frames requests, or where a replayed recording
+            // ends; either way the screenshot is of the last request run.
+            let at_end = script_end.is_some_and(|end| run >= end);
+            if at_end && !options.frames.is_some_and(|limit| run >= limit) {
+                eprintln!("the input script ends before field {run}");
+            }
+            ended |= at_end;
+            let last = at_end || options.frames.is_some_and(|limit| run >= limit);
+            if last && let Some(path) = &options.screenshot {
                 let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
                 shot.save_bmp(path)
-                    .map_err(|e| format!("cannot save {}: {e}", path.display()))
-            };
-            let next = control.serve(&mut control::View {
-                gamepads: gamepads.as_mut(),
-                session: &session,
-                field: run,
-                image,
-                focus,
-                halted: halt.clone(),
-                screenshot: &mut screenshot,
-            });
-            match next {
-                control::Next::Run => {}
-                control::Next::Pump => continue 'fields,
-                control::Next::Idle => {
-                    std::thread::sleep(Duration::from_millis(2));
-                    continue 'fields;
-                }
-                control::Next::Quit => break 'fields,
+                    .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+                screenshot_taken = true;
+            }
+            canvas.present();
+            if let (Some(control), Some(readings)) = (control.as_mut(), readings) {
+                control.field_run(
+                    control::FieldRun {
+                        field: run - 1,
+                        outcome: outcome_name,
+                        halt: field_halt,
+                        ports: (state, others),
+                        image: image
+                            .filter(|image| started && image.field == run - 1)
+                            .map(|image| image.serial),
+                    },
+                    readings,
+                    gamepads.as_ref(),
+                    focus,
+                );
+            }
+            if last {
+                stop = "frames";
+                break;
+            }
+            if !options.no_pacing {
+                // Guest time, not a nominal rate: each request lasts as long as
+                // the nominal ticks it retired, so PAL, NTSC and blank requests
+                // all pace correctly.
+                pacer.wait_for(pace_for(elapsed));
             }
         }
-        let readings = control
-            .as_ref()
-            .map(|control| control.readings(gamepads.as_ref()));
-        let pads = gamepads
-            .as_ref()
-            .map_or([None; gamepad::PORTS], gamepad::Gamepads::states);
-        let held = pump.keyboard_state();
-        let keyboard = input::controller(|key| held.is_scancode_pressed(key));
-        let (state, others) = gamepad::field_input(
-            script
-                .as_ref()
-                .map(|script| (script.state_at(run), script.ports_at(run))),
-            keyboard,
-            pads,
-        );
-        if replayable {
-            recorder.record(run, state, others);
-        }
-        let before = session.machine().observe_cpu().time.retired();
-        let outcome = session.run_field_with_controllers(state, others);
-        let started = matches!(outcome, CartridgeField::Field);
-        let motor = motor_on(session.rumble(), &outcome);
-        let felt = gamepads
-            .as_mut()
-            .is_some_and(|gamepads| gamepads.rumble(0, motor));
-        if motor && !felt && !std::mem::replace(&mut reported_no_pad_rumble, true) {
-            eprintln!("the Rumble Pak motor runs, but controller 1 has no gamepad to vibrate");
-        }
-        let outcome_name = match &outcome {
-            CartridgeField::Field => "field",
-            CartridgeField::NoField => "no_field",
-            CartridgeField::Halted(stopped) => {
-                halt = Some(format!("{stopped:?}"));
-                "halted"
-            }
-        };
-        let field_halt = matches!(outcome, CartridgeField::Halted(_))
-            .then(|| halt.clone())
-            .flatten();
-        match outcome {
-            CartridgeField::Field => {}
-            CartridgeField::NoField if !reported.video => {
-                reported.video = true;
-                eprintln!("the guest VI is blank: no field started this request");
-            }
-            CartridgeField::NoField => {}
-            CartridgeField::Halted(halt) if !reported.halt => {
-                reported.halt = true;
-                eprintln!("guest stopped: {halt:?} (F1 resets)");
-            }
-            CartridgeField::Halted(_) => {}
-        }
-        let elapsed = session.machine().observe_cpu().time.retired() - before;
-        save.sync(session.save())?;
-        pak_file.sync(session.controller_pak().map(|pak| pak.as_slice()))?;
-        let batch = session.take_audio();
-        if let Some(batch) = &batch {
-            if batch.incomplete && !reported.audio_gap {
-                reported.audio_gap = true;
-                eprintln!("guest audio capture was incomplete: delivering what was captured");
-            }
-            sound.play(audio.as_ref(), batch)?;
-        } else {
-            sound.guest_silent();
-        }
-        // The request's new scanout, for the trace: only a request that
-        // reached a field start has one, whatever the window still shows.
-        let mut scanout = None;
-        if let Some((size, rgba)) = frame(&session) {
-            pixels.clear();
-            pixels.extend(
-                rgba.iter()
-                    .map(|&[r, g, b, _]| u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)),
-            );
-            if started {
-                let narrow = |side: u32| u16::try_from(side).expect("a VI scanout side fits u16");
-                scanout = Some((narrow(size.0), narrow(size.1)));
-                image = Some(control::Image {
-                    serial: image.map_or(1, |image| image.serial + 1),
-                    field: run,
-                });
-            }
-            if texture.as_ref().is_none_or(|(_, current)| *current != size) {
-                let mut created = creator
-                    .create_texture_streaming(PixelFormat::XRGB8888, size.0, size.1)
-                    .map_err(|e| e.to_string())?;
-                created.set_scale_mode(ScaleMode::Nearest);
-                texture = Some((created, size));
-            }
-            let (target, _) = texture.as_mut().expect("created above");
-            let bytes: Vec<u8> = pixels.iter().flat_map(|p| p.to_ne_bytes()).collect();
-            target
-                .update(None, &bytes, size.0 as usize * 4)
-                .map_err(|e| e.to_string())?;
-        }
-        draw(&mut canvas, texture.as_ref().map(|(target, _)| target))?;
-        if let Some(trace) = trace.as_mut().filter(|_| replayable) {
-            let line = host::trace_line(
-                run,
-                &session.machine().state_digest(),
-                scanout.map(|(width, height)| (width, height, pixels.as_slice())),
-                batch.as_ref().map_or(&[][..], |batch| &batch.samples),
-            );
-            writeln!(trace, "{line}").map_err(|e| format!("cannot write the trace: {e}"))?;
-        }
-        run += 1;
-        // The run ends after --frames requests, or where a replayed recording
-        // ends; either way the screenshot is of the last request run.
-        let at_end = script_end.is_some_and(|end| run >= end);
-        if at_end && !options.frames.is_some_and(|limit| run >= limit) {
-            eprintln!("the input script ends before field {run}");
-        }
-        ended |= at_end;
-        let last = at_end || options.frames.is_some_and(|limit| run >= limit);
-        if last && let Some(path) = &options.screenshot {
-            let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
-            shot.save_bmp(path)
-                .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
-            screenshot_taken = true;
-        }
-        canvas.present();
-        if let (Some(control), Some(readings)) = (control.as_mut(), readings) {
-            control.field_run(
-                control::FieldRun {
-                    field: run - 1,
-                    outcome: outcome_name,
-                    halt: field_halt,
-                    ports: (state, others),
-                    image: image
-                        .filter(|image| started && image.field == run - 1)
-                        .map(|image| image.serial),
-                },
-                readings,
-                gamepads.as_ref(),
-                focus,
-            );
-        }
-        if last {
-            stop = "frames";
-            break;
-        }
-        if !options.no_pacing {
-            // Guest time, not a nominal rate: each request lasts as long as
-            // the nominal ticks it retired, so PAL, NTSC and blank requests
-            // all pace correctly.
-            pacer.wait_for(pace_for(elapsed));
-        }
-    }
-    if let Some(control) = control.as_mut() {
-        control.finish(stop, run, gamepads.as_mut());
-    }
-    // An error exit above relies on SDL, which stops a pad when it is closed.
+        Ok(())
+    })();
+    // The motors stop before the writes, which can block on stalled storage.
     if let Some(gamepads) = gamepads.as_mut() {
         gamepads.stop_rumble();
     }
-    save.sync(session.save())?;
-    pak_file.sync(session.controller_pak().map(|pak| pak.as_slice()))?;
-    if let Some(trace) = &mut trace {
-        trace
-            .flush()
-            .map_err(|e| format!("cannot write the trace: {e}"))?;
+    // Both files are tried, whichever fails, before a control client's
+    // step is answered. A failed write does not change that answer; it
+    // fails the session afterwards.
+    let written = [
+        save.sync(session.save()),
+        pak_file.sync(session.controller_pak().map(|pak| pak.as_slice())),
+    ];
+    let mut failures: Vec<String> = written.into_iter().filter_map(Result::err).collect();
+    match looped {
+        // The step in progress is answered, and the trace and recording are
+        // still written: a failed save write fails the session afterwards.
+        Ok(()) => {
+            if let Some(control) = control.as_mut() {
+                control.finish(stop, run, gamepads.as_mut());
+            }
+        }
+        // An error that ended the fields is the one returned.
+        Err(e) => {
+            failures.push(e);
+            return Err(last_failure(failures));
+        }
     }
-    sound.drain_if(options.frames.is_some() || ended)?;
-    if let Some(path) = &options.record {
-        std::fs::write(path, recorder.finish(recorded_until.unwrap_or(run)))
-            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    if let Some(trace) = &mut trace
+        && let Err(e) = trace.flush()
+    {
+        failures.push(format!("cannot write the trace: {e}"));
+    }
+    // After a failure the dump is still finished, without the play-out wait.
+    let play_out = (options.frames.is_some() || ended) && failures.is_empty();
+    if let Err(e) = sound.drain_if(play_out) {
+        failures.push(e);
+    }
+    if let Some(path) = &options.record
+        && let Err(e) = std::fs::write(path, recorder.finish(recorded_until.unwrap_or(run)))
+    {
+        failures.push(format!("cannot write {}: {e}", path.display()));
+    }
+    if !failures.is_empty() {
+        return Err(last_failure(failures));
     }
     if options.screenshot.is_some() && !screenshot_taken {
         let note = if run == 0 {
@@ -505,6 +566,15 @@ pub fn run(options: &Options) -> Result<(), String> {
         eprintln!("{note}");
     }
     Ok(())
+}
+
+/// Report all but the last of `failures`, which is returned.
+fn last_failure(mut failures: Vec<String>) -> String {
+    let returned = failures.pop().expect("at least one failure");
+    for e in failures {
+        eprintln!("{e}");
+    }
+    returned
 }
 
 /// Draw the latest image, letterboxed, into the canvas's back buffer.
@@ -590,12 +660,12 @@ fn command(
         Scancode::F5 => {
             match session.snapshot() {
                 Some(snapshot) => *slot = Some(snapshot),
-                None => eprintln!("states are unavailable while the RDP renderer is attached"),
+                None => eprintln!("no state while an RDP submission awaits the renderer"),
             }
             false
         }
-        // The slot holds only this session's states, taken without a renderer,
-        // which is never attached later.
+        // The slot holds only this session's states, taken with the renderer
+        // choice it keeps for its whole run.
         Scancode::F7 => match slot {
             Some(snapshot) => {
                 session

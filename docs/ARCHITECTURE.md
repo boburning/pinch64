@@ -1210,18 +1210,19 @@ Byte and halfword loads use the same PI halfword alignment and CPU lane
 selection as ROM loads. EEPROM uses Joybus independently.
 
 The same idle PIO read rule applies when both halfwords of a CPU data
-access are beyond the mounted ROM image in Domain 1, outside the
-IS-Viewer window. This models the image's decoded bytes and unpopulated
+access are beyond the mounted ROM image in Domain 1, outside an
+attached IS-Viewer board's window. This models the image's decoded bytes and unpopulated
 space. A ROM-to-RDRAM DMA starting beyond the complete mounted image
 uses the same unpopulated Domain 1 span and the existing external
-page latch. Its rounded halfword span must stay within one open region
-outside the IS-Viewer window. A transfer starting with ROM data and
+page latch. Its rounded halfword span must stay within one open
+region. That region ends at the ROM aperture end, or at the window of
+an attached IS-Viewer board. A transfer starting with ROM data and
 crossing its decoded end requires separate evidence.
 
 The mounted image keeps its exact size. Pinch64 neither mirrors it nor
 pads it, so no byte past the image is ROM. Those addresses decode as
-unpopulated Domain 1 space, except where another device such as the
-IS-Viewer window answers or stops. Retail carts exist whose ROM is not
+unpopulated Domain 1 space, except where an attached device such as
+the IS-Viewer board answers or stops. Retail carts exist whose ROM is not
 a power of two in size, such as the 12 MiB carts that the
 [dumping guide](https://dumping.guide/carts/nintendo/n64) mentions, so
 rounding an image up would invent data. A trimmed image is mounted as
@@ -1279,7 +1280,12 @@ and the [pinned ares board](https://github.com/ares-emulator/ares/blob/99a40a486
 The model leaves out the ares read-pointer reset at offset `0x04`, which
 ares itself labels a compatibility workaround, and stops a count at the
 window end where ares wraps. Neither choice has hardware evidence. Without the board the
-window keeps its unsupported stop.
+window is unpopulated Domain 1 space, as on a retail cartridge. Loads and
+PI_WR_LEN use the open-bus rules above, and stores only drive the PI
+write latch. PI_RD_LEN into the window stops, as for other unpopulated
+ROM space.
+Retail games probe the window for a development board and must see the
+open bus rather than a stop.
 
 PI_WR_LEN can read one unpopulated window into RDRAM. The initial
 physical address supplies the low halfword for the open bus. The PI
@@ -1790,7 +1796,14 @@ caller-owned contents and takes precedence over a different header
 declaration. PI_RD_LEN sends bytes from
 physical RDRAM to SRAM and PI_WR_LEN receives bytes in the other
 direction. Both use PI Domain 2 registers and the nominal deadlines
-above. The test profile covers even lengths and eight-byte-aligned RDRAM.
+above. Transfers need even lengths. PI_WR_LEN (SRAM to RDRAM) may target
+unaligned RDRAM: the PI's RDRAM buffer handling does not depend on the
+domain in the pinned ares `PI::dmaWrite`, so it fills and masks each buffer
+as for a Domain 1 ROM read, whose unaligned shapes the hardware transfer
+captures above qualify, dropping the same trailing bytes. Those captures
+are Domain 1 only: no hardware capture covers an unaligned SRAM read, so this
+follows the ares model and the shared PI buffer, not an SRAM measurement.
+PI_RD_LEN (RDRAM to SRAM) still requires eight-byte-aligned RDRAM.
 Following the pinned ares RAM device, the board answers throughout Domain 2
 Address 2 (`0x08000000–0x0FFFFFFF`) and an address beyond its 32 KiB
 selects the aliased byte (offset modulo 32 KiB). A DMA that crosses the
@@ -1871,7 +1884,7 @@ the start of its 32 KiB burst region when a programmed read starts at the
 last halfword, matching the pinned ares halfword path. PI_CART_ADDR still
 advances past the two bus halfwords. The complete ID and status word must
 fit within their covered first 64 KiB views.
-PI Domain 2 DMA requires even lengths and eight-byte-aligned RDRAM. It
+Flash DMA requires even lengths and eight-byte-aligned RDRAM. It
 can read the eight-byte ID at `0x08000000` in a single PI page, read
 selected array bytes or write within the 128-byte page buffer. PI pages
 of 32 KiB or less can split an array transfer at the flash wrap boundary.
@@ -2066,9 +2079,9 @@ and `complete_rdp_with_hidden` leave the TMEM record unchanged. Both are in
 snapshots and the fingerprint, and `Machine::rdp_state` returns them in
 replay order. It returns nothing while a submission awaits the host, because
 the record then holds that submission's state commands but TMEM from before
-it. Restoring a snapshot still restores no renderer, and until a
-host rebuilds one from that record, a session that adopts `RdpOutput::Host`
-must report any restore as unsupported. Texture reads at their modeled time
+it. Restoring a machine snapshot restores no renderer: a host that adopts
+`RdpOutput::Host` rebuilds its renderer from that record after each restore,
+and must not snapshot while a submission is pending. Texture reads at their modeled time
 beyond what the mirror provides are not connected yet. See [RDP interface rev.
 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
@@ -2242,8 +2255,8 @@ commands for the controller channels and the EEPROM commands on channel 4.
 TX bit 7 also skips execution of an individual handshake. Its packet still
 occupies one channel and the declared byte ranges using the low six bits of
 each length. The skipped handshake retains RX flags and reply bytes and
-has no peripheral effects. A direct TX flag edit with the same prepared
-layout takes effect on the next RD64B. See [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
+has no peripheral effects. A direct TX flag edit takes effect on the
+next RD64B. See [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
 the [pinned ares PIF execute order](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp).
 
 Controller port 1 returns `05 00 02` on Info without a Controller Pak.
@@ -2282,7 +2295,7 @@ issued can stop parsing at commit if a controller was connected in
 between. The next RD64B then takes a precise unsupported exit, and the
 state appends `JCFR` and a zero byte until the next configure. A
 controller connected after the configure committed is checked when the
-RD64B re-parses the frame, with the same exit.
+RD64B checks each prepared packet's command, with the same exit.
 A 6105/7105 boot, which answers the PIF challenge, appends `JCHL` and
 a zero byte. Other boots keep their digest.
 
@@ -2391,9 +2404,35 @@ The PIF clears the bit on completion and remembers the packet ranges.
 A WR64B with a control byte without bit 0 transfers raw data and preserves any
 configured ranges. Without a configured layout, RD64B returns the
 initialized 64 bytes unchanged, without sampling input or advancing a
-save command. With a layout, RD64B can use edits that preserve the
-configured ranges and packet validity. The modeled RD64B stops on an
-incompatible edit until another parse.
+save command.
+
+With a layout, RD64B follows the SM5 firmware. The PIF keeps each
+channel's start offset and its skip or line-reset status from the last
+parse. Each read takes the TX and RX lengths again from the bytes now at
+those offsets. Bytes elsewhere in PIF RAM, including at channels the
+parse skipped, do not change what runs. At a prepared offset:
+
+- TX bit 7 skips the channel at execution.
+- A `00 00` header sends and receives nothing and leaves PIF RAM as
+  written. A rewrite of all zeros therefore reads back unchanged and
+  samples no input.
+- Other lengths run as a packet of that size when the cartridge
+  profile supports its command.
+
+The modeled RD64B stops before effects on the shapes left unqualified:
+
+- a TX reset flag (bit 6);
+- a receive length with no transmitted command;
+- a packet that would reach the control byte or wrap past PIF RAM;
+- a packet that overlaps another prepared one.
+
+See the pinned SM5 cmodel's
+[transfer](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L624-L762)
+and the pinned
+[ares `joyRun`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L120-L180).
+Both keep the parsed offsets. For a `00 00` header, ares passes an unset
+command byte to the device, so it gives no independent expectation for
+that header.
 Reads during a pending WR64B or RD64B, DMA overlap, other control commands,
 locked ROM readback, and physical serial timing remain uncovered. See
 [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
@@ -2497,7 +2536,8 @@ without reading RDRAM, emitting PCM or consuming an address carry.
 An empty queue after completion raises no new IRQ.
 
 AI samples physical RDRAM at the modeled frame boundary and presents signed
-big-endian 16-bit stereo PCM through the existing capture API. The field clock
+big-endian 16-bit stereo PCM through the existing capture API, one batch per
+contiguous rate. The field clock
 is 48,681,818 Hz for direct test programs and authenticated NTSC entry, and
 49,656,530 Hz for authenticated PAL entry. Each stereo frame uses
 `AI_DACRATE + 1` video clocks. The ceiling conversion to nominal CPU ticks
@@ -2627,11 +2667,12 @@ and the libretro adapter uses it for the Pak its frontend loads before play.
 the board does not accept without a change; the libretro adapter uses it for the
 save its frontend loads before play. `reset` cold-boots the same image with the
 committed save and gives an attached renderer fresh RDP state and no frame.
-Without a renderer, `snapshot` returns a `CartridgeSnapshot` of the machine
-tagged with the cartridge identity and launch hardware; `restore` refuses
-another cartridge's snapshot, a snapshot taken with other launch hardware, or a
-session with a renderer (`RestoreError`), leaving the session unchanged, and
-otherwise clears any halt.
+`snapshot` returns a `CartridgeSnapshot` of the machine tagged with the
+cartridge identity, launch hardware and renderer choice, except while an RDP
+submission awaits the renderer; `restore` refuses another cartridge's
+snapshot, one taken with other launch hardware, or one taken with the other
+renderer choice (`RestoreError`), leaving the session unchanged, and
+otherwise clears any halt and rebuilds an attached renderer (below).
 
 With the `rdp` feature an attached `Renderer` selects `RdpOutput::Host` before
 the guest first uses the RDP. At each `RdpOutputPending` it brings
@@ -2652,9 +2693,30 @@ commands can write. These are the bound color image and depth image, from the
 pixel holding their start address down to the scissor's lower bound, wrapping
 at the RDRAM size, as paraLLEl-RDP writes back a render pass. Debug builds
 compare all of RDRAM and hidden RDRAM to check that bound, and that each update
-leaves the renderer holding exactly the machine's contents. Snapshots hold hidden RDRAM and the
-RDP state record with TMEM, but no host rebuilds a renderer from them yet, so a
-session with a renderer offers none. Without a renderer, a guest submission that reaches RDRAM
+leaves the renderer holding exactly the machine's contents.
+
+A session with a renderer offers snapshots, except while a submission awaits
+the renderer, which only a render error leaves. A snapshot restores only into
+a session with the same renderer choice (`RestoreError::OtherRenderer`). On
+restore the session replaces the renderer's RDP state with a fresh instance
+and forgets its frame. A fresh renderer holds zero TMEM. Other TMEM is
+written into the renderer's own RDRAM and loaded with one 16-bit Load Block
+of 2048 texels and `dxt` 0 into tile 0, which copies RDRAM to TMEM
+unchanged. Then the recorded state commands replay in order and overwrite
+every register the upload set. TMEM can only be nonzero after a Set Texture
+Image, so the record holds the texture image. The upload never sets tile 0:
+the fresh renderer's power-on tile (RGBA 16-bit at TMEM 0, no clamp flags),
+which no Set Tile can produce, already suits the load. Zero TMEM is not
+uploaded, so the 4-bit power-on texture image stays too. Tile 0's size returns to the record's, or to the power-on
+zeros through a Set Tile Size. The next submission or field then sends all
+of RDRAM and hidden RDRAM. Debug builds compare the rebuilt TMEM with the
+record. A rebuild that fails halts the session with the render error. Each
+restore creates a new paraLLEl-RDP instance, with its Vulkan device and
+shaders, so it costs far more than a machine restore; rewind and rollback
+need a cheaper path. One case can still differ from an uninterrupted
+session: a load that paraLLEl-RDP treats as a no-op keeps its tile's old size
+there, while the record and so the rebuilt renderer take the load's
+coordinates, as angrylion-rdp-plus does. Without a renderer, a guest submission that reaches RDRAM
 halts with the core's unsupported-access exit. `cargo test -p pinch64-host
 --test cartridge`, plus `--features rdp` on a Vulkan device, runs authored
 guests booted through libdragon's compatibility IPL3.

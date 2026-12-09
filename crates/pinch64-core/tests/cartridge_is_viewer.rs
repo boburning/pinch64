@@ -101,16 +101,18 @@ fn a_send_pending_at_a_snapshot_completes_once_per_execution() {
 }
 
 #[test]
-fn without_the_board_the_window_stays_an_explicit_stop() {
+fn without_the_board_the_window_reads_as_unpopulated_open_bus() {
+    // A retail cartridge has no board behind 0x13FF0000: the store only
+    // latches a ROM write and the window reads like the rest of Domain 1.
     let mut machine = machine_running_from_ram(&SEND_HI);
-    // The ROM store is ignored; the read of the unpopulated window then stops.
-    assert_eq!(
-        run(&mut machine, 3 + 10),
-        ExecutionExit::UnsupportedAddress {
-            address: VirtualAddress(0xffff_ffff_b3ff_0020),
-            access: Access::Load,
-        }
-    );
+    assert_eq!(run(&mut machine, 3 + 10), ExecutionExit::BudgetExhausted);
+    let cpu = machine.observe_cpu();
+    // Each first load returns the pending write latch; the next repeats
+    // the halfword address, like other unpopulated Domain 1 space (PR #410).
+    assert_eq!(cpu.register(10), Some(0x6869_0a21));
+    assert_eq!(cpu.register(11), Some(0x0020_0020));
+    assert_eq!(cpu.register(13), Some(3));
+    assert_eq!(cpu.register(14), Some(0x0014_0014));
     assert!(machine.take_is_viewer_output().bytes.is_empty());
 }
 
@@ -158,11 +160,50 @@ fn restore_leaves_the_text_stream_alone_so_a_replay_sends_again() {
     assert_eq!(run(&mut machine, 2), ExecutionExit::BudgetExhausted);
     machine.restore(&detached);
     assert!(machine.take_is_viewer_output().bytes.is_empty());
+    assert_eq!(run(&mut machine, 3 + 10), ExecutionExit::BudgetExhausted);
+    assert_eq!(machine.observe_cpu().register(11), Some(0x0020_0020));
+    assert!(machine.take_is_viewer_output().bytes.is_empty());
+}
+
+/// Reads 8 bytes from the window at 0x13FF0020 into RDRAM 0x800 by PI DMA.
+const DMA_FROM_WINDOW: [u32; 9] = [
+    0x3c08_a460, // lui t0, $a460 (PI)
+    0x3409_0800, // ori t1, zero, $800
+    0xad09_0000, // sw t1, PI_DRAM_ADDR(t0)
+    0x3c09_13ff, // lui t1, $13ff
+    0x3529_0020, // ori t1, t1, $20
+    0xad09_0004, // sw t1, PI_CART_ADDR(t0)
+    0x3409_0007, // ori t1, zero, 7
+    0xad09_000c, // sw t1, PI_WR_LEN(t0)
+    0,
+];
+
+#[test]
+fn without_the_board_dma_from_the_window_reads_open_bus() {
+    let mut machine = machine_running_from_ram(&DMA_FROM_WINDOW);
     assert_eq!(
-        run(&mut machine, 3 + 10),
+        run(&mut machine, 3 + 9 + 2000),
+        ExecutionExit::BudgetExhausted
+    );
+    // PGS is left at 0, so each four-byte page latches its own halfword
+    // address, as other unpopulated Domain 1 DMA does.
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(0x800), 8),
+        Some(&[0x00, 0x20, 0x00, 0x20, 0x00, 0x24, 0x00, 0x24][..])
+    );
+    assert!(machine.take_is_viewer_output().bytes.is_empty());
+
+    let mut machine = machine_running_from_ram(&DMA_FROM_WINDOW);
+    machine.attach_is_viewer().unwrap();
+    // With the board attached, DMA to or from its RAM stays a stop.
+    assert_eq!(run(&mut machine, 3 + 7), ExecutionExit::BudgetExhausted);
+    let before = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, 1),
         ExecutionExit::UnsupportedAddress {
-            address: VirtualAddress(0xffff_ffff_b3ff_0020),
-            access: Access::Load,
+            address: VirtualAddress(0xffff_ffff_a460_000c),
+            access: Access::Store,
         }
     );
+    assert_eq!(machine.state_digest(), before);
 }

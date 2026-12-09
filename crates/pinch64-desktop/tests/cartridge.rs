@@ -353,6 +353,216 @@ fn a_killed_session_leaves_a_whole_save_that_the_next_boot_continues() {
     assert!(!dir.join("loop.sav.partial").exists());
 }
 
+/// A save whose temporary file cannot be created: a directory stands at its
+/// `.partial` path, which fails even for a privileged user.
+fn blocked_save(dir: &Path, name: &str, word: u32) -> PathBuf {
+    let save = dir.join(name);
+    let mut bytes = vec![0xff; SRAM_BYTES];
+    bytes[..4].copy_from_slice(&word.to_be_bytes());
+    std::fs::write(&save, bytes).unwrap();
+    std::fs::create_dir(save.with_added_extension("partial")).unwrap();
+    save
+}
+
+#[test]
+fn a_failed_save_write_is_reported_once_and_keeps_the_previous_save() {
+    let dir = out_dir("desktop-cartridge-blocked");
+    let rom = dir.join("counter.z64");
+    std::fs::write(&rom, image()).unwrap();
+    let save = blocked_save(&dir, "counter.sav", 5);
+    let trace = dir.join("counter.trace");
+    let record = dir.join("counter.rec");
+    let output = desktop(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--save".as_ref(),
+            save.as_os_str(),
+            "--trace".as_ref(),
+            trace.as_os_str(),
+            "--record".as_ref(),
+            record.as_os_str(),
+            rom.as_os_str(),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // Every field's write fails, the first is reported, the session runs
+    // its fields, and the write at exit fails the session. The recording of
+    // the fields that ran is still written (the trace check only guards
+    // against a regression: its buffer is flushed when dropped anyway).
+    let read =
+        |path: &Path| std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{e}\n{stderr}"));
+    assert_eq!(read(&trace).lines().count(), 3, "{stderr}");
+    let recording = read(&record);
+    assert!(
+        recording.contains("\nstart boot save ") && recording.ends_with("end 3\n"),
+        "{recording}\n{stderr}"
+    );
+    assert!(!output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr.matches("retries at each field").count(),
+        1,
+        "{stderr}"
+    );
+    assert_eq!(
+        stderr.matches("cannot write the save").count(),
+        2,
+        "{stderr}"
+    );
+    assert_eq!(first_word(&save).0, 5);
+}
+
+#[test]
+fn both_files_are_tried_at_exit_when_both_writes_fail() {
+    // A guest that counts in its save and its Controller Pak, with both
+    // temporary paths blocked: each file's failure is reported once during
+    // the fields and again at exit, and neither file changes.
+    let dir = out_dir("desktop-cartridge-blocked-both");
+    let rom = dir.join("both.z64");
+    std::fs::write(
+        &rom,
+        build(Parts {
+            count: true,
+            fill: false,
+            pak: true,
+            rumble: false,
+            repeat: false,
+        }),
+    )
+    .unwrap();
+    let save = blocked_save(&dir, "both.sav", 5);
+    let pak = dir.join("both.mpk");
+    std::fs::write(&pak, vec![0; PAK_BYTES]).unwrap();
+    std::fs::create_dir(pak.with_added_extension("partial")).unwrap();
+    let output = desktop(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--save".as_ref(),
+            save.as_os_str(),
+            "--controller-pak".as_ref(),
+            pak.as_os_str(),
+            rom.as_os_str(),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr.matches("cannot write the save").count(),
+        2,
+        "{stderr}"
+    );
+    assert_eq!(
+        stderr.matches("cannot write the Controller Pak").count(),
+        2,
+        "{stderr}"
+    );
+    assert_eq!(first_word(&save).0, 5);
+    assert_eq!(std::fs::read(&pak).unwrap(), vec![0; PAK_BYTES]);
+}
+
+#[test]
+fn an_error_exit_still_tries_the_save() {
+    // The save's writes fail, then a screenshot into a missing directory
+    // ends the fields with an error: the save is tried again at exit, and
+    // the screenshot error is the one the session fails with.
+    let dir = out_dir("desktop-cartridge-error-exit");
+    let rom = dir.join("counter.z64");
+    std::fs::write(&rom, image()).unwrap();
+    let save = blocked_save(&dir, "counter.sav", 5);
+    let shot = dir.join("missing").join("shot.bmp");
+    let output = desktop(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--save".as_ref(),
+            save.as_os_str(),
+            "--screenshot".as_ref(),
+            shot.as_os_str(),
+            rom.as_os_str(),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr.matches("cannot write the save").count(),
+        2,
+        "{stderr}"
+    );
+    let last = stderr.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with("pinch64-desktop: cannot save") && last.contains("shot.bmp"),
+        "{stderr}"
+    );
+    assert_eq!(first_word(&save).0, 5);
+}
+
+#[test]
+fn a_save_write_that_fails_then_recovers_keeps_the_guest_progress() {
+    let dir = out_dir("desktop-cartridge-recovers");
+    let rom = dir.join("loop.z64");
+    std::fs::write(
+        &rom,
+        build(Parts {
+            count: true,
+            fill: false,
+            pak: false,
+            rumble: false,
+            repeat: true,
+        }),
+    )
+    .unwrap();
+    let save = blocked_save(&dir, "loop.sav", 5);
+    let log = dir.join("stderr.txt");
+    let child = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+        .env("SDL_VIDEO_DRIVER", "offscreen")
+        .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
+        .env("SDL_AUDIO_DRIVER", "disk")
+        .env("SDL_AUDIO_DISK_OUTPUT_FILE", dir.join("disk.raw"))
+        .args(["--scale", "1", "--frames", "10000", "--no-pacing"])
+        .args(["--cartridge".as_ref(), "--save".as_ref(), save.as_os_str()])
+        .arg(&rom)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let mut child = Killed(child);
+    let wait_for = |done: &dyn Fn() -> bool, what: &str, child: &mut Killed| {
+        let start = std::time::Instant::now();
+        while !done() {
+            let stderr = std::fs::read_to_string(&log).unwrap_or_default();
+            assert!(
+                child.0.try_wait().unwrap().is_none(),
+                "the session ended: {stderr}"
+            );
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(120),
+                "{what}: {stderr}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let reported =
+        || std::fs::read_to_string(&log).is_ok_and(|log| log.contains("retries at each field"));
+    wait_for(&reported, "no failed write was reported", &mut child);
+    assert_eq!(first_word(&save).0, 5, "a failed write changed the save");
+    std::fs::remove_dir(save.with_added_extension("partial")).unwrap();
+    // The next field's write carries everything the guest counted meanwhile.
+    let written = || first_word(&save).0 > 6;
+    wait_for(&written, "the save was not written again", &mut child);
+    // The recovery is reported just after the rename.
+    let recovered = || {
+        std::fs::read_to_string(&log).is_ok_and(|log| log.contains("the save is up to date again"))
+    };
+    wait_for(&recovered, "the recovery was not reported", &mut child);
+    let stderr = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        stderr.matches("retries at each field").count(),
+        1,
+        "{stderr}"
+    );
+}
+
 #[test]
 fn a_save_the_guest_never_changes_is_not_written() {
     let dir = out_dir("desktop-cartridge-untouched");

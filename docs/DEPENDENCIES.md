@@ -598,11 +598,10 @@ standalone subset Pinch64 compiles.
   colors) inside `CommandProcessor` without a serialization API. Hidden RDRAM
   is machine state now (see above). The machine also records the latest
   state commands and the TMEM that `Rdp::tmem` returns at each completion
-  (`Machine::rdp_state`), but nothing writes TMEM or that state back into a
-  renderer yet. Snapshot restore needs a materialization strategy;
-  host handles stay outside guest state. Until one exists, a session using
-  `RdpOutput::Host` must report any restore as unsupported rather than render
-  from an empty renderer.
+  (`Machine::rdp_state`). On restore the host rebuilds a fresh renderer from
+  that record: TMEM through a 16-bit Load Block from the renderer's own RDRAM,
+  then the state commands replayed (see ARCHITECTURE.md). Host handles stay
+  outside guest state.
 - *Timing.* Upstream completion is a host timeline. Guest-visible DP progress and
   interrupt timing must come from the machine's deterministic clock.
 - *Environment.* The compiled code reads `PARALLEL_RDP_*` variables (dump path,

@@ -379,6 +379,59 @@ fn guest_audio_is_reported_per_field_and_for_the_run() {
     }
 }
 
+/// Play the buffer at DACRATE 1522, wait for AI_LEN 0, then play it again at
+/// DACRATE 2207: a rate change while no transfer is active, well inside the
+/// first field request (each pass takes about 2 or 3 ms).
+fn two_rate_image() -> Vec<u8> {
+    let mut code = vec![0x3c08_a450]; // lui t0, AI
+    for dacrate in [1522, 2207] {
+        for (offset, value) in [
+            (0x10, dacrate),
+            (0x14, 15), // AI_BITRATE
+            (0x08, 1),  // AI_CONTROL: DMA enable
+            (0x00, RDP_LIST),
+            (0x04, 4 * pcm_frames().len() as u32),
+        ] {
+            code.extend(store(offset, value));
+        }
+        code.extend([
+            0x8d0c_0004, // lw t4, AI_LEN: the bytes left in the buffer
+            0x1580_fffe, // bnez t4, back one
+            0,
+        ]);
+    }
+    image(&[code, video(), IDLE.to_vec()].concat(), &pcm_frames())
+}
+
+#[test]
+fn a_rate_change_within_a_request_keeps_both_rates_audio() {
+    let scratch = Scratch::new("two-rates");
+    let rom = scratch.file("rates.z64", &two_rate_image());
+    let (output, json) = run_json(&rom, &["--fields", "2"]);
+    assert!(output.status.success(), "{json}");
+    let once: Vec<u8> = pcm_frames().iter().flat_map(|w| w.to_be_bytes()).collect();
+    let twice = [once.clone(), once].concat();
+    assert_eq!(json["audio"]["frames"], 128, "{json}");
+    assert_eq!(json["audio"]["incomplete"], false);
+    assert_eq!(json["audio"]["pcm_sha256"], sha256_hex(&twice).as_str());
+    // The rate changes inside one request: that field reports both segments.
+    let field = json["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| {
+            field["audio"]["segments"]
+                .as_array()
+                .is_some_and(|s| s.len() == 2)
+        })
+        .unwrap_or_else(|| panic!("no field with two segments: {json}"));
+    let segments = field["audio"]["segments"].as_array().unwrap();
+    assert_eq!(segments[0]["clocks_per_sample"], 1523);
+    assert_eq!(segments[1]["clocks_per_sample"], 2208);
+    assert_eq!(segments[1]["frames"], 64);
+    assert_eq!(field["audio"]["clocks_per_sample"], 2208);
+}
+
 #[test]
 fn bad_arguments_are_rejected() {
     let scratch = Scratch::new("args");
