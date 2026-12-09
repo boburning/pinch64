@@ -49,8 +49,10 @@ impl Machine {
     fn run_engine<const INTEGER_IR: bool>(&mut self, request: RunRequest) -> IntegerIrReport {
         let start = self.cpu.time.retired();
         let mut ir_retired = 0;
-        // The host may have changed devices between requests.
+        // The host may have changed devices between requests, and a restore
+        // or an integer IR request may have left a stale idle hint.
         self.reschedule_devices();
+        self.idle_hint = false;
         let exit = loop {
             if self.rdp_output_pending() {
                 break ExecutionExit::RdpOutputPending;

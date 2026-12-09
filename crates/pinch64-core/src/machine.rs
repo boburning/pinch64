@@ -124,7 +124,8 @@ pub struct Machine {
     /// access reprograms a device. Derived scheduling state: never encoded,
     /// and reset to 0 (recompute) at every access that can change a device.
     pub(crate) device_deadline: u64,
-    /// The last retired instruction was a branch or jump to itself, so the next
+    /// In this request, the last retired instruction was a branch or jump to
+    /// itself (cleared at each request start), so the next
     /// boundary at that branch may be an idle loop worth skipping. A hint
     /// only: the skip re-checks everything.
     pub(crate) idle_hint: bool,

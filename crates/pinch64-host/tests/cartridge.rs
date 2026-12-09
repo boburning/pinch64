@@ -1719,8 +1719,9 @@ fn skipped_idle_loops_match_the_stepping_ir_engine_at_every_boundary() {
     assert_eq!(ir.idle_ticks_skipped(), 0);
 
     // A stop on the delay slot ends the request there from either word.
-    // (The skip's own delay-slot guard is defensive: a request reaches the
-    // branch with a known device deadline only through the delay slot.)
+    // (The skip also refuses a window with a stop on its delay slot. Each
+    // request clears the idle hint, so the delay-slot boundary of the same
+    // request is checked first and that guard stays defensive.)
     let branch = PhysicalAddress((pc.0 & 0x1fff_ffff) as u32);
     assert_eq!(snapshot_word(&snapshot, branch), Some(0x1000_ffff));
     let delay_slot = VirtualAddress(pc.0.wrapping_add(4));
