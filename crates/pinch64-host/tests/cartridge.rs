@@ -39,7 +39,10 @@ const FB: u32 = 0x0010_0000;
 /// The PCM buffer the audio guest writes and plays, `PCM_FRAMES` long.
 const PCM: u32 = 0x2000;
 const PCM_FRAMES: u32 = 1000;
-/// AI_DACRATE for 48,681,818 / 1521 = about 32 kHz.
+// The guest loads the buffer length as a 16-bit immediate, and the buffer
+// must not end on a 0x2000 page, where the AI's delayed address carry acts.
+const _: () = assert!(4 * PCM_FRAMES <= 0xffff && !(PCM + 4 * PCM_FRAMES).is_multiple_of(0x2000));
+/// AI_DACRATE 1520: 48,681,818 / (1520 + 1), about 32,006 Hz.
 const PCM_DACRATE: u32 = 1520;
 const SRAM_32K: u8 = 0x30;
 
@@ -688,8 +691,9 @@ fn a_playing_guest_delivers_its_pcm_field_by_field() {
             batch.samples.iter().copied()
         })
         .collect();
-    // One batch per field at the one rate, about 32,007 / 60 frames each,
-    // after the first field, which also ran the boot.
+    // One batch per field at the one rate, about 535 frames at the
+    // ~59.83 Hz field this VI program sets, after the first field, which
+    // also ran the boot.
     for field in &fields[1..] {
         assert_eq!(field.len(), 1);
         assert!(
@@ -729,6 +733,24 @@ fn restoring_a_snapshot_replays_the_same_pcm() {
     session.restore(&snapshot).unwrap();
     assert_eq!(session.take_audio(), Vec::new());
     assert_eq!(pcm_fields(&mut session, 4), continuation);
+
+    // A snapshot taken with PCM still untaken holds that PCM: the restored
+    // session delivers it, then continues as before.
+    session.restore(&snapshot).unwrap();
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    let pending = session.snapshot().unwrap();
+    let held = session.take_audio();
+    assert_eq!(held, continuation[0]);
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    session.restore(&pending).unwrap();
+    assert_eq!(session.take_audio(), held);
+    assert_eq!(pcm_fields(&mut session, 3), continuation[1..]);
 }
 
 #[test]
