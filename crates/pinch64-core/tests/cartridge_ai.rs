@@ -543,7 +543,7 @@ fn cartridge_ai_preserves_the_sample_clock_across_dma_pause_and_restore() {
 }
 
 #[test]
-fn repeated_dacrate_writes_keep_gated_and_running_dma_on_its_original_phase() {
+fn dacrate_writes_keep_gated_and_running_dma_on_its_original_phase() {
     for last_write in [0xad0b_0010, 0xad0e_0010] {
         // DACRATE 7 gives deadlines at 27 and 42 from the enable boundary at 11.
         let mut code = [0u32; 42];
@@ -564,7 +564,7 @@ fn repeated_dacrate_writes_keep_gated_and_running_dma_on_its_original_phase() {
             0x3c0d_a430,
             0x8db0_0008, // s0 = MI interrupt state
             0x8d11_0004, // s1 = remaining bytes
-            0x240e_0008, // different rate for the negative case
+            0x240e_0008, // a different rate for the second case
         ]);
         code[30] = last_write;
         let mut rom = vec![0; 0x1000];
@@ -593,28 +593,18 @@ fn repeated_dacrate_writes_keep_gated_and_running_dma_on_its_original_phase() {
         for _ in 0..2 {
             machine.restore(&in_flight);
             tick(&mut machine, 30);
-            if last_write == 0xad0e_0010 {
-                let before = machine.state_digest();
-                assert_eq!(
-                    run(&mut machine, 1),
-                    RunReport {
-                        exit: ExecutionExit::UnsupportedAddress {
-                            address: VirtualAddress(0xffff_ffff_a450_0010),
-                            access: Access::Store,
-                        },
-                        retired: 0,
-                    }
-                );
-                assert_eq!(machine.state_digest(), before);
+            tick(&mut machine, 41);
+            assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
+            // A new rate in the middle of the buffer (DACRATE 8 at tick 30)
+            // keeps the deadline in progress at 42; that sample is captured
+            // at the new rate.
+            tick(&mut machine, 42);
+            let expected = if last_write == 0xad0e_0010 {
+                vec![(8, FRAMES[..1].to_vec()), (9, FRAMES[1..2].to_vec())]
             } else {
-                tick(&mut machine, 41);
-                assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
-                tick(&mut machine, 42);
-                let audio = machine.audio_samples().unwrap();
-                assert_eq!(audio.clocks_per_sample, 8);
-                assert_eq!(audio.samples, FRAMES[..2]);
-                assert!(!audio.incomplete);
-            }
+                vec![(8, FRAMES[..2].to_vec())]
+            };
+            assert_eq!(captured(&mut machine), expected);
             let end = machine.state_digest();
             assert_eq!(*digest.get_or_insert(end), end);
         }
@@ -977,4 +967,76 @@ fn a_pause_after_a_rate_change_resumes_on_the_kept_phase() {
     assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
     tick(&mut machine, 41);
     assert_eq!(captured(&mut machine), [(4, FRAMES[..2].to_vec())]);
+}
+
+#[test]
+fn a_pause_after_a_mid_buffer_rate_change_resumes_on_the_kept_phase() {
+    let mut code = vec![
+        0x3c08_a450, // t0 = AI registers
+        0x2409_0007,
+        0xad09_0010, // AI_DACRATE = 7
+        0x240a_0200,
+        0xad0a_0000, // AI_DRAM_ADDR = first buffer
+        0x240a_0008,
+        0xad0a_0004, // queue two frames while gated
+        0x240b_0210,
+        0xad0b_0000, // AI_DRAM_ADDR = second buffer
+        0xad0a_0004, // queue two more frames
+        0x240c_0001,
+        0xad0c_0008, // AI_CONTROL releases the DMA: the chain starts at 12
+        0x240d_0003,
+    ];
+    code.resize(30, 0);
+    // AI_DACRATE = 3 at tick 30, after the first sample (28): the deadline
+    // in progress stays at 12 + 31 = 43, then 51, 59, ... at the new rate.
+    code.push(0xad0d_0010);
+    code.resize(44, 0);
+    code.push(0xad00_0008); // AI_CONTROL = 0 at tick 44
+    code.resize(56, 0);
+    code.push(0xad0c_0008); // AI_CONTROL = 1 at tick 56, past 51
+    code.resize(80, 0);
+    let mut machine = rate_change_machine(&code);
+    tick(&mut machine, 42);
+    assert_eq!(captured(&mut machine), [(8, FRAMES[..1].to_vec())]);
+    tick(&mut machine, 43);
+    assert_eq!(captured(&mut machine), [(4, FRAMES[1..2].to_vec())]);
+    // The deadline at 51 passes while paused; the next on the kept phase
+    // is 43 + ceil(2 * 4 * 93,750,000 / 48,681,818) = 59.
+    tick(&mut machine, 58);
+    assert!(machine.audio_samples().is_none());
+    tick(&mut machine, 59);
+    assert_eq!(captured(&mut machine), [(4, FRAMES[2..3].to_vec())]);
+}
+
+#[test]
+fn a_second_rate_change_keeps_the_first_kept_deadline() {
+    let mut code = vec![
+        0x3c08_a450, // t0 = AI registers
+        0x2409_0007,
+        0xad09_0010, // AI_DACRATE = 7
+        0x240a_0200,
+        0xad0a_0000, // AI_DRAM_ADDR
+        0x240a_0008,
+        0xad0a_0004, // queue two frames while gated
+        0x240c_0001,
+        0xad0c_0008, // AI_CONTROL releases the DMA: the buffer starts at 9
+        0x240d_0003,
+        0xad0d_0010, // AI_DACRATE = 3 at tick 10: the deadline at 25 stays
+        0x240e_000f,
+        0xad0e_0010, // AI_DACRATE = 15 at tick 12: it still stays
+        0xad00_0008, // AI_CONTROL = 0 at tick 13, before that deadline
+        0xad0c_0008, // AI_CONTROL = 1 at tick 14: resume before it
+    ];
+    code.resize(80, 0);
+    let mut machine = rate_change_machine(&code);
+    tick(&mut machine, 24);
+    assert!(machine.audio_samples().is_none());
+    tick(&mut machine, 25);
+    assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
+    // The second frame follows at the last rate: 25 + ceil(16 * 93,750,000
+    // / 48,681,818) = 25 + 31 = 56.
+    tick(&mut machine, 55);
+    assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
+    tick(&mut machine, 56);
+    assert_eq!(captured(&mut machine), [(16, FRAMES[..2].to_vec())]);
 }
