@@ -208,10 +208,11 @@ fn build(parts: Parts) -> Vec<u8> {
         code.extend(play_buffer(SECOND_DACRATE));
     }
     if parts.replay {
-        // About 2.6 million CPU cycles: more than one NTSC field (about
-        // 1.56 million at 93.75 MHz).
+        // About 5.2 million CPU cycles: more than three NTSC fields (about
+        // 1.56 million each at 93.75 MHz), so at least two whole fields are
+        // silent whatever the field phase.
         code.extend([
-            0x3c0c_0014, // lui t4, 0x14: 1.3 million iterations
+            0x3c0c_0028, // lui t4, 0x28: 2.6 million iterations
             0x258c_ffff, // addiu t4, t4, -1
             0x1580_fffe, // bnez t4, back one
             0,
@@ -1350,7 +1351,20 @@ fn audio_after_a_guest_gap_starts_afresh() {
         replay: true,
     });
     let core = Core::load(&rom).unwrap();
-    core.run(8);
+    // Whether each run passed audio.
+    let sounded: Vec<bool> = (0..10)
+        .map(|_| {
+            let before = AUDIO_BATCHES.lock().unwrap().len();
+            core.run(1);
+            AUDIO_BATCHES.lock().unwrap().len() > before
+        })
+        .collect();
+    let start = sounded.iter().position(|&s| s).unwrap();
+    let end = sounded.iter().rposition(|&s| s).unwrap();
+    assert!(
+        sounded[start..end].iter().any(|&s| !s),
+        "no silent field between the plays: {sounded:?}"
+    );
     let batches = AUDIO_BATCHES.lock().unwrap().clone();
     let pcm = AUDIO.lock().unwrap().clone();
     // The two-rate play (it may span requests), a silent field, then the
