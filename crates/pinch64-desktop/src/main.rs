@@ -611,8 +611,9 @@ fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// is removed, SDL holds the stream on a silent stand-in that consumes output
 /// in real time until the backend reports a new default; while it does, the
 /// counters here look like normal playback. If SDL cannot move the stream, it
-/// reports the stream's own device removed, and the desktop reopens it at the
-/// next guest PCM. An output that could not open at all is retried when a
+/// stays on the old device; if that device is later removed, SDL reports the
+/// stream's own device removed, and the desktop reopens it at the next guest
+/// PCM. An output that could not open at all is retried when a
 /// playback device appears; a failed retry is not reported again.
 struct Sound {
     /// The output stream, or `None` inside if the host could not open one.
@@ -880,6 +881,8 @@ impl Sound {
         self.resampler.reset();
         self.started = false;
         self.stats.outputs_lost += 1;
+        // A reopen that fails is reported, so this is not the last word.
+        self.reported = false;
         eprintln!("audio output device removed; reopening at the next guest audio");
     }
 
@@ -1066,10 +1069,12 @@ mod tests {
 
     #[test]
     fn a_removed_output_device_is_dropped_and_reopened() {
+        // `Some(None)` stands in for an open stream, which needs SDL.
         let mut sound = Sound {
             stream: Some(None),
             device: Some(LOGICAL),
             started: true,
+            reported: true,
             ..Sound::default()
         };
         // Another application's logical device is no concern of ours.
@@ -1083,6 +1088,7 @@ mod tests {
         );
         assert_eq!(sound.device, None);
         assert!(!sound.started, "the reopened queue starts from silence");
+        assert!(!sound.reported, "a failed reopen is reported");
         assert_eq!(sound.stats.outputs_lost, 1);
         assert_eq!(sound.stats.devices_removed, 0, "not a physical device");
         assert_eq!(sound.stats.playback_devices, 0);
