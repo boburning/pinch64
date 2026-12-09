@@ -150,6 +150,13 @@ pub fn run(options: &Options) -> Result<(), String> {
         .transpose()?;
     let script_end = script.as_ref().and_then(script::Script::end);
     let mut recorder = script::Recorder::new(&cartridge_id, &start);
+    // Before any other output file: a control file that exists belongs to
+    // another session, and this one must refuse before it truncates anything.
+    let mut endpoint = options
+        .control
+        .as_deref()
+        .map(control::Endpoint::open)
+        .transpose()?;
     let mut trace = match &options.trace {
         Some(path) => Some(std::io::BufWriter::new(
             std::fs::File::create(path)
@@ -234,11 +241,11 @@ pub fn run(options: &Options) -> Result<(), String> {
     }
     let mut gamepads = open_gamepads(&sdl);
     let mut control = match &options.control {
-        Some(path) => Some(control::Control::open(
-            path,
+        Some(_) => Some(control::Control::new(
+            endpoint.take().expect("opened with --control"),
             sdl.joystick().map_err(|e| e.to_string())?,
             serde_json::json!({ "cartridge": cartridge_id, "start": start.to_string() }),
-        )?),
+        )),
         None => None,
     };
     let keyboard_focus = sdl.keyboard();

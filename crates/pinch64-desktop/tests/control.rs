@@ -99,6 +99,11 @@ struct Desktop {
 
 impl Desktop {
     fn launch(dir: &Path, name: &str, image: &[u8], extra: &[&str]) -> Self {
+        Self::launch_paced(dir, name, image, &[&["--no-pacing"], extra].concat())
+    }
+
+    /// As `launch`, paced by guest time unless `extra` says otherwise.
+    fn launch_paced(dir: &Path, name: &str, image: &[u8], extra: &[&str]) -> Self {
         let rom = dir.join(format!("{name}.z64"));
         std::fs::write(&rom, image).unwrap();
         let control = dir.join(format!("{name}.control"));
@@ -113,7 +118,7 @@ impl Desktop {
                 "SDL_AUDIO_DISK_OUTPUT_FILE",
                 dir.join(format!("{name}.raw")),
             )
-            .args(["--scale", "1", "--no-pacing", "--cartridge", "--control"])
+            .args(["--scale", "1", "--cartridge", "--control"])
             .arg(&control)
             .args(extra)
             .arg(&rom)
@@ -296,15 +301,16 @@ fn four_virtual_pads_play_four_controllers_through_sdl() {
     // Four different states, sent together for the next field.
     client.ok(json!({ "op": "set", "pads": {
         // A + Start, stick full right and full up (a diagonal).
-        "p1": { "buttons": ["south", "start"], "left_x": 32767, "left_y": -32768 },
+        "p1": { "buttons": ["south", "start"], "left_x": 32767, "left_y": -32768,
+                "right_trigger": 32766 },
         // B + L, Z just past half trigger, C-right just past half, stick
         // full left and down.
         "p2": { "buttons": ["west", "left_shoulder"], "left_trigger": 0x4001,
-                "right_x": 0x4001, "left_x": -32768, "left_y": 32767 },
+                "right_x": 0x4001, "left_x": -32768, "left_y": 32767, "right_trigger": 1 },
         // D-pad up and right + R, C-up past half; a trigger at exactly half
         // is not Z; a partial stick keeps its high byte.
         "p3": { "buttons": ["dpad_up", "dpad_right", "right_shoulder"],
-                "right_y": -0x4001, "left_trigger": 0x4000,
+                "right_y": -0x4001, "left_trigger": 0x4000, "right_trigger": 16383,
                 "left_x": 0x2080, "left_y": 0x1000 },
         // Unmapped buttons and the right trigger: a connected, neutral pad.
         "p4": { "buttons": ["east", "north", "back", "guide", "left_stick", "right_stick"],
@@ -326,7 +332,9 @@ fn four_virtual_pads_play_four_controllers_through_sdl() {
     // SDL's gamepad layer reported exactly what was set, triggers included.
     for (pad, axis, value) in [
         ("p1", "left_trigger", 0),
-        ("p1", "right_trigger", 0),
+        ("p2", "right_trigger", 1),
+        ("p3", "right_trigger", 16383),
+        ("p1", "right_trigger", 32766),
         ("p2", "left_trigger", 0x4001),
         ("p3", "left_trigger", 0x4000),
         ("p3", "left_x", 0x2080),
@@ -364,6 +372,7 @@ fn requests_are_validated_atomically() {
     let mut stranger = desktop.connect();
     let before_hello = stranger.error(json!({ "op": "observe" }));
     assert!(before_hello.contains("hello"), "{before_hello}");
+    let mut stranger = desktop.connect();
     let wrong = stranger.error(json!({ "op": "hello", "token": "0" }));
     assert_eq!(wrong, "wrong token");
 
@@ -378,6 +387,7 @@ fn requests_are_validated_atomically() {
 
     client.attach("p1", 1);
     for (request, message) in [
+        (json!({ "op": "hello", "token": "0" }), "already accepted"),
         (json!({ "op": "step", "fields": 0 }), "a step runs 1 to 600"),
         (
             json!({ "op": "step", "fields": 601 }),
@@ -469,7 +479,8 @@ fn a_disconnected_pad_empties_its_port_and_a_new_one_takes_the_lowest_free_port(
 #[test]
 fn a_client_that_disconnects_leaves_no_pads_or_held_input() {
     let dir = out_dir("desktop-control-disconnect");
-    let desktop = Desktop::launch(&dir, "disconnect", &probe(false, false), &[]);
+    // Paced, so a long step is still running when the client goes.
+    let desktop = Desktop::launch_paced(&dir, "disconnect", &probe(false, false), &[]);
     let (mut first, _) = desktop.client();
     first.attach("p1", 1);
     first.attach("p2", 2);
@@ -480,6 +491,7 @@ fn a_client_that_disconnects_leaves_no_pads_or_held_input() {
     first.step(1);
     // Disconnecting in the middle of a step cancels it.
     writeln!(first.writer, r#"{{"op":"step","fields":600}}"#).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
     drop(first);
 
     let (mut second, hello) = desktop.client();
@@ -487,7 +499,7 @@ fn a_client_that_disconnects_leaves_no_pads_or_held_input() {
         assert_eq!(hello["ports"][index]["device"], Value::Null, "{hello}");
     }
     let resumed = hello["field"].as_u64().unwrap();
-    assert!((1..601).contains(&resumed), "{hello}");
+    assert!((2..601).contains(&resumed), "cancelled mid-step: {hello}");
     let step = second.step(1);
     // Port 1 is always connected (the keyboard plays it); the others are empty.
     assert_eq!(step["fields"][0]["ports"][0], port(0, 0, 0));
@@ -628,10 +640,13 @@ fn a_step_reports_why_it_stopped() {
     let (mut client, _) = drawing.client();
     let step = client.ok(json!({ "op": "step", "fields": 5 }));
     let observed = client.ok(json!({ "op": "observe" }));
-    if cfg!(feature = "rdp") && step["stop"] == "fields" {
+    if cfg!(feature = "rdp") {
+        assert_eq!(step["stop"], "fields", "the renderer drew: {step}");
         // A renderer drew the field: a screenshot shows that new image.
         let image = observed["image"].as_u64().unwrap();
         assert!(image >= 1);
+        let relative = client.error(json!({ "op": "screenshot", "path": "draw.bmp" }));
+        assert!(relative.contains("absolute path"), "{relative}");
         let shot = client.ok(json!({ "op": "screenshot", "path": dir.join("draw.bmp") }));
         assert_eq!(shot["image"], json!(image));
         // The middle of the picture is the guest's 5-bit red fill.
@@ -658,4 +673,32 @@ fn a_step_reports_why_it_stopped() {
     let mut bounded = bounded;
     let log = bounded.wait();
     assert!(log.contains("detached 1 virtual pad(s) (frames)"), "{log}");
+}
+
+#[test]
+fn junk_from_a_stray_connection_does_not_stop_the_session() {
+    let dir = out_dir("desktop-control-junk");
+    let desktop = Desktop::launch(&dir, "junk", &probe(false, false), &[]);
+    // Many blank lines, then a line longer than any request may be.
+    let mut stray = desktop.connect();
+    stray.writer.write_all(&vec![b'\n'; 1 << 20]).unwrap();
+    let _ = stray.writer.write_all(&vec![b'x'; 200 * 1024]);
+    let reply = stray.reply();
+    assert!(
+        reply["error"].as_str().unwrap().contains("longer than"),
+        "{reply}"
+    );
+    drop(stray);
+    // A connection that never says hello is dropped in time.
+    let mut silent = desktop.connect();
+    let reply = silent.reply();
+    assert_eq!(reply["error"], "no `hello` in time");
+    // A request before hello ends the connection.
+    let mut rude = desktop.connect();
+    let error = rude.error(json!({ "op": "observe" }));
+    assert!(error.contains("hello"), "{error}");
+    let (mut client, _) = desktop.client();
+    client.attach("p1", 1);
+    client.step(1);
+    desktop.quit(&mut client);
 }

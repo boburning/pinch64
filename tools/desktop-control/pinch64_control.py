@@ -104,6 +104,8 @@ def run(control_file, scenario, timeout):
                 request = json.loads(line)
             except json.JSONDecodeError as error:
                 raise ControlError(f"line {number}: {error}") from None
+            if not isinstance(request, dict):
+                raise ControlError(f"line {number}: a request is a JSON object")
             try:
                 reply = session.send(request)
             except ControlError as error:

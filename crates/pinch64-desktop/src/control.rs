@@ -36,7 +36,7 @@ use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The SDL name of every agent pad. SDL can name pads of one kind after the
 /// first it saw, so requests name pads by their own `pad` names instead.
@@ -50,10 +50,13 @@ pub const MAX_STEP: u64 = 600;
 const MAX_MEMORY: usize = 4096;
 /// The longest request line.
 const MAX_LINE: usize = 64 * 1024;
-/// The most pads one client may have attached.
-const MAX_PADS: usize = 8;
-/// How long a reply may wait for a client that does not read.
+/// How long each write of a reply may wait for a client that does not read.
+/// A long reply takes several writes, so a slow reader can stall the adapter
+/// for longer.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a new connection has to say `hello` before it is dropped, so a
+/// stray connection cannot hold the only client slot.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Gamepad buttons by position, as SDL's standard layout names them. Their
 /// order is SDL's button order, so a virtual pad's button index is SDL's code.
@@ -92,15 +95,16 @@ const TRIGGERS: usize = 4;
 /// SDL's gamepad value for a virtual joystick's raw trigger axis. A virtual
 /// joystick's axes are raw joystick axes, -32768..=32767; SDL's gamepad
 /// mapping rescales a trigger from that range to 0..=32767 in single
-/// precision (`HandleJoystickAxis` in SDL 3.4's `SDL_gamepad.c`), so a raw 0
-/// reads as a half-pressed trigger.
+/// precision (`HandleJoystickAxis` for events and `SDL_GetGamepadAxis`, which
+/// the adapter polls, in SDL 3.4's `SDL_gamepad.c`), so a raw 0 reads as a
+/// half-pressed trigger.
 fn trigger_value(raw: i16) -> i16 {
     let normalized = (i32::from(raw) + 32768) as f32 / 65535.0;
     (normalized * 32767.0) as i16
 }
 
-/// The raw axis value that SDL maps to the trigger value `value`
-/// (0..=32767): the lowest that maps to it. Every value has one.
+/// A raw axis value that SDL maps to the trigger value `value` (0..=32767):
+/// the lowest near the linear estimate. Every value has one.
 fn trigger_raw(value: i16) -> i16 {
     // Roughly two raw values per trigger value.
     let estimate = (i32::from(value) * 2 - 32768).clamp(-32768, 32767);
@@ -321,17 +325,27 @@ struct Step {
 
 struct Client {
     stream: TcpStream,
+    /// Bytes received; those before `start` are consumed.
     input: Vec<u8>,
+    start: usize,
+    connected: Instant,
     hello: bool,
     pads: Vec<Pad>,
     waiting: Option<Waiting>,
     step: Option<Step>,
 }
 
-pub struct Control {
+/// The listening socket and the control file that names it. Open it before
+/// creating any other output file, so that a session given another session's
+/// control file refuses before it truncates anything.
+pub struct Endpoint {
     listener: TcpListener,
     file: PathBuf,
     token: String,
+}
+
+pub struct Control {
+    endpoint: Endpoint,
     joysticks: JoystickSubsystem,
     identity: Value,
     client: Option<Client>,
@@ -353,15 +367,11 @@ fn token() -> String {
     format!("{:016x}{:016x}", parts[0], parts[1])
 }
 
-impl Control {
-    /// Listen on a loopback port and write `{"address", "token", "pid"}` to
-    /// `file`, which must not exist: another session may own it.
-    /// `identity` goes into `hello`'s reply.
-    pub fn open(
-        file: &Path,
-        joysticks: JoystickSubsystem,
-        identity: Value,
-    ) -> Result<Self, String> {
+impl Endpoint {
+    /// Listen on a loopback port and write `{"address", "token", "pid",
+    /// "protocol"}` to `file`, which must not exist: another session may own
+    /// it.
+    pub fn open(file: &Path) -> Result<Self, String> {
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .map_err(|e| format!("cannot listen for a control client: {e}"))?;
         listener
@@ -399,10 +409,29 @@ impl Control {
             listener,
             file: file.to_path_buf(),
             token,
+        })
+    }
+}
+
+/// Remove the control file, unless it no longer names this session.
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        if std::fs::read_to_string(&self.file).is_ok_and(|text| text.contains(&self.token)) {
+            let _ = std::fs::remove_file(&self.file);
+        }
+    }
+}
+
+impl Control {
+    /// Serve clients on `endpoint`, with SDL's joystick subsystem for
+    /// virtual pads. `identity` goes into `hello`'s reply.
+    pub fn new(endpoint: Endpoint, joysticks: JoystickSubsystem, identity: Value) -> Self {
+        Self {
+            endpoint,
             joysticks,
             identity,
             client: None,
-        })
+        }
     }
 
     /// Accept a client, read its requests and answer those that can be
@@ -417,6 +446,13 @@ impl Control {
             self.disconnect(view.gamepads.as_deref_mut(), "disconnected");
             // Its pads leave SDL at the next event pump.
             return Next::Pump;
+        }
+        if let Some(client) = self.client.as_mut()
+            && !client.hello
+            && client.connected.elapsed() > HELLO_TIMEOUT
+        {
+            client.send(failure(Value::Null, "no `hello` in time".into()));
+            self.disconnect(view.gamepads.as_deref_mut(), "no hello");
         }
         self.accept();
         let Some(client) = self.client.as_mut() else {
@@ -459,7 +495,7 @@ impl Control {
 
     fn accept(&mut self) {
         loop {
-            let stream = match self.listener.accept() {
+            let stream = match self.endpoint.listener.accept() {
                 Ok((stream, _)) => stream,
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return,
                 Err(e) => {
@@ -470,6 +506,8 @@ impl Control {
             let mut client = Client {
                 stream,
                 input: Vec::new(),
+                start: 0,
+                connected: Instant::now(),
                 hello: false,
                 pads: Vec::new(),
                 waiting: None,
@@ -517,11 +555,13 @@ impl Control {
                 id,
                 "send `hello` with the session token first".into(),
             ));
-            return Next::Idle;
+            self.disconnect(view.gamepads.as_deref_mut(), "no hello");
+            return Next::Pump;
         }
         let result = match command {
+            Command::Hello { .. } if client.hello => Err("`hello` was already accepted".into()),
             Command::Hello { token } => {
-                if token != self.token {
+                if token != self.endpoint.token {
                     client.send(failure(id, "wrong token".into()));
                     self.disconnect(view.gamepads.as_deref_mut(), "a wrong token");
                     return Next::Pump;
@@ -602,6 +642,10 @@ impl Control {
                 }
             }
             Command::Screenshot { path } => match view.image {
+                _ if !path.is_absolute() => Err(format!(
+                    "{}: give an absolute path; the adapter's working directory is not the client's",
+                    path.display()
+                )),
                 None => Err("no image has been presented".into()),
                 Some(image) => (view.screenshot)(&path).map(|()| {
                     json!({
@@ -713,6 +757,10 @@ impl Control {
         if let Some(step) = client.step.take() {
             client.send(failure(step.id, format!("the step was cancelled: {why}")));
         }
+        if let Some(Waiting::Attach { id, .. } | Waiting::Detach { id, .. }) = client.waiting.take()
+        {
+            client.send(failure(id, format!("cancelled: {why}")));
+        }
         let ports: Vec<usize> = (0..client.pads.len())
             .filter_map(|index| client.port(index, gamepads.as_deref()))
             .collect();
@@ -730,12 +778,6 @@ impl Control {
         if count > 0 {
             eprintln!("control: detached {count} virtual pad(s) ({why})");
         }
-    }
-}
-
-impl Drop for Control {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.file);
     }
 }
 
@@ -808,10 +850,13 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
 }
 
 impl Client {
-    /// Read what the client sent. Returns false once it disconnected.
+    /// Read what the client sent, up to two request lines' worth beyond
+    /// what is unconsumed. Returns false once it disconnected.
     fn read(&mut self) -> bool {
+        self.input.drain(..self.start);
+        self.start = 0;
         let mut buffer = [0; 4096];
-        loop {
+        while self.input.len() <= 2 * MAX_LINE {
             match self.stream.read(&mut buffer) {
                 Ok(0) => return false,
                 Ok(count) => self.input.extend_from_slice(&buffer[..count]),
@@ -820,20 +865,26 @@ impl Client {
                 Err(_) => return false,
             }
         }
+        true
     }
 
-    /// The next complete request line, if any.
+    /// The next complete, non-blank request line, if any.
     fn line(&mut self) -> Option<Result<String, String>> {
-        let Some(end) = self.input.iter().position(|&b| b == b'\n') else {
-            return (self.input.len() > MAX_LINE)
-                .then(|| Err(format!("a request line is longer than {MAX_LINE} bytes")));
-        };
-        let line: Vec<u8> = self.input.drain(..=end).collect();
-        let text = String::from_utf8_lossy(&line).trim().to_owned();
-        if text.is_empty() {
-            return self.line();
+        let too_long = || Err(format!("a request line is longer than {MAX_LINE} bytes"));
+        loop {
+            let rest = &self.input[self.start..];
+            let Some(end) = rest.iter().position(|&b| b == b'\n') else {
+                return (rest.len() > MAX_LINE).then(too_long);
+            };
+            if end > MAX_LINE {
+                return Some(too_long());
+            }
+            let text = String::from_utf8_lossy(&rest[..end]).trim().to_owned();
+            self.start += end + 1;
+            if !text.is_empty() {
+                return Some(Ok(text));
+            }
         }
-        Some(Ok(text))
     }
 
     /// Write one reply line. A client that stops reading is dropped at its
@@ -874,9 +925,6 @@ impl Client {
         if self.find(name).is_ok() {
             return Err(format!("pad `{name}` is already attached"));
         }
-        if self.pads.len() >= MAX_PADS {
-            return Err(format!("a client may attach at most {MAX_PADS} pads"));
-        }
         let connection = joysticks
             .attach_virtual_joystick(
                 VirtualJoystickDescription::new()
@@ -905,8 +953,16 @@ impl Client {
                 let index = self.find(&pad).expect("attached above");
                 let actual = self.port(index, gamepads);
                 let refused = match (actual, port) {
+                    (None, _)
+                        if (0..gamepad::PORTS).all(|port| {
+                            gamepads.is_some_and(|gamepads| gamepads.pad(port).is_some())
+                        }) =>
+                    {
+                        Some("all four controller ports have a gamepad, so it is not used".to_owned())
+                    }
                     (None, _) => Some(
-                        "all four controller ports have a gamepad, so it is not used".to_owned(),
+                        "SDL did not open it as a gamepad (check SDL_GAMECONTROLLER_IGNORE_DEVICES and SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT)"
+                            .to_owned(),
                     ),
                     (Some(actual), Some(wanted)) if actual != wanted => Some(format!(
                         "it would be controller {}, not {}: controller {} already has {}",

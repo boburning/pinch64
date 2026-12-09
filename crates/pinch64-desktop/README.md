@@ -154,12 +154,17 @@ pad, which has no motors.
 `--cartridge --control FILE` lets an agent or a test play the session with
 virtual gamepads, without physical controllers. The adapter listens on a
 loopback TCP port and writes `{"address", "token", "pid", "protocol"}` to
-`FILE` (mode 0600 on Unix). `FILE` must not exist yet, because another session
-may own it. The adapter removes it at exit. One client at a time sends JSON
+`FILE` (mode 0600 on Unix) before it creates any other output file. `FILE`
+must not exist yet, because another session may own it. The adapter removes
+it at exit if it still names this session. A crash or kill leaves it behind;
+its `pid` shows whether that session still runs. One client at a time sends JSON
 requests, one per line. Each request gets one JSON reply line with `"ok"` and
 the request's `"id"`. A refused request has `"ok": false` and an `"error"`, and
-changes nothing. The token keeps other local processes from driving a session
-by accident. It is not a security boundary.
+changes nothing, except that a request other than `hello` on a new connection,
+or a `hello` with a wrong token, closes the connection. A connection that sends
+no `hello` within 5 seconds is closed, so a stray connection cannot hold the
+client slot. The token keeps other local processes from driving a session by
+accident. It is not a security boundary.
 
 Each pad that the client attaches is an SDL virtual gamepad in the adapter's
 own SDL instance. SDL discovers it, [Gamepads](#gamepads) assigns it the
@@ -176,15 +181,15 @@ step wait until it ends, so all of a step's fields see the same pad states.
 
 | Request | Reply |
 | --- | --- |
-| `{"op":"hello","token":T}` | Must come first. The cartridge's SHA-256, its `start` line (as in recordings), the next `field`, `max_step` (600), `focus` and `ports`. A wrong token closes the connection. |
-| `{"op":"attach","pad":NAME,"port":P}` | Attaches a pad (`NAME`: 1–32 letters, digits, `_` or `-`). The reply comes after SDL has assigned it, with its `port` (1–4). With `port`, a pad that would get another port is detached and refused, so a physical pad never silently moves a test's assignment. A pad that finds all four ports taken is detached and refused. |
+| `{"op":"hello","token":T}` | Must come first. The cartridge's SHA-256, its `start` line (as in recordings), the next `field`, `max_step` (600), `focus` and `ports`. A wrong token closes the connection; a second `hello` is refused. |
+| `{"op":"attach","pad":NAME,"port":P}` | Attaches a pad (`NAME`: 1–32 letters, digits, `_` or `-`). The reply comes after SDL has assigned it, with its `port` (1–4). With `port`, a pad that would get another port is detached and refused, so a physical pad never silently moves a test's assignment. A pad that finds all four ports taken, or that SDL does not open as a gamepad (for example because of `SDL_GAMECONTROLLER_IGNORE_DEVICES`), is detached and refused with that reason. |
 | `{"op":"detach","pad":NAME}` | Stops the pad's vibration and detaches it. The reply comes after SDL has removed it, with the `port` it freed. The port is empty from the next field. |
 | `{"op":"set","pads":{NAME:STATE,…}}` | Replaces each named pad's complete state. Other pads keep theirs. All or nothing. |
 | `{"op":"release"}` | Sets every pad of this client to neutral. |
 | `{"op":"step","fields":N}` | Runs up to N (1–600) fields. See below. |
 | `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, owning `pad` and `rumble`, and each pad's `requested` and `sdl` state. |
 | `{"op":"read_memory","address":A,"length":L}` | `L` (1–4096) bytes of guest physical memory at `A`, as hex, through the core's observation interface. |
-| `{"op":"screenshot","path":P}` | Saves the presented image as BMP and reports its `image` serial and `image_field`. Refused before any image was presented. |
+| `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports its `image` serial and `image_field`. Refused before any image was presented. |
 | `{"op":"quit"}` | Ends the run, as Esc does. |
 
 A pad `STATE` names the held buttons by position and gives axes in SDL's
@@ -223,8 +228,11 @@ without a pad. A connected neutral pad (`0x0000 0 0`) and an empty port
 
 When the client disconnects, sends `quit`, or the run ends, its pads are
 released, their vibration is stopped and their virtual devices are detached.
-A step in progress is cancelled; closing the connection is how a client
-cancels. Another client can then connect. The session never touches pads that
+A step in progress, or an attach or detach waiting for SDL, is cancelled and
+answered with an error. Closing the connection is how a client cancels, so a
+client keeps its sending side open until its last reply: requests still
+unread when it closes, or half-closes, are not run. Another client can then
+connect. The session never touches pads that
 it did not attach. SDL virtual pads exist only inside the process that made
 them, so concurrent sessions cannot see each other's pads. Each session needs
 its own `--control` file. Give each its own `--save` and `--controller-pak`
@@ -243,7 +251,7 @@ What each kind of evidence shows:
 | Control replies (`pads.*.sdl`, `ports`) | Host-controller input through SDL: discovery, port assignment, mapping and polling | The OS device path and physical pads |
 | `--record` under `--control` | The mapped N64 input per field, which `--input` replays to the same `--trace` | Host input: a replay bypasses SDL pads |
 | `read_memory`, `--trace`, `screenshot` | What the guest read and did | — |
-| A Linux uinput pad (#445) | The OS-visible device path, for this adapter or another frontend | Ports 2–4 so far |
+| An OS-level virtual pad, such as Linux uinput (planned in #445) | The OS-visible device path, for this adapter or another frontend | — |
 
 Rumble: with `--rumble-pak`, steps report whether the adapter asked SDL to
 vibrate controller 1's pad. An SDL virtual pad has no motors, so SDL refuses
@@ -286,7 +294,8 @@ tests check:
 - unplugging a pad while its button is held, and a new pad that takes the
   lowest free port as a connected, neutral controller;
 - a client that disconnects in the middle of a step and leaves no pads or held
-  input, and two concurrent sessions;
+  input, two concurrent sessions, and stray connections that send junk, no
+  `hello`, or a request before `hello`;
 - a recording made under control that replays to the same trace;
 - Rumble Pak requests that reach controller 1's pad only;
 - the `halted` and `frames` stop reasons, or with `--features rdp` a
