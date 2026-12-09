@@ -1007,3 +1007,36 @@ fn a_pause_after_a_mid_buffer_rate_change_resumes_on_the_kept_phase() {
     tick(&mut machine, 59);
     assert_eq!(captured(&mut machine), [(4, FRAMES[2..3].to_vec())]);
 }
+
+#[test]
+fn a_second_rate_change_keeps_the_first_kept_deadline() {
+    let mut code = vec![
+        0x3c08_a450, // t0 = AI registers
+        0x2409_0007,
+        0xad09_0010, // AI_DACRATE = 7
+        0x240a_0200,
+        0xad0a_0000, // AI_DRAM_ADDR
+        0x240a_0008,
+        0xad0a_0004, // queue two frames while gated
+        0x240c_0001,
+        0xad0c_0008, // AI_CONTROL releases the DMA: the buffer starts at 9
+        0x240d_0003,
+        0xad0d_0010, // AI_DACRATE = 3 at tick 10: the deadline at 25 stays
+        0x240e_000f,
+        0xad0e_0010, // AI_DACRATE = 15 at tick 12: it still stays
+        0xad00_0008, // AI_CONTROL = 0 at tick 13, before that deadline
+        0xad0c_0008, // AI_CONTROL = 1 at tick 14: resume before it
+    ];
+    code.resize(80, 0);
+    let mut machine = rate_change_machine(&code);
+    tick(&mut machine, 24);
+    assert!(machine.audio_samples().is_none());
+    tick(&mut machine, 25);
+    assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
+    // The second frame follows at the last rate: 25 + ceil(16 * 93,750,000
+    // / 48,681,818) = 25 + 31 = 56.
+    tick(&mut machine, 55);
+    assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
+    tick(&mut machine, 56);
+    assert_eq!(captured(&mut machine), [(16, FRAMES[..2].to_vec())]);
+}

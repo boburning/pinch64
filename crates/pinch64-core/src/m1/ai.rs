@@ -45,7 +45,8 @@ struct CartridgeFifo {
 
 /// A deadline kept across a rate change: frame `frame` of the active chain
 /// (counted as in [`Ai::next_sample_ticks`]) falls `ticks` after the active
-/// buffer's start.
+/// transfer's start tick, which promoted buffers inherit from the chain's
+/// first buffer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct KeptPhase {
     frame: u64,

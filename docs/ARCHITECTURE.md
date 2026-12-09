@@ -2647,11 +2647,11 @@ setting is 15 and writing it preserves the active FIFO and phase. A new
 `AI_DACRATE` while DMA runs keeps the sample deadline in progress where the
 old rate put it, and the new period applies from that deadline on, as with
 the pinned ares comparator's already scheduled event (#377). The sample at
-the kept deadline is captured at the new rate. Mupen64Plus-style models that
-precompute one deadline per buffer, and a hardware reload or rescale on the
-write, would place that one sample differently, by less than one old
-period (about 31,500 CPU ticks for DACRATE 16383); later samples keep the
-new period either way. A pause after the change resumes on the same phase.
+the kept deadline is captured at the new rate. A hardware reload or rescale
+on the write would place that one sample differently, by less than one old
+period (about 31,500 CPU ticks for DACRATE 16383), and keep the new period
+after it. Mupen64Plus-style models that precompute one deadline per buffer
+instead play the rest of the current buffer at the old rate. A pause after the change resumes on the same phase.
 Rate changes while paused or on a zero-length entry, other bit-clock
 settings and physical bit-clock output remain uncovered.
 
@@ -2664,7 +2664,8 @@ interrupt byte, a byte with delayed-carry in bit 0, paused in bit 1 and a
 kept rate-change deadline in bit 2, and a queued flag byte. A queued
 transfer appends start and exclusive end physical addresses (BE u32 each).
 A kept deadline then appends its frame number in the active chain and its
-offset from the active buffer's start (BE u64 each). The undrained capture is excluded from
+offset from the chain's start tick, which promoted buffers inherit (BE u64
+each). The undrained capture is excluded from
 the fingerprint, as in M1. See
 [N64brew Audio Interface rev. 5924](https://n64brew.dev/wiki/Audio_Interface?oldid=5924),
 [pinned ares AI](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ai/ai.cpp),
