@@ -2129,11 +2129,13 @@ its origin and its address-error flag to the fingerprint, so states with
 only port 1 keep their digest. A configure that parsed when its write
 issued can stop parsing at commit if a controller was connected in
 between. The next RD64B then takes a precise unsupported exit, and the
-state appends `JCFR` and a zero byte until the next configure.
+state appends `JCFR` and a zero byte until the next configure. A
+controller connected after the configure committed is checked when the
+RD64B re-parses the frame, with the same exit.
 
 The empty controller channels and a cartridge with no modeled serial
-peripheral set RX bit 7 and retain the prepared response bytes for any well-formed
-handshake that requests a reply. Its command byte does not require a
+peripheral set RX bit 7 and retain the prepared response bytes for any
+well-formed handshake that requests a reply. Its command byte does not require a
 modeled device. The controller sample, wire response and DMA progress are
 represented in the cartridge SI state.
 
