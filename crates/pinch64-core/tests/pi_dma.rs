@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    Access, CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest,
-    VirtualAddress,
+    Access, CartridgeImage, ExecutionExit, HIDDEN_RDRAM_POWER_ON, Machine, PhysicalAddress,
+    RunReport, RunRequest, VirtualAddress,
 };
 
 const ENTRY: u64 = 0xffff_ffff_b000_1000;
@@ -388,6 +388,100 @@ fn pi_open_bus_dma_relatches_after_a_discarded_prefix_and_coexists_with_eeprom()
         assert_eq!(cpu.register(5), Some(0x0834_130c));
         assert_eq!(machine.cartridge_eeprom_bytes(), eeprom.as_deref());
     }
+}
+
+fn start_rom_open_bus(source: u32, length: u32) -> [u32; 10] {
+    let mut start = start_open_bus(source, DESTINATION.0, length, 6);
+    start[2] = 0xad09_001c; // sw t1, PI_BSD_DOM1_PGS(t0)
+    start
+}
+
+#[test]
+fn pi_dma_entirely_past_the_mounted_rom_reads_open_bus_through_restore() {
+    // Pinch64 preserves the mounted byte length. Start at its first absent
+    // halfword and apply the unselected page latch described by pinned ares.
+    let start = start_rom_open_bus(0x1000_187e, 138);
+    let program = [start.as_slice(), &WAIT_AND_READ].concat();
+    let mut machine = fixture_with_payload(&program, &[0xa5; 126]);
+    complete(&mut machine, start.len() as u64 + 213);
+    assert_eq!(machine.observe_bytes(DESTINATION, 138), Some(&[0; 138][..]));
+    let mut hidden = [0; 69];
+    assert!(machine.read_hidden_rdram_for_rdp(DESTINATION.0, &mut hidden));
+    assert_eq!(hidden, [HIDDEN_RDRAM_POWER_ON; 69]);
+    complete(&mut machine, 1);
+    assert!(machine.read_hidden_rdram_for_rdp(DESTINATION.0, &mut hidden));
+    assert_eq!(hidden[..64], [0; 64]);
+    assert_eq!(hidden[64..], [HIDDEN_RDRAM_POWER_ON; 5]);
+    let prefix = [0x18, 0x7e].repeat(64);
+    assert_eq!(
+        machine.observe_bytes(DESTINATION, 128),
+        Some(prefix.as_slice())
+    );
+    let mut expected = prefix;
+    expected.extend([0x18, 0x7e, 0x19, 0, 0x19, 0, 0x19, 0, 0x19, 0]);
+    let request = RunRequest {
+        stop_at: Some(VirtualAddress(ENTRY + 4 * program.len() as u64)),
+        instruction_budget: 80,
+        event_at: None,
+    };
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    let report = machine.run(request);
+    assert_eq!(report.exit, ExecutionExit::ReachedPc);
+    assert_eq!(replay.run_integer_ir(request).run, report);
+    assert_eq!(
+        replay.observe_bytes(DESTINATION, 138),
+        Some(expected.as_slice())
+    );
+    assert_eq!(replay.observe_cpu().register(2), Some(8));
+    assert_eq!(replay.observe_cpu().register(5), Some(0x1000_1908));
+    assert!(replay.read_hidden_rdram_for_rdp(DESTINATION.0, &mut hidden));
+    assert_eq!(hidden, [0; 69]);
+    assert_eq!(replay.state_digest(), machine.state_digest());
+}
+
+#[test]
+fn pi_dma_past_image_respects_the_rom_and_is_viewer_responder_boundaries() {
+    for (source, length, payload_len) in [
+        (0x1000_187e, 2, 127), // One byte of the first halfword still exists.
+        (0x1000_187c, 6, 126), // Starts in ROM and then crosses its end.
+        (0x13fe_fffe, 3, 0),   // Last fetched halfword reaches the IS-Viewer window.
+        (0x13ff_0000, 2, 0),   // First halfword belongs to the attached board.
+        (0x1fbf_fffe, 3, 0),   // Last fetched halfword leaves the ROM aperture.
+    ] {
+        let start = start_rom_open_bus(source, length);
+        let mut machine = fixture_with_payload(&start, &vec![0xa5; payload_len]);
+        machine.attach_is_viewer().unwrap();
+        complete(&mut machine, start.len() as u64 - 1);
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a460_000c),
+                    access: Access::Store,
+                },
+                retired: 0,
+            },
+            "source {source:#x}"
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+
+    let start = start_rom_open_bus(0x1400_1234, 2);
+    let program = [start.as_slice(), &WAIT_AND_READ].concat();
+    let mut machine = fixture_with_payload(&program, &[]);
+    machine.attach_is_viewer().unwrap();
+    let completion = machine.run(RunRequest {
+        stop_at: Some(VirtualAddress(ENTRY + 4 * program.len() as u64)),
+        instruction_budget: 120,
+        event_at: None,
+    });
+    assert_eq!(completion.exit, ExecutionExit::ReachedPc);
+    assert_eq!(
+        machine.observe_bytes(DESTINATION, 2),
+        Some(&[0x12, 0x34][..])
+    );
 }
 
 #[test]
