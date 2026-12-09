@@ -195,8 +195,25 @@ mod tests {
             worst = worst.max((f64::from(frame[0]) - ideal).abs());
             assert_eq!(frame[1], -frame[0]);
         }
-        // Cubic interpolation of a 32-point-per-cycle sine is within 0.5%.
-        assert!(worst < 50.0, "worst error {worst}");
+        // Catmull-Rom's own error on a sine sampled 32 times per cycle is
+        // about 1.2 at this amplitude, plus at most 1 from truncating the input
+        // and 0.5 from rounding the output. Linear interpolation errs by about
+        // 43 here, so this bound also checks the cubic terms.
+        assert!(worst < 4.0, "worst error {worst}");
+    }
+
+    #[test]
+    fn halving_the_rate_keeps_every_other_frame() {
+        // 96 kHz to 48 kHz: step 2 lands on whole input frames, so output n is
+        // input 2n - 2 (two frames of initial silence delay).
+        let input: Vec<[i16; 2]> = (0..200).map(|n| [n, -n]).collect();
+        let mut output = Vec::new();
+        Resampler::new(48_000).process(&batch(96_000, input.clone()), 1.0, &mut output);
+        assert_eq!(output.len(), 100);
+        assert_eq!(output[0], [0, 0]);
+        for (n, frame) in output.iter().enumerate().skip(1) {
+            assert_eq!(*frame, input[2 * n - 2], "frame {n}");
+        }
     }
 
     #[test]

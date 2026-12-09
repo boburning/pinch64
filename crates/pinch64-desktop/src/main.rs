@@ -283,6 +283,8 @@ fn run(options: &Options) -> Result<(), String> {
                 eprintln!("guest audio capture was incomplete: delivering what was captured");
             }
             sound.play(audio.as_ref(), batch)?;
+        } else {
+            sound.guest_silent();
         }
         // The field's new scanout, for the trace; the window keeps showing
         // the last one when there is none.
@@ -587,7 +589,8 @@ struct Sound {
 /// Host output health over the run, reported on exit when not clean.
 #[derive(Default)]
 struct SoundStats {
-    /// Fields at which the queue had run dry after output started.
+    /// Fields at which the queue had run dry although the guest had produced
+    /// PCM in the previous field.
     underruns: u64,
     /// Output frames discarded because the queue was already at its bound.
     dropped_frames: u64,
@@ -618,9 +621,20 @@ impl Sound {
     /// ahead of the device (such as `--no-pacing`) drops new output here
     /// instead of growing the queue and its latency without limit.
     const MAX_QUEUE: u32 = host::OUTPUT_RATE / 4;
+    /// A queue below this many frames has run dry: SDL's resampler holds up
+    /// to 7 padding frames that never play until the stream is flushed.
+    const DRY_QUEUE: u32 = 16;
+
+    /// The guest produced no PCM this field. A queue that drains during a
+    /// guest gap is a producer stall, not a host underrun, so the next output
+    /// starts afresh instead of being counted.
+    fn guest_silent(&mut self) {
+        self.started = false;
+    }
 
     fn play(&mut self, audio: Option<&AudioSubsystem>, batch: &AudioBatch) -> Result<(), String> {
         if batch.samples.is_empty() {
+            self.guest_silent();
             return Ok(());
         }
         if let Some(dump) = &mut self.dump {
@@ -661,21 +675,34 @@ impl Sound {
         let Some(Some(stream)) = &self.stream else {
             return Ok(());
         };
-        // A failed query reads as empty: steering then fills, and the bound
-        // below is not applied to a queue that cannot be measured.
+        // An unmeasurable queue is neither steered, bounded nor counted.
         let queued = stream
             .queued_bytes()
-            .map_or(0, |bytes| u32::try_from(bytes / 4).unwrap_or(0));
-        if self.started && queued == 0 {
+            .ok()
+            .map(|bytes| u32::try_from(bytes / 4).unwrap_or(0));
+        // SDL keeps a few resampler padding frames queued when the device
+        // rate is not 48 kHz, so a starved stream never reads exactly empty.
+        let dry = queued.is_some_and(|queued| queued < Self::DRY_QUEUE);
+        if self.started && dry {
             self.stats.underruns += 1;
         }
         self.output.clear();
-        self.resampler
-            .process(batch, self.steering.ratio(queued), &mut self.output);
-        let room = Self::MAX_QUEUE.saturating_sub(queued) as usize;
-        if self.output.len() > room {
-            self.stats.dropped_frames += (self.output.len() - room) as u64;
-            self.output.truncate(room);
+        // Starting, or restarting after the queue ran dry, begins with silence
+        // up to the target, so steering need not refill it slowly.
+        if let Some(queued) = queued
+            && (!self.started || dry)
+        {
+            let silence = self.steering.target_frames.saturating_sub(queued);
+            self.output.resize(silence as usize, [0, 0]);
+        }
+        let ratio = queued.map_or(1.0, |queued| self.steering.ratio(queued));
+        self.resampler.process(batch, ratio, &mut self.output);
+        if let Some(queued) = queued {
+            let room = Self::MAX_QUEUE.saturating_sub(queued) as usize;
+            if self.output.len() > room {
+                self.stats.dropped_frames += (self.output.len() - room) as u64;
+                self.output.truncate(room);
+            }
         }
         if self.output.is_empty() {
             return Ok(());
