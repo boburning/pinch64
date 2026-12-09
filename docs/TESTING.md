@@ -935,6 +935,32 @@ cadence and user-visible consequences. Resolve or narrow an unmet release
 claim through the existing tradeoff workflow. Keep the budget separate from
 the measured result and from any optional feature comparison.
 
+## Automatic behavior qualification
+
+Use the normal entry paths and existing [player journey measurements](#player-experience-measurement-and-release-budgets).
+Record clean/warm profiles, build and platform, eligible decisions, selected
+and effective values, reasons, outcome and user effort. Report
+implemented, experimentally demonstrated and qualified behavior individually
+for each applicable scope. Measure independent guest observations when a
+choice could change guest progression.
+
+| Cohort | Focused evidence and owner |
+| --- | --- |
+| Clean launch and failed initialization | M3-04/M4-08/M4-09 exercise a known startup, unavailable feature, valid dark or slow first scene, failed renderer/surface and bounded fallback exhaustion. Count successful defaults, retries, time to controlled play and required interventions. Check that failure never becomes a successful capability sample and fallback keeps preferences and committed progress. |
+| Configuration and identity | M4-01 supplies verified requirements. M4-08/M4-09 exercise exact revision and unknown content, scope reset, invalid or frontend-owned settings, a lost capability and newer user changes during asynchronous realization. Test stale trials across driver/backend, output and resource generations. M5-02 tracks false positives and missed matches by evidence level and preserves prior scoped outcomes. |
+| AV and performance | M3-05/M4-04/M4-08/M5-04 compare fixed native and Auto on matched paced runs with guest time, unique output, queue/deadline tails, host waits, interpreted audio xruns and physical latency when claimed. Include irregular cadence, PAL and NTSC, cold compilation and a sustained slowdown/recovery. Test display/audio route changes and missing timing data. Compare steady-run and recovery windows separately. |
+| Durable progress and transaction edges | M4-03 with the relevant adapter injects failures preparing, writing, replacing, reopening and publishing. Include storage full or removed mid-write, external changes, failed switch after image resolution, restore failure after candidate initialization, obsolete callbacks and retained prior recovery. Use independent sentinel data per owner. Check safe cold reload before claiming recovery. |
+| Checkpoints and migration | M4-03/M6-18 qualify continuation, age/retention, write amplification, foreground stalls and interrupted publication on the claimed storage. Migration starts with a read-only preview, detects ambiguity and conflicts, covers unequal byte patterns and reloads the result in a clean session. Record successful conversions only by proven source/version/medium. |
+| Input and access | M4-02/M4-05/M4-09 exercise ambiguous reconnect and identical controllers, keyboard recovery and claimed built-in/touch/remote transitions. Compare assigned port and guest-observed values while preserving Pak ownership. Test whether a fresh evaluator can identify a reason, reset an override or return to automatic behavior. |
+| Optional content and networking | M6 exercises renamed, relocated and duplicate content, conflicting recipe identities, read-only import and offline behavior. Compare session/effective configuration before peer bootstrap, ensure consent covers connection and media disclosure, and test confirmed persistence after recovery where claimed. Libretro uses the applicable frontend evidence in M4-06. |
+
+Use small redistributable fixtures and controlled fault injection for decision
+and transaction cases. Compare Joey64 only on relevant Android devices and
+scoped workflows, with current comparable builds for release claims. Count
+maintenance obligations when comparing alternative drivers, metadata sources
+and dependencies. Add sustained or physical tests to the affected qualification
+only when the claimed behavior depends on them.
+
 ## Fixtures, reports, and completion
 
 Use first-party synthetic or appropriately licensed redistributable diagnostics

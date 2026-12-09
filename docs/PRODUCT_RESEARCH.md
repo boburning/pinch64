@@ -7,6 +7,9 @@ establishes Pinch64 behavior. See the [product roadmap](PRODUCT_ROADMAP.md)
 for decisions and [N64 ecosystem research](ECOSYSTEM.md) for execution,
 hardware, decompilation and source provenance.
 
+See the [Joey64 audit](JOEY64_RESEARCH.md) for source and history behind
+D27’s automatic launch, output, progress and optional workflows.
+
 ## Migration and content
 
 | Evidence | Design consequence |

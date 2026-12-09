@@ -21,6 +21,13 @@ saves, and restoration. Pinch64 should choose the hardware configuration and
 qualified execution paths without asking players to select CPU engines, RSP
 implementations, graphics plugins, or timing workarounds.
 
+Automatic decisions are a product principle alongside accuracy, performance,
+preservation, privacy, portability and maintainability. Pinch64 should also
+choose usable controls and presentation, protect progress, and explain
+available options. Apply qualified defaults offline and let players inspect,
+override or restore Auto where they own the choice.
+[Automation roadmap](docs/PRODUCT_ROADMAP.md#automatic-player-experience)
+
 The machine will execute ordinary cartridge programs and arbitrary RSP microcode.
 Running a game will not require a decompilation or a separately compiled port.
 Offline operation, no account requirement, no automatic telemetry, and deliberate

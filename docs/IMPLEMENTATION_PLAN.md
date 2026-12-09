@@ -153,6 +153,7 @@ Games requiring unsupported peripherals must be labeled accordingly. The first r
 | D24 | First-class multiplayer on one deterministic machine | Approved for staged delivery | Qualify local play on the existing release path. Use frontend-owned libretro input synchronization as the early online route when qualified. Stage standalone rollback, connectivity and recovery in M6. Keep original console networking under hardware expansion. [Multiplayer contract](MULTIPLAYER.md) |
 | D25 | Documented N64 peripherals through the shared machine | Approved objective and staged roadmap | Qualify guest behavior at its bus and observation boundary. Default to evidence-based hardware selection through one shared resolver within the declared beta scope. Keep host capabilities and external effects separate. |
 | D26 | Player-owned progress, effective content identity and staged product integration | Approved architecture and roadmap | Keep direct open, one save owner and one deterministic machine. Qualify host trust boundaries and integrations in the existing stages. [Product roadmap](PRODUCT_ROADMAP.md) |
+| D27 | Evidence-based automatic player decisions | Approved product principle and staged roadmap | Keep normal play approachable and offline. Derive effective settings from the applicable owner, capability, user intent and qualified evidence. Protect progress through failure and expose meaningful override and recovery. [Automation contract](ARCHITECTURE.md#automatic-player-decisions) |
 
 The project does not commit to shipping Cranelift, LLVM, a custom optimizing emitter, and copy-and-patch simultaneously. A small direct-emission kernel can be a useful comparison without becoming a permanent full backend.
 
@@ -160,6 +161,10 @@ Peripheral support follows [D25's shared-machine and host contract](ARCHITECTURE
 The existing beta hardware remains with M2–M5. Later modes and interfaces
 advance under their own evidence, with research and scoped support claims
 recorded in the [hardware inventory](PERIPHERALS.md).
+
+Apply D27 through the existing stages and [automatic behavior qualification](TESTING.md#automatic-behavior-qualification).
+The [Joey64 evidence inventory](JOEY64_RESEARCH.md) tracks the comparative
+findings and their disposition. Current issues keep their package identities.
 
 ### Modern baseline
 
@@ -329,6 +334,15 @@ Separate:
 
 A temporary exception records the exact trigger, reason, evidence, regression case, and removal condition. It must not become an unexplained branch in a hot path. Unknown images retain a generic execution path and are not rejected solely for lacking a database entry.
 
+The [effective settings contract](ARCHITECTURE.md#authority-and-effective-settings)
+assigns decisions by owner and purpose. A compatibility exception needs
+exact applicability, provenance, reason, evidence, affected mode and build,
+a focused regression, a reconsideration condition, and whether it changes
+guest observations. Prefer correcting shared behavior. A behavioral exception
+requires explicit scope and consent to enter the effective configuration and
+replay/session agreement. The default fidelity contract remains common across
+known, unknown and modified images.
+
 ## 6. Subsystem implementation specifications
 
 ### CPU and native execution
@@ -467,6 +481,24 @@ Standalone adapters own their pacing and audio-device loops. Libretro retains fr
 
 Android adds actual power/thermal and lifecycle evidence when its later product qualification is pursued. Early portability and suitable authorized build/model checks remain useful; no physical Android or additional product-device run is required for the current delivery path. M0 defines only the measurement/ownership seam. M3 identifies PC costs and qualified controls, M4-08 supplies the shared controller after pacing exists, M4-05/M4-06 integrate their respective host contracts, and M5-04 measures the declared release scope. D22 is independent of optional persistent CPU compilation/AOT and introduces no new required renderer or compiler.
 
+### Launch, output and device continuity
+
+M3-04 and M3-05 own capability and transition evidence. M4-08 owns the bounded
+startup policy and its context-specific evidence, including known-good and
+failed configurations. Use renderer/adapter health to distinguish a failed
+initialization from an unreadable image, a cold compilation stall or valid
+dark output. Keep a finite attempt sequence and stop with an actionable
+outcome if no qualified fallback exists. Preserve the previous recovery route
+through a retry. M4-09 owns explaining the effective choice and retry or reset.
+
+M4-04 owns synchronization of guest-timestamped delivery with host clocks.
+Account for refresh multiples, mismatches, irregular native cadence and the
+active display's timing support. Bound added queueing and re-anchor after
+mode or device changes. Qualify redundant host presentation suppression
+against both continuity and latency, including interlace, repeated frames
+with externally relevant presentation effects, and missing feedback. The
+machine and renderer still complete all required commands and visibility.
+
 ### Audio
 
 Implement audio production through RSP execution and AI timing. Keep guest PCM generation separate from host resampling, buffering, device changes, and underrun concealment.
@@ -474,6 +506,13 @@ Implement audio production through RSP execution and AI timing. Keep guest PCM g
 Use guest-side output before host processing for deterministic comparisons. Handle PAL/NTSC and rate changes through the machine model, rather than stretching the guest clock to match the audio device.
 
 Audio pacing and frontend behavior must not introduce accumulating drift. Android interruptions and device changes are adapter responsibilities.
+
+Reuse host facilities for format and route negotiation and off-callback
+reopen. Separate audio device buffering, app queue occupancy, guest burst
+production and resampler drift. Qualify bounded recovery, degraded output
+and clock rebasing after device loss, stalls or resume. A failed output
+device cannot dictate guest timing. Keep these responsibilities in M4-04
+and the affected adapter, sharing health observations with D22.
 
 ### Input and peripherals
 
@@ -488,6 +527,14 @@ Make all four C-buttons usable, preserve distinct player assignments on
 disconnect/reconnect, and demonstrate simultaneous local play through the
 supported ports. Keyboard and modern gamepads support ordinary desktop play.
 Keep ordinary mapping choices in the UI and technical timing choices internal.
+
+Prefer SDL3 and OS mappings for known devices and physical positions. Keep
+independent player identity, logical port assignment and persisted media
+ownership across reconnect. Resolve ambiguity explicitly. Offer pausing
+a solo session on assigned controller loss, with a recovery route usable
+from the keyboard or supported touch/remote input. A local pause rule does
+not grant unilateral multiplayer control. M4-05 qualifies touch visibility,
+input-source switching and docking/remote behavior for its claimed devices.
 Use the [hardware inventory](PERIPHERALS.md) to identify protocol-equivalent
 controllers, planned modes and evidence gaps. M4 owns ordinary virtual Pak
 selection, user-initiated swaps and recoverable media management. M6 owns
@@ -512,6 +559,13 @@ The [peripheral persistence contract](ARCHITECTURE.md#peripheral-state-and-host-
 applies to each introduced medium. When evaluating rewind or runahead,
 verify commit-only external effects and restrict time travel on any
 non-rewindable path that cannot provide the required observations.
+
+Apply the [recovery and optional resource contract](ARCHITECTURE.md#recovery-and-optional-resources)
+in M4-03 and its adapters. Baseline durable save protection is independent of
+the continued-session feature. Gate periodic/background checkpoints, Continue
+and optional history/undo on the applicable restore and storage evidence.
+Verify failed transitions past media resolution into backend initialization
+and state application, with recoverable progress belonging to the right owner.
 
 ### Desktop, Android, and libretro
 
