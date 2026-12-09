@@ -11,7 +11,9 @@
 //! report.
 //!
 //! `--input`, `--record` and `--trace` work as for the diagnostic, with one
-//! field per request. A recording names the cartridge by its canonical
+//! field per request, except that scripts and recordings cover all four
+//! controllers. With `--control`, an agent drives virtual gamepads and steps
+//! the session ([`crate::control`]). A recording names the cartridge by its canonical
 //! SHA-256, so it replays on any dump byte order, and its start by the save
 //! and Controller Pak files read at boot: `start boot`, then `save SHA256` and
 //! `pak SHA256` for each that was read (a new all-zero Pak included), or
@@ -22,8 +24,8 @@
 //! or the run ends.
 
 use crate::{
-    Options, Pacer, Reported, Sound, VIEW, gamepad, input, load_script, open_gamepads, script,
-    timeline_left, write_state,
+    Options, Pacer, Reported, Sound, VIEW, control, gamepad, input, load_script, open_gamepads,
+    script, timeline_left, write_state,
 };
 use pinch64_host::{
     self as host, Accessory, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession,
@@ -231,6 +233,21 @@ pub fn run(options: &Options) -> Result<(), String> {
         sound.dump = Some(std::io::BufWriter::new(file));
     }
     let mut gamepads = open_gamepads(&sdl);
+    let mut control = match &options.control {
+        Some(path) => Some(control::Control::open(
+            path,
+            sdl.joystick().map_err(|e| e.to_string())?,
+            serde_json::json!({ "cartridge": cartridge_id, "start": start.to_string() }),
+        )?),
+        None => None,
+    };
+    let keyboard_focus = sdl.keyboard();
+    // The latest new image presented, and the last halt, for the control
+    // client.
+    let mut image: Option<control::Image> = None;
+    let mut halt: Option<String> = None;
+    // Why the loop ended, for a control client's step in progress.
+    let mut stop = "quit";
     let mut reported_no_pad_rumble = false;
     let mut pump = sdl.event_pump().map_err(|e| e.to_string())?;
     let mut pacer = Pacer::new(60.0);
@@ -261,6 +278,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                         gamepads.stop_rumble();
                     }
                     reported.halt = false;
+                    halt = None;
                     if replayable && let Some(note) = timeline_left(options, trace.is_some(), false)
                     {
                         replayable = false;
@@ -277,6 +295,36 @@ pub fn run(options: &Options) -> Result<(), String> {
             ended = true;
             break;
         }
+        let focus = keyboard_focus.focused_window_id().is_some();
+        if let Some(control) = control.as_mut() {
+            let mut screenshot = |path: &Path| -> Result<(), String> {
+                draw(&mut canvas, texture.as_ref().map(|(target, _)| target))?;
+                let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
+                shot.save_bmp(path)
+                    .map_err(|e| format!("cannot save {}: {e}", path.display()))
+            };
+            let next = control.serve(&mut control::View {
+                gamepads: gamepads.as_mut(),
+                session: &session,
+                field: run,
+                image,
+                focus,
+                halted: halt.clone(),
+                screenshot: &mut screenshot,
+            });
+            match next {
+                control::Next::Run => {}
+                control::Next::Pump => continue 'fields,
+                control::Next::Idle => {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue 'fields;
+                }
+                control::Next::Quit => break 'fields,
+            }
+        }
+        let readings = control
+            .as_ref()
+            .map(|control| control.readings(gamepads.as_ref()));
         let pads = gamepads
             .as_ref()
             .map_or([None; gamepad::PORTS], gamepad::Gamepads::states);
@@ -302,6 +350,17 @@ pub fn run(options: &Options) -> Result<(), String> {
         if motor && !felt && !std::mem::replace(&mut reported_no_pad_rumble, true) {
             eprintln!("the Rumble Pak motor runs, but controller 1 has no gamepad to vibrate");
         }
+        let outcome_name = match &outcome {
+            CartridgeField::Field => "field",
+            CartridgeField::NoField => "no_field",
+            CartridgeField::Halted(stopped) => {
+                halt = Some(format!("{stopped:?}"));
+                "halted"
+            }
+        };
+        let field_halt = matches!(outcome, CartridgeField::Halted(_))
+            .then(|| halt.clone())
+            .flatten();
         match outcome {
             CartridgeField::Field => {}
             CartridgeField::NoField if !reported.video => {
@@ -338,6 +397,10 @@ pub fn run(options: &Options) -> Result<(), String> {
             if started {
                 let narrow = |side: u32| u16::try_from(side).expect("a VI scanout side fits u16");
                 scanout = Some((narrow(size.0), narrow(size.1)));
+                image = Some(control::Image {
+                    serial: image.map_or(1, |image| image.serial + 1),
+                    field: run,
+                });
             }
             if texture.as_ref().is_none_or(|(_, current)| *current != size) {
                 let mut created = creator
@@ -352,12 +415,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                 .update(None, &bytes, size.0 as usize * 4)
                 .map_err(|e| e.to_string())?;
         }
-        canvas.set_draw_color(Color::BLACK);
-        canvas.clear();
-        if let Some((target, _)) = &texture {
-            let view = FRect::new(0.0, 0.0, VIEW.0 as f32, VIEW.1 as f32);
-            canvas.copy(target, None, view).map_err(|e| e.to_string())?;
-        }
+        draw(&mut canvas, texture.as_ref().map(|(target, _)| target))?;
         if let Some(trace) = trace.as_mut().filter(|_| replayable) {
             let line = host::trace_line(
                 run,
@@ -383,7 +441,24 @@ pub fn run(options: &Options) -> Result<(), String> {
             screenshot_taken = true;
         }
         canvas.present();
+        if let (Some(control), Some(readings)) = (control.as_mut(), readings) {
+            control.field_run(
+                control::FieldRun {
+                    field: run - 1,
+                    outcome: outcome_name,
+                    halt: field_halt,
+                    ports: (state, others),
+                    image: image
+                        .filter(|image| started && image.field == run - 1)
+                        .map(|image| image.serial),
+                },
+                readings,
+                gamepads.as_ref(),
+                focus,
+            );
+        }
         if last {
+            stop = "frames";
             break;
         }
         if !options.no_pacing {
@@ -392,6 +467,9 @@ pub fn run(options: &Options) -> Result<(), String> {
             // all pace correctly.
             pacer.wait_for(pace_for(elapsed));
         }
+    }
+    if let Some(control) = control.as_mut() {
+        control.finish(stop, run, gamepads.as_mut());
     }
     // An error exit above relies on SDL, which stops a pad when it is closed.
     if let Some(gamepads) = gamepads.as_mut() {
@@ -416,6 +494,20 @@ pub fn run(options: &Options) -> Result<(), String> {
             "no screenshot was taken: the run ended before --frames fields or the end of a replayed recording"
         };
         eprintln!("{note}");
+    }
+    Ok(())
+}
+
+/// Draw the latest image, letterboxed, into the canvas's back buffer.
+fn draw(
+    canvas: &mut sdl3::render::Canvas<sdl3::video::Window>,
+    texture: Option<&sdl3::render::Texture>,
+) -> Result<(), String> {
+    canvas.set_draw_color(Color::BLACK);
+    canvas.clear();
+    if let Some(target) = texture {
+        let view = FRect::new(0.0, 0.0, VIEW.0 as f32, VIEW.1 as f32);
+        canvas.copy(target, None, view).map_err(|e| e.to_string())?;
     }
     Ok(())
 }

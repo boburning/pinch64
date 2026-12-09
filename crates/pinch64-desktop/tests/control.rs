@@ -1,0 +1,661 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `--cartridge --control`: an agent drives SDL virtual gamepads through the
+//! desktop's production gamepad path, over SDL's offscreen video and disk
+//! audio drivers.
+//!
+//! The guest is libdragon's compatibility IPL3 followed by a hand-assembled
+//! loop that reads all four controllers through one PIF frame and keeps the
+//! PIF's reply in RDRAM, so each port's state is checked where the guest sees
+//! it. Expected controller bytes come from N64brew's Joybus controller read
+//! layout (A 0x8000 … C-right 0x0001, signed stick bytes, bit 7 of the
+//! receive count for no response) and the desktop README's gamepad table, not
+//! from the adapter's mapping code.
+
+mod support;
+
+use serde_json::{Value, json};
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+use support::{bmp_pixel, fill_list, pif_exchange, rom, store, vi_ntsc};
+
+const FB: u32 = 0x0010_0000;
+const RDP_LIST: u32 = 0xd00;
+const FRAMES: u32 = 0xe00;
+const REPLY: u32 = 0xf00;
+/// The Rumble Pak status and motor frames, after the controller read frame.
+const STATUS_FRAME: u32 = FRAMES + 0x40;
+const MOTOR_FRAME: u32 = FRAMES + 0x80;
+
+/// How long any one wait for the adapter may take.
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// One PIF frame: `packets` back to back, each `(bytes, reply length)` with
+/// its reply bytes set to 0xff, then the end marker and the configure bit.
+fn frame(packets: &[(&[u8], usize)]) -> Vec<u32> {
+    let mut bytes = Vec::new();
+    for (packet, reply) in packets {
+        bytes.extend_from_slice(packet);
+        bytes.extend(std::iter::repeat_n(0xff, *reply));
+    }
+    bytes.push(0xfe);
+    bytes.resize(64, 0);
+    bytes[63] = 1;
+    bytes
+        .chunks(4)
+        .map(|word| u32::from_be_bytes(word.try_into().unwrap()))
+        .collect()
+}
+
+/// A guest that starts the VI, optionally draws through the RDP or runs a
+/// Rumble Pak's motor, then reads controllers 1–4 forever.
+fn probe(fill: bool, rumble: bool) -> Vec<u8> {
+    let mut code = vi_ntsc(FB);
+    if fill {
+        code.push(0x3c08_a410); // lui t0, DPC
+        code.extend(store(0x00, RDP_LIST));
+        code.extend(store(0x04, RDP_LIST + 4 * 12));
+    }
+    if rumble {
+        code.extend(pif_exchange(STATUS_FRAME, REPLY));
+        code.extend(pif_exchange(MOTOR_FRAME, REPLY));
+    }
+    let start = code.len();
+    code.extend(pif_exchange(FRAMES, REPLY));
+    let back = start as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]); // b start
+    assert!(0x400 + 4 * code.len() as u32 <= RDP_LIST);
+    code.resize(((RDP_LIST - 0x400) / 4) as usize, 0);
+    code.extend(fill_list(FB));
+    code.resize(((FRAMES - 0x400) / 4) as usize, 0);
+    // Controller read (command 1, four reply bytes) on channels 0 to 3.
+    let read: &[u8] = &[1, 4, 1];
+    code.extend(frame(&[(read, 4); 4]));
+    code.extend(frame(&[(&[1, 3, 0], 3)])); // controller status
+    let mut motor = [1; 37];
+    motor[..5].copy_from_slice(&[35, 1, 3, 0xc0, 0x1b]); // write ones to 0xc000
+    code.extend(frame(&[(&motor, 1)]));
+    code.resize(((REPLY + 0x40 - 0x400) / 4) as usize, 0);
+    rom(code)
+}
+
+fn out_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A running `--control` session.
+struct Desktop {
+    child: Child,
+    control: PathBuf,
+    info: Value,
+    stderr: PathBuf,
+}
+
+impl Desktop {
+    fn launch(dir: &Path, name: &str, image: &[u8], extra: &[&str]) -> Self {
+        let rom = dir.join(format!("{name}.z64"));
+        std::fs::write(&rom, image).unwrap();
+        let control = dir.join(format!("{name}.control"));
+        let stderr = dir.join(format!("{name}.stderr"));
+        let child = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+            .env("SDL_VIDEO_DRIVER", "offscreen")
+            // A host's own gamepads stay out of the run; virtual pads have
+            // vendor and product 0, so they stay in.
+            .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
+            .env("SDL_AUDIO_DRIVER", "disk")
+            .env(
+                "SDL_AUDIO_DISK_OUTPUT_FILE",
+                dir.join(format!("{name}.raw")),
+            )
+            .args(["--scale", "1", "--no-pacing", "--cartridge", "--control"])
+            .arg(&control)
+            .args(extra)
+            .arg(&rom)
+            .stdin(Stdio::null())
+            .stderr(std::fs::File::create(&stderr).unwrap())
+            .spawn()
+            .unwrap();
+        let mut desktop = Self {
+            child,
+            control,
+            info: Value::Null,
+            stderr,
+        };
+        let started = Instant::now();
+        desktop.info = loop {
+            let text = std::fs::read_to_string(&desktop.control).unwrap_or_default();
+            if let Ok(info) = serde_json::from_str::<Value>(&text) {
+                break info;
+            }
+            if let Some(status) = desktop.child.try_wait().unwrap() {
+                panic!("exited {status}: {}", desktop.log());
+            }
+            assert!(started.elapsed() < TIMEOUT, "no control file");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        desktop
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(&self.stderr).unwrap_or_default()
+    }
+
+    /// A connection that has not said hello.
+    fn connect(&self) -> Client {
+        let stream = TcpStream::connect(self.info["address"].as_str().unwrap()).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        Client {
+            reader: BufReader::new(stream.try_clone().unwrap()),
+            writer: stream,
+            next: 0,
+        }
+    }
+
+    /// A connection that said hello: its reply too.
+    fn client(&self) -> (Client, Value) {
+        let mut client = self.connect();
+        let hello = client.ok(json!({ "op": "hello", "token": self.info["token"] }));
+        (client, hello)
+    }
+
+    /// Quit through `client` and wait for a clean exit.
+    fn quit(mut self, client: &mut Client) -> String {
+        client.ok(json!({ "op": "quit" }));
+        self.wait()
+    }
+
+    fn wait(&mut self) -> String {
+        let started = Instant::now();
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(started.elapsed() < TIMEOUT, "did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let log = self.log();
+        assert!(status.success(), "{log}");
+        assert!(!self.control.exists(), "the control file is removed");
+        log
+    }
+}
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Client {
+    reader: BufReader<TcpStream>,
+    writer: TcpStream,
+    next: u64,
+}
+
+impl Client {
+    fn call(&mut self, mut request: Value) -> Value {
+        self.next += 1;
+        request["id"] = json!(self.next);
+        writeln!(self.writer, "{request}").unwrap();
+        let reply = self.reply();
+        assert_eq!(reply["id"], json!(self.next), "{reply}");
+        reply
+    }
+
+    fn reply(&mut self) -> Value {
+        let mut line = String::new();
+        self.reader.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"))
+    }
+
+    fn ok(&mut self, request: Value) -> Value {
+        let reply = self.call(request.clone());
+        assert_eq!(reply["ok"], json!(true), "{request} -> {reply}");
+        reply
+    }
+
+    fn error(&mut self, request: Value) -> String {
+        let reply = self.call(request.clone());
+        assert_eq!(reply["ok"], json!(false), "{request} -> {reply}");
+        reply["error"].as_str().unwrap().to_owned()
+    }
+
+    fn attach(&mut self, pad: &str, port: u8) {
+        let reply = self.ok(json!({ "op": "attach", "pad": pad, "port": port }));
+        assert_eq!(reply["port"], json!(port), "{reply}");
+    }
+
+    fn step(&mut self, fields: u64) -> Value {
+        let reply = self.ok(json!({ "op": "step", "fields": fields }));
+        assert_eq!(reply["stop"], "fields", "{reply}");
+        assert_eq!(reply["ran"], json!(fields));
+        reply
+    }
+
+    /// Each channel's controller read as the guest last received it:
+    /// `Some([buttons high, low, x, y])`, or `None` for no response.
+    fn guest_ports(&mut self) -> [Option<[u8; 4]>; 4] {
+        let reply = self.ok(json!({ "op": "read_memory", "address": REPLY, "length": 28 }));
+        let hex = reply["bytes"].as_str().unwrap();
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        std::array::from_fn(|channel| {
+            let packet = &bytes[channel * 7..channel * 7 + 7];
+            assert_eq!((packet[0], packet[2]), (1, 1), "{packet:02x?}");
+            match packet[1] & 0xc0 {
+                0 => Some(packet[3..7].try_into().unwrap()),
+                0x80 => None,
+                _ => panic!("channel {channel}: {packet:02x?}"),
+            }
+        })
+    }
+}
+
+/// A port as a step reports it.
+fn port(buttons: u16, x: i8, y: i8) -> Value {
+    json!({ "buttons": format!("0x{buttons:04x}"), "x": x, "y": y })
+}
+
+/// The same controller as the guest's read reply bytes.
+fn read(buttons: u16, x: i8, y: i8) -> Option<[u8; 4]> {
+    let [high, low] = buttons.to_be_bytes();
+    Some([high, low, x as u8, y as u8])
+}
+
+#[test]
+fn four_virtual_pads_play_four_controllers_through_sdl() {
+    let dir = out_dir("desktop-control-four");
+    let desktop = Desktop::launch(&dir, "four", &probe(false, false), &[]);
+    let (mut client, hello) = desktop.client();
+    assert_eq!(hello["field"], 0);
+    assert_eq!(hello["start"], "start boot");
+    assert_eq!(hello["cartridge"].as_str().unwrap().len(), 64);
+    assert_eq!(hello["ports"][1]["device"], Value::Null);
+    for (pad, port) in [("p1", 1), ("p2", 2), ("p3", 3), ("p4", 4)] {
+        client.attach(pad, port);
+    }
+    let full = client.error(json!({ "op": "attach", "pad": "p5" }));
+    assert!(full.contains("all four controller ports"), "{full}");
+    let observed = client.ok(json!({ "op": "observe" }));
+    assert_eq!(observed["ports"][3]["pad"], "p4");
+    assert_eq!(
+        observed["pads"].as_object().unwrap().len(),
+        4,
+        "p5 was detached"
+    );
+
+    // Four different states, sent together for the next field.
+    client.ok(json!({ "op": "set", "pads": {
+        // A + Start, stick full right and full up (a diagonal).
+        "p1": { "buttons": ["south", "start"], "left_x": 32767, "left_y": -32768 },
+        // B + L, Z just past half trigger, C-right just past half, stick
+        // full left and down.
+        "p2": { "buttons": ["west", "left_shoulder"], "left_trigger": 0x4001,
+                "right_x": 0x4001, "left_x": -32768, "left_y": 32767 },
+        // D-pad up and right + R, C-up past half; a trigger at exactly half
+        // is not Z; a partial stick keeps its high byte.
+        "p3": { "buttons": ["dpad_up", "dpad_right", "right_shoulder"],
+                "right_y": -0x4001, "left_trigger": 0x4000,
+                "left_x": 0x2080, "left_y": 0x1000 },
+        // Unmapped buttons and the right trigger: a connected, neutral pad.
+        "p4": { "buttons": ["east", "north", "back", "guide", "left_stick", "right_stick"],
+                "right_trigger": 32767, "right_x": 0x4000 },
+    }}));
+    let expected = [
+        (0x9000, 127, 127),
+        (0x6021, -128, -128),
+        (0x0918, 0x20, -0x10),
+        (0x0000, 0, 0),
+    ];
+    let step = client.step(1);
+    let field = &step["fields"][0];
+    assert_eq!(field["field"], 0);
+    assert_eq!(field["focus"], true, "the offscreen window has focus");
+    for (index, (buttons, x, y)) in expected.into_iter().enumerate() {
+        assert_eq!(field["ports"][index], port(buttons, x, y), "{field}");
+    }
+    // SDL's gamepad layer reported exactly what was set, triggers included.
+    for (pad, axis, value) in [
+        ("p1", "left_trigger", 0),
+        ("p1", "right_trigger", 0),
+        ("p2", "left_trigger", 0x4001),
+        ("p3", "left_trigger", 0x4000),
+        ("p3", "left_x", 0x2080),
+        ("p4", "right_trigger", 32767),
+    ] {
+        assert_eq!(field["pads"][pad]["sdl"][axis], value, "{pad} {axis}");
+    }
+    assert_eq!(field["pads"]["p2"]["port"], 2);
+    assert_eq!(
+        client.guest_ports(),
+        expected.map(|(buttons, x, y)| read(buttons, x, y))
+    );
+
+    // The states hold for later fields until changed; one pad can change
+    // alone, and `release` centers everything.
+    client.ok(json!({ "op": "set", "pads": { "p4": { "buttons": ["dpad_down"] } } }));
+    let step = client.step(2);
+    assert_eq!(step["fields"][1]["field"], 2);
+    assert_eq!(step["next_field"], 3);
+    assert_eq!(step["fields"][1]["ports"][3], port(0x0400, 0, 0));
+    assert_eq!(step["fields"][1]["ports"][0], port(0x9000, 127, 127));
+    client.ok(json!({ "op": "release" }));
+    let step = client.step(1);
+    for index in 0..4 {
+        assert_eq!(step["fields"][0]["ports"][index], port(0, 0, 0));
+    }
+    assert_eq!(client.guest_ports(), [read(0, 0, 0); 4]);
+    desktop.quit(&mut client);
+}
+
+#[test]
+fn requests_are_validated_atomically() {
+    let dir = out_dir("desktop-control-requests");
+    let desktop = Desktop::launch(&dir, "requests", &probe(false, false), &[]);
+    let mut stranger = desktop.connect();
+    let before_hello = stranger.error(json!({ "op": "observe" }));
+    assert!(before_hello.contains("hello"), "{before_hello}");
+    let wrong = stranger.error(json!({ "op": "hello", "token": "0" }));
+    assert_eq!(wrong, "wrong token");
+
+    let (mut client, _) = desktop.client();
+    // One client at a time.
+    let mut second = desktop.connect();
+    let busy = second.reply();
+    assert!(
+        busy["error"].as_str().unwrap().starts_with("busy"),
+        "{busy}"
+    );
+
+    client.attach("p1", 1);
+    for (request, message) in [
+        (json!({ "op": "step", "fields": 0 }), "a step runs 1 to 600"),
+        (
+            json!({ "op": "step", "fields": 601 }),
+            "a step runs 1 to 600",
+        ),
+        (json!({ "op": "attach", "pad": "p1" }), "already attached"),
+        (json!({ "op": "attach", "pad": "bad name" }), "pad name"),
+        (
+            json!({ "op": "attach", "pad": "p9", "port": 5 }),
+            "not 1 to 4",
+        ),
+        (json!({ "op": "detach", "pad": "p9" }), "no pad `p9`"),
+        (
+            json!({ "op": "read_memory", "address": 0, "length": 0 }),
+            "read 1 to 4096",
+        ),
+        (
+            json!({ "op": "screenshot", "path": dir.join("x.bmp") }),
+            "no image",
+        ),
+        (json!({ "op": "fly" }), "bad request"),
+        (
+            json!({ "op": "set", "pads": { "p1": { "buttons": ["south"] }, "p2": {} } }),
+            "no pad `p2`",
+        ),
+        (
+            json!({ "op": "set", "pads": { "p1": { "left_trigger": -1 } } }),
+            "triggers run 0 to 32767",
+        ),
+        (
+            json!({ "op": "set", "pads": { "p1": { "left_x": 40000 } } }),
+            "bad request",
+        ),
+    ] {
+        let error = client.error(request.clone());
+        assert!(error.contains(message), "{request}: {error}");
+    }
+    // The refused `set` naming p2 left p1 unchanged.
+    let step = client.step(1);
+    assert_eq!(step["fields"][0]["ports"][0], port(0, 0, 0));
+    // An expected port that is taken refuses the pad instead of moving it.
+    client.attach("p2", 2);
+    let moved = client.error(json!({ "op": "attach", "pad": "p3", "port": 2 }));
+    assert!(moved.contains("would be controller 3, not 2"), "{moved}");
+    let observed = client.ok(json!({ "op": "observe" }));
+    assert_eq!(observed["ports"][2]["device"], Value::Null, "{observed}");
+    desktop.quit(&mut client);
+}
+
+#[test]
+fn a_disconnected_pad_empties_its_port_and_a_new_one_takes_the_lowest_free_port() {
+    let dir = out_dir("desktop-control-hotplug");
+    let desktop = Desktop::launch(&dir, "hotplug", &probe(false, false), &[]);
+    let (mut client, _) = desktop.client();
+    for (pad, port) in [("p1", 1), ("p2", 2), ("p3", 3)] {
+        client.attach(pad, port);
+    }
+    client.ok(json!({ "op": "set", "pads": {
+        "p2": { "buttons": ["south"], "left_x": 32767 },
+        "p3": { "buttons": ["start"] },
+    }}));
+    let step = client.step(1);
+    assert_eq!(step["fields"][0]["ports"][1], port(0x8000, 127, 0));
+    // Unplugged while A and the stick are held: port 2 is empty, which the
+    // guest sees as no response, and port 3 keeps its pad.
+    let detached = client.ok(json!({ "op": "detach", "pad": "p2" }));
+    assert_eq!(detached["port"], 2);
+    let step = client.step(1);
+    let ports = &step["fields"][0]["ports"];
+    assert_eq!(ports[1], Value::Null);
+    assert_eq!(ports[2], port(0x1000, 0, 0));
+    assert_eq!(
+        client.guest_ports(),
+        [read(0, 0, 0), None, read(0x1000, 0, 0), None]
+    );
+    // A new pad takes port 2 and is connected and neutral: unlike an empty
+    // port, the guest reads zeros from it.
+    client.attach("p2b", 2);
+    let step = client.step(1);
+    assert_eq!(step["fields"][0]["ports"][1], port(0, 0, 0));
+    assert_eq!(step["fields"][0]["ports"][3], Value::Null);
+    assert_eq!(
+        client.guest_ports(),
+        [read(0, 0, 0), read(0, 0, 0), read(0x1000, 0, 0), None]
+    );
+    desktop.quit(&mut client);
+}
+
+#[test]
+fn a_client_that_disconnects_leaves_no_pads_or_held_input() {
+    let dir = out_dir("desktop-control-disconnect");
+    let desktop = Desktop::launch(&dir, "disconnect", &probe(false, false), &[]);
+    let (mut first, _) = desktop.client();
+    first.attach("p1", 1);
+    first.attach("p2", 2);
+    first.ok(json!({ "op": "set", "pads": {
+        "p1": { "buttons": ["south"] },
+        "p2": { "buttons": ["west"], "left_y": -32768 },
+    }}));
+    first.step(1);
+    // Disconnecting in the middle of a step cancels it.
+    writeln!(first.writer, r#"{{"op":"step","fields":600}}"#).unwrap();
+    drop(first);
+
+    let (mut second, hello) = desktop.client();
+    for index in 0..4 {
+        assert_eq!(hello["ports"][index]["device"], Value::Null, "{hello}");
+    }
+    let resumed = hello["field"].as_u64().unwrap();
+    assert!((1..601).contains(&resumed), "{hello}");
+    let step = second.step(1);
+    // Port 1 is always connected (the keyboard plays it); the others are empty.
+    assert_eq!(step["fields"][0]["ports"][0], port(0, 0, 0));
+    assert_eq!(step["fields"][0]["ports"][1], Value::Null);
+    assert_eq!(second.guest_ports(), [read(0, 0, 0), None, None, None]);
+    let log = desktop.quit(&mut second);
+    assert!(
+        log.contains("detached 2 virtual pad(s) (disconnected)"),
+        "{log}"
+    );
+}
+
+#[test]
+fn sessions_are_isolated() {
+    let dir = out_dir("desktop-control-isolated");
+    let image = probe(false, false);
+    let one = Desktop::launch(&dir, "one", &image, &[]);
+    let two = Desktop::launch(&dir, "two", &image, &[]);
+    let (mut first, _) = one.client();
+    let (mut second, _) = two.client();
+    first.attach("p1", 1);
+    first.attach("p2", 2);
+    // Each process has its own SDL instance: the other session sees no pads.
+    let observed = second.ok(json!({ "op": "observe" }));
+    assert_eq!(observed["ports"][0]["device"], Value::Null);
+    assert_eq!(observed["ports"][1]["device"], Value::Null);
+    second.attach("p1", 1);
+    // A control file that exists belongs to someone else.
+    let output = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+        .env("SDL_VIDEO_DRIVER", "offscreen")
+        .args(["--cartridge", "--control"])
+        .arg(&one.control)
+        .arg(dir.join("one.z64"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("already exists"), "{stderr}");
+    one.quit(&mut first);
+    two.quit(&mut second);
+}
+
+#[test]
+fn a_controlled_session_records_and_replays_its_controllers() {
+    let dir = out_dir("desktop-control-record");
+    let image = probe(false, false);
+    let (record, trace) = (dir.join("play.script"), dir.join("play.trace"));
+    let desktop = Desktop::launch(
+        &dir,
+        "play",
+        &image,
+        &[
+            "--record",
+            record.to_str().unwrap(),
+            "--trace",
+            trace.to_str().unwrap(),
+        ],
+    );
+    let (mut client, _) = desktop.client();
+    client.attach("p1", 1);
+    client.attach("p2", 2);
+    client.attach("p3", 3);
+    client.ok(json!({ "op": "set", "pads": {
+        "p1": { "buttons": ["south"] },
+        "p3": { "left_x": -32768 },
+    }}));
+    client.step(2);
+    client.ok(json!({ "op": "set", "pads": {
+        "p1": {},
+        "p2": { "buttons": ["dpad_left", "left_shoulder"], "right_y": 32767 },
+    }}));
+    client.ok(json!({ "op": "detach", "pad": "p3" }));
+    client.step(2);
+    desktop.quit(&mut client);
+    let program = pinch64_host::sha256_hex(&image);
+    // Mapped N64 input, per field: what replay reproduces.
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap(),
+        format!(
+            "program {program}\nstart boot\n0 0x8000 0 0\n0 port 2 0x0000 0 0\n\
+             0 port 3 0x0000 -128 0\n2 0x0000 0 0\n2 port 2 0x0224 0 0\n2 port 3 none\nend 4\n"
+        )
+    );
+    let replay = dir.join("replay.trace");
+    let output = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+        .env("SDL_VIDEO_DRIVER", "offscreen")
+        .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
+        .env("SDL_AUDIO_DRIVER", "disk")
+        .env("SDL_AUDIO_DISK_OUTPUT_FILE", dir.join("replay.raw"))
+        .args(["--scale", "1", "--no-pacing", "--cartridge", "--input"])
+        .arg(&record)
+        .arg("--trace")
+        .arg(&replay)
+        .arg(dir.join("play.z64"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let traced = std::fs::read_to_string(&trace).unwrap();
+    assert_eq!(traced.lines().count(), 4);
+    assert_eq!(std::fs::read_to_string(&replay).unwrap(), traced);
+}
+
+#[test]
+fn a_rumble_pak_motor_is_requested_of_controller_1s_virtual_pad() {
+    let dir = out_dir("desktop-control-rumble");
+    let desktop = Desktop::launch(&dir, "rumble", &probe(false, true), &["--rumble-pak"]);
+    let (mut client, hello) = desktop.client();
+    assert_eq!(hello["start"], "start boot rumble");
+    client.attach("p1", 1);
+    client.attach("p2", 2);
+    let step = client.step(2);
+    // The adapter asks SDL to vibrate controller 1's pad; an SDL virtual pad
+    // has no motor, so SDL refuses. Controller 2's pad is never asked.
+    let field = &step["fields"][1];
+    assert_eq!(
+        field["rumble"][0],
+        json!({ "on": true, "refused": true }),
+        "{field}"
+    );
+    assert_eq!(field["rumble"][1], json!({ "on": false, "refused": false }));
+    assert_eq!(field["rumble"][2], Value::Null);
+    // Detaching stops it before the pad goes.
+    client.ok(json!({ "op": "detach", "pad": "p1" }));
+    let observed = client.ok(json!({ "op": "observe" }));
+    assert_eq!(observed["ports"][0]["device"], Value::Null);
+    let log = desktop.quit(&mut client);
+    assert_eq!(log.matches("cannot vibrate").count(), 1, "{log}");
+}
+
+#[test]
+fn a_step_reports_why_it_stopped() {
+    let dir = out_dir("desktop-control-stops");
+    let drawing = Desktop::launch(&dir, "draw", &probe(true, false), &[]);
+    let (mut client, _) = drawing.client();
+    let step = client.ok(json!({ "op": "step", "fields": 5 }));
+    let observed = client.ok(json!({ "op": "observe" }));
+    if cfg!(feature = "rdp") && step["stop"] == "fields" {
+        // A renderer drew the field: a screenshot shows that new image.
+        let image = observed["image"].as_u64().unwrap();
+        assert!(image >= 1);
+        let shot = client.ok(json!({ "op": "screenshot", "path": dir.join("draw.bmp") }));
+        assert_eq!(shot["image"], json!(image));
+        // The middle of the picture is the guest's 5-bit red fill.
+        let (_, _, [r, g, b]) = bmp_pixel(&std::fs::read(dir.join("draw.bmp")).unwrap(), 160, 120);
+        assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0]);
+    } else {
+        // Without a renderer the guest stops at its first RDP command, and
+        // the step stops with it.
+        assert_eq!(step["stop"], "halted", "{step}");
+        let last = step["fields"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last["outcome"], "halted");
+        assert!(last["halt"].as_str().is_some(), "{last}");
+        assert_eq!(observed["halted"], last["halt"]);
+        assert_eq!(observed["image"], Value::Null);
+    }
+    drawing.quit(&mut client);
+
+    // `--frames` ends the run inside a step.
+    let bounded = Desktop::launch(&dir, "bounded", &probe(false, false), &["--frames", "3"]);
+    let (mut client, _) = bounded.client();
+    client.attach("p1", 1);
+    let step = client.ok(json!({ "op": "step", "fields": 10 }));
+    assert_eq!((&step["stop"], &step["ran"]), (&json!("frames"), &json!(3)));
+    let mut bounded = bounded;
+    let log = bounded.wait();
+    assert!(log.contains("detached 1 virtual pad(s) (frames)"), "{log}");
+}

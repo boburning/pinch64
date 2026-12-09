@@ -6,23 +6,15 @@
 //! through PI DMA or not, enables the VI, optionally fills its framebuffer
 //! through the RDP, and idles. Erased SRAM reads all ones.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use support::{bmp_pixel, fill_list, pif_exchange, rom, store, vi_ntsc};
 
-const COMPAT_IPL3: &[u8; 4096] =
-    include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
 const SRAM_BYTES: usize = 32 * 1024;
 /// RDRAM buffer for the SRAM word, after the guest code at 0x400.
 const BUFFER: u32 = 0xc00;
-
-/// `lui`/`ori` of `value` into t1, then `sw t1, offset(t0)`.
-fn store(offset: u32, value: u32) -> [u32; 3] {
-    [
-        0x3c09_0000 | value >> 16,
-        0x3529_0000 | value & 0xffff,
-        0xad09_0000 | offset,
-    ]
-}
 
 fn pi_wait() -> [u32; 6] {
     [
@@ -79,42 +71,11 @@ fn build(parts: Parts) -> Vec<u8> {
         code.extend(count_pak());
     }
     if parts.rumble {
-        code.extend(pif_exchange(PAK_FRAMES)); // status
-        code.extend(pif_exchange(MOTOR_FRAME));
+        code.extend(pif_exchange(PAK_FRAMES, PIF_REPLY)); // status
+        code.extend(pif_exchange(MOTOR_FRAME, PIF_REPLY));
     }
-    // libdragon `vi_ntsc_p` (src/vi.h at e356bf3f), 16-bit output.
-    code.push(0x3c08_a440); // lui t0, VI
-    for (offset, value) in [
-        (0x04, FB),
-        (0x08, 640),
-        (0x14, 0x03e5_2239),
-        (0x18, 0x0000_020d),
-        (0x1c, 0x0000_0c15),
-        (0x20, 0x0c15_0c15),
-        (0x24, 0x006c_02ec),
-        (0x28, 0x0025_01ff),
-        (0x2c, 0x000e_0204),
-        (0x30, 0x400),
-        (0x34, 0x400),
-        (0x00, 0x3302),
-    ] {
-        code.extend(store(offset, value));
-    }
-    // N64brew "Reality Display Processor/Commands" rev. 5947 encodings.
-    let list = [
-        0x3f10_027f, // SET_COLOR_IMAGE RGBA 16-bit, width 640
-        FB,
-        0x2d00_0000, // SET_SCISSOR (0, 0) to (639.0, 240.0)
-        0x009f_c3c0,
-        0x2f30_0000, // SET_OTHER_MODES, FILL cycle
-        0,
-        0x3700_0000, // SET_FILL_COLOR, RGBA 5/5/5/1 red twice
-        0xf801_f801,
-        0x369f_c3bc, // FILL_RECTANGLE (0, 0) to (639, 239)
-        0,
-        0x2900_0000, // SYNC_FULL
-        0,
-    ];
+    code.extend(vi_ntsc(FB));
+    let list = fill_list(FB);
     if parts.fill {
         code.push(0x3c08_a410); // lui t0, DPC
         code.extend(store(0x00, RDP_LIST));
@@ -136,12 +97,7 @@ fn build(parts: Parts) -> Vec<u8> {
         code.extend(pif_frame(&motor, 1)); // run the Rumble Pak motor
         code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
     }
-    let mut rom = COMPAT_IPL3.to_vec();
-    rom[0x10..0x14].copy_from_slice(&(4 * code.len() as u32).to_be_bytes());
-    // Libdragon's header extension: 32 KiB SRAM.
-    rom[0x3c..0x40].copy_from_slice(b"EDE\x30");
-    rom.extend(code.into_iter().flat_map(u32::to_be_bytes));
-    rom
+    rom(code)
 }
 
 fn count_sram() -> Vec<u32> {
@@ -184,46 +140,19 @@ fn pif_frame(packet: &[u8], reply: usize) -> Vec<u32> {
         .collect()
 }
 
-/// Exchange the PIF frame at `frame`, storing the reply at `PIF_REPLY`.
-fn pif_exchange(frame: u32) -> Vec<u32> {
-    let wait = [
-        0x8d0b_0018, // poll SI_STATUS busy bits
-        0x316b_0003,
-        0x1560_fffd,
-        0,
-        0xad00_0018, // acknowledge SI
-    ];
-    let mut code = vec![
-        0x3c08_a480, // lui t0, SI
-        0x3c0a_1fc0, // t2 = PIF RAM
-        0x354a_07c0,
-        0x3409_0000 | frame, // t1 = frame
-        0xad09_0000,         // SI_DRAM_ADDR
-        0xad0a_0010,         // SI_PIF_ADDR_WR64B
-    ];
-    code.extend(wait);
-    code.extend([
-        0x3409_0000 | PIF_REPLY,
-        0xad09_0000, // SI_DRAM_ADDR
-        0xad0a_0004, // SI_PIF_ADDR_RD64B
-    ]);
-    code.extend(wait);
-    code
-}
-
 /// Ask controller 1 for its status, read the Pak block at `PAK_COUNTER`, and
 /// write it back with its first byte plus one and the rest zero.
 fn count_pak() -> Vec<u32> {
     let (status, read, write) = (PAK_FRAMES, PAK_FRAMES + 0x40, PAK_FRAMES + 0x80);
-    let mut code = pif_exchange(status);
-    code.extend(pif_exchange(read));
+    let mut code = pif_exchange(status, PIF_REPLY);
+    code.extend(pif_exchange(read, PIF_REPLY));
     code.extend([
         0x3c0d_a000,                   // t5 = uncached RDRAM
         0x91ae_0000 | (PIF_REPLY + 5), // lbu t6, the block's first byte
         0x25ce_0001,                   // addiu t6, t6, 1
         0xa1ae_0000 | (write + 5),     // sb t6, into the write frame
     ]);
-    code.extend(pif_exchange(write));
+    code.extend(pif_exchange(write, PIF_REPLY));
     code
 }
 
@@ -314,19 +243,6 @@ fn a_save_the_guest_never_changes_is_not_written() {
     );
     assert!(output.status.success());
     assert!(!save.exists());
-}
-
-/// A screenshot pixel, from a top-down or bottom-up 24/32-bit BMP.
-fn bmp_pixel(bytes: &[u8], x: usize, y: usize) -> (usize, usize, [u8; 3]) {
-    let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    let i32_at = |at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    assert_eq!(&bytes[..2], b"BM");
-    let (offset, width, height) = (u32_at(10) as usize, i32_at(18) as usize, i32_at(22));
-    let step = usize::from(u16::from_le_bytes([bytes[28], bytes[29]]) / 8);
-    let rows = height.unsigned_abs() as usize;
-    let row = if height > 0 { rows - 1 - y } else { y };
-    let at = offset + row * (width * step).div_ceil(4) * 4 + x * step;
-    (width, rows, [bytes[at + 2], bytes[at + 1], bytes[at]])
 }
 
 #[test]
