@@ -325,6 +325,8 @@ pub fn run(options: &Options) -> Result<(), String> {
                 eprintln!("guest audio capture was incomplete: delivering what was captured");
             }
             sound.play(audio.as_ref(), batch)?;
+        } else {
+            sound.guest_silent();
         }
         // The request's new scanout, for the trace: only a request that
         // reached a field start has one, whatever the window still shows.
