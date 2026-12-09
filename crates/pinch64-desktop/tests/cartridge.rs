@@ -44,6 +44,8 @@ struct Parts {
     fill: bool,
     /// Add one to the first byte of the Controller Pak's last block.
     pak: bool,
+    /// Start a Rumble Pak's motor.
+    rumble: bool,
 }
 
 const FB: u32 = 0x0010_0000;
@@ -51,6 +53,9 @@ const RDP_LIST: u32 = 0xd00;
 /// Controller Pak status, read and write frames, then the PIF reply.
 const PAK_FRAMES: u32 = 0xe00;
 const PIF_REPLY: u32 = 0xf00;
+/// A Rumble Pak motor write: ones to address 0xc000, CRC5 0x1b (libultra
+/// `osMotorStart`).
+const MOTOR_FRAME: u32 = PAK_FRAMES + 0xc0;
 /// The Pak byte the guest counts in: the first of its last 32-byte block,
 /// address 0x7fe0 with CRC5 0x0c (N64brew Joybus rev. 5942).
 const PAK_COUNTER: usize = 0x7fe0;
@@ -61,6 +66,7 @@ fn image() -> Vec<u8> {
         count: true,
         fill: false,
         pak: false,
+        rumble: false,
     })
 }
 
@@ -71,6 +77,10 @@ fn build(parts: Parts) -> Vec<u8> {
     }
     if parts.pak {
         code.extend(count_pak());
+    }
+    if parts.rumble {
+        code.extend(pif_exchange(PAK_FRAMES)); // status
+        code.extend(pif_exchange(MOTOR_FRAME));
     }
     // libdragon `vi_ntsc_p` (src/vi.h at e356bf3f), 16-bit output.
     code.push(0x3c08_a440); // lui t0, VI
@@ -114,13 +124,16 @@ fn build(parts: Parts) -> Vec<u8> {
     assert!(0x400 + 4 * code.len() as u32 <= BUFFER);
     code.resize(((RDP_LIST - 0x400) / 4) as usize, 0);
     code.extend(list);
-    if parts.pak {
+    if parts.pak || parts.rumble {
         code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
         code.extend(pif_frame(&[1, 3, 0], 3)); // controller status
         code.extend(pif_frame(&[3, 33, 2, 0x7f, 0xec], 33)); // read the block
         let mut write = [0; 37];
         write[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
         code.extend(pif_frame(&write, 1)); // write it back
+        let mut motor = [1; 37];
+        motor[..5].copy_from_slice(&[35, 1, 3, 0xc0, 0x1b]);
+        code.extend(pif_frame(&motor, 1)); // run the Rumble Pak motor
         code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
     }
     let mut rom = COMPAT_IPL3.to_vec();
@@ -283,6 +296,7 @@ fn a_save_the_guest_never_changes_is_not_written() {
             count: false,
             fill: false,
             pak: false,
+            rumble: false,
         }),
     )
     .unwrap();
@@ -323,6 +337,7 @@ fn a_drawing_guest_is_rendered_or_stops_with_a_report() {
             count: false,
             fill: true,
             pak: false,
+            rumble: false,
         }),
     )
     .unwrap();
@@ -408,6 +423,14 @@ fn cartridge_options_are_refused_where_they_do_not_apply() {
             rom.as_os_str(),
         ][..],
         &[
+            "--controller-pak".as_ref(),
+            dir.join("x.pak").as_os_str(),
+            rom.as_os_str(),
+        ],
+        &["--rumble-pak".as_ref(), rom.as_os_str()],
+        &[
+            "--cartridge".as_ref(),
+            "--rumble-pak".as_ref(),
             "--controller-pak".as_ref(),
             dir.join("x.pak").as_os_str(),
             rom.as_os_str(),
@@ -638,6 +661,7 @@ fn a_halted_session_is_traced_and_recorded_per_request() {
             count: false,
             fill: true,
             pak: false,
+            rumble: false,
         }),
     )
     .unwrap();
@@ -679,6 +703,7 @@ fn the_controller_pak_file_carries_the_pak_across_boots() {
             count: false,
             fill: false,
             pak: true,
+            rumble: false,
         }),
     )
     .unwrap();
@@ -800,4 +825,75 @@ fn the_controller_pak_file_carries_the_pak_across_boots() {
     let stderr = expect(&dir, &base, false);
     assert!(stderr.contains("a Controller Pak holds 32768"), "{stderr}");
     assert_eq!(std::fs::read(&pak).unwrap(), [0x5a; 512]);
+}
+
+#[test]
+fn a_rumble_pak_runs_its_motor_and_is_named_in_recordings() {
+    let dir = out_dir("desktop-cartridge-rumble");
+    let rom = dir.join("rumble.z64");
+    std::fs::write(
+        &rom,
+        build(Parts {
+            count: false,
+            fill: false,
+            pak: false,
+            rumble: true,
+        }),
+    )
+    .unwrap();
+    let record = dir.join("rumble.script");
+    let no_pad = "the Rumble Pak motor runs, but controller 1 has no gamepad to vibrate";
+    let with = |extra: &[&std::ffi::OsStr]| -> Vec<std::ffi::OsString> {
+        [
+            &["--cartridge".as_ref(), "--rumble-pak".as_ref()][..],
+            extra,
+            &[rom.as_os_str()],
+        ]
+        .concat()
+        .into_iter()
+        .map(ToOwned::to_owned)
+        .collect()
+    };
+    // The guest's motor write reaches the adapter, which has no pad here.
+    let stderr = expect(
+        &dir,
+        &refs(&with(&["--record".as_ref(), record.as_os_str()])),
+        true,
+    );
+    assert_eq!(stderr.matches(no_pad).count(), 1, "{stderr}");
+    let recording = std::fs::read_to_string(&record).unwrap();
+    assert_eq!(recording.lines().nth(1), Some("start boot rumble"));
+    expect(
+        &dir,
+        &refs(&with(&["--input".as_ref(), record.as_os_str()])),
+        true,
+    );
+    // Without a Rumble Pak the motor write goes nowhere, and the recording
+    // does not replay; nor does it with a Controller Pak.
+    let stderr = expect(&dir, &["--cartridge".as_ref(), rom.as_os_str()], true);
+    assert!(!stderr.contains(no_pad), "{stderr}");
+    for extra in [
+        &[][..],
+        &[
+            "--controller-pak".as_ref(),
+            dir.join("controller.pak").as_os_str(),
+        ],
+    ] {
+        let args = [
+            &[
+                "--cartridge".as_ref(),
+                "--input".as_ref(),
+                record.as_os_str(),
+            ][..],
+            extra,
+            &[rom.as_os_str()],
+        ]
+        .concat();
+        let stderr = expect(&dir, &args, false);
+        assert!(stderr.contains("declares `start boot rumble`"), "{stderr}");
+    }
+}
+
+fn refs(args: &[std::ffi::OsString]) -> Vec<&std::ffi::OsStr> {
+    args.iter().map(AsRef::as_ref).collect()
 }

@@ -61,6 +61,10 @@ struct Options {
     /// unformatted, all-zero Pak.
     #[arg(long, value_name = "FILE", requires = "cartridge")]
     controller_pak: Option<PathBuf>,
+    /// Insert a Rumble Pak in controller 1. While the guest runs its motor,
+    /// controller 1's gamepad vibrates.
+    #[arg(long, requires = "cartridge", conflicts_with = "controller_pak")]
+    rumble_pak: bool,
     /// Window size as a multiple of 320x240.
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=8))]
     scale: u32,

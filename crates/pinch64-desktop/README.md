@@ -20,10 +20,10 @@ crate owns only the desktop host side:
 | Pacing | The host clock: one field per nominal field period (the core's `Machine::m1_nominal_field_rate`). If the host falls more than four fields behind, the schedule restarts instead of running a burst. `--no-pacing` runs as fast as the host allows. Guest time never depends on host time. |
 | Video | The latest scanout, expanded from RGBA5551 to XRGB8888 by bit replication, in a streaming texture with nearest sampling. Logical presentation is 320×240 letterboxed; `--scale` sets the initial window size. |
 | Audio | An SDL audio stream opened when the guest first produces PCM, at the guest rate rounded to whole hertz, signed 16-bit stereo, first halfword first. SDL resamples to the device. A reset or restore clears queued output. An incomplete guest capture is reported once and the captured samples are still played. Without an audio output (no device, SDL's audio cannot start, or a write to the stream fails), this is reported once and the diagnostic continues without sound; `--audio-dump` still works, and its write errors stay fatal. |
-| Input | Keyboard (below) and SDL gamepads, or a per-field script with `--input`. Each gamepad takes the lowest free controller port when SDL reports it and keeps it until it is disconnected; the program's output names the port. The keyboard also plays controller 1, its buttons combined with controller 1's pad and its arrows winning over that pad's stick. A direct-load program reads controller 1 only. In cartridge mode, controllers 2–4 stay empty while an input script, recording or trace runs, because those hold controller 1 only. A pad connected while all four ports are taken is not used until it is reconnected. Pads have no deadzone, as in the libretro core, where the frontend owns it. A pad plugged into ports 2–4 can stop the guest in the narrow case `Machine::set_extra_controller` describes, as in the libretro core. |
+| Input | Keyboard (below) and SDL gamepads, or a per-field script with `--input`. Each gamepad takes the lowest free controller port when SDL reports it and keeps it until it is disconnected; the program's output names the port. The keyboard also plays controller 1, its buttons combined with controller 1's pad and its arrows winning over that pad's stick. A direct-load program reads controller 1 only. In cartridge mode, controllers 2–4 stay empty for the whole run when it plays an input script, records or traces, because those hold controller 1 only. A pad connected while all four ports are taken is not used until it is reconnected. Pads have no deadzone, as in the libretro core, where the frontend owns it. A pad plugged into ports 2–4 can stop the guest in the narrow case `Machine::set_extra_controller` describes, as in the libretro core. |
 | State | F5 saves `pinch64-host`'s state envelope (the loaded program's SHA-256 and the core snapshot), F7 restores it. It goes to the `--state` file, written through a temporary `.partial` file and a rename so that a failed write keeps the previous state, or to one in-memory slot without it. The temporary file is flushed to disk before the rename (and, on Unix, the rename after it; if only that last step fails, the save is reported as done but not synced), and a symlinked `--state` keeps its link: the file it names is replaced, and the temporary `.partial` file is written next to that file, in its directory. A dangling link is replaced by the new file. State saved from another program, or damaged, is rejected and leaves the running session unchanged. The libretro adapter's serialized state is the same envelope, zero-padded. |
 
-Not provided: configurable keys or buttons, rumble, UI, and audio/video synchronisation
+Not provided: configurable keys or buttons, UI, and audio/video synchronisation
 beyond host-clock pacing.
 
 ## Keys
@@ -105,7 +105,8 @@ field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 | Video | Built with `--features rdp`, a paraLLEl-RDP renderer draws guest RDP work and scans out each field start, presented like the diagnostic's image. Without the feature, or when no Vulkan device is usable (reported at start), a guest that draws stops with the core's unsupported-access report. |
 | Pacing | Guest time: each request is paced to the nominal 93.75 MHz ticks it retired, so the field rate follows the guest's own VI timing (PAL or NTSC). A blank VI ends each request after `pinch64-host`'s field budget. A halted session retires nothing and waits one nominal 60 Hz period per request. `--frames` counts requests, including blank and halted ones. |
 | Controller Pak | `--controller-pak FILE` inserts a Controller Pak in controller 1, with the file as its 32 KiB memory, owned and written like the save file. An existing file must hold exactly 32,768 bytes, or boot is refused and the file kept. A missing file is a new Pak whose memory is all zeros. It holds no file system, so most games that use it report it as unformatted or damaged and offer to initialize it; this adapter does not invent one. `--save` and `--controller-pak` must name different files. Without the option, controller 1 has no Pak. |
-| Keys | As above. F1 cold-boots the same image with the current committed save and Controller Pak. F5/F7 save and load one in-memory state, which includes the save board and the Pak, so a load also restores both files at the end of the next field; they are unavailable while the renderer is attached. |
+| Rumble Pak | `--rumble-pak` inserts a Rumble Pak in controller 1 instead; it holds no data and conflicts with `--controller-pak`. While the guest runs its motor, controller 1's gamepad vibrates at full strength on both of SDL's motors. Each field renews a 250 ms request, so the pad also stops by itself if the host stalls. The pad stops when the guest halts, when F1 or F7 changes the timeline (the next field's motor state decides), and at exit. A pad that cannot vibrate is reported once. Without a gamepad in controller 1, the first motor start is reported once. The motor follows the guest when an input script plays controller 1, too. |
+| Keys | As above. F1 cold-boots the same image with the current committed save and the same Pak, a Rumble Pak's motor stopped. F5/F7 save and load one in-memory state, which includes the save board and the Pak, so a load also restores both files at the end of the next field; they are unavailable while the renderer is attached. |
 
 `--input`, `--record` and `--trace` work as in [Automation](#automation) and
 [Replay and restore](#replay-and-restore-m1-05), with one field per request
@@ -113,7 +114,7 @@ field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 cartridge's canonical SHA-256, so it replays from any dump byte order. Its start
 is `start boot`, followed by `save SHA256` for a save file read at boot and
 `pak SHA256` for an inserted Controller Pak's starting memory (a new, all-zero Pak
-included). A save file that holds a blank board still counts as a save file.
+included), or `rumble` for a Rumble Pak. A save file that holds a blank board still counts as a save file.
 Cartridge and direct-load starts never match, so neither mode replays the
 other's recordings, even for the same file. A run replaces the save and Pak
 files as the guest writes them, so to replay a recording again, put the starting
@@ -135,7 +136,12 @@ byte order, from a blank board and from a save file, and are refused with
 another save. A guest that counts in its Controller Pak checks the Pak file
 across five boots, the `pak` and `save … pak …` identities, a Pak recording
 refused without its Pak, a refused Pak size, a Pak file that is also the save
-file, and `--controller-pak` without `--cartridge`.
+file, and `--controller-pak` without `--cartridge`. A guest that starts a Rumble
+Pak's motor checks that the motor reaches the adapter (reported once without a
+pad), the `rumble` identity and its refusal without a Rumble Pak or with a
+Controller Pak, and `--rumble-pak` without `--cartridge` or with
+`--controller-pak`. Unit tests drive the vibration requests and an SDL virtual
+pad, which has no motors.
 
 ## Replay and restore (M1-05)
 
