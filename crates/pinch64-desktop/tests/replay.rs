@@ -609,6 +609,10 @@ fn a_state_saved_through_a_symlink_replaces_the_file_it_names() {
     let plain = scratch("unlinked.state");
     let _ = std::fs::remove_file(&link);
     std::fs::write(&target, b"an older state").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     std::os::unix::fs::symlink(&target, &link).unwrap();
     for state in [&link, &plain] {
         let output = run_desktop(&[
@@ -626,6 +630,12 @@ fn a_state_saved_through_a_symlink_replaces_the_file_it_names() {
         );
     }
     assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    // The replaced target kept its mode.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     // The same field's state, saved without a link.
     assert_eq!(
         std::fs::read(&target).unwrap(),
