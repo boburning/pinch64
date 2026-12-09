@@ -81,10 +81,31 @@ pub fn combine(keyboard: ControllerState, pad: Option<ControllerState>) -> Contr
     }
 }
 
+/// How long one vibration request lasts; each field renews it while the
+/// motor runs. Because it expires, SDL stops the pad when it is closed, on an
+/// error exit too. SDL enforces the expiry only when the adapter pumps
+/// events, so a stall inside a field does not stop the pad.
+const RUMBLE_MS: u32 = 250;
+
+/// The SDL request, `(strength, milliseconds)` for both motors, that moves a
+/// pad last asked to vibrate (`rumbling`) or not to `on`: a renewal while on,
+/// a stop once, and nothing for a pad already stopped.
+fn rumble_request(rumbling: bool, on: bool) -> Option<(u16, u32)> {
+    match (rumbling, on) {
+        (_, true) => Some((u16::MAX, RUMBLE_MS)),
+        (true, false) => Some((0, 0)),
+        (false, false) => None,
+    }
+}
+
 /// The open gamepads, by controller port.
 pub struct Gamepads {
     subsystem: GamepadSubsystem,
     ports: [Option<Gamepad>; PORTS],
+    /// Ports whose pad was last asked to vibrate.
+    rumbling: [bool; PORTS],
+    /// Whether a pad that cannot vibrate was reported.
+    no_rumble_reported: bool,
 }
 
 impl Gamepads {
@@ -92,6 +113,35 @@ impl Gamepads {
         Self {
             subsystem,
             ports: Default::default(),
+            rumbling: [false; PORTS],
+            no_rumble_reported: false,
+        }
+    }
+
+    /// Vibrate `port`'s pad (0 for port 1) at full strength or stop it. A
+    /// running motor is renewed on each call; a stopped one is sent once.
+    /// Returns whether `port` has a pad; without one this does nothing.
+    pub fn rumble(&mut self, port: usize, on: bool) -> bool {
+        let Some(pad) = self.ports[port].as_mut() else {
+            return false;
+        };
+        let Some((strength, duration)) = rumble_request(self.rumbling[port], on) else {
+            return true;
+        };
+        self.rumbling[port] = on;
+        if let Err(e) = pad.set_rumble(strength, strength, duration)
+            && on
+            && !std::mem::replace(&mut self.no_rumble_reported, true)
+        {
+            eprintln!("controller {}'s gamepad cannot vibrate: {e}", port + 1);
+        }
+        true
+    }
+
+    /// Stop every pad this asked to vibrate.
+    pub fn stop_rumble(&mut self) {
+        for port in 0..PORTS {
+            self.rumble(port, false);
         }
     }
 
@@ -114,6 +164,7 @@ impl Gamepads {
     pub fn remove(&mut self, id: JoystickId) -> Option<usize> {
         let port = self.port_of(id)?;
         self.ports[port] = None;
+        self.rumbling[port] = false;
         Some(port)
     }
 
@@ -295,6 +346,15 @@ mod tests {
     }
 
     #[test]
+    fn a_running_motor_renews_and_a_stop_is_sent_once() {
+        // A nonzero duration makes SDL stop the pad when it is closed.
+        assert_eq!(rumble_request(false, true), Some((u16::MAX, 250)));
+        assert_eq!(rumble_request(true, true), Some((u16::MAX, 250)));
+        assert_eq!(rumble_request(true, false), Some((0, 0)));
+        assert_eq!(rumble_request(false, false), None);
+    }
+
+    #[test]
     fn sdl_gamepads_take_the_lowest_free_port_and_report_their_state() {
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
         // Every gamepad button and axis, so virtual indices are SDL's codes.
@@ -355,7 +415,6 @@ mod tests {
             assert_eq!(pads.port_of(*id), Some(port));
         }
         assert_eq!(pads.port_of(ids[4]), None, "every port is taken");
-        assert_eq!(pads.add(ids[0]), None, "already open");
 
         let second = joysticks.open(ids[1]).unwrap();
         second
@@ -378,10 +437,24 @@ mod tests {
         );
         assert_eq!(states[0], Some(ControllerState::default()));
 
+        // A virtual pad has no motors: SDL refuses, the adapter reports it
+        // once and carries on. A stop follows a start, and an emptied port
+        // forgets it.
+        assert!(pads.rumble(0, true));
+        assert!(pads.no_rumble_reported);
+        assert_eq!(pads.rumbling, [true, false, false, false]);
+        pads.stop_rumble();
+        assert_eq!(pads.rumbling, [false; PORTS]);
+        assert!(pads.rumble(0, true));
+
         // A disconnected pad frees its port; a refused pad waits for a
         // reconnect, and the next pad takes the lowest free port.
         connections[0] = None;
         assert_eq!(poll(&mut pads)[0], None);
+        assert_eq!(pads.rumbling, [false; PORTS]);
+        // With port 1 free, an open pad still keeps its own port.
+        assert_eq!(pads.add(ids[1]), None, "already open");
+        assert_eq!(pads.port_of(ids[1]), Some(1));
         assert_eq!(pads.port_of(ids[4]), None);
         let sixth = attach();
         poll(&mut pads);

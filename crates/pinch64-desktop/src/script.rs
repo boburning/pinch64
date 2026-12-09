@@ -10,10 +10,11 @@
 //! Two optional lines, before the first change, say what the sequence applies
 //! to, and a replay checks them: `program SHA256` names the loaded program, and
 //! `start fresh`, `start state SHA256 FIELD` or
-//! `start boot [save SHA256] [pak SHA256]` the starting point (a fresh direct
-//! load at field 0, a state file restored before field `FIELD`, or a cartridge
-//! cold-booted at field 0 with these save and Controller Pak contents, each
-//! absent when not named). Direct-load and cartridge
+//! `start boot [save SHA256] [pak SHA256 | rumble]` the starting point (a fresh
+//! direct load at field 0, a state file restored before field `FIELD`, or a
+//! cartridge cold-booted at field 0 with these save contents, if named, and in
+//! controller 1 a Controller Pak with these contents, a Rumble Pak, or no
+//! accessory). Direct-load and cartridge
 //! starts never match, so neither mode replays the other's recordings.
 //! An optional last line `end FIELD` says that the sequence covers only the
 //! fields before `FIELD`; a replay stops there instead of holding the last
@@ -31,12 +32,20 @@ pub enum Start {
     /// The state file with this SHA-256, restored before this field.
     State { sha256: String, field: u64 },
     /// A cartridge cold-booted at field 0, with the save file of this SHA-256
-    /// or without one, and a Controller Pak with contents of this SHA-256 or
-    /// none.
+    /// or without one, and this accessory in controller 1 or none.
     Boot {
         save: Option<String>,
-        pak: Option<String>,
+        pak: Option<Pak>,
     },
+}
+
+/// The accessory in controller 1 at a cartridge boot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pak {
+    /// A Controller Pak with contents of this SHA-256.
+    Controller(String),
+    /// A Rumble Pak, which holds no data.
+    Rumble,
 }
 
 impl Start {
@@ -58,10 +67,11 @@ impl std::fmt::Display for Start {
                 if let Some(sha256) = save {
                     write!(f, " save {sha256}")?;
                 }
-                if let Some(sha256) = pak {
-                    write!(f, " pak {sha256}")?;
+                match pak {
+                    Some(Pak::Controller(sha256)) => write!(f, " pak {sha256}"),
+                    Some(Pak::Rumble) => write!(f, " rumble"),
+                    None => Ok(()),
                 }
-                Ok(())
             }
         }
     }
@@ -130,7 +140,8 @@ impl Script {
                         };
                         let pak = match rest {
                             [] => None,
-                            ["pak", id] => Some(sha256(id).ok_or_else(bad)?),
+                            ["pak", id] => Some(Pak::Controller(sha256(id).ok_or_else(bad)?)),
+                            ["rumble"] => Some(Pak::Rumble),
                             _ => return Err(bad()),
                         };
                         start = Some(Start::Boot { save, pak });
@@ -332,7 +343,11 @@ mod tests {
             },
             Start::Boot {
                 save: Some(state.clone()),
-                pak: Some(state.clone()),
+                pak: Some(Pak::Controller(state.clone())),
+            },
+            Start::Boot {
+                save: Some(state.clone()),
+                pak: Some(Pak::Rumble),
             },
         ] {
             assert!(saved.check(&program, &other).is_err(), "{other}");
@@ -344,7 +359,13 @@ mod tests {
         let fresh = Script::parse("start fresh\n0 0x0 0 0\n").unwrap();
         assert!(fresh.check(&program, &blank).is_err());
         // Each named part round-trips, in its fixed order.
-        for (save, pak) in [(None, Some(&state)), (Some(&state), Some(&program))] {
+        let controller = Pak::Controller(state.clone());
+        for (save, pak) in [
+            (None, Some(&controller)),
+            (Some(&state), Some(&Pak::Controller(program.clone()))),
+            (None, Some(&Pak::Rumble)),
+            (Some(&state), Some(&Pak::Rumble)),
+        ] {
             let start = Start::Boot {
                 save: save.cloned(),
                 pak: pak.cloned(),
@@ -352,6 +373,22 @@ mod tests {
             let script = Script::parse(&format!("{start}\n")).unwrap();
             assert_eq!(script.check(&program, &start), Ok(()));
         }
+        assert_eq!(
+            Start::Boot {
+                save: Some(state.clone()),
+                pak: Some(Pak::Rumble),
+            }
+            .to_string(),
+            format!("start boot save {state} rumble")
+        );
+        // A Rumble Pak and a Controller Pak never stand for each other.
+        let rumble = Script::parse("start boot rumble\n0 0x0 0 0\n").unwrap();
+        assert!(rumble.check(&program, &blank).is_err());
+        let with_pak = Start::Boot {
+            save: None,
+            pak: Some(controller.clone()),
+        };
+        assert!(rumble.check(&program, &with_pak).is_err());
         // A recording stopped before its first field covers nothing.
         let empty = Script::parse(&format!("start state {} 3\nend 3", "cd".repeat(32))).unwrap();
         assert_eq!(empty.end(), Some(3));
@@ -372,6 +409,11 @@ mod tests {
             &format!("start boot save {program} save {program}"),
             &format!("start boot pak {program} pak {program}"),
             &format!("start boot pak {program} 0"),
+            "start boot rumble rumble",
+            &format!("start boot rumble pak {program}"),
+            &format!("start boot pak {program} rumble"),
+            &format!("start boot rumble save {program}"),
+            "start boot rumble 0",
             &format!("start save {program}"),
             &format!("start boot save {program} 0"),
             "start fresh\nstart fresh",

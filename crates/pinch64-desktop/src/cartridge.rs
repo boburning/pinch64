@@ -14,15 +14,20 @@
 //! field per request. A recording names the cartridge by its canonical
 //! SHA-256, so it replays on any dump byte order, and its start by the save
 //! and Controller Pak files read at boot: `start boot`, then `save SHA256` and
-//! `pak SHA256` for each that was read (a new all-zero Pak included).
+//! `pak SHA256` for each that was read (a new all-zero Pak included), or
+//! `rumble` for a Rumble Pak.
+//!
+//! With `--rumble-pak`, controller 1's gamepad vibrates while the guest runs
+//! the motor, and stops when the guest halts, a key resets or loads a state,
+//! or the run ends.
 
 use crate::{
     Options, Pacer, Reported, Sound, VIEW, gamepad, input, load_script, open_gamepads, script,
     timeline_left, write_state,
 };
 use pinch64_host::{
-    self as host, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession, CartridgeSnapshot,
-    GUEST_TICKS_PER_SECOND, LaunchHardware,
+    self as host, Accessory, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession,
+    CartridgeSnapshot, GUEST_TICKS_PER_SECOND, LaunchHardware,
 };
 use sdl3::event::Event;
 use sdl3::keyboard::Scancode;
@@ -107,17 +112,23 @@ pub fn run(options: &Options) -> Result<(), String> {
         (Some(_), _) => Some(Box::new([0; CONTROLLER_PAK_BYTES])),
         (None, _) => None,
     };
-    let pak_sha256 = pak.as_deref().map(|bytes| host::sha256_hex(bytes));
+    let start_pak = match &pak {
+        Some(bytes) => Some(script::Pak::Controller(host::sha256_hex(bytes.as_slice()))),
+        None if options.rumble_pak => Some(script::Pak::Rumble),
+        None => None,
+    };
+    let accessory = match pak {
+        Some(pak) => Some(Accessory::ControllerPak(pak)),
+        None if options.rumble_pak => Some(Accessory::RumblePak),
+        None => None,
+    };
     let save_bytes = existing.clone().map(Vec::into_boxed_slice);
-    let mut session = match pak {
-        Some(pak) => CartridgeSession::boot_with_controller_pak(
-            image,
-            save_bytes,
-            LaunchHardware::default(),
-            pak,
-        ),
-        None => CartridgeSession::boot(image, save_bytes),
-    }
+    let mut session = CartridgeSession::boot_with_accessory(
+        image,
+        save_bytes,
+        LaunchHardware::default(),
+        accessory,
+    )
     .map_err(|e| format!("cannot boot {}: {e}", options.program.display()))?;
     let cartridge_id: String = session
         .cartridge_sha256()
@@ -128,7 +139,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     // existing file is always the board's starting contents.
     let start = script::Start::Boot {
         save: existing.as_deref().map(host::sha256_hex),
-        pak: pak_sha256,
+        pak: start_pak,
     };
     let script = options
         .input
@@ -224,6 +235,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     // either runs, and an input script plays port 1 alone.
     let port_1_only = script.is_some() || options.record.is_some() || trace.is_some();
     let mut reported_port_1_only = false;
+    let mut reported_no_pad_rumble = false;
     let mut pump = sdl.event_pump().map_err(|e| e.to_string())?;
     let mut pacer = Pacer::new(60.0);
     let mut slot = None;
@@ -248,6 +260,10 @@ pub fn run(options: &Options) -> Result<(), String> {
                     ..
                 } if command(key, &mut session, &mut slot) => {
                     sound.clear();
+                    // The next field's motor state decides, from the new timeline.
+                    if let Some(gamepads) = gamepads.as_mut() {
+                        gamepads.stop_rumble();
+                    }
                     reported.halt = false;
                     if replayable && let Some(note) = timeline_left(options, trace.is_some(), false)
                     {
@@ -287,6 +303,13 @@ pub fn run(options: &Options) -> Result<(), String> {
         let before = session.machine().observe_cpu().time.retired();
         let outcome = session.run_field_with_controllers(state, others);
         let started = matches!(outcome, CartridgeField::Field);
+        let motor = motor_on(session.rumble(), &outcome);
+        let felt = gamepads
+            .as_mut()
+            .is_some_and(|gamepads| gamepads.rumble(0, motor));
+        if motor && !felt && !std::mem::replace(&mut reported_no_pad_rumble, true) {
+            eprintln!("the Rumble Pak motor runs, but controller 1 has no gamepad to vibrate");
+        }
         match outcome {
             CartridgeField::Field => {}
             CartridgeField::NoField if !reported.video => {
@@ -378,6 +401,10 @@ pub fn run(options: &Options) -> Result<(), String> {
             pacer.wait_for(pace_for(elapsed));
         }
     }
+    // An error exit above relies on SDL, which stops a pad when it is closed.
+    if let Some(gamepads) = gamepads.as_mut() {
+        gamepads.stop_rumble();
+    }
     save.sync(session.save())?;
     pak_file.sync(session.controller_pak().map(|pak| pak.as_slice()))?;
     if let Some(trace) = &mut trace {
@@ -399,6 +426,12 @@ pub fn run(options: &Options) -> Result<(), String> {
         eprintln!("{note}");
     }
     Ok(())
+}
+
+/// Whether controller 1's pad vibrates after a request: while a Rumble Pak's
+/// motor runs, and not once the guest halted, which no longer drives it.
+fn motor_on(rumble: Option<bool>, outcome: &CartridgeField) -> bool {
+    rumble == Some(true) && !matches!(outcome, CartridgeField::Halted(_))
 }
 
 /// Where `path` points: the canonical path, or for a file that does not exist
@@ -493,6 +526,19 @@ mod tests {
         let field = pace_for(1_562_500);
         assert!((field.as_secs_f64() - 1.0 / 60.0).abs() < 1e-9, "{field:?}");
         assert_eq!(pace_for(93_750_000), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn only_a_running_motor_of_a_live_guest_vibrates() {
+        for outcome in [CartridgeField::Field, CartridgeField::NoField] {
+            assert!(motor_on(Some(true), &outcome));
+            assert!(!motor_on(Some(false), &outcome));
+            assert!(!motor_on(None, &outcome));
+        }
+        let halted = CartridgeField::Halted(host::Halt::Machine(
+            pinch64_core::ExecutionExit::UnsupportedInstruction { word: 0 },
+        ));
+        assert!(!motor_on(Some(true), &halted));
     }
 
     #[test]
