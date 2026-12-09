@@ -1,0 +1,578 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A Game Boy or Game Boy Color cartridge as a Transfer Pak sees it: its
+//! 16-bit cartridge bus, memory bank controller (MBC) and external RAM.
+//!
+//! Mapper behavior follows Pan Docs (gbdev.io/pandocs: The Cartridge Header,
+//! No MBC, MBC1, MBC2, MBC3 and MBC5). Values that Pan Docs calls undefined
+//! or open bus are a modeling choice here and are documented where they are
+//! made.
+
+use std::sync::Arc;
+
+use sha2::{Digest, Sha256};
+
+const HEADER_END: usize = 0x150;
+const CARTRIDGE_TYPE: usize = 0x147;
+const ROM_SIZE: usize = 0x148;
+const RAM_SIZE: usize = 0x149;
+const ROM_BANK_BYTES: usize = 0x4000;
+const RAM_BANK_BYTES: usize = 0x2000;
+/// MBC2 holds 512 four-bit cells inside the controller.
+const MBC2_RAM_CELLS: usize = 512;
+/// MBC3 register-select values 08–0C map RTC registers instead of RAM.
+const MBC3_RTC_SELECT: u8 = 0x08;
+/// Reads that no device drives return this value. Pan Docs calls disabled
+/// external RAM "open bus values (often $FF, but not guaranteed)".
+const OPEN_BUS: u8 = 0xff;
+
+/// The memory bank controller that a cartridge header declares.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GameBoyMapper {
+    /// No MBC: 32 KiB of ROM and up to 8 KiB of RAM.
+    RomOnly,
+    Mbc1,
+    /// MBC2 with its built-in 512 × 4-bit RAM.
+    Mbc2,
+    /// MBC3 without the real-time clock.
+    Mbc3,
+    Mbc5,
+}
+
+/// Why a Game Boy cartridge image cannot be mounted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GameBoyCartridgeError {
+    /// The image ends before the cartridge header does.
+    TooShort { bytes: usize },
+    /// The header's cartridge type byte (0x147) names hardware that is not
+    /// modeled, such as the MBC3 timer, the Pocket Camera, HuC or MBC7.
+    UnsupportedType { code: u8 },
+    /// The header's ROM size byte (0x148) is not a supported size.
+    UnsupportedRomSize { code: u8 },
+    /// The image is not as long as its header's ROM size.
+    RomSizeMismatch { header: usize, actual: usize },
+    /// The header's RAM size byte (0x149) is not a supported size.
+    UnsupportedRamSize { code: u8 },
+    /// Save contents were given for a cartridge without battery-backed RAM.
+    UnexpectedSave,
+    /// The save is not as long as the cartridge's battery-backed RAM.
+    SaveSizeMismatch { expected: usize, actual: usize },
+}
+
+impl std::fmt::Display for GameBoyCartridgeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooShort { bytes } => {
+                write!(formatter, "{bytes} bytes end before the cartridge header")
+            }
+            Self::UnsupportedType { code } => {
+                write!(formatter, "cartridge type {code:#04x} is not supported")
+            }
+            Self::UnsupportedRomSize { code } => {
+                write!(formatter, "ROM size code {code:#04x} is not supported")
+            }
+            Self::RomSizeMismatch { header, actual } => write!(
+                formatter,
+                "the header declares {header} ROM bytes but the image has {actual}"
+            ),
+            Self::UnsupportedRamSize { code } => {
+                write!(formatter, "RAM size code {code:#04x} is not supported")
+            }
+            Self::UnexpectedSave => write!(formatter, "the cartridge has no battery-backed RAM"),
+            Self::SaveSizeMismatch { expected, actual } => write!(
+                formatter,
+                "the cartridge saves {expected} bytes but the save has {actual}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for GameBoyCartridgeError {}
+
+/// Mapper registers. Each is kept as written, masked to the bits the MBC
+/// stores, and translated where it is used.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Registers {
+    ram_enabled: bool,
+    /// The ROM bank register for 4000–7FFF.
+    rom_bank: u16,
+    /// MBC1's second bank register, MBC3's RAM bank or RTC select, or
+    /// MBC5's RAM bank register.
+    secondary: u8,
+    /// MBC1 banking mode 1.
+    advanced: bool,
+}
+
+impl Registers {
+    fn power_on(mapper: GameBoyMapper) -> Self {
+        Self {
+            // MBC1, MBC2 and MBC3 store 0 and read bank 1 through their
+            // 00→01 translation. MBC5 has no translation; it powers up
+            // mapping bank 1, as the other MBCs appear to.
+            rom_bank: u16::from(mapper == GameBoyMapper::Mbc5),
+            ..Self::default()
+        }
+    }
+}
+
+/// A Game Boy or Game Boy Color cartridge: its read-only ROM, its external
+/// RAM and its mapper's register state.
+#[derive(Clone, Eq, PartialEq)]
+pub struct GameBoyCartridge {
+    rom: Arc<[u8]>,
+    rom_sha256: [u8; 32],
+    mapper: GameBoyMapper,
+    battery: bool,
+    /// External RAM, or MBC2's cells one per byte in the low four bits.
+    ram: Box<[u8]>,
+    registers: Registers,
+}
+
+impl std::fmt::Debug for GameBoyCartridge {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GameBoyCartridge")
+            .field("rom_bytes", &self.rom.len())
+            .field("mapper", &self.mapper)
+            .field("battery", &self.battery)
+            .field("ram_bytes", &self.ram.len())
+            .field("registers", &self.registers)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GameBoyCartridge {
+    /// Mount a cartridge from its ROM image and, for a cartridge with
+    /// battery-backed RAM, its save. Without a save the RAM starts at zero.
+    /// The mapper starts in its power-on state.
+    pub fn new(rom: Arc<[u8]>, save: Option<Box<[u8]>>) -> Result<Self, GameBoyCartridgeError> {
+        if rom.len() < HEADER_END {
+            return Err(GameBoyCartridgeError::TooShort { bytes: rom.len() });
+        }
+        let code = rom[CARTRIDGE_TYPE];
+        // Pan Docs, The Cartridge Header, 0147.
+        let (mapper, has_ram, battery) = match code {
+            0x00 => (GameBoyMapper::RomOnly, false, false),
+            0x08 => (GameBoyMapper::RomOnly, true, false),
+            0x09 => (GameBoyMapper::RomOnly, true, true),
+            0x01 => (GameBoyMapper::Mbc1, false, false),
+            0x02 => (GameBoyMapper::Mbc1, true, false),
+            0x03 => (GameBoyMapper::Mbc1, true, true),
+            0x05 => (GameBoyMapper::Mbc2, true, false),
+            0x06 => (GameBoyMapper::Mbc2, true, true),
+            0x11 => (GameBoyMapper::Mbc3, false, false),
+            0x12 => (GameBoyMapper::Mbc3, true, false),
+            0x13 => (GameBoyMapper::Mbc3, true, true),
+            0x19 | 0x1c => (GameBoyMapper::Mbc5, false, false),
+            0x1a | 0x1d => (GameBoyMapper::Mbc5, true, false),
+            0x1b | 0x1e => (GameBoyMapper::Mbc5, true, true),
+            code => return Err(GameBoyCartridgeError::UnsupportedType { code }),
+        };
+        let rom_code = rom[ROM_SIZE];
+        if rom_code > 8 {
+            return Err(GameBoyCartridgeError::UnsupportedRomSize { code: rom_code });
+        }
+        let rom_bytes = 0x8000 << rom_code;
+        if rom.len() != rom_bytes {
+            return Err(GameBoyCartridgeError::RomSizeMismatch {
+                header: rom_bytes,
+                actual: rom.len(),
+            });
+        }
+        let ram_bytes = if mapper == GameBoyMapper::Mbc2 {
+            MBC2_RAM_CELLS
+        } else if has_ram {
+            match rom[RAM_SIZE] {
+                0 => 0,
+                1 => 0x800,
+                2 => 0x2000,
+                3 => 0x8000,
+                4 => 0x2_0000,
+                5 => 0x1_0000,
+                code => return Err(GameBoyCartridgeError::UnsupportedRamSize { code }),
+            }
+        } else {
+            0
+        };
+        let battery = battery && ram_bytes != 0;
+        let ram = match save {
+            None => vec![0; ram_bytes].into_boxed_slice(),
+            Some(_) if !battery => return Err(GameBoyCartridgeError::UnexpectedSave),
+            Some(save) if save.len() != ram_bytes => {
+                return Err(GameBoyCartridgeError::SaveSizeMismatch {
+                    expected: ram_bytes,
+                    actual: save.len(),
+                });
+            }
+            Some(mut save) => {
+                if mapper == GameBoyMapper::Mbc2 {
+                    save.iter_mut().for_each(|cell| *cell &= 0x0f);
+                }
+                save
+            }
+        };
+        Ok(Self {
+            rom_sha256: Sha256::digest(&rom).into(),
+            rom,
+            mapper,
+            battery,
+            ram,
+            registers: Registers::power_on(mapper),
+        })
+    }
+
+    pub fn mapper(&self) -> GameBoyMapper {
+        self.mapper
+    }
+
+    /// SHA-256 of the ROM image, which identifies the mounted cartridge.
+    pub fn rom_sha256(&self) -> &[u8; 32] {
+        &self.rom_sha256
+    }
+
+    /// Committed battery-backed RAM, or `None` for a cartridge without it.
+    /// MBC2 RAM has one byte per four-bit cell.
+    pub fn save(&self) -> Option<&[u8]> {
+        self.battery.then_some(&*self.ram)
+    }
+
+    /// The cartridge lost power or its reset line was asserted: the mapper
+    /// registers return to their power-on values. RAM keeps its contents.
+    pub(super) fn reset(&mut self) {
+        self.registers = Registers::power_on(self.mapper);
+    }
+
+    fn rom_byte(&self, bank: usize, address: u16) -> u8 {
+        // ROM sizes are powers of two, so masking wraps a bank number to
+        // the banks present, as Pan Docs describes for unused bank bits.
+        let offset = bank * ROM_BANK_BYTES + usize::from(address) % ROM_BANK_BYTES;
+        self.rom[offset & (self.rom.len() - 1)]
+    }
+
+    fn ram_offset(&self, bank: usize, address: u16) -> Option<usize> {
+        if !self.ram_accessible() || self.ram.is_empty() {
+            return None;
+        }
+        let offset = bank * RAM_BANK_BYTES + usize::from(address) % RAM_BANK_BYTES;
+        Some(offset & (self.ram.len() - 1))
+    }
+
+    fn ram_accessible(&self) -> bool {
+        // A cartridge without an MBC wires its RAM straight to the bus.
+        self.mapper == GameBoyMapper::RomOnly || self.registers.ram_enabled
+    }
+
+    /// The RAM bank mapped at A000–BFFF, or `None` when MBC3 maps an RTC
+    /// register there instead.
+    fn ram_bank(&self) -> Option<usize> {
+        let registers = self.registers;
+        match self.mapper {
+            GameBoyMapper::RomOnly | GameBoyMapper::Mbc2 => Some(0),
+            GameBoyMapper::Mbc1 => Some(if registers.advanced {
+                usize::from(registers.secondary)
+            } else {
+                0
+            }),
+            GameBoyMapper::Mbc3 => {
+                (registers.secondary < MBC3_RTC_SELECT).then_some(usize::from(registers.secondary))
+            }
+            // Rumble cartridges wire bit 3 to the motor instead; RAM sizes
+            // never reach that bit, so masking drops it either way.
+            GameBoyMapper::Mbc5 => Some(usize::from(registers.secondary)),
+        }
+    }
+
+    fn rom_bank(&self, address: u16) -> usize {
+        let registers = self.registers;
+        let low_half = address < ROM_BANK_BYTES as u16;
+        match self.mapper {
+            GameBoyMapper::RomOnly => usize::from(!low_half),
+            GameBoyMapper::Mbc1 => {
+                // The 00→01 translation looks at the 5-bit register alone.
+                let upper = usize::from(registers.secondary) << 5;
+                if low_half {
+                    if registers.advanced { upper } else { 0 }
+                } else {
+                    upper | usize::from(registers.rom_bank.max(1))
+                }
+            }
+            GameBoyMapper::Mbc2 | GameBoyMapper::Mbc3 => {
+                if low_half {
+                    0
+                } else {
+                    usize::from(registers.rom_bank.max(1))
+                }
+            }
+            GameBoyMapper::Mbc5 => {
+                if low_half {
+                    0
+                } else {
+                    usize::from(registers.rom_bank)
+                }
+            }
+        }
+    }
+
+    /// Read one byte at a Game Boy cartridge-bus address.
+    pub(super) fn read(&self, address: u16) -> u8 {
+        match address {
+            0x0000..0x8000 => self.rom_byte(self.rom_bank(address), address),
+            0xa000..0xc000 => {
+                let Some(offset) = self
+                    .ram_bank()
+                    .and_then(|bank| self.ram_offset(bank, address))
+                else {
+                    // Disabled or absent RAM, or an MBC3 RTC register on a
+                    // cartridge without the timer.
+                    return OPEN_BUS;
+                };
+                if self.mapper == GameBoyMapper::Mbc2 {
+                    // Pan Docs leaves the upper four bits undefined.
+                    OPEN_BUS & 0xf0 | self.ram[offset & (MBC2_RAM_CELLS - 1)]
+                } else {
+                    self.ram[offset]
+                }
+            }
+            // The console decodes 8000–9FFF (VRAM) and C000–FFFF itself, so
+            // no cartridge device drives these addresses.
+            _ => OPEN_BUS,
+        }
+    }
+
+    /// Write one byte at a Game Boy cartridge-bus address.
+    pub(super) fn write(&mut self, address: u16, value: u8) {
+        match address {
+            0x0000..0x8000 => self.write_register(address, value),
+            0xa000..0xc000 => {
+                let Some(offset) = self
+                    .ram_bank()
+                    .and_then(|bank| self.ram_offset(bank, address))
+                else {
+                    return;
+                };
+                self.ram[offset] = if self.mapper == GameBoyMapper::Mbc2 {
+                    value & 0x0f
+                } else {
+                    value
+                };
+            }
+            _ => {}
+        }
+    }
+
+    fn write_register(&mut self, address: u16, value: u8) {
+        let registers = &mut self.registers;
+        // Every MBC enables RAM for a value whose low four bits are A.
+        let ram_enable = value & 0x0f == 0x0a;
+        match (self.mapper, address >> 13) {
+            (GameBoyMapper::RomOnly, _) => {}
+            (GameBoyMapper::Mbc2, 0 | 1) => {
+                // Address bit 8 chooses the register.
+                if address & 0x100 == 0 {
+                    registers.ram_enabled = ram_enable;
+                } else {
+                    registers.rom_bank = u16::from(value & 0x0f);
+                }
+            }
+            (GameBoyMapper::Mbc2, _) => {}
+            (_, 0) => registers.ram_enabled = ram_enable,
+            (GameBoyMapper::Mbc1, 1) => registers.rom_bank = u16::from(value & 0x1f),
+            (GameBoyMapper::Mbc1, 2) => registers.secondary = value & 3,
+            (GameBoyMapper::Mbc1, _) => registers.advanced = value & 1 != 0,
+            (GameBoyMapper::Mbc3, 1) => registers.rom_bank = u16::from(value & 0x7f),
+            (GameBoyMapper::Mbc3, 2) => registers.secondary = value & 0x0f,
+            // Latching the clock has no effect without the timer.
+            (GameBoyMapper::Mbc3, _) => {}
+            (GameBoyMapper::Mbc5, 1) => {
+                registers.rom_bank = if address < 0x3000 {
+                    registers.rom_bank & 0x100 | u16::from(value)
+                } else {
+                    registers.rom_bank & 0xff | u16::from(value & 1) << 8
+                };
+            }
+            (GameBoyMapper::Mbc5, 2) => registers.secondary = value & 0x0f,
+            (GameBoyMapper::Mbc5, _) => {}
+        }
+    }
+
+    /// Encode the media identity and every guest-visible state.
+    pub(super) fn encode(&self, output: &mut Vec<u8>) {
+        output.extend(self.rom_sha256);
+        output.push(match self.mapper {
+            GameBoyMapper::RomOnly => 0,
+            GameBoyMapper::Mbc1 => 1,
+            GameBoyMapper::Mbc2 => 2,
+            GameBoyMapper::Mbc3 => 3,
+            GameBoyMapper::Mbc5 => 5,
+        });
+        output.push(u8::from(self.battery));
+        let registers = self.registers;
+        output.push(u8::from(registers.ram_enabled));
+        output.extend(registers.rom_bank.to_be_bytes());
+        output.push(registers.secondary);
+        output.push(u8::from(registers.advanced));
+        output.extend((self.ram.len() as u32).to_be_bytes());
+        output.extend(&self.ram);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GameBoyCartridge, GameBoyCartridgeError, GameBoyMapper};
+
+    /// A ROM whose every byte names its 16 KiB bank, with a header.
+    fn rom(cartridge_type: u8, rom_code: u8, ram_code: u8) -> std::sync::Arc<[u8]> {
+        let banks = 2 << rom_code;
+        let mut bytes: Vec<u8> = (0..banks)
+            .flat_map(|bank| std::iter::repeat_n(bank as u8, 0x4000))
+            .collect();
+        bytes[0x147] = cartridge_type;
+        bytes[0x148] = rom_code;
+        bytes[0x149] = ram_code;
+        bytes.into()
+    }
+
+    #[test]
+    fn the_header_selects_the_mapper_and_save_size() {
+        let cartridge = GameBoyCartridge::new(rom(0x13, 6, 3), None).unwrap();
+        assert_eq!(cartridge.mapper(), GameBoyMapper::Mbc3);
+        assert_eq!(cartridge.save().map(<[u8]>::len), Some(0x8000));
+        let cartridge = GameBoyCartridge::new(rom(0x06, 3, 0), None).unwrap();
+        assert_eq!(cartridge.save().map(<[u8]>::len), Some(512));
+        let cartridge = GameBoyCartridge::new(rom(0x12, 1, 2), None).unwrap();
+        assert_eq!(
+            cartridge.save(),
+            None,
+            "RAM without a battery is not a save"
+        );
+    }
+
+    #[test]
+    fn unsupported_or_inconsistent_images_are_refused() {
+        assert_eq!(
+            GameBoyCartridge::new(vec![0; 0x100].into(), None),
+            Err(GameBoyCartridgeError::TooShort { bytes: 0x100 })
+        );
+        // MBC3 with the timer waits for the RTC model.
+        assert_eq!(
+            GameBoyCartridge::new(rom(0x10, 6, 3), None),
+            Err(GameBoyCartridgeError::UnsupportedType { code: 0x10 })
+        );
+        let mut short = rom(0x01, 2, 0).to_vec();
+        short.truncate(0x8000);
+        assert_eq!(
+            GameBoyCartridge::new(short.into(), None),
+            Err(GameBoyCartridgeError::RomSizeMismatch {
+                header: 0x2_0000,
+                actual: 0x8000
+            })
+        );
+        assert_eq!(
+            GameBoyCartridge::new(rom(0x03, 2, 2), Some(vec![0; 0x2001].into())),
+            Err(GameBoyCartridgeError::SaveSizeMismatch {
+                expected: 0x2000,
+                actual: 0x2001
+            })
+        );
+        assert_eq!(
+            GameBoyCartridge::new(rom(0x02, 2, 2), Some(vec![0; 0x2000].into())),
+            Err(GameBoyCartridgeError::UnexpectedSave)
+        );
+    }
+
+    #[test]
+    fn mbc1_translates_bank_zero_and_uses_the_upper_bits_by_mode() {
+        // 2 MiB: 128 banks, so the second register extends the ROM bank.
+        let mut cartridge = GameBoyCartridge::new(rom(0x01, 6, 0), None).unwrap();
+        assert_eq!(cartridge.read(0x4000), 1);
+        cartridge.write(0x2000, 0xe0); // the five low bits are 0
+        assert_eq!(cartridge.read(0x4000), 1);
+        cartridge.write(0x4000, 1);
+        // Pan Docs: bank $20 reads as $21 in 4000–7FFF.
+        assert_eq!(cartridge.read(0x4000), 0x21);
+        assert_eq!(cartridge.read(0x0000), 0, "mode 0 keeps bank 0 low");
+        cartridge.write(0x6000, 1);
+        assert_eq!(cartridge.read(0x0000), 0x20);
+        // A 256 KiB cart masks the register, so bank $10 maps bank 0.
+        let mut small = GameBoyCartridge::new(rom(0x01, 3, 0), None).unwrap();
+        small.write(0x2000, 0x10);
+        assert_eq!(small.read(0x4000), 0);
+    }
+
+    #[test]
+    fn mbc1_ram_needs_enable_and_banks_only_in_mode_1() {
+        let mut cartridge = GameBoyCartridge::new(rom(0x03, 2, 3), None).unwrap();
+        cartridge.write(0xa000, 0x55);
+        assert_eq!(cartridge.read(0xa000), 0xff);
+        cartridge.write(0x0000, 0x1a); // only the low nibble counts
+        cartridge.write(0x4000, 2);
+        cartridge.write(0xa000, 0x55);
+        assert_eq!(cartridge.save().unwrap()[0], 0x55, "mode 0 maps bank 0");
+        cartridge.write(0x6000, 1);
+        cartridge.write(0xa001, 0x66);
+        assert_eq!(cartridge.save().unwrap()[0x4001], 0x66);
+        cartridge.write(0x0000, 0x00);
+        assert_eq!(cartridge.read(0xa001), 0xff);
+    }
+
+    #[test]
+    fn mbc2_decodes_address_bit_8_and_stores_nibbles() {
+        let mut cartridge = GameBoyCartridge::new(rom(0x06, 3, 0), None).unwrap();
+        cartridge.write(0x2000, 0x0a); // bit 8 clear: RAM enable
+        assert_eq!(cartridge.read(0x4000), 1);
+        cartridge.write(0x2100, 0x05);
+        assert_eq!(cartridge.read(0x4000), 5);
+        cartridge.write(0x0100, 0x00);
+        assert_eq!(cartridge.read(0x4000), 1, "bank 0 reads as bank 1");
+        cartridge.write(0xa003, 0xab);
+        // Cells repeat every 512 bytes; the upper nibble is undefined.
+        assert_eq!(cartridge.read(0xa203), 0xfb);
+        assert_eq!(cartridge.save().unwrap()[3], 0x0b);
+    }
+
+    #[test]
+    fn mbc3_maps_seven_bit_rom_banks_and_four_ram_banks() {
+        let mut cartridge = GameBoyCartridge::new(rom(0x13, 6, 3), None).unwrap();
+        cartridge.write(0x2000, 0x20);
+        assert_eq!(cartridge.read(0x7fff), 0x20, "MBC3 reaches bank $20");
+        cartridge.write(0x2000, 0);
+        assert_eq!(cartridge.read(0x4000), 1);
+        cartridge.write(0x0000, 0x0a);
+        cartridge.write(0x4000, 3);
+        cartridge.write(0xbfff, 0x77);
+        assert_eq!(cartridge.save().unwrap()[0x7fff], 0x77);
+        // RTC select without the timer reads open bus and keeps RAM intact.
+        cartridge.write(0x4000, 0x08);
+        cartridge.write(0xbfff, 0x11);
+        assert_eq!(cartridge.read(0xbfff), 0xff);
+        assert_eq!(cartridge.save().unwrap()[0x7fff], 0x77);
+    }
+
+    #[test]
+    fn mbc5_has_a_nine_bit_rom_bank_and_a_real_bank_zero() {
+        let mut cartridge = GameBoyCartridge::new(rom(0x1b, 8, 4), None).unwrap();
+        assert_eq!(cartridge.read(0x4000), 1);
+        cartridge.write(0x2000, 0);
+        assert_eq!(cartridge.read(0x4000), 0);
+        cartridge.write(0x2000, 0x34);
+        cartridge.write(0x3000, 0xff); // only bit 0 counts
+        assert_eq!(cartridge.read(0x4000), 0x34, "bank $134 holds byte $34");
+        cartridge.write(0x0000, 0x0a);
+        cartridge.write(0x4000, 0x0f);
+        cartridge.write(0xa000, 0x99);
+        assert_eq!(cartridge.save().unwrap()[0xf * 0x2000], 0x99);
+    }
+
+    #[test]
+    fn reset_restores_power_on_registers_and_keeps_ram() {
+        let mut cartridge =
+            GameBoyCartridge::new(rom(0x03, 2, 2), Some(vec![7; 0x2000].into())).unwrap();
+        cartridge.write(0x0000, 0x0a);
+        cartridge.write(0x2000, 3);
+        cartridge.write(0xa000, 9);
+        cartridge.reset();
+        assert_eq!(cartridge.read(0x4000), 1);
+        assert_eq!(cartridge.read(0xa000), 0xff);
+        assert_eq!(&cartridge.save().unwrap()[..2], [9, 7]);
+    }
+}
