@@ -1675,6 +1675,40 @@ fn transfer_paks_and_their_cartridges_stay_across_resets() {
     );
 }
 
+#[test]
+fn a_reset_keeps_the_time_a_game_boy_timer_counted() {
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = 0x0f; // MBC3+TIMER+BATTERY
+    let timer = GameBoyCartridge::new(rom.into(), None).unwrap();
+    let guest = Guest::default().video().idle();
+    let mut session = CartridgeSession::boot_with_accessory(
+        guest.image(),
+        None,
+        LaunchHardware::default(),
+        Some(Accessory::TransferPak(Some(timer))),
+    )
+    .unwrap();
+    for _ in 0..3 {
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+    }
+    let now = |session: &CartridgeSession| session.machine().observe_cpu().time;
+    let clock = |session: &CartridgeSession| {
+        session
+            .transfer_pak()
+            .unwrap()
+            .unwrap()
+            .clock_at(now(session))
+            .unwrap()
+    };
+    let counted = clock(&session);
+    assert!(counted.subsecond_ticks > 0);
+    session.reset();
+    assert_eq!(clock(&session), counted);
+}
+
 /// Timer and VI interrupt counts the idle-loop handler keeps.
 const TIMER_COUNT: u32 = 0xa94;
 const VI_COUNT: u32 = 0xa98;

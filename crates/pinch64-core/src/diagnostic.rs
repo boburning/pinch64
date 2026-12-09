@@ -232,11 +232,12 @@ impl Machine {
         game_boy: Option<crate::GameBoyCartridge>,
     ) -> Result<Self, TestLoadError> {
         let mut machine = Self::load_cartridge_test_program(cartridge, entry)?;
+        let time = machine.cpu.time;
         machine
             .cartridge_si
             .as_mut()
             .expect("cartridge SI")
-            .attach_transfer_pak(game_boy);
+            .attach_transfer_pak(game_boy, time);
         Ok(machine)
     }
 

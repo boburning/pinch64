@@ -47,7 +47,7 @@ use crate::render::{RenderError, Renderer};
 /// Nominal guest ticks per second: one tick per cycle of the nominal
 /// 93.75 MHz CPU clock. A retirement takes one tick and a memory stall adds
 /// more. Adapters pace host output by it.
-pub const GUEST_TICKS_PER_SECOND: u64 = 93_750_000;
+pub const GUEST_TICKS_PER_SECOND: u64 = pinch64_core::GUEST_TICKS_PER_SECOND;
 
 /// Retirement limit for one field request. It exceeds the longest standard
 /// field (PAL, about 1.89 million nominal ticks), and a field never holds
@@ -346,7 +346,7 @@ impl CartridgeSession {
                 return Some(Accessory::ControllerPak(Box::new(*pak)));
             }
             if let Some(game_boy) = self.extra_transfer_pak(port) {
-                return Some(Accessory::TransferPak(game_boy.cloned()));
+                return Some(Accessory::TransferPak(self.settled(game_boy)));
             }
             self.extra_rumble(port).map(|_| Accessory::RumblePak)
         })
@@ -359,13 +359,21 @@ impl CartridgeSession {
         self.machine.extra_transfer_pak(port)
     }
 
+    /// A copy of a mounted Game Boy cartridge whose timer has counted up
+    /// to now, so a reset keeps the time it counted.
+    fn settled(&self, game_boy: Option<&GameBoyCartridge>) -> Option<GameBoyCartridge> {
+        let mut game_boy = game_boy?.clone();
+        game_boy.settle_clock(self.machine.observe_cpu().time);
+        Some(game_boy)
+    }
+
     /// The accessory in port 1, with its current contents, for a reset.
     fn pak_copy(&self) -> Option<Accessory> {
         if let Some(pak) = self.controller_pak() {
             return Some(Accessory::ControllerPak(Box::new(*pak)));
         }
         if let Some(game_boy) = self.transfer_pak() {
-            return Some(Accessory::TransferPak(game_boy.cloned()));
+            return Some(Accessory::TransferPak(self.settled(game_boy)));
         }
         self.rumble().map(|_| Accessory::RumblePak)
     }

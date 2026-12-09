@@ -229,11 +229,12 @@ impl Machine {
         game_boy: Option<crate::GameBoyCartridge>,
     ) -> Result<Self, Ipl3BootError> {
         let mut machine = Self::start_configured_ipl3(cartridge, save_contents)?;
+        let time = machine.cpu.time;
         machine
             .cartridge_si
             .as_mut()
             .expect("cartridge SI")
-            .attach_transfer_pak(game_boy);
+            .attach_transfer_pak(game_boy, time);
         Ok(machine)
     }
 

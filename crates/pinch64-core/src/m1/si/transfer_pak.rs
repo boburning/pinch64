@@ -43,6 +43,7 @@
 //! blocks read and write their 32 bytes in address order.
 
 use super::game_boy::GameBoyCartridge;
+use crate::GuestTime;
 
 const POWER_ON: u8 = 0x84;
 const POWER_OFF: u8 = 0xfe;
@@ -58,11 +59,12 @@ pub(super) struct TransferPak {
 }
 
 impl TransferPak {
-    /// An unpowered Transfer Pak. An inserted cartridge's mapper starts
-    /// from its power-on registers; its RAM keeps its contents.
-    pub(super) fn new(mut cartridge: Option<GameBoyCartridge>) -> Self {
+    /// An unpowered Transfer Pak inserted at guest `time`. An inserted
+    /// cartridge's mapper starts from its power-on registers; its RAM keeps
+    /// its contents and its timer counts on from `time`.
+    pub(super) fn new(mut cartridge: Option<GameBoyCartridge>, time: GuestTime) -> Self {
         if let Some(cartridge) = &mut cartridge {
-            cartridge.reset();
+            cartridge.insert(time);
         }
         Self {
             cartridge,
@@ -76,7 +78,11 @@ impl TransferPak {
 
     /// The controller lost or gained power, and with it the Pak.
     pub(super) fn power_cycle(&mut self) {
-        *self = Self::new(self.cartridge.take());
+        let cartridge = self.cartridge.take();
+        *self = Self {
+            cartridge,
+            ..Self::default()
+        };
     }
 
     fn status(&mut self) -> u8 {
@@ -123,7 +129,7 @@ impl TransferPak {
     }
 
     /// Apply a write of the 32-byte block at `address`.
-    pub(super) fn write(&mut self, address: u16, data: &[u8]) {
+    pub(super) fn write(&mut self, address: u16, data: &[u8], time: GuestTime) {
         let offset = address & 0x7fff;
         let Some(&value) = data.last() else {
             return;
@@ -161,7 +167,7 @@ impl TransferPak {
                 let start = self.cartridge_address(offset);
                 if let Some(cartridge) = self.cartridge.as_mut().filter(|_| self.access) {
                     for (&byte, address) in data.iter().zip(addresses(start)) {
-                        cartridge.write(address, byte);
+                        cartridge.write(address, byte, time);
                     }
                 }
             }

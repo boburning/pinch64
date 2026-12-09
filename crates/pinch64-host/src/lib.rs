@@ -29,7 +29,7 @@ pub use cartridge::{
     CartridgeSnapshot, ControllerPak, GUEST_TICKS_PER_SECOND, Halt, LaunchHardware, RestoreError,
 };
 pub use pinch64_core::{
-    CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyMapper,
+    CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
 };
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};

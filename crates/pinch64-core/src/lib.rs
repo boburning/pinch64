@@ -52,8 +52,9 @@ pub use execution::{
 };
 pub use is_viewer::{IsViewerAttachError, IsViewerOutput};
 pub use m1::{
-    Accessory, AudioBatch, CONTROLLER_PAK_BYTES, ControllerState, GameBoyCartridge,
-    GameBoyCartridgeError, GameBoyMapper, SnapshotError, VideoError, VideoFrame,
+    Accessory, AudioBatch, CONTROLLER_PAK_BYTES, ControllerState, GUEST_TICKS_PER_SECOND,
+    GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper, SnapshotError,
+    VideoError, VideoFrame,
 };
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 

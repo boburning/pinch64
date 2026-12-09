@@ -11,7 +11,8 @@ pub use codec::SnapshotError;
 pub use si::ControllerState;
 pub(crate) use si::Si;
 pub use si::{
-    Accessory, CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyMapper,
+    Accessory, CONTROLLER_PAK_BYTES, GUEST_TICKS_PER_SECOND, GameBoyCartridge,
+    GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
 };
 pub use vi::{VideoError, VideoFrame};
 
@@ -178,7 +179,7 @@ impl Machine {
         }
         self.cartridge_si
             .as_mut()
-            .is_some_and(|si| si.set_extra_pak(port, accessory))
+            .is_some_and(|si| si.set_extra_pak(port, accessory, self.cpu.time))
     }
 
     /// Committed contents of the Controller Pak in port 2, 3 or 4 (`port`

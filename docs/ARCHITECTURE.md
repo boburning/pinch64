@@ -2499,14 +2499,20 @@ follow ares and are listed, with where Mupen64Plus differs and Pinch64's own
 choices, in `m1/si/transfer_pak.rs`. Plugging its controller in or out powers
 the Pak down, as Mupen64Plus does. `GameBoyCartridge::new` validates the ROM
 header and size and takes battery-backed RAM as its save. ROM-only, MBC1,
-MBC2, MBC3 without the timer and MBC5 follow Pan Docs; other mappers, the MBC3
-timer and the Pocket Camera are refused for now. Inserting a cartridge starts
+MBC2, MBC3 and MBC5 follow Pan Docs; other mappers and the Pocket Camera are
+refused for now. The MBC3 timer counts guest time, one second per 93,750,000
+guest ticks, so replays read the same times; its rules and Pinch64's choices
+for undocumented details are in `m1/si/game_boy_clock.rs`. `with_clock` sets
+its counters, `clock_at` reads them at a machine time, and the timer counts
+from the guest time at which the cartridge is inserted. The host settles it
+before a reset copies the cartridge, so a reset keeps the counted time; time
+that passed outside the guest is the adapter's correction to make. Inserting a cartridge starts
 its mapper at power-on, and entering access mode resets it, as ares does; RAM
 keeps its contents. `cartridge_transfer_pak` and `extra_transfer_pak` observe
 the Pak and its cartridge, whose `save` the adapter stores. A Transfer Pak
 appends `JTPK`, a zero byte, the insertion latch, its power, access, bank and
 reset-state bytes and the cartridge (ROM SHA-256, mapper, battery, rumble,
-mapper registers and RAM) where a Rumble Pak appends `JRMB`. The host's
+mapper registers, RAM and any timer state) where a Rumble Pak appends `JRMB`. The host's
 `Accessory::TransferPak` mounts it in any port and a reset keeps it with its
 RAM. See #398 for the remaining slices.
 
