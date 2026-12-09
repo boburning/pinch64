@@ -2549,7 +2549,7 @@ Queued GPU work must consume the source contents valid at its modeled access tim
 
 Restore and resource recreation establish a new resource generation. Stop new submissions and quiesce or safely detach previous work so old writes cannot reach restored memory. Reject obsolete callbacks too; generation checks on callbacks alone cannot stop already submitted GPU writes. Materialize state required at the chosen guest boundary without completing future guest operations merely to simplify saving.
 
-Keep cartridge saves distinct from versioned snapshots. Each adapter has exactly one persistence owner for cartridge and Controller Pak data. Standalone adapters provide safe writes and interruption recovery; libretro follows frontend conventions without a competing standalone save writer. Its cartridge save memory uses Mupen64Plus-Next's combined `.srm` layout, so files that RetroArch shares between N64 cores keep each core's data ([layout](../crates/pinch64-libretro/README.md#save-file-layout)). Rebuild disposable host resources on restore and report incompatible snapshot schemas or behavioral assumptions clearly.
+Keep cartridge saves distinct from versioned snapshots. Each adapter has exactly one persistence owner for cartridge and Controller Pak data. Standalone adapters provide safe writes and interruption recovery; libretro follows frontend conventions without a competing standalone save writer. Its cartridge save memory uses the [Mupen64Plus-Next combined layout](../crates/pinch64-libretro/README.md#save-file-layout) with separately scoped larger board extensions. Qualify interchange against the chosen frontend and receiving core. Rebuild disposable host resources on restore and report incompatible snapshot schemas or behavioral assumptions clearly.
 
 ## Player workflows and host boundaries
 
@@ -2620,3 +2620,79 @@ Inspection is side-effect-free: a diagnostic peek is not a guest bus read. Mater
 Begin with bounded execution, redistributable cases, explicit result states and reproducible commands. Add richer traces, checkpoint comparisons and reducers when useful evidence exists. Keep expensive tracing off by default and record truncation. Shared semantics demonstrate backend agreement, not independent hardware truth.
 
 See the [full contracts and subsystem specifications](IMPLEMENTATION_PLAN.md#5-contracts-that-every-implementation-must-preserve), [dependency policy](DEPENDENCIES.md), and [development workflow](DEVELOPMENT.md).
+
+## Content, progress and external consumers
+
+Resolve a direct path, archive member or local patch recipe through the same
+content-loading boundary as ordinary Open. Track location and optional catalog
+metadata outside the guest. Identify the effective bytes via the existing
+canonical normalization and whole-image digest. Resolve the corresponding
+hardware configuration before selecting saves or starting execution. A
+filename, metadata key or achievement-service hash helps discovery, while
+effective content plus guest configuration governs checkpoint and session
+agreement. Preserve base identity and patch provenance separately when needed.
+Treat changes to guest execution, timing, memory/readbacks, or guest inputs as
+part of the applicable deterministic configuration or input record.
+
+A library can retain multiple locations for one image. A Controller Pak is an
+independently managed card with an explicit port assignment. Keep its storage
+identity independent of the current game or port. Ordinary cartridge media
+has its own board/layout and progress identity. Use the existing persistence
+owner for commits, imports, backups, exports and recovery. Extensions and
+filename matches are candidates for explicit conversion. Keep imported originals
+and existing destination progress recoverable, and qualify exact round trips
+where promised. Concurrent or externally changed opaque saves require explicit
+conflict handling that preserves versions. Local writer coordination and
+generation checks have a filesystem-specific scope and do not establish
+distributed locking. Disclose the scope on removable or synchronized roots.
+
+Separate durable saves, settings and optional user history from checkpoints and
+rebuildable caches. A bundled/portable install or alternative data directory
+uses the same ownership rules. Restoring a checkpoint changes session state.
+Choose and disclose how its restored media can become a later durable commit.
+Playback and verification of externally shared input recordings use isolated
+media and effects by default. The shared [session contract](MULTIPLAYER.md#deterministic-session-contract)
+owns guest boundary, ordering, checkpoints and effects for rollback and replay.
+A user movie adds initial-condition, format, completion and divergence evidence
+at that boundary. It does not define another machine timeline.
+
+The standalone launcher contract is a host-facing invocation of the same
+session and save owner. Keep it separate from developer CLI arguments and the
+libretro ABI. Frontend-supplied paths are input references, while writable
+destinations derive from the selected storage policy and explicit actions. Make
+normal exit/commit, launch failure and recoverable host failure distinguishable.
+Expose capabilities where a consumer needs them without leaking private
+locations or freezing internal representation.
+
+## Untrusted inputs and recoverable failures
+
+Treat guest programs, archive members, patches, textures, saves, snapshots,
+symbols, movies and network data as untrusted. Keep path authority and durable
+mutations with the adapter. Bound input reads and expansion before allocation
+or object creation. Scope limits by operation, including cumulative decoded
+size, working memory and work queues when several entries or operations are
+involved. Reject or cancel before publishing a result. Archive entry names,
+guest strings and remote identifiers do not authorize host reads or writes.
+Validate replacement data before touching live or durable state. Keep
+temporary writes under the destination owner's control and qualify replacement,
+reopen, disk exhaustion and interruption on the supported storage path.
+
+Narrow [unsafe and FFI ownership](#ownership) applies to renderer, frontend,
+JNI and any native execution boundary. Qualify native code publication,
+retirement, executable permissions and teardown on the selected hosts. D21
+permits installation-local disposable artifacts with qualified provenance and
+invalidation. A checksum of externally supplied code is only an integrity
+check. Refuse untrusted, mismatched or invalid compiled artifacts and use the
+available valid path. Regenerate corrupt caches without changing manually set
+preferences or durable progress. Optional networking follows its own reviewed
+[session trust and persistence model](MULTIPLAYER.md).
+Keep future debugger and scripting facilities explicit and bounded. Use local
+endpoints or local observations for the first debugging scope and require a
+separate decision for externally reachable or host-executing extensions.
+
+Default diagnostic exports include the build, backend, capabilities, applicable
+content and failure categories needed for the reported scenario. Preview what is
+shared. Keep private paths, identifiers, session credentials, raw memory,
+save bytes and proprietary assets out of default exports. Ordinary play remains
+offline without telemetry or remote service authority. See [qualification](TESTING.md#product-boundary-qualification)
+and [private vulnerability reporting](../SECURITY.md).

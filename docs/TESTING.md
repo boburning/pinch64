@@ -593,6 +593,15 @@ private game assets. Publish cleared metadata and aggregate observations,
 without distributing ROMs, firmware, save files or proprietary captures. Use
 the inventory to explain compatibility. Unknown images retain generic launch.
 
+Keep the release inventory in one versioned, machine-readable source. Record
+observation origin, title revision, mode, tested build/backend, scenario,
+outcome and evidence links. Link comparable observations and regressions
+without overwriting contradictory or older results. A later static or offline
+view can filter the same records. A submitted report names a candidate case.
+Promote its evidence only after reproduction and applicable independent
+qualification. Deduplicate by content, scenario and first failing boundary
+while preserving material differences.
+
 ### Peripheral qualification
 
 Apply the existing evidence levels to a concrete device, mode and host path.
@@ -914,3 +923,26 @@ in the existing PR/issue or a useful dated evidence record. Separate compilation
 executed backend, adapter, device, gameplay, and release claims. A feature remains
 in Verification while explicit acceptance is incomplete. Passing tests do not
 establish universal compatibility, and a merge does not establish release readiness.
+
+## Product boundary qualification
+
+Apply these checks to the affected path in the existing package. Use authored
+or cleared fixtures and retain only the evidence needed to reproduce or verify
+the result. Optional features add checks when claimed.
+
+| Boundary | Evidence |
+| --- | --- |
+| Local content and write authority | Use the normal launch path for a known image, a same-image alternate byte order and an unsupported/truncated input. Verify bounded reads before allocation and that failed input retains the running session where supported. An archive or patch adds corrupt entries, cumulative expansion/work limits, cancellation and exact source/result checks. Test that read-only input and optional/unavailable library metadata cannot change saves or block a valid direct open. |
+| Ordinary saves and recovery | Test asymmetric authored values for each claimed medium and foreign profile, so byte reversal, padding, Pak slot and truncation are observable. Exercise a successful cold reload, rejection, external replacement/concurrent writer protection, disk-full or interrupted commit and recovery. Verify source and previous destination retention and exact round-trip only for claimed lossless formats. Qualify frontend-owned storage on a real frontend when applicable. |
+| Checkpoints, movies and tools | Start from a declared boot/media set or checkpoint. Cover unfinished modeled work and compare uninterrupted with restored continuation. For a supported movie, vary an input intentionally and report the first divergent observation. Exercise relevant ports and actual input polls separately from VI and displayed frames. Verify idle/unavailable renderer paths honestly, and enforce the playback effect and persistence scope. Decoder-only success does not qualify a foreign movie or hardware playback. |
+| Host lifecycle and accessibility | Run normal Open/Play/Pause/Return plus a recoverable failure through the packaged controls. Observe focus/modal navigation with keyboard and a representative controller, including reconnect and ambiguity. Test a real assistive technology for each claimed accessibility path. For claimed display/audio modes, exercise mode/default-device changes and restore with measured pacing and clear status. A support claim requires the actual host and device capability. |
+| Diagnostic and compatibility export | Include explicit schema, scope and outcome fields. Preview and save a shareable example without private paths, credentials, raw memory, save bytes or proprietary assets. Check release notes and any offline/static view against the same evidence records. Community reports can nominate or reproduce scenarios. Independently qualified evidence carries its own provenance. |
+| Shipped artifacts and launch | Verify exact artifact, target/features, checksums, available provenance and matching symbol/build identity. Distinguish independent rebuild evidence from verifiable build origin. Exercise supported install, update, rollback or recovery and uninstall with representative existing saves. Qualify the published invocation against the normal session, arbitrary working directory and platform path behavior. Test focus and process status for the launcher claims made. |
+
+Use small directed parser and transaction tests for known failure cases.
+Property-based or locally fuzzed decoder checks can add confidence when a
+surface has significant input variability. Choose bounded harnesses with
+meaningful invariants such as no out-of-budget allocation, no partial
+publication, and unchanged durable originals on rejection. Preserve useful
+minimized regressions with provenance. Use scheduled or hosted runs only
+when demonstrated need warrants the cost.

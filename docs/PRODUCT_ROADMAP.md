@@ -1,0 +1,109 @@
+# Product roadmap
+
+This audit supplements the [implementation plan](IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages).
+The plan owns scope and package IDs. Issues and [Project #3](https://github.com/users/boburning/projects/3)
+own active work, status and acceptance. [Architecture](ARCHITECTURE.md) owns
+boundaries, [testing](TESTING.md) owns evidence, and [ecosystem research](ECOSYSTEM.md)
+records the upstream comparisons. This roadmap makes no compatibility or release claim.
+
+## December 2026 baseline
+
+Implementation was audited on [`7a20757`](https://github.com/boburning/pinch64/tree/7a20757f34ad2c96cac0a74524d89678bd71af70).
+GitHub issues, milestones, Project fields and active PRs were inspected on
+December 9. The initial capture contained 53 open and 24 closed issues,
+75 visible Project cards and seven milestones. M0 was closed. M1 PC diagnostics had landed, with separate native
+ARM64 and Android verification remaining on [#24](https://github.com/boburning/pinch64/issues/24).
+The [current host scope](TESTING.md#current-host-verification-scope) continues to
+govern PC progression.
+
+| Area | Implementation and current ownership |
+| --- | --- |
+| Machine | Cartridge boot, selected CIC/board configuration, 4/8 MiB configurations, interpreted CPU/RSP, executable CPU IR, incremental cache and device timing, and bounded field execution exist within modeled coverage. The checked-in [nemu64-test baseline](../conformance/nemu64-test/README.md) records 1,038 named pass entries and two blocked entries on its own pinned run. Its skip procedure and dependencies limit the claim. Retail observations remain scoped by scenario. [M2](IMPLEMENTATION_PLAN.md#m2--coherent-machine-and-reproducible-gameplay) remains in progress. |
+| Acceleration and research | No production Cranelift path, persistent native cache, or static preparation. [#2](https://github.com/boburning/pinch64/issues/2) tracks guarded native execution and dependency acceptance. D18 selected paraLLEl-RSP as a comparator for M2. [#372](https://github.com/boburning/pinch64/pull/372) already integrated decompilation-assisted diagnosis and staged use of reusable code knowledge under D21. |
+| Renderer and host | paraLLEl-RDP/Vulkan-backed headless and desktop work exists within test coverage. Libretro has an interim core-owned Vulkan device with a software video callback and frontend-owned save memory. Negotiated Vulkan, renderer-capable checkpoints, device timing and actual product pacing remain owned by M2–M4. |
+| Persistence and input | Desktop can pass exact-size ordinary saves and one Pak by file. Libretro exposes a combined save-memory envelope. Desktop field scripts and M1 portable diagnostics exist. The current cartridge replay diagnostic can write to the supplied save paths. The renderer-backed cartridge snapshot, general save management, four-port product workflows, and product replay do not follow from those diagnostics. |
+| Frontends | The repository contains the SDL3 desktop diagnostic and the Android M1 diagnostic shell. D13 selects egui as an initial/developer UI and Kotlin for Android. M4-09 owns the product journey. The audit found no separate visual prototype in the repository or linked PRs, so visual fidelity and accessibility of a separate prototype remain unverified. |
+| Concurrent delivery | Multiplayer [#415](https://github.com/boburning/pinch64/pull/415) and hardware/peripherals [#417](https://github.com/boburning/pinch64/pull/417) landed D24/D25 and own M6-03 through M6-17. They share machine restore, ports, timing, evidence and save ownership with this work. Player experience [#366](https://github.com/boburning/pinch64/pull/366), compatibility [#39](https://github.com/boburning/pinch64/issues/39), and recompilation [#2](https://github.com/boburning/pinch64/issues/2) retain their existing implementation owners. |
+
+## What to demonstrate
+
+Use M5-03's matched journey and M5-04's scoped baselines. Select budgets from
+observed player impact, independent expectations, repeat variability and the
+supported host. Use the same methodology for expansion claims on the affected
+paths. Measure each pillar independently.
+
+| Product pillar | Demonstration |
+| --- | --- |
+| Dependable defaults | Time clean-profile Open to usable output and first control response. Count required choices, restarts and workarounds. The declared default cohort needs zero technical per-title changes. |
+| Intelligent performance | Compare Auto with qualified fixed native settings under actual pacing. Report 1× guest progression, deadline and audio misses, latency, effective quality, transition costs and recovery. Admit a smaller set of controls when a transition cannot preserve the guest contract. |
+| Modern execution | Run the same workload and observations through reference, IR and actual native execution. Attribute cold cost, coverage, fallback, tail stalls, memory and sustained benefit. Measure local preparation before crediting external hints. |
+| Preservation and player progress | Interrupt ordinary save commits and verify the last durable or complete new save. Restore unfinished guest work and compare continuation. For each claimed import, show progress on the exact revision after cold reload, byte-level reversibility where claimed, and original preservation. |
+| Connected N64 ecosystem | Reproduce a hardware or homebrew issue with redistributable inputs and trace the first expected difference. Launch a supported content profile from an external frontend with the same identity/save owner. Count publicly reproducible compatibility observations by scenario and build. |
+| Accessible, consistent usability | Observe a fresh evaluator completing Open, Play, Pause, Return and recovery with supported input and assistive technology. Record task completion, interventions and unusable focus or status transitions. Qualify per platform and frontend. |
+
+## Delivery sequence
+
+**Preserve now.** Use canonical effective content identity, explicit resolved
+hardware configuration and a separate persistent save owner. Keep deterministic
+inputs and confirmed effects at known guest boundaries. Avoid making paths,
+display settings, compiler artifacts, a debug protocol or remote metadata part
+of canonical guest state. Apply file and execution trust boundaries when their
+owning paths are introduced. Existing M2/M3 and M4 packages can advance
+independently wherever their consumed contracts already hold.
+
+**Initial beta.** Use the existing M4/M5 owners for direct open, understandable
+recovery, controller and keyboard basics, dependable native presentation and
+audio, safe ordinary saves, frontend-owned libretro delivery, a scoped
+compatibility inventory and verified packages. Provide a documented launch
+invocation when the standalone package exposes one. Test the actual shipped
+path. The beta can ship without a library, converters for other emulators,
+achievements, a replay editor, new graphics modes or an online service.
+
+**First mature release.** After beta, prioritize switcher migration (M6-18),
+local content discovery and verified patches (the initial M6-19 slices), and
+accessible controller/keyboard recovery (M6-23). Promote launch contracts and
+one measured integration (M6-24) when built packages and user demand justify it.
+Use the existing M5-02 data to publish a readable, offline-capable view before
+adding community submission infrastructure. Order adoption by evidence and
+available maintenance ownership, without bundling these into a new release gate.
+
+**Subsequent enhancements.** Stage richer presentation (M6-20), deterministic
+user tooling (M6-21) and developer/homebrew workflows (M6-22) independently.
+Run early diagnostic or source-research slices through current owners when they
+help M2/M3. Gate user-facing features on the named restore, device, renderer,
+host and distribution evidence for their actual use.
+
+| Opportunity | Existing coverage and decision | First deliverable, cost and evidence |
+| --- | --- | --- |
+| A. Migration | M4-03 already owns persistence and restore. Adopt reversible software save interchange in M6-18. Physical adapters stay in M6-12. | Qualify a short list of exact source versions and medium types. Conversion is cheap compared with maintaining format fixtures and recovery behavior. Test both directions where lossless, conflict handling and cold game reload. |
+| B. Library | M4-01 owns raw identity and hardware detection. Adopt an optional local index in M6-19. | Recents, favorites, location repair, known revision and hardware hints, and direct open every time. Start with user folders and rebuildable index data. A bounded ZIP pilot must earn its complexity. Add collections/play history only when the basic model and privacy controls hold. |
+| C. Mods | D21 already separates guest changes and hints. Adopt a verified local patch pilot in M6-19. Investigate texture packs and timing/geometry features separately in M6-20. | Exact base, ordered content recipe and derived identity. A BPS pilot can check source and target CRCs plus a locally matched digest. Warn on uncertain equivalence, keep separate saves by default, and compare launch/replay/peer agreement. |
+| D. AV | D07–D09, D22 and M3/M4 cover correctness, clocks, runtime limits and performance. Adopt predictable presentation and device recovery within existing scope. Stage richer output in M6-20. | Start from a measured native/filtered baseline with correct display geometry. Consider capture stage, aspect options, platform presentation and display simulation independently. Native memory effects, stable cadence, latency and first-use cost control acceptance. |
+| E. Deterministic tools | M1/M2 diagnostics, M4-07 restore experiment and multiplayer share engine state. Adopt a versioned, opt-in input movie and verifier in M6-21 after shared checkpoints qualify. | Portable-within-scope start identity, all guest input events, first divergence, isolated effects and explicit build/compatibility scope. Add frame advance and overlays before editor, scripting or hardware replay. Treat community acceptance separately. |
+| F. Developer experience | M2/M5 already have headless tests, IS-Viewer, a source-assisted investigation loop and independently authored cases. Adopt a supported homebrew recipe and investigate an existing debugger frontend in M6-22. | Start with one redistributable libdragon fixture and a deterministic headless failure/reproduction. Qualify symbol provenance/overlays and actual CPU debugging semantics before offering a debugger integration. RSP/RDP tooling follows proven demand. |
+| G. Compatibility | M5-02 already defines roles, exact scope and evidence levels. Adopt machine-readable output and a static view under that owner. | Keep scenario/build/backend history and published limitations. Export minimal fields deliberately. A later moderated intake can nominate new cases; user reports carry their own provenance and do not raise evidence levels. |
+| H. Trust | D02/D21, bounded diagnostic cases, dependency policy and private reporting are in place. Extend them through existing owners. | Set bounds before allocation and filesystem authority at open/commit. Verify failed inputs preserve active state and the last durable commit. Use focused format/property tests and optional local fuzzing when input surfaces warrant it. |
+| I. Distribution | M5-05 owns packaging and recovery. Adopt a small canonical release channel and verifiable build identity there. | Qualify a portable Windows package, one Linux package and separate libretro artifact only within the release's tested envelope. Verify updates and rollback/recovery with existing saves. Add channels after support and maintenance evidence, and keep Android qualification independent. |
+| J. Integration | M4-09 owns standalone, M4-06 libretro, M5-05 shipped artifact behavior. Adopt a thin documented launch contract, then one M6-24 external pilot. | Validate argument passing, storage ownership, exit/focus return, paths and actionable failures. Publish a small versioned capability result only when a real consumer needs it. |
+| K. Access and localization | M4-09 already owns keyboard, visible focus and legible errors. Adopt a screen-reader/controller acceptance slice within the existing technology evaluation. Stage deeper access and localization in M6-23. | Exercise real assistive technology and device navigation. Keep translated strings, remapping and host presentation outside the guest. A toolkit change needs tested user benefit and lifecycle/dependency cost evidence. |
+| L. Sustainability | Existing shared agent policy, independent review, reproducible toolchain and native evidence rules are strong. Adopt only a small support and release handoff in existing docs. | A second maintainer should be able to rebuild, verify and recover from a release using repository instructions. Keep provider-specific credentials and ordinary workflow knowledge out of personal channels. |
+
+Costs are relative. Save and patch conversion are small implementations with
+high long-term format/fixture costs. Content browsing is moderate if metadata
+and artwork stay bounded. Rendering modes, portable rollback, interactive debug,
+mobile/store packaging, and full accessibility cross-host qualification cost
+more because their support matrices and regressions remain after initial delivery.
+
+## Deferred and unsupported proposals
+
+| Disposition | Proposal | Reason and reconsideration |
+| --- | --- | --- |
+| Unsupported | Cross-emulator snapshots and universal emulator format detection | Internal guest and host representations have distinct semantics. Preserve ordinary save interchange and scoped Pinch64 checkpoint compatibility. Consider a specific portable artifact only when both formats publish a meaningful continuation contract and independent evidence exists. |
+| Unsupported | ROM/BIOS, mod, save or screenshot hosting and a mandatory account, telemetry or cloud sync | Local imports, ordinary user backups, existing distribution sites and deliberate sharing serve these workflows. Any change to the privacy or cost promise needs its own product decision. |
+| Defer | 7z/solid archives, remote library/art scraping, automatic cross-device conflict merging | ZIP and raw-open evidence must establish a real gap. Require bounded selection/extraction and verified data/art rights. Binary save conflicts preserve both copies; a supported format-specific merge would need independent semantic evidence. |
+| Defer | Automatic patch stacking, IPS/UPS/xdelta, texture-pack compatibility and native mod ABI | Qualify an exact-base pilot first. Each format/pack needs demonstrated demand, narrowly bounded parsing and provenance. Native-port plugins belong to the separate runtime discussion. |
+| Defer | HDR, VRR certification, encoder/streaming suite, interpolation and game-specific widescreen/FPS | Native cadence, pacing, display/driver recovery and capture stage come first. Prefer existing capture tools. Adopt optional enhancements only with a scoped visual, latency and guest-behavior result. |
+| Defer | Universal movies, cross-version deterministic guarantees, arbitrary remote scripting, TAS editor and hardware playback | Confirm deterministic observation and restore, establish a small movie scope and validate input-poll correspondence on actual hardware. Revisit after verified community use and agreed integrity rules. |
+| Defer | Standalone RetroAchievements, managed online services, all package channels or platforms | Qualify supported libretro paths first for achievements. Respect the multiplayer decision for online delivery. Use official package channels only with a qualified build, support owner and sustainable obligations. |
+| Defer | Toolkit rewrite or additional UI shell | The first usable slice supplies the evidence. Compare a concrete failing focus, assistive or input journey on the selected host before changing D13. |
+| Unsupported | Per-title default fidelity workarounds, automatic native code imports or external executable plugins | Diagnose hardware behavior and use qualified fallback. Local D21 compilation can use verified descriptive hints within the existing pipeline. Behavior-changing enhancements require a separate decision and reproducible scope. |
