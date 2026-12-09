@@ -543,7 +543,7 @@ fn pi_open_bus_dma_rejects_cross_aperture_and_configured_parallel_save_sources()
         (0x05ff_fffe, 3, None),    // Mixes two external bus domains.
         (0x07ff_fffe, 3, None),    // Crosses the IPL-to-save aperture.
         (0x0fff_fffe, 3, None),    // Fetched length extends past the save aperture.
-        (0x0834_abce, 2, Some(3)), // Outside configured 32 KiB SRAM.
+        (0x0834_abce, 2, Some(4)), // Outside configured banked SRAM.
         (0x0834_abce, 2, Some(5)), // Outside configured FlashRAM.
         (0x1fcf_fffe, 4, None),    // Crosses from the SI window.
         (0x7fff_fffe, 3, None),    // Rounds to four bytes, past the qualified upper range.

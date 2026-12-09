@@ -1704,9 +1704,17 @@ caller-owned contents and takes precedence over a different header
 declaration. PI_RD_LEN sends bytes from
 physical RDRAM to SRAM and PI_WR_LEN receives bytes in the other
 direction. Both use PI Domain 2 registers and the nominal deadlines
-above. The test profile covers even lengths, eight-byte-aligned RDRAM
-and the physical window `0x08000000–0x08007FFF`. These requests are
-validated through the end of both windows when issued. Each buffer reads
+above. The test profile covers even lengths and eight-byte-aligned RDRAM.
+The chip decodes 15 address bits, so it answers throughout Domain 2
+Address 2 (`0x08000000–0x0FFFFFFF`) and an address beyond its 32 KiB
+selects the aliased byte. A DMA that crosses the end of the chip continues
+at its start when a PI page boundary falls there (Domain 2 PGS at most 13,
+which includes libultra's SRAM setting), because the PI strobes that
+address; with longer pages, and for a PIO word whose second halfword would
+pass the end, the bus past the chip is unmodeled and the request is
+refused. Retail games read all 32 KiB from offset `0x20` this way after
+loading a valid save. These requests are validated through the end of both
+windows when issued. Each buffer reads
 physical bytes and commits at its scheduled boundary. Dirty CPU cache
 lines remain separate from physical RAM. Resetting the PI preserves the
 committed buffers and prevents later buffers from committing.
@@ -1723,11 +1731,12 @@ PI_CART_ADDR, sets IO_BUSY and publishes to SRAM at the nominal Domain 2
 deadline. Further valid stores while busy leave it intact. A covered SRAM
 or ROM data read can consume an SRAM write latch early and commit its word
 at the original store address. A pending ROM store still stops reads of
-configured SRAM before effects. Additional aliases and combined physical
-bus arbitration remain outside this profile. See
+configured SRAM before effects. Aliases of the banked and 128 KiB
+boards and combined physical bus arbitration remain outside this profile. See
 the [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763),
 [libdragon DMA directions](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/dma.c),
 [ares SRAM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp),
+[ares PI DMA page strobes](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp),
 and [Mupen64Plus PI](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/rcp/pi/pi_controller.c).
 
 The `ED` save nibble 4 selects 96 KiB of SRAM in three 32 KiB banks. The
