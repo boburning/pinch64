@@ -292,7 +292,7 @@ fn si_dma_to_rdram_sets_ninth_bits_per_halfword() {
         0,                   // let the reply commit
         0xad00_0018,         // acknowledge the completed RD64B
     ];
-    let mut machine = machine(&words, &[]);
+    let mut machine = collected(machine(&words, &[]));
     // Controller 1 identify (send 1, receive 3), end marker, then a frame
     // whose control byte asks the PIF to run it.
     let mut frame = [0u8; 64];
@@ -304,7 +304,8 @@ fn si_dma_to_rdram_sets_ninth_bits_per_halfword() {
             .record_test_write(pinch64_core::PhysicalAddress(0x200 + offset as u32), byte)
             .unwrap();
     }
-    let _ = written(&mut machine);
+    // Replayed test writes change RAM, so they are recorded too.
+    assert_eq!(written(&mut machine), Some(vec![PAGE_0]));
     assert_eq!(written(&mut machine), Some(vec![]));
     run(&mut machine, words.len());
     assert_eq!(written(&mut machine), Some(vec![PAGE_0]));
@@ -404,6 +405,14 @@ fn a_restore_counts_as_writing_every_page() {
     run(&mut machine, words.len());
     assert_eq!(written(&mut machine), Some(vec![PAGE_2]));
     machine.restore(&snapshot);
+    assert_eq!(written(&mut machine), None);
+    assert_eq!(written(&mut machine), Some(vec![]));
+}
+
+#[test]
+fn installing_the_expansion_pak_counts_as_writing_every_page() {
+    let mut machine = collected(machine(&[], &[]));
+    machine.install_expansion_pak().unwrap();
     assert_eq!(written(&mut machine), None);
     assert_eq!(written(&mut machine), Some(vec![]));
 }

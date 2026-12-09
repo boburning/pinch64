@@ -652,7 +652,9 @@ impl crate::Machine {
     /// and snapshots and digests leave it out.
     ///
     /// An RDP host that keeps its own copy of RDRAM calls this at each
-    /// synchronization and refreshes only these ranges.
+    /// synchronization and refreshes only these ranges. Taking the record
+    /// clears it, so a machine has at most one such host; any other caller
+    /// would hide writes from it.
     pub fn take_rdram_writes_for_rdp(&mut self) -> Option<Vec<std::ops::Range<u32>>> {
         let identity = self.rdp_rdram_map().is_identity(self.ram.len());
         let written = self.hidden_rdram.as_mut()?.take_written(identity)?;

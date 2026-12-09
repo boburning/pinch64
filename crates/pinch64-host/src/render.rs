@@ -77,7 +77,8 @@ pub struct Renderer {
     rdp: Rdp,
     /// What the renderer's RDRAM holds, in guest byte order, while `synced`.
     rdram: Vec<u8>,
-    /// What the renderer's hidden RDRAM holds, unmasked, while `synced`.
+    /// What the renderer's hidden RDRAM holds while `synced`: the machine's
+    /// two-bit values.
     hidden: Vec<u8>,
     /// The machine's RDRAM at the latest sync, then the readback.
     scratch: Vec<u8>,
@@ -85,8 +86,10 @@ pub struct Renderer {
     hidden_scratch: Vec<u8>,
     /// The readback with only the two ninth bits of each halfword.
     hidden_masked: Vec<u8>,
-    /// Whether `rdram` and `hidden` match the renderer. Cleared by a reset and
-    /// while an exchange that can fail midway is in progress.
+    /// Whether `rdram` and `hidden` match the renderer, and `scratch` and
+    /// `hidden_scratch` match them outside the pages the machine has not yet
+    /// reported as written. The incremental sync relies on both. Cleared by a
+    /// reset and while an exchange that can fail midway is in progress.
     synced: bool,
     targets: WriteTargets,
     frame: Option<Scanout>,
@@ -284,11 +287,11 @@ impl Renderer {
             self.rdp
                 .read_hidden_rdram(values.start, &mut self.hidden_scratch[values.clone()])
                 .map_err(RenderError::Renderer)?;
-            // A halfword has two ninth bits, so only those are returned. Any
-            // wider value stays in the renderer and its mirror, so the next
-            // sync replaces it with the machine's. This is a safeguard:
-            // paraLLEl-RDP's I4 store writes back the alpha it loaded from
-            // hidden RDRAM, or 0 in COPY mode, so no wider value is expected.
+            // A halfword has two ninth bits, so only those are returned, and
+            // any wider value is replaced in the renderer below. This is a
+            // safeguard: paraLLEl-RDP's I4 store writes back the alpha it
+            // loaded from hidden RDRAM, or 0 in COPY mode, so no wider value
+            // is expected.
             for (masked, &raw) in self.hidden_masked[values.clone()]
                 .iter_mut()
                 .zip(&self.hidden_scratch[values])
@@ -327,7 +330,16 @@ impl Renderer {
         for range in &targets {
             self.rdram[range.clone()].copy_from_slice(&self.scratch[range.clone()]);
             let values = hidden_range(range);
-            self.hidden[values.clone()].copy_from_slice(&self.hidden_scratch[values]);
+            let masked = &self.hidden_masked[values.clone()];
+            if self.hidden_scratch[values.clone()] != *masked {
+                // Completions are not reported as written, so the next sync
+                // would not replace a wider value: replace it now.
+                self.rdp
+                    .write_hidden_rdram(values.start, masked)
+                    .map_err(RenderError::Renderer)?;
+            }
+            self.hidden[values.clone()].copy_from_slice(masked);
+            self.hidden_scratch[values.clone()].copy_from_slice(masked);
         }
         self.synced = true;
         Ok(())

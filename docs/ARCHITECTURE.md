@@ -1938,10 +1938,11 @@ Expansion Pak installation, without hidden RDRAM, and whenever RI's mapping
 is not the identity at this call or the previous one (other chip decoding, or
 a device below stable current, whose reads change over time). RDP completions are not recorded, since their
 host made them. The record is host bookkeeping, not guest state: snapshots and
-digests leave it out, and it never changes guest behavior. Debug builds of the
-session renderer check after each update that the renderer holds exactly the
-machine's RDRAM and hidden RDRAM, so a writer that skips the record fails the
-rendered tests.
+digests leave it out, and it never changes guest behavior. Taking the record
+clears it, so one host owns it. The core writer tests
+(`tests/hidden_rdram_writes.rs`) check each writer's record, and debug builds
+of the session renderer check after each update that the renderer holds
+exactly the machine's RDRAM and hidden RDRAM.
 
 Other RDRAM writes set the ninth bits from the written data, following ares
 `n64/rdram/hidden.hpp`. A transfer whose byte mask covers both bytes of a
@@ -2417,7 +2418,8 @@ that size) but does not receive all of it each time (#428). It keeps a mirror
 of its own RDRAM and hidden RDRAM and sends only the bytes that differ from
 the machine. It compares only the pages the machine reports as written since
 the previous update (`Machine::take_rdram_writes_for_rdp`, described with
-hidden RDRAM above), so an update costs about as much as the guest wrote.
+hidden RDRAM above), so comparing costs about as much as the pages the guest
+wrote.
 After the commands run, it reads back only the images that drawing
 commands can write. These are the bound color image and depth image, from the
 pixel holding their start address down to the scissor's lower bound, wrapping
