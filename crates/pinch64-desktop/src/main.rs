@@ -5,12 +5,13 @@
 //!
 //! The guest machine, guest time and snapshots belong to `pinch64-core`, and
 //! the session around them to `pinch64-host`. This binary owns only the host
-//! side: window and presentation, keyboard input, audio output, host-clock
-//! pacing and state files.
+//! side: window and presentation, keyboard and gamepad input, audio output,
+//! host-clock pacing and state files.
 
 #![forbid(unsafe_code)]
 
 mod cartridge;
+mod gamepad;
 mod input;
 mod script;
 
@@ -202,6 +203,7 @@ fn run(options: &Options) -> Result<(), String> {
             .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
         sound.dump = Some(std::io::BufWriter::new(file));
     }
+    let mut gamepads = open_gamepads(&sdl);
     let mut pump = sdl.event_pump().map_err(|e| e.to_string())?;
     let mut pacer = Pacer::new(host::field_rate());
     let mut slot = None;
@@ -211,6 +213,9 @@ fn run(options: &Options) -> Result<(), String> {
 
     'fields: loop {
         for event in pump.poll_iter() {
+            if let Some(gamepads) = gamepads.as_mut() {
+                gamepads.event(&event);
+            }
             match event {
                 Event::Quit { .. }
                 | Event::KeyDown {
@@ -247,13 +252,17 @@ fn run(options: &Options) -> Result<(), String> {
             save_state(&session, options)?;
             saved = true;
         }
-        let state = match &script {
-            Some(script) => script.state_at(fields),
-            None => {
-                let held = pump.keyboard_state();
-                input::controller(|key| held.is_scancode_pressed(key))
-            }
-        };
+        let held = pump.keyboard_state();
+        let pads = gamepads
+            .as_ref()
+            .map_or([None; gamepad::PORTS], gamepad::Gamepads::states);
+        // The diagnostic program reads port 1 only.
+        let (state, _, _) = gamepad::field_input(
+            script.as_ref().map(|script| script.state_at(fields)),
+            input::controller(|key| held.is_scancode_pressed(key)),
+            pads,
+            true,
+        );
         if replayable {
             recorder.record(fields, state);
         }
@@ -399,6 +408,14 @@ fn load_script(
         ));
     }
     Ok(script)
+}
+
+/// SDL's gamepads, or `None`, reported, when SDL cannot start them.
+fn open_gamepads(sdl: &sdl3::Sdl) -> Option<gamepad::Gamepads> {
+    sdl.gamepad()
+        .inspect_err(|e| eprintln!("no gamepads ({e}); the keyboard still plays controller 1"))
+        .ok()
+        .map(gamepad::Gamepads::new)
 }
 
 /// A reset or state load from the keyboard leaves the recorded timeline: what

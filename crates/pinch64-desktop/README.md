@@ -16,14 +16,14 @@ crate owns only the desktop host side:
 | Concern | Behaviour |
 | --- | --- |
 | Loading | The file is the raw program for the M1 direct test loader: copied to RDRAM `0x1000`, entered at `0xFFFFFFFF_A0001000`. This is a diagnostic, not cartridge boot. |
-| Stepping | Each loop iteration samples input, holds it on controller port 1 and runs the guest to its next field boundary. A guest that stops for any other reason is reported once until a reset or state load resumes it, and the window keeps showing its last image. |
+| Stepping | Each loop iteration samples input, holds it on the controller ports (see Input) and runs the guest to its next field boundary. A guest that stops for any other reason is reported once until a reset or state load resumes it, and the window keeps showing its last image. |
 | Pacing | The host clock: one field per nominal field period (the core's `Machine::m1_nominal_field_rate`). If the host falls more than four fields behind, the schedule restarts instead of running a burst. `--no-pacing` runs as fast as the host allows. Guest time never depends on host time. |
 | Video | The latest scanout, expanded from RGBA5551 to XRGB8888 by bit replication, in a streaming texture with nearest sampling. Logical presentation is 320×240 letterboxed; `--scale` sets the initial window size. |
 | Audio | An SDL audio stream opened when the guest first produces PCM, at the guest rate rounded to whole hertz, signed 16-bit stereo, first halfword first. SDL resamples to the device. A reset or restore clears queued output. An incomplete guest capture is reported once and the captured samples are still played. Without an audio output (no device, SDL's audio cannot start, or a write to the stream fails), this is reported once and the diagnostic continues without sound; `--audio-dump` still works, and its write errors stay fatal. |
-| Input | Keyboard (below), or a per-field script with `--input`. |
+| Input | Keyboard (below) and SDL gamepads, or a per-field script with `--input`. Each gamepad takes the lowest free controller port when SDL reports it and keeps it until it is disconnected; the program's output names the port. The keyboard also plays controller 1, its buttons combined with controller 1's pad and its arrows winning over that pad's stick. A direct-load program reads controller 1 only. In cartridge mode, controllers 2–4 stay empty while an input script, recording or trace runs, because those hold controller 1 only. A pad connected while all four ports are taken is not used until it is reconnected. Pads have no deadzone, as in the libretro core, where the frontend owns it. A pad plugged into ports 2–4 can stop the guest in the narrow case `Machine::set_extra_controller` describes, as in the libretro core. |
 | State | F5 saves `pinch64-host`'s state envelope (the loaded program's SHA-256 and the core snapshot), F7 restores it. It goes to the `--state` file, written through a temporary `.partial` file and a rename so that a failed write keeps the previous state, or to one in-memory slot without it. The temporary file is flushed to disk before the rename (and, on Unix, the rename after it; if only that last step fails, the save is reported as done but not synced), and a symlinked `--state` keeps its link: the file it names is replaced, and the temporary `.partial` file is written next to that file, in its directory. A dangling link is replaced by the new file. State saved from another program, or damaged, is rejected and leaves the running session unchanged. The libretro adapter's serialized state is the same envelope, zero-padded. |
 
-Not provided: gamepads, configurable keys, UI, and audio/video synchronisation
+Not provided: configurable keys or buttons, rumble, UI, and audio/video synchronisation
 beyond host-clock pacing.
 
 ## Keys
@@ -38,6 +38,17 @@ beyond host-clock pacing.
 
 F1 resets (reloads the program into a fresh machine), F5/F7 save/load state,
 and Esc quits.
+
+## Gamepads
+
+SDL's standard gamepad layout, as the libretro core maps a RetroPad:
+
+| Gamepad | Controller | Gamepad | Controller |
+| --- | --- | --- | --- |
+| South (A on Xbox, Cross) | A | Left stick | Stick (the high byte of SDL's value, up is +Y) |
+| West (X on Xbox, Square) | B | Right stick past half | C up / down / left / right |
+| Left trigger past half | Z | Left / right shoulder | L / R |
+| Start | Start | D-pad | D-pad |
 
 ## Automation
 
@@ -181,7 +192,8 @@ Coverage and limits:
 ## Building
 
 `sdl3` builds SDL 3.4.22 from source and links it statically, without the
-subsystems this adapter does not use (gamepads and HIDAPI among them). It needs
+subsystems this adapter does not use (GPU, camera, haptic, power, sensor,
+dialog and tray). It needs
 CMake, a C compiler and the development packages in SDL's
 `docs/README-linux.md`; the Ubuntu 24.04 list `Required` installs is in
 [`ci.yml`](../../.github/workflows/ci.yml). See

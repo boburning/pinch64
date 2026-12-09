@@ -91,8 +91,8 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-headless` | Typed case manifests and results | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_json` | `pinch64-headless` | `pinch64-case`, `pinch64-result` and `pinch64-cartridge-run` JSON | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
-| `sdl3` 0.23.0 (exact) | `pinch64-desktop` | Window, renderer, keyboard and audio stream of the desktop adapter (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
-| `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-desktop` | Feature selection only: leaves unused SDL subsystems out of the native build | `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-hidapi`, `-joystick`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
+| `sdl3` 0.23.0 (exact) | `pinch64-desktop` | Window, renderer, keyboard, gamepads and audio stream of the desktop adapter (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
+| `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-desktop` | Feature selection only: leaves unused SDL subsystems out of the native build | `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
 | `jni` 0.22.4 | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; Cargo also enables it for SDL's `cc` when both crates are in one build, such as `--workspace`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
@@ -112,10 +112,16 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   the SDL 3.4.22 sources vendored in `sdl3-src` with CMake through the `cmake`
   and `cc` crates. The binary links SDL's static library; CMake also produces
   the shared library and the `SDL3_test` archive there, which nothing links.
-  The `sdl3-sys` features above turn off the GPU, camera, joystick, haptic,
-  HIDAPI, power, sensor, dialog and tray subsystems, so their native code and
-  build inputs (such as `libusb`) stay out until a first real use; audio,
-  video and render remain.
+  The `sdl3-sys` features above turn off the GPU, camera, haptic, power,
+  sensor, dialog and tray subsystems, so their native code and build inputs
+  stay out until a first real use; audio, video, render, joystick and HIDAPI
+  remain. Joystick backs the desktop's gamepads. HIDAPI adds SDL's HID drivers
+  for PlayStation, Switch and other pads, and SDL's virtual joystick, which
+  the gamepad tests use, builds only with it. Without `libusb` headers, as in
+  `Required`, SDL builds HIDAPI without libusb support and uses the platform
+  HID interfaces (hidraw through udev on Linux). A build host with `libusb`
+  headers also gets SDL's libusb backend, loaded at run time, not linked;
+  `sdl3-sys` 0.7.4 offers no switch to pin it off.
   `sdl3`'s build script generates Rust metadata from `sdl3-sys` and, on Linux
   and the BSDs, adds `/usr/local/lib` to the link search path. The static
   `SDL3` from the build output is what links, but a host library there remains
@@ -133,10 +139,12 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 - **SDL3 vendored licenses.** SDL is Zlib. With this feature selection, the
   desktop binary links vendored `src/video/yuv2rgb` (BSD-3-Clause). SDL's
   SunPro-derived `src/libm` is compiled into a separate archive but not linked,
-  because SDL uses the C library's maths, and vendored HIDAPI is not built.
-  Check the symbols again when features change. A future binary distribution
-  of the desktop adapter must carry SDL's Zlib and the yuv2rgb BSD-3-Clause
-  notices. No such distribution exists yet.
+  because SDL uses the C library's maths. The binary also links SDL's
+  vendored HIDAPI (`src/hidapi`), which its authors offer under GPL-3.0, a
+  BSD-style license or the original HIDAPI license; Pinch64 uses it under
+  GPL-3.0. Check the symbols again when features change. A future binary
+  distribution of the desktop adapter must carry SDL's Zlib, the yuv2rgb
+  BSD-3-Clause and HIDAPI's notices. No such distribution exists yet.
 - **JNI (Android adapter only).** `jni` brings `jni-sys`, `combine` (with
   `bytes` and `memchr`), `simd_cesu8` (with `simdutf8`), `thiserror`, `log` and
   `cfg-if`, and the proc-macros `jni-macros`, `jni-sys-macros` and

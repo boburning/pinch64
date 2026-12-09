@@ -17,7 +17,8 @@
 //! `pak SHA256` for each that was read (a new all-zero Pak included).
 
 use crate::{
-    Options, Pacer, Reported, Sound, VIEW, input, load_script, script, timeline_left, write_state,
+    Options, Pacer, Reported, Sound, VIEW, gamepad, input, load_script, open_gamepads, script,
+    timeline_left, write_state,
 };
 use pinch64_host::{
     self as host, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession, CartridgeSnapshot,
@@ -218,6 +219,11 @@ pub fn run(options: &Options) -> Result<(), String> {
             .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
         sound.dump = Some(std::io::BufWriter::new(file));
     }
+    let mut gamepads = open_gamepads(&sdl);
+    // Recordings and traces hold port 1 only, so ports 2–4 stay empty while
+    // either runs, and an input script plays port 1 alone.
+    let port_1_only = script.is_some() || options.record.is_some() || trace.is_some();
+    let mut reported_port_1_only = false;
     let mut pump = sdl.event_pump().map_err(|e| e.to_string())?;
     let mut pacer = Pacer::new(60.0);
     let mut slot = None;
@@ -227,6 +233,9 @@ pub fn run(options: &Options) -> Result<(), String> {
 
     'fields: loop {
         for event in pump.poll_iter() {
+            if let Some(gamepads) = gamepads.as_mut() {
+                gamepads.event(&event);
+            }
             match event {
                 Event::Quit { .. }
                 | Event::KeyDown {
@@ -256,18 +265,27 @@ pub fn run(options: &Options) -> Result<(), String> {
             ended = true;
             break;
         }
-        let state = match &script {
-            Some(script) => script.state_at(run),
-            None => {
-                let held = pump.keyboard_state();
-                input::controller(|key| held.is_scancode_pressed(key))
-            }
-        };
+        let pads = gamepads
+            .as_ref()
+            .map_or([None; gamepad::PORTS], gamepad::Gamepads::states);
+        let held = pump.keyboard_state();
+        let keyboard = input::controller(|key| held.is_scancode_pressed(key));
+        let (state, others, emptied) = gamepad::field_input(
+            script.as_ref().map(|script| script.state_at(run)),
+            keyboard,
+            pads,
+            port_1_only,
+        );
+        if emptied && !std::mem::replace(&mut reported_port_1_only, true) {
+            eprintln!(
+                "controllers 2-4 are left empty: input scripts, recordings and traces hold controller 1 only"
+            );
+        }
         if replayable {
             recorder.record(run, state);
         }
         let before = session.machine().observe_cpu().time.retired();
-        let outcome = session.run_field(state);
+        let outcome = session.run_field_with_controllers(state, others);
         let started = matches!(outcome, CartridgeField::Field);
         match outcome {
             CartridgeField::Field => {}
