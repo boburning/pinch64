@@ -1210,18 +1210,18 @@ Byte and halfword loads use the same PI halfword alignment and CPU lane
 selection as ROM loads. EEPROM uses Joybus independently.
 
 The same idle PIO read rule applies when both halfwords of a CPU data
-access are beyond the mounted ROM image in Domain 1, outside the
-IS-Viewer window. This models the image's decoded bytes and unpopulated
+access are beyond the mounted ROM image in Domain 1, outside an
+attached IS-Viewer board's window. This models the image's decoded bytes and unpopulated
 space. A ROM-to-RDRAM DMA starting beyond the complete mounted image
 uses the same unpopulated Domain 1 span and the existing external
-page latch. Its rounded halfword span must stay within one open region
-outside the IS-Viewer window. A transfer starting with ROM data and
+page latch. Its rounded halfword span must stay within one open region,
+which ends at an attached IS-Viewer board's window. A transfer starting with ROM data and
 crossing its decoded end requires separate evidence.
 
 The mounted image keeps its exact size. Pinch64 neither mirrors it nor
 pads it, so no byte past the image is ROM. Those addresses decode as
-unpopulated Domain 1 space, except where another device such as the
-IS-Viewer window answers or stops. Retail carts exist whose ROM is not
+unpopulated Domain 1 space, except where an attached device such as
+the IS-Viewer board answers or stops. Retail carts exist whose ROM is not
 a power of two in size, such as the 12 MiB carts that the
 [dumping guide](https://dumping.guide/carts/nintendo/n64) mentions, so
 rounding an image up would invent data. A trimmed image is mounted as
@@ -1279,7 +1279,10 @@ and the [pinned ares board](https://github.com/ares-emulator/ares/blob/99a40a486
 The model leaves out the ares read-pointer reset at offset `0x04`, which
 ares itself labels a compatibility workaround, and stops a count at the
 window end where ares wraps. Neither choice has hardware evidence. Without the board the
-window keeps its unsupported stop.
+window is unpopulated Domain 1 space, as on a retail cartridge: loads and
+DMA use the open-bus rules above, and stores only drive the PI write latch.
+Retail games probe the window for a development board and must see the
+open bus rather than a stop.
 
 PI_WR_LEN can read one unpopulated window into RDRAM. The initial
 physical address supplies the low halfword for the open bus. The PI
