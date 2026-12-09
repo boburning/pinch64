@@ -2,9 +2,9 @@
 
 use crate::{
     CartridgeImage, GuestTime, PhysicalAddress,
-    cartridge::{LINEAR_SRAM_BYTES, ParallelSave, SRAM_BYTES},
+    cartridge::{CARTRIDGE_ROM_END, LINEAR_SRAM_BYTES, ParallelSave, SRAM_BYTES},
     flash::Flash,
-    is_viewer::IsViewer,
+    is_viewer::{BASE as IS_VIEWER_BASE, IsViewer},
     machine::RDRAM_ROW_BYTES,
     ri::RdramMap,
 };
@@ -223,6 +223,23 @@ impl Pi {
         }
     }
 
+    pub(crate) fn unpopulated_rom_window_end(
+        address: PhysicalAddress,
+        cartridge: &CartridgeImage,
+    ) -> Option<u32> {
+        if !CartridgeImage::in_rom_aperture(address)
+            || IsViewer::contains(address)
+            || cartridge.read_bytes(address, 1).is_some()
+        {
+            return None;
+        }
+        Some(if address.0 < IS_VIEWER_BASE {
+            IS_VIEWER_BASE
+        } else {
+            CARTRIDGE_ROM_END
+        })
+    }
+
     pub(crate) fn dma_idle(&self) -> bool {
         self.pending.is_none()
     }
@@ -390,6 +407,13 @@ impl Pi {
             0x00 => self.dram = word & 0x00ff_fffe,
             0x04 => self.cart = word & !1,
             0x08 | 0x0c => {
+                let open_bus_end = open_bus_end.or_else(|| {
+                    if offset == 0x0c {
+                        Self::unpopulated_rom_window_end(PhysicalAddress(self.cart), cartridge)
+                    } else {
+                        None
+                    }
+                });
                 let length = (word & 0x00ff_ffff) + 1;
                 let buffer = DmaBuffer::plan(length, self.dram, BUFFER_BYTES, true);
                 let kind = match (offset, save) {

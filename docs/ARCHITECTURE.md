@@ -1073,7 +1073,12 @@ selection as ROM loads. EEPROM uses Joybus independently.
 The same idle PIO read rule applies when both halfwords of a CPU data
 access are beyond the mounted ROM image in Domain 1, outside the
 IS-Viewer window. This models the image's decoded bytes and unpopulated
-space. Physical cartridge mirroring remains unqualified. The upper
+space. A ROM-to-RDRAM DMA starting beyond the complete mounted image
+uses the same unpopulated Domain 1 span and the existing external
+page latch. Its rounded halfword span must stay within one open region
+outside the IS-Viewer window. A transfer starting with ROM data and
+crossing its decoded end requires separate evidence. Physical cartridge
+mirroring remains unqualified. The upper
 PI aperture `0x1fd00000–0x7fffffff` also uses the same data-port open
 bus. XKPHYS or a TLB mapping can reach the part above `0x1fffffff`.
 An uncached word LL in this aperture uses the PI word read, then records
@@ -1121,8 +1126,8 @@ These reads use the same nominal write buffers, deadlines and interrupt
 as ROM-to-RDRAM DMA. See the
 [PI open-bus rule](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761#Open_bus_behavior)
 and [pinned ares DMA comparator](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp).
-PI_RD_LEN can likewise transfer from aligned RDRAM to one of these
-unpopulated windows. The transfer advances its nominal PI cursors and
+PI_RD_LEN can likewise transfer from aligned RDRAM to an unpopulated 64DD,
+save or upper PI window. The transfer advances its nominal PI cursors and
 raises the completion IRQ. The external writes have no recipient.
 Physical PI timing remains outside this profile.
 

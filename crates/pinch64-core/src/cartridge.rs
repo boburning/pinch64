@@ -6,6 +6,7 @@ use std::fmt;
 /// Size of the standard physical cartridge ROM aperture, 0x10000000–0x1FBFFFFF.
 pub const CARTRIDGE_ROM_MAX_BYTES: usize = 0x0fc0_0000;
 const CARTRIDGE_ROM_BASE: u32 = 0x1000_0000;
+pub(crate) const CARTRIDGE_ROM_END: u32 = CARTRIDGE_ROM_BASE + CARTRIDGE_ROM_MAX_BYTES as u32;
 const HEADER_AND_IPL3_BYTES: usize = 0x1000;
 pub(crate) const EEPROM_4K_BYTES: usize = 512;
 pub(crate) const EEPROM_16K_BYTES: usize = 2048;
@@ -114,8 +115,7 @@ impl CartridgeImage {
     }
 
     pub(crate) fn in_rom_aperture(address: crate::PhysicalAddress) -> bool {
-        (CARTRIDGE_ROM_BASE..CARTRIDGE_ROM_BASE + CARTRIDGE_ROM_MAX_BYTES as u32)
-            .contains(&address.0)
+        (CARTRIDGE_ROM_BASE..CARTRIDGE_ROM_END).contains(&address.0)
     }
 
     pub(crate) fn read_bytes(

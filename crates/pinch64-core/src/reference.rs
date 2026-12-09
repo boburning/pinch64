@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::cartridge::{CartridgeImage, ParallelSave};
+use crate::cartridge::ParallelSave;
 use crate::cop0::{Cop0, Cop0Move, OperatingMode};
 use crate::cop1::{
     Cop1, Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1TransferKind, Cop1Unary,
@@ -1776,12 +1776,8 @@ impl Machine {
         if existing_window.is_none()
             && !Pi::upper_cartridge_pio_word(physical)
             && !self.cartridge.as_ref().is_some_and(|rom| {
-                let second = PhysicalAddress(physical.0.wrapping_add(2));
-                CartridgeImage::in_rom_aperture(physical)
-                    && CartridgeImage::in_rom_aperture(second)
-                    && !crate::is_viewer::IsViewer::contains(physical)
-                    && !crate::is_viewer::IsViewer::contains(second)
-                    && rom.read_bytes(physical, 1).is_none()
+                Pi::unpopulated_rom_window_end(physical, rom)
+                    .is_some_and(|end| physical.0 <= end - 4)
             })
         {
             return None;
