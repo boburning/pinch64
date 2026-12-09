@@ -498,8 +498,7 @@ mod tests {
         let encoded = |ai: &Ai| {
             let mut bytes = Vec::new();
             ai.encode_cartridge(&mut bytes);
-            ai.encode_output(&mut bytes);
-            bytes
+            (bytes, ai.output.clone())
         };
         // About 19 CPU ticks per sample at 10 clocks per sample.
         assert!(ai.write(0x10, 9, 0, layout));
