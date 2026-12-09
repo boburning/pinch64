@@ -3240,8 +3240,8 @@ Keep user snapshots and their undo/history, automatic recovery, ordinary
 saves, preferences and caches independently identifiable with retention
 appropriate to their owner. Apply frontend-owned persistence rules.
 
-Use existing owners for optional firmware, local speech models, texture and
-shader resources, and generated renderer or execution caches. On acquisition
+Use existing owners for optional firmware, artwork, local speech models, texture
+and shader resources, and generated renderer or execution caches. On acquisition
 show the source, size and purpose and obtain the applicable permission or
 consent. Validate identity, format, integrity and provenance before use, and
 qualify license, distribution and update authority for that channel. Use
@@ -3283,6 +3283,21 @@ where promised. Concurrent or externally changed opaque saves require explicit
 conflict handling that preserves versions. Local writer coordination and
 generation checks have a filesystem-specific scope and do not establish
 distributed locking. Disclose the scope on removable or synchronized roots.
+
+Optional library artwork follows the [M6-19 production plan](ARTWORK.md).
+Game/release groupings and provider mappings are host metadata linked to the
+existing exact-content resolver. Keep display names and provider hash conventions
+separate from normalized content identity. An artwork match, refresh or user
+correction cannot select saves, alter compatibility/hardware decisions or gate
+launch. Unknown content remains eligible for local artwork and ordinary Open.
+
+Shared Rust application services own matching, background acquisition, cache
+policy and durable overrides; QML receives local references and availability.
+Preserve user selections across provider/catalog updates and keep local originals
+and protected selections outside evictable caches. Downloads and data updates
+use bounded, validated staging and retain usable permitted local results on
+failure. Providers, credentials and art networking stay out of the guest machine
+and ordinary launch prerequisites. Libretro retains frontend artwork ownership.
 
 Separate durable saves, settings and optional user history from checkpoints and
 rebuildable caches. A bundled/portable install or alternative data directory

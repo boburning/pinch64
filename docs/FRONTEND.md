@@ -88,6 +88,22 @@ Build the initial UI around available behavior, with unavailable features
 explicit. A representative renderer fixture can qualify an integration without
 pretending a retail workload, save-state path or release has qualified.
 
+## Optional library artwork
+
+[M6-19 / #419](https://github.com/boburning/pinch64/issues/419) owns the
+[production artwork stages](ARTWORK.md). Shared Rust application services
+resolve source/match, acquire in the background and manage cache/overrides;
+QML displays local image references and their actual availability. Keep entries
+and launch usable before artwork arrives. Use stable missing-art presentation,
+offline cached images and accessible local selection/correction, with explicit
+user choices preserved through refresh.
+
+Original box art, custom covers, heroes, logos, gameplay screenshots and title
+screens have different roles. Present the selected region/source where useful
+and preserve meaningful composition and readable titles. Provider authentication,
+search and naming conventions stay out of QML. This optional feature does not
+expand M4-09's initial journey or require an artwork service in headless/libretro.
+
 ## Enhancement controls
 
 Use the [enhancement delivery map](ENHANCEMENTS.md#delivery-map) and the shared
