@@ -16,7 +16,7 @@ const RDRAM_BEAT_BYTES: usize = 8;
 const CONFIGURE_JOYBUS: u8 = 1;
 const TERMINATE_BOOT: u8 = 8;
 
-/// Joybus button bits and the two signed analog axes of controller port 1.
+/// Joybus button bits and the two signed analog axes of a standard controller.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ControllerState {
     pub buttons: u16,
@@ -38,12 +38,24 @@ enum Joybus {
     Cartridge(Box<CartridgeJoybus>),
 }
 
+/// A standard controller without a pak in port 2, 3 or 4.
+#[derive(Clone, Copy, Default)]
+struct Controller {
+    input: ControllerState,
+    origin: [i8; 2],
+    address_error: bool,
+}
+
 #[derive(Clone, Default)]
 struct CartridgeJoybus {
     eeprom: Option<Eeprom>,
     controller_pak: Option<ControllerPak>,
     controller_address_error: bool,
     controller_origin: [i8; 2],
+    // Ports 2–4. Port 1 always has a controller.
+    controllers: [Option<Controller>; joybus::PORTS - 1],
+    // The last configure no longer parsed when it committed.
+    configure_refused: bool,
     written_words: u16,
     layout: Option<joybus::PacketLayout>,
     word_write: Option<WordWrite>,
@@ -52,7 +64,8 @@ struct CartridgeJoybus {
 
 impl CartridgeJoybus {
     fn packet_layout(&self, frame: &[u8; PIF_BYTES]) -> Option<joybus::PacketLayout> {
-        joybus::packets(frame, self.eeprom.is_some())
+        let [second, third, fourth] = self.controllers.each_ref().map(Option::is_some);
+        joybus::packets(frame, [true, second, third, fourth], self.eeprom.is_some())
     }
 
     fn supports_control(&self, command: u8) -> bool {
@@ -66,6 +79,9 @@ impl CartridgeJoybus {
         let command = frame[PIF_BYTES - 1];
         if command & CONFIGURE_JOYBUS != 0 {
             self.layout = self.packet_layout(frame);
+            // The write's issue parsed these bytes. Only a controller
+            // connected while it was in flight can make them unsupported.
+            self.configure_refused = self.layout.is_none();
         }
         frame[PIF_BYTES - 1] = self.completed_command(command);
         if command & TERMINATE_BOOT != 0 {
@@ -79,6 +95,39 @@ impl CartridgeJoybus {
         } else {
             command & !CONFIGURE_JOYBUS
         }
+    }
+}
+
+/// One connected controller port during a Joybus exchange.
+struct Port<'a> {
+    input: ControllerState,
+    origin: &'a mut [i8; 2],
+    address_error: &'a mut bool,
+    pak: Option<&'a mut ControllerPak>,
+}
+
+impl Port<'_> {
+    /// Run a parsed controller packet with the qualified poll reply.
+    /// Return whether it sampled the held input.
+    fn exchange(self, packet: &mut [u8], reply: &[u8; 4]) -> bool {
+        match packet[2] {
+            1 => {
+                let reply_bytes = packet.len() - 3;
+                packet[3..].copy_from_slice(&reply[..reply_bytes]);
+                *self.address_error = false;
+                return true;
+            }
+            2 | 3 => *self.address_error = ControllerPak::exchange(self.pak, packet),
+            command => {
+                if command == joybus::RESET_INFO {
+                    *self.origin = [self.input.x, self.input.y];
+                }
+                let status = self.pak.map_or(2, ControllerPak::status);
+                let address_error = std::mem::take(self.address_error);
+                packet[3..].copy_from_slice(&[0x05, 0x00, status | (u8::from(address_error) << 2)]);
+            }
+        }
+        false
     }
 }
 
@@ -150,6 +199,35 @@ impl Si {
             unreachable!("Rumble Pak is attached only to cartridge SI")
         };
         cartridge.controller_pak = Some(ControllerPak::rumble());
+    }
+
+    /// Connect, update or disconnect the controller in port 2, 3 or 4
+    /// (`port` 1–3). A newly connected controller starts with a centered
+    /// origin and no address error.
+    pub(crate) fn set_extra_controller(
+        &mut self,
+        port: usize,
+        input: Option<ControllerState>,
+    ) -> bool {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            return false;
+        };
+        let Some(slot) = port
+            .checked_sub(1)
+            .and_then(|index| cartridge.controllers.get_mut(index))
+        else {
+            return false;
+        };
+        match (slot.as_mut(), input) {
+            (Some(controller), Some(input)) => controller.input = input,
+            (_, input) => {
+                *slot = input.map(|input| Controller {
+                    input,
+                    ..Controller::default()
+                });
+            }
+        }
+        true
     }
 
     pub(crate) fn rumble_motor(&self) -> Option<bool> {
@@ -229,6 +307,19 @@ impl Si {
             .filter(|pak| pak.motor().is_some())
         {
             pak.encode(output);
+        }
+        for (port, controller) in cartridge.controllers.iter().enumerate() {
+            let Some(controller) = controller else {
+                continue;
+            };
+            output.extend(b"JPRT\0");
+            output.push(port as u8 + 1);
+            output.extend(controller.input.reply());
+            output.extend(controller.origin.map(|axis| axis as u8));
+            output.push(u8::from(controller.address_error));
+        }
+        if cartridge.configure_refused {
+            output.extend(b"JCFR\0");
         }
     }
 
@@ -478,6 +569,9 @@ impl Si {
             return true;
         };
 
+        if cartridge.configure_refused {
+            return false;
+        }
         let Some(layout) = &cartridge.layout else {
             return cartridge.written_words == u16::MAX;
         };
@@ -487,23 +581,33 @@ impl Si {
         if cartridge.packet_layout(frame).as_ref() != Some(layout) {
             return false;
         }
-        let mut controller_reply = self.controller.reply();
-        if let joybus::Channel::Packet(window) = &layout[0]
-            && frame[window.start] & joybus::TX_SKIP == 0
-            && frame[window.start + 2] == 1
-        {
-            // An out-of-range axis is unqualified. Check only requested
-            // bytes and stop before this frame executes any other channel.
-            let reply_len = window.len() - 3;
-            for (sample, origin) in controller_reply[2..]
-                .iter_mut()
-                .zip(cartridge.controller_origin)
-                .take(reply_len.saturating_sub(2))
+        // An out-of-range axis is unqualified. Check only requested bytes,
+        // in every polled port, and stop before this frame executes any channel.
+        let mut replies = [[0; 4]; joybus::PORTS];
+        for (port, reply) in replies.iter_mut().enumerate() {
+            let (input, origin) = match port {
+                0 => (self.controller, cartridge.controller_origin),
+                _ => match &cartridge.controllers[port - 1] {
+                    Some(controller) => (controller.input, controller.origin),
+                    None => continue,
+                },
+            };
+            *reply = input.reply();
+            if let joybus::Channel::Packet(window) = &layout[port]
+                && frame[window.start] & joybus::TX_SKIP == 0
+                && frame[window.start + 2] == 1
             {
-                let Some(displacement) = (*sample as i8).checked_sub(origin) else {
-                    return false;
-                };
-                *sample = displacement as u8;
+                let reply_len = window.len() - 3;
+                for (sample, origin) in reply[2..]
+                    .iter_mut()
+                    .zip(origin)
+                    .take(reply_len.saturating_sub(2))
+                {
+                    let Some(displacement) = (*sample as i8).checked_sub(origin) else {
+                        return false;
+                    };
+                    *sample = displacement as u8;
+                }
             }
         }
         // Refusals come before any device effect: the axis check above, then
@@ -520,30 +624,31 @@ impl Si {
             }
             packet[1] &= 0x3f;
             match channel {
-                0 if packet[2] == 1 => {
-                    let reply_bytes = packet.len() - 3;
-                    packet[3..].copy_from_slice(&controller_reply[..reply_bytes]);
-                    cartridge.controller_address_error = false;
-                    self.sampled_at = Some(time);
-                }
-                0 if matches!(packet[2], 2 | 3) => {
-                    cartridge.controller_address_error =
-                        ControllerPak::exchange(cartridge.controller_pak.as_mut(), packet);
-                }
                 0 => {
-                    if packet[2] == joybus::RESET_INFO {
-                        cartridge.controller_origin = [self.controller.x, self.controller.y];
+                    let port = Port {
+                        input: self.controller,
+                        origin: &mut cartridge.controller_origin,
+                        address_error: &mut cartridge.controller_address_error,
+                        pak: cartridge.controller_pak.as_mut(),
+                    };
+                    if port.exchange(packet, &replies[0]) {
+                        self.sampled_at = Some(time);
                     }
-                    let status = cartridge
-                        .controller_pak
-                        .as_mut()
-                        .map_or(2, ControllerPak::status);
-                    let address_error = std::mem::take(&mut cartridge.controller_address_error);
-                    packet[3..].copy_from_slice(&[
-                        0x05,
-                        0x00,
-                        status | (u8::from(address_error) << 2),
-                    ]);
+                }
+                1..joybus::PORTS => {
+                    let Some(controller) = &mut cartridge.controllers[channel - 1] else {
+                        packet[1] |= 0x80;
+                        continue;
+                    };
+                    let port = Port {
+                        input: controller.input,
+                        origin: &mut controller.origin,
+                        address_error: &mut controller.address_error,
+                        pak: None,
+                    };
+                    if port.exchange(packet, &replies[channel]) {
+                        self.sampled_at = Some(time);
+                    }
                 }
                 joybus::EEPROM_CHANNEL => {
                     if let Some(eeprom) = &mut cartridge.eeprom {
