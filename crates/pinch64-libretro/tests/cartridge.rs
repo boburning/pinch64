@@ -1245,6 +1245,7 @@ fn rumbler_2() -> Vec<u8> {
             rumble: true,
             ports: false,
             audio: false,
+            replay: false,
         },
         1,
     )
@@ -1306,6 +1307,7 @@ fn pak_counter_2() -> Vec<u8> {
             rumble: false,
             ports: false,
             audio: false,
+            replay: false,
         },
         1,
     )
@@ -1375,6 +1377,7 @@ fn rumble_paks_in_controllers_3_and_4_vibrate_their_own_ports() {
                 rumble: true,
                 ports: false,
                 audio: false,
+                replay: false,
             },
             port,
         );
@@ -1403,6 +1406,7 @@ fn controller_pak_regions_3_and_4_belong_to_controllers_3_and_4() {
                 rumble: false,
                 ports: false,
                 audio: false,
+                replay: false,
             },
             port,
         );
@@ -1429,6 +1433,7 @@ fn a_halted_guest_does_not_keep_controller_2_vibrating() {
                 rumble: true,
                 ports: false,
                 audio: false,
+                replay: false,
             },
             1,
         ),
