@@ -687,11 +687,12 @@ standalone subset Pinch64 compiles.
   `fetch_texel_entlut_quadro_nearest`. Coverage bits, filtering, 4-bit I and
   IA, 16-bit IA and CI, and TLUT lookups of I and IA textures are not
   asserted.
-- *Not yet covered.* Other texel sizes, 2-cycle texturing, 1-cycle filtering,
-  texture shift, mask, clamp and mirror, blends other than fog-alpha forced
-  blends, triangle edges, perspective, coverage, stored Z values, hidden-RDRAM
-  contents, VI filters, interlace, upscaling and per-scanline registers. Load Block has one fixture:
-  a 16-bit load with `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
+- *Not yet covered.* YUV, RGBA 32-bit and the other texel sizes, 2-cycle
+  texturing, 1-cycle filtering, texture shift, mask, clamp and mirror, blends
+  other than fog-alpha forced blends, triangle edges, perspective, coverage,
+  stored Z values, hidden-RDRAM contents, VI filters, interlace, upscaling and
+  per-scanline registers. Load Block has one fixture: a 16-bit load with `dxt`
+  0 copies 4 KiB unchanged (`texture.rs`).
 
 ## Planned adoption
 

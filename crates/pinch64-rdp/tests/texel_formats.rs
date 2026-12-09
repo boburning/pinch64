@@ -19,19 +19,21 @@
 //!   Modes bits 47:46 (`SOM_TLUT_RGBA16` 2, `SOM_TLUT_IA16` 3) and lines
 //!   588–590 the RGB texture filter bits 43 and 42; `rdpq.h` line 629
 //!   (`rdpq_load_tlut_raw`) encodes Load TLUT's s range as the first and last
-//!   palette entry, both inclusive, times 4; `src/rdpq/rdpq_tex.c` puts
-//!   palettes at TMEM byte 0x800 (line 33, `TMEM_PALETTE_ADDR`), 16 entries per
-//!   palette number, through a 4-bit tile (line 711, `FMT_I4`), and loads
+//!   palette entry, both inclusive, times 4, and lines 602–606 split the
+//!   palette into 16 palettes of 16 entries for CI4; `src/rdpq/rdpq_tex.c`
+//!   loads palettes at TMEM byte 0x800 (line 33, `TMEM_PALETTE_ADDR`) through
+//!   a 4-bit tile (line 711, `FMT_I4`), and loads
 //!   4-bit textures through an 8-bit I tile at half the width
 //!   (`texload_tile_4bpp`, lines 273–290). The palette load here uses the same
 //!   4-bit tile: with a 16-bit one, paraLLEl-RDP's lookups read zero. Which
 //!   load-tile sizes hardware accepts for Load TLUT is not asserted.
 //! - angrylion-rdp-plus `9c8b9ed3e7d7f00dff8bc872ccdd3fba1a3673fc` (MIT),
 //!   `src/core/n64video/rdp/tmem.c`: `fetch_texel` gives a CI4 texel as
-//!   `palette << 4 | index`, the high nibble first (lines 260–273), IA8 as
+//!   `palette << 4 | index`, the high nibble first (lines 260–273; the TLUT
+//!   path below computes the same index in its case 0), IA8 as
 //!   intensity `i << 4 | i` from the high nibble and alpha from the low one
 //!   (lines 323–337) and I8 as the byte in every channel (lines 384–395);
-//!   `fetch_texel_entlut_quadro_nearest` (lines 1678–1830) looks the index up
+//!   `fetch_texel_entlut_quadro_nearest` (lines 1678–1863) looks the index up
 //!   in the palette at TMEM byte 0x800, reading an RGBA 5/5/5/1 entry with TLUT
 //!   type 0 and an IA 8/8 entry (intensity in the high byte) with type 1. A CI8
 //!   index ignores the palette number.
@@ -41,7 +43,7 @@
 //! becomes `i >> 3`. Bit 0 of each framebuffer pixel holds coverage, not the
 //! texel's alpha, so it is not compared inside the rectangle. Filtering,
 //! 4-bit I and IA, 16-bit IA and CI textures, TLUT lookups of I and IA
-//! textures and palette entries past the 256th are not covered.
+//! textures and palette loads that start past entry 0 are not covered.
 
 mod common;
 
@@ -69,12 +71,13 @@ const TLUT_IA16: u32 = 1 << 15 | 1 << 14;
 
 /// A distinct RGBA 5/5/5/1 palette entry for every index: red is the index's
 /// low five bits and green its high five, so no two entries share a color.
+/// The alpha bit stays clear: framebuffer bit 0 holds coverage instead.
 fn palette_entry(index: u32) -> u16 {
     rgb5(
         (index & 31) as u16,
         (index >> 3) as u16,
         (31 - (index & 31)) as u16,
-    ) | (index & 1) as u16
+    )
 }
 
 /// Writes all 256 palette entries and loads them into TMEM's upper half.
