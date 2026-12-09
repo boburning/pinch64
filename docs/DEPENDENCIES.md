@@ -645,34 +645,33 @@ standalone subset Pinch64 compiles.
   and blue, equal in both, must stay put. Equal depths,
   coverage bits and stored Z values are not asserted.
 - *Triangles* (`triangle.rs`). Fill Triangle (0x08) in 1-cycle mode with a
-  primitive-color combiner: left-major and right-major triangles with
-  vertical major edges, one with three slanted edges, and one with a flat
-  bottom. Expectations come from the vertices alone; only pixels at least one
-  pixel clear of every edge are asserted, inside and outside, because edge
-  pixels depend on subpixel coverage. Shade Triangle (0x0C) with a SHADE
-  combiner follows a shade plane given at the top vertex, with a vertical and
-  a slanted major edge, so DxDe is checked. Each channel may differ from the
-  plane at the pixel center by one pixel's change in X and Y plus one, since
-  the sampling point is undocumented; within that slack the DxDy words are
-  not checked. Fill Triangle with Z (0x09) draws a constant-depth red
-  triangle, then a green one whose depth plane crosses it, with pixel-Z
-  compare and update: green must win where its plane at the pixel center is
-  clearly nearer (`PixZ < MemZ`), red must stay where it is clearly farther,
-  and pixels whose plane lies within twice its change over one pixel in X
-  and one scanline in Y of red's depth are skipped. A slanted major edge
-  checks DzDe. Stored Z values and their compression, dz, the DzDy words,
-  edge inclusion, coverage values and shade alpha are not asserted. Texture
-  Triangle (0x0A) samples an 8x8 RGBA 16-bit texture with a TEXEL0 combiner, RGB filtering, point sampling and no
-  perspective, with S and T as 10.5 texels (libdragon scales by 32). Each
-  texel covers 8x8 pixels (a parallelogram of that area in the slanted
-  fixture); only pixels whose neighborhood, half a pixel
-  beyond them on every side, selects one texel are asserted, because the
-  sampling point is undocumented. A slanted major edge with S changing in Y
-  checks DsDe. Only texels with S and T from 1 to 3 are reached, so each
-  read stays in a row's first TMEM word and the tile line is not
-  discriminated here (`texture.rs` covers Load Tile rows). Perspective, W,
-  the DsDy and DtDy words, shifts of up to one pixel, filtering, wrapping,
-  clamping and mirroring are not asserted.
+  primitive-color combiner: left-major and right-major triangles with vertical
+  major edges, one with three slanted edges, and one with a flat bottom.
+  Expectations come from the vertices alone; only pixels at least one pixel
+  clear of every edge are asserted, inside and outside, because edge pixels
+  depend on subpixel coverage. Shade Triangle (0x0C) with a SHADE combiner
+  follows a shade plane given at the top vertex, with a vertical and a slanted
+  major edge, so DxDe is checked. Each channel may differ from the plane at the
+  pixel center by one pixel's change in X and Y plus one, since the sampling
+  point is undocumented; within that slack the DxDy words are not checked. Fill
+  Triangle with Z (0x09) draws a constant-depth red triangle, then a green one
+  whose depth plane crosses it, with pixel-Z compare and update: green must win
+  where its plane at the pixel center is clearly nearer (`PixZ < MemZ`), red
+  must stay where it is clearly farther, and pixels whose plane lies within
+  twice its change over one pixel in X and one scanline in Y of red's depth are
+  skipped. A slanted major edge checks DzDe. Stored Z values and their
+  compression, dz, the DzDy words, edge inclusion, coverage values and shade
+  alpha are not asserted. Texture Triangle (0x0A) samples an 8x8 RGBA 16-bit
+  texture with a TEXEL0 combiner, RGB filtering, point sampling and no
+  perspective, with S and T as 10.5 texels (libdragon scales by 32). Each texel
+  covers 8x8 pixels (a parallelogram of that area in the slanted fixture); only
+  pixels whose neighborhood, half a pixel beyond them on every side, selects one
+  texel are asserted, because the sampling point is undocumented. A slanted
+  major edge with S changing in Y checks DsDe. Only texels with S and T from 1
+  to 3 are reached, so each read stays in a row's first TMEM word and the tile
+  line is not discriminated here (`texture.rs` covers Load Tile rows).
+  Perspective, W, the DsDy and DtDy words, shifts of up to one pixel, filtering,
+  wrapping, clamping and mirroring are not asserted.
 - *Not yet covered.* Load TLUT, other texel formats and sizes, 2-cycle
   texturing, 1-cycle filtering, texture shift, palette, mask, clamp and
   mirror, blends other than fog-alpha forced blends, triangle edges,
