@@ -5,8 +5,8 @@
 //! [`Rdp`] owns a Vulkan device, the pinned paraLLEl-RDP `CommandProcessor` and the
 //! RDRAM allocation that the renderer imports or mirrors. Host access to RDRAM
 //! first retires all submitted work, so a borrow can never overlap a GPU or
-//! coherency-thread write. The canonical machine does not yet route its RDRAM
-//! or DP command registers here; see `docs/DEPENDENCIES.md`.
+//! coherency-thread write. The `pinch64-host` renderer connects canonical-machine
+//! RDRAM and DP submissions to this boundary; see `docs/DEPENDENCIES.md`.
 
 use std::{
     alloc::{Layout, alloc_zeroed, dealloc},

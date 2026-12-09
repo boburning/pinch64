@@ -308,6 +308,29 @@ renderer checkpoints. Broader platform, physical-device and sustained checks
 retain their existing cadence and acceptance owners. No universal PR matrix
 or new mandatory service follows from this roadmap.
 
+## Timing-model qualification
+
+M2-04 owns the accuracy of the guest clock and device schedule. A deterministic
+retirement coordinate and matching reference/IR results do not establish N64
+cycle timing. Keep retired work, modeled elapsed guest time and host elapsed
+time distinguishable in observations and performance claims. State their units
+and the timing model used; do not freeze a diagnostic one-retirement-per-tick
+assumption into a durable host or native-code contract as hardware truth.
+
+For the claimed workloads, use independently derived or hardware-backed cases
+for relevant Count/Compare, VI region/cadence, AI production and DMA/interrupt
+ordering. Refine costs, stalls or contention when evidence requires them rather
+than imposing a universal cycle simulator. Across a refinement, preserve precise
+next-event exits, unfinished transfers and restored continuation on the covered
+reference/IR/native paths. Retain the declared semantics of historical diagnostic
+fixtures and identify the scope of newer evidence.
+
+M3-02 can start a bounded real-native experiment on qualified semantics while
+these checks advance. Host pacing in M4-04 consumes the declared guest-time
+contract; faster host execution or a chosen presentation rate cannot qualify
+1× guest speed or repair incorrect guest timing. Final release claims still
+require the applicable timing and host evidence.
+
 ## Cold cartridge boot diagnostic
 
 Run the repository's redistributable libdragon IPL3 through the reference core
@@ -563,6 +586,17 @@ prints its summary. The tracked `baseline.json` lists every test as `pass`,
 come from the ROM, not from Pinch64. The walk needs the ROM's own toolchain
 and a Vulkan device, so CI does not run it. A PR that changes a listed result
 refreshes the file and explains the change.
+
+M5-01 and M2-07 own the runner reliability follow-up identified in the
+[December 9 audit](audits/2026-12-09-roadmap.md#qualification-and-agent-workflow).
+Bound build and emulator subprocesses with explicit host deadlines and owned
+process cleanup; reject a repeated blocking test when the skip set made no
+progress. Retain the last useful output and distinguish host timeout, harness
+failure and guest-budget exhaustion. Recurring reports should identify the tested
+Pinch64 source/binary, fixture/patch/skip inputs and actual host/backend/device
+scope in the existing evidence record. A historical baseline must retain its
+original identity. These are pending acceptance requirements, not a claim that
+the current walker implements them or a new per-PR conformance job.
 
 ## Decompilation-assisted diagnostics
 
