@@ -3,12 +3,15 @@
 mod cic;
 mod controller_pak;
 mod eeprom;
+mod game_boy;
 mod joybus;
+mod transfer_pak;
 
 use crate::{GuestTime, PhysicalAddress, ri::RdramMap};
 pub use controller_pak::CONTROLLER_PAK_BYTES;
 use controller_pak::ControllerPak;
 use eeprom::Eeprom;
+pub use game_boy::{GameBoyCartridge, GameBoyCartridgeError, GameBoyMapper};
 
 const PIF_ROM_ADDRESS: u32 = 0x1fc0_0000;
 const PIF_RAM_ADDRESS: u32 = PIF_ROM_ADDRESS + crate::machine::PIF_ROM_BYTES as u32;
@@ -47,6 +50,8 @@ pub enum Accessory {
     ControllerPak(Box<[u8; CONTROLLER_PAK_BYTES]>),
     /// A Rumble Pak, its motor stopped.
     RumblePak,
+    /// A Transfer Pak, unpowered, with this Game Boy cartridge or none.
+    TransferPak(Option<GameBoyCartridge>),
 }
 
 /// A standard controller in port 2, 3 or 4.
@@ -289,6 +294,7 @@ impl Si {
         *slot = accessory.map(|accessory| match accessory {
             Accessory::ControllerPak(contents) => ControllerPak::new(contents),
             Accessory::RumblePak => ControllerPak::rumble(),
+            Accessory::TransferPak(cartridge) => ControllerPak::transfer(cartridge),
         });
         true
     }
@@ -298,6 +304,13 @@ impl Si {
             return None;
         };
         cartridge.paks.get(port.checked_sub(1)?)?.as_ref()
+    }
+
+    /// Whether port 2, 3 or 4 (`port` 1–3) holds a Transfer Pak, and its
+    /// Game Boy cartridge if it has one.
+    pub(crate) fn extra_transfer_pak(&self, port: usize) -> Option<Option<&GameBoyCartridge>> {
+        let pak = self.extra_pak(port)?;
+        pak.is_transfer_pak().then(|| pak.game_boy_cartridge())
     }
 
     pub(crate) fn extra_rumble_motor(&self, port: usize) -> Option<bool> {
@@ -373,7 +386,7 @@ impl Si {
         let memory = cartridge
             .controller_pak
             .as_ref()
-            .filter(|pak| pak.motor().is_none());
+            .filter(|pak| pak.contents().is_some());
         output.push(u8::from(memory.is_some()));
         if let Some(pak) = memory {
             pak.encode(output);
@@ -385,7 +398,7 @@ impl Si {
         if let Some(pak) = cartridge
             .controller_pak
             .as_ref()
-            .filter(|pak| pak.motor().is_some())
+            .filter(|pak| pak.contents().is_none())
         {
             pak.encode(output);
         }
