@@ -53,7 +53,7 @@ Requirements: the nemu64-test toolchain (the nightly pinned in its
 `rust-toolchain.toml`, with `rust-src`), and `nust64` 0.4.1 on `PATH`
 (`cargo +stable install nust64 --version 0.4.1 --locked`). You also need a
 Vulkan device; lavapipe works. Each round takes about 30 seconds on a cloud
-container. The walk on e83988d took 10 rounds.
+container. The walk on 40f1411 took 4 rounds.
 
 ```sh
 git clone https://github.com/thelemmy/nemu64-test /tmp/nemu64-test
@@ -79,17 +79,16 @@ the next refresh.
 
 ## Current result
 
-The walk ran on the SI code commit `e673f48e27f3b8f0f191cf28be85a930f6ca9100` from #385, built on `main` `e83988d`.
+The walk ran on the #387 change at `40f1411`, which merges `main` `a066c80` (after #385).
 
-- 1,035 tests pass, none fail, and 5 are blocked. That is 1,040 entries, in which seven names appear twice.
-- The ROM reports `Failed 0 of 4631 tests`. Every test that runs passes, so the gaps are all in the blocked list.
+- 1,037 tests pass, none fail, and 3 are blocked. That is 1,040 entries, in which seven names appear twice.
+- The ROM reports `Failed 0 of 4634 tests`. Every test that runs passes, so the gaps are all in the blocked list.
 
 The blocked tests, grouped by the stop:
 
 | Stop | Tests | Issue |
 | --- | --- | --- |
 | Not-taken conditional branch in a J delay slot | `BEQ: Within delay slot of J, but not taken`, `BGEZAL: Within delay slot of J, but not taken` | #391 |
-| RDRAM register aperture loads at 0x03F00000 | `rdram-regs: Read 0x00`, `Read more` | #387 |
 | XKPHYS load at the top of the 32-bit physical range (0x900000007FFFFFF8) | `Loads from 64 bit address (0x90xxxxxx_xxxxxxxx) (limits)` | #389 |
 
 `baseline.json` gives each stop's exact detail and PC.

@@ -21,7 +21,7 @@
   "json",
   "--render"
  ],
- "summary": "Finished in 3.38s. Base: Failed 0 of 4631 tests (100% success rate)",
+ "summary": "Finished in 3.38s. Base: Failed 0 of 4634 tests (100% success rate)",
  "tests": [
   {
    "name": "StartupTest",
@@ -2894,13 +2894,11 @@
   },
   {
    "name": "rdram-regs: Read 0x00",
-   "status": "blocked",
-   "stop": "unsupported_address: Load at 0xFFFFFFFF83F00000 (PC 0xFFFFFFFF80107684)"
+   "status": "pass"
   },
   {
    "name": "rdram-regs: Read more",
-   "status": "blocked",
-   "stop": "unsupported_address: Load at 0xFFFFFFFFA3F00008 (PC 0xFFFFFFFF80115A30)"
+   "status": "pass"
   },
   {
    "name": "RSP PC REG",
