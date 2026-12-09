@@ -166,6 +166,35 @@ fn the_rsp_submits_an_xbus_list_through_its_dpc_registers() {
 }
 
 #[test]
+fn the_rsp_reads_status_while_freeze_holds_an_xbus_command() {
+    // Retail microcode polls $c11 here. FREEZE holds one unfetched command,
+    // and STATUS reports the started transfer (nemu64-test
+    // StatusFlagsDuringRun) with FREEZE and XBUS set and no DMA activity
+    // (pinned ares RDP). CURRENT stays unqualified and is not read.
+    let mut code = store_commands(0x100, &[SET_FILL_COLOR]);
+    code.extend(set(11, 1 << 1 | 1 << 3)); // SET_XBUS, SET_FREEZE
+    code.extend(set(8, 0x100));
+    code.extend(set(9, 0x108));
+    code.extend([
+        mfc0(4, 11), // STATUS
+        0xac04_0000, // sw r4, 0(zero)
+        0x0000_000d, // break
+    ]);
+    let mut machine = load(&code);
+    assert_eq!(
+        machine.run_rsp(1_000),
+        Some(RspRunReport {
+            exit: RspExit::Break,
+            retired: code.len() as u64,
+        })
+    );
+    assert!(machine.take_rdp_commands().unwrap().commands.is_empty());
+    assert_eq!(run_cpu(&mut machine, DONE).exit, ExecutionExit::ReachedPc);
+    // XBUS | FREEZE | START_GCLK | PIPE_BUSY | CBUF_READY
+    assert_eq!(machine.observe_cpu().register(4), Some(0xab));
+}
+
+#[test]
 fn unsupported_rsp_dpc_moves_stop_before_effects() {
     let cases = [
         // RSP reads of the three activity counters remain uncovered.

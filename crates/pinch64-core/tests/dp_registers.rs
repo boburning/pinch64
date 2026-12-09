@@ -305,10 +305,10 @@ fn freeze_defers_the_fetch_of_a_transfer_that_end_still_starts() {
 }
 
 #[test]
-fn current_and_status_reads_stop_while_freeze_holds_unfetched_commands() {
+fn current_reads_stop_while_freeze_holds_unfetched_commands() {
     // Hardware may fetch ahead of a frozen RDP (nemu64-test's FREEZE TODO), so
-    // CURRENT and the buffer and busy bits are not qualified there.
-    for offset in [0x08, 0x0c, 0x28, 0x2c] {
+    // CURRENT is not qualified there.
+    for offset in [0x08, 0x28] {
         let mut p = Program::new();
         p.commands(T0, 0x3000, &[SET_FILL_COLOR, SYNC_FULL]);
         p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
@@ -330,6 +330,45 @@ fn current_and_status_reads_stop_while_freeze_holds_unfetched_commands() {
         );
         assert_eq!(machine.state_digest(), digest, "no effect before the stop");
     }
+}
+
+#[test]
+fn status_reads_report_the_frozen_transfer_without_fetch_progress() {
+    // A started transfer reads CBUF_READY | PIPE_BUSY | START_GCLK
+    // (nemu64-test StatusFlagsDuringRun), and FREEZE stays set. The pinned
+    // ares RDP fetches nothing while frozen and reports DMA_BUSY and the
+    // buffer-busy bit clear. Both mirrors read the same value, and releasing
+    // FREEZE then runs the held commands.
+    let mut p = Program::new();
+    p.commands(T0, 0x3000, &[SET_FILL_COLOR, SYNC_FULL]);
+    p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    p.store(T1, 0x00, 0x3000);
+    p.store(T1, 0x04, 0x3010);
+    let held = p.lw(T1, 0x0c);
+    let mirror = p.lw(T1, 0x2c);
+    p.store(T1, 0x00, 0x3010); // a second START waits behind the hold
+    let pending = p.lw(T1, 0x0c);
+    p.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+    let released = p.lw(T1, 0x0c);
+    let current = p.lw(T1, 0x08);
+
+    let mut machine = p.machine();
+    retire_all(&mut machine, &p);
+    assert_eq!(reg(&machine, held), STATUS_FREEZE | STATUS_RUNNING);
+    assert_eq!(reg(&machine, mirror), STATUS_FREEZE | STATUS_RUNNING);
+    assert_eq!(
+        reg(&machine, pending),
+        STATUS_FREEZE | STATUS_RUNNING | STATUS_START_PENDING
+    );
+    assert_eq!(
+        reg(&machine, released),
+        STATUS_CBUF_READY | STATUS_START_PENDING
+    );
+    assert_eq!(reg(&machine, current), 0x3010);
+    assert_eq!(
+        machine.take_rdp_commands().unwrap().commands,
+        vec![command(&[SET_FILL_COLOR]), command(&[SYNC_FULL])]
+    );
 }
 
 #[test]
