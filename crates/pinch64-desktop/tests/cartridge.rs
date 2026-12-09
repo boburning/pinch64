@@ -197,6 +197,9 @@ fn desktop_in(mut command: Command, dir: &Path, args: &[&std::ffi::OsStr]) -> Ou
         .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
         .env("SDL_AUDIO_DRIVER", "disk")
         .env("SDL_AUDIO_DISK_OUTPUT_FILE", dir.join("disk.raw"))
+        // A relative path that a regression accepts lands here, not in the
+        // source tree.
+        .current_dir(dir)
         .args(["--scale", "1", "--frames", "3", "--no-pacing"])
         .args(args)
         .output()

@@ -53,6 +53,11 @@ fn frame(packets: &[(&[u8], usize)]) -> Vec<u32> {
 /// A guest that starts the VI, optionally draws through the RDP or runs a
 /// Rumble Pak's motor, then reads controllers 1–4 forever.
 fn probe(fill: bool, rumble: bool) -> Vec<u8> {
+    probe_on(fill, rumble, 0)
+}
+
+/// `probe`, with the Rumble Pak frames addressed to controller `channel + 1`.
+fn probe_on(fill: bool, rumble: bool, channel: usize) -> Vec<u8> {
     let mut code = vi_ntsc(FB);
     if fill {
         code.push(0x3c08_a410); // lui t0, DPC
@@ -74,10 +79,12 @@ fn probe(fill: bool, rumble: bool) -> Vec<u8> {
     // Controller read (command 1, four reply bytes) on channels 0 to 3.
     let read: &[u8] = &[1, 4, 1];
     code.extend(frame(&[(read, 4); 4]));
-    code.extend(frame(&[(&[1, 3, 0], 3)])); // controller status
+    // A zero byte skips a channel.
+    let skips = vec![(&[0u8][..], 0); channel];
+    code.extend(frame(&[&skips[..], &[(&[1, 3, 0], 3)]].concat())); // controller status
     let mut motor = [1; 37];
     motor[..5].copy_from_slice(&[35, 1, 3, 0xc0, 0x1b]); // write ones to 0xc000
-    code.extend(frame(&[(&motor, 1)]));
+    code.extend(frame(&[&skips[..], &[(&motor[..], 1)]].concat()));
     code.resize(((REPLY + 0x40 - 0x400) / 4) as usize, 0);
     rom(code)
 }
@@ -658,6 +665,32 @@ fn a_rumble_pak_motor_is_requested_of_controller_1s_virtual_pad() {
     client.ok(json!({ "op": "detach", "pad": "p1" }));
     let observed = client.ok(json!({ "op": "observe" }));
     assert_eq!(observed["ports"][0]["device"], Value::Null);
+    let log = desktop.quit(&mut client);
+    assert_eq!(log.matches("cannot vibrate").count(), 1, "{log}");
+}
+
+#[test]
+fn a_rumble_pak_in_controller_2_is_requested_of_its_own_virtual_pad() {
+    let dir = out_dir("desktop-control-port-rumble");
+    let desktop = Desktop::launch(
+        &dir,
+        "rumble2",
+        &probe_on(false, true, 1),
+        &["--port-rumble-pak", "2"],
+    );
+    let (mut client, hello) = desktop.client();
+    assert_eq!(hello["start"], "start boot port 2 rumble");
+    client.attach("p1", 1);
+    client.attach("p2", 2);
+    let step = client.step(2);
+    // Controller 2's pad is asked, and refuses; controller 1's is not.
+    let field = &step["fields"][1];
+    assert_eq!(
+        field["rumble"][1],
+        json!({ "on": true, "refused": true }),
+        "{field}"
+    );
+    assert_eq!(field["rumble"][0], json!({ "on": false, "refused": false }));
     let log = desktop.quit(&mut client);
     assert_eq!(log.matches("cannot vibrate").count(), 1, "{log}");
 }
