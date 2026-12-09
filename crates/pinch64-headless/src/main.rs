@@ -138,7 +138,8 @@ enum CartridgeAction {
         /// `--input` format, for controllers 1–4. Without it every request
         /// holds controller 1 at rest and ports 2–4 empty. A script that
         /// names another cartridge or start, or ends before the last
-        /// request, is refused.
+        /// request, is refused, as is one with a `start` line together with
+        /// --expansion-pak or --is-viewer.
         #[arg(long, value_name = "SCRIPT")]
         input: Option<PathBuf>,
         /// Output encoding.

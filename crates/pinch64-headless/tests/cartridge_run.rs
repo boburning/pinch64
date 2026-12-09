@@ -915,6 +915,32 @@ fn an_input_script_drives_controllers_per_field() {
         "{json}"
     );
 
+    // Earlier requests see the state held during their own field: Start on
+    // port 1 with port 3 connected in field 1, and port 3 still empty in field 0.
+    let mut field_1 = expected;
+    field_1[3..7].copy_from_slice(&[0x10, 0, 0, 0]);
+    let mut field_0 = field_1;
+    field_0[14..21].copy_from_slice(&[1, 0x84, 1, 0, 0, 0, 0]);
+    for (fields, reply) in [("2", field_1), ("1", field_0)] {
+        let (output, json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                fields,
+                "--memory",
+                &range,
+                "--input",
+                input.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{json}");
+        assert_eq!(
+            json["memory"][0]["sha256"],
+            sha256_hex(&reply).as_str(),
+            "{fields}: {json}"
+        );
+    }
+
     // Without a script every port but the first is empty and nothing is held.
     let (output, json) = run_json(&rom, &["--fields", "1", "--memory", &range]);
     assert!(output.status.success(), "{json}");
@@ -933,22 +959,35 @@ fn an_input_script_for_another_run_is_refused() {
     let scratch = Scratch::new("input-refused");
     let rom = scratch.file("poll.z64", &controller_image());
     let other = format!("program {}\n0 0x1000 0 0\n", "0".repeat(64));
-    for (script, fields, message) in [
-        (other.as_str(), "1", "is for program 0000"),
-        ("start fresh\n0 0x1000 0 0\n", "1", "declares `start fresh`"),
-        ("0 0x1000 0 0\nend 2\n", "3", "ends before field 2"),
-        ("0 nonsense\n", "1", "poll.script"),
+    for (script, fields, hardware, message) in [
+        (other.as_str(), "1", None, "is for program 0000"),
+        (
+            "start fresh\n0 0x1000 0 0\n",
+            "1",
+            None,
+            "declares `start fresh`",
+        ),
+        ("0 0x1000 0 0\nend 2\n", "3", None, "ends before field 2"),
+        ("0 nonsense\n", "1", None, "expected `FIELD 0xBUTTONS X Y`"),
+        // A desktop recording's start assumes no launch hardware.
+        (
+            "start boot\n0 0x1000 0 0\n",
+            "1",
+            Some("--expansion-pak"),
+            "drop its `start` line",
+        ),
+        (
+            "start boot\n0 0x1000 0 0\n",
+            "1",
+            Some("--is-viewer"),
+            "drop its `start` line",
+        ),
     ] {
         let input = scratch.file("poll.script", script.as_bytes());
-        let output = pinch64(&[
-            "cartridge",
-            "run",
-            "--fields",
-            fields,
-            "--input",
-            input.to_str().unwrap(),
-            rom.to_str().unwrap(),
-        ]);
+        let mut arguments = vec!["cartridge", "run", "--fields", fields];
+        arguments.extend(hardware);
+        arguments.extend(["--input", input.to_str().unwrap(), rom.to_str().unwrap()]);
+        let output = pinch64(&arguments);
         assert!(!output.status.success(), "{script}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(message), "{script}: {stderr}");

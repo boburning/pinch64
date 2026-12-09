@@ -152,6 +152,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             &lower_hex(&session.cartridge_sha256()),
             &start,
             options.fields,
+            options.hardware,
         )?),
         None => None,
     };
@@ -533,7 +534,13 @@ const INPUT_READ_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// Read `--input` and refuse a script for another cartridge or start, or one
 /// whose declared end comes before the last requested field.
-fn load_script(path: &Path, cartridge: &str, start: &Start, fields: u32) -> Result<Script, String> {
+fn load_script(
+    path: &Path,
+    cartridge: &str,
+    start: &Start,
+    fields: u32,
+    hardware: LaunchHardware,
+) -> Result<Script, String> {
     let bytes = crate::case::read_bounded(path, INPUT_READ_LIMIT, "input script")
         .map_err(|error| error.to_string())?;
     let text = String::from_utf8(bytes)
@@ -542,6 +549,15 @@ fn load_script(path: &Path, cartridge: &str, start: &Start, fields: u32) -> Resu
     script
         .check(cartridge, start)
         .map_err(|error| format!("{}: {error}", path.display()))?;
+    // `start boot` does not record launch hardware. Recordings come from the
+    // desktop, which boots without an Expansion Pak or IS-Viewer, so such a
+    // script could not replay the same machine here.
+    if script.start().is_some() && hardware != LaunchHardware::default() {
+        return Err(format!(
+            "{}: the input script declares its start, which assumes no Expansion Pak or IS-Viewer; drop its `start` line to replay it with this hardware",
+            path.display()
+        ));
+    }
     if let Some(end) = script.end()
         && end < u64::from(fields)
     {
