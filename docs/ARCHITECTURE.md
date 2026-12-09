@@ -1789,7 +1789,12 @@ caller-owned contents and takes precedence over a different header
 declaration. PI_RD_LEN sends bytes from
 physical RDRAM to SRAM and PI_WR_LEN receives bytes in the other
 direction. Both use PI Domain 2 registers and the nominal deadlines
-above. The test profile covers even lengths and eight-byte-aligned RDRAM.
+above. Transfers need even lengths. PI_WR_LEN (SRAM to RDRAM) may target
+unaligned RDRAM: the PI's RDRAM buffer handling does not depend on the
+domain in the pinned ares `PI::dmaWrite`, so it fills and masks each buffer
+as for a Domain 1 ROM read, whose unaligned shapes the hardware transfer
+captures above qualify, dropping the same trailing bytes. PI_RD_LEN (RDRAM
+to SRAM) still requires eight-byte-aligned RDRAM.
 Following the pinned ares RAM device, the board answers throughout Domain 2
 Address 2 (`0x08000000–0x0FFFFFFF`) and an address beyond its 32 KiB
 selects the aliased byte (offset modulo 32 KiB). A DMA that crosses the
@@ -1870,7 +1875,7 @@ the start of its 32 KiB burst region when a programmed read starts at the
 last halfword, matching the pinned ares halfword path. PI_CART_ADDR still
 advances past the two bus halfwords. The complete ID and status word must
 fit within their covered first 64 KiB views.
-PI Domain 2 DMA requires even lengths and eight-byte-aligned RDRAM. It
+Flash DMA requires even lengths and eight-byte-aligned RDRAM. It
 can read the eight-byte ID at `0x08000000` in a single PI page, read
 selected array bytes or write within the 128-byte page buffer. PI pages
 of 32 KiB or less can split an array transfer at the flash wrap boundary.

@@ -929,3 +929,116 @@ fn single_sram_requests_past_the_save_window_are_refused() {
     );
     assert_eq!(machine.state_digest(), before);
 }
+
+#[test]
+fn sram_reads_to_unaligned_rdram_mask_bytes_like_rom_reads() {
+    // The PI's RDRAM buffer handling does not depend on the domain (pinned
+    // ares `PI::dmaWrite`), and the rasky n64_pi_dma_test captures qualify
+    // it for ROM reads. Spans below are worked from that loop by hand: a
+    // first buffer shorter than 123 - misalignment bytes publishes
+    // `length - misalignment` bytes, a longer one drops its last
+    // `misalignment` bytes, and each next buffer starts at the next
+    // eight-byte RDRAM address and the next unread SRAM byte. Each span is
+    // (RDRAM offset, SRAM offset, bytes); other bytes keep their 0xaa.
+    const WINDOW: usize = 0x110;
+    let sram = patterned_sram();
+    for (cart, dram, length, next_dram, next_cart, readback, spans) in [
+        // The retail shape from #453: 16 bytes to RDRAM low bits 0b100.
+        (
+            0x0800_05f0,
+            0x0010_0004,
+            16,
+            0x0010_0010u32,
+            0x0800_0600u32,
+            0x7f,
+            &[(0, 0x5f0, 12)][..],
+        ),
+        // A buffer of 8 bytes or less reads back 0x7f - misalignment.
+        (
+            0x0800_05f0,
+            0x0010_0004,
+            8,
+            0x0010_0008,
+            0x0800_05f8,
+            0x7b,
+            &[(0, 0x5f0, 4)][..],
+        ),
+        // Three buffers: 124 bytes fetched with 4 dropped, then 128 and 4.
+        (
+            0x0800_0100,
+            0x0010_0004,
+            0x100,
+            0x0010_0108,
+            0x0800_0200,
+            0x7f,
+            &[(0, 0x100, 120), (0x7c, 0x17c, 132)][..],
+        ),
+    ] {
+        let mut program = sram_to_rdram(13, cart, dram, length);
+        program.truncate(program.len() - 2);
+        program.extend([
+            0x8e09_0010, // poll PI_STATUS.DMA_BUSY
+            0x3129_0001,
+            0x1520_fffd,
+            0,
+            0x8e12_0000, // lw s2, PI_DRAM_ADDR
+            0x8e13_0004, // lw s3, PI_CART_ADDR
+            0x8e14_000c, // lw s4, PI_WR_LEN
+            0x1000_ffff, // idle
+            0,
+        ]);
+        let mut machine =
+            Machine::load_cartridge_test_program_with_sram(image(&program), ENTRY, sram.clone())
+                .unwrap();
+        for offset in 0..WINDOW as u32 {
+            machine
+                .record_test_write(PhysicalAddress(dram + offset), 0xaa)
+                .unwrap();
+        }
+        run(&mut machine, 20_000);
+        let mut expected = [0xaa; WINDOW];
+        for &(offset, source, bytes) in spans {
+            expected[offset..offset + bytes].copy_from_slice(&sram[source..source + bytes]);
+        }
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(dram), WINDOW),
+            Some(expected.as_slice()),
+            "{length} bytes from {cart:#x}"
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(18), Some(u64::from(next_dram)));
+        assert_eq!(cpu.register(19), Some(u64::from(next_cart)));
+        assert_eq!(cpu.register(20), Some(readback));
+        assert_eq!(machine.cartridge_sram(), Some(&*sram));
+    }
+}
+
+#[test]
+fn unaligned_sram_writes_and_odd_reads_stay_refused() {
+    // RDRAM-to-SRAM from unaligned RDRAM is unqualified, and save reads keep
+    // even lengths.
+    for (dram, length, register) in [(0x0010_0004, 16, 0x08), (0x0010_0004, 15, 0x0c)] {
+        let mut program = sram_to_rdram(13, 0x0800_0000, dram, length);
+        program[14] = 0xae08_0000 | register;
+        let mut machine = Machine::load_cartridge_test_program_with_sram(
+            image(&program),
+            ENTRY,
+            patterned_sram(),
+        )
+        .unwrap();
+        let report = request(&mut machine, 14);
+        assert_eq!(report.retired, 14);
+        let before = machine.state_digest();
+        assert_eq!(
+            request(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a460_0000 | u64::from(register)),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+}
