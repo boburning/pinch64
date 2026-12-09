@@ -211,7 +211,7 @@ step wait until it ends, so all of a step's fields see the same pad states.
 | `{"op":"set","pads":{NAME:STATE,…}}` | Replaces each named pad's complete state. Other pads keep theirs. All or nothing. |
 | `{"op":"release"}` | Sets every pad of this client to neutral. |
 | `{"op":"step","fields":N}` | Runs up to N (1–600) fields. See below. |
-| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad (all `null` for an empty port), each of the client's pads' `requested` and `sdl` state, and `audio` (see below). |
+| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad (all `null` for an empty port), each of the client's pads' `requested` and `sdl` state, `audio` (see below) and `files` (see below). |
 | `{"op":"read_memory","address":A,"length":L}` | `L` (1–4096) bytes of guest physical memory at `A`, as hex, through the core's observation interface. |
 | `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports its `image` serial and `image_field`. Refused before any image was presented. |
 | `{"op":"quit"}` | Ends the run, as Esc does. |
@@ -243,6 +243,8 @@ A `step` reply has `stop`, `ran`, `next_field` and one entry per field run:
   `{"buttons":"0x8000","x":0,"y":0}`, or `null` for an empty port;
 - `rumble`: for each port with a pad, `on` (the adapter asked SDL to vibrate
   it) and `refused` (SDL refused the last request);
+- `files`: each file the session writes, after this field's writes (see
+  below);
 - `audio`: the guest PCM that the field's request produced, before any host
   processing: `frames`, `incomplete` (the capture lost frames), and one
   `segments` entry per AI rate the guest used, in order, with its `frames`,
@@ -270,6 +272,17 @@ These are the desktop's own counters, read without waiting on the device.
 They show delivery to SDL, not what reached the speakers: under SDL's `dummy`
 or `disk` drivers, or without pacing, they do not qualify real-time audio.
 
+`files` lists each file this session writes, in order: the `--save` file
+(`"file": "save"`), then each Controller Pak file by its controller
+(`controller_pak_1` to `controller_pak_4`), with its `path` and `error`. `error`
+is the message of the file's last failed write, or `null` once the file holds
+the guest's committed bytes. A failed write is retried at the end of each
+later field, so `error` clears when one succeeds. A file the session does not
+write, such as the save without `--save`, is not listed. The step reply's own
+`files` is the state when it was answered: after its last field, or, when the
+run ends inside the step, after the exit writes, so a client learns there that
+the session will fail.
+
 `stop` is `fields` when all N fields ran, `halted` when the guest stopped,
 `frames` when `--frames` ended the run, and `quit` when the window was closed.
 Port 1 is always connected, because the keyboard plays it. Ports 2–4 are empty
@@ -279,8 +292,8 @@ without a pad. A connected neutral pad (`0x0000 0 0`) and an empty port
 When the client disconnects, sends `quit`, or the run ends, its pads are
 released, their vibration is stopped and their virtual devices are detached.
 When the run ends normally, a step in progress is answered with its `stop` after
-the save and Controller Pak are written (a failed write does not change that
-answer but fails the session afterwards), and an attach or detach waiting for
+the save and Controller Pak are written (a failed write does not change its
+`stop`, is reported in its `files`, and fails the session afterwards), and an attach or detach waiting for
 SDL is cancelled and answered with an error. When the run ends with an error,
 nothing is answered. When the client disconnects, a step in progress or a
 waiting attach or detach is cancelled. Closing the connection is how a client

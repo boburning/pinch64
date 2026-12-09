@@ -827,3 +827,120 @@ fn junk_from_a_stray_connection_does_not_stop_the_session() {
     client.step(1);
     desktop.quit(&mut client);
 }
+
+/// The word the saving guest writes to its SRAM, and where it keeps it.
+const SAVED: u32 = 0x1234_5678;
+const SAVED_AT: u32 = 0x1000;
+
+/// A guest that starts the VI, copies `SAVED` to the first word of its
+/// 32 KiB SRAM with one PI DMA (PI_RD_LEN, RDRAM to cartridge), then idles.
+fn saving_probe() -> Vec<u8> {
+    let mut code = vi_ntsc(FB);
+    code.extend([
+        0x3c08_a460,            // lui t0, PI
+        0x3c09_0800,            // t1 = SRAM, PI address 0x0800_0000
+        0x340a_0000 | SAVED_AT, // t2 = the word's RDRAM address
+        0x340b_0003,            // t3 = four bytes minus one
+        0xad0a_0000,            // PI_DRAM_ADDR
+        0xad09_0004,            // PI_CART_ADDR
+        0xad0b_0008,            // PI_RD_LEN
+        0x1000_ffff,            // idle
+        0,
+    ]);
+    code.resize(((SAVED_AT - 0x400) / 4) as usize, 0);
+    code.push(SAVED);
+    rom(code)
+}
+
+/// A save file of all 0xff whose temporary `.partial` path is blocked by a
+/// directory, so each write fails until the directory is removed.
+fn blocked_save(dir: &Path) -> PathBuf {
+    let save = dir.join("saving.sav");
+    std::fs::write(&save, vec![0xff; 32 * 1024]).unwrap();
+    std::fs::create_dir(save.with_added_extension("partial")).unwrap();
+    save
+}
+
+fn first_save_word(save: &Path) -> u32 {
+    u32::from_be_bytes(std::fs::read(save).unwrap()[..4].try_into().unwrap())
+}
+
+#[test]
+fn a_failed_save_write_is_reported_to_the_client_until_it_succeeds() {
+    let dir = out_dir("desktop-control-save-failure");
+    let save = blocked_save(&dir);
+    let desktop = Desktop::launch(
+        &dir,
+        "saving",
+        &saving_probe(),
+        &["--save", save.to_str().unwrap()],
+    );
+    let (mut client, _) = desktop.client();
+    let file = |error: Value| json!([{ "file": "save", "path": save, "error": error }]);
+    assert_eq!(
+        client.ok(json!({ "op": "observe" }))["files"],
+        file(Value::Null)
+    );
+
+    // The guest changes its save in the first field, whose write fails.
+    let step = client.step(1);
+    let error = step["files"][0]["error"].clone();
+    assert!(
+        error
+            .as_str()
+            .is_some_and(|error| error.starts_with("cannot write the save to ")),
+        "{step}"
+    );
+    assert_eq!(step["files"], file(error.clone()));
+    assert_eq!(step["fields"][0]["files"], file(error.clone()));
+    assert_eq!(client.ok(json!({ "op": "observe" }))["files"], file(error));
+    assert_eq!(first_save_word(&save), 0xffff_ffff);
+
+    // The next field's retry succeeds once the path is clear.
+    std::fs::remove_dir(save.with_added_extension("partial")).unwrap();
+    let step = client.step(1);
+    assert_eq!(step["fields"][0]["files"], file(Value::Null), "{step}");
+    assert_eq!(step["files"], file(Value::Null));
+    assert_eq!(first_save_word(&save), SAVED);
+    let log = desktop.quit(&mut client);
+    assert_eq!(log.matches("cannot write the save").count(), 1, "{log}");
+    assert!(log.contains("the save is up to date again"), "{log}");
+}
+
+#[test]
+fn a_save_write_that_fails_at_exit_is_in_the_last_steps_reply() {
+    let dir = out_dir("desktop-control-save-exit");
+    let save = blocked_save(&dir);
+    let mut desktop = Desktop::launch(
+        &dir,
+        "saving",
+        &saving_probe(),
+        &["--save", save.to_str().unwrap(), "--frames", "2"],
+    );
+    let (mut client, _) = desktop.client();
+    // `--frames` ends the run inside the step; the reply comes after the
+    // exit write, which fails too.
+    let step = client.ok(json!({ "op": "step", "fields": 10 }));
+    assert_eq!((&step["stop"], &step["ran"]), (&json!("frames"), &json!(2)));
+    let error = &step["files"][0]["error"];
+    assert!(
+        error
+            .as_str()
+            .is_some_and(|error| error.starts_with("cannot write the save to ")),
+        "{step}"
+    );
+    for field in step["fields"].as_array().unwrap() {
+        assert_eq!(field["files"][0]["error"], *error, "{step}");
+    }
+    // The session then fails, and the save is unchanged.
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = desktop.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(started.elapsed() < TIMEOUT, "did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(1), "{}", desktop.log());
+    assert_eq!(first_save_word(&save), 0xffff_ffff);
+}

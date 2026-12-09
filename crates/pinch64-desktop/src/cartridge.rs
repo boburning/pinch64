@@ -45,11 +45,13 @@ use std::time::Duration;
 /// cartridge save or the Controller Pak.
 struct SaveFile<'a> {
     what: &'static str,
+    /// The file's name in control replies.
+    key: &'static str,
     path: Option<&'a Path>,
     persisted: Option<Vec<u8>>,
     unsaved_reported: bool,
-    /// The last write failed; reported once until a write succeeds.
-    failing: bool,
+    /// The last write's error, until a write succeeds; reported once.
+    error: Option<String>,
 }
 
 impl SaveFile<'_> {
@@ -61,14 +63,19 @@ impl SaveFile<'_> {
             return Ok(());
         };
         if self.persisted.as_deref() == Some(current) {
+            // The file holds these bytes, even if a write of others failed.
+            self.error = None;
             return Ok(());
         }
         match self.path {
             Some(path) => {
-                write_state(path, current).map_err(|e| {
-                    format!("cannot write the {} to {}: {e}", self.what, path.display())
-                })?;
+                if let Err(e) = write_state(path, current) {
+                    let e = format!("cannot write the {} to {}: {e}", self.what, path.display());
+                    self.error = Some(e.clone());
+                    return Err(e);
+                }
                 self.persisted = Some(current.to_vec());
+                self.error = None;
             }
             None if !self.unsaved_reported => {
                 self.unsaved_reported = true;
@@ -85,19 +92,36 @@ impl SaveFile<'_> {
     /// guest's progress. The file keeps its last committed contents. The
     /// write at exit still fails the session if it cannot be made.
     fn sync_field(&mut self, current: Option<&[u8]>) {
+        let failing = self.error.is_some();
         match self.sync(current) {
-            Ok(()) if self.failing => {
-                self.failing = false;
-                eprintln!("the {} is up to date again", self.what);
-            }
+            Ok(()) if failing => eprintln!("the {} is up to date again", self.what),
             Ok(()) => {}
-            Err(e) if !self.failing => {
-                self.failing = true;
+            Err(e) if !failing => {
                 eprintln!("{e}; the session continues and retries at each field");
             }
             Err(_) => {}
         }
     }
+
+    /// The file's state for a control client, if the session writes one.
+    fn status(&self) -> Option<serde_json::Value> {
+        let path = self.path?;
+        Some(serde_json::json!({
+            "file": self.key,
+            "path": path,
+            "error": self.error,
+        }))
+    }
+}
+
+/// The state of every file the session writes, for a control client: the
+/// save, then the Controller Paks by port.
+fn files_json(save: &SaveFile, pak: &SaveFile, ports: &[Option<SaveFile>]) -> serde_json::Value {
+    [save, pak]
+        .into_iter()
+        .chain(ports.iter().flatten())
+        .filter_map(SaveFile::status)
+        .collect()
 }
 
 /// What the command line puts in controllers 2–4's Pak slots.
@@ -175,6 +199,8 @@ fn read_pak(path: &Path) -> Result<PakFile, String> {
 }
 
 /// Names of controllers 2–4's Pak files in reports.
+const PORT_PAK_KEYS: [&str; 3] = ["controller_pak_2", "controller_pak_3", "controller_pak_4"];
+
 const PORT_PAK_NAMES: [&str; 3] = [
     "Controller Pak of controller 2",
     "Controller Pak of controller 3",
@@ -295,26 +321,29 @@ pub fn run(options: &Options) -> Result<(), String> {
     // existing file always holds what the guest last committed.
     let mut save = SaveFile {
         what: "save",
+        key: "save",
         path: options.save.as_deref(),
         persisted: existing.or_else(|| session.save().map(<[u8]>::to_vec)),
         unsaved_reported: false,
-        failing: false,
+        error: None,
     };
     // A new Pak file is written at the first change, as a new save file is.
     let mut pak_file = SaveFile {
         what: "Controller Pak",
+        key: "controller_pak_1",
         path: options.controller_pak.as_deref(),
         persisted: pak_existing
             .flatten()
             .or_else(|| session.controller_pak().map(|pak| pak.to_vec())),
         unsaved_reported: false,
-        failing: false,
+        error: None,
     };
     let mut port_files: [Option<SaveFile>; 3] = Default::default();
     for (index, file) in port_files.iter_mut().enumerate() {
         if let Some(PortPak::Controller(path)) = &ports[index] {
             *file = Some(SaveFile {
                 what: PORT_PAK_NAMES[index],
+                key: PORT_PAK_KEYS[index],
                 path: Some(path.as_path()),
                 persisted: port_existing[index].take().flatten().or_else(|| {
                     session
@@ -322,7 +351,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                         .map(|pak| pak.to_vec())
                 }),
                 unsaved_reported: false,
-                failing: false,
+                error: None,
             });
         }
     }
@@ -470,6 +499,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                         total_frames: guest_frames,
                         host: &|| sound.host_audio(),
                     },
+                    files: files_json(&save, &pak_file, &port_files),
                     screenshot: &mut screenshot,
                 });
                 match next {
@@ -640,6 +670,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                             .filter(|image| started && image.field == run - 1)
                             .map(|image| image.serial),
                         audio: guest_audio.clone(),
+                        files: files_json(&save, &pak_file, &port_files),
                     },
                     readings,
                     gamepads.as_ref(),
@@ -688,7 +719,8 @@ pub fn run(options: &Options) -> Result<(), String> {
         // still written: a failed save write fails the session afterwards.
         Ok(()) => {
             if let Some(control) = control.as_mut() {
-                control.finish(stop, run, gamepads.as_mut());
+                let files = files_json(&save, &pak_file, &port_files);
+                control.finish(stop, run, files, gamepads.as_mut());
             }
         }
         // An error that ended the fields is the one returned.

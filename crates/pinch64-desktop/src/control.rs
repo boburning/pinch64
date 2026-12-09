@@ -276,6 +276,8 @@ pub struct View<'a> {
     pub focus: bool,
     pub halted: Option<String>,
     pub audio: AudioView<'a>,
+    /// Each file the session writes, with its last write's error.
+    pub files: Value,
     /// Save the presented image as BMP.
     pub screenshot: &'a mut dyn FnMut(&Path) -> Result<(), String>,
 }
@@ -393,6 +395,8 @@ pub struct FieldRun {
     pub image: Option<u64>,
     /// The guest PCM this field's request produced.
     pub audio: GuestAudio,
+    /// Each file the session writes, after this field's writes.
+    pub files: Value,
 }
 
 struct Pad {
@@ -834,6 +838,7 @@ impl Control {
             "ports": ports,
             "rumble": rumble,
             "focus": focus,
+            "files": run.files,
         }));
         step.remaining -= 1;
         let stop = if run.halt.is_some() {
@@ -844,15 +849,26 @@ impl Control {
             None
         };
         if let Some(stop) = stop {
-            client.finish_step(stop, run.field + 1);
+            let files = step
+                .fields
+                .last()
+                .map_or(Value::Null, |field| field["files"].clone());
+            client.finish_step(stop, run.field + 1, files);
         }
     }
 
     /// The run is ending (`frames` or `quit`): answer a step in progress
-    /// with that stop reason and clean up the client's pads.
-    pub fn finish(&mut self, stop: &str, next_field: u64, gamepads: Option<&mut Gamepads>) {
+    /// with that stop reason and the `files` after the exit writes, and
+    /// clean up the client's pads.
+    pub fn finish(
+        &mut self,
+        stop: &str,
+        next_field: u64,
+        files: Value,
+        gamepads: Option<&mut Gamepads>,
+    ) {
         if let Some(client) = self.client.as_mut() {
-            client.finish_step(stop, next_field);
+            client.finish_step(stop, next_field, files);
         }
         self.disconnect(gamepads, stop);
     }
@@ -974,6 +990,7 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
             },
             "host": (view.audio.host)().to_json(),
         },
+        "files": view.files,
     })
 }
 
@@ -1159,7 +1176,7 @@ impl Client {
         }
     }
 
-    fn finish_step(&mut self, stop: &str, next_field: u64) {
+    fn finish_step(&mut self, stop: &str, next_field: u64, files: Value) {
         let Some(step) = self.step.take() else {
             return;
         };
@@ -1171,6 +1188,7 @@ impl Client {
             "ran": ran,
             "next_field": next_field,
             "fields": step.fields,
+            "files": files,
         }));
     }
 }
