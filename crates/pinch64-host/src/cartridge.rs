@@ -471,9 +471,12 @@ impl CartridgeSession {
         CartridgeField::Halted(halt)
     }
 
-    /// Drain the guest PCM produced so far. Guest state is unchanged.
-    pub fn take_audio(&mut self) -> Option<AudioBatch> {
-        self.machine.take_audio()
+    /// Drain the guest PCM produced so far, oldest first: one batch per
+    /// contiguous AI rate, so a game that changes its rate within a field
+    /// yields two. Empty when the guest produced none. Guest state is
+    /// unchanged.
+    pub fn take_audio(&mut self) -> Vec<AudioBatch> {
+        std::iter::from_fn(|| self.machine.take_audio()).collect()
     }
 
     /// Drain the IS-Viewer text sent so far. Empty without the board.

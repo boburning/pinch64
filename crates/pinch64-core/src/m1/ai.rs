@@ -43,7 +43,10 @@ pub(crate) struct Ai {
     enabled: bool,
     dac_rate: u16,
     transfer: Option<Transfer>,
-    output: Option<AudioBatch>,
+    /// Captured PCM, oldest first: one batch per contiguous rate. The M1
+    /// direct-load profile keeps at most one (its snapshot holds one), so a
+    /// rate change there marks that batch incomplete instead.
+    output: Vec<AudioBatch>,
     cartridge: Option<CartridgeFifo>,
 }
 
@@ -237,19 +240,29 @@ impl Ai {
             }
             let left = i16::from_be_bytes([bytes[0], bytes[1]]);
             let right = i16::from_be_bytes([bytes[2], bytes[3]]);
-            let batch = self.output.get_or_insert_with(|| AudioBatch {
-                clock_hz,
-                clocks_per_sample,
-                samples: Vec::new(),
-                incomplete: false,
-            });
-            if !batch.incomplete
-                && batch.clocks_per_sample == clocks_per_sample
-                && batch.samples.len() < MAX_DMA_BYTES / 4
-            {
-                batch.samples.push([left, right]);
-            } else {
-                batch.incomplete = true;
+            let captured: usize = self.output.iter().map(|batch| batch.samples.len()).sum();
+            let room = captured < MAX_DMA_BYTES / 4;
+            let cartridge = self.cartridge.is_some();
+            match self.output.last_mut() {
+                Some(batch)
+                    if batch.clocks_per_sample == clocks_per_sample
+                        && batch.clock_hz == clock_hz =>
+                {
+                    if !batch.incomplete && room {
+                        batch.samples.push([left, right]);
+                    } else {
+                        batch.incomplete = true;
+                    }
+                }
+                Some(batch) if !cartridge || batch.incomplete || !room => {
+                    batch.incomplete = true;
+                }
+                _ => self.output.push(AudioBatch {
+                    clock_hz,
+                    clocks_per_sample,
+                    samples: vec![[left, right]],
+                    incomplete: false,
+                }),
             }
             dma.next_address += 4;
             dma.samples_read += 1;
@@ -283,11 +296,11 @@ impl Ai {
     }
 
     pub(super) fn output(&self) -> Option<&AudioBatch> {
-        self.output.as_ref()
+        self.output.first()
     }
 
     pub(super) fn take_output(&mut self) -> Option<AudioBatch> {
-        self.output.take()
+        (!self.output.is_empty()).then(|| self.output.remove(0))
     }
 }
 
@@ -324,7 +337,8 @@ impl Ai {
     }
 
     pub(super) fn encode_output(&self, output: &mut Vec<u8>) {
-        let Some(batch) = self.output.as_ref() else {
+        debug_assert!(self.output.len() <= 1, "the M1 profile keeps one batch");
+        let Some(batch) = self.output.first() else {
             output.extend(0u32.to_be_bytes());
             return;
         };
@@ -382,7 +396,7 @@ impl Ai {
             return None;
         }
         let output = if count == 0 {
-            None
+            Vec::new()
         } else {
             let clocks_per_sample = reader.u16()?;
             if !(1..=0x4000).contains(&clocks_per_sample) {
@@ -401,12 +415,12 @@ impl Ai {
                     ]
                 })
                 .collect();
-            Some(AudioBatch {
+            vec![AudioBatch {
                 clock_hz: NTSC_VIDEO_HZ as u32,
                 clocks_per_sample,
                 samples,
                 incomplete,
-            })
+            }]
         };
         Some(Self {
             dram,
@@ -500,5 +514,62 @@ mod tests {
         assert!(!after_drain.incomplete);
         assert_eq!(after_drain.clocks_per_sample, 2);
         assert_eq!(after_drain.samples, [[0, 0], [0, 0]]);
+    }
+
+    /// Run `ai` until its transfer ends, from `tick`; returns the next tick.
+    fn play_out(ai: &mut Ai, ram: &[u8], layout: RdramMap, mut tick: u64) -> u64 {
+        while ai.transfer.is_some() {
+            tick += 1;
+            ai.advance(tick, ram, layout);
+            assert!(tick < 100_000, "the buffer never finished");
+        }
+        tick
+    }
+
+    #[test]
+    fn a_cartridge_rate_change_starts_a_new_batch_without_loss() {
+        let mut ram = vec![0; 0x1000];
+        ram[0x400..0x410].copy_from_slice(&[0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8]);
+        let layout = RdramMap::Linear(ram.len());
+        let mut ai = Ai::cartridge(false);
+        assert!(ai.write(0x10, 0, 0, layout)); // one VI clock per sample
+        assert!(ai.write(8, 1, 0, layout));
+        assert!(ai.write(0, 0x400, 0, layout));
+        assert!(ai.write(4, 8, 0, layout));
+        let tick = play_out(&mut ai, &ram, layout, 0);
+        // No transfer is active, so the rate change is accepted.
+        assert!(ai.write(0x10, 1, tick, layout));
+        assert!(ai.write(0, 0x408, tick, layout));
+        assert!(ai.write(4, 8, tick, layout));
+        play_out(&mut ai, &ram, layout, tick);
+        let first = ai.take_output().unwrap();
+        assert_eq!((first.clocks_per_sample, first.incomplete), (1, false));
+        assert_eq!(first.samples, [[1, 2], [3, 4]]);
+        let second = ai.take_output().unwrap();
+        assert_eq!((second.clocks_per_sample, second.incomplete), (2, false));
+        assert_eq!(second.samples, [[5, 6], [7, 8]]);
+        assert!(ai.take_output().is_none());
+    }
+
+    #[test]
+    fn the_direct_load_capture_keeps_one_batch_at_a_rate_change() {
+        let mut ram = vec![0; 0x1000];
+        ram[0x400..0x410].copy_from_slice(&[0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8]);
+        let layout = RdramMap::Linear(ram.len());
+        let mut ai = Ai::default();
+        assert!(ai.write(0x10, 0, 0, layout));
+        assert!(ai.write(8, 1, 0, layout));
+        assert!(ai.write(0, 0x400, 0, layout));
+        assert!(ai.write(4, 8, 0, layout));
+        let tick = play_out(&mut ai, &ram, layout, 0);
+        assert!(ai.write(0x10, 1, tick, layout));
+        assert!(ai.write(0, 0x408, tick, layout));
+        assert!(ai.write(4, 8, tick, layout));
+        play_out(&mut ai, &ram, layout, tick);
+        // Its snapshot holds one batch, so the new rate's frames are dropped.
+        let only = ai.take_output().unwrap();
+        assert_eq!(only.samples, [[1, 2], [3, 4]]);
+        assert!(only.incomplete);
+        assert!(ai.take_output().is_none());
     }
 }
