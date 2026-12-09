@@ -801,12 +801,20 @@ fn rumble_json(gamepads: Option<&Gamepads>, port: usize) -> Value {
     }
 }
 
-/// Each port's pad: its SDL name and, for the client's own pads, its name.
+/// Each port's pad, whoever owns it: its SDL name, OS path and state, and
+/// for the client's own pads, its name.
 fn ports_json(gamepads: Option<&Gamepads>, pads: &[Pad]) -> Value {
     let ports: Vec<Value> = (0..gamepad::PORTS)
         .map(|port| {
             let Some(sdl) = gamepads.and_then(|gamepads| gamepads.pad(port)) else {
-                return json!({ "port": port + 1, "device": null, "pad": null });
+                return json!({
+                    "port": port + 1,
+                    "device": null,
+                    "path": null,
+                    "pad": null,
+                    "sdl": null,
+                    "rumble": null,
+                });
             };
             let id = sdl.id().ok();
             let owned = pads
@@ -816,7 +824,11 @@ fn ports_json(gamepads: Option<&Gamepads>, pads: &[Pad]) -> Value {
             json!({
                 "port": port + 1,
                 "device": sdl.name(),
+                // The OS device node, such as /dev/input/event12, so a tool
+                // that made an OS-level pad can tell which port has it.
+                "path": sdl.path(),
                 "pad": owned,
+                "sdl": state_json(|button| sdl.button(button), |axis| sdl.axis(axis)),
                 "rumble": rumble_json(gamepads, port),
             })
         })

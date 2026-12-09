@@ -176,6 +176,9 @@ own SDL instance. SDL discovers it, [Gamepads](#gamepads) assigns it the
 lowest free port and maps it, and each field polls it, as for a physical pad.
 The control code only calls SDL's virtual-device setters. Requests name pads
 by the client's own pad names. SDL calls every agent pad `Pinch64 agent pad`.
+`observe` also reports pads that the client did not attach, such as physical
+pads, with their port, SDL state and device path, but control requests never
+change or detach them.
 
 The session starts paused. Fields run only inside a `step`, and SDL events
 are pumped all the time, paused or not. Pad states hold until changed. A `set`
@@ -192,7 +195,7 @@ step wait until it ends, so all of a step's fields see the same pad states.
 | `{"op":"set","pads":{NAME:STATE,…}}` | Replaces each named pad's complete state. Other pads keep theirs. All or nothing. |
 | `{"op":"release"}` | Sets every pad of this client to neutral. |
 | `{"op":"step","fields":N}` | Runs up to N (1–600) fields. See below. |
-| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, owning `pad` and `rumble`, and each pad's `requested` and `sdl` state. |
+| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad (all `null` for an empty port), and each of the client's pads' `requested` and `sdl` state. |
 | `{"op":"read_memory","address":A,"length":L}` | `L` (1–4096) bytes of guest physical memory at `A`, as hex, through the core's observation interface. |
 | `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports its `image` serial and `image_field`. Refused before any image was presented. |
 | `{"op":"quit"}` | Ends the run, as Esc does. |
@@ -253,10 +256,10 @@ What each kind of evidence shows:
 
 | Evidence | Covers | Does not cover |
 | --- | --- | --- |
-| Control replies (`pads.*.sdl`, `ports`) | Host-controller input through SDL: discovery, port assignment, mapping and polling | The OS device path and physical pads |
+| Control replies (`pads.*.sdl`, `ports`) with the client's SDL virtual pads | Host-controller input through SDL: discovery, port assignment, mapping and polling | The OS device path and physical pads |
 | `--record` under `--control` | The mapped N64 input per field, which `--input` replays to the same `--trace` | Host input: a replay bypasses SDL pads |
 | `read_memory`, `--trace`, `screenshot` | What the guest read and did | — |
-| An OS-level virtual pad, such as Linux uinput (planned in #445) | The OS-visible device path, for this adapter or another frontend | — |
+| [`tools/virtual-gamepad`](../../tools/virtual-gamepad/README.md) (Linux uinput) | The OS-visible device path: `verify` for controller 1 and rumble, `ports` for four pads through a `--control` session | Other frontends such as RetroArch, other OSes |
 
 Rumble: with `--rumble-pak`, steps report whether the adapter asked SDL to
 vibrate controller 1's pad. An SDL virtual pad has no motors, so SDL refuses
