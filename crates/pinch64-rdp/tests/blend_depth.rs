@@ -6,7 +6,11 @@
 //! Field positions come from N64brew "Reality Display Processor/Commands"
 //! revision 5947 (see `common`): Set Other Modes (cycle type 53:52, 1 for
 //! 2-cycle), Set Combine Mode (inputs A, B, C, D: 0 COMBINED, 3 PRIMITIVE,
-//! 5 ENVIRONMENT; zero is RGB A and B 15, RGB C 31, RGB D 7 and alpha 7),
+//! 5 ENVIRONMENT; RGB A and B read zero for any of 8-15 and RGB C for any of
+//! 16-31, so the fixtures use 15 and 31; RGB D and every alpha input read zero
+//! at 7; alpha C 0 is the LOD fraction, not COMBINED, as in angrylion-rdp-plus
+//! `set_suba_rgb_input`, `set_subb_rgb_input`, `set_mul_rgb_input`,
+//! `set_add_rgb_input`, `set_sub_alpha_input` and `set_mul_alpha_input`),
 //! Set Primitive Depth, Set Fog/Blend/Environment Color and the blender
 //! selectors (P/M: 0 combined color, 1 framebuffer, 2 blend color, 3 fog
 //! color; A: 0 combined alpha, 1 fog alpha; B: 0 one minus A, 3 zero). "No

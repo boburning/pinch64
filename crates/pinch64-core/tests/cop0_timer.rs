@@ -36,7 +36,7 @@ fn count_wraps_and_compare_pending_follows_the_test_clock() {
         Machine::load_kernel_test_program(PhysicalAddress(0x1000), VirtualAddress(ENTRY), &program)
             .unwrap();
 
-    let at = GuestTime::from_retired(9);
+    let at = GuestTime::from_ticks(9);
     assert_eq!(
         machine.run(RunRequest {
             instruction_budget: 9,
@@ -153,7 +153,7 @@ fn doubleword_timer_moves_use_low_word_writes_and_zero_extended_reads() {
             .unwrap();
     let mut ir = Machine::new(VirtualAddress(0));
     ir.restore(&machine.snapshot());
-    let at = GuestTime::from_retired(9);
+    let at = GuestTime::from_ticks(9);
     let prefix = RunRequest {
         instruction_budget: 9,
         stop_at: None,

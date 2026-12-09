@@ -319,6 +319,7 @@ impl Machine {
             assert!(rsp.write_local_word(address, word));
         }
         rsp.enable_cpu_clock();
+        machine.cpu_stall = Some(crate::cpu_stall::CpuStall::default());
 
         // IPL1 and IPL2 leave the CPU in the big-endian kernel profile
         // with CU0, CU1, FR and cached KSEG0 enabled.
@@ -1058,7 +1059,7 @@ mod tests {
         );
         let cpu = machine.observe_cpu();
         assert_eq!(cpu.pc, next_pc);
-        assert_eq!(cpu.time.retired(), 5);
+        assert_eq!(cpu.time.ticks(), 5);
         assert_eq!(cpu.register(4), Some(0x1234));
         let snapshot = machine.snapshot();
         let digest = machine.state_digest();
@@ -1079,10 +1080,194 @@ mod tests {
         }
     }
 
+    /// A cold cartridge machine running `program` from physical 0 through
+    /// `pc`, with the memory stall model the handoff enables.
+    fn stall_probe(pc: u64, program: &[u32]) -> Machine {
+        let mut machine = handoff_with_probe(&[]);
+        assert_eq!(
+            machine.cpu_stall,
+            Some(crate::cpu_stall::CpuStall::default())
+        );
+        machine.cpu.pc = VirtualAddress(pc);
+        for (i, &word) in program.iter().enumerate() {
+            machine.ram[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        machine
+    }
+
+    fn pending_stall(machine: &Machine) -> u32 {
+        machine.cpu_stall.expect("stall model").pending
+    }
+
+    const UNCACHED_CODE: u64 = 0xffff_ffff_a000_0000;
+    const CACHED_CODE: u64 = 0xffff_ffff_8000_0000;
+
+    #[test]
+    fn an_uncached_fetch_stalls_after_its_instruction_retires() {
+        // Pinned CEN64 holds the pipeline 38 cycles for an uncached word.
+        let mut machine = stall_probe(UNCACHED_CODE, &[0, 0, 0]);
+        let start = machine.cpu.time.ticks();
+        assert_eq!(
+            run_probe(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: 1
+            }
+        );
+        assert_eq!(machine.cpu.time.ticks(), start + 1);
+        assert_eq!(pending_stall(&machine), 38);
+        // The stall elapses before the next instruction, which then owes its own.
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.time.ticks(), start + 1 + 38 + 1);
+        assert_eq!(pending_stall(&machine), 38);
+        assert_eq!(machine.cpu.pc, VirtualAddress(UNCACHED_CODE + 8));
+    }
+
+    #[test]
+    fn a_cached_fetch_stalls_only_for_its_line_fill() {
+        // Pinned CEN64: an instruction-cache fill holds the pipeline 48
+        // cycles, and a hit costs nothing extra. Nine words span two lines.
+        let mut machine = stall_probe(CACHED_CODE, &[0; 9]);
+        let start = machine.cpu.time.ticks();
+        assert_eq!(run_probe(&mut machine, 8).retired, 8);
+        assert_eq!(machine.cpu.time.ticks(), start + 8 + 48);
+        assert_eq!(pending_stall(&machine), 0);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.time.ticks(), start + 9 + 48);
+        assert_eq!(pending_stall(&machine), 48);
+    }
+
+    #[test]
+    fn data_cache_misses_stall_for_the_fill_and_a_dirty_victim() {
+        // Pinned CEN64: a data-cache fill holds the pipeline 44 cycles. The
+        // three lines share one index of the 8 KiB direct-mapped cache.
+        let program = [
+            0x3c08_8000, // lui t0, $8000
+            0x8d09_1000, // lw t1, $1000(t0): fill
+            0xad09_1000, // sw t1, $1000(t0): hit, dirties the line
+            0x8d0a_3000, // lw t2, $3000(t0): fill and dirty write-back
+            0x8d0b_5000, // lw t3, $5000(t0): fill over a clean line
+        ];
+        let mut machine = stall_probe(UNCACHED_CODE, &program);
+        let start = machine.cpu.time.ticks();
+        let fetch = 38;
+        let owed = [fetch, fetch + 44, fetch, fetch + 44 + 44, fetch + 44];
+        let mut elapsed = 0;
+        for (index, stall) in owed.into_iter().enumerate() {
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            elapsed += 1;
+            assert_eq!(machine.cpu.time.ticks(), start + elapsed, "word {index}");
+            assert_eq!(pending_stall(&machine), stall, "word {index}");
+            elapsed += u64::from(stall);
+        }
+    }
+
+    #[test]
+    fn each_uncached_data_access_charges_once_at_any_width() {
+        let program = [
+            0x3c08_a000, // lui t0, $a000
+            0xdd09_0100, // ld t1, $100(t0)
+            0x890a_0101, // lwl t2, $101(t0)
+            0xa109_0200, // sb t1, $200(t0)
+            0xe10b_0100, // sc t3, $100(t0): LLBit clear, so no access
+        ];
+        let mut machine = stall_probe(UNCACHED_CODE, &program);
+        let fetch = 38;
+        for (index, stall) in [fetch, fetch + 38, fetch + 38, fetch + 38, fetch]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(run_probe(&mut machine, 1).retired, 1, "word {index}");
+            assert_eq!(pending_stall(&machine), stall, "word {index}");
+        }
+        assert_eq!(machine.cpu.register(11), Some(0));
+    }
+
+    #[test]
+    fn a_request_can_stop_inside_a_stall_and_resume_from_a_snapshot() {
+        let mut machine = stall_probe(UNCACHED_CODE, &[0, 0x2408_0001, 0]);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        let retired_at = machine.cpu.time;
+        let at = crate::GuestTime::from_ticks(retired_at.ticks() + 10);
+        assert_eq!(
+            machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget: 1,
+                event_at: Some(at),
+            }),
+            RunReport {
+                exit: ExecutionExit::EventDue { at },
+                retired: 0
+            }
+        );
+        assert_eq!(pending_stall(&machine), 28);
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+        assert_eq!(replay.state_digest(), machine.state_digest());
+        for candidate in [&mut machine, &mut replay] {
+            assert_eq!(run_probe(candidate, 1).retired, 1);
+            assert_eq!(candidate.cpu.time.ticks(), retired_at.ticks() + 38 + 1);
+            assert_eq!(candidate.cpu.register(8), Some(1));
+        }
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+
+    #[test]
+    fn an_interrupt_waits_for_the_stall_and_random_skips_it() {
+        let mut machine = stall_probe(UNCACHED_CODE, &[0, 0]);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        let retired_at = machine.cpu.time.ticks();
+        let random = machine.cop0.as_ref().unwrap().tlb.read_word(1);
+        let cop0 = machine.cop0.as_mut().unwrap();
+        // Count matches Compare 20 ticks into the 38-tick stall.
+        cop0.compare = ((retired_at + 20) / 2) as u32 + cop0.count_offset;
+        cop0.status |= 0x8001; // IM7 | IE
+        let report = run_probe(&mut machine, 1);
+        assert_eq!(report.exit, ExecutionExit::InterruptDelivered);
+        assert_eq!(report.retired, 0);
+        assert_eq!(machine.cpu.time.ticks(), retired_at + 38);
+        assert_eq!(machine.cop0.as_ref().unwrap().tlb.read_word(1), random);
+    }
+
+    #[test]
+    fn a_refused_access_charges_no_stall() {
+        // A store to unmapped RCP space stops before effects.
+        let program = [0x3c08_a4f0, 0xad00_0000];
+        let mut machine = stall_probe(UNCACHED_CODE, &program);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        let at = crate::GuestTime::from_ticks(machine.cpu.time.ticks() + 38);
+        assert_eq!(
+            machine
+                .run(RunRequest {
+                    stop_at: None,
+                    instruction_budget: 1,
+                    event_at: Some(at),
+                })
+                .exit,
+            ExecutionExit::EventDue { at }
+        );
+        let before = machine.state_digest();
+        let report = run_probe(&mut machine, 1);
+        assert!(
+            matches!(report.exit, ExecutionExit::UnsupportedAddress { .. }),
+            "{report:?}"
+        );
+        assert_eq!(report.retired, 0);
+        assert_eq!(machine.state_digest(), before);
+    }
+
+    /// Device and RSP-phase probes count exact retirements between their
+    /// accesses. Run them at one tick per retirement, so memory stalls do
+    /// not move those events; the stall model has its own tests.
+    fn without_memory_stalls(machine: &mut Machine) {
+        machine.cpu_stall = None;
+    }
+
     fn cpu_rsp_probe(cpu_program: &[u32], rsp_program: &[u32]) -> Machine {
         // Run the CPU from uncached RDRAM, independent of SP local memory,
         // using the cartridge handoff device state.
         let mut machine = handoff_with_probe(&[]);
+        without_memory_stalls(&mut machine);
         machine.cpu.pc = VirtualAddress(0xffff_ffff_a000_0000);
         for (i, &word) in cpu_program.iter().enumerate() {
             machine.ram[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
@@ -1297,6 +1482,7 @@ mod tests {
         let mut machine =
             Machine::start_pal_7101_ipl3(CartridgeImage::from_bytes(image.to_vec()).unwrap())
                 .unwrap();
+        without_memory_stalls(&mut machine);
         install_probe(
             &mut machine,
             &[
@@ -1356,6 +1542,7 @@ mod tests {
             0x8d06_07fc, // lw a2, waits for WR4B and sees the running flag
             0x8d25_0018, // lw a1, SI_STATUS after the flag write completes
         ]);
+        without_memory_stalls(&mut machine);
         assert_eq!(
             run_probe(&mut machine, 5),
             RunReport {
@@ -1514,6 +1701,7 @@ mod tests {
     #[test]
     fn cold_pif_dma_can_prepare_joybus_as_it_terminates_boot() {
         let mut machine = handoff_with_probe(&BOOT_JOYBUS_EXCHANGE);
+        without_memory_stalls(&mut machine);
         let mut frame = [0; 64];
         frame[..8].copy_from_slice(&[1, 4, 1, 0, 0, 0, 0, 0xfe]);
         frame[63] = 9; // prepare Joybus and terminate boot
@@ -1533,7 +1721,7 @@ mod tests {
         );
         assert_eq!(
             machine.last_controller_sample(),
-            Some(crate::GuestTime::from_retired(12))
+            Some(crate::GuestTime::from_ticks(12))
         );
     }
 
@@ -1564,6 +1752,7 @@ mod tests {
             0xad0a_0000, // sw t2, SI_DRAM_ADDR
             0xad0b_0010, // sw t3, WR64B with bits 2 and 3
         ]);
+        without_memory_stalls(&mut machine);
         let write_frame = |machine: &mut Machine, base: u32, frame: [u8; 64]| {
             for (offset, byte) in frame.into_iter().enumerate() {
                 machine
@@ -1735,7 +1924,7 @@ mod tests {
                 .unwrap();
                 let cpu = machine.observe_cpu();
                 assert_eq!(cpu.pc, IPL3_ENTRY);
-                assert_eq!(cpu.time.retired(), 0);
+                assert_eq!(cpu.time.ticks(), 0);
                 for (register, expected) in [
                     (19, 0),
                     (20, television),

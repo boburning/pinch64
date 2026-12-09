@@ -75,7 +75,7 @@ impl Machine {
 
 fn encode_cpu(cpu: &CpuObservation, bytes: &mut Vec<u8>) {
     bytes.extend(cpu.pc.0.to_be_bytes());
-    bytes.extend(cpu.time.retired().to_be_bytes());
+    bytes.extend(cpu.time.ticks().to_be_bytes());
     for register in cpu.registers() {
         bytes.extend(register.to_be_bytes());
     }
@@ -88,7 +88,7 @@ fn encode_cpu(cpu: &CpuObservation, bytes: &mut Vec<u8>) {
 
 fn decode_cpu(reader: &mut Reader<'_>) -> Option<CpuObservation> {
     let pc = VirtualAddress(reader.u64()?);
-    let time = GuestTime::from_retired(reader.u64()?);
+    let time = GuestTime::from_ticks(reader.u64()?);
     let mut gpr = [0; 32];
     for register in &mut gpr {
         *register = reader.u64()?;
@@ -99,7 +99,7 @@ fn decode_cpu(reader: &mut Reader<'_>) -> Option<CpuObservation> {
     let delay_slot = if reader.flag()? {
         let branch_pc = VirtualAddress(reader.u64()?);
         let resume_pc = VirtualAddress(reader.u64()?);
-        if branch_pc.0.wrapping_add(4) != pc.0 || time.retired() == 0 {
+        if branch_pc.0.wrapping_add(4) != pc.0 || time.ticks() == 0 {
             return None;
         }
         Some(DelaySlot {

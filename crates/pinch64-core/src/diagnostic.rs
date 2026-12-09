@@ -97,6 +97,7 @@ pub struct Snapshot {
     dp: Option<crate::dp::Dpc>,
     hidden_rdram: Option<Box<[u8]>>,
     ri: Option<RdramInterface>,
+    cpu_stall: Option<crate::cpu_stall::CpuStall>,
 }
 
 impl Machine {
@@ -463,6 +464,7 @@ impl Machine {
                 .as_ref()
                 .map(|hidden| hidden.values().into()),
             ri: self.ri,
+            cpu_stall: self.cpu_stall,
         }
     }
 
@@ -502,6 +504,7 @@ impl Machine {
             .clone()
             .map(crate::hidden_rdram::HiddenRdram::new);
         self.ri = snapshot.ri;
+        self.cpu_stall = snapshot.cpu_stall;
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
@@ -510,7 +513,7 @@ impl Machine {
         let tag: &[u8] = if self.pif_rom.is_some() {
             b"pinch64/bootstrap-test-state/v5\0"
         } else if self.cartridge.is_some() {
-            b"pinch64/cartridge-test-state/v52\0"
+            b"pinch64/cartridge-test-state/v53\0"
         } else if self.cop0.is_some() {
             b"pinch64/kernel-test-state/v19\0"
         } else if self.ram.len() == Self::M0_RAM_BYTES {
@@ -520,7 +523,7 @@ impl Machine {
         };
         hash.update(tag);
         hash.update(self.cpu.pc.0.to_be_bytes());
-        hash.update(self.cpu.time.retired().to_be_bytes());
+        hash.update(self.cpu.time.ticks().to_be_bytes());
         for value in self.cpu.registers() {
             hash.update(value.to_be_bytes());
         }
@@ -628,6 +631,10 @@ impl Machine {
             if let Some(viewer) = &self.is_viewer {
                 viewer.hash_state(&mut hash);
             }
+        }
+        if let Some(stall) = &self.cpu_stall {
+            hash.update(b"CPST\0");
+            hash.update(stall.pending.to_be_bytes());
         }
         if let Some(rom) = &self.pif_rom {
             hash.update(rom.as_slice());

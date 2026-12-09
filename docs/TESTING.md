@@ -398,7 +398,7 @@ also starts from the production IPL3. Its guest loads authored microcode
 into IMEM via SP DMA. The microcode creates both stereo frames in DMEM
 and sends them back to RDRAM through SP DMA. The CPU queues the result
 through AI. The test verifies the RAM transfer, the NTSC DAC boundaries
-at 124 and 247 nominal retirements, and fresh-machine replay from
+at 124 and 247 guest ticks, and fresh-machine replay from
 snapshots taken after releasing the RSP and after queuing AI.
 
 ```sh
@@ -474,7 +474,7 @@ cargo run --locked -p pinch64-headless --features rdp -- cartridge run \
 ```
 
 For each request it reports `field`, `no_field` (a blank VI reached the
-session's field budget) or `halted`, and the machine's retirement total.
+session's field budget) or `halted`, and the machine's guest time in ticks.
 With `--render`, paraLLEl-RDP renders guest RDP work and scans out each field
 on the first usable Vulkan device. The report then names that device and
 gives each field's scanout size and the SHA-256 of its row-major RGB8 pixels
@@ -523,14 +523,14 @@ cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run
   --fields 6000 --expansion-pak --is-viewer --render --until-output "Finished in" ROM.z64
 ```
 
-The JSON form is `{"format": "pinch64-cartridge-run", "version": 1, ...}` with
+The JSON form is `{"format": "pinch64-cartridge-run", "version": 2, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
-`requested_fields`, `fields[]` (`index`, `outcome`, `retired`, `scanout`:
+`requested_fields`, `fields[]` (`index`, `outcome`, `ticks`, `scanout`:
 `null` or `{width, height, rgb_sha256}`, `audio`: `null` or `{frames,
 clock_hz, clocks_per_sample, segments, pcm_sha256, incomplete}`), `audio` (`frames`,
 `pcm_sha256`, `incomplete` for the whole run), `halt` (`null` or `{kind,
-detail, pc, retired}`; `retired` is the retirement total where the session
-stopped and `pc` is the CPU's next, unexecuted instruction: the faulting
+detail, pc, ticks}`; `ticks` is the guest time in nominal CPU ticks, memory
+stalls included, where the session stopped and `pc` is the CPU's next, unexecuted instruction: the faulting
 instruction for a CPU stop, the exception vector being re-entered for
 `stalled_*`, and the instruction after the last retirement for RSP and render
 halts), `memory[]` (`physical`, `length`, `sha256`), `scanout_written` and
@@ -539,7 +539,9 @@ recognized save board, otherwise `{kind, bytes, initial_sha256, final_sha256,
 changed}`: `kind` is `eeprom`, `sram` or `flashram`, and the digests cover the
 board's committed bytes at boot and after the last request), `save_written`,
 and with `--is-viewer`, `is_viewer`. Consumers ignore unknown fields; removing or changing one
-needs version 2.
+needs a new version. Version 2 replaced version 1's per-field and halt
+`retired` with `ticks` when memory stalls separated guest time from
+retirements ([#497](https://github.com/boburning/pinch64/issues/497)).
 
 `--save FILE` boots with the file as the board's committed bytes (exact board
 size, at most 128 KiB; an image without a board refuses it) and only reads it.

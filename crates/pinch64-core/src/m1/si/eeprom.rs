@@ -62,11 +62,11 @@ impl Eeprom {
             }
             0x05 => {
                 if busy == 0 {
-                    let Some(due) = time.retired().checked_add(WRITE_TICKS) else {
+                    let Some(due) = time.ticks().checked_add(WRITE_TICKS) else {
                         return false;
                     };
                     self.pending = Some(Write {
-                        due: GuestTime::from_retired(due),
+                        due: GuestTime::from_ticks(due),
                         block: self.block(packet[3]),
                         bytes: packet[4..12].try_into().expect("EEPROM write block"),
                     });
@@ -85,7 +85,7 @@ impl Eeprom {
 
     /// The earliest tick at which [`Self::due`] becomes true, if any.
     pub(super) fn next_due(&self) -> Option<u64> {
-        self.pending.as_ref().map(|write| write.due.retired())
+        self.pending.as_ref().map(|write| write.due.ticks())
     }
 
     pub(super) fn advance(&mut self, time: GuestTime) {
@@ -99,7 +99,7 @@ impl Eeprom {
         output.extend_from_slice(&self.bytes);
         output.push(u8::from(self.pending.is_some()));
         if let Some(write) = &self.pending {
-            output.extend(write.due.retired().to_be_bytes());
+            output.extend(write.due.ticks().to_be_bytes());
             output.push(write.block);
             output.extend(write.bytes);
         }

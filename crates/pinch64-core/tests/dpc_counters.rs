@@ -174,7 +174,7 @@ fn rsp_clock_reads_and_clear_use_the_same_guest_time_as_cpu() {
             retired: 7
         })
     );
-    assert_eq!(machine.observe_cpu().time.retired(), 28);
+    assert_eq!(machine.observe_cpu().time.ticks(), 28);
     assert_eq!(machine.run(request(4)).exit, ExecutionExit::BudgetExhausted);
     assert_eq!(machine.observe_cpu().register(16), Some(18)); // floor(2 × 28 / 3)
     assert_eq!(machine.observe_cpu().register(17), Some(0));

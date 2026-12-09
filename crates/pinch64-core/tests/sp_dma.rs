@@ -248,7 +248,7 @@ fn cpu_and_rsp_share_dma_registers_without_advancing_cpu_time_on_rsp_run() {
             retired: 8
         })
     );
-    assert_eq!(machine.observe_cpu().time.retired(), 28);
+    assert_eq!(machine.observe_cpu().time.ticks(), 28);
     run(&mut machine, 6);
     let cpu = machine.observe_cpu();
     for (reg, value) in [(12, 1), (13, 8), (14, 0), (15, 16), (16, 1), (17, 0x5555)] {
@@ -333,7 +333,7 @@ fn cpu_and_rsp_writes_to_dma_status_mirrors_leave_the_active_and_queued_dma_inta
                 retired: ucode.len() as u64,
             })
         );
-        assert_eq!(machine.observe_cpu().time.retired(), released);
+        assert_eq!(machine.observe_cpu().time.ticks(), released);
         assert_eq!(machine.observe_word(PhysicalAddress(0x400)), Some(0));
         run(&mut machine, words.len() as u64 - released);
         let cpu = machine.observe_cpu();
