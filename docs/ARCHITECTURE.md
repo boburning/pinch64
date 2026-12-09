@@ -2255,8 +2255,8 @@ commands for the controller channels and the EEPROM commands on channel 4.
 TX bit 7 also skips execution of an individual handshake. Its packet still
 occupies one channel and the declared byte ranges using the low six bits of
 each length. The skipped handshake retains RX flags and reply bytes and
-has no peripheral effects. A direct TX flag edit with the same prepared
-layout takes effect on the next RD64B. See [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
+has no peripheral effects. A direct TX flag edit takes effect on the
+next RD64B. See [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
 the [pinned ares PIF execute order](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp).
 
 Controller port 1 returns `05 00 02` on Info without a Controller Pak.
@@ -2295,7 +2295,7 @@ issued can stop parsing at commit if a controller was connected in
 between. The next RD64B then takes a precise unsupported exit, and the
 state appends `JCFR` and a zero byte until the next configure. A
 controller connected after the configure committed is checked when the
-RD64B re-parses the frame, with the same exit.
+RD64B checks each prepared packet's command, with the same exit.
 A 6105/7105 boot, which answers the PIF challenge, appends `JCHL` and
 a zero byte. Other boots keep their digest.
 
@@ -2404,9 +2404,35 @@ The PIF clears the bit on completion and remembers the packet ranges.
 A WR64B with a control byte without bit 0 transfers raw data and preserves any
 configured ranges. Without a configured layout, RD64B returns the
 initialized 64 bytes unchanged, without sampling input or advancing a
-save command. With a layout, RD64B can use edits that preserve the
-configured ranges and packet validity. The modeled RD64B stops on an
-incompatible edit until another parse.
+save command.
+
+With a layout, RD64B follows the SM5 firmware. The PIF keeps each
+channel's start offset and its skip or line-reset status from the last
+parse. Each read takes the TX and RX lengths again from the bytes now at
+those offsets. Bytes elsewhere in PIF RAM, including at channels the
+parse skipped, do not change what runs. At a prepared offset:
+
+- TX bit 7 skips the channel at execution.
+- A `00 00` header sends and receives nothing and leaves PIF RAM as
+  written. A rewrite of all zeros therefore reads back unchanged and
+  samples no input.
+- Other lengths run as a packet of that size when the cartridge
+  profile supports its command.
+
+The modeled RD64B stops before effects on the shapes left unqualified:
+
+- a TX reset flag (bit 6);
+- a receive length with no transmitted command;
+- a packet that would reach the control byte or wrap past PIF RAM;
+- a packet that overlaps another prepared one.
+
+See the pinned SM5 cmodel's
+[transfer](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L624-L762)
+and the pinned
+[ares `joyRun`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L120-L180).
+Both keep the parsed offsets. For a `00 00` header, ares passes an unset
+command byte to the device, so it gives no independent expectation for
+that header.
 Reads during a pending WR64B or RD64B, DMA overlap, other control commands,
 locked ROM readback, and physical serial timing remain uncovered. See
 [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
