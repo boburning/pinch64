@@ -468,8 +468,20 @@ stopped and `pc` is the CPU's next, unexecuted instruction: the faulting
 instruction for a CPU stop, the exception vector being re-entered for
 `stalled_*`, and the instruction after the last retirement for RSP and render
 halts), `memory[]` (`physical`, `length`, `sha256`), `scanout_written` and
-`state_digest`, `expansion_pak`, and with `--is-viewer`, `is_viewer`. Consumers ignore unknown fields; removing or changing one
+`state_digest`, `expansion_pak`, `save` (`null` for an image without a
+recognized save board, otherwise `{kind, bytes, initial_sha256, final_sha256,
+changed}`: `kind` is `eeprom`, `sram` or `flashram`, and the digests cover the
+board's committed bytes at boot and after the last request), `save_written`,
+and with `--is-viewer`, `is_viewer`. Consumers ignore unknown fields; removing or changing one
 needs version 2.
+
+`--save FILE` boots with the file as the board's committed bytes (exact board
+size, at most 128 KiB; an image without a board refuses it) and only reads it.
+`--save-out FILE` writes the committed bytes after the run, changed or not; it
+is a plain diagnostic write, not the desktop adapter's replacing save writer,
+and fails the run for an image without a board. Together they show whether a
+game writes its save in a run and reads it back after a cold restart, without
+a renderer or input.
 
 The two digests are different kinds of evidence. A guest memory digest, such
 as the framebuffer the VI reads, can be derived from the program's source.
