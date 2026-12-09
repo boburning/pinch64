@@ -268,23 +268,18 @@ pub fn run(options: &Options) -> Result<(), String> {
         let pads = gamepads
             .as_ref()
             .map_or([None; gamepad::PORTS], gamepad::Gamepads::states);
-        let state = match &script {
-            Some(script) => script.state_at(run),
-            None => {
-                let held = pump.keyboard_state();
-                let keyboard = input::controller(|key| held.is_scancode_pressed(key));
-                gamepad::combine(keyboard, pads[0])
-            }
-        };
-        let mut others = [pads[1], pads[2], pads[3]];
-        if port_1_only && others.iter().any(Option::is_some) {
-            if !reported_port_1_only {
-                reported_port_1_only = true;
-                eprintln!(
-                    "controllers 2-4 are left empty: input scripts, recordings and traces hold controller 1 only"
-                );
-            }
-            others = [None; 3];
+        let held = pump.keyboard_state();
+        let keyboard = input::controller(|key| held.is_scancode_pressed(key));
+        let (state, others, emptied) = gamepad::field_input(
+            script.as_ref().map(|script| script.state_at(run)),
+            keyboard,
+            pads,
+            port_1_only,
+        );
+        if emptied && !std::mem::replace(&mut reported_port_1_only, true) {
+            eprintln!(
+                "controllers 2-4 are left empty: input scripts, recordings and traces hold controller 1 only"
+            );
         }
         if replayable {
             recorder.record(run, state);

@@ -103,7 +103,10 @@ impl Gamepads {
             return None;
         }
         let port = self.ports.iter().position(Option::is_none)?;
-        self.ports[port] = Some(self.subsystem.open(id).ok()?);
+        let pad = self.subsystem.open(id).ok()?;
+        // Pads with player lights show the controller number; SDL counts from 0.
+        let _ = pad.set_player_index(port as u16);
+        self.ports[port] = Some(pad);
         Some(port)
     }
 
@@ -129,12 +132,14 @@ impl Gamepads {
                     .subsystem
                     .name_for_id(which)
                     .unwrap_or_else(|_| "a gamepad".to_owned());
+                let open = self.port_of(which).is_some();
                 match self.add(which) {
                     Some(port) => eprintln!("{name} is controller {}", port + 1),
-                    None if self.ports.iter().all(Option::is_some) => {
-                        eprintln!("{name} is not used: all four controller ports have a gamepad")
-                    }
-                    None => {}
+                    None if open => {}
+                    None if self.ports.iter().all(Option::is_some) => eprintln!(
+                        "{name} is not used: all four controller ports have a gamepad; reconnect it when one is free"
+                    ),
+                    None => eprintln!("{name} is not used: SDL cannot open it"),
                 }
             }
             Event::GamepadRemoved { which, .. } => {
@@ -152,6 +157,27 @@ impl Gamepads {
             pad.as_ref()
                 .map(|pad| controller(|button| pad.button(button), |axis| pad.axis(axis)))
         })
+    }
+}
+
+/// One field's controller input: port 1's state and ports 2–4.
+///
+/// Port 1 is the script's state if one plays, or else the keyboard combined
+/// with port 1's pad. Ports 2–4 are their pads, unless `port_1_only` (an
+/// input script, recording or trace runs), which empties them. The flag says
+/// whether that emptied a connected pad.
+pub fn field_input(
+    script: Option<ControllerState>,
+    keyboard: ControllerState,
+    pads: [Option<ControllerState>; PORTS],
+    port_1_only: bool,
+) -> (ControllerState, [Option<ControllerState>; PORTS - 1], bool) {
+    let first = script.unwrap_or_else(|| combine(keyboard, pads[0]));
+    let others = [pads[1], pads[2], pads[3]];
+    if port_1_only {
+        (first, [None; PORTS - 1], others.iter().any(Option::is_some))
+    } else {
+        (first, others, false)
     }
 }
 
@@ -231,6 +257,44 @@ mod tests {
     }
 
     #[test]
+    fn field_input_routes_ports_and_empties_2_to_4_for_port_1_only_runs() {
+        let state = |buttons| ControllerState {
+            buttons,
+            x: 0,
+            y: 0,
+        };
+        let keyboard = state(0x8000);
+        let pads = [
+            Some(state(0x0010)),
+            Some(state(0x0020)),
+            None,
+            Some(state(0x1000)),
+        ];
+        assert_eq!(
+            field_input(None, keyboard, pads, false),
+            (
+                state(0x8010),
+                [Some(state(0x0020)), None, Some(state(0x1000))],
+                false
+            )
+        );
+        // A script replaces port 1, keyboard and pad alike.
+        assert_eq!(
+            field_input(Some(state(0x0001)), keyboard, pads, false).0,
+            state(0x0001)
+        );
+        assert_eq!(
+            field_input(None, keyboard, pads, true),
+            (state(0x8010), [None; 3], true)
+        );
+        let alone = [Some(state(0x0010)), None, None, None];
+        assert_eq!(
+            field_input(None, keyboard, alone, true),
+            (state(0x8010), [None; 3], false)
+        );
+    }
+
+    #[test]
     fn sdl_gamepads_take_the_lowest_free_port_and_report_their_state() {
         use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
         // Every gamepad button and axis, so virtual indices are SDL's codes.
@@ -261,8 +325,15 @@ mod tests {
         ];
         let sdl = sdl3::init().unwrap();
         let joysticks = sdl.joystick().unwrap();
-        let subsystem = sdl.gamepad().unwrap();
-        let mut pads = Gamepads::new(subsystem.clone());
+        let mut pads = Gamepads::new(sdl.gamepad().unwrap());
+        let mut pump = sdl.event_pump().unwrap();
+        // As the adapter's loops do: handle every event, then read states.
+        let mut poll = |pads: &mut Gamepads| {
+            for event in pump.poll_iter() {
+                pads.event(&event);
+            }
+            pads.states()
+        };
         let attach = || {
             joysticks
                 .attach_virtual_joystick(
@@ -274,13 +345,17 @@ mod tests {
                 )
                 .unwrap()
         };
-        let connections: Vec<_> = (0..5).map(|_| attach()).collect();
-        let ids: Vec<_> = connections.iter().map(|pad| pad.id()).collect();
+        let mut connections: Vec<_> = (0..5).map(|_| Some(attach())).collect();
+        let ids: Vec<_> = connections
+            .iter()
+            .map(|pad| pad.as_ref().unwrap().id())
+            .collect();
+        assert_eq!(poll(&mut pads), [Some(ControllerState::default()); PORTS]);
         for (port, id) in ids[..4].iter().enumerate() {
-            assert_eq!(pads.add(*id), Some(port));
+            assert_eq!(pads.port_of(*id), Some(port));
         }
+        assert_eq!(pads.port_of(ids[4]), None, "every port is taken");
         assert_eq!(pads.add(ids[0]), None, "already open");
-        assert_eq!(pads.add(ids[4]), None, "every port is taken");
 
         let second = joysticks.open(ids[1]).unwrap();
         second
@@ -292,8 +367,7 @@ mod tests {
         second
             .set_virtual_axis(Axis::TriggerLeft.to_ll().0 as u32, i16::MAX)
             .unwrap();
-        subsystem.update();
-        let states = pads.states();
+        let states = poll(&mut pads);
         assert_eq!(
             states[1],
             Some(ControllerState {
@@ -304,10 +378,13 @@ mod tests {
         );
         assert_eq!(states[0], Some(ControllerState::default()));
 
-        // A removed pad frees its port for the next one.
-        assert_eq!(pads.remove(ids[0]), Some(0));
-        assert_eq!(pads.remove(ids[0]), None);
-        assert_eq!(pads.states()[0], None);
-        assert_eq!(pads.add(ids[4]), Some(0));
+        // A disconnected pad frees its port; a refused pad waits for a
+        // reconnect, and the next pad takes the lowest free port.
+        connections[0] = None;
+        assert_eq!(poll(&mut pads)[0], None);
+        assert_eq!(pads.port_of(ids[4]), None);
+        let sixth = attach();
+        poll(&mut pads);
+        assert_eq!(pads.port_of(sixth.id()), Some(0));
     }
 }

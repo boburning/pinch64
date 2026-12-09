@@ -18,9 +18,9 @@ pinch64-host = { path = "../pinch64-host" }
 # Ubuntu 24.04 ships no SDL3 package, and a static build needs no runtime SDL.
 sdl3 = { version = "=0.23.0", features = ["build-from-source-static"] }
 # Only for feature selection: build SDL without the subsystems this adapter does
-# not use, so their native code (HIDAPI among it) and build inputs stay out
-# until a first real use. The joystick subsystem backs gamepads. Same version
-# as sdl3 resolves.
+# not use, so their native code and build inputs stay out until a first real
+# use. The joystick and HIDAPI subsystems back gamepads. Same version as sdl3
+# resolves.
 sdl3-sys = { version = "=0.7.4", features = [
     "no-sdl-camera",
     "no-sdl-dialog",

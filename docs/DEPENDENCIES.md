@@ -91,7 +91,7 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-headless` | Typed case manifests and results | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_json` | `pinch64-headless` | `pinch64-case`, `pinch64-result` and `pinch64-cartridge-run` JSON | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
-| `sdl3` 0.23.0 (exact) | `pinch64-desktop` | Window, renderer, keyboard and audio stream of the desktop adapter (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
+| `sdl3` 0.23.0 (exact) | `pinch64-desktop` | Window, renderer, keyboard, gamepads and audio stream of the desktop adapter (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-desktop` | Feature selection only: leaves unused SDL subsystems out of the native build | `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
 | `jni` 0.22.4 | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; Cargo also enables it for SDL's `cc` when both crates are in one build, such as `--workspace`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
@@ -119,7 +119,9 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   for PlayStation, Switch and other pads, and SDL's virtual joystick, which
   the gamepad tests use, builds only with it. Without `libusb` headers, as in
   `Required`, SDL builds HIDAPI without libusb support and uses the platform
-  HID interfaces (hidraw through udev on Linux).
+  HID interfaces (hidraw through udev on Linux). A build host with `libusb`
+  headers also gets SDL's libusb backend, loaded at run time, not linked;
+  `sdl3-sys` 0.7.4 offers no switch to pin it off.
   `sdl3`'s build script generates Rust metadata from `sdl3-sys` and, on Linux
   and the BSDs, adds `/usr/local/lib` to the link search path. The static
   `SDL3` from the build output is what links, but a host library there remains

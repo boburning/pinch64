@@ -252,16 +252,17 @@ fn run(options: &Options) -> Result<(), String> {
             save_state(&session, options)?;
             saved = true;
         }
-        let state = match &script {
-            Some(script) => script.state_at(fields),
-            None => {
-                let held = pump.keyboard_state();
-                let keyboard = input::controller(|key| held.is_scancode_pressed(key));
-                let pad = gamepads.as_ref().and_then(|pads| pads.states()[0]);
-                // The diagnostic program reads port 1 only.
-                gamepad::combine(keyboard, pad)
-            }
-        };
+        let held = pump.keyboard_state();
+        let pads = gamepads
+            .as_ref()
+            .map_or([None; gamepad::PORTS], gamepad::Gamepads::states);
+        // The diagnostic program reads port 1 only.
+        let (state, _, _) = gamepad::field_input(
+            script.as_ref().map(|script| script.state_at(fields)),
+            input::controller(|key| held.is_scancode_pressed(key)),
+            pads,
+            true,
+        );
         if replayable {
             recorder.record(fields, state);
         }
@@ -409,9 +410,6 @@ fn load_script(
     Ok(script)
 }
 
-/// A reset or state load from the keyboard leaves the recorded timeline: what
-/// it stops, as a note to finish with the field, or `None` if nothing is
-/// running that describes the timeline.
 /// SDL's gamepads, or `None`, reported, when SDL cannot start them.
 fn open_gamepads(sdl: &sdl3::Sdl) -> Option<gamepad::Gamepads> {
     sdl.gamepad()
@@ -420,6 +418,9 @@ fn open_gamepads(sdl: &sdl3::Sdl) -> Option<gamepad::Gamepads> {
         .map(gamepad::Gamepads::new)
 }
 
+/// A reset or state load from the keyboard leaves the recorded timeline: what
+/// it stops, as a note to finish with the field, or `None` if nothing is
+/// running that describes the timeline.
 fn timeline_left(options: &Options, trace: bool, scheduled: bool) -> Option<String> {
     let stopped: Vec<&str> = [
         (options.record.is_some(), "recording"),
