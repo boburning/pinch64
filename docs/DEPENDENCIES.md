@@ -641,7 +641,8 @@ standalone subset Pinch64 compiles.
   coverage bits and stored Z values are not asserted.
 - *Flat triangles* (`triangle.rs`). Fill Triangle (0x08) in 1-cycle mode with
   a primitive-color combiner: left-major and right-major triangles with
-  vertical major edges, and one with three slanted edges. Expectations come
+  vertical major edges, one with three slanted edges, and one with a flat
+  bottom. Expectations come
   from the vertices alone; only pixels at least one pixel clear of every edge
   are asserted, inside and outside, because edge pixels depend on subpixel
   coverage. Shaded, textured and Z triangles, edge inclusion and coverage
@@ -649,8 +650,8 @@ standalone subset Pinch64 compiles.
 - *Not yet covered.* Load TLUT, other texel formats and sizes, 1/2-cycle
   texturing and filtering, partial blends, triangle edges and attributes,
   coverage, stored Z values, hidden-RDRAM contents, VI filters, interlace,
-  upscaling and per-scanline registers. Load Block has one fixture: a 16-bit load with
-  `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
+  upscaling and per-scanline registers. Load Block has one fixture: a 16-bit
+  load with `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
 
 ## Planned adoption
 

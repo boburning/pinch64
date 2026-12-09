@@ -10,9 +10,10 @@
 //! its X step per scanline (DxLDy, DxHDy, DxMDy) as signed 15.16. H runs from
 //! the top vertex to the bottom one, M from the top vertex to the middle one,
 //! and L from the middle vertex to the bottom one. XH and XM are the edges' X
-//! at YH, and XL is L's X at YM. angrylion-rdp-plus `edgewalker_for_prims`
-//! decodes the same fields, and with `lft` set it rejects a scanline whose
-//! minor X is less than its major X.
+//! at the whole scanline at or above YH (here YH itself, since every vertex
+//! lies on a whole scanline), and XL is L's X at YM. angrylion-rdp-plus
+//! `edgewalker_for_prims` decodes the same fields, and with `lft` set it
+//! rejects a subscanline whose minor X is less than its major X.
 //!
 //! Which pixels along an edge a triangle writes depends on subpixel coverage,
 //! which these fixtures do not model. So they assert only pixels whose square,
@@ -53,7 +54,8 @@ impl Triangle {
     /// middle, then middle to bottom) at `y`.
     fn edges(&self, y: f64) -> (f64, f64) {
         let major = Self::edge_x(self.top, self.bottom, y);
-        let minor = if y < f64::from(self.middle.y) {
+        // A flat bottom has no L edge to walk: M reaches the last scanline.
+        let minor = if y < f64::from(self.middle.y) || self.middle.y == self.bottom.y {
             Self::edge_x(self.top, self.middle, y)
         } else {
             Self::edge_x(self.middle, self.bottom, y)
@@ -179,8 +181,8 @@ fn assert_triangle(triangle: &Triangle, rgba: u32, inside: u16) {
             }
         }
     }
-    // Enough pixels on both sides of every edge that the fixture cannot pass
-    // by drawing nothing or everything.
+    // Enough pixels inside and outside that the fixture cannot pass by
+    // drawing nothing or everything.
     assert!(
         inner >= 60 && outer >= 500,
         "{inner} inside, {outer} outside"
@@ -224,4 +226,18 @@ fn a_triangle_with_three_slanted_edges_fills_between_them() {
     };
     assert!(triangle.left_major());
     assert_triangle(&triangle, 0xc787_07ff, rgb5(24, 16, 0));
+}
+
+/// A flat bottom (YM equal to YL, so L has no height) and the major edge on
+/// the right: full-width rows just above the bottom edge catch a triangle
+/// that stops scanlines early.
+#[test]
+fn a_flat_bottomed_triangle_fills_down_to_its_bottom_edge() {
+    let triangle = Triangle {
+        top: Vertex { x: 16, y: 3 },
+        middle: Vertex { x: 4, y: 26 },
+        bottom: Vertex { x: 28, y: 26 },
+    };
+    assert!(!triangle.left_major());
+    assert_triangle(&triangle, 0x4787_c7ff, rgb5(8, 16, 24));
 }
