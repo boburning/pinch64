@@ -330,11 +330,8 @@ impl Rdp {
     /// Retires all submitted work and copies hidden RDRAM in upstream's layout
     /// (one byte for each RDRAM halfword).
     pub fn hidden_rdram(&mut self) -> Result<Vec<u8>, RdpError> {
-        let mut hidden = vec![0; self.rdram.layout.size() / HIDDEN_DIVISOR];
-        // SAFETY: `raw` is live and `hidden` has exactly the configured size.
-        check(unsafe {
-            ffi::p64_rdp_read_hidden_rdram(self.raw.as_ptr(), hidden.as_mut_ptr(), hidden.len())
-        })?;
+        let mut hidden = vec![0; self.hidden_rdram_len()];
+        self.read_hidden_rdram(0, &mut hidden)?;
         Ok(hidden)
     }
 
@@ -342,13 +339,50 @@ impl Rdp {
     /// [`Rdp::hidden_rdram`] returns. `hidden` must hold one byte for each RDRAM
     /// halfword.
     pub fn set_hidden_rdram(&mut self, hidden: &[u8]) -> Result<(), RdpError> {
-        if hidden.len() != self.rdram.layout.size() / HIDDEN_DIVISOR {
+        if hidden.len() != self.hidden_rdram_len() {
             return Err(RdpError::InvalidArgument);
         }
-        // SAFETY: `raw` is live and `hidden` is valid for `hidden.len()` reads.
+        self.write_hidden_rdram(0, hidden)
+    }
+
+    /// The number of hidden RDRAM values: one for each RDRAM halfword.
+    pub fn hidden_rdram_len(&self) -> usize {
+        self.rdram.layout.size() / HIDDEN_DIVISOR
+    }
+
+    /// Retires all submitted work and copies the hidden RDRAM values from index
+    /// `offset` (the halfword at RDRAM byte `2 * offset`) into `out`. The range
+    /// must lie within [`Rdp::hidden_rdram_len`].
+    pub fn read_hidden_rdram(&mut self, offset: usize, out: &mut [u8]) -> Result<(), RdpError> {
+        self.check_hidden_range(offset, out.len())?;
+        // SAFETY: `raw` is live and `out` is valid for `out.len()` writes; the
+        // shim checks the range against its own size too.
         check(unsafe {
-            ffi::p64_rdp_write_hidden_rdram(self.raw.as_ptr(), hidden.as_ptr(), hidden.len())
+            ffi::p64_rdp_read_hidden_rdram(self.raw.as_ptr(), offset, out.as_mut_ptr(), out.len())
         })
+    }
+
+    /// Retires all submitted work and replaces the hidden RDRAM values from index
+    /// `offset` with `values`. The range must lie within [`Rdp::hidden_rdram_len`].
+    pub fn write_hidden_rdram(&mut self, offset: usize, values: &[u8]) -> Result<(), RdpError> {
+        self.check_hidden_range(offset, values.len())?;
+        // SAFETY: `raw` is live and `values` is valid for `values.len()` reads.
+        check(unsafe {
+            ffi::p64_rdp_write_hidden_rdram(
+                self.raw.as_ptr(),
+                offset,
+                values.as_ptr(),
+                values.len(),
+            )
+        })
+    }
+
+    fn check_hidden_range(&self, offset: usize, len: usize) -> Result<(), RdpError> {
+        offset
+            .checked_add(len)
+            .filter(|&end| end <= self.hidden_rdram_len())
+            .map(|_| ())
+            .ok_or(RdpError::InvalidArgument)
     }
 
     /// Retires all submitted work and copies TMEM in hardware byte order: index `b`
@@ -441,8 +475,22 @@ impl RdramAccess<'_> {
         address
             .checked_add(out.len())
             .filter(|&end| end <= self.words.len())?;
-        for (offset, byte) in out.iter_mut().enumerate() {
-            *byte = self.words[host_index(address + offset)];
+        let words = &*self.words;
+        let head = ((4 - address % 4) % 4).min(out.len());
+        let (head_out, rest) = out.split_at_mut(head);
+        for (offset, byte) in head_out.iter_mut().enumerate() {
+            *byte = words[host_index(address + offset)];
+        }
+        let start = address + head;
+        let (body, tail) = rest.as_chunks_mut::<4>();
+        for (index, chunk) in body.iter_mut().enumerate() {
+            let host = start + 4 * index;
+            let word = u32::from_le_bytes(words[host..host + 4].try_into().expect("four bytes"));
+            *chunk = word.to_be_bytes();
+        }
+        let tail_start = start + 4 * body.len();
+        for (offset, byte) in tail.iter_mut().enumerate() {
+            *byte = words[host_index(tail_start + offset)];
         }
         Some(())
     }
@@ -452,8 +500,22 @@ impl RdramAccess<'_> {
         address
             .checked_add(bytes.len())
             .filter(|&end| end <= self.words.len())?;
-        for (offset, &byte) in bytes.iter().enumerate() {
-            self.words[host_index(address + offset)] = byte;
+        let words = &mut *self.words;
+        // Copy whole words at a time: each host word holds the guest word's
+        // bytes reversed.
+        let head = ((4 - address % 4) % 4).min(bytes.len());
+        for (offset, &byte) in bytes[..head].iter().enumerate() {
+            words[host_index(address + offset)] = byte;
+        }
+        let (body, tail) = bytes[head..].as_chunks::<4>();
+        let start = address + head;
+        for (index, chunk) in body.iter().enumerate() {
+            let host = start + 4 * index;
+            words[host..host + 4].copy_from_slice(&u32::from_be_bytes(*chunk).to_le_bytes());
+        }
+        let tail_start = start + 4 * body.len();
+        for (offset, &byte) in tail.iter().enumerate() {
+            words[host_index(tail_start + offset)] = byte;
         }
         Some(())
     }
