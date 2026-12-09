@@ -54,7 +54,9 @@ Keep reference CPU/RSP diagnostic builds independent of compiler, Vulkan and GUI
 
 The core, shared host library, headless binary and desktop binary forbid unsafe
 Rust in first-party production code. JNI, libretro and the renderer own their
-foreign interfaces. Document the safety obligations at those interfaces.
+foreign interfaces. The planned Qt bridge must isolate any required foreign
+interface in its own narrow integration boundary rather than relaxing those
+existing prohibitions. Document the safety obligations at those interfaces.
 Integration tests may exercise a foreign interface directly when that is the
 boundary being verified.
 
@@ -64,6 +66,47 @@ development CPU's instruction set; capability-specific code needs an explicit
 supported target or runtime check and a qualified baseline. Use the
 [portable development workflow](DEVELOPMENT.md#portable-local-and-cloud-development)
 without speculative abstractions for every future host.
+
+## Standalone UI and presentation
+
+D13 selects Qt Quick/QML for the product interface. The [frontend plan](FRONTEND.md)
+owns the rationale and delivery sequence. Keep launch/configuration, session
+control, input/Pak policy, progress/recovery and effective capability state in
+shared Rust services. UI-generated types, QObjects, native handles and display
+strings stay out of the guest machine and durable domain representations.
+Headless and libretro deployment remain independent of Qt.
+
+Use typed requests and observations across the narrow UI boundary. Distinguish
+accepted from completed operations and preserve session/resource identity so
+obsolete replies cannot modify a replacement session. Bound/coalesce optional
+UI notifications; do not route guest instructions, PCM or per-frame pixel data
+through a serialized UI command channel. Reuse the [session and agent-control
+contracts](AGENT_TESTING.md#session-control-and-observations) instead of a second UI-only command/state model. A new
+external protocol or universal frontend abstraction is not required.
+
+Emulation scheduling and audio timing remain independent of the Qt UI/render
+callbacks. Give the standalone integration one explicit owner for its window,
+application event loop and presentation resources. Reuse SDL input/audio where
+qualified, with explicit event pumping, thread and focus rules; do not run
+competing window/swapchain or pacing owners. UI overlays, modal interactions
+and controller navigation must obey the same session pause/input policy.
+
+Negotiate the renderer's instance/device/queue requirements before resource
+creation, including required presentation extensions and synchronization.
+Keep native graphics handles, image layouts, thread affinity and destruction
+order inside the presentation boundary. Borrowed images remain alive until
+their consumers finish. Scene-graph invalidation, hide/minimize, fullscreen,
+surface/device loss and recreation must retire or detach obsolete work before
+replacement resources are used. Apply the existing generation and persistence
+contracts; surface loss does not itself reset guest state or grant a second
+save writer. Presentation may still be affected by UI contention and must be
+measured rather than assumed independent.
+
+Prefer shared QML components with platform-appropriate desktop/Android layouts.
+Keep Android grants, lifecycle and native services with their platform owner.
+The existing diagnostic shell need not be rewritten before useful core work.
+Qualify actual Android behavior under its release scope; do not infer it from
+desktop success or remove a working path before its replacement is verified.
 
 ## Limits and change boundaries
 

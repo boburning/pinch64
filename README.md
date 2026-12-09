@@ -55,8 +55,9 @@ creating new milestone or PC-release requirements.
   Cranelift is the first CPU native backend candidate.
 - paraLLEl-RDP and its existing shaders as the initial renderer. Retain
   paraLLEl-RSP as a comparator under D18.
-- SDL3 desktop services, an initial egui interface, a Kotlin Android shell, and
-  thin frontend adapters around the same core.
+- Qt Quick/QML for the planned product frontend, shared Rust application/session
+  services, and a narrow native presentation boundary. Retain useful SDL3 services
+  and the existing desktop/Android diagnostics; qualify shared QML for Android.
 - Optional compiled-code reuse and known-code preparation after native execution
   qualifies. Broader AOT and native exports remain later experiments.
 - Automatic performance and quality control using qualified host-side controls.
@@ -65,10 +66,11 @@ creating new milestone or PC-release requirements.
 
 These are approved directions, partly implemented. The machine, reference CPU/RSP
 behavior, executable CPU IR, paraLLEl-RDP, and the thin diagnostic adapters exist
-in early form. Native backends, code reuse, egui, and automatic quality control
-are not implemented yet.
+in early form. Native backends, code reuse, the Qt product frontend, and automatic
+quality control are not implemented yet.
 See the [architecture](docs/ARCHITECTURE.md), [decision register](docs/DECISIONS.md),
-and [full implementation plan](docs/IMPLEMENTATION_PLAN.md) for their boundaries.
+[frontend delivery plan](docs/FRONTEND.md), and
+[full implementation plan](docs/IMPLEMENTATION_PLAN.md) for their boundaries.
 
 Pinch64 aims to support documented software-visible N64 hardware over time,
 including regional and third-party peripherals and modern homebrew devices.
