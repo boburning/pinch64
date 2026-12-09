@@ -13,13 +13,20 @@
 //!
 //! Behavior comes from the Nintendo 64 Programming Manual, 15.5 "Blender"
 //! (<https://ultra64.ca/files/documentation/online-manuals/man-v5-1/pro-man/pro15/15-05.htm>):
-//! the blender computes `(p * a + m * b) / (a + b)`, and the Z buffer passes a
-//! pixel when `InFront = PixZ < MemZ`. Without force blend and with full
-//! coverage a pixel is not blended, so a rectangle writes the combiner's color
-//! (P). Rounding is not documented, so every blended expectation uses `a` of
-//! fog alpha 0xff with `b = 1 - a`, and 8-bit channels `8k + 7`. Those give
-//! 5-bit channel `k` whether the blender divides by 31 or 32 and truncates.
-//! Memory colors that feed the blender have zero channels for the same reason.
+//! the blender computes `(p * a + m * b) / (a + b)`, and among its Z terms a
+//! nearer pixel passes (`InFront = PixZ < MemZ`). The depth fixture relies only
+//! on that order, with depths far apart; it does not separate `<` from `<=`.
+//! The cleared Z value 0xfffc is libultra's farthest (`G_MAXFBZ` with zero
+//! dz, `GPACK_ZDZ`).
+//!
+//! That a fully covered pixel without force blend is not blended, and so takes
+//! P, is not in those pages: it is a cross-check against angrylion-rdp-plus
+//! `blender_1cycle` (`!blend_en` writes the first P input). Rounding is not
+//! documented either. Blended expectations therefore use `a` = fog alpha 0xff
+//! with `b = 1 - a` and 8-bit channels `8k + 7` for `k` up to 27, which give
+//! 5-bit channel `k` whether the blender divides by 31 or 32 and truncates,
+//! with black memory. Or they use fog alpha 0, where `b` is whole and the
+//! result is exactly M.
 //!
 //! 16-bit pixels are RGBA 5/5/5/1, and their low bit holds coverage, which is
 //! not asserted. Rectangles stay away from the scissor's bounds, and only
@@ -88,7 +95,7 @@ fn rgb5(r: u16, g: u16, b: u16) -> u16 {
     r << 11 | g << 6 | b << 1
 }
 
-/// Fills both images with `color` and sets the image, scissor and combiner.
+/// Fills the color image with `color` and sets the image, scissor and combiner.
 fn setup(rdp: &mut Rdp, color: u16) {
     let bytes: Vec<u8> = std::iter::repeat_n(color.to_be_bytes(), (WIDTH * HEIGHT) as usize)
         .flatten()
@@ -133,15 +140,19 @@ fn assert_rectangle(rdp: &mut Rdp, (x, y): (u32, u32), inside: u16, outside: u16
 }
 
 #[test]
-fn an_unblended_rectangle_writes_the_combined_primitive_color() {
+fn without_force_blend_a_covered_pixel_takes_p_unblended() {
+    // P combined color, A fog alpha 0, M blend color, B 1 - A: blended, the
+    // pixel would be exactly M (the green blend color).
     let mut rdp = renderer();
     let background = rgb5(1, 2, 3) | 1;
     setup(&mut rdp, background);
     submit(
         &mut rdp,
         &[
-            one_cycle(0), // P = combined color, no force blend
+            one_cycle(blender(0, 1, 2, 0)),
             set_primitive_color(0x8040_c0ff),
+            set_fog_color(0),
+            set_blend_color(0x00f8_00ff),
             rectangle(8, 8),
             sync_full(),
         ],
@@ -150,9 +161,9 @@ fn an_unblended_rectangle_writes_the_combined_primitive_color() {
 }
 
 #[test]
-fn a_forced_blend_of_fog_color_at_full_fog_alpha_writes_the_fog_color() {
+fn a_forced_blend_at_full_fog_alpha_writes_p() {
     let mut rdp = renderer();
-    // A black framebuffer: how much of M a zero B still lets through is
+    // Black memory: how much of M a B of 1 - 0xff still lets through is
     // not documented (see the module notes).
     let background = 1;
     setup(&mut rdp, background);
@@ -162,6 +173,7 @@ fn a_forced_blend_of_fog_color_at_full_fog_alpha_writes_the_fog_color() {
             // P fog color, A fog alpha, M framebuffer, B 1 - A.
             one_cycle(blender(3, 1, 1, 0) | FORCE_BLEND | IMAGE_READ),
             set_primitive_color(0x0000_00ff),
+            set_blend_color(0xf800_00ff),
             set_fog_color(0x8747_c7ff),
             rectangle(8, 8),
             sync_full(),
@@ -171,29 +183,28 @@ fn a_forced_blend_of_fog_color_at_full_fog_alpha_writes_the_fog_color() {
 }
 
 #[test]
-fn a_forced_blend_of_the_framebuffer_at_full_alpha_keeps_memory() {
-    // P framebuffer, A fog alpha 0xff, M blend color, B 1 - A: the pixel's
-    // own (black) color, not the blend color, while P's selector takes the
-    // combiner's primitive color in the test above.
+fn a_forced_blend_at_zero_fog_alpha_writes_m() {
+    // P fog color (red), A fog alpha 0, M blend color, B 1 - A: exactly M.
     let mut rdp = renderer();
-    let background = 1;
+    let background = rgb5(31, 31, 31) | 1;
     setup(&mut rdp, background);
     submit(
         &mut rdp,
         &[
-            one_cycle(blender(1, 1, 2, 0) | FORCE_BLEND | IMAGE_READ),
-            set_primitive_color(0x8747_c7ff),
-            set_fog_color(0x0000_00ff),
-            set_blend_color(0x8747_c7ff),
+            one_cycle(blender(3, 1, 2, 0) | FORCE_BLEND | IMAGE_READ),
+            set_primitive_color(0x00f8_00ff),
+            set_fog_color(0xf800_0000),
+            set_blend_color(0x8040_c0ff),
             rectangle(8, 8),
             sync_full(),
         ],
     );
-    assert_rectangle(&mut rdp, (8, 8), 0, background);
+    assert_rectangle(&mut rdp, (8, 8), rgb5(16, 8, 24), background);
 }
 
-/// Z buffer cleared to its farthest value by a FILL of the Z image, then
-/// primitive-depth rectangles of three colors, each overlapping the first.
+/// The host clears the Z buffer to its farthest value; then primitive-depth
+/// rectangles overlap: red, a farther green, a nearer blue without Z update,
+/// and white beside blue at a depth between blue's and the cleared value.
 #[test]
 fn primitive_depth_passes_only_nearer_pixels_and_updates_only_when_enabled() {
     let mut rdp = renderer();
@@ -218,19 +229,23 @@ fn primitive_depth_passes_only_nearer_pixels_and_updates_only_when_enabled() {
     let blue = 0x0000_f8ff;
     let white = 0xf8f8_f8ff;
     let mut commands = vec![set_z_image(ZB)];
-    commands.extend(draw(0x2000, z | Z_UPDATE, red, 8)); // passes the cleared buffer
+    commands.extend(draw(0x2000, z | Z_UPDATE, red, 8)); // x 8..16: passes the cleared buffer
     commands.extend(draw(0x6000, z | Z_UPDATE, green, 8)); // farther: rejected
-    commands.extend(draw(0x1000, z, blue, 12)); // nearer, no update
-    commands.extend(draw(0x1800, z | Z_UPDATE, white, 12)); // nearer than red still
+    commands.extend(draw(0x1000, z, blue, 12)); // x 12..20: nearer than red, no update
+    commands.extend(draw(0x1800, z | Z_UPDATE, white, 16)); // x 16..24: over blue's pixels
     commands.push(sync_full());
     submit(&mut rdp, &commands);
 
-    // Red alone from x 9 to 11; white over blue from 13 to 18.
+    // Red from x 9 to 11, blue over red from 13 to 15, and white from 17
+    // to 22, where blue drew but left the cleared Z.
     for y in 9..15 {
         for x in 9..12 {
             assert_eq!(color(&mut rdp, x, y), rgb5(31, 0, 0), "red ({x}, {y})");
         }
-        for x in 13..19 {
+        for x in 13..16 {
+            assert_eq!(color(&mut rdp, x, y), rgb5(0, 0, 31), "blue ({x}, {y})");
+        }
+        for x in 17..23 {
             assert_eq!(color(&mut rdp, x, y), rgb5(31, 31, 31), "white ({x}, {y})");
         }
     }
