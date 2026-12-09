@@ -280,6 +280,34 @@ it, and exercise a selected compatible integration before building substantial
 code around it. Expand combinations only for a concrete risk or existing gate.
 See [dependency updates](DEPENDENCIES.md#updates-and-verification).
 
+## Agent control and reproduction qualification
+
+Use the [D20 delivery map](AGENT_TESTING.md) and its existing package owners.
+M2-07 qualifies reusable control and run evidence; each adapter still qualifies
+its real behavior. Reuse current cases/results and virtual-controller tools.
+Observe conditions with bounded deadlines under the reliability policy above.
+
+| Claim | Required evidence |
+| --- | --- |
+| A command completed | Request/session/timeline identity and the actual application or consumed-input boundary. Receipt alone is insufficient; distinguish failure, unavailability and unfinished work. |
+| Input worked | Attribute direct guest script, in-process SDL device, OS-visible device or physical input. Match requested state to assignment and sampled guest input; cover neutral/disconnect, concurrent ports and cleanup on the path under test. |
+| The UI worked | Select a semantic control and exercise actual UI input/callback routing. Observe resulting state, focus/modal ownership and readiness. Shared session calls may prepare a case but do not prove UI interaction. |
+| Output is correct and current | Associate captures with the session/boundary and capture stage. Distinguish guest framebuffer/PCM, composed window, presented output and host audio delivery. Stale frames, dummy devices and unpaced output do not qualify missing host behavior. |
+| Progress survived | Use the normal persistence owner, observe commit outcome, stop and cold relaunch into the saved result. Distinguish graceful shutdown, forced termination, checkpoint restore and ordinary-save reload. |
+| Lifecycle recovery worked | Exercise the real transition, including actual picker/lifecycle callbacks where claimed; reject obsolete work after replacement or resource recreation and report scoped native/AVD evidence. |
+| The requested backend ran | Record executed work, actual backend/device, fallback and missing capabilities. Separate cold/warm, traced/untraced and paced/unpaced results; account for concurrent load in performance claims. |
+| A failure is reproducible | A second isolated session follows the report's command with declared public inputs and reproduces a deliberate mismatch, with explicit outcome, expected/actual values and bounded evidence. |
+
+The initial end-to-end check runs two independent isolated sessions without
+colliding profiles, writable saves/Paks, devices, outputs or local endpoints.
+Exercise a structured startup failure, guest budget exhaustion, cancellation
+with held input and a supervised nonresponsive process. Verify owned-resource
+cleanup and preserve the last available evidence. Unavailable required
+capabilities cannot pass; qualified cold-start replay remains useful without
+renderer checkpoints. Broader platform, physical-device and sustained checks
+retain their existing cadence and acceptance owners. No universal PR matrix
+or new mandatory service follows from this roadmap.
+
 ## Cold cartridge boot diagnostic
 
 Run the repository's redistributable libdragon IPL3 through the reference core
