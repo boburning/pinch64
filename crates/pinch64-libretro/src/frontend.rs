@@ -235,7 +235,7 @@ impl Cartridge {
             started: false,
             pak,
             vibrating: false,
-            resampler: host::Resampler::new(host::OUTPUT_RATE),
+            resampler: host::Resampler::new(CARTRIDGE_SAMPLE_RATE.0),
         }
     }
 
@@ -248,9 +248,10 @@ impl Cartridge {
         let batch = self.session.take_audio()?;
         let mut samples = Vec::new();
         self.resampler.process(&batch, 1.0, &mut samples);
+        let (clock_hz, clocks_per_sample) = CARTRIDGE_SAMPLE_RATE;
         Some(AudioBatch {
-            clock_hz: host::OUTPUT_RATE,
-            clocks_per_sample: 1,
+            clock_hz,
+            clocks_per_sample,
             samples,
             incomplete: batch.incomplete,
         })
@@ -390,8 +391,10 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     reported_halt: false,
 });
 
-/// Guest audio rate announced to the frontend, packed as
-/// `clock_hz << 16 | clocks_per_sample`; 0 until audio is first announced.
+/// Audio rate announced to the frontend, packed as
+/// `clock_hz << 16 | clocks_per_sample`: a direct-load program's guest rate
+/// (0 until its audio first arrives), or [`CARTRIDGE_SAMPLE_RATE`] from a
+/// cartridge's load.
 static ANNOUNCED_RATE: AtomicU64 = AtomicU64::new(0);
 
 fn announced_rate() -> Option<(u32, u16)> {
@@ -486,6 +489,7 @@ const MAX_WIDTH: c_uint = 640;
 const MAX_HEIGHT: c_uint = 480;
 const PROVISIONAL_SAMPLE_RATE: f64 = 32_000.0;
 /// Cartridge audio is resampled to this fixed rate, announced from load.
+/// The frontend still owns device resampling and rate control.
 const CARTRIDGE_SAMPLE_RATE: (u32, u16) = (host::OUTPUT_RATE, 1);
 const LIBRARY_NAME: &CStr = c"Pinch64";
 const LIBRARY_VERSION: &CStr =
