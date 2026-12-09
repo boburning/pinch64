@@ -12,6 +12,7 @@ use crate::Format;
 use crate::result::{hex32, hex64, lower_hex, stop_reason};
 use pinch64_core::{ControllerState, IsViewerOutput, PhysicalAddress};
 use pinch64_host::{CartridgeField, CartridgeSession, Halt, LaunchHardware, sha256_hex};
+use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -69,6 +70,27 @@ struct FieldRecord {
     outcome: &'static str,
     retired: u64,
     scanout: Option<ScanoutDigest>,
+    audio: Option<AudioDigest>,
+}
+
+/// The guest PCM captured during one request, before any host processing.
+struct AudioDigest {
+    frames: usize,
+    clock_hz: u32,
+    clocks_per_sample: u16,
+    /// SHA-256 of the frames as interleaved big-endian signed 16-bit
+    /// left/right pairs, the order AI reads them from RDRAM.
+    pcm_sha256: String,
+    incomplete: bool,
+}
+
+/// Interleaved big-endian bytes of `samples`.
+fn pcm_be(samples: &[[i16; 2]]) -> Vec<u8> {
+    samples
+        .as_flattened()
+        .iter()
+        .flat_map(|sample| sample.to_be_bytes())
+        .collect()
 }
 
 struct ScanoutDigest {
@@ -110,8 +132,26 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut last = None;
     let mut output = IsViewerOutput::default();
     let mut found_output = false;
+    // Every captured frame of the run, in order, for the whole-run digest.
+    let mut pcm = Sha256::new();
+    let mut audio_frames = 0usize;
+    let mut audio_incomplete = false;
     for _ in 0..options.fields {
         let outcome = session.run_field(ControllerState::default());
+        // Drain the capture every request so it never fills and drops frames.
+        let audio = session.take_audio().map(|batch| {
+            let bytes = pcm_be(&batch.samples);
+            pcm.update(&bytes);
+            audio_frames += batch.samples.len();
+            audio_incomplete |= batch.incomplete;
+            AudioDigest {
+                frames: batch.samples.len(),
+                clock_hz: batch.clock_hz,
+                clocks_per_sample: batch.clocks_per_sample,
+                pcm_sha256: sha256_hex(&bytes),
+                incomplete: batch.incomplete,
+            }
+        });
         let drained = session.take_is_viewer_output();
         if let Some(text) = options.until_output {
             // Search only where the new bytes can complete a match.
@@ -149,6 +189,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             outcome,
             retired,
             scanout: digest,
+            audio,
         });
         if halt.is_some() || found_output {
             break;
@@ -191,6 +232,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
 
+    let pcm_sha256 = lower_hex(&pcm.finalize());
     let cartridge_sha256 = lower_hex(&session.cartridge_sha256());
     let state_digest = lower_hex(&session.machine().state_digest());
     // A halted session runs no further, so the machine is where it stopped.
@@ -219,8 +261,22 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         scanout.width, scanout.height, scanout.rgb_sha256
                     );
                 }
+                if let Some(audio) = &field.audio {
+                    line += &format!(
+                        " audio {} frames {}/{} {}{}",
+                        audio.frames,
+                        audio.clock_hz,
+                        audio.clocks_per_sample,
+                        audio.pcm_sha256,
+                        if audio.incomplete { " incomplete" } else { "" }
+                    );
+                }
                 println!("{line}");
             }
+            println!(
+                "Audio {audio_frames} frames {pcm_sha256}{}",
+                if audio_incomplete { " incomplete" } else { "" }
+            );
             if let Some((kind, detail, pc, retired)) = &halt {
                 match detail {
                     Some(detail) => println!("Halt {kind}: {detail}"),
@@ -271,7 +327,19 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         "height": scanout.height,
                         "rgb_sha256": scanout.rgb_sha256,
                     })),
+                    "audio": field.audio.as_ref().map(|audio| serde_json::json!({
+                        "frames": audio.frames,
+                        "clock_hz": audio.clock_hz,
+                        "clocks_per_sample": audio.clocks_per_sample,
+                        "pcm_sha256": audio.pcm_sha256,
+                        "incomplete": audio.incomplete,
+                    })),
                 })).collect::<Vec<_>>(),
+                "audio": {
+                    "frames": audio_frames,
+                    "pcm_sha256": pcm_sha256,
+                    "incomplete": audio_incomplete,
+                },
                 "halt": halt.as_ref().map(|(kind, detail, pc, retired)| serde_json::json!({
                     "kind": kind,
                     "detail": detail,

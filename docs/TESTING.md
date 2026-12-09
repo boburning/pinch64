@@ -423,6 +423,19 @@ whose pixel bytes are exactly those digest bytes. `--memory PHYSICAL:LENGTH`
 request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
 lines are not included. The command also prints the machine state digest.
 
+Each field request also drains the guest audio the AI read from RDRAM during
+it, before any host resampling. A request with captured audio reports its
+frame count, AI clock (`clock_hz`), `clocks_per_sample` (DACRATE + 1),
+`pcm_sha256` and `incomplete`. The digest covers the frames as interleaved
+big-endian signed 16-bit left/right pairs, the byte order AI reads. A capture
+is `incomplete` when the core dropped frames: after a rate change within the
+request, or past 65,534 frames in one request. Frame counts include only
+captured frames. The report also gives the run's total `frames`, the digest of all
+frames in order and whether any request was incomplete. Because the capture
+is drained each request, it does not fill across requests. Like the scanout
+digest, the PCM digest is a regression observation of Pinch64's AI model,
+unless a test derives the expected PCM from the guest's own data.
+
 The report is printed once the field requests have run. Exit status 1 means
 a halt, a range that is not observable guest memory (its `sha256` is `null`),
 or a `--scanout` file that was not written, because no field was scanned out
@@ -447,7 +460,9 @@ cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run
 The JSON form is `{"format": "pinch64-cartridge-run", "version": 1, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
 `requested_fields`, `fields[]` (`index`, `outcome`, `retired`, `scanout`:
-`null` or `{width, height, rgb_sha256}`), `halt` (`null` or `{kind,
+`null` or `{width, height, rgb_sha256}`, `audio`: `null` or `{frames,
+clock_hz, clocks_per_sample, pcm_sha256, incomplete}`), `audio` (`frames`,
+`pcm_sha256`, `incomplete` for the whole run), `halt` (`null` or `{kind,
 detail, pc, retired}`; `retired` is the retirement total where the session
 stopped and `pc` is the CPU's next, unexecuted instruction: the faulting
 instruction for a CPU stop, the exception vector being re-entered for
@@ -482,6 +497,10 @@ list. It checks the scanout pixels inside and outside the rectangle. It also
 checks that every field and a second process give the same digests.
 Without a renderer, the RDP guest halts at the DPC_END store and the command
 exits with status 1.
+A third guest plays one 64-frame AI buffer from its own payload at the
+slowest rate, so it spans field requests. The test expects those exact
+frames, in order, at the programmed rate, from the field digests and the run
+digest.
 
 ## nemu64-test baseline
 
