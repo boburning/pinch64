@@ -362,6 +362,20 @@ struct ControllerInfo {
     num_types: c_uint,
 }
 
+/// The ports the core described inputs for.
+static DESCRIBED_PORTS: Mutex<std::collections::BTreeSet<c_uint>> =
+    Mutex::new(std::collections::BTreeSet::new());
+
+/// `struct retro_input_descriptor` from libretro.h.
+#[repr(C)]
+struct InputDescriptor {
+    port: c_uint,
+    device: c_uint,
+    index: c_uint,
+    id: c_uint,
+    description: *const c_char,
+}
+
 /// Each port's offered device names and ids, as the core declared them.
 static PORT_TYPES: Mutex<Vec<Vec<(String, c_uint)>>> = Mutex::new(Vec::new());
 
@@ -462,6 +476,18 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             }
             true
         }
+        ENVIRONMENT_SET_INPUT_DESCRIPTORS => {
+            let mut descriptor = data.cast::<InputDescriptor>();
+            // SAFETY: the core passes an array of `retro_input_descriptor`
+            // ending in a null description, alive for the call.
+            unsafe {
+                while !(*descriptor).description.is_null() {
+                    DESCRIBED_PORTS.lock().unwrap().insert((*descriptor).port);
+                    descriptor = descriptor.add(1);
+                }
+            }
+            true
+        }
         ENVIRONMENT_SET_CONTROLLER_INFO => {
             let mut info = data.cast::<ControllerInfo>();
             let mut ports = Vec::new();
@@ -500,9 +526,7 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
         }
         _ => matches!(
             command,
-            ENVIRONMENT_SET_PIXEL_FORMAT
-                | ENVIRONMENT_SET_INPUT_DESCRIPTORS
-                | ENVIRONMENT_SET_SYSTEM_AV_INFO
+            ENVIRONMENT_SET_PIXEL_FORMAT | ENVIRONMENT_SET_SYSTEM_AV_INFO
         ),
     }
 }
@@ -562,11 +586,14 @@ impl Core {
         let turn = INSTANCE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Nothing is held unless `configure` holds it.
+        *HELD.lock().unwrap() = [0; 4];
         configure();
         FRAMES.lock().unwrap().clear();
         RUMBLE.lock().unwrap().clear();
         DECLARED.lock().unwrap().clear();
         PORT_TYPES.lock().unwrap().clear();
+        DESCRIBED_PORTS.lock().unwrap().clear();
         *READ_PORTS.lock().unwrap() = [false; 4];
         let game = GameInfo {
             path: path.map_or(std::ptr::null(), std::ffi::CStr::as_ptr),
@@ -1090,8 +1117,9 @@ fn the_core_offers_a_controller_in_each_port_and_none_in_ports_2_to_4() {
     let _core = Core::load(&port_poller()).unwrap();
     let controller = ("N64 Controller".to_owned(), DEVICE_JOYPAD);
     let none = ("None".to_owned(), DEVICE_NONE);
+    let types = PORT_TYPES.lock().unwrap().clone();
     assert_eq!(
-        *PORT_TYPES.lock().unwrap(),
+        types,
         [
             vec![controller.clone()],
             vec![controller.clone(), none.clone()],
@@ -1099,12 +1127,19 @@ fn the_core_offers_a_controller_in_each_port_and_none_in_ports_2_to_4() {
             vec![controller, none],
         ]
     );
+    let described = DESCRIBED_PORTS.lock().unwrap().clone();
+    assert_eq!(described.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
 }
 
 #[test]
 fn each_connected_port_reads_its_own_frontend_pad() {
     let mut core = Core::load_with(&port_poller(), || {
-        *HELD.lock().unwrap() = [1 << JOYPAD_B, 1 << JOYPAD_START, 1 << JOYPAD_L, 0];
+        *HELD.lock().unwrap() = [
+            1 << JOYPAD_B,
+            1 << JOYPAD_START,
+            1 << JOYPAD_L,
+            1 << JOYPAD_L,
+        ];
     })
     .unwrap();
     // A frontend sets devices after loading. Port 3 is unplugged; any other
@@ -1116,17 +1151,19 @@ fn each_connected_port_reads_its_own_frontend_pad() {
     }
     core.run(RUNS);
     *HELD.lock().unwrap() = [0; 4];
-    assert_eq!(*READ_PORTS.lock().unwrap(), [true, true, false, true]);
+    let read = *READ_PORTS.lock().unwrap();
+    assert_eq!(read, [true, true, false, true]);
     let reply = polled(&mut core);
     // Per port: NOP, then TX 1, RX 4 (bit 7 set for No Device), the poll
-    // command, and the reply. libretro B is N64 A (0x8000), Start is 0x1000.
+    // command, and the reply. libretro B is N64 A (0x8000), Start is 0x1000
+    // and L is 0x0020.
     assert_eq!(
         reply,
         [
             0xff, 1, 4, 1, 0x80, 0, 0, 0, // port 1
             0xff, 1, 4, 1, 0x10, 0, 0, 0, // port 2
             0xff, 1, 0x84, 1, 0xff, 0xff, 0xff, 0xff, // port 3: none, buffer kept
-            0xff, 1, 4, 1, 0, 0, 0, 0, // port 4
+            0xff, 1, 4, 1, 0, 0x20, 0, 0, // port 4: L
         ]
     );
 }

@@ -131,10 +131,13 @@ static CALLBACKS: Mutex<Callbacks> = Mutex::new(NO_CALLBACKS);
 /// Controller ports the core offers. Port 1 always has a controller.
 const PORTS: usize = 4;
 
-/// Whether the frontend has a controller in each port. libretro assumes a
-/// joypad in every port until `retro_set_controller_port_device` says
-/// otherwise, and `retro_init` returns to that.
-static CONNECTED: [AtomicBool; PORTS] = [const { AtomicBool::new(true) }; PORTS];
+/// Whether the frontend has a controller in each of ports 2–4. libretro
+/// assumes a joypad in every port until `retro_set_controller_port_device`
+/// says otherwise, and `retro_init` returns to that.
+static CONNECTED: [AtomicBool; PORTS - 1] = [const { AtomicBool::new(true) }; PORTS - 1];
+
+/// libretro.h `RETRO_DEVICE_MASK`: a device id without its subclass.
+const DEVICE_MASK: c_uint = (1 << 8) - 1;
 
 /// `RETRO_ENVIRONMENT_SET_CONTROLLER_INFO` data, which the frontend may keep.
 struct ControllerInfo([sys::retro_controller_info; PORTS + 1]);
@@ -702,9 +705,13 @@ pub unsafe extern "C" fn retro_set_controller_port_device(port: c_uint, device: 
     // always has one, and ports past 4 do not exist.
     if let Some(connected) = usize::try_from(port)
         .ok()
-        .and_then(|port| CONNECTED.get(port))
+        .and_then(|port| port.checked_sub(1))
+        .and_then(|index| CONNECTED.get(index))
     {
-        connected.store(device != sys::RETRO_DEVICE_NONE, Ordering::Relaxed);
+        connected.store(
+            device & DEVICE_MASK != sys::RETRO_DEVICE_NONE,
+            Ordering::Relaxed,
+        );
     }
 }
 
@@ -991,7 +998,7 @@ fn read_pads(
     poll: sys::retro_input_poll_t,
     input: sys::retro_input_state_t,
 ) -> (RetroPad, [Option<RetroPad>; PORTS - 1]) {
-    let connected = |port: usize| CONNECTED[port].load(Ordering::Relaxed);
+    let connected = |port: usize| CONNECTED[port - 1].load(Ordering::Relaxed);
     let (Some(poll), Some(input)) = (poll, input) else {
         return (
             RetroPad::default(),
