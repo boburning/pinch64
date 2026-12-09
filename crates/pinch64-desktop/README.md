@@ -239,16 +239,20 @@ A `step` reply has `stop`, `ran`, `next_field` and one entry per field run:
 `observe` reports `audio` by stage, so a silent guest and a starved host
 output are told apart:
 
-- `guest`: the last request run (`field`), its PCM (`last`, as in a step), and
-  `total_frames` since the adapter started;
+- `guest`: the last request run (`field`), its PCM (`last`, as in a step;
+  its `incomplete` covers only that request), and `total_frames` captured
+  since the adapter started, which excludes any frames a capture lost;
 - `host`: the 48 kHz output stream that guest PCM is resampled into. `output`
   is `unopened` until the guest first produces PCM, then `open`, or
   `unavailable` when no output could be opened. `queued_frames` is what SDL
   holds that the device has not taken yet (`null` without a stream or when SDL
   cannot say); `target_frames` and `max_frames` are the queue target and
   bound. Counters since the adapter started: `written_frames` queued,
-  `silence_frames` of them silence that brought a starting or restarting queue
-  to the target, `underruns` and `dropped_frames` as the Audio row above defines them.
+  `silence_frames` of them silence that brought a starting or restarting
+  queue to the target, `underruns` and `dropped_frames` as the Audio row
+  above defines them, and `failed_writes`, writes SDL refused whose output
+  was lost. Underruns are checked per delivery to SDL, one per AI rate a
+  request used, so a request that changed rate can count twice.
 
 These are the desktop's own counters, read without waiting on the device.
 They show delivery to SDL, not what reached the speakers: under SDL's `dummy`

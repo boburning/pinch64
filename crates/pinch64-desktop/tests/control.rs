@@ -786,8 +786,9 @@ fn steps_and_observations_report_guest_and_host_audio() {
         (target..=target * (1 + underruns)).contains(&silence),
         "{audio}"
     );
-    // 64 guest frames at 31.96 kHz are about 96 output frames; the
-    // resampler holds back two input frames (three output frames).
+    // 64 guest frames at 31.96 kHz are about 96 output frames; the 4-point
+    // resampler holds back two input frames (three output frames) until
+    // more input arrives.
     let written = host["written_frames"].as_u64().unwrap();
     assert!((90..=97).contains(&(written - silence)), "{audio}");
     assert!(
@@ -795,6 +796,7 @@ fn steps_and_observations_report_guest_and_host_audio() {
         "{audio}"
     );
     assert_eq!(host["dropped_frames"], 0, "{audio}");
+    assert_eq!(host["failed_writes"], 0, "{audio}");
     desktop.quit(&mut client);
 }
 

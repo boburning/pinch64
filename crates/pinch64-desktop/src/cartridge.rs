@@ -352,7 +352,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                     audio: control::AudioView {
                         last: last_audio.as_ref().map(|(field, audio)| (*field, audio)),
                         total_frames: guest_frames,
-                        host: sound.host_audio(),
+                        host: &|| sound.host_audio(),
                     },
                     screenshot: &mut screenshot,
                 });

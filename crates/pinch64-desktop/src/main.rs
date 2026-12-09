@@ -679,6 +679,17 @@ struct SoundStats {
     written_frames: u64,
     /// Silence queued to bring a starting or restarting queue to its target.
     silence_frames: u64,
+    /// Writes to the stream that SDL refused; their output was lost.
+    failed_writes: u64,
+}
+
+/// The SDL queue in output frames, or `None` if SDL cannot say. A queue too
+/// large to count reads as full.
+fn queued_frames(stream: &AudioStreamOwner) -> Option<u32> {
+    stream
+        .queued_bytes()
+        .ok()
+        .map(|bytes| u32::try_from(bytes / 4).unwrap_or(u32::MAX))
 }
 
 impl Default for Sound {
@@ -763,10 +774,7 @@ impl Sound {
         let Some(Some(stream)) = &self.stream else {
             return Ok(());
         };
-        let queued = stream
-            .queued_bytes()
-            .ok()
-            .map(|bytes| u32::try_from(bytes / 4).unwrap_or(0));
+        let queued = queued_frames(stream);
         let plan = QueuePlan::new(queued, self.started, self.steering);
         if plan.underrun {
             self.stats.underruns += 1;
@@ -792,6 +800,7 @@ impl Sound {
                 self.stats.silence_frames += self.output.len().min(plan.silence as usize) as u64;
             }
             Err(e) => {
+                self.stats.failed_writes += 1;
                 if !std::mem::replace(&mut self.reported, true) {
                     eprintln!("audio output failed ({e}); continuing without sound");
                 }
@@ -814,13 +823,7 @@ impl Sound {
         let (output, queued_frames) = match &self.stream {
             None => ("unopened", None),
             Some(None) => ("unavailable", None),
-            Some(Some(stream)) => (
-                "open",
-                stream
-                    .queued_bytes()
-                    .ok()
-                    .map(|bytes| u32::try_from(bytes / 4).unwrap_or(u32::MAX)),
-            ),
+            Some(Some(stream)) => ("open", queued_frames(stream)),
         };
         control::HostAudio {
             output,
@@ -832,6 +835,7 @@ impl Sound {
             silence_frames: self.stats.silence_frames,
             underruns: self.stats.underruns,
             dropped_frames: self.stats.dropped_frames,
+            failed_writes: self.stats.failed_writes,
         }
     }
 

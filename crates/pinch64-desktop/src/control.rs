@@ -286,7 +286,8 @@ pub struct AudioView<'a> {
     pub last: Option<(u64, &'a GuestAudio)>,
     /// Guest PCM frames produced since the adapter started.
     pub total_frames: u64,
-    pub host: HostAudio,
+    /// Host delivery, measured only when a request reports it.
+    pub host: &'a dyn Fn() -> HostAudio,
 }
 
 /// One request's guest PCM, as the AI captured it, before any host
@@ -356,6 +357,8 @@ pub struct HostAudio {
     pub silence_frames: u64,
     pub underruns: u64,
     pub dropped_frames: u64,
+    /// Writes that SDL refused; their output was lost.
+    pub failed_writes: u64,
 }
 
 impl HostAudio {
@@ -370,6 +373,7 @@ impl HostAudio {
             "silence_frames": self.silence_frames,
             "underruns": self.underruns,
             "dropped_frames": self.dropped_frames,
+            "failed_writes": self.failed_writes,
         })
     }
 }
@@ -968,7 +972,7 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
                 "last": view.audio.last.map(|(_, audio)| audio.to_json()),
                 "total_frames": view.audio.total_frames,
             },
-            "host": view.audio.host.to_json(),
+            "host": (view.audio.host)().to_json(),
         },
     })
 }
