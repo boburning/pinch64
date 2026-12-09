@@ -438,10 +438,12 @@ unless a test derives the expected PCM from the guest's own data.
 
 The report is printed once the field requests have run. Exit status 1 means
 a halt, a range that is not observable guest memory (its `sha256` is `null`),
-or a `--scanout` file that was not written, because no field was scanned out
-or the write failed (`scanout_written` is `false`); the reason is also written
-to stderr. An error before any field request, such as an unreadable image or
-no usable Vulkan device, also exits 1 but prints no report. `--render` in a
+a `--scanout` file that was not written, because no field was scanned out
+or the write failed (`scanout_written` is `false`), or a `--save-out` file that
+was not written, because the image has no save board or the write failed
+(`save_written` is `false`); the reason is also written to stderr. An error
+before any field request, such as an unreadable image, no usable Vulkan device,
+or a `--save` file the board refuses, also exits 1 but prints no report. `--render` in a
 build without the `rdp` feature is such an error. Usage errors exit 2.
 
 `--expansion-pak` and `--is-viewer` choose the session's launch hardware, as
@@ -468,8 +470,23 @@ stopped and `pc` is the CPU's next, unexecuted instruction: the faulting
 instruction for a CPU stop, the exception vector being re-entered for
 `stalled_*`, and the instruction after the last retirement for RSP and render
 halts), `memory[]` (`physical`, `length`, `sha256`), `scanout_written` and
-`state_digest`, `expansion_pak`, and with `--is-viewer`, `is_viewer`. Consumers ignore unknown fields; removing or changing one
+`state_digest`, `expansion_pak`, `save` (`null` for an image without a
+recognized save board, otherwise `{kind, bytes, initial_sha256, final_sha256,
+changed}`: `kind` is `eeprom`, `sram` or `flashram`, and the digests cover the
+board's committed bytes at boot and after the last request), `save_written`,
+and with `--is-viewer`, `is_viewer`. Consumers ignore unknown fields; removing or changing one
 needs version 2.
+
+`--save FILE` boots with the file as the board's committed bytes (exact board
+size, at most 128 KiB; an image without a board refuses it) and only reads it.
+`--save-out FILE` writes the committed bytes after the run, changed or not; it
+is a plain diagnostic write, not the desktop adapter's replacing save writer,
+and fails the run for an image without a board. The two must name different
+files, so a failed write cannot destroy the input. Only committed bytes are
+digested and written: a FlashRAM erase or program, or an SRAM DMA or PIO
+write, still in flight after the last request is left out, as at power-off.
+Together they show whether a program that saves without input writes its save
+in a run and reads it back after a cold restart.
 
 The two digests are different kinds of evidence. A guest memory digest, such
 as the framebuffer the VI reads, can be derived from the program's source.

@@ -59,6 +59,10 @@ pub struct RunOptions<'a> {
     pub render: bool,
     pub memory: &'a [MemoryRange],
     pub scanout: Option<&'a PathBuf>,
+    /// The save board's committed bytes at boot.
+    pub save: Option<&'a Path>,
+    /// Where to write the save board's committed bytes after the run.
+    pub save_out: Option<&'a Path>,
     pub hardware: LaunchHardware,
     /// With an IS-Viewer: stop after the request in which this text appears.
     pub until_output: Option<&'a str>,
@@ -115,8 +119,26 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         "cartridge image",
     )
     .map_err(|error| error.to_string())?;
-    let mut session = CartridgeSession::boot_with_hardware(bytes, None, options.hardware)
+    if let (Some(save), Some(out)) = (options.save, options.save_out)
+        && same_file(save, out)
+    {
+        // Truncating the output would destroy the only input before the write.
+        return Err(format!(
+            "--save and --save-out both name {}: write the save to another file",
+            out.display()
+        ));
+    }
+    let save = match options.save {
+        Some(path) => Some(
+            crate::case::read_bounded(path, SAVE_READ_LIMIT, "save file")
+                .map_err(|error| error.to_string())?
+                .into_boxed_slice(),
+        ),
+        None => None,
+    };
+    let mut session = CartridgeSession::boot_with_hardware(bytes, save, options.hardware)
         .map_err(|error| format!("{}: {error}", options.image.display()))?;
+    let initial_save = session.save().map(sha256_hex);
     let device = if options.render {
         Some(attach_renderer(
             &mut session,
@@ -233,6 +255,29 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     }
 
     let pcm_sha256 = lower_hex(&pcm.finalize());
+    let save = initial_save.map(|initial_sha256| {
+        let (kind, bytes) = save_board(&session).expect("a save at boot stays attached");
+        SaveReport {
+            kind,
+            bytes: bytes.len(),
+            initial_sha256,
+            final_sha256: sha256_hex(bytes),
+        }
+    });
+    let mut save_written = false;
+    if let Some(path) = options.save_out {
+        match save_board(&session) {
+            Some((_, bytes)) => match write_save(path, bytes) {
+                Ok(()) => save_written = true,
+                Err(error) => problems.push(error),
+            },
+            None => problems.push(format!(
+                "--save-out: the image has no recognized save board, so {} was not written",
+                path.display()
+            )),
+        }
+    }
+
     let cartridge_sha256 = lower_hex(&session.cartridge_sha256());
     let state_digest = lower_hex(&session.machine().state_digest());
     // A halted session runs no further, so the machine is where it stopped.
@@ -293,6 +338,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 );
             }
             println!("State digest {state_digest}");
+            match &save {
+                Some(save) => println!(
+                    "Save {} {} bytes initial {} final {}",
+                    save.kind, save.bytes, save.initial_sha256, save.final_sha256
+                ),
+                None => println!("Save none"),
+            }
             if options.hardware.expansion_pak {
                 println!("Expansion Pak installed");
             }
@@ -352,6 +404,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "sha256": sha256,
                 })).collect::<Vec<_>>(),
                 "scanout_written": scanout_written,
+                "save": save.as_ref().map(|save| serde_json::json!({
+                    "kind": save.kind,
+                    "bytes": save.bytes,
+                    "initial_sha256": save.initial_sha256,
+                    "final_sha256": save.final_sha256,
+                    "changed": save.initial_sha256 != save.final_sha256,
+                })),
+                "save_written": save_written,
                 "state_digest": state_digest,
                 "expansion_pak": options.hardware.expansion_pak,
             });
@@ -443,6 +503,48 @@ fn scanout(session: &CartridgeSession) -> Option<Scanout> {
 #[cfg(not(feature = "rdp"))]
 fn scanout(_: &CartridgeSession) -> Option<Scanout> {
     None
+}
+
+/// Largest save board: 128 KiB of FlashRAM or linear SRAM.
+const SAVE_READ_LIMIT: u64 = 128 * 1024;
+
+/// The save board's committed bytes, digested at boot and after the run.
+struct SaveReport {
+    kind: &'static str,
+    bytes: usize,
+    initial_sha256: String,
+    final_sha256: String,
+}
+
+/// The kind of the session's save board and its committed bytes, or `None`
+/// for an image without one. Bytes are in the board's own order, as
+/// `CartridgeSession::save` gives them.
+fn save_board(session: &CartridgeSession) -> Option<(&'static str, &[u8])> {
+    let machine = session.machine();
+    let (kind, bytes) = if let Some(bytes) = machine.cartridge_eeprom_bytes() {
+        ("eeprom", bytes)
+    } else if let Some(bytes) = machine.cartridge_sram_bytes() {
+        ("sram", bytes)
+    } else {
+        ("flashram", machine.cartridge_flashram()?.as_slice())
+    };
+    debug_assert_eq!(session.save(), Some(bytes));
+    Some((kind, bytes))
+}
+
+/// Whether two paths name one existing file, links resolved.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn write_save(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let error = |error: std::io::Error| format!("--save-out {}: {error}", path.display());
+    let mut file = std::fs::File::create(path).map_err(error)?;
+    file.write_all(bytes).map_err(error)?;
+    file.sync_all().map_err(error)
 }
 
 /// Binary PPM (P6): a header, then exactly the bytes `rgb_sha256` covers.

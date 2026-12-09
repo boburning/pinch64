@@ -584,3 +584,240 @@ mod rendered {
         assert!(!picture.exists());
     }
 }
+
+const SRAM_BYTES: usize = 32 * 1024;
+/// RDRAM buffer for the SRAM word, after the payload.
+const SRAM_BUFFER: u32 = 0xc00;
+
+fn pi_wait() -> [u32; 6] {
+    [
+        0x8d0c_0010, // poll PI_STATUS.DMA_BUSY
+        0x318c_0001,
+        0x1580_fffd,
+        0,
+        0x340c_0002,
+        0xad0c_0010, // clear the PI interrupt
+    ]
+}
+
+/// Add one to the first SRAM word through PI DMA, as in
+/// `pinch64-desktop/tests/cartridge.rs`. Erased SRAM reads all ones, so a
+/// blank board's word becomes zero.
+fn count_sram() -> Vec<u32> {
+    let mut code = vec![
+        0x3c08_a460,               // lui t0, PI
+        0x3c09_0800,               // t1 = SRAM, PI address 0x0800_0000
+        0x340a_0000 | SRAM_BUFFER, // t2 = RDRAM buffer
+        0x340b_0003,               // t3 = four bytes minus one
+        0xad0a_0000,               // PI_DRAM_ADDR
+        0xad09_0004,               // PI_CART_ADDR
+        0xad0b_000c,               // PI_WR_LEN copies SRAM to RDRAM
+    ];
+    code.extend(pi_wait());
+    code.extend([
+        0x3c0d_a000,               // t5 = uncached RDRAM
+        0x8dae_0000 | SRAM_BUFFER, // lw t6, buffer
+        0x25ce_0001,               // addiu t6, t6, 1
+        0xadae_0000 | SRAM_BUFFER, // sw t6, buffer
+        0xad0a_0000,               // PI_DRAM_ADDR
+        0xad09_0004,               // PI_CART_ADDR
+        0xad0b_0008,               // PI_RD_LEN copies RDRAM to SRAM
+    ]);
+    code.extend(pi_wait());
+    code
+}
+
+/// The SRAM counter, then the VI, on a board the header declares as 32 KiB
+/// SRAM through libdragon's header extension.
+fn sram_counter_image() -> Vec<u8> {
+    let mut rom = image(&[count_sram(), video(), IDLE.to_vec()].concat(), &[]);
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x30");
+    rom
+}
+
+/// SRAM whose first word is `word` and whose other bytes are erased.
+fn sram_with(word: u32) -> Vec<u8> {
+    let mut sram = vec![0xff; SRAM_BYTES];
+    sram[..4].copy_from_slice(&word.to_be_bytes());
+    sram
+}
+
+#[test]
+fn the_save_board_is_reported_and_carried_through_files() {
+    let scratch = Scratch::new("save");
+    let rom = scratch.file("counter.z64", &sram_counter_image());
+    let first = scratch.0.join("first.sav");
+    let (output, json) = run_json(
+        &rom,
+        &["--fields", "2", "--save-out", first.to_str().unwrap()],
+    );
+    assert!(output.status.success(), "{json}");
+    let save = &json["save"];
+    assert_eq!(save["kind"], "sram");
+    assert_eq!(save["bytes"], SRAM_BYTES);
+    assert_eq!(save["initial_sha256"], sha256_hex(&sram_with(!0)).as_str());
+    assert_eq!(save["final_sha256"], sha256_hex(&sram_with(0)).as_str());
+    assert_eq!(save["changed"], true);
+    assert_eq!(json["save_written"], true);
+    assert_eq!(std::fs::read(&first).unwrap(), sram_with(0));
+
+    // The written file boots the next run, which counts on from it.
+    let second = scratch.0.join("second.sav");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--save",
+            first.to_str().unwrap(),
+            "--save-out",
+            second.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(
+        json["save"]["initial_sha256"],
+        sha256_hex(&sram_with(0)).as_str()
+    );
+    assert_eq!(
+        json["save"]["final_sha256"],
+        sha256_hex(&sram_with(1)).as_str()
+    );
+    assert_eq!(
+        std::fs::read(&first).unwrap(),
+        sram_with(0),
+        "--save is only read"
+    );
+    assert_eq!(std::fs::read(&second).unwrap(), sram_with(1));
+
+    // Text reports the same digests.
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--save",
+        second.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let line = format!(
+        "Save sram {SRAM_BYTES} bytes initial {} final {}",
+        sha256_hex(&sram_with(1)),
+        sha256_hex(&sram_with(2))
+    );
+    assert!(text.lines().any(|l| l == line), "{text}");
+}
+
+#[test]
+fn save_files_need_a_matching_save_board() {
+    let scratch = Scratch::new("save-board");
+    // No save board: nothing to report, --save-out fails, --save is refused.
+    let green = scratch.file("green.z64", &green_image());
+    let out = scratch.0.join("unused.sav");
+    let (output, json) = run_json(
+        &green,
+        &["--fields", "1", "--save-out", out.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(json["save"], Value::Null);
+    assert_eq!(json["save_written"], false);
+    assert!(!out.exists());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no recognized save board"));
+    let sram = scratch.file("board.sav", &sram_with(0));
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--save",
+        sram.to_str().unwrap(),
+        green.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no supported save configuration"));
+
+    // A file of the wrong size for the board is refused before boot.
+    let counter = scratch.file("counter.z64", &sram_counter_image());
+    let short = scratch.file("short.sav", &[0; 512]);
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--save",
+        short.to_str().unwrap(),
+        counter.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains(&format!("requires {SRAM_BYTES} bytes, received 512"))
+    );
+    // One byte past the largest board is refused before it is read whole.
+    let long = scratch.file("long.sav", &vec![0; 128 * 1024 + 1]);
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--save",
+        long.to_str().unwrap(),
+        counter.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("read limit"));
+
+    // The output may not overwrite the input.
+    let kept = scratch.file("kept.sav", &sram_with(7));
+    let respelled = scratch.0.join(".").join("kept.sav");
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--save",
+        kept.to_str().unwrap(),
+        "--save-out",
+        respelled.to_str().unwrap(),
+        counter.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--save and --save-out both name"));
+    assert_eq!(std::fs::read(&kept).unwrap(), sram_with(7));
+
+    // A failed write is reported with the rest of the run.
+    let directory = scratch.0.join("directory.sav");
+    std::fs::create_dir(&directory).unwrap();
+    let (output, json) = run_json(
+        &counter,
+        &["--fields", "1", "--save-out", directory.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--save-out "));
+    assert_eq!(json["save_written"], false);
+    assert_eq!(json["save"]["kind"], "sram");
+}
+
+#[test]
+fn an_eeprom_board_the_guest_leaves_alone_is_reported_unchanged() {
+    let scratch = Scratch::new("eeprom");
+    // Libdragon's header extension: 4 Kbit EEPROM. The guest never touches it.
+    let mut rom = image(&[video(), IDLE.to_vec()].concat(), &[]);
+    rom[0x3c..0x40].copy_from_slice(b"EDE\x10");
+    let rom = scratch.file("eeprom.z64", &rom);
+    let eeprom: Vec<u8> = (0..512).map(|i| i as u8).collect();
+    let save = scratch.file("eeprom.sav", &eeprom);
+    let (output, json) = run_json(&rom, &["--fields", "2", "--save", save.to_str().unwrap()]);
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["save"]["kind"], "eeprom");
+    assert_eq!(json["save"]["bytes"], 512);
+    assert_eq!(json["save"]["initial_sha256"], sha256_hex(&eeprom).as_str());
+    assert_eq!(json["save"]["final_sha256"], sha256_hex(&eeprom).as_str());
+    assert_eq!(json["save"]["changed"], false);
+    assert_eq!(json["save_written"], false);
+}
