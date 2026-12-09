@@ -86,7 +86,7 @@ fn software_interrupt_stays_pending_while_masked_and_respects_caller_stops() {
     );
     assert_eq!(machine.observe_cpu().register(2), Some(42));
     let before = machine.state_digest();
-    let at = GuestTime::from_retired(7);
+    let at = GuestTime::from_ticks(7);
     assert_eq!(
         machine.run(RunRequest {
             stop_at: Some(VirtualAddress(resume)),
@@ -503,7 +503,7 @@ fn timer_wrap_allows_lazy_cop1_retry_and_returns_to_the_interrupted_pc() {
         let mixed = ir.run_integer_ir(request);
         assert_eq!(mixed.run, expected);
         assert_eq!(mixed.ir_retired, retired);
-        assert_eq!(ir.observe_cpu().time, GuestTime::from_retired(tick));
+        assert_eq!(ir.observe_cpu().time, GuestTime::from_ticks(tick));
         assert_eq!(ir.observe_cpu().pc, VECTOR);
         assert_eq!(ir.state_digest(), reference.state_digest());
     }
@@ -521,7 +521,7 @@ fn timer_wrap_allows_lazy_cop1_retry_and_returns_to_the_interrupted_pc() {
     assert_eq!(restored.state_digest(), reference.state_digest());
 
     let cpu = restored.observe_cpu();
-    assert_eq!(cpu.time, GuestTime::from_retired(49));
+    assert_eq!(cpu.time, GuestTime::from_ticks(49));
     assert_eq!(
         &cpu.registers()[16..24],
         &[

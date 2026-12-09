@@ -261,7 +261,7 @@ impl crate::Machine {
             let report = self.run(crate::RunRequest {
                 stop_at: None,
                 instruction_budget: instruction_budget - retired,
-                event_at: Some(crate::GuestTime::from_retired(at)),
+                event_at: Some(crate::GuestTime::from_ticks(at)),
             });
             retired += report.retired;
             let field = matches!(report.exit, crate::ExecutionExit::EventDue { .. })

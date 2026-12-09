@@ -47,15 +47,15 @@ impl Devices {
 
     fn decode(reader: &mut codec::Reader<'_>, time: GuestTime) -> Option<Self> {
         Some(Self {
-            vi: vi::Vi::decode(reader, time.retired())?,
+            vi: vi::Vi::decode(reader, time.ticks())?,
             si: si::Si::decode(reader, time)?,
-            ai: ai::Ai::decode(reader, time.retired())?,
+            ai: ai::Ai::decode(reader, time.ticks())?,
         })
     }
 
     pub(crate) fn read(&self, address: u32, time: GuestTime) -> Option<u32> {
         match address & 0xfff0_0000 {
-            0x0440_0000 => self.vi.read(address - 0x0440_0000, time.retired()),
+            0x0440_0000 => self.vi.read(address - 0x0440_0000, time.ticks()),
             0x0450_0000 => self.ai.read(address - 0x0450_0000),
             0x0480_0000 => self.si.read(address - 0x0480_0000),
             _ => None,
@@ -68,7 +68,7 @@ impl Devices {
             0x0440_0000 => self.vi.write(address - 0x0440_0000, value),
             0x0450_0000 => self
                 .ai
-                .write(address - 0x0450_0000, value, time.retired(), layout),
+                .write(address - 0x0450_0000, value, time.ticks(), layout),
             0x0480_0000 => self
                 .si
                 .write(address - 0x0480_0000, value, time, ram, layout),
@@ -79,8 +79,8 @@ impl Devices {
     pub(crate) fn advance(&mut self, time: GuestTime, ram: &mut [u8]) {
         let layout = RdramMap::Linear(ram.len());
         self.si.advance(time, ram, None, layout);
-        self.ai.advance(time.retired(), ram, layout);
-        self.vi.advance(time.retired(), ram);
+        self.ai.advance(time.ticks(), ram, layout);
+        self.vi.advance(time.ticks(), ram);
     }
 }
 
@@ -111,7 +111,7 @@ impl Machine {
         Some(self.run(RunRequest {
             stop_at: None,
             instruction_budget,
-            event_at: at.map(GuestTime::from_retired),
+            event_at: at.map(GuestTime::from_ticks),
         }))
     }
 

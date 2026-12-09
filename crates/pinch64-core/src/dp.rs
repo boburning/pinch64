@@ -88,7 +88,7 @@ const CLEAR_PIPE_COUNTER: u32 = 1 << 7;
 const CLEAR_CLOCK: u32 = 1 << 9;
 
 fn rcp_counter_clock(time: GuestTime) -> u32 {
-    let ticks = time.retired();
+    let ticks = time.ticks();
     // 62.5 MHz RCP : 93.75 MHz nominal CPU, with a phase anchored at boot.
     let cycles = ticks / 3 * 2 + (ticks % 3) * 2 / 3;
     cycles as u32 & COUNTER_MASK
@@ -756,7 +756,7 @@ impl crate::Machine {
             .as_ref()
             .is_some_and(|dp| dp.stage == OutputStage::Pending { tail_owed: true })
         {
-            time = crate::GuestTime::from_retired(time.retired() - 1);
+            time = crate::GuestTime::from_ticks(time.ticks() - 1);
         }
         self.ri
             .as_ref()
@@ -1063,7 +1063,7 @@ mod tests {
 
     #[test]
     fn counter_wrap_retains_the_cpu_to_rcp_phase() {
-        let clock = |time| rcp_counter_clock(GuestTime::from_retired(time));
+        let clock = |time| rcp_counter_clock(GuestTime::from_ticks(time));
         assert_eq!(clock(25_165_823), 0x00ff_ffff);
         assert_eq!(clock(25_165_824), 0);
         assert_eq!(clock(25_165_825), 0);

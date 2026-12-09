@@ -72,10 +72,10 @@ pub struct RunOptions<'a> {
     pub format: Format,
 }
 
-/// One field request's result. `retired` is the machine's total afterwards.
+/// One field request's result. `ticks` is the machine's guest time afterwards.
 struct FieldRecord {
     outcome: &'static str,
-    retired: u64,
+    ticks: u64,
     scanout: Option<ScanoutDigest>,
     audio: Option<AudioDigest>,
 }
@@ -225,7 +225,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             output.bytes.extend_from_slice(&drained.bytes);
         }
         output.dropped += drained.dropped;
-        let retired = session.machine().observe_cpu().time.retired();
+        let ticks = session.machine().observe_cpu().time.ticks();
         let (outcome, digest) = match outcome {
             CartridgeField::Field => {
                 let image = scanout(&session);
@@ -247,7 +247,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         };
         fields.push(FieldRecord {
             outcome,
-            retired,
+            ticks,
             scanout: digest,
             audio,
         });
@@ -322,7 +322,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let cpu = session.machine().observe_cpu();
     let halt = halt.as_ref().map(|halt| {
         let (kind, detail) = describe_halt(halt);
-        (kind, detail, hex64(cpu.pc.0), cpu.time.retired())
+        (kind, detail, hex64(cpu.pc.0), cpu.time.ticks())
     });
     match options.format {
         Format::Text => {
@@ -333,10 +333,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             for (index, field) in fields.iter().enumerate() {
                 let mut line = format!(
-                    "Field {} {} retired {}",
+                    "Field {} {} ticks {}",
                     index + 1,
                     field.outcome,
-                    field.retired
+                    field.ticks
                 );
                 if let Some(scanout) = &field.scanout {
                     line += &format!(
@@ -370,12 +370,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 "Audio {audio_frames} frames {pcm_sha256}{}",
                 if audio_incomplete { " incomplete" } else { "" }
             );
-            if let Some((kind, detail, pc, retired)) = &halt {
+            if let Some((kind, detail, pc, ticks)) = &halt {
                 match detail {
                     Some(detail) => println!("Halt {kind}: {detail}"),
                     None => println!("Halt {kind}"),
                 }
-                println!("Halt PC {pc} retired {retired}");
+                println!("Halt PC {pc} ticks {ticks}");
             }
             for (range, sha256) in &memory {
                 println!(
@@ -409,7 +409,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         Format::Json => {
             let mut json = serde_json::json!({
                 "format": "pinch64-cartridge-run",
-                "version": 1,
+                "version": 2,
                 "pinch64_version": env!("CARGO_PKG_VERSION"),
                 "host": {
                     "os": std::env::consts::OS,
@@ -421,7 +421,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 "fields": fields.iter().enumerate().map(|(index, field)| serde_json::json!({
                     "index": index + 1,
                     "outcome": field.outcome,
-                    "retired": field.retired,
+                    "ticks": field.ticks,
                     "scanout": field.scanout.as_ref().map(|scanout| serde_json::json!({
                         "width": scanout.width,
                         "height": scanout.height,
@@ -445,11 +445,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "pcm_sha256": pcm_sha256,
                     "incomplete": audio_incomplete,
                 },
-                "halt": halt.as_ref().map(|(kind, detail, pc, retired)| serde_json::json!({
+                "halt": halt.as_ref().map(|(kind, detail, pc, ticks)| serde_json::json!({
                     "kind": kind,
                     "detail": detail,
                     "pc": pc,
-                    "retired": retired,
+                    "ticks": ticks,
                 })),
                 "memory": memory.iter().map(|(range, sha256)| serde_json::json!({
                     "physical": hex32(range.physical),

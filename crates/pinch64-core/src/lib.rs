@@ -11,6 +11,7 @@ mod boot;
 mod cartridge;
 mod cop0;
 mod cop1;
+mod cpu_stall;
 mod dcache;
 mod diagnostic;
 mod dp;

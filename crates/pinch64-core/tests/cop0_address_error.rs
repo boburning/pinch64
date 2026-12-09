@@ -47,8 +47,8 @@ fn delivered(machine: &mut Machine, address: u64, access: Access, retired: u64) 
         machine.run(RunRequest {
             stop_at: None,
             instruction_budget: retired + 1,
-            event_at: Some(GuestTime::from_retired(
-                machine.observe_cpu().time.retired() + retired + 1
+            event_at: Some(GuestTime::from_ticks(
+                machine.observe_cpu().time.ticks() + retired + 1
             )),
         }),
         RunReport {

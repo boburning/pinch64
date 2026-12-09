@@ -384,7 +384,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             if replayable {
                 recorder.record(run, state, others);
             }
-            let before = session.machine().observe_cpu().time.retired();
+            let before = session.machine().observe_cpu().time.ticks();
             let outcome = session.run_field_with_controllers(state, others);
             let started = matches!(outcome, CartridgeField::Field);
             let motor = motor_on(session.rumble(), &outcome);
@@ -418,7 +418,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                 }
                 CartridgeField::Halted(_) => {}
             }
-            let elapsed = session.machine().observe_cpu().time.retired() - before;
+            let elapsed = session.machine().observe_cpu().time.ticks() - before;
             save.sync_field(session.save());
             pak_file.sync_field(session.controller_pak().map(|pak| pak.as_slice()));
             // One batch per AI rate the guest used this request, in order.

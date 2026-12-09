@@ -40,7 +40,7 @@ fn call_and_return_slots_preserve_packed_pixel_bytes() {
     ]);
     assert_eq!(run_to(&mut machine, 48), ExecutionExit::ReachedPc);
     let cpu = machine.observe_cpu();
-    assert_eq!(cpu.time.retired(), 11);
+    assert_eq!(cpu.time.ticks(), 11);
     assert_eq!(cpu.register(31), Some(ENTRY + 16));
     assert_eq!(cpu.register(2), Some(0xffff_ffff_ffff_87c1));
     assert_eq!(cpu.register(3), Some(0x87c1));
@@ -66,7 +66,7 @@ fn misaligned_return_target_faults_after_the_slot_retires() {
         }
     );
     let cpu = machine.observe_cpu();
-    assert_eq!(cpu.time.retired(), 4);
+    assert_eq!(cpu.time.ticks(), 4);
     assert_eq!(cpu.pc, VirtualAddress(ENTRY + 3));
     assert_eq!(cpu.register(2), Some(42));
     assert_eq!(cpu.delay_slot, None);
@@ -86,7 +86,7 @@ fn virtual_alignment_precedes_address_translation() {
             access: Access::Fetch,
         }
     );
-    assert_eq!(machine.observe_cpu().time.retired(), 3);
+    assert_eq!(machine.observe_cpu().time.ticks(), 3);
     assert_eq!(machine.observe_cpu().register(2), Some(42));
 }
 
@@ -107,7 +107,7 @@ fn misaligned_halfword_store_keeps_delay_slot_and_memory() {
         }
     );
     let cpu = machine.observe_cpu();
-    assert_eq!(cpu.time.retired(), 4);
+    assert_eq!(cpu.time.ticks(), 4);
     assert_eq!(cpu.pc, VirtualAddress(ENTRY + 16));
     assert_eq!(
         cpu.delay_slot.unwrap().branch_pc,
