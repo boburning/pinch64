@@ -594,7 +594,9 @@ impl Si {
         // CIC exchange instead of Joybus once boot has terminated. Before
         // that, the read returns PIF RAM unchanged.
         if frame[PIF_BYTES - 1] & CIC_CHALLENGE != 0 {
-            if !cartridge.x105_challenge {
+            // Earlier PIF RAM words hold OSInfo and checksum bytes that
+            // the cold profile does not model, as for a Joybus read.
+            if !cartridge.x105_challenge || cartridge.written_words != u16::MAX {
                 return false;
             }
             if !cartridge.awaiting_boot_termination {

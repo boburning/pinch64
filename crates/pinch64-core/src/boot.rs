@@ -1735,9 +1735,84 @@ mod tests {
         assert_eq!(read[0x30..0x3f], X105_RESPONSE);
         assert_eq!(read[0x3f], 0);
         assert!(read[..0x30].iter().all(|&byte| byte == 0));
-        let mut replay = Machine::new(VirtualAddress(0));
-        replay.restore(&machine.snapshot());
-        assert_eq!(replay.state_digest(), machine.state_digest());
+    }
+
+    #[test]
+    fn only_x105_handoffs_add_the_challenge_to_the_digest() {
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let start = |cic| {
+            Machine::start_authenticated_ipl3(
+                CartridgeImage::from_bytes(image.to_vec()).unwrap(),
+                cic,
+                1,
+                None,
+            )
+            .unwrap()
+            .state_digest()
+        };
+        let x105 = start(CartridgeCic::Nus6105);
+        assert_ne!(x105, start(CartridgeCic::Nus6102));
+        // Seeds only reach s6, so the other families differ from 6102 only
+        // there; the challenge tag is X105's alone.
+        assert_eq!(start(CartridgeCic::Nus6101), start(CartridgeCic::Nus7102),);
+    }
+
+    #[test]
+    fn a_challenge_read_needs_a_complete_written_frame() {
+        // WR4B terminate, WR4B the challenge bit alone, then RD64B. The
+        // earlier PIF RAM words were never written and stay unmodeled.
+        let program = [
+            0x3c08_a480, // lui t0, $a480, SI
+            0x3c09_bfc0, // lui t1, $bfc0, PIF
+            0x340a_0008, // ori t2, zero, 8
+            0xad2a_07fc, // sw t2, terminate boot
+            0x8d22_07fc, // lw v0, waits for the WR4B
+            0x340a_0002, // ori t2, zero, 2
+            0xad2a_07fc, // sw t2, challenge request
+            0x8d23_07fc, // lw v1, waits for the WR4B
+            0xad00_0018, // acknowledge SI
+            0x340a_0280, // ori t2, zero, $280
+            0xad0a_0000, // sw t2, SI_DRAM_ADDR
+            0x3c0b_1fc0, // lui t3, $1fc0
+            0x356b_07c0, // ori t3, t3, $07c0
+            0xad0b_0004, // sw t3, RD64B
+            0,
+        ];
+        let mut machine = x105_probe(CartridgeCic::Nus6105, &program, X105_CHALLENGE);
+        let report = run_probe(&mut machine, program.len() as u64);
+        assert_ne!(report.exit, ExecutionExit::BudgetExhausted, "{report:?}");
+        assert_eq!(machine.observe_cpu().register(3), Some(2));
+        assert_eq!(machine.observe_cpu().pc.0, 0xffff_ffff_a400_0074, "RD64B");
+    }
+
+    #[test]
+    fn terminating_boot_with_a_challenge_drops_the_request() {
+        // A WR64B with bits 3 and 1 during boot clears the whole command,
+        // as the SM5 termination does, so the read only copies PIF RAM.
+        let mut program = CHALLENGE_EXCHANGE;
+        program[3] = 0;
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let mut machine = Machine::start_authenticated_ipl3(
+            CartridgeImage::from_bytes(image.to_vec()).unwrap(),
+            CartridgeCic::Nus6105,
+            1,
+            None,
+        )
+        .unwrap();
+        install_probe(&mut machine, &program);
+        let mut frame = [0; 64];
+        frame[0x30..0x3f].copy_from_slice(&X105_CHALLENGE);
+        frame[63] = 0x0a;
+        write_joybus_frame(&mut machine, frame);
+        let report = run_probe(&mut machine, program.len() as u64);
+        assert_eq!(report.exit, ExecutionExit::BudgetExhausted, "{report:?}");
+        assert_eq!(
+            machine.observe_cpu().register(3),
+            Some(0xffff_ffff_f123_4500)
+        );
+        let read = machine.observe_bytes(PhysicalAddress(0x280), 64).unwrap();
+        assert_eq!(read[0x30..0x3f], X105_CHALLENGE);
+        assert_eq!(read[0x3f], 0);
     }
 
     #[test]

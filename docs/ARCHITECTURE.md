@@ -1033,12 +1033,15 @@ cartridge boot variants here. The X105 IMEM residue is not modeled.
 A 6105/7105 boot also answers the PIF challenge. After boot terminates,
 an RD64B with control bit 1 set clears the bit and replaces the 15
 challenge bytes at PIF RAM `0x30` through `0x3e` with the X105 response,
-instead of running Joybus. Before termination the read returns PIF RAM
+instead of running Joybus. The read requires a complete written frame, as
+a Joybus read does. Before termination the read returns PIF RAM
 unchanged, as in the
 [pinned SM5 PIF model](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c).
 The response follows X-Scale's algorithm in the pinned ares
-`CIC::challenge` and mupen64plus `n64_cic_nus_6105.c`. The response is
-immediate and leaves the CIC timeout nibbles out of PIF RAM. Other CIC
+`CIC::challenge` and mupen64plus `n64_cic_nus_6105.c`. The read completes on
+the normal RD64B schedule rather than waiting for the serial CIC
+exchange, and the CIC timeout nibbles stay out of PIF RAM. The Joybus
+layout survives the challenge. Other CIC
 families refuse the request as an unsupported access.
 
 `start_cartridge_ipl3` selects PAL for the normalized ROM destination
@@ -2170,6 +2173,8 @@ between. The next RD64B then takes a precise unsupported exit, and the
 state appends `JCFR` and a zero byte until the next configure. A
 controller connected after the configure committed is checked when the
 RD64B re-parses the frame, with the same exit.
+A 6105/7105 boot, which answers the PIF challenge, appends `JCHL` and
+a zero byte. Other boots keep their digest.
 
 The empty controller channels and a cartridge with no modeled serial
 peripheral set RX bit 7 and retain the prepared response bytes for any
