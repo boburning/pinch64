@@ -1084,7 +1084,7 @@ pads it, so no byte past the image is ROM. Those addresses decode as
 unpopulated Domain 1 space, except where another device such as the
 IS-Viewer window answers or stops. Retail carts exist whose ROM is not
 a power of two in size, such as the 12 MiB carts that the
-[dumping guide](https://dumping.guide/carts/nintendo/n64) lists, so
+[dumping guide](https://dumping.guide/carts/nintendo/n64) mentions, so
 rounding an image up would invent data. A trimmed image is mounted as
 given, since nothing records what its missing bytes held. Pinned
 [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp#L7-L18)
@@ -1092,18 +1092,21 @@ selects its ROM only for page addresses below the loaded size; other
 strobes latch the address. Pinned
 [Project64](https://github.com/project64/project64/blob/1e78614f1621b683e39633068897a8f65b6473d8/Source/Project64-core/N64System/MemoryHandler/RomMemoryHandler.cpp#L20-L54)
 likewise does not decode past the image: its PIO reads there return
-the address open-bus pattern. Pinned
+the address open-bus pattern, though its
+[DMA](https://github.com/project64/project64/blob/1e78614f1621b683e39633068897a8f65b6473d8/Source/Project64-core/N64System/MemoryHandler/PeripheralInterfaceHandler.cpp#L531-L535)
+fills zero bytes. Pinned
 [mupen64plus](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/cart/cart_rom.c#L57-L74)
 and
 [gopher64](https://github.com/gopher64/gopher64/blob/adcde0fb76c13d9d0d0e5a985c7623b5e87420cf/src/device/cart/rom.rs#L14-L23)
 return zero bytes there, which matches no documented bus behavior. No
 public hardware probe shows a retail board mirroring its ROM past the
-chip; cart readers overdump 12 MiB carts, but what they read past the
+chip; the Retrode overdumps 12 MiB carts, but what they read past the
 chip is not documented. If a probe shows mirroring, it belongs in a
 per-board decode, not in image normalization.
 
 The upper PI aperture `0x1fd00000–0x7fffffff` also uses the same
-data-port open bus. XKPHYS or a TLB mapping can reach the part above `0x1fffffff`.
+data-port open bus. XKPHYS or a TLB mapping can reach the part above
+`0x1fffffff`.
 An uncached word LL in this aperture uses the PI word read, then records
 the translated physical address in LLAddr (`physical >> 4`) and sets LLBit.
 See the [pinned XKPHYS limit probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb64/mod.rs#L379-L437)
