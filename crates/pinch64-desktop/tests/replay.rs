@@ -672,3 +672,23 @@ fn an_empty_replay_names_the_screenshot_it_did_not_take() {
     assert!(stderr.contains("no screenshot was taken"), "{stderr}");
     assert!(!shot.exists());
 }
+
+#[test]
+fn the_diagnostic_ignores_lines_for_controllers_2_to_4_with_a_note() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("desktop-replay-ports");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("ports.script");
+    std::fs::write(&script, "0 0x0000 0 0\n0 port 2 0x8000 0 0\n").unwrap();
+    let output = run_desktop(&[
+        "--frames".as_ref(),
+        "1".as_ref(),
+        "--input".as_ref(),
+        script.as_os_str(),
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("the diagnostic reads controller 1 only"),
+        "{stderr}"
+    );
+}

@@ -267,6 +267,11 @@ impl Script {
         held(&self.changes, field).unwrap_or_default()
     }
 
+    /// Whether any line is for controllers 2–4.
+    pub fn has_ports(&self) -> bool {
+        self.ports.iter().any(|changes| !changes.is_empty())
+    }
+
     /// Controllers 2–4 during `field`: each connected with its latest state,
     /// or empty before its first line or after `none`.
     pub fn ports_at(&self, field: u64) -> [Option<ControllerState>; 3] {
@@ -387,11 +392,11 @@ mod tests {
         assert_eq!(script.ports_at(6), [Some(state(0x0001, 0, 0)), None, None]);
         assert_eq!(script.state_at(3), state(0x8000, 0, 0));
         assert_eq!(script.state_at(4), state(0, 0, 0));
+        assert!(script.has_ports());
         // A script without port lines leaves them empty throughout.
-        assert_eq!(
-            Script::parse("0 0x8000 0 0").unwrap().ports_at(9),
-            [None; 3]
-        );
+        let alone = Script::parse("0 0x8000 0 0").unwrap();
+        assert_eq!(alone.ports_at(9), [None; 3]);
+        assert!(!alone.has_ports());
     }
 
     #[test]

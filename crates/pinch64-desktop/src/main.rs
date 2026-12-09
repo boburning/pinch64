@@ -156,6 +156,11 @@ fn run(options: &Options) -> Result<(), String> {
         .as_deref()
         .map(|path| load_script(path, &program_id, &start))
         .transpose()?;
+    if script.as_ref().is_some_and(script::Script::has_ports) {
+        eprintln!(
+            "the diagnostic reads controller 1 only: the script's lines for controllers 2-4 are ignored"
+        );
+    }
     let mut recorder = script::Recorder::new(&program_id, &start);
     let mut trace = match &options.trace {
         Some(path) => Some(std::io::BufWriter::new(
