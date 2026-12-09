@@ -811,9 +811,9 @@ fn sram_to_rdram(pgs: u32, cart: u32, dram: u32, length: u32) -> Vec<u32> {
 fn single_sram_continues_at_its_start_where_a_page_strobe_crosses_its_end() {
     // The shape a retail game issues after loading its save: all 32 KiB from
     // 32 bytes into the chip, with libultra's SRAM page size (PGS 13, 32 KiB
-    // pages), so the PI strobes 08008000 for the last 32 bytes. The chip
-    // decodes 15 address bits and answers there with its first bytes, as in
-    // the pinned ares RAM device (offset & mask at each page strobe).
+    // pages), so the PI strobes 08008000 for the last 32 bytes. Following the
+    // pinned ares RAM device (offset & mask at each page strobe), that alias
+    // answers with the chip's first bytes; hardware is unprobed.
     const DRAM: u32 = 0x0010_0000;
     let sram = patterned_sram();
     let mut expected = sram[0x20..].to_vec();
@@ -871,19 +871,20 @@ fn single_sram_answers_at_its_aliases_in_the_save_window() {
 
 #[test]
 fn single_sram_writes_continue_at_its_start_where_a_page_strobe_crosses_its_end() {
-    // RDRAM to SRAM, 136 bytes from the last 128 of the chip, with 128-byte
-    // pages: the last eight bytes reach the chip's first eight.
+    // RDRAM to SRAM, 136 bytes from the last 64 of the chip, with 128-byte
+    // pages: the first 128-byte buffer itself wraps, and the last 72 bytes
+    // reach the chip's first 72.
     let mut program = WRITE.to_vec();
-    program[2] = 0x3631_7f80; // ori s1, s1, $7f80
+    program[2] = 0x3631_7fc0; // ori s1, s1, $7fc0
     program.extend([0x1000_ffff, 0]); // idle
     let mut machine = load_sram(&program, 0xe7);
     let payload: [u8; LENGTH] = std::array::from_fn(|i| (0x40 + i) as u8);
     fill_input(&mut machine, &payload);
     run(&mut machine, 2_000);
     let sram = machine.cartridge_sram().unwrap();
-    assert_eq!(&sram[0x7f80..], &payload[..128]);
-    assert_eq!(&sram[..8], &payload[128..]);
-    assert!(sram[8..0x7f80].iter().all(|&byte| byte == 0xe7));
+    assert_eq!(&sram[0x7fc0..], &payload[..64]);
+    assert_eq!(&sram[..72], &payload[64..]);
+    assert!(sram[72..0x7fc0].iter().all(|&byte| byte == 0xe7));
 }
 
 #[test]

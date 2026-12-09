@@ -70,9 +70,9 @@ impl SramSpan {
 /// start only when `page_shift` (the domain's PGS + 2) is at most 15, so
 /// every crossing is a PI page boundary where ares strobes the aliased
 /// address; longer pages are refused conservatively. Other emulators and
-/// SummerCart64 decode this board differently and no hardware probe exists
-/// (see docs/ARCHITECTURE.md). The banked and 128 KiB boards keep their
-/// exact windows. See the pinned ares
+/// SummerCart64 decode this board differently, and no probe of an original
+/// board is available (see docs/ARCHITECTURE.md). The banked and 128 KiB
+/// boards keep their exact windows. See the pinned ares
 /// [cartridge RAM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp#L20-L40)
 /// and [PI DMA page addressing](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp).
 fn sram_span(cart: u32, length: usize, capacity: usize, page_shift: u32) -> Option<SramSpan> {

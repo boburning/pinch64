@@ -1719,8 +1719,8 @@ reads zeros above 32 KiB), and the pinned SummerCart64 decoder maps its
 32 KiB type linearly over `0x08000000–0x0801FFFF` with no alias. Some retail
 games read all 32 KiB from offset `0x20` after loading a valid save, so the
 request must be accepted; the 32 bytes past the chip are ares's model, not
-established hardware behavior. These requests are validated through the end of both
-windows when issued. Each buffer reads
+established hardware behavior. These requests are validated through the
+end of both windows when issued. Each buffer reads
 physical bytes and commits at its scheduled boundary. Dirty CPU cache
 lines remain separate from physical RAM. Resetting the PI preserves the
 committed buffers and prevents later buffers from committing.
