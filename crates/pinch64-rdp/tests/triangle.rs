@@ -18,8 +18,8 @@
 //! Which pixels along an edge a triangle writes depends on subpixel coverage,
 //! which these fixtures do not model. So they assert only pixels whose square,
 //! grown by one pixel on every side, lies wholly inside or wholly outside the
-//! triangle's geometry: inside pixels take the primitive color and outside
-//! pixels keep the background.
+//! triangle's geometry: inside pixels take the primitive color or follow the
+//! shade plane, and outside pixels keep the background.
 
 mod common;
 
@@ -75,8 +75,10 @@ impl Triangle {
         (major.min(minor), major.max(minor))
     }
 
-    /// Fill Triangle (0x08) with tile 0 and level 0.
-    fn command(&self) -> [u32; 8] {
+    /// The edge words of a triangle command: `opcode` 0x08 (Fill Triangle)
+    /// or another triangle opcode whose coefficients follow, with tile 0 and
+    /// level 0.
+    fn command(&self, opcode: u32) -> [u32; 8] {
         fn y(value: i32) -> u32 {
             (value << 2) as u32 & 0x3fff
         }
@@ -93,7 +95,7 @@ impl Triangle {
         let (top, middle, bottom) = (self.top, self.middle, self.bottom);
         let lft = u32::from(self.left_major()) << 23;
         [
-            0x0800_0000 | lft | y(bottom.y),
+            opcode << 24 | lft | y(bottom.y),
             y(middle.y) << 16 | y(top.y),
             x(middle.x),
             step(middle, bottom),
@@ -200,7 +202,7 @@ fn assert_triangle(triangle: &Triangle, rgba: u32, inside: u16) {
     check_triangle(
         triangle,
         &[combine_primitive(), set_primitive_color(rgba)],
-        &triangle.command(),
+        &triangle.command(0x08),
         |x, y, pixel| assert_eq!(pixel, inside, "inside ({x}, {y})"),
     );
 }
@@ -327,8 +329,7 @@ impl Shade {
 /// with DxDe and uses DxDy only for subscanline and partial-coverage
 /// corrections.
 fn assert_shaded_triangle(triangle: &Triangle, shade: &Shade) {
-    let mut command = triangle.command().to_vec();
-    command[0] |= 0x0c00_0000;
+    let mut command = triangle.command(0x0c).to_vec();
     command.extend(shade.coefficients(triangle));
     let mut sampled = 0;
     check_triangle(triangle, &[combine_d(4)], &command, |x, y, pixel| {
@@ -368,7 +369,8 @@ fn a_shaded_triangle_follows_its_shade_plane_in_x_and_y() {
 }
 
 /// A slanted major edge, so DxDe differs from DxDy, and a gradient that
-/// falls in X: blue drops by 6 per pixel and 2 per scanline, while red and
+/// falls in X: blue drops by 6 per pixel and 2.5 per scanline (a negative
+/// fraction), while red and
 /// green rise along Y.
 #[test]
 fn a_shaded_triangle_walks_its_slanted_major_edge_with_dxde() {
@@ -380,7 +382,7 @@ fn a_shaded_triangle_walks_its_slanted_major_edge_with_dxde() {
     let shade = Shade {
         top: [20.0, 4.0, 200.0, 255.0],
         per_x: [0.0, 2.0, -6.0, 0.0],
-        per_y: [6.0, 5.0, -2.0, 0.0],
+        per_y: [6.0, 5.0, -2.5, 0.0],
     };
     assert_shaded_triangle(&triangle, &shade);
 }
