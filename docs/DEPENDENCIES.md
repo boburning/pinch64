@@ -675,12 +675,24 @@ standalone subset Pinch64 compiles.
   line is not discriminated here (`texture.rs` covers Load Tile rows).
   Perspective, W, the DsDy and DtDy words, shifts of up to one pixel, filtering,
   wrapping, clamping and mirroring are not asserted.
-- *Not yet covered.* Load TLUT, other texel formats and sizes, 2-cycle
-  texturing, 1-cycle filtering, texture shift, palette, mask, clamp and
-  mirror, blends other than fog-alpha forced blends, triangle edges,
-  perspective, coverage, stored Z values, hidden-RDRAM contents, VI filters,
-  interlace, upscaling and per-scanline registers. Load Block has one fixture:
-  a 16-bit load with `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
+- *Texel formats* (`texel_formats.rs`). 1-cycle texture rectangles with a
+  TEXEL0 combiner draw an 8x8 texture at one texel per pixel, and every pixel
+  of the framebuffer is checked. Load TLUT puts a 256-entry palette at TMEM
+  byte 0x800 through a 4-bit tile, as libdragon does. CI8 texels look up RGBA
+  16-bit entries and ignore the tile's palette number; with TLUT type IA 16 the
+  same entries show their high byte as intensity. CI4 texels read entry
+  `palette * 16 + index`, high nibble first, after a half-width 8-bit load. I8
+  texels put their byte in every channel and IA8 texels widen the high nibble
+  to `i << 4 | i`. Expectations follow angrylion-rdp-plus `fetch_texel` and
+  `fetch_texel_entlut_quadro_nearest`. Coverage bits, filtering, 4-bit I and
+  IA, 16-bit IA and CI, and TLUT lookups of I and IA textures are not
+  asserted.
+- *Not yet covered.* YUV, RGBA 32-bit and the other texel sizes, 2-cycle
+  texturing, 1-cycle filtering, texture shift, mask, clamp and mirror, blends
+  other than fog-alpha forced blends, triangle edges, perspective, coverage,
+  stored Z values, hidden-RDRAM contents, VI filters, interlace, upscaling and
+  per-scanline registers. Load Block has one fixture: a 16-bit load with `dxt`
+  0 copies 4 KiB unchanged (`texture.rs`).
 
 ## Planned adoption
 
