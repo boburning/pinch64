@@ -831,3 +831,290 @@ fn junk_from_a_stray_connection_does_not_stop_the_session() {
     client.step(1);
     desktop.quit(&mut client);
 }
+
+/// The word the saving guest writes to its SRAM, and where it keeps it.
+const SAVED: u32 = 0x1234_5678;
+const SAVED_AT: u32 = 0x1000;
+
+/// A guest that starts the VI, copies `SAVED` to the first word of its
+/// 32 KiB SRAM with one PI DMA (PI_RD_LEN, RDRAM to cartridge), then idles.
+/// With `revert`, it first spins for several fields, then copies 0xffffffff
+/// over that word, restoring a blank save's bytes.
+fn saving_probe(revert: bool) -> Vec<u8> {
+    let copy = |from: u32| {
+        [
+            0x3c08_a460,        // lui t0, PI
+            0x3c09_0800,        // t1 = SRAM, PI address 0x0800_0000
+            0x340a_0000 | from, // t2 = the word's RDRAM address
+            0x340b_0003,        // t3 = four bytes minus one
+            0xad0a_0000,        // PI_DRAM_ADDR
+            0xad09_0004,        // PI_CART_ADDR
+            0xad0b_0008,        // PI_RD_LEN
+        ]
+    };
+    let mut code = vi_ntsc(FB);
+    code.extend(copy(SAVED_AT));
+    if revert {
+        code.extend([
+            0x3c0c_0080, // lui t4, 0x80: 8 Mi iterations
+            0x258c_ffff, // loop: addiu t4, t4, -1
+            0x1580_fffe, // bnez t4, loop
+            0,
+        ]);
+        code.extend(copy(SAVED_AT + 8)); // PI DMA needs 8-byte-aligned RDRAM
+    }
+    code.extend([0x1000_ffff, 0]); // idle
+    code.resize(((SAVED_AT - 0x400) / 4) as usize, 0);
+    code.extend([SAVED, 0, 0xffff_ffff]);
+    rom(code)
+}
+
+/// A save file of all 0xff whose temporary `.partial` path is blocked by a
+/// directory, so each write fails until the directory is removed.
+fn blocked_save(dir: &Path) -> PathBuf {
+    let save = dir.join("saving.sav");
+    std::fs::write(&save, vec![0xff; 32 * 1024]).unwrap();
+    std::fs::create_dir(save.with_added_extension("partial")).unwrap();
+    save
+}
+
+fn first_save_word(save: &Path) -> u32 {
+    u32::from_be_bytes(std::fs::read(save).unwrap()[..4].try_into().unwrap())
+}
+
+#[test]
+fn a_failed_save_write_is_reported_to_the_client_until_it_succeeds() {
+    let dir = out_dir("desktop-control-save-failure");
+    let save = blocked_save(&dir);
+    let desktop = Desktop::launch(
+        &dir,
+        "saving",
+        &saving_probe(false),
+        &["--save", save.to_str().unwrap()],
+    );
+    let (mut client, _) = desktop.client();
+    let file = |error: Value| json!([{ "file": "save", "path": save, "error": error }]);
+    assert_eq!(
+        client.ok(json!({ "op": "observe" }))["files"],
+        file(Value::Null)
+    );
+
+    // The guest changes its save in the first field, whose write fails.
+    let step = client.step(1);
+    let error = step["files"][0]["error"].clone();
+    assert!(
+        error
+            .as_str()
+            .is_some_and(|error| error.starts_with("cannot write the save to ")),
+        "{step}"
+    );
+    assert_eq!(step["files"], file(error.clone()));
+    assert_eq!(step["fields"][0]["files"], file(error.clone()));
+    assert_eq!(client.ok(json!({ "op": "observe" }))["files"], file(error));
+    assert_eq!(first_save_word(&save), 0xffff_ffff);
+
+    // The next field's retry succeeds once the path is clear.
+    std::fs::remove_dir(save.with_added_extension("partial")).unwrap();
+    let step = client.step(1);
+    assert_eq!(step["fields"][0]["files"], file(Value::Null), "{step}");
+    assert_eq!(step["files"], file(Value::Null));
+    assert_eq!(first_save_word(&save), SAVED);
+    let log = desktop.quit(&mut client);
+    assert_eq!(log.matches("cannot write the save").count(), 1, "{log}");
+    assert!(log.contains("the save is up to date again"), "{log}");
+}
+
+#[test]
+fn a_save_write_that_fails_at_exit_is_in_the_last_steps_reply() {
+    let dir = out_dir("desktop-control-save-exit");
+    let save = blocked_save(&dir);
+    let mut desktop = Desktop::launch(
+        &dir,
+        "saving",
+        &saving_probe(false),
+        &["--save", save.to_str().unwrap(), "--frames", "2"],
+    );
+    let (mut client, _) = desktop.client();
+    // `--frames` ends the run inside the step; the reply comes after the
+    // exit write, which fails too.
+    let step = client.ok(json!({ "op": "step", "fields": 10 }));
+    assert_eq!((&step["stop"], &step["ran"]), (&json!("frames"), &json!(2)));
+    let error = &step["files"][0]["error"];
+    assert!(
+        error
+            .as_str()
+            .is_some_and(|error| error.starts_with("cannot write the save to ")),
+        "{step}"
+    );
+    for field in step["fields"].as_array().unwrap() {
+        assert_eq!(field["files"][0]["error"], *error, "{step}");
+    }
+    // The session then fails, and the save is unchanged.
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = desktop.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(started.elapsed() < TIMEOUT, "did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(1), "{}", desktop.log());
+    assert_eq!(first_save_word(&save), 0xffff_ffff);
+}
+
+#[test]
+fn a_guest_that_restores_the_files_bytes_clears_the_error() {
+    // The first write fails and stays blocked, but the guest then puts back
+    // the bytes the file holds, so no write is pending.
+    let dir = out_dir("desktop-control-save-revert");
+    let save = blocked_save(&dir);
+    let desktop = Desktop::launch(
+        &dir,
+        "saving",
+        &saving_probe(true),
+        &["--save", save.to_str().unwrap()],
+    );
+    let (mut client, _) = desktop.client();
+    let step = client.step(60);
+    let errors: Vec<bool> = step["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| !field["files"][0]["error"].is_null())
+        .collect();
+    let cleared = errors
+        .iter()
+        .position(|failing| !failing)
+        .unwrap_or(errors.len());
+    assert!(
+        errors[0] && cleared > 1 && cleared < errors.len(),
+        "the error clears after some fields: {errors:?}"
+    );
+    assert!(
+        errors[cleared..].iter().all(|failing| !failing),
+        "{errors:?}"
+    );
+    assert_eq!(step["files"][0]["error"], Value::Null, "{step}");
+    let log = desktop.quit(&mut client);
+    assert_eq!(log.matches("cannot write the save").count(), 1, "{log}");
+    assert_eq!(
+        log.matches("the save is up to date again").count(),
+        1,
+        "{log}"
+    );
+    assert_eq!(first_save_word(&save), 0xffff_ffff);
+}
+
+#[test]
+fn files_lists_the_save_and_controller_paks_the_session_writes() {
+    let dir = out_dir("desktop-control-files");
+    let save = dir.join("game.sav");
+    let paks = ["one", "two", "four"].map(|name| dir.join(format!("{name}.pak")));
+    // Given out of order: the save comes first, then the Paks by controller.
+    let desktop = Desktop::launch(
+        &dir,
+        "paks",
+        &probe(false, false),
+        &[
+            "--port-controller-pak",
+            &format!("4={}", paks[2].display()),
+            "--controller-pak",
+            paks[0].to_str().unwrap(),
+            "--save",
+            save.to_str().unwrap(),
+            "--port-controller-pak",
+            &format!("2={}", paks[1].display()),
+        ],
+    );
+    let (mut client, _) = desktop.client();
+    assert_eq!(
+        client.ok(json!({ "op": "observe" }))["files"],
+        json!([
+            { "file": "save", "path": save, "error": null },
+            { "file": "controller_pak_1", "path": paks[0], "error": null },
+            { "file": "controller_pak_2", "path": paks[1], "error": null },
+            { "file": "controller_pak_4", "path": paks[2], "error": null },
+        ])
+    );
+    desktop.quit(&mut client);
+
+    // Without --save, the save is not listed.
+    let pak_3 = dir.join("three.pak");
+    let desktop = Desktop::launch(
+        &dir,
+        "pak3",
+        &probe(false, false),
+        &["--port-controller-pak", &format!("3={}", pak_3.display())],
+    );
+    let (mut client, _) = desktop.client();
+    assert_eq!(
+        client.ok(json!({ "op": "observe" }))["files"],
+        json!([{ "file": "controller_pak_3", "path": pak_3, "error": null }])
+    );
+    desktop.quit(&mut client);
+
+    // An image without a save board never writes its --save file.
+    let mut image = probe(false, false);
+    image[0x3c..0x40].fill(0);
+    let unused = dir.join("unused.sav");
+    let desktop = Desktop::launch(
+        &dir,
+        "boardless",
+        &image,
+        &["--save", unused.to_str().unwrap()],
+    );
+    let (mut client, _) = desktop.client();
+    assert_eq!(client.ok(json!({ "op": "observe" }))["files"], json!([]));
+    let log = desktop.quit(&mut client);
+    assert!(log.contains("has no recognized save board"), "{log}");
+    assert!(!unused.exists());
+}
+
+/// A path that is not UTF-8 is listed as displayed, not refused.
+#[cfg(unix)]
+#[test]
+fn a_save_path_that_is_not_utf8_is_listed_as_displayed() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = out_dir("desktop-control-save-bytes");
+    let save = dir.join(std::ffi::OsStr::from_bytes(b"s\xff.sav"));
+    let rom = dir.join("plain.z64");
+    std::fs::write(&rom, probe(false, false)).unwrap();
+    let control = dir.join("plain.control");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+        .env("SDL_VIDEO_DRIVER", "offscreen")
+        .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
+        .env("SDL_AUDIO_DRIVER", "disk")
+        .env("SDL_AUDIO_DISK_OUTPUT_FILE", dir.join("plain.raw"))
+        .args(["--scale", "1", "--no-pacing", "--cartridge", "--control"])
+        .arg(&control)
+        .arg("--save")
+        .arg(&save)
+        .arg(&rom)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    let info: Value = loop {
+        let text = std::fs::read_to_string(&control).unwrap_or_default();
+        if let Ok(info) = serde_json::from_str(&text) {
+            break info;
+        }
+        assert!(child.try_wait().unwrap().is_none(), "the session exited");
+        assert!(started.elapsed() < TIMEOUT, "no control file");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let desktop = Desktop {
+        child,
+        control,
+        info,
+        stderr: dir.join("plain.stderr"),
+    };
+    let (mut client, _) = desktop.client();
+    let files = client.ok(json!({ "op": "observe" }))["files"].clone();
+    assert_eq!(
+        files,
+        json!([{ "file": "save", "path": save.display().to_string(), "error": null }])
+    );
+    client.ok(json!({ "op": "quit" }));
+}
