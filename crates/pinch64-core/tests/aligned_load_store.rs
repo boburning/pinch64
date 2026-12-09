@@ -51,7 +51,7 @@ fn aligned_transfers_preserve_width_byte_order_and_extension() {
     });
     assert_eq!(report.run.exit, ExecutionExit::ReachedPc);
     let cpu = mixed.observe_cpu();
-    assert_eq!(cpu.time.retired(), 15);
+    assert_eq!(cpu.time.ticks(), 15);
     assert_eq!(cpu.register(2), Some(0x89ab_cdef_0123_4567));
     assert_eq!(cpu.register(3), Some(0x0000_0000_89ab_cdef));
     assert_eq!(cpu.register(4), Some(0xffff_ffff_89ab_cdef));

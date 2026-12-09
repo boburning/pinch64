@@ -693,7 +693,7 @@ The test profile leaves multi-cycle division and HI/LO hazards outside its
 retirement model.
 
 The test coordinate gives each retired CPU instruction one nominal PClock.
-Count ticks on every second retirement boundary, wraps at 32 bits, and
+Count ticks on every second guest tick boundary, wraps at 32 bits, and
 can be written without changing the clock phase. MFC0 reads Count and
 Compare with sign extension and DMFC0 zero-extends each 32-bit value.
 MTC0 and DMTC0 write the low word. Count is sampled before the instruction
@@ -1147,7 +1147,7 @@ boot arguments specify a cartridge, cold reset, the identified family's
 seed and the PIF version flag. The NTSC entry supplies television type 1
 and the PAL entry supplies type 0. The CPU stack pointer starts at
 `0xFFFFFFFFA4001FF0`, `t3` and `ra` hold the IPL2 values above, and
-guest retirement time starts at this handoff. Other volatile GPRs, DMEM
+guest time starts at this handoff. Other volatile GPRs, DMEM
 below offset 0x40 and IMEM past its first eight words start at zero in
 this profile. Those eight words hold the IPL2 instructions that hardware
 leaves at `0xA4001000`. The X105 IPL3 decrypts its RSP code with them. See
@@ -1578,12 +1578,13 @@ MFC0 and MTC0 follow the CPU path's rules, so a DPC access the CPU would
 refuse stops the RSP before effects. Single-stepped access stays outside the
 profile. XBUS transfers read the RSP's own DMEM.
 
-Cold cartridge execution advances the RSP on the second and third CPU
-retirements of each group of three. The ratio follows the [VR4300's 93.75 MHz
+Cold cartridge execution advances the RSP on the second and third guest
+ticks of each group of three. The ratio follows the [VR4300's 93.75 MHz
 PClock](https://n64brew.dev/wiki/VR4300?oldid=5928) and [RSP's 62.5 MHz
-clock](https://n64brew.dev/wiki/Reality_Signal_Processor?oldid=4813). This
-interprets one CPU retirement as one nominal PClock and issues at most one
-RSP instruction per tick. CPU accesses and the existing device advances,
+clock](https://n64brew.dev/wiki/Reality_Signal_Processor?oldid=4813). A guest
+tick is one nominal PClock. A CPU retirement takes one tick, the memory stalls
+below add ticks in which nothing retires, and at most one RSP instruction
+issues per tick. CPU accesses and the existing device advances,
 including SP DMA, precede the RSP tick. HALT suppresses issue without changing
 the phase. BREAK or self-halt settles RSP state before the next CPU boundary.
 If the RSP instruction is unsupported, the CPU retirement remains committed.
@@ -1591,6 +1592,38 @@ The run reports the IMEM PC and word and preserves the pending tick for
 retry before another CPU instruction or interrupt. Request stops are checked
 before retry. The direct cartridge test driver continues to use an independent
 budget.
+
+Cold cartridge execution also charges the VR4300 memory stalls of
+[#497](https://github.com/boburning/pinch64/issues/497). An instruction that
+retires owes stall ticks for its accesses:
+
+| Access | Stall ticks |
+| --- | ---: |
+| Uncached word or doubleword fetch, load or store, at any physical address | 38 |
+| Instruction-cache line fill on a fetch miss | 48 |
+| Data-cache line fill on a load or store miss | 44 |
+| Writing back the dirty line that a data-cache fill replaces | 44 |
+
+The values follow the pinned [CEN64 VR4300 model](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.h#L15-L17)
+([use](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.c#L280-L398)).
+Pinned ares agrees in magnitude but differs in detail: 20 for an uncached RCP
+read and none for uncached RDRAM ([`memory/io.hpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp#L3-L8)),
+48 for an instruction fill and 40 for a data fill. Both are software models,
+so the table is a provisional nominal model rather than a hardware
+measurement. Its observable consequence is checked privately: retail
+libultra boots that call `osContInit` before `osCreateViManager` need guest
+time past 500 ms at that check, which one tick per retirement does not
+reach.
+
+The access is made at the instruction's own tick, which retires it as
+before. The stall ticks follow before the next instruction issues: Count,
+devices, DMA and the CPU-clocked RSP advance through them, Random does not,
+and no interrupt is taken until they end. A request can stop between stall
+ticks, and the owed count is guest state. An instruction that faults or
+stops before effects charges nothing. CACHE operations are not charged. Each
+access charges once per instruction, whatever its width; a failed SC that
+makes no access charges nothing. Run budgets and reports count
+retirements, not stall ticks. Other profiles keep one tick per retirement.
 
 Under the CPU clock, scalar-unit interlocks use RSP ticks without issuing:
 
@@ -2225,7 +2258,7 @@ cursor, progress and queued state, the DPC registers, partial command,
 host command capture, RDP output mode and submission stage, RDP state record
 and TMEM, hidden RDRAM, and cartridge SI, AI, VI and save state when present. The
 fingerprint uses the kernel test field order with the installed RAM (4 MiB,
-or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v52` plus a zero byte. It appends
+or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v53` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -2247,8 +2280,7 @@ InterruptOnBreak is in the existing SP_STATUS field.
 While the scalar pipeline holds history, idle cycles or a taken slot,
 the `SPPL` record described under the CPU clock follows.
 Cold cartridge execution appends an `SPCK` marker plus a zero byte and a
-one-byte pending tick flag. Tick phase derives from the saved CPU retirement
-position.
+one-byte pending tick flag. Tick phase derives from the saved guest time.
 It appends the eight PI domain values as individual bytes in ascending
 register address order, followed by the DRAM and cartridge address
 cursors (BE u32 each), idle length readback, the completion and error
@@ -2315,6 +2347,8 @@ appends the deadline (BE u64) and an operation byte. Operation 0 appends
 the same erase encoding. Operation 1 appends the page number (BE u16).
 An attached IS-Viewer board then appends `ISVW`, a zero and its 64 KiB
 of RAM in guest byte order. Emitted text is host output and is excluded.
+The CPU stall model then appends `CPST`, a zero and the owed stall ticks
+(BE u32), including zero.
 
 ### Cartridge SI, EEPROM and Controller Pak
 

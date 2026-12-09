@@ -108,7 +108,7 @@ fn run(machine: &mut Machine, instruction_budget: u64) -> RunReport {
 }
 
 fn tick(machine: &mut Machine, target: u64) {
-    let retired = target - machine.observe_cpu().time.retired();
+    let retired = target - machine.observe_cpu().time.ticks();
     assert_eq!(
         run(machine, retired),
         RunReport {
@@ -761,7 +761,7 @@ fn setting_the_rate_before_first_enable_preserves_two_queued_buffers() {
         (51, 4),
         (53, 4),
     ] {
-        let budget = at - replay.observe_cpu().time.retired();
+        let budget = at - replay.observe_cpu().time.ticks();
         tick(&mut reference, at);
         let mixed = replay.run_integer_ir(RunRequest {
             stop_at: None,

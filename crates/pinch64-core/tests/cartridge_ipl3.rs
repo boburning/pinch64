@@ -28,7 +28,7 @@ fn authenticated_ipl3_profiles_select_the_sram_board() {
             let image = CartridgeImage::from_bytes(bytes).unwrap();
             let machine = start(image).unwrap();
             assert_eq!(machine.observe_cpu().pc, IPL3_ENTRY);
-            assert_eq!(machine.observe_cpu().time.retired(), 0);
+            assert_eq!(machine.observe_cpu().time.ticks(), 0);
             assert_eq!(machine.cartridge_eeprom_bytes(), None);
             assert!(
                 machine
@@ -67,7 +67,7 @@ fn authenticated_ipl3_profiles_pick_up_eeprom_from_each_image_byte_order() {
                 let mut machine = start(image).unwrap();
                 let cpu = machine.observe_cpu();
                 assert_eq!(cpu.pc, IPL3_ENTRY);
-                assert_eq!(cpu.time.retired(), 0);
+                assert_eq!(cpu.time.ticks(), 0);
                 assert_eq!(cpu.register(20), Some(tv));
                 let blank = vec![0xff; size];
                 assert_eq!(machine.cartridge_eeprom_bytes(), Some(blank.as_slice()));
@@ -165,7 +165,7 @@ fn check_sram_cold_restart(save_code: u8, capacity: usize, pi_address_upper: u32
     let mut restarted =
         Machine::start_cartridge_ipl3_with_save(cartridge, committed.into()).unwrap();
     assert_eq!(restarted.observe_cpu().pc, IPL3_ENTRY);
-    assert_eq!(restarted.observe_cpu().time.retired(), 0);
+    assert_eq!(restarted.observe_cpu().time.ticks(), 0);
     let restart = restarted.run(request);
     assert_eq!(restart.exit, ExecutionExit::ReachedPc, "{restart:?}");
     assert!(restart.retired < first_run.retired);
@@ -191,7 +191,7 @@ fn verified_cartridge_enters_and_executes_the_guest_ipl3_from_dmem() {
             Machine::start_ntsc_6102_ipl3(CartridgeImage::from_bytes(bytes).unwrap()).unwrap();
         let cpu = machine.observe_cpu();
         assert_eq!(cpu.pc, IPL3_ENTRY);
-        assert_eq!(cpu.time.retired(), 0);
+        assert_eq!(cpu.time.ticks(), 0);
         assert_eq!(cpu.delay_slot, None);
         for (register, expected) in [
             (19, 0),                     // cartridge
@@ -313,7 +313,7 @@ fn production_ipl3_loads_and_executes_a_big_endian_mips_elf() {
     assert_eq!(cartridge.header().entry_word, 0x8000_0400);
     let mut machine = Machine::start_cartridge_ipl3(cartridge).unwrap();
     assert_eq!(machine.observe_cpu().pc, IPL3_ENTRY);
-    assert_eq!(machine.observe_cpu().time.retired(), 0);
+    assert_eq!(machine.observe_cpu().time.ticks(), 0);
     let result = machine.run(RunRequest {
         stop_at: Some(VirtualAddress(0xffff_ffff_8000_2410)),
         instruction_budget: 2_000_000,
@@ -443,7 +443,8 @@ fn production_ipl3_restores_guest_shrinkler_with_live_cached_decoder_state() {
     // The decoder has copied a match and is about to resume decoding. The output
     // pointer has advanced, and the first 32 bytes remain in the guest
     // data cache along with the range decoder's stack contexts.
-    let at = GuestTime::from_retired(1_131_994);
+    // Memory stalls make the time exceed the 98,721 retirements.
+    let at = GuestTime::from_ticks(3_893_147);
     assert_eq!(
         machine.run(RunRequest {
             stop_at: None,
@@ -452,7 +453,7 @@ fn production_ipl3_restores_guest_shrinkler_with_live_cached_decoder_state() {
         }),
         RunReport {
             exit: ExecutionExit::EventDue { at },
-            retired: at.retired(),
+            retired: 98_721,
         }
     );
     let cpu = machine.observe_cpu();
@@ -544,24 +545,24 @@ fn assert_ipl3_audio_replay(
     for _ in 0..2 {
         *machine = Machine::new(VirtualAddress(0));
         machine.restore(&snapshot);
-        let mut elapsed = 0;
+        // Count guest ticks, which memory stalls separate from retirements.
+        let start = machine.observe_cpu().time.ticks();
         for (deadline, count) in [
             (first_tick - 1, 0),
             (first_tick, 1),
             (second_tick - 1, 1),
             (second_tick, 2),
         ] {
-            let budget = deadline - elapsed;
+            let at = GuestTime::from_ticks(start + deadline);
             assert_eq!(
-                machine.run(RunRequest {
-                    stop_at: None,
-                    instruction_budget: budget,
-                    event_at: None,
-                }),
-                RunReport {
-                    exit: ExecutionExit::BudgetExhausted,
-                    retired: budget,
-                }
+                machine
+                    .run(RunRequest {
+                        stop_at: None,
+                        instruction_budget: second_tick,
+                        event_at: Some(at),
+                    })
+                    .exit,
+                ExecutionExit::EventDue { at }
             );
             if count == 0 {
                 assert!(machine.audio_samples().is_none());
@@ -571,7 +572,6 @@ fn assert_ipl3_audio_replay(
                 assert_eq!(audio.samples, frames[..count]);
                 assert!(!audio.incomplete);
             }
-            elapsed = deadline;
         }
         let current = machine.state_digest();
         assert_eq!(*digest.get_or_insert(current), current);
@@ -872,7 +872,7 @@ fn production_ipl3_guest_reads_programmed_flashram_after_cold_restart() {
     let mut restarted =
         Machine::start_cartridge_ipl3_with_save(cartridge, committed.as_slice().into()).unwrap();
     assert_eq!(restarted.observe_cpu().pc, IPL3_ENTRY);
-    assert_eq!(restarted.observe_cpu().time.retired(), 0);
+    assert_eq!(restarted.observe_cpu().time.ticks(), 0);
     let restart = restarted.run(request);
     assert_eq!(restart.exit, ExecutionExit::ReachedPc);
     let cpu = restarted.observe_cpu();
@@ -1069,7 +1069,7 @@ fn check_eeprom_cold_restart(save_code: u8, capacity: usize, device_id: u64) {
     let mut restarted =
         Machine::start_cartridge_ipl3_with_save(cartridge, committed.into()).unwrap();
     assert_eq!(restarted.observe_cpu().pc, IPL3_ENTRY);
-    assert_eq!(restarted.observe_cpu().time.retired(), 0);
+    assert_eq!(restarted.observe_cpu().time.ticks(), 0);
     let restart = restarted.run(request);
     assert_eq!(restart.exit, ExecutionExit::ReachedPc, "{restart:?}");
     let cpu = restarted.observe_cpu();
@@ -1132,7 +1132,7 @@ fn pal_cic_7101_authenticates_the_shared_ipl3_and_hands_off_pal_television_type(
             Machine::start_ntsc_6102_ipl3(CartridgeImage::from_bytes(bytes).unwrap()).unwrap();
         let cpu = pal.observe_cpu();
         assert_eq!(cpu.pc, IPL3_ENTRY);
-        assert_eq!(cpu.time.retired(), 0);
+        assert_eq!(cpu.time.ticks(), 0);
         assert_eq!(cpu.register(20), Some(0), "PAL television flag");
         assert_eq!(ntsc.observe_cpu().register(20), Some(1));
         for (register, expected) in [
@@ -1188,7 +1188,7 @@ fn declared_destination_selects_the_qualified_ipl3_console_profile() {
             let machine = Machine::start_cartridge_ipl3(image).unwrap();
             let cpu = machine.observe_cpu();
             assert_eq!(cpu.pc, IPL3_ENTRY);
-            assert_eq!(cpu.time.retired(), 0);
+            assert_eq!(cpu.time.ticks(), 0);
             assert_eq!(cpu.register(20), Some(television));
             assert_eq!(cpu.register(22), Some(0x3f));
         }
@@ -1272,11 +1272,12 @@ fn production_ipl3_dispatches_the_cpu_clocked_rsp_interrupt_and_replays_eret() {
         .exit,
         ExecutionExit::ReachedPc
     );
-    let released = live.observe_cpu().time.retired();
-    // The release retirement can issue an RSP instruction. The three RSP
-    // instructions use the second and third retirements of each group of three.
-    let intervening = if released % 3 == 1 { 4 } else { 3 };
-    let completed = GuestTime::from_retired(released + intervening);
+    let released = live.observe_cpu().time.ticks();
+    // The release is an uncached store, so 38 stall ticks follow its
+    // retirement. The RSP runs its three instructions inside them, and the
+    // CPU takes the interrupt before its first wait instruction.
+    let intervening = 0;
+    let completed = GuestTime::from_ticks(released + 38);
     let restart = VirtualAddress(wait.0 + 4 * intervening);
     let to_completion = RunRequest {
         stop_at: None,
@@ -1673,7 +1674,7 @@ fn production_ipl3_guest_video_fields_follow_the_destination_clock() {
         assert_eq!(report.exit, ExecutionExit::ReachedPc);
         // The VI has been blank since the handoff. Its first 0x800-clock
         // check at or after the VI_CTRL store starts line 1.
-        let activated = machine.observe_cpu().time.retired();
+        let activated = machine.observe_cpu().time.ticks();
         let first_line = (1..)
             .map(|step| step * 0x800)
             .find(|&clocks| ticks(clocks, clock_hz) >= activated)
@@ -1684,7 +1685,7 @@ fn production_ipl3_guest_video_fields_follow_the_destination_clock() {
             assert_eq!(
                 report.exit,
                 ExecutionExit::EventDue {
-                    at: GuestTime::from_retired(ticks(start, clock_hz))
+                    at: GuestTime::from_ticks(ticks(start, clock_hz))
                 },
                 "destination {}",
                 destination as char

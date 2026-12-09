@@ -696,7 +696,7 @@ fn validate_media(
         .controller_inputs
         .into_iter()
         .map(|input| ControllerInput {
-            time: GuestTime::from_retired(input.retired),
+            time: GuestTime::from_ticks(input.retired),
             state: ControllerState {
                 buttons: input.buttons,
                 x: input.x,

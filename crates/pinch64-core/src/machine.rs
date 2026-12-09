@@ -39,22 +39,27 @@ impl VirtualAddress {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PhysicalAddress(pub u32);
 
-/// The M0 guest-time coordinate, measured in retired instructions since reset.
+/// The guest-time coordinate: nominal CPU PClock ticks since reset.
+///
+/// Each retirement takes one tick. Under the cartridge CPU stall model,
+/// memory stalls add ticks in which no instruction retires, so ticks can
+/// exceed retirements there; every other profile has one tick per
+/// retirement.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct GuestTime(u64);
 
 impl GuestTime {
-    /// The time after `retired` instructions have retired since reset.
-    pub const fn from_retired(retired: u64) -> Self {
-        Self(retired)
+    /// The time `ticks` nominal PClocks after reset.
+    pub const fn from_ticks(ticks: u64) -> Self {
+        Self(ticks)
     }
 
-    /// Instructions retired since reset.
-    pub const fn retired(self) -> u64 {
+    /// Nominal PClock ticks since reset.
+    pub const fn ticks(self) -> u64 {
         self.0
     }
 
-    /// Returns `None` when the diagnostic counter cannot represent another retirement.
+    /// Returns `None` when the diagnostic counter cannot represent another tick.
     pub fn checked_next(self) -> Option<Self> {
         self.0.checked_add(1).map(Self)
     }
@@ -120,6 +125,12 @@ pub struct Machine {
     /// halfword, in `ram` order. Bit 1 belongs to the even byte, bit 0 to the odd.
     pub(crate) hidden_rdram: Option<crate::hidden_rdram::HiddenRdram>,
     pub(crate) ri: Option<crate::ri::RdramInterface>,
+    /// The cartridge CPU stall model, or `None` for one tick per retirement.
+    pub(crate) cpu_stall: Option<crate::cpu_stall::CpuStall>,
+    /// Stall ticks the instruction being executed has incurred so far.
+    /// Scratch within one step: committed to `cpu_stall` only when the
+    /// instruction retires, so it is never encoded.
+    pub(crate) stall_accrued: u32,
     /// No SI, AI, VI or PI advance is due before this tick unless a CPU
     /// access reprograms a device. Derived scheduling state: never encoded,
     /// and reset to 0 (recompute) at every access that can change a device.
@@ -187,6 +198,8 @@ impl Machine {
             dp: None,
             hidden_rdram: None,
             ri: None,
+            cpu_stall: None,
+            stall_accrued: 0,
             device_deadline: 0,
             idle_hint: false,
             idle_ticks_skipped: 0,

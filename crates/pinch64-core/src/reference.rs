@@ -5,6 +5,7 @@ use crate::cop0::{Cop0, Cop0Move, OperatingMode};
 use crate::cop1::{
     Cop1, Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1TransferKind, Cop1Unary,
 };
+use crate::cpu_stall;
 use crate::dcache::{self, DataLine};
 use crate::hidden_rdram::Rdram;
 use crate::icache::{InstructionCache, InstructionLine, LINE_BYTES};
@@ -47,7 +48,7 @@ impl Machine {
     }
 
     fn run_engine<const INTEGER_IR: bool>(&mut self, request: RunRequest) -> IntegerIrReport {
-        let start = self.cpu.time.retired();
+        let mut retired = 0;
         let mut ir_retired = 0;
         // The host may have changed devices between requests, and a restore
         // or an integer IR request may have left a stale idle hint.
@@ -64,13 +65,12 @@ impl Machine {
             {
                 // The deferred rest of the submitting store's tick. Its RSP tick
                 // can submit again, so check for that before anything else.
-                self.advance_tick(self.cpu.time);
+                self.advance_tick(self.cpu.time, true);
                 if let Err(exit) = self.advance_rsp_clock() {
                     break exit;
                 }
                 continue;
             }
-            let retired = self.cpu.time.retired() - start;
             if let Some(exit) = request.boundary(&self.cpu, retired) {
                 break exit;
             }
@@ -87,6 +87,22 @@ impl Machine {
                 if self.rdp_output_pending() {
                     continue;
                 }
+            }
+            if let Some(stall) = self.cpu_stall.as_mut().filter(|stall| stall.pending > 0) {
+                // A stall tick: no instruction issues and no interrupt is
+                // taken, but timers, devices and the RSP advance.
+                stall.pending -= 1;
+                let time = self
+                    .cpu
+                    .time
+                    .checked_next()
+                    .expect("the request boundary checked the next tick");
+                self.cpu.time = time;
+                self.advance_tick(time, false);
+                if let Err(exit) = self.advance_rsp_clock() {
+                    break exit;
+                }
+                continue;
             }
             if self.cop0.as_ref().is_some_and(Cop0::tlb_shut_down) {
                 break ExecutionExit::TlbShutdown;
@@ -109,10 +125,13 @@ impl Machine {
             }
             if !INTEGER_IR && self.idle_hint && self.cpu.delay_slot.is_none() {
                 self.idle_hint = false;
-                self.skip_idle_loop(&request, retired);
+                retired += self.skip_idle_loop(&request, retired);
             }
             match self.step::<INTEGER_IR>() {
-                Ok(used_ir) => ir_retired += u64::from(used_ir),
+                Ok(used_ir) => {
+                    retired += 1;
+                    ir_retired += u64::from(used_ir);
+                }
                 Err(exit) => {
                     let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
                         (exit, self.cop0.as_mut())
@@ -134,15 +153,13 @@ impl Machine {
             }
         };
         IntegerIrReport {
-            run: RunReport {
-                exit,
-                retired: self.cpu.time.retired() - start,
-            },
+            run: RunReport { exit, retired },
             ir_retired,
         }
     }
 
     fn step<const INTEGER_IR: bool>(&mut self) -> Result<bool, ExecutionExit> {
+        self.stall_accrued = 0;
         let time = self
             .cpu
             .time
@@ -318,8 +335,11 @@ impl Machine {
         self.cpu.pc = pc;
         self.cpu.delay_slot = delay_slot;
         self.cpu.time = time;
+        if let Some(stall) = self.cpu_stall.as_mut() {
+            stall.pending = self.stall_accrued;
+        }
         if !self.rdp_output_pending() {
-            self.advance_tick(time);
+            self.advance_tick(time, true);
         }
         Ok(used_ir)
     }
@@ -339,15 +359,16 @@ impl Machine {
         Ok(())
     }
 
-    /// Advances timers, devices and DMA to `time` after the instruction there.
-    fn advance_tick(&mut self, time: crate::GuestTime) {
+    /// Advances timers, devices and DMA to `time` after the instruction there,
+    /// or through a stall tick, which retires nothing and leaves Random.
+    fn advance_tick(&mut self, time: crate::GuestTime, retirement: bool) {
         if let Some(cop0) = self.cop0.as_mut() {
-            cop0.advance(time);
+            cop0.advance(time, retirement);
         }
         if let Some(devices) = self.devices.as_mut() {
             devices.advance(time, &mut self.ram);
         }
-        if time.retired() < self.device_deadline {
+        if time.ticks() < self.device_deadline {
             debug_assert!(
                 !self.any_device_due(time),
                 "a device became due before its scheduled deadline at {time:?}"
@@ -380,12 +401,12 @@ impl Machine {
             si.advance(time, &mut self.ram, self.hidden_rdram.as_mut(), layout());
         }
         if let Some(ai) = self.cartridge_ai.as_mut()
-            && ai.due(time.retired())
+            && ai.due(time.ticks())
         {
-            ai.advance(time.retired(), &self.ram, layout());
+            ai.advance(time.ticks(), &self.ram, layout());
         }
         if let Some(vi) = self.vi.as_mut() {
-            vi.advance(time.retired());
+            vi.advance(time.ticks());
         }
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
             && pi.due(time, self.cartridge_save.as_ref())
@@ -431,12 +452,12 @@ impl Machine {
 
     /// The guest's idle loop `b .` with a `nop` delay slot changes nothing
     /// but time while no device, timer, RSP, RDP or request event is due.
-    /// Retire whole iterations of it at once, stopping at the branch before
+    /// Retire whole iterations of it at once, returning how many, stopping at the branch before
     /// the first tick where anything could happen, so the next step runs
     /// exactly as it would have.
     #[cold]
     #[inline(never)]
-    fn skip_idle_loop(&mut self, request: &RunRequest, retired_in_request: u64) {
+    fn skip_idle_loop(&mut self, request: &RunRequest, retired_in_request: u64) -> u64 {
         const IDLE_BRANCH: u32 = 0x1000_ffff; // beq $zero, $zero, .
         let pc = self.cpu.pc;
         let now = self.cpu.time;
@@ -453,10 +474,10 @@ impl Machine {
                 .as_ref()
                 .is_some_and(|rsp| !rsp.cpu_clock_idle() || rsp.dma_active())
         {
-            return;
+            return 0;
         }
         let Some(cop0) = self.cop0.as_ref() else {
-            return;
+            return 0;
         };
         // Both words must come from valid instruction-cache lines in
         // cached kernel KSEG0, so fetching them changes no state.
@@ -466,43 +487,44 @@ impl Machine {
             || !cop0.cached_kseg0()
             || !pc.0.is_multiple_of(4)
         {
-            return;
+            return 0;
         }
         let Some(icache) = self.icache.as_ref() else {
-            return;
+            return 0;
         };
         let word = |address: VirtualAddress| {
             let physical = address.direct_physical(true)?;
             icache.read(address, physical)
         };
         if word(pc) != Some(IDLE_BRANCH) || word(VirtualAddress(pc.0.wrapping_add(4))) != Some(0) {
-            return;
+            return 0;
         }
         // The first tick at which something other than time can change.
         let mut limit = self.device_deadline.min(cop0.next_timer_tick(now));
         if let Some(at) = request.event_at {
-            limit = limit.min(at.retired());
+            limit = limit.min(at.ticks());
         }
         // Leave the budget room for the step that follows.
         let budget_left = request
             .instruction_budget
             .saturating_sub(retired_in_request)
             .saturating_sub(1);
-        let ticks = (limit.saturating_sub(now.retired() + 1)).min(budget_left) & !1;
+        let ticks = (limit.saturating_sub(now.ticks() + 1)).min(budget_left) & !1;
         if ticks < 4 {
-            return;
+            return 0;
         }
         self.cop0
             .as_mut()
             .expect("checked")
             .advance_without_timer(now, ticks);
-        self.cpu.time = crate::GuestTime::from_retired(now.retired() + ticks);
+        self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + ticks);
         self.idle_ticks_skipped += ticks;
         // `due` is monotonic, so the window's last tick covers all of it.
         debug_assert!(
             !self.any_device_due(self.cpu.time),
             "a device became due inside a skipped idle loop"
         );
+        ticks
     }
 
     /// Any device access that can reprogram SI, AI, VI or PI calls this, so
@@ -517,11 +539,11 @@ impl Machine {
             || self
                 .cartridge_ai
                 .as_mut()
-                .is_some_and(|ai| ai.due(time.retired()))
+                .is_some_and(|ai| ai.due(time.ticks()))
             || self
                 .vi
                 .as_ref()
-                .is_some_and(|vi| vi.next_line_tick() <= time.retired())
+                .is_some_and(|vi| vi.next_line_tick() <= time.ticks())
             || self.cartridge.is_some()
                 && self
                     .pi
@@ -1563,6 +1585,7 @@ impl Machine {
         let TranslatedAddress { physical, cached } =
             self.memory_lane(address, mapped, 4, access)?;
         if !cached {
+            self.charge_stall(cpu_stall::UNCACHED_ACCESS);
             return self
                 .read_uncached_word(address, physical, access)
                 .map(|word| (word, None));
@@ -1575,6 +1598,7 @@ impl Machine {
             return Ok((word, None));
         }
         let range = self.instruction_line_range(address, physical, access)?;
+        self.charge_stall(cpu_stall::INSTRUCTION_LINE_FILL);
         let mut data = [0; LINE_BYTES];
         self.rdram_map().copy_read(&self.ram, range, &mut data);
         let word = InstructionCache::instruction(&data, physical);
@@ -1847,7 +1871,7 @@ impl Machine {
         }
         if let Some(ai) = self.cartridge_ai.as_mut()
             && let Some(register) = Ai::register(physical)
-            && ai.write(register, value, self.cpu.time.retired(), layout)
+            && ai.write(register, value, self.cpu.time.ticks(), layout)
         {
             return Ok(());
         }
@@ -2262,10 +2286,15 @@ impl Machine {
         // Translation and alignment precede checking LLBit, even for a
         // conditional store that will fail without accessing memory.
         let mapped = self.access_address(address, width, access)?;
-        if access == Access::Load || self.cop0.as_ref().is_some_and(|cop0| cop0.ll_bit) {
+        let accesses = access == Access::Load || self.cop0.as_ref().is_some_and(|cop0| cop0.ll_bit);
+        if accesses {
             self.check_data_watch(address, mapped.physical, access)?;
         }
-        self.memory_lane(address, mapped, width, access)
+        let mapped = self.memory_lane(address, mapped, width, access)?;
+        if accesses && !mapped.cached {
+            self.charge_stall(cpu_stall::UNCACHED_ACCESS);
+        }
+        Ok(mapped)
     }
 
     fn check_linked_ram(
@@ -2314,6 +2343,15 @@ impl Machine {
         } else {
             None
         };
+        let stall = self
+            .dcache
+            .as_ref()
+            .map_or(cpu_stall::DATA_LINE_FILL, |cache| {
+                cache.miss_stall(address, physical)
+            });
+        if self.cpu_stall.is_some() {
+            self.stall_accrued += stall;
+        }
         let cache = self.dcache.get_or_insert_with(Box::default);
         let (line, unanswered) = cache
             .line(
@@ -2372,7 +2410,19 @@ impl Machine {
     ) -> Result<TranslatedAddress, ExecutionExit> {
         let mapped = self.access_address(address, width, access)?;
         self.check_data_watch(address, mapped.physical, access)?;
-        self.memory_lane(address, mapped, width, access)
+        let mapped = self.memory_lane(address, mapped, width, access)?;
+        if !mapped.cached {
+            self.charge_stall(cpu_stall::UNCACHED_ACCESS);
+        }
+        Ok(mapped)
+    }
+
+    /// Adds `ticks` to the stall of the instruction being executed, when the
+    /// stall model is enabled.
+    fn charge_stall(&mut self, ticks: u32) {
+        if self.cpu_stall.is_some() {
+            self.stall_accrued += ticks;
+        }
     }
 
     #[inline(always)]
