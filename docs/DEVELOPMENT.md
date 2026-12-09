@@ -775,11 +775,11 @@ Verify the active `main` protections and PR results. They require a PR, resolved
 review threads, the stable `Required` check from GitHub Actions, and protection
 from deletion and force pushes, with no bypass actors or general approval count.
 They do not require a head that is up to date with `main`. The owner chose merge
-speed over that check on 2026-12-09: during a one-hour trial (#492), PRs from
+speed over that requirement on 2026-12-09: during a one-hour trial (#492), PRs from
 parallel lanes repeatedly lost the race to merge, and each loss cost another
 `Required` cycle. GitHub's merge queue is unavailable for repositories owned by a
-personal account. So two PRs that pass separately can still break `main` together;
-whoever sees a failing `main` run repairs or reverts it promptly, as above.
+personal account. So two PRs that pass separately can still combine into a `main`
+that fails `Required`; the failed-integration rule above then applies.
 Once review and verification pass and material findings and applicable threads
 are resolved, the implementation owner can merge autonomously. Refresh the target
 and reassess conflicts or relevant interactions. Reuse applicable review and
