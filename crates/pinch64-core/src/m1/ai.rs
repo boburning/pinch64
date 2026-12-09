@@ -238,6 +238,18 @@ impl Ai {
         u128::from(tick - start_tick) >= self.next_sample_ticks()
     }
 
+    /// The earliest tick at which [`Self::due`] becomes true while no
+    /// register access intervenes, if any.
+    pub(crate) fn next_due(&mut self) -> Option<u64> {
+        let dma = self.transfer.as_ref()?;
+        if !self.enabled && dma.next_address != dma.end {
+            return None;
+        }
+        let start_tick = dma.start_tick;
+        let ticks = u64::try_from(self.next_sample_ticks()).unwrap_or(u64::MAX);
+        Some(start_tick.saturating_add(ticks))
+    }
+
     /// Ticks from the transfer's start to its next sampling deadline.
     fn next_sample_ticks(&mut self) -> u128 {
         let dma = self.transfer.as_ref().expect("an AI transfer");
