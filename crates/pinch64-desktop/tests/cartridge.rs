@@ -370,18 +370,32 @@ fn a_failed_save_write_is_reported_once_and_keeps_the_previous_save() {
     let rom = dir.join("counter.z64");
     std::fs::write(&rom, image()).unwrap();
     let save = blocked_save(&dir, "counter.sav", 5);
+    let trace = dir.join("counter.trace");
+    let record = dir.join("counter.rec");
     let output = desktop(
         &dir,
         &[
             "--cartridge".as_ref(),
             "--save".as_ref(),
             save.as_os_str(),
+            "--trace".as_ref(),
+            trace.as_os_str(),
+            "--record".as_ref(),
+            record.as_os_str(),
             rom.as_os_str(),
         ],
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     // Every field's write fails, the first is reported, the session runs
-    // its fields, and the write at exit fails the session.
+    // its fields, and the write at exit fails the session. The trace and
+    // recording of the fields that ran are still written.
+    assert_eq!(std::fs::read_to_string(&trace).unwrap().lines().count(), 3);
+    assert!(
+        std::fs::read_to_string(&record)
+            .unwrap()
+            .contains("\nstart boot save "),
+        "{stderr}"
+    );
     assert!(!output.status.success(), "{stderr}");
     assert_eq!(
         stderr.matches("retries at each field").count(),
