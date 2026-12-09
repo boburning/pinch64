@@ -1966,8 +1966,21 @@ DMA_BUSY read 0 because the modeled work is finished. FREEZE defers command
 fetches, for a started transfer or a frozen extension, until it clears. The
 pinned cases observe PIPE_BUSY and START_GCLK only without FREEZE; their
 values for a frozen transfer extrapolate from that. While FREEZE holds
-unfetched commands, a DPC_CURRENT or DPC_STATUS read stops: hardware may
-fetch ahead there, and how far is unqualified. For the same reason a START
+unfetched commands, hardware may fetch ahead, and how far is unqualified.
+Reads there, from the CPU and from RSP `$c10`/`$c11`, report this model,
+which fetches nothing while frozen: DPC_CURRENT is the first unfetched
+address, and DPC_STATUS reads FREEZE, the pending bits, CBUF_READY, and
+PIPE_BUSY and START_GCLK as modeled (set from a transfer's start until
+SYNC_FULL), with TMEM_BUSY, CMD_BUSY and DMA_BUSY clear. The
+[pinned ares RDP](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp)
+also fetches nothing while frozen and reports CURRENT unchanged and DMA_BUSY
+and its buffer-busy bit clear. It sets PIPE_BUSY and START_GCLK only on
+release. It agrees only because it also models no fetch-ahead; hardware may
+advance CURRENT (the pinned nemu64-test notes up to 240 bytes) and show
+different busy bits. Retail microcode polls both registers under FREEZE
+(#449). While an END waits behind the held transfer, a fetch-ahead could
+already have promoted it, so CURRENT and STATUS reads stop. For the same
+reason a START
 while an END waits behind the held transfer, an incremental END below the
 held end, a lower END for the waiting transfer, and an XBUS change stop.
 Guest stores and DMA writes into held command memory (RDRAM, or DMEM under
