@@ -1702,11 +1702,6 @@ fn skipped_idle_loops_match_the_stepping_ir_engine_at_every_boundary() {
     for offset in (1..=12).chain([4_097, 65_536]) {
         requests.push(request(u64::MAX, None, Some(offset)));
     }
-    requests.push(request(
-        1_000_000,
-        Some(VirtualAddress(pc.0.wrapping_add(4))),
-        None,
-    ));
     requests.extend((0..200).map(|_| request(7_777, None, None)));
     for (index, make) in requests.into_iter().enumerate() {
         let now = reference.observe_cpu().time.retired();
@@ -1721,4 +1716,29 @@ fn skipped_idle_loops_match_the_stepping_ir_engine_at_every_boundary() {
         );
     }
     assert!(reference.idle_ticks_skipped() > 1_000_000);
+    assert_eq!(ir.idle_ticks_skipped(), 0);
+
+    // A stop on the delay slot ends the request there from either word.
+    // (The skip's own delay-slot guard is defensive: a request reaches the
+    // branch with a known device deadline only through the delay slot.)
+    let branch = PhysicalAddress((pc.0 & 0x1fff_ffff) as u32);
+    assert_eq!(snapshot_word(&snapshot, branch), Some(0x1000_ffff));
+    let delay_slot = VirtualAddress(pc.0.wrapping_add(4));
+    for lead in 3..=8 {
+        reference.restore(&snapshot);
+        ir.restore(&snapshot);
+        let bounds = request(lead, None, None)(0);
+        assert_eq!(reference.run(bounds), ir.run_integer_ir(bounds).run);
+        let stop = request(1_000_000, Some(delay_slot), None)(0);
+        let skipped = reference.run(stop);
+        assert_eq!(skipped, ir.run_integer_ir(stop).run, "lead {lead}");
+        assert_eq!(skipped.exit, ExecutionExit::ReachedPc, "lead {lead}");
+        assert_eq!(reference.state_digest(), ir.state_digest(), "lead {lead}");
+    }
+}
+
+fn snapshot_word(snapshot: &pinch64_core::Snapshot, address: PhysicalAddress) -> Option<u32> {
+    let mut machine = Machine::new(VirtualAddress(0));
+    machine.restore(snapshot);
+    machine.observe_word(address)
 }

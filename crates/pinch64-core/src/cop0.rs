@@ -528,6 +528,10 @@ mod timer_tests {
                         None => assert!(expected > now + limit, "now {now} delta {delta}"),
                     }
                     assert!(expected > now);
+                    if delta == 0 {
+                        // The match at `now` repeats after the 32-bit Count wraps.
+                        assert_eq!(expected, (now & !1) + (1 << 33), "now {now}");
+                    }
                 }
             }
         }
