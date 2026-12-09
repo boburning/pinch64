@@ -2,7 +2,9 @@
 
 use crate::{
     CartridgeImage, GuestTime, PhysicalAddress,
-    cartridge::{CARTRIDGE_ROM_END, LINEAR_SRAM_BYTES, ParallelSave, SRAM_BYTES},
+    cartridge::{
+        CARTRIDGE_ROM_BASE, CARTRIDGE_ROM_END, LINEAR_SRAM_BYTES, ParallelSave, SRAM_BYTES,
+    },
     flash::Flash,
     is_viewer::{BASE as IS_VIEWER_BASE, IsViewer},
     machine::RDRAM_ROW_BYTES,
@@ -117,6 +119,44 @@ fn sram_span(cart: u32, length: usize, capacity: usize, page_shift: u32) -> Opti
 /// word's halfwords, so a word cannot wrap past the chip's end.
 fn sram_word(address: PhysicalAddress, capacity: usize) -> Option<SramSpan> {
     sram_span(address.0, 4, capacity, u32::MAX)
+}
+
+/// The physical address just past an even-sized image, where a ROM DMA can
+/// run on into unpopulated Domain 1 space. An odd-sized image has no such
+/// end: its last halfword is partly undecoded.
+fn rom_end(cartridge: &CartridgeImage) -> Option<u32> {
+    let size = cartridge.bytes().len();
+    size.is_multiple_of(2)
+        .then(|| CARTRIDGE_ROM_BASE + size as u32)
+}
+
+/// The `length` bytes a ROM DMA fetches from `cart` when they run past the
+/// image end, applying the pinned ares PI bus at the image's exact end: the
+/// ROM selected by the most recent strobe (the transfer start or a page
+/// start, PGS `pgs`) answers nothing past its end, so the bus keeps its
+/// last halfword; a strobe past the end selects no device and latches the
+/// strobed address. ares itself truncates its ROM to a multiple of eight
+/// bytes; Pinch64 keeps the exact size (#410). The transfer must have
+/// started in the image (checked when it was issued); `None` for an
+/// odd-sized image. Hardware is unprobed (see docs/ARCHITECTURE.md).
+fn rom_straddle(cartridge: &CartridgeImage, cart: u32, length: usize, pgs: u8) -> Option<Vec<u8>> {
+    let rom_end = rom_end(cartridge)?;
+    let image = cartridge.bytes();
+    let last = image.get(image.len().checked_sub(2)?..)?;
+    let page_mask = (1u32 << (pgs + 2)) - 1;
+    let mut bytes = Vec::with_capacity(length);
+    for offset in (0..length as u32).step_by(2) {
+        let address = cart + offset;
+        let page_start = address & !page_mask;
+        if address < rom_end {
+            bytes.extend_from_slice(cartridge.read_bytes(PhysicalAddress(address), 2)?);
+        } else if page_start < rom_end {
+            bytes.extend_from_slice(last);
+        } else {
+            bytes.extend_from_slice(&(page_start as u16).to_be_bytes());
+        }
+    }
+    Some(bytes)
 }
 
 fn bytes_to_row_end(dram: u32) -> u32 {
@@ -526,12 +566,28 @@ impl Pi {
                     _ => DmaKind::RomToRdram,
                 };
                 let valid_cartridge_range = match (kind, save) {
-                    (DmaKind::RomToRdram, _) => cartridge
-                        .read_bytes(
-                            PhysicalAddress(self.cart),
-                            length.next_multiple_of(2) as usize,
-                        )
-                        .is_some(),
+                    (DmaKind::RomToRdram, _) => {
+                        let span = length.next_multiple_of(2);
+                        cartridge
+                            .read_bytes(PhysicalAddress(self.cart), span as usize)
+                            .is_some()
+                            || rom_end(cartridge).is_some_and(|rom_end| {
+                                let end = self.cart.checked_add(span);
+                                // Starting in the image and running past it
+                                // into one unpopulated region.
+                                cartridge
+                                    .read_bytes(PhysicalAddress(self.cart), 2)
+                                    .is_some()
+                                    && Self::unpopulated_rom_window_end(
+                                        PhysicalAddress(rom_end),
+                                        cartridge,
+                                        has_is_viewer,
+                                    )
+                                    .is_some_and(
+                                        |window_end| end.is_some_and(|end| end <= window_end),
+                                    )
+                            })
+                    }
                     (
                         DmaKind::SramToRdram | DmaKind::RdramToSram,
                         Some(ParallelSave::Sram(sram)),
@@ -682,10 +738,15 @@ impl Pi {
         };
         match (transfer.kind, save) {
             (DmaKind::RomToRdram, _) => {
-                let bytes = cartridge
-                    .read_bytes(PhysicalAddress(self.cart), transfer.buffer.fetched as usize)
-                    .expect("validated PI ROM source");
-                ram_bytes.copy_from_slice(&bytes[..length]);
+                let fetched = transfer.buffer.fetched as usize;
+                if let Some(bytes) = cartridge.read_bytes(PhysicalAddress(self.cart), fetched) {
+                    ram_bytes.copy_from_slice(&bytes[..length]);
+                } else {
+                    let pgs = self.domains[Self::domain_start(self.cart) + 2];
+                    let bytes = rom_straddle(cartridge, self.cart, fetched, pgs)
+                        .expect("validated PI ROM source");
+                    ram_bytes.copy_from_slice(&bytes[..length]);
+                }
             }
             (DmaKind::SramToRdram | DmaKind::RdramToSram, Some(ParallelSave::Sram(sram))) => {
                 // Validated for the whole request when it was issued.
