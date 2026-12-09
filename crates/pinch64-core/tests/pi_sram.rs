@@ -868,3 +868,63 @@ fn single_sram_answers_at_its_aliases_in_the_save_window() {
         Some(i64::from(word as i32) as u64)
     );
 }
+
+#[test]
+fn single_sram_writes_continue_at_its_start_where_a_page_strobe_crosses_its_end() {
+    // RDRAM to SRAM, 136 bytes from the last 128 of the chip, with 128-byte
+    // pages: the last eight bytes reach the chip's first eight.
+    let mut program = WRITE.to_vec();
+    program[2] = 0x3631_7f80; // ori s1, s1, $7f80
+    program.extend([0x1000_ffff, 0]); // idle
+    let mut machine = load_sram(&program, 0xe7);
+    let payload: [u8; LENGTH] = std::array::from_fn(|i| (0x40 + i) as u8);
+    fill_input(&mut machine, &payload);
+    run(&mut machine, 2_000);
+    let sram = machine.cartridge_sram().unwrap();
+    assert_eq!(&sram[0x7f80..], &payload[..128]);
+    assert_eq!(&sram[..8], &payload[128..]);
+    assert!(sram[8..0x7f80].iter().all(|&byte| byte == 0xe7));
+}
+
+#[test]
+fn single_sram_requests_past_the_save_window_are_refused() {
+    // An alias near the top of Domain 2 Address 2 whose request would leave
+    // the window, and a PIO word that would cross the end of the chip.
+    let dma = sram_to_rdram(13, 0x0fff_ffe0, 0x0010_0000, 0x40);
+    let mut machine = load_sram(&dma, 0xe7);
+    run(&mut machine, 14);
+    let before = machine.state_digest();
+    assert_eq!(
+        request(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a460_000c),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+
+    let pio = [
+        0x3c09_a800, // lui t1, $a800 (uncached 08000000)
+        0x3529_fffe, // ori t1, t1, $fffe: an alias of the chip's last halfword
+        0x9532_0000, // lhu s2, 0(t1): its PI word's second halfword passes the end
+    ];
+    let mut machine = load_sram(&pio, 0xe7);
+    run(&mut machine, 2);
+    let before = machine.state_digest();
+    let report = request(&mut machine, 1);
+    assert_eq!(report.retired, 0);
+    assert!(
+        matches!(
+            report.exit,
+            ExecutionExit::UnsupportedAddress {
+                access: Access::Load,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    assert_eq!(machine.state_digest(), before);
+}

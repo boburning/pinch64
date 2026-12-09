@@ -64,13 +64,15 @@ impl SramSpan {
 /// The SRAM bytes `length` bytes at `cart` reach, or `None` when the
 /// selected board does not decode all of them.
 ///
-/// The single 32 KiB chip decodes 15 address bits, so it answers throughout
-/// Domain 2 Address 2 and an address beyond the chip selects its alias. A
-/// request whose bytes cross the end of the chip continues at its start only
-/// where a PI page boundary falls there, so the PI strobes that aliased
-/// address (`page_shift` is the domain's PGS + 2, at most 15). Without a
-/// strobe the bus past the chip is unmodeled and the request is refused. The
-/// banked and 128 KiB boards keep their exact windows. See the pinned ares
+/// Following the pinned ares RAM device, the single 32 KiB board answers
+/// throughout Domain 2 Address 2 and an address beyond it selects the aliased
+/// byte. A request whose bytes cross the end of the chip continues at its
+/// start only when `page_shift` (the domain's PGS + 2) is at most 15, so
+/// every crossing is a PI page boundary where ares strobes the aliased
+/// address; longer pages are refused conservatively. Other emulators and
+/// SummerCart64 decode this board differently and no hardware probe exists
+/// (see docs/ARCHITECTURE.md). The banked and 128 KiB boards keep their
+/// exact windows. See the pinned ares
 /// [cartridge RAM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp#L20-L40)
 /// and [PI DMA page addressing](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp).
 fn sram_span(cart: u32, length: usize, capacity: usize, page_shift: u32) -> Option<SramSpan> {
