@@ -345,7 +345,7 @@ fn assert_shaded_triangle(triangle: &Triangle, shade: &Shade) {
             let slack = shade.per_x[c].abs() + shade.per_y[c].abs() + 1.0;
             let low = ((center[c] - slack).max(0.0) / 8.0).floor() as u16;
             let high = ((center[c] + slack).min(255.0) / 8.0).floor() as u16;
-    assert!(
+            assert!(
                 (low..=high).contains(&channels[c]),
                 "({x}, {y}) channel {c}: {} not in {low}..={high} (plane {:.1})",
                 channels[c],
