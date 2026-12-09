@@ -83,10 +83,15 @@ fn complete(machine: &mut Machine, instructions: u64) {
 }
 
 fn start_open_bus(source: u32, destination: u32, length: u32, page_size: u32) -> [u32; 10] {
+    let page_register = if (0x1fd0_0000..0x8000_0000).contains(&source) {
+        0xad09_001c // sw t1, PI_BSD_DOM1_PGS(t0)
+    } else {
+        0xad09_002c // sw t1, PI_BSD_DOM2_PGS(t0)
+    };
     [
-        0x3c08_a460,                     // lui t0, $a460 (PI)
-        0x3409_0000 | page_size,         // ori t1, zero, page-size code
-        0xad09_002c,                     // sw t1, PI_BSD_DOM2_PGS(t0)
+        0x3c08_a460,             // lui t0, $a460 (PI)
+        0x3409_0000 | page_size, // ori t1, zero, page-size code
+        page_register,
         0x3409_0000 | destination,       // ori t1, zero, destination
         0xad09_0000,                     // sw t1, PI_DRAM_ADDR(t0)
         0x3c09_0000 | (source >> 16),    // lui t1, source upper
@@ -99,8 +104,8 @@ fn start_open_bus(source: u32, destination: u32, length: u32, page_size: u32) ->
 
 #[test]
 fn outbound_pi_transfer_to_an_unselected_device_completes_and_replays() {
-    for (source, save) in [(0x0800_127e, 1), (0x0500_127e, 3)] {
-        // RDRAM row remaining: 8, then 128 bytes. Domain 2 has 256-byte
+    for (source, save) in [(0x0800_127e, 1), (0x0500_127e, 3), (0x2000_127e, 3)] {
+        // RDRAM row remaining: 8, then 128 bytes. The selected domain has 256-byte
         // pages. The two buffers cost 23 and 143 RCP clocks respectively.
         // The second buffer crosses the external page at $1300.
         let mut start = start_open_bus(source, 0x7f8, 136, 6);
@@ -386,6 +391,59 @@ fn pi_open_bus_dma_relatches_after_a_discarded_prefix_and_coexists_with_eeprom()
 }
 
 #[test]
+fn upper_pi_open_bus_dma_relatches_across_pages_and_stops_at_the_last_halfword() {
+    // The empty Domain 1 region spans the 0x20000000 address boundary.
+    // The bus latches ff7e for the first page, then zeros for the next.
+    for (source, length, first_word, next_word) in [
+        (0x1fff_ff7e, 138, [0xff, 0x7e], Some([0, 0])),
+        (0x7fff_ff7e, 130, [0xff, 0x7e], None),
+    ] {
+        let start = start_open_bus(source, DESTINATION.0, length, 6);
+        let program = [start.as_slice(), &WAIT_AND_READ].concat();
+        let mut machine = fixture_with_header(&program, &[], Some(3));
+        let end = VirtualAddress(ENTRY + 4 * program.len() as u64);
+        complete(&mut machine, start.len() as u64);
+        // With zero timings, the first 128-byte buffer costs 143 RCP
+        // clocks and is visible at the 215th CPU tick including issue.
+        complete(&mut machine, 213);
+        assert_eq!(
+            machine.observe_bytes(DESTINATION, length as usize),
+            Some(&[0; 138][..length as usize])
+        );
+        complete(&mut machine, 1);
+        let primed: Vec<u8> = first_word.repeat(64);
+        assert_eq!(
+            machine.observe_bytes(DESTINATION, 128),
+            Some(primed.as_slice())
+        );
+        let mut expected = primed;
+        expected.extend(first_word);
+        if let Some(word) = next_word {
+            expected.extend(word.repeat(4));
+        }
+        let request = RunRequest {
+            stop_at: Some(end),
+            instruction_budget: 300,
+            event_at: None,
+        };
+        let mut mixed = Machine::new(VirtualAddress(0));
+        mixed.restore(&machine.snapshot());
+        let result = machine.run(request);
+        assert_eq!(result.exit, ExecutionExit::ReachedPc);
+        assert_eq!(mixed.run_integer_ir(request).run, result);
+        assert_eq!(
+            mixed.observe_bytes(DESTINATION, length as usize),
+            Some(expected.as_slice())
+        );
+        let cpu = mixed.observe_cpu();
+        assert_eq!(cpu.register(2), Some(8));
+        let signed_cursor = (source + length) as i32 as i64 as u64;
+        assert_eq!(cpu.register(5), Some(signed_cursor));
+        assert_eq!(mixed.state_digest(), machine.state_digest());
+    }
+}
+
+#[test]
 fn pi_open_bus_dma_rejects_cross_aperture_and_configured_parallel_save_sources() {
     for (source, length, save) in [
         (0x05ff_fffe, 3, None),    // Mixes two external bus domains.
@@ -393,6 +451,9 @@ fn pi_open_bus_dma_rejects_cross_aperture_and_configured_parallel_save_sources()
         (0x0fff_fffe, 3, None),    // Fetched length extends past the save aperture.
         (0x0834_abce, 2, Some(3)), // Outside configured 32 KiB SRAM.
         (0x0834_abce, 2, Some(5)), // Outside configured FlashRAM.
+        (0x1fcf_fffe, 4, None),    // Crosses from the SI window.
+        (0x7fff_fffe, 3, None),    // Rounds to four bytes, past the qualified upper range.
+        (0x8000_0000, 2, None),    // No modeled upper PI DMA response.
     ] {
         let start = start_open_bus(source, DESTINATION.0, length, 0);
         let mut machine = fixture_with_header(&start, &[], save);

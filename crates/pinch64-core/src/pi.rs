@@ -15,6 +15,8 @@ const DOMAIN_FIELD_MASKS: [u8; 4] = [0xff, 0xff, 0xf, 0x3];
 const BUFFER_BYTES: u32 = 128;
 const SRAM_BASE: u32 = 0x0800_0000;
 const SAVE_WINDOW_END: u32 = 0x1000_0000;
+const UPPER_PI_START: u32 = 0x1fd0_0000;
+const UPPER_PI_END: u32 = 0x8000_0000;
 const SRAM_BANK_STRIDE: usize = 0x40000;
 
 fn sram_range(cart: u32, length: usize, capacity: usize) -> Option<Range<usize>> {
@@ -228,7 +230,7 @@ impl Pi {
     pub(crate) fn upper_cartridge_pio_word(address: PhysicalAddress) -> bool {
         // Domain 1 resumes above the PIF/reserved window. Both halfwords
         // of this PIO word must stay on the external bus.
-        (0x1fd0_0000..=0x7fff_fffc).contains(&address.0)
+        (UPPER_PI_START..=UPPER_PI_END - 4).contains(&address.0)
     }
 
     pub(crate) fn cartridge_pio_word(address: PhysicalAddress) -> bool {
@@ -370,7 +372,13 @@ impl Pi {
         else {
             return false;
         };
-        let open_bus_end = Self::open_bus_window_end(self.cart, save.is_some());
+        let open_bus_end = Self::open_bus_window_end(self.cart, save.is_some()).or_else(|| {
+            // A DMA requests halfwords, including the last halfword where a
+            // complete PIO word would extend past the modeled PI aperture.
+            (UPPER_PI_START..UPPER_PI_END)
+                .contains(&self.cart)
+                .then_some(UPPER_PI_END)
+        });
         if offset == 0x08 && save.is_none() && open_bus_end.is_none() && self.pio_write.is_none() {
             return false;
         }
