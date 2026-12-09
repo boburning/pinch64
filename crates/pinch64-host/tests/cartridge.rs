@@ -256,7 +256,13 @@ impl Guest {
 
     /// Query controller status, then start a Rumble Pak's motor by writing
     /// 32 bytes of 1 to 0xc000 (CRC5 0x1b), as libultra `osMotorStart` does.
-    fn rumble_on(mut self) -> Self {
+    fn rumble_on(self) -> Self {
+        self.rumble_on_port(0)
+    }
+
+    /// [`Self::rumble_on`] for the controller in port `port + 1`: a zero byte
+    /// skips each earlier Joybus channel.
+    fn rumble_on_port(mut self, port: usize) -> Self {
         let jal = 0x0c00_0000 | kseg0(EXCHANGE) >> 2 & 0x03ff_ffff;
         let (status, motor) = (PAK_FRAMES, PAK_FRAMES + 0x40);
         self.code.extend([
@@ -266,10 +272,11 @@ impl Guest {
             0x3404_0000 | motor,
         ]);
         self.data.push((EXCHANGE, exchange_routine()));
-        let mut frames = pif_frame(&[1, 3, 0], 3);
+        let skip = vec![0; port];
+        let mut frames = pif_frame(&[&skip[..], &[1, 3, 0]].concat(), 3);
         let mut write = [1; 37];
         write[..5].copy_from_slice(&[35, 1, 3, 0xc0, 0x1b]);
-        frames.extend(pif_frame(&write, 1));
+        frames.extend(pif_frame(&[&skip[..], &write].concat(), 1));
         self.data.push((PAK_FRAMES, frames));
         self
     }
@@ -1265,4 +1272,52 @@ fn a_rumble_pak_reports_the_guests_motor_and_stops_at_reset() {
     assert_eq!((session.rumble(), session.controller_pak()), (None, None));
     assert_eq!(field(&mut session), CartridgeField::Field);
     assert_eq!(session.rumble(), None);
+}
+
+#[test]
+fn ports_2_to_4_keep_their_accessories_across_resets() {
+    let guest = Guest::default().rumble_on_port(1).video().idle();
+    let mut session = CartridgeSession::boot(guest.image(), None).unwrap();
+    let mut contents = Box::new([0; CONTROLLER_PAK_BYTES]);
+    contents[0x7fe0] = 0x5a;
+    assert!(session.set_extra_accessory(1, Some(Accessory::RumblePak)));
+    assert!(session.set_extra_accessory(3, Some(Accessory::ControllerPak(contents))));
+    assert!(!session.set_extra_accessory(0, Some(Accessory::RumblePak)));
+    assert!(!session.set_extra_accessory(4, Some(Accessory::RumblePak)));
+    assert_eq!(session.extra_rumble(1), Some(false));
+    assert_eq!(session.extra_rumble(2), None);
+    assert_eq!(session.extra_controller_pak(3).unwrap()[0x7fe0], 0x5a);
+    assert_eq!((session.rumble(), session.controller_pak()), (None, None));
+    let pad = Some(ControllerState::default());
+    let field = |session: &mut CartridgeSession| {
+        session.run_field_with_controllers(ControllerState::default(), [pad, None, None])
+    };
+    // The guest starts the motor of port 2's Rumble Pak.
+    assert_eq!(field(&mut session), CartridgeField::Field);
+    assert_eq!(session.extra_rumble(1), Some(true));
+    assert_eq!(session.rumble(), None);
+    let running = session.machine().state_digest();
+
+    // A reset keeps every accessory, the motor stopped and the Pak's bytes.
+    session.reset();
+    assert_eq!(session.extra_rumble(1), Some(false));
+    assert_eq!(session.extra_controller_pak(3).unwrap()[0x7fe0], 0x5a);
+    assert_eq!(field(&mut session), CartridgeField::Field);
+    assert_eq!(session.extra_rumble(1), Some(true));
+    assert_eq!(session.machine().state_digest(), running);
+    // So does changing port 1's accessory.
+    session.reset_with_accessory(Some(Accessory::RumblePak));
+    assert_eq!(session.rumble(), Some(false));
+    assert_eq!(session.extra_rumble(1), Some(false));
+    assert!(session.extra_controller_pak(3).is_some());
+
+    // Removing port 4's Pak empties its slot.
+    assert!(session.set_extra_accessory(3, None));
+    assert_eq!(session.extra_controller_pak(3), None);
+    // Without a controller in port 2 its Rumble Pak stays but is unreached.
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    assert_eq!(session.extra_rumble(1), Some(false));
 }

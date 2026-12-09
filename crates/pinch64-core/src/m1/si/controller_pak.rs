@@ -46,6 +46,15 @@ impl ControllerPak {
         }
     }
 
+    /// Its controller lost or gained power: the accessory reports its
+    /// insertion again, and a Rumble Pak's motor stops.
+    pub(super) fn power_cycle(&mut self) {
+        self.inserted = true;
+        if let Kind::Rumble { motor } = &mut self.kind {
+            *motor = false;
+        }
+    }
+
     pub(super) fn contents(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         match &self.kind {
             Kind::Memory(bytes) => Some(bytes),
