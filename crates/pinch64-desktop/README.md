@@ -19,7 +19,7 @@ crate owns only the desktop host side:
 | Stepping | Each loop iteration samples input, holds it on the controller ports (see Input) and runs the guest to its next field boundary. A guest that stops for any other reason is reported once until a reset or state load resumes it, and the window keeps showing its last image. |
 | Pacing | The host clock: one field per nominal field period (the core's `Machine::m1_nominal_field_rate`). If the host falls more than four fields behind, the schedule restarts instead of running a burst. `--no-pacing` runs as fast as the host allows. Guest time never depends on host time. |
 | Video | The latest scanout, expanded from RGBA5551 to XRGB8888 by bit replication, in a streaming texture with nearest sampling. Logical presentation is 320×240 letterboxed; `--scale` sets the initial window size. |
-| Audio | One SDL audio stream opened when the guest first produces PCM, at 48 kHz signed 16-bit stereo, first halfword first. `pinch64-host`'s resampler converts each guest rate to it (cubic interpolation) and keeps its phase across guest rate changes, so a rate change continues the same stream without a gap. The conversion ratio is steered by at most 0.5% from the measured queue to hold about 50 ms of output, absorbing drift between guest-time pacing and the device clock; output starts, and restarts after a guest gap or after the queue runs dry, with silence up to that target. The queue is bounded at 250 ms, past which new output is dropped (as under `--no-pacing`). On exit, underruns and dropped frames are reported if any occurred. An underrun is a field at which the queue had run dry (under 16 frames, since SDL keeps a few resampler padding frames when the device is not at 48 kHz) although the guest produced PCM in the previous field; a guest gap is not counted. A reset or restore clears queued output and the resampler; a field without guest PCM also resets the resampler, so audio from before a guest gap does not play after it. An incomplete guest capture is reported once and the captured samples are still played. Without an audio output (no device, SDL's audio cannot start, or a write to the stream fails), this is reported once and the diagnostic continues without sound; `--audio-dump` still works, and its write errors stay fatal. |
+| Audio | One SDL audio stream opened when the guest first produces PCM, at 48 kHz signed 16-bit stereo, first halfword first. `pinch64-host`'s resampler converts each guest rate to it (cubic interpolation) and keeps its phase across guest rate changes, so a rate change continues the same stream without a gap. The conversion ratio is steered by at most 0.5% from the measured queue to hold about 50 ms of output, absorbing drift between guest-time pacing and the device clock; output starts, and restarts after a guest gap or after the queue runs dry, with silence up to that target. The queue is bounded at 250 ms, past which new output is dropped (as under `--no-pacing`). On exit, underruns and dropped frames are reported if any occurred. An underrun is a delivery (one per AI rate in a field) at which the queue had run dry (under 16 frames, since SDL keeps a few resampler padding frames when the device is not at 48 kHz) although the guest produced PCM in the previous field; a guest gap is not counted. A reset or restore clears queued output and the resampler; a field without guest PCM also resets the resampler, so audio from before a guest gap does not play after it. An incomplete guest capture is reported once and the captured samples are still played. Without an audio output (no device, SDL's audio cannot start, or a write to the stream fails), this is reported once and the diagnostic continues without sound; `--audio-dump` still works, and its write errors stay fatal. |
 | Input | Keyboard (below) and SDL gamepads, or a per-field script with `--input`. Each gamepad takes the lowest free controller port when SDL reports it and keeps it until it is disconnected; the program's output names the port. The keyboard also plays controller 1, its buttons combined with controller 1's pad and its arrows winning over that pad's stick. A direct-load program reads controller 1 only. In cartridge mode, an input script plays all four controllers, and a recording records all four. A pad connected while all four ports are taken is not used until it is reconnected. Pads have no deadzone, as in the libretro core, where the frontend owns it. A pad plugged into ports 2–4 can stop the guest in the narrow case `Machine::set_extra_controller` describes, as in the libretro core. |
 | State | F5 saves `pinch64-host`'s state envelope (the loaded program's SHA-256 and the core snapshot), F7 restores it. It goes to the `--state` file, written through a temporary `.partial` file and a rename so that a failed write keeps the previous state, or to one in-memory slot without it. The temporary file is flushed to disk before the rename (and, on Unix, the rename after it; if only that last step fails, the save is reported as done but not synced), the new file takes the mode (on Windows, the read-only flag) of the one it replaces, set before any data is written (owner and ACLs are not copied, and a filesystem that refuses the mode fails the write and keeps the previous file), and a symlinked `--state` keeps its link: the file it names is replaced, and the temporary `.partial` file is written next to that file, in its directory. A dangling link is replaced by the new file. State saved from another program, or damaged, is rejected and leaves the running session unchanged. The libretro adapter's serialized state is the same envelope, zero-padded. |
 
@@ -199,7 +199,7 @@ step wait until it ends, so all of a step's fields see the same pad states.
 | `{"op":"set","pads":{NAME:STATE,…}}` | Replaces each named pad's complete state. Other pads keep theirs. All or nothing. |
 | `{"op":"release"}` | Sets every pad of this client to neutral. |
 | `{"op":"step","fields":N}` | Runs up to N (1–600) fields. See below. |
-| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad (all `null` for an empty port), and each of the client's pads' `requested` and `sdl` state. |
+| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad (all `null` for an empty port), each of the client's pads' `requested` and `sdl` state, and `audio` (see below). |
 | `{"op":"read_memory","address":A,"length":L}` | `L` (1–4096) bytes of guest physical memory at `A`, as hex, through the core's observation interface. |
 | `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports its `image` serial and `image_field`. Refused before any image was presented. |
 | `{"op":"quit"}` | Ends the run, as Esc does. |
@@ -230,7 +230,33 @@ A `step` reply has `stop`, `ran`, `next_field` and one entry per field run:
 - `ports`: the controller state that each N64 port received, as
   `{"buttons":"0x8000","x":0,"y":0}`, or `null` for an empty port;
 - `rumble`: for each port with a pad, `on` (the adapter asked SDL to vibrate
-  it) and `refused` (SDL refused the last request).
+  it) and `refused` (SDL refused the last request);
+- `audio`: the guest PCM that the field's request produced, before any host
+  processing: `frames`, `incomplete` (the capture lost frames), and one
+  `segments` entry per AI rate the guest used, in order, with its `frames`,
+  `clock_hz` and `clocks_per_sample`. A silent request has no segments.
+
+`observe` reports `audio` by stage, so a silent guest and a starved host
+output are told apart:
+
+- `guest`: the last request run (`field`), its PCM (`last`, as in a step;
+  its `incomplete` covers only that request), and `total_frames` captured
+  since the adapter started, which excludes any frames a capture lost;
+- `host`: the 48 kHz output stream that guest PCM is resampled into. `output`
+  is `unopened` until the guest first produces PCM, then `open`, or
+  `unavailable` when no output could be opened. `queued_frames` is what SDL
+  holds that the device has not taken yet (`null` without a stream or when SDL
+  cannot say); `target_frames` and `max_frames` are the queue target and
+  bound. Counters since the adapter started: `written_frames` queued,
+  `silence_frames` of them silence that brought a starting or restarting
+  queue to the target, `underruns` and `dropped_frames` as the Audio row
+  above defines them, and `failed_writes`, writes SDL refused whose output
+  was lost. Underruns are checked per delivery to SDL, one per AI rate a
+  request used, so a request that changed rate can count twice.
+
+These are the desktop's own counters, read without waiting on the device.
+They show delivery to SDL, not what reached the speakers: under SDL's `dummy`
+or `disk` drivers, or without pacing, they do not qualify real-time audio.
 
 `stop` is `fields` when all N fields ran, `halted` when the guest stopped,
 `frames` when `--frames` ended the run, and `quit` when the window was closed.
@@ -266,6 +292,7 @@ What each kind of evidence shows:
 | Control replies (`pads.*.sdl`, `ports`) with the client's SDL virtual pads | Host-controller input through SDL: discovery, port assignment, mapping and polling | The OS device path and physical pads |
 | `--record` under `--control` | The mapped N64 input per field, which `--input` replays to the same `--trace` | Host input: a replay bypasses SDL pads |
 | `read_memory`, `--trace`, `screenshot` | What the guest read and did | — |
+| Step and `observe` `audio` | Guest PCM per request, and delivery into the SDL output stream | What the device played; real-time audio health under SDL's `dummy` or `disk` drivers or without pacing |
 | [`tools/virtual-gamepad`](../../tools/virtual-gamepad/README.md) (Linux uinput) | The OS-visible device path: `verify` for controller 1 and rumble, `ports` for four pads through a `--control` session | Other frontends such as RetroArch, other OSes |
 
 Rumble: with `--rumble-pak`, steps report whether the adapter asked SDL to
