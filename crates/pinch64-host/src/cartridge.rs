@@ -27,7 +27,11 @@ pub enum Accessory {
     /// A Rumble Pak, its motor stopped at power-on.
     RumblePak,
     /// A Transfer Pak, unpowered, with this Game Boy cartridge or none. The
-    /// cartridge keeps its battery-backed RAM; its mapper starts at power-on.
+    /// cartridge keeps its battery-backed RAM; its mapper starts at power-on
+    /// and an MBC3 clock counts on from the insertion. A cartridge copied
+    /// out of a session needs `GameBoyCartridge::settle_clock` at that
+    /// session's time first, or its clock loses the time since its last
+    /// update; resets do this themselves.
     TransferPak(Option<GameBoyCartridge>),
 }
 
@@ -354,7 +358,10 @@ impl CartridgeSession {
 
     /// The Transfer Pak in port 2, 3 or 4 (`port` 1–3): `Some(None)` when
     /// empty, `Some(Some(cartridge))` with its Game Boy cartridge, whose
-    /// [`GameBoyCartridge::save`] the adapter stores; `None` without one.
+    /// [`GameBoyCartridge::save`] and, for an MBC3 timer,
+    /// [`GameBoyCartridge::clock_at`] the machine's current time the adapter
+    /// stores; `None` without one. Settle a copy's clock before inserting it
+    /// again (see [`Accessory::TransferPak`]).
     pub fn extra_transfer_pak(&self, port: usize) -> Option<Option<&GameBoyCartridge>> {
         self.machine.extra_transfer_pak(port)
     }

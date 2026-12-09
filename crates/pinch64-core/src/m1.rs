@@ -194,6 +194,9 @@ impl Machine {
     /// is empty, `Some(Some(cartridge))` with the Game Boy cartridge in it,
     /// and `None` without a Transfer Pak there. The cartridge's
     /// [`GameBoyCartridge::save`] holds its committed battery-backed RAM.
+    /// Its clock, if any, has counted up to its last update; call
+    /// [`GameBoyCartridge::clock_at`] with the machine's time to read it, and
+    /// [`GameBoyCartridge::settle_clock`] on a copy before inserting it.
     pub fn extra_transfer_pak(&self, port: usize) -> Option<Option<&GameBoyCartridge>> {
         self.cartridge_si.as_ref()?.extra_transfer_pak(port)
     }

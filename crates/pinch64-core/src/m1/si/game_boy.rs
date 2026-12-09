@@ -93,7 +93,10 @@ impl std::fmt::Display for GameBoyCartridgeError {
                 "the cartridge saves {expected} bytes but the save has {actual}"
             ),
             Self::NoClock => write!(formatter, "the cartridge has no clock"),
-            Self::InvalidClock => write!(formatter, "a clock field does not fit its register"),
+            Self::InvalidClock => write!(
+                formatter,
+                "a clock field does not fit its register, or the subsecond is a second or more"
+            ),
         }
     }
 }
@@ -278,13 +281,19 @@ impl GameBoyCartridge {
     }
 
     /// The MBC3 timer's running counters at guest `time`, or `None` without
-    /// a timer. For a cartridge in a machine, `time` is the machine's.
+    /// a timer. For a cartridge in a machine, `time` is the machine's; a
+    /// cartridge outside one counts from tick 0. An adapter persists the
+    /// clock through this, since [`Self::save`] holds only RAM (a type 0x0F
+    /// cartridge has a timer and no RAM).
     pub fn clock_at(&self, time: GuestTime) -> Option<GameBoyClock> {
         Some(self.clock.as_ref()?.at(time))
     }
 
     /// Count the timer up to `time`, the machine's guest time, before the
     /// cartridge leaves that machine, so that it keeps the time it counted.
+    /// Inserting a cartridge counts on from the insertion without counting
+    /// the gap, so a copy taken from a machine and inserted again needs
+    /// this first. The anchor is part of equality and the state digest.
     pub fn settle_clock(&mut self, time: GuestTime) {
         if let Some(clock) = &mut self.clock {
             clock.advance(time);
@@ -688,6 +697,71 @@ mod tests {
         cartridge.write(0xa000, 0x42, T);
         assert_eq!(cartridge.save().unwrap()[3 * 0x2000], 0x42);
         assert_eq!(cartridge.save().unwrap()[0xb * 0x2000], 0);
+    }
+
+    #[test]
+    fn mbc3_timer_types_mount_with_a_clock_hidden_while_ram_is_disabled() {
+        use super::super::game_boy_clock::GameBoyClock;
+        let timer = GameBoyCartridge::new(rom(0x0f, 6, 0), None).unwrap();
+        assert_eq!(timer.mapper(), GameBoyMapper::Mbc3);
+        assert_eq!(timer.save(), None, "0x0F has a timer and no RAM");
+        assert!(timer.clock_at(T).is_some());
+        let with_ram = GameBoyCartridge::new(rom(0x10, 6, 3), None).unwrap();
+        assert_eq!(with_ram.save().map(<[u8]>::len), Some(0x8000));
+        assert_eq!(
+            GameBoyCartridge::new(rom(0x13, 6, 3), None)
+                .unwrap()
+                .with_clock(GameBoyClock::default()),
+            Err(GameBoyCartridgeError::NoClock)
+        );
+        let late = GameBoyClock {
+            subsecond_ticks: super::super::game_boy_clock::GUEST_TICKS_PER_SECOND,
+            ..GameBoyClock::default()
+        };
+        assert_eq!(
+            timer.clone().with_clock(late),
+            Err(GameBoyCartridgeError::InvalidClock)
+        );
+        let hours = GameBoyClock {
+            hours: 32,
+            ..GameBoyClock::default()
+        };
+        assert_eq!(
+            timer.clone().with_clock(hours),
+            Err(GameBoyCartridgeError::InvalidClock)
+        );
+        let mut cartridge = timer
+            .with_clock(GameBoyClock {
+                seconds: 12,
+                ..GameBoyClock::default()
+            })
+            .unwrap();
+        cartridge.write(0x4000, 0x08, T);
+        // Pan Docs: 0x0A enables RAM "and the RTC Registers".
+        assert_eq!(cartridge.read(0xa000), 0xff);
+        cartridge.write(0xa000, 40, T);
+        assert_eq!(cartridge.clock_at(T).unwrap().seconds, 12);
+        cartridge.write(0x0000, 0x0a, T);
+        assert_eq!(cartridge.read(0xa000), 12);
+    }
+
+    #[test]
+    fn the_digest_tells_clocks_apart() {
+        use super::super::game_boy_clock::GameBoyClock;
+        let encode = |cartridge: &GameBoyCartridge| {
+            let mut bytes = Vec::new();
+            cartridge.encode(&mut bytes);
+            bytes
+        };
+        let timer = GameBoyCartridge::new(rom(0x0f, 6, 0), None).unwrap();
+        let later = timer
+            .clone()
+            .with_clock(GameBoyClock {
+                subsecond_ticks: 1,
+                ..GameBoyClock::default()
+            })
+            .unwrap();
+        assert_ne!(encode(&timer), encode(&later));
     }
 
     #[test]

@@ -2506,13 +2506,15 @@ for undocumented details are in `m1/si/game_boy_clock.rs`. `with_clock` sets
 its counters, `clock_at` reads them at a machine time, and the timer counts
 from the guest time at which the cartridge is inserted. The host settles it
 before a reset copies the cartridge, so a reset keeps the counted time; time
-that passed outside the guest is the adapter's correction to make. Inserting a cartridge starts
-its mapper at power-on, and entering access mode resets it, as ares does; RAM
-keeps its contents. `cartridge_transfer_pak` and `extra_transfer_pak` observe
+that passed outside the guest is the adapter's correction to make. A copy
+taken out of a machine needs `settle_clock` before it is inserted again.
+Inserting a cartridge starts its mapper at power-on, and entering access mode
+resets it, as ares does; RAM keeps its contents. `cartridge_transfer_pak` and `extra_transfer_pak` observe
 the Pak and its cartridge, whose `save` the adapter stores. A Transfer Pak
 appends `JTPK`, a zero byte, the insertion latch, its power, access, bank and
-reset-state bytes and the cartridge (ROM SHA-256, mapper, battery, rumble,
-mapper registers, RAM and any timer state) where a Rumble Pak appends `JRMB`. The host's
+reset-state bytes, a cartridge-presence byte and the cartridge (ROM SHA-256,
+mapper, battery, rumble, mapper registers, RAM length and bytes, and a timer
+flag with any timer state) where a Rumble Pak appends `JRMB`. The host's
 `Accessory::TransferPak` mounts it in any port and a reset keeps it with its
 RAM. See #398 for the remaining slices.
 

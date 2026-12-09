@@ -512,3 +512,32 @@ fn an_mbc3_timer_latches_and_takes_writes_through_the_pak() {
     );
     assert!(later.day_carry);
 }
+
+#[test]
+fn the_mbc3_timer_counts_the_guest_time_of_each_pak_access() {
+    let mut rom = game_boy_rom().to_vec();
+    rom[0x147] = 0x0f; // MBC3+TIMER+BATTERY
+    rom[0x149] = 0x00;
+    // One tick short of the next second when the Pak is inserted.
+    let start = GameBoyClock {
+        seconds: 30,
+        subsecond_ticks: GUEST_TICKS_PER_SECOND - 1,
+        ..GameBoyClock::default()
+    };
+    let cartridge = GameBoyCartridge::new(rom.into(), None)
+        .unwrap()
+        .with_clock(start)
+        .unwrap();
+    let mut machine = with_transfer_pak(16, Some(cartridge));
+    set(&mut machine, 0x8000, 0x84);
+    set(&mut machine, 0xb000, 1);
+    set(&mut machine, 0xa000, 0);
+    set(&mut machine, 0xc000, 0x0a);
+    set(&mut machine, 0xa000, 1);
+    set(&mut machine, 0xc000, 0x08); // select seconds
+    set(&mut machine, 0xe000, 0); // latch at guest time after insertion
+    set(&mut machine, 0xe000, 1);
+    set(&mut machine, 0xa000, 2);
+    // The latch ran ticks after the insertion, past the second boundary.
+    assert_eq!(read_block(&mut machine, 0xe000), [31; 32]);
+}

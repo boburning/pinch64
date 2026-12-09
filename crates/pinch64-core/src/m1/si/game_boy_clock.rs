@@ -2,7 +2,7 @@
 
 //! The MBC3 real-time clock, counted in guest time.
 //!
-//! Pan Docs (MBC3) gives the registers: seconds 0–59, minutes 0–59, hours
+//! Pan Docs (MBC3 page, gbdev/pandocs master, 2026) gives the registers: seconds 0–59, minutes 0–59, hours
 //! 0–23, the day counter's low eight bits, and a register holding day bit 8
 //! (bit 0), the halt flag (bit 6) and the day-carry flag (bit 7). Writing 0
 //! and then 1 to 6000–7FFF latches the counters; register reads return the
@@ -17,8 +17,17 @@
 //! and minutes, five for hours) and other bits read as 0; a counter outside
 //! its range counts up to the top of its bits and wraps to 0 without a
 //! carry; writing the seconds restarts the current second; a write changes
-//! the running counters, not the latched copy; and a new cartridge's
-//! latched copy holds its starting counters.
+//! the running counters, not the latched copy (unverified against other
+//! emulators, some of which also write the latched copy); a new cartridge's
+//! latched copy holds its starting counters; only a write of exactly 0 arms
+//! the latch and only a following write of exactly 1 fires it; and a
+//! mapper reset disarms it.
+//!
+//! Mupen64Plus (`device/gb/mbc3_rtc.c`, 2026) differs: it counts host wall
+//! time, has no halt, returns the running counters while the last latch
+//! write was 0, arms on bit 0 alone and starts armed, and zeroes the
+//! counters at power-on, plug-in and cartridge change. Pinch64 keeps the
+//! battery-backed clock counting through those.
 
 use crate::GuestTime;
 
@@ -111,7 +120,7 @@ impl GameBoyClock {
     /// Count `seconds` whole seconds.
     fn count(&mut self, mut seconds: u64) {
         // Out-of-range counters wrap through their unused values first, one
-        // second at a time; at most 32 hours of them.
+        // second at a time; at most about eight hours of them.
         while seconds > 0 && !self.in_range() {
             self.tick();
             seconds -= 1;
@@ -162,18 +171,20 @@ impl Rtc {
         if !clock.halted
             && let Some(elapsed) = time.ticks().checked_sub(self.anchor.ticks())
         {
-            let ticks = clock.subsecond_ticks + elapsed;
+            let ticks = clock.subsecond_ticks.saturating_add(elapsed);
             clock.subsecond_ticks = ticks % GUEST_TICKS_PER_SECOND;
             clock.count(ticks / GUEST_TICKS_PER_SECOND);
         }
         clock
     }
 
-    /// Bring the counters to `time`. Time does not run backward: an earlier
-    /// time only moves the anchor, as for a cartridge moved to a new machine.
+    /// Bring the counters to `time`. An earlier time changes nothing, so
+    /// no span is counted twice.
     pub(super) fn advance(&mut self, time: GuestTime) {
-        self.live = self.at(time);
-        self.anchor = time;
+        if time > self.anchor {
+            self.live = self.at(time);
+            self.anchor = time;
+        }
     }
 
     /// Count from `time` on, without counting time before it: the
@@ -327,6 +338,31 @@ mod tests {
             (later.hours, later.minutes, later.seconds, later.days),
             (0, 1, 0, 0)
         );
+    }
+
+    #[test]
+    fn time_while_halted_is_not_counted() {
+        let mut rtc = Rtc::new(GameBoyClock::default());
+        rtc.write(12, 0x40, GuestTime::from_ticks(SECOND + SECOND / 2));
+        rtc.write(12, 0x00, at(100));
+        // 1.5 s before the halt and 0.5 s after it.
+        assert_eq!(
+            rtc.at(GuestTime::from_ticks(100 * SECOND + SECOND / 2))
+                .seconds,
+            2
+        );
+    }
+
+    #[test]
+    fn counting_past_512_days_wraps_and_keeps_the_carry() {
+        let rtc = Rtc::new(GameBoyClock::default());
+        let later = rtc.at(at(1030 * 86_400 + 7));
+        assert_eq!((later.days, later.seconds), (1030 % 512, 7));
+        assert!(later.day_carry);
+        let mut rtc = Rtc::new(GameBoyClock::default());
+        rtc.advance(at(100));
+        rtc.advance(at(50));
+        assert_eq!(rtc.at(at(100)).minutes, 1, "an earlier time counts nothing");
     }
 
     #[test]

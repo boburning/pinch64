@@ -33,8 +33,10 @@
 //! alone, never turns access mode off or resets the cartridge on entry,
 //! never sets status bit 6, and sets bit 0 only with a cartridge. Powering
 //! the Pak down when its controller is plugged in or out follows
-//! Mupen64Plus's `plug_transferpak` (which also resets the cartridge, a
-//! difference the guest cannot see); ares keeps its state then.
+//! Mupen64Plus's `plug_transferpak`; ares keeps its state then. Mupen64Plus
+//! also powers the cartridge on there, which resets its mapper (invisible:
+//! entering access mode resets it anyway) and zeroes an MBC3 clock, which
+//! Pinch64 keeps counting.
 //!
 //! Pinch64 makes two choices of its own. A register write applies its last
 //! byte, as Mupen64Plus does. A status read steps the reset state once per
