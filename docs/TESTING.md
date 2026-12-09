@@ -631,6 +631,32 @@ package explicitly adopts the affected path. The existing
 [beta criteria](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria) define the
 PC release envelope.
 
+### Automatic hardware qualification
+
+M4-01 qualifies the shared [resolver](ARCHITECTURE.md#automatic-hardware-configuration)
+and bundled data. Use small, independent table-driven cases and authored
+diagnostics. M5-01 groups regressions by behavior. M5-02 records exact
+revision, effective boot and port configuration, mounted media class, mode,
+manual interventions, unavailable paths and evidence. A resolver case proves
+the decision. A protocol probe or named game objective supplies separate
+evidence for the resulting guest behavior.
+
+| Cohort | Acceptance and observation |
+| --- | --- |
+| Identity and evidence | The same authored image in z64, v64 and n64 resolves identically. Same-serial revisions and regional cases can differ. Change a payload byte while keeping the header and show generic launch, with no inherited exact-revision claim or save adoption. Exercise unknown/homebrew defaults and explicit declared hardware. Missing, contradictory and out-of-scope claims do not become support or absence facts. Validate ambiguous aliases, broken equivalence references and deterministic offline release generation. |
+| Boot, mode and selection | Cover base/expansion memory and supported cartridge save board distinctions. Verify cold boot uses the resolved configuration and unaffected modes remain usable when a selected feature is unavailable. For a verified two-accessory case, preserve the save path and prefer the selected feature only at a valid placement or through a safe change. Exercise per-port choices across all four ports, explicit empty, conflicts, host haptics absent and return to Auto. |
+| Progress and transitions | With existing cartridge and Pak data, test startup, refusal of incompatible binding, host reconnect, a qualified manual swap and a failure during its preconditions or commit. Compare the last durable bytes and unchanged unaffected ports. Test pending SI and insertion ordering, independent media/writers where applicable, and a reset-only change. Show older state restore, rejection of incompatible configuration/media, and clear recovery without partial replacement. |
+| Determinism and updates | Compare startup and continuation across reference and actually selected recompiled paths using identical effective settings and guest inputs. Replay qualified topology events and compare canonical device state and committed effects. Catalog updates leave active sessions stable and compatible states usable. Exercise older defaults with existing progress. Participating multiplayer modes reject mismatched effective topology or media and agree on accepted changes. Rewind/runahead/rollback qualification checks for speculative saves and duplicate output, or records why the path stays restricted. |
+| Shipped paths and ownership | Exercise clean offline startup, player-facing conflict/recovery, per-port overrides and adoption of Auto on standalone and a real supported libretro frontend. Verify matching effective settings produce matching guest observations, including when host output capabilities differ. Cover refused or unsupported device negotiation and stable serialization with frontend-owned saves. Android tests lifecycle and permission loss under its own host qualification. |
+
+Choose a representative retail case for each meaningful mechanism, such as a
+verified Pak save workflow, required expanded memory, or a matched revision
+pair with changed rumble behavior. Use the [research cases](HARDWARE_RESEARCH.md#representative-revisions-and-modes)
+to select exact local identities and evidence boundaries before freezing the
+cohort. Test later hardware in its own expansion package. Existing broad CI
+and local or scoped release experiments cover these checks without a per-title
+CI matrix or private release fixtures in the repository.
+
 ### Validation cohorts
 
 Choose a small default cohort and add a title, revision or mode when it exercises
