@@ -673,6 +673,98 @@ expectations where practical. Ordinary CI runs focused tests and bounded
 reproductions. Review a risk-based release sample across the qualified hosts,
 with long or private game runs outside required per-PR CI.
 
+## Multiplayer qualification
+
+Apply the [multiplayer contract](MULTIPLAYER.md) to the actual released
+configuration. Record whether a result covers local play, frontend-owned
+netplay, standalone delay or standalone rollback. Record player count,
+participants/ports, title/build and normalized cartridge identity, accessory
+configuration, exact frontend and core/renderer/backend versions, actual
+renderer memory mode, driver, OS/device, network profile, settings, and proof
+that the purported mode and execution backend ran. Scope headline claims to
+the tested envelope.
+
+### Focused regression cases
+
+- Author a redistributable guest that reads all four separate digital/analog
+  patterns and port presence, including two controllers for one seat. Poll
+  each port multiple times around a guest interval, hold/reset stick origin,
+  and exercise absent/identical inputs, hotplug policy, per-port Pak reads
+  and writes, and rumble. Verify the poll boundary and operations without
+  relying on the adapter's own mapping for expected values.
+- Run independent processes with identical content, initial state and
+  confirmed inputs. Compare ordered outputs, hashes and first divergent
+  subsystem over pre/post-restore observations. Run the reference and actual
+  optimized paths on the same guest workload, then qualify distinct OSes,
+  x86-64/ARM64 and GPU drivers where supported. Include both same-host and
+  mixed-host comparisons. Inject a single controlled input or state difference
+  to verify the first-divergence report and bounded, safe stop/resync.
+- Exercise delayed/changed predictions, repeated corrections, stalls at the
+  prediction cap, replay across resets and disconnection/reassignment, and
+  obsolete GPU work after restoration. Compare with a confirmed-only run.
+  Use the RDP fixtures for command-buffer/FULL_SYNC ordering, native color,
+  hidden coverage/depth, TMEM and feedback history; verify the fields and
+  guest status after restoration, with imported and mirrored modes.
+- Simulate deterministic network profiles with recorded seeds: baseline,
+  asymmetric latency, burst jitter/loss, duplicates, reordering, rate-limited
+  link, interruption and reconnect. Reject mismatched media/build/schema/
+  hardware/Pak identity, stale epochs and invalid input ownership. Check
+  memory, CPU and time ceilings for ordinary malformed/oversize input and
+  incomplete snapshots. In real sessions cover LAN discovery and manual
+  join, different NAT/address configurations and any supported relay route.
+- Compare guest and on-disk save bytes after rollback, manual operations,
+  simulated crash and interrupted persistence. Start with different private
+  copies on each endpoint and verify owners can retain originals/backups.
+  Verify committed effects exactly once and observe audio correction,
+  rumble shutoff, reset, and achievement policy at the host API boundary.
+  Stock frontend sessions exercise actual negotiation, save rules, hardware
+  context/lifecycle in separate processes. Exercise different content and
+  core versions, refused loads, and intentional divergence. Observe actual
+  admission, simulation, save publication and disconnect after each failure;
+  a frontend warning alone does not establish rejection. Seed unused
+  chip/Pak regions with synthetic sentinels and verify online host-to-client
+  transfer excludes them in the sanitized workflow. Compare both peers'
+  original files to prove persistence isolation separately. Qualify
+  controller identity on physical devices and close the loop from actual
+  buttons to observed output.
+
+### Representative gameplay cohorts
+
+Use legally obtained local content and verify the exact regional revision
+and game mode. These are selection workloads for M5-01/02/03/04 and the
+online workstream. Open an issue for a distinct actionable mechanism when
+needed.
+
+| Workload | What to exercise |
+| --- | --- |
+| Mario Kart 64 and Diddy Kong Racing | Two, three and four-player splits where offered. Stick range and reaction time, simultaneous inputs, reconnect, race finish/results, and Diddy Kong Racing's mode-specific progression or Pak behavior where applicable. |
+| Super Smash Bros. | Four independent players, analog and digital contention, delay versus rollback corrections, interruption and a complete match. |
+| GoldenEye 007 and Perfect Dark | Four-player split-screen, separate PAL/NTSC timing, sustained rendering/AI pressure and slow-host recovery. Exercise game-supported two-controller control schemes, and Perfect Dark's modes with their required expansion memory and local player limits. |
+| Mario Party series | Long sessions, distinct per-player hotplug, controller permutations and both timed minigames and turn ordering. Exercise Save/Continue where supported by the tested title and mode. |
+| Pokémon Stadium and Stadium 2 | Four-player minigames and controller assignment. Treat Transfer Pak-dependent modes separately. Validate the cartridge, Pak and handheld save boundaries only on paths that support the device. |
+| F-Zero X | Fast analog response, four-player split and 1× guest timing at native resolution. Treat the disk expansion as a separate hardware workload. |
+| Gauntlet Legends | Cooperative progression and long sessions. Verify named Pak ownership, restart and retention using the save mechanism for the tested mode. |
+| Authored diagnostics and one additional distinct case | Redistributable port/input, save, timing and GPU feedback probes. Add a peripheral or unusual port topology only where it adds evidence that the existing cases lack. |
+
+### Cost and release evidence
+
+Measure p50/p95/p99 input-to-output latency and emulation step/restore/catch-up
+cost, throughput and peak memory, deadline misses, audio underruns and
+corrections, checkpoint size/history, rollback/stall frequencies and depth,
+time to join/recover, bandwidth and relay egress. Keep guest fields, game
+updates and presented frames distinct. Use recorded network traces and
+identical modes for delay/rollback and fixed/Auto comparisons. Define budgets
+from the tested support floor and workload before promising a rollback
+window or player count across hosts. Include multi-hour gameplay stability for
+long-running claims, with counters for drift, retained history and growth.
+
+Keep fast, focused authored regressions and seeded network simulations in
+ordinary CI only as applicable to changed behavior. Run real frontend,
+physical-device, private title, long-duration, and native backend cohorts
+through existing qualification evidence and host scope. Release notes state
+actual host, mode, controller and persistence support. A missing test or
+fallback-only run leaves that claim pending.
+
 ## Performance and automatic quality
 
 ### Development targets and release qualification

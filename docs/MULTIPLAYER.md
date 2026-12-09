@@ -1,0 +1,343 @@
+# Multiplayer delivery
+
+[D24 in the plan](IMPLEMENTATION_PLAN.md#3-decision-register) defines the
+delivery boundary. [The audit](MULTIPLAYER_RESEARCH.md) records the inspected
+revision, upstream comparisons and unresolved choices. [Qualification](TESTING.md#multiplayer-qualification)
+defines the evidence needed for claims. Issues and [Project #3](https://github.com/users/boburning/projects/3)
+own live status.
+
+## Delivery order
+
+| Stage | Deliverable and owner |
+| --- | --- |
+| Existing machine work | M2-04/M2-06 preserve guest-timed port observations, pending events, saves and checkpoints for covered hardware. M3-03 covers native execution and restore equivalence. M3-05 covers GPU visibility and restoration. Extend these contracts when their implementation reaches the affected state. |
+| Local release | M4-02 owns modeled controller/accessory behavior at the player boundary and host assignment. M4-03 owns durable progress and recovery. M4-09 integrates the accessible standalone journey, M4-06 owns the libretro adapter, and M4-05 owns Android. M5 verifies the declared release envelope. |
+| Frontend online qualification | M4-06 can qualify RetroArch or another supported frontend as soon as the relevant restore, input and hardware paths work. Publish support only for observed frontend/build/device modes. First beta still requires the existing local/serialization gates and can ship before online qualification. |
+| Standalone online workstream in M6 | [M6-03](https://github.com/boburning/pinch64/issues/411) qualifies deterministic delay and rollback in independent instances. [M6-04](https://github.com/boburning/pinch64/issues/412) delivers LAN/direct play with bounded session operations. [M6-05](https://github.com/boburning/pinch64/issues/413) evaluates and qualifies optional internet rendezvous, relay and recovery. Cross-platform support is scoped at each stage. |
+| Advanced and preservation work | M6-05 records dispositions for spectators, late join, sharing, host migration and public matchmaking. [M6-06](https://github.com/boburning/pinch64/issues/414) evaluates original communications as part of hardware expansion. |
+
+### Local player experience
+
+Treat a **physical input source** as a host device or keyboard layout, a
+**local player** as a seat with an optional profile, a **participant** as a
+device/process admitted to an online session, and a **guest port** as one of
+the console's four Joybus ports. A participant may supply several local players,
+and a player may use several local input sources or two guest ports for games
+that read two controllers. Port occupancy, attached accessories and analog and
+digital values are guest-observable. UI labels, native device handles, profile
+metadata and participant identities stay outside canonical state. Avoid adding
+a universal input abstraction before the existing adapters need the boundary.
+
+Use a sensible first-controller or keyboard default, then allow other players
+to join by pressing a button or choosing a device. Show named seats, input
+activity, assigned ports, accessory state and absent devices. Preserve explicit
+assignments over auto-discovery, avoid stealing an occupied seat, and allow
+reassignment, clearing and a controller/keyboard mix. Test independent sticks
+and buttons in simultaneous two-, three- and four-player play. Include stick
+range, dead zones, direction, C-buttons, independent rumble stop/routing and
+per-player/global defaults with per-game overrides where useful. Support true
+dual-controller layouts with explicit labels. Avoid presenting a device's
+transient enumeration index as a persistent identity.
+
+Use persistent platform identifiers where available, with runtime instance IDs
+to distinguish identical connected devices. If reconnection identity is
+ambiguous, offer a short identify-by-press interaction within the reserved
+seat; do not silently exchange players or Paks. Neutralize released controls
+and stop rumble on removal. Model an explicit unplug or Pak swap only at a
+supported guest boundary; a brief Bluetooth dropout need not change the
+emulated topology. Assign a Pak to a chosen profile/slot and keep bytes across
+physical reconnects. Refuse conflicting writable ownership of the same Pak.
+
+Qualify modern USB/Bluetooth controllers and documented N64 adapters with
+negative cases for missing axes, unsupported rumble, raw accessory access and
+identical devices. Raw adapters that expose physical accessories need an
+explicit checkpoint/persistence contract before use in speculative modes.
+Use the Android input APIs' device lifecycle, source types, descriptor and
+per-device key/motion events, while tolerating reused IDs, suspend and original
+adapter limitations. Exercise handheld built-in/external combinations, docked
+reassignment, Steam Input remapping/virtual duplicates, and controller-only UI.
+Provide keyboard navigation, visible focus, text scaling, labels that work
+without color, and clear actions for missing devices. Android and Steam Deck
+claims require their native evidence under the existing host scope.
+[SDL gamepad API](https://wiki.libsdl.org/SDL3/CategoryGamepad) ·
+[Android controller input](https://developer.android.com/develop/ui/views/touch-and-input/game-controllers/controller-input) ·
+[Steam Input](https://partner.steamgames.com/doc/features/steam_controller)
+
+## Deterministic session contract
+
+1. Negotiate an exact build/protocol/state contract initially. Compare canonical
+   normalized cartridge digest, region and startup/boot path, hardware and
+   expansion memory, controller/accessory topology, applied content patch
+   identity, reset rules and deterministic options, initial cartridge/Pak
+   digests and the accepted engine/renderer and host-equivalence envelope.
+   Exchange no ROM or firmware. Reject incompatibilities before boot with
+   a player-facing explanation. Qualify broader cross-version or cross-host
+   interoperability through evidence and explicit compatibility rules.
+2. Assign stable guest simulation intervals and agreed per-port input entries.
+   Start by testing completed guest VI-field boundaries, tracking before/after
+   ordering, interlace and PAL/NTSC, distinct from presented frames and game
+   update cadence. Hold each sampled port value for the agreed interval, using
+   the existing guest SI/PIF transaction to latch its input at the qualified
+   request boundary. Polls straddling an interval, multiple polls in a field,
+   rescheduled/disabled VI and no-field exits need fixtures. If a fixed field
+   boundary cannot complete reliably or introduces material latency, evaluate
+   explicit guest-tick intervals or bounded sub-field changes. Packet arrival,
+   vsync, frontend clocks and host input timestamps can govern admission/pacing
+   but never change an already assigned guest sample or a guest device clock.
+3. The external session chooses which input timeline to run, using confirmed
+   input only for delay mode and bounded repeat-last values initially for
+   prediction. A different authoritative entry triggers restore immediately
+   before the first changed interval and ordered replay to the frontier. Define
+   acknowledgment across all active port owners before advancing the confirmed
+   frontier, account for controls with deterministic ordering, and halt
+   prediction beyond the accepted depth. A single local step and a rollback
+   step execute the same machine and ordered effects.
+4. Only comparable confirmed boundaries exchange versioned canonical hashes.
+   Fix byte order, field order and representations (including floating-point
+   bits, integer clocks and sorted keys). Hash actual guest state and pending
+   effects independent of serializer allocation, pointers, caches of host code,
+   driver handles, presentation history, and optional diagnostics. Keep
+   per-subsystem digests and a bounded guest-boundary trace/confirmed input
+   log to narrow first divergence by replay. Hashes detect differences and
+   provide no protection from cheating by a peer.
+5. On a mismatch, stop speculative progress and save publication. Keep original
+   diagnostics local and offer deliberate redacted export. Initial recovery is
+   restart from the agreed baseline or end safely. A later one-shot resync may
+   use a validated checkpoint from the agreed source plus confirmed inputs,
+   require every active peer to verify identity/hash and resume at the same
+   boundary, and retain recovery copies. Bound attempts, bytes and time.
+   Repeated divergence or incompatible schemas abort. Never accept arbitrary
+   peer state into a normal offline profile.
+
+### Checkpoint and renderer coverage
+
+A complete checkpoint covers CPU/COP0/COP1/TLB, instruction and data caches,
+registers/exception and delay state, RSP scalar/vector state/DMEM/IMEM,
+RDRAM, native framebuffer and hidden coverage/depth, RDP command/TMEM/tile
+and raster state, VI/AI, MI/PI/SI/SP and other modeled interrupt/device
+state, PIF/Joybus and latched inputs, cartridge hardware/save protocol,
+accessory state, guest clocks and all pending events, work, buffers, and
+interrupt ordering needed for the continuation. Immutable cartridge bytes
+are identified by digest and resolved locally. RTC (when supported), random
+seeds, and other external observations must be canonical inputs or excluded
+with an explicit support restriction. Reuse existing state ownership and
+versioned formats as applicable. In-memory checkpoints, public durable save
+states, replay files and untrusted network imports have distinct lifetimes and
+validation requirements. Host metadata needed to resume presentation or
+delivery belongs in its own scoped record.
+
+At the initial eligible guest boundary, explicitly complete and publish GPU
+effects using the existing visibility rules, capture canonical renderer-owned
+state, and restore transactionally. Pending guest operations beyond the chosen
+GPU completion boundary still survive in the snapshot. Exercise both imported
+RDRAM and mirrored buffers, cache/DMA overlap, feedback/readback, hidden
+buffer writes, persistent TMEM and tile state, partial command submission and
+full-sync interrupts. Recreate or invalidate resources and compiled/derived
+state as needed, with fences and ownership preventing stale GPU work from
+writing to a restored memory generation. Do not save Vulkan handles or assume
+replaying from a blank renderer reproduces subsequent frames. Compare
+selective replay from a known renderer checkpoint only if the necessary
+commands, versions and effects can be bounded and reproduced. If exact
+continuation cannot be provided for a path, leave that path unqualified.
+
+Suppress redundant host presentation and delivery during replay only.
+Rendering operations that write guest-visible memory, influence later draws or
+produce completion/interrupts still run. Preserve the documented visual
+continuation where expected, including separate enhancement history and
+VI field history. Compare actual output beyond a restore and exercise
+old-generation DMA/GPU work as a negative control. Qualified native or
+interpreted catch-up can use the same guest contract. Losing compiled artifacts
+may cost time but may not change continuation. AOT preparatory caches and
+alternate runtime exports inherit no multiplayer guarantee.
+
+### Measure rollback before optimizing
+
+Start with a reusable buffer and bounded ring of full checkpoints, then
+measure capture, restore, resimulation and GPU waits independently at native
+resolution. For scale, a 10 MiB complete checkpoint at 60 fields/s copies
+600 MiB/s in one direction, and 12 such states retain 120 MiB before working
+buffers. Measure actual sizes, percentiles, dirty fraction, allocations, memory
+bandwidth, extra GPU work, and headroom for a multi-interval correction on the
+supported floor. Compare latency, stall frequency, effective delay and memory
+against the same delay-only session under identical network traces. Ready a
+delay-only supported profile if correct rollback exceeds its resource budget.
+
+Evaluate reuse before dirty pages/deltas or copy-on-write. Dirty tracking must
+include CPU, cache writeback, DMA, mirrored/imported GPU and hidden writes;
+full restore and a hardware-derived workload provide a correctness control.
+Measure chain depth, rebasing, memory peaks and tail cost. Copy-on-write adds
+write barriers and host/FFI portability costs, and may conflict with imported
+RDRAM. Evaluate compression first for bounded transfers, disk or cold history,
+with bounded decoding. Keep hot-path compression conditional on measured tail
+benefit. Share deterministic restore, input logs and output isolation with
+diagnostic replay, debugging, rewind, runahead and recovery as needed, while
+giving each consumer its own retention, persistence and side-effect rules.
+No rewind implementation is a prerequisite for rollback.
+
+## Progress and external effects
+
+| Concern | Standalone default and qualification policy |
+| --- | --- |
+| Initial progress | Default to fresh session progress or explicitly choose an owner-supplied copy. Before start, show which cartridge save and per-port Paks are being shared with participants. Confirm the snapshot manifest/digests. Sync validated, bounded images to session-local copies. Keep originals recoverable. |
+| Ownership and keeping progress | A designated local owner may export the confirmed cartridge progress. Each Pak has a named owner who may export their confirmed Pak separately. Others can keep a separate copy when the owner explicitly enables it. Use explicit destinations, backups, and existing durable-write policy. Never silently overwrite a participant's existing save or merge two branches of bytes. |
+| Speculation and interruption | The guest performs save operations normally in speculative state, including busy deadlines and reads of its own writes. Hold durable writes and output intents outside speculative state. Release eligible writes once from the confirmed branch, recover from a committed versioned session copy after crash/disconnect, and stop publication across an unresolved divergence. Where an online export is allowed, preserve the last agreed state and require explicit promotion outside the session. |
+| Audio, presentation and rumble | Re-execute guest AI and accessory behavior. For initially qualified online audio, buffer to a confirmed watermark where acceptable. If measured latency warrants early audible output, use a separate monotonic delivery frontier with deduplication and a bounded correction/fade policy. Never double-submit replayed PCM. Route rumble only to the owning local seat and deduplicate or deliver on confirmation. Clear pending host effects on abort/reset. |
+| Achievements and cheats | Disable standalone achievement submission and hardcore claims in initial online modes. A later integration needs explicit provider rules and confirmed, deduplicated events with account consent. Disable runtime cheats initially. A supported pre-applied ROM patch must have identical negotiated identity and explicit consent. Treat modified content separately in qualification. |
+| State slots, rewind, runahead and controls | Disable manual state loads, rewind, runahead and unilateral fast-forward/reset during standalone online play. Initially leave manual save states unavailable in online play. Schedule pause/resume and reset for an agreed boundary with acknowledgments and epoch changes where appropriate. Keep approved replay/export distinct from hotkeys. Ordinary offline controls remain available where independently qualified. |
+
+## Libretro qualification path
+
+Use the frontend's established input-frame synchronization. The core owns four
+emulated ports, per-port descriptors/device choices including disconnected
+ports, deterministic callbacks and a complete serializable state. The
+frontend owns routing, lobby, transport/relay, input delay, pacing, save-file
+policy, and user controls. Avoid the core netpacket interface for this route.
+Qualify standard callbacks before considering any optional frontend-specific
+extension.
+
+Use the pinned ABI header and the supported frontend's actual calls. Test
+poll/get-state ordering, device selection, digital and analog range, rumble
+interface lifetime, region/timing and reset, including hosted/local mixed
+players and unsupported device outcomes. Provide an honest maximum
+serialization size while content is loaded, bounded encode/decode, deterministic
+padding/bytes, and atomic rejection for invalid versions, lengths, media and
+schema. Test stable buffers, repeated serialize/restore including after
+resource recreation, and no ABI pointer reuse beyond lifetime. Record any
+serialization quirks truthfully. The reviewed RetroArch source has a
+32 MiB automatic lockstep threshold and consults core-info
+capabilities. Qualify actual rollback or lockstep for the shipped frontend
+revision, core-info metadata and content, including the selected scanout and
+hardware context. State size alone establishes neither performance nor mode.
+[RetroArch selection](https://github.com/libretro/RetroArch/blob/06b66c23d923f86e7220675f49bbd88b58dbc0bb/network/netplay/netplay_frontend.c#L8298-L8313)
+
+Standard input sync is a distinct trust envelope from standalone. The
+reviewed RetroArch code can warn and continue on a different core version or
+content CRC, log a failed state load and keep running, or disable state CRC
+checks after an initial mismatch. The adapter must atomically reject invalid
+state; qualification must also check what the session and frontend do next.
+Document which admission, disconnect and recovery guarantees the actual
+frontend provides. Require a supported preflight or a clearly scoped workflow
+where the frontend cannot enforce a required check. Withhold that mode if its
+required safety behaviors cannot be demonstrated.
+[Handshake and failure handling](https://github.com/libretro/RetroArch/blob/06b66c23d923f86e7220675f49bbd88b58dbc0bb/network/netplay/netplay_frontend.c)
+
+Before hosting, use a sanitized session-specific save envelope by default.
+If sharing a populated envelope is supported, require deliberate consent to
+the data included. The reviewed RetroArch sync path sends the whole
+`RETRO_MEMORY_SAVE_RAM` buffer to the joining peer. A preserved chip region
+or unassigned Pak can contain unrelated progress even when disabled for this
+game. Never use ordinary profiles as the default online setup. Separately
+verify host-to-client disclosure and preservation of both parties' on-disk
+progress. Test the frontend's save-path fallback when it cannot create an
+isolated session directory. [RetroArch save sync](https://github.com/libretro/RetroArch/blob/06b66c23d923f86e7220675f49bbd88b58dbc0bb/network/netplay/netplay_frontend.c#L1540-L1649) ·
+[Current save envelope](../crates/pinch64-libretro/src/save.rs)
+
+Validate real frontend save/restore behavior with cartridge save RAM and all supported Paks,
+including startup import, netplay initial-state sync, autosave, client unload,
+disconnect and subsequent offline launch. Keep frontend-owned stable save
+memory separate from speculative writes as the ABI permits. A core observes
+callbacks and AV-enable flags but cannot infer an authoritative confirmation
+frontier from them. Avoid independent file writes and never treat skipped A/V
+or a fast-state hint as permission to skip guest work or commit speculative
+progress. Qualify the frontend's isolation and publication behavior with
+disposable paths before recommending persistent online progress. If a frontend
+cannot safely keep progress for a mode, restrict the qualified workflow to
+isolated/disposable save paths as applicable, or withhold the mode if reliable
+isolation is unavailable. Verify audio, rumble and achievements jointly with
+the frontend. Test current interim software-frame delivery and negotiated
+Vulkan as distinct paths, including GPU readbacks and context loss. A fake
+frontend or an ABI smoke test cannot establish a netplay claim.
+
+## Standalone rooms and networking
+
+Deliver the offline deterministic harness and delay baseline first, then LAN
+discovery and direct invitations with authentication. Start with a small
+session host coordinating player/port claims, settings, compatible inputs and
+controls. Every gameplay participant runs the same machine locally. Compare
+authenticated host-routed input with direct peer links as topology choices
+using four players. Host routing simplifies confirmation/control and NAT
+testing and can add a hop and a failure point. A mesh can reduce hops but has
+up to six links for four devices and more interruption and confirmation cases.
+A relay forwards encrypted traffic when direct connectivity fails. A server
+running guest simulation introduces compute, hosting and a different trust
+model. It is outside the initial workstream.
+
+The first standalone deliverable has two to four players, up to four total
+ports including mixed local/remote seats, host/join, visible ready/seat
+assignment, direct endpoint entry as a fallback, and player-readable content,
+save, connectivity and performance errors. Scope LAN discovery to a private
+local network while a player explicitly searches or hosts, and provide manual
+join for multicast isolation or permission denial. Test IPv4 and IPv6 on
+applicable platforms, including firewall prompts and network-change behavior.
+Keep plain transport and debug endpoints local to test environments.
+
+For internet convenience, evaluate account-free private rooms with short
+human-entered codes and shareable invitations, explicit expiry and revocation,
+bounded lookup attempts, and authenticated encrypted transport. Short codes
+need server-side rate limits and must not be the only bearer credential or
+identity mechanism. Bind the invite/session and peer identity to transport
+authentication, recheck per-port ownership, and keep rendezvous credentials
+out of logs. Prefer reusable well-maintained encrypted protocols and
+libraries. Accept direct connection failure under some NATs and firewalls
+without traversal or a relay; offer a clear fallback and self-hosted
+rendezvous/relay. Test mixed IPv4/IPv6, carrier-grade and restrictive NAT,
+UDP-blocked fallback, signaller outages, and permission/port constraints.
+Offline play and plain LAN/direct use no public service.
+
+Limit packet sizes, history, peers, queues, resend windows, snapshots,
+bootstrap deadlines, decompress/parse work and transfer rates. Authenticate
+before accepting gameplay data or allocating meaningful session resources.
+Reject stale epochs, duplicates, out-of-range ports, unauthorized role
+changes and invalid payloads. Separate timely input traffic from ordered
+control/snapshot transfers so a large restore cannot block fresh input. Use
+synthetic protocol tests for bounded rejection and recovery. Keep credentials,
+private endpoints, invite links, ROM contents and save bytes out of routine
+logs. Direct P2P generally reveals endpoint addresses; signaling, STUN and
+relay operators see connection metadata, and chosen peers necessarily see
+the save data supplied to the session. Document endpoint choices, log
+retention and what relay operators can observe. No telemetry uploads; let
+players choose and review any diagnostic export.
+
+Separate operation of a low-traffic signaller from carrying gameplay over a
+relay. Record expected egress, success rate, TURN credential rotation, abuse
+mitigation, upgrades, service downtime and operator ownership before any hosted
+commitment. For illustration, six bidirectional four-player mesh links relayed
+at 20 kbit/s each way would use roughly 108 MB/hour of relay egress before
+protocol overhead and snapshot transfers. Measure actual byte rates/relay
+ratios and who pays. Initial release planning authorizes no paid capacity,
+default third-party endpoints or mandatory internet services.
+
+### Pacing, interruption and later features
+
+Use an externally owned, measured policy over RTT/jitter/loss/reordering,
+input arrival, rollback depth/cost and CPU/GPU headroom. Bind an adaptive
+delay change to an agreed future boundary, preserving already scheduled input.
+Use hysteresis and slow recovery. Separate temporary catch-up wall-clock
+pacing from deterministic execution and from M4-08 quality trials. Keep
+startup/fixed qualified quality initially. Later accept host-only controls
+independently where state, visual continuation, latency and transition cost
+are scoped and qualified. Respond to sustained inability to keep up with
+bounded waiting, an agreed safe delay profile or a clear pause/end action;
+do not silently change guest timing, skip guest effects or stretch the buffer
+without limit.
+
+A connection interruption may consume only the bounded prediction headroom.
+Pause coherently when that runs out. Resume the same session only after
+authenticating replacement connectivity and confirming epoch, ownership,
+checkpoint/hash and input history. In the LAN/direct first slice, an
+interruption beyond tested bounds can end safely with a recovery copy.
+Coordinated departure or reassignment uses a confirmed boundary and explicit
+host/player approval. If changing port presence alters game behavior, retain
+neutral controls or agree to reset/stop. Explain actions in player terms
+such as reconnecting a controller or rejoining the room.
+
+Delay-confirmed spectators or late join need bounded, consented checkpoint
+and confirmed input import. A spectator owns no guest port and must not hold
+up confirmation. A late-joining player needs a game that can handle that
+transition and explicit reassignment. Host migration needs a new authenticated
+epoch and agreement on saves, confirmed inputs and recovery owner. Replay
+recording uses confirmed inputs and negotiated setup with optional validated
+checkpoints and no ROM, firmware, credentials or saves in default shared
+output. Disclose when a separate progress copy is required to reproduce it.
+Public matchmaking, moderation, relay-only privacy options and always-reachable
+hosting are separate decisions after the private flow is qualified.

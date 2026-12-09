@@ -31,6 +31,7 @@ This is a navigation summary of the accepted [Implementation Plan v1.5 decision 
 | D21 | Optional persistent compilation/AOT over the shared machine | Approved architecture and staged roadmap | Common state/time/memory/device contracts; safe in-session fallback; native exports separately evaluated. |
 | D22 | Automatic performance and quality outside the guest machine | Approved architecture and staged roadmap | Adapt only qualified host quality; preserve guest timing, correctness and user intent. |
 | D23 | Engineering tradeoffs, default experience, and development targets | Approved policy | One fidelity contract; sustained native-resolution 1× target before optional quality. Applicable local/cloud execution evidence supports routine work without owner-PC access; the PC remains the hardware-specific product/performance reference and other-device claims remain separately scoped. |
+| D24 | First-class multiplayer on one deterministic machine | Approved for staged delivery | Qualify local play on the existing release path. Use frontend-owned libretro input synchronization as the early online route when qualified. Stage standalone rollback, connectivity and recovery in M6. Keep original console networking under hardware expansion. [Multiplayer contract](MULTIPLAYER.md) |
 
 ## D21 delivery boundaries
 
@@ -108,6 +109,16 @@ and latency margins; M4-08 applies conservative qualified Auto defaults; M5-04
 qualifies sustained results for the actual release scope. All 40 work-package IDs
 and D21/D22 mechanism ordering are retained. Later Android product qualification
 stays separate. Policy acceptance does not imply implemented capability.
+
+## D24 delivery boundaries
+
+Put four-port local play on the existing M4/M5 release path. Qualify
+frontend-owned input-sync netplay in M4-06 when relevant restore and adapter
+behavior is ready. Track standalone sessions as the M6-03 through M6-05
+workstream. Treat authentic communications under M6-06 hardware expansion.
+Keep all session and networking policies outside the single guest machine.
+[Multiplayer delivery contract](MULTIPLAYER.md) ·
+[Evidence and candidate dispositions](MULTIPLAYER_RESEARCH.md)
 
 ## Reconsidering a choice
 
