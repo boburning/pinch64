@@ -652,10 +652,10 @@ standalone subset Pinch64 compiles.
   DxDe. Textured and Z triangles, edge inclusion, coverage values and shade
   alpha are not asserted.
 - *Not yet covered.* Load TLUT, other texel formats and sizes, 1/2-cycle
-  texturing and filtering, partial blends, triangle edges and attributes,
-  coverage, stored Z values, hidden-RDRAM contents, VI filters, interlace,
-  upscaling and per-scanline registers. Load Block has one fixture: a 16-bit
-  load with `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
+  texturing and filtering, partial blends, triangle edges, texture and Z
+  attributes, coverage, stored Z values, hidden-RDRAM contents, VI filters,
+  interlace, upscaling and per-scanline registers. Load Block has one fixture:
+  a 16-bit load with `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
 
 ## Planned adoption
 
