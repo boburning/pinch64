@@ -948,6 +948,47 @@ mod tests {
     }
 
     #[test]
+    fn a_dependent_rsp_move_waits_for_a_late_load_result() {
+        // The RSP loads at tick #8, then interlocks for the ticks at #9 and
+        // #11 before its dependent MTC0 issues at #12. A CPU read at a tick
+        // precedes that tick's issue, so signal 0 first shows at #13.
+        let program = [
+            0x3c08_a404, // t0 = SP_STATUS
+            0x3c09_a400, // t1 = SP DMEM
+            0x240a_0400, // t2 = set signal 0
+            0xad2a_0000, // CPU #4, DMEM word 0 while halted
+            0x240b_0001, // t3 = clear HALT
+            0,
+            0,
+            0xad0b_0010, // CPU #8, release; RSP LW $1, 0($0)
+            0x8d04_0010, // CPU #9, interlock
+            0x8d05_0010, // CPU #10, no RSP tick
+            0x8d06_0010, // CPU #11, interlock
+            0x8d07_0010, // CPU #12, then RSP MTC0 $1, SP_STATUS
+            0x8d10_0010, // CPU #13
+        ];
+        let rsp = [0x8c01_0000, 0x4081_2000, 0x0000_000d];
+        let mut machine = cpu_rsp_probe(&program, &rsp);
+        // Snapshot inside the interlock; a restore must finish it the same way.
+        assert_eq!(run_probe(&mut machine, 9).retired, 9);
+        let snapshot = machine.snapshot();
+        let mut restored = Machine::new(VirtualAddress(0));
+        restored.restore(&snapshot);
+        let remaining = program.len() as u64 - 9;
+        let mut digest = None;
+        for machine in [&mut machine, &mut restored] {
+            assert_eq!(run_probe(machine, remaining).retired, remaining);
+            let cpu = machine.observe_cpu();
+            for register in 4..=7 {
+                assert_eq!(cpu.register(register), Some(0), "r{register}");
+            }
+            assert_eq!(cpu.register(16), Some(0x80), "signal 0 set");
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+        }
+    }
+
+    #[test]
     fn unsupported_rsp_tick_retries_without_retiring_the_cpu_again() {
         let program = [
             0x3c08_a404, // t0 = SP_STATUS

@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! RSP scalar-unit interlocks under the CPU-retirement clock.
+//!
+//! The model follows the pinned ares RSP pipeline
+//! (`ares/n64/rsp/rsp.hpp`, `Pipeline`, and the operand table in
+//! `decoder.cpp` at 99a40a48677075c4b6b120ef69c656fe48fbed98):
+//!
+//! - A scalar load, MFC0, MFC2 or CFC2 result reaches a dependent
+//!   instruction two cycles late when that instruction follows it
+//!   directly, and one cycle late with one instruction between them.
+//!   ALU results and links bypass.
+//! - A store, a vector store or a COP0/COP2 move waits while the
+//!   instruction two stages back was a load or a COP0/COP2 move.
+//! - The instruction in a taken branch's delay slot is followed by one
+//!   idle cycle.
+//!
+//! Vector-register dependencies and dual issue are not modeled.
+
+/// The pipeline-relevant operands of one RSP instruction word.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Operands {
+    /// GPRs the instruction reads, as a bit mask.
+    reads: u32,
+    /// GPRs it writes late, without bypass, as a bit mask.
+    late_writes: u32,
+    load: bool,
+    store: bool,
+}
+
+impl Operands {
+    pub(crate) fn decode(word: u32) -> Self {
+        let rs = 1 << ((word >> 21) & 31);
+        let rt = 1 << ((word >> 16) & 31);
+        let none = Self::default();
+        let reads = |reads| Self { reads, ..none };
+        let moves = |reads, late_writes| Self {
+            reads,
+            late_writes,
+            load: true,
+            store: true,
+        };
+        match word >> 26 {
+            0 => match word & 63 {
+                0x00 | 0x02 | 0x03 => reads(rt),
+                0x08 | 0x09 => reads(rs),
+                0x0d => none,
+                _ => reads(rs | rt),
+            },
+            1 | 6 | 7 | 8..=0x0e => reads(rs),
+            4 | 5 => reads(rs | rt),
+            0x10 | 0x12 => match (word >> 21) & 31 {
+                0 | 2 => moves(0, rt),
+                4 | 6 => moves(rt, 0),
+                _ => none,
+            },
+            0x20..=0x27 => Self {
+                reads: rs,
+                late_writes: rt,
+                load: true,
+                store: false,
+            },
+            0x28..=0x2b => Self {
+                reads: rs | rt,
+                store: true,
+                ..none
+            },
+            0x32 => Self {
+                reads: rs,
+                load: true,
+                ..none
+            },
+            0x3a => Self {
+                reads: rs,
+                store: true,
+                ..none
+            },
+            _ => none,
+        }
+        .without_zero()
+    }
+
+    fn without_zero(mut self) -> Self {
+        self.late_writes &= !1;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Stage {
+    load: bool,
+    late_writes: u32,
+}
+
+/// Recent issue history and pending idle cycles.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Pipeline {
+    previous: [Stage; 3],
+    /// Idle cycles still to elapse before the next issue.
+    idle: u8,
+    /// The interlock for the instruction at the current PC has elapsed.
+    interlock_paid: bool,
+}
+
+impl Pipeline {
+    fn advance(previous: &mut [Stage; 3], stage: Stage) {
+        *previous = [stage, previous[0], previous[1]];
+    }
+
+    /// Cycles `operands` waits before it can issue, given the history.
+    fn interlock_with(previous: &mut [Stage; 3], operands: Operands) -> u8 {
+        let mut cycles = if operands.reads & previous[0].late_writes != 0 {
+            2
+        } else if operands.reads & previous[1].late_writes != 0 {
+            1
+        } else {
+            0
+        };
+        for _ in 0..cycles {
+            Self::advance(previous, Stage::default());
+        }
+        if operands.store {
+            while previous[1].load {
+                Self::advance(previous, Stage::default());
+                cycles += 1;
+            }
+        }
+        cycles
+    }
+
+    /// Consume one RSP clock without issuing, if one is due. `operands`
+    /// describes the instruction waiting at the current PC.
+    pub(crate) fn wait(&mut self, operands: Operands) -> bool {
+        if self.idle > 0 {
+            self.idle -= 1;
+            return true;
+        }
+        if !self.interlock_paid {
+            self.interlock_paid = true;
+            let cycles = Self::interlock_with(&mut self.previous.clone(), operands);
+            if cycles > 0 {
+                self.idle = cycles - 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Record an issued instruction. `taken_slot` says it was the delay
+    /// slot of a taken branch.
+    pub(crate) fn issue(&mut self, operands: Operands, taken_slot: bool) {
+        Self::interlock_with(&mut self.previous, operands);
+        Self::advance(
+            &mut self.previous,
+            Stage {
+                load: operands.load,
+                late_writes: operands.late_writes,
+            },
+        );
+        self.interlock_paid = false;
+        if taken_slot {
+            Self::advance(&mut self.previous, Stage::default());
+            self.idle = 1;
+        }
+    }
+
+    /// Halting drops idle cycles that would elapse while halted.
+    pub(crate) fn halt(&mut self) {
+        self.idle = 0;
+    }
+
+    /// A new PC holds a new instruction, whose interlock is still due.
+    pub(crate) fn restart(&mut self) {
+        self.interlock_paid = false;
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub(crate) fn encode(&self, output: &mut impl Extend<u8>) {
+        for stage in self.previous {
+            output.extend([u8::from(stage.load)]);
+            output.extend(stage.late_writes.to_be_bytes());
+        }
+        output.extend([self.idle, u8::from(self.interlock_paid)]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LW_1: u32 = 0x8c01_0000; // lw $1, 0($0)
+    const MFC0_3: u32 = 0x4003_3800; // mfc0 $3, SP_SEMAPHORE
+    const BNEZ_3: u32 = 0x1460_fffd; // bnez $3, -3
+    const ADDI_5: u32 = 0x20a5_ffff; // addi $5, $5, -1
+    const ADDU_1: u32 = 0x0021_0821; // addu $1, $1, $1
+    const SW_2: u32 = 0xac02_0000; // sw $2, 0($0)
+    const NOP: u32 = 0;
+
+    /// Idle cycles before each word issues, for a straight-line run.
+    fn waits(words: &[u32]) -> Vec<u8> {
+        let mut pipeline = Pipeline::default();
+        words
+            .iter()
+            .map(|&word| {
+                let operands = Operands::decode(word);
+                let mut cycles = 0;
+                while pipeline.wait(operands) {
+                    cycles += 1;
+                }
+                pipeline.issue(operands, false);
+                cycles
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_late_result_stalls_its_next_two_readers() {
+        assert_eq!(waits(&[LW_1, ADDU_1]), [0, 2]);
+        assert_eq!(waits(&[LW_1, NOP, ADDU_1]), [0, 0, 1]);
+        assert_eq!(waits(&[LW_1, NOP, NOP, ADDU_1]), [0, 0, 0, 0]);
+        assert_eq!(waits(&[MFC0_3, BNEZ_3]), [0, 2]);
+    }
+
+    #[test]
+    fn alu_results_bypass_and_r0_never_stalls() {
+        assert_eq!(waits(&[ADDI_5, 0x04a0_001b]), [0, 0]); // bltz $5
+        assert_eq!(waits(&[0x8c00_0000, 0x0000_0821]), [0, 0]); // lw $0; addu $1, $0, $0
+    }
+
+    #[test]
+    fn a_store_waits_for_a_load_two_stages_back() {
+        // A load then an unrelated store one later: the load is two stages
+        // back when the store would issue.
+        assert_eq!(waits(&[LW_1, NOP, SW_2]), [0, 0, 1]);
+        assert_eq!(waits(&[LW_1, SW_2]), [0, 0]);
+        // After a dependency stall the load has moved past that stage.
+        assert_eq!(waits(&[LW_1, 0xac01_0000]), [0, 2]); // sw $1
+    }
+
+    #[test]
+    fn the_x105_semaphore_spin_takes_seven_cycles_per_iteration() {
+        // bltz $5; mfc0 $3 (slot, not taken); bnez $3 (stalls 2);
+        // addi $5 (slot of the taken bnez, then one idle cycle).
+        let mut pipeline = Pipeline::default();
+        let mut cycles = 0;
+        for _ in 0..4 {
+            for (word, taken_slot) in [
+                (0x04a0_001b, false),
+                (MFC0_3, false),
+                (BNEZ_3, false),
+                (ADDI_5, true),
+            ] {
+                let operands = Operands::decode(word);
+                while pipeline.wait(operands) {
+                    cycles += 1;
+                }
+                pipeline.issue(operands, taken_slot);
+                cycles += 1;
+            }
+        }
+        while pipeline.wait(Operands::default()) {
+            cycles += 1;
+        }
+        assert_eq!(cycles, 4 * 7);
+    }
+}

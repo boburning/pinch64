@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{
-    ExecutionExit, GuestTime, PhysicalAddress, rsp_vector::VectorUnit, sp_dma::SpDma,
+    ExecutionExit, GuestTime, PhysicalAddress,
+    rsp_pipeline::{Operands, Pipeline},
+    rsp_vector::VectorUnit,
+    sp_dma::SpDma,
     sp_memory::SpLocalMemory,
 };
 use sha2::{Digest, Sha256};
@@ -57,6 +60,9 @@ pub(crate) struct Rsp {
     clock: ExecutionClock,
     pc: u16,
     resume_pc: Option<u16>,
+    // The next instruction is the delay slot of a taken branch.
+    taken_slot: bool,
+    pipeline: Pipeline,
     registers: [u32; 32],
     vector: VectorUnit,
     halted: bool,
@@ -76,6 +82,8 @@ impl Default for Rsp {
             clock: ExecutionClock::Manual,
             pc: 0,
             resume_pc: None,
+            taken_slot: false,
+            pipeline: Pipeline::default(),
             registers: [0; 32],
             vector: VectorUnit::default(),
             halted: true,
@@ -129,7 +137,10 @@ impl Rsp {
         // Only bits 24:0 drive commands. RSPQ packs a command tag above them.
         match commands & 3 {
             1 => self.halted = false,
-            2 => self.halted = true,
+            2 => {
+                self.halted = true;
+                self.pipeline.halt();
+            }
             _ => {}
         }
         if commands & 4 != 0 {
@@ -195,6 +206,8 @@ impl Rsp {
             Self::SP_PC if self.halted => {
                 self.pc = value as u16 & Self::PC_MASK;
                 self.resume_pc = None;
+                self.taken_slot = false;
+                self.pipeline.restart();
             }
             _ => {
                 return self
@@ -235,6 +248,16 @@ impl Rsp {
     }
 
     pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
+        // An interlock or a taken branch's idle cycle uses this tick.
+        if self
+            .pipeline
+            .wait(Operands::decode(self.memory.instruction(self.pc)))
+        {
+            self.clock = ExecutionClock::CpuRetirement {
+                tick_pending: false,
+            };
+            return Ok(());
+        }
         let result = self.step(dpc);
         self.clock = ExecutionClock::CpuRetirement {
             tick_pending: result.is_err(),
@@ -312,6 +335,7 @@ impl Rsp {
         let slot_pc = pc.wrapping_add(4) & Self::PC_MASK;
         let link_pc = slot_pc.wrapping_add(4) & Self::PC_MASK;
         let mut next_slot = None;
+        let mut taken = false;
         let mut broke = false;
 
         match opcode {
@@ -321,9 +345,11 @@ impl Rsp {
                 match word & 63 {
                     0x08 if self.resume_pc.is_none() && word & 0x001f_ffc0 == 0 => {
                         next_slot = Some(left as u16 & Self::PC_MASK);
+                        taken = true;
                     }
                     0x09 if self.resume_pc.is_none() && word & 0x001f_07c0 == 0 => {
                         next_slot = Some(left as u16 & Self::PC_MASK);
+                        taken = true;
                         self.write_register(rd, u32::from(link_pc));
                     }
                     _ => {
@@ -334,13 +360,14 @@ impl Rsp {
             }
             2 | 3 if self.resume_pc.is_none() => {
                 next_slot = Some((word << 2) as u16 & Self::PC_MASK);
+                taken = true;
                 if opcode == 3 {
                     self.write_register(31, u32::from(link_pc));
                 }
             }
             1 | 4..=7 if self.resume_pc.is_none() => {
                 let signed = left as i32;
-                let taken = match (opcode, rt) {
+                taken = match (opcode, rt) {
                     (1, 0 | 16) => signed < 0,
                     (1, 1 | 17) => signed >= 0,
                     (4, _) => left == right,
@@ -521,7 +548,14 @@ impl Rsp {
 
         self.pc = self.resume_pc.unwrap_or(slot_pc);
         self.resume_pc = next_slot;
+        self.pipeline.issue(
+            Operands::decode(word),
+            std::mem::replace(&mut self.taken_slot, taken),
+        );
         self.halted |= self.single_step || broke;
+        if self.halted {
+            self.pipeline.halt();
+        }
         if broke {
             self.broke = true;
             self.interrupt_pending |= self.interrupt_on_break;
@@ -575,6 +609,12 @@ impl Rsp {
         self.dma.hash_state(hash);
         if self.interrupt_pending {
             hash.update(b"SPIR\0");
+        }
+        if self.taken_slot || !self.pipeline.is_idle() {
+            let mut pipeline = b"SPPL\0".to_vec();
+            self.pipeline.encode(&mut pipeline);
+            pipeline.push(u8::from(self.taken_slot));
+            hash.update(pipeline);
         }
         if let ExecutionClock::CpuRetirement { tick_pending } = self.clock {
             hash.update(b"SPCK\0");
