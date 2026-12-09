@@ -4,7 +4,8 @@
 > [player-focused qualification update](#11-beta-acceptance-criteria) and
 > [peripheral expansion](#m6--enhancement-and-hardware-expansion), with the December 9
 > [product and ecosystem audit](PRODUCT_ROADMAP.md) and
-> [common-enhancement roadmap](ENHANCEMENTS.md).
+> [common-enhancement roadmap](ENHANCEMENTS.md) and
+> [production artwork plan](ARTWORK.md).
 > Historical setup observations below describe the planning snapshot. The
 > [repository README](../README.md) states implementation status; the
 > [GitHub Project](https://github.com/users/boburning/projects/3) owns live work
@@ -849,7 +850,7 @@ behavior on the relevant path.
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
 | [M6-18](https://github.com/boburning/pinch64/issues/418) | Software-emulator save migration | M4-03 and applicable M4-02/06 behavior | Qualify named source formats and safe conversions. Verify actual cold reload, recoverable originals and conflicts, with a declared lossless round-trip scope. |
-| [M6-19](https://github.com/boburning/pinch64/issues/419) | Optional local library and verified patch launches | M4-01/03/09 | Independently qualify optional local indexing with direct open/relink, and an exact-base patch launch with isolated progress and verified effective identity. |
+| [M6-19](https://github.com/boburning/pinch64/issues/419) | Optional local library, artwork and verified patch launches | Applicable M4-01/03/09 behavior | Independently qualify local indexing with direct open/relink, staged local/provider artwork with protected overrides and offline cache, and an exact-base patch launch with isolated progress and verified effective identity. [Artwork stages](ARTWORK.md#delivery-sequence-and-ownership) qualify source access and later catalog updates without requiring every provider, patch or capture feature. |
 | [M6-20](https://github.com/boburning/pinch64/issues/420) | Optional presentation, visual enhancements and capture | Applicable M3-04/05, M4-04/08 and M5-04 | Independently qualify display/appearance controls, shader and texture-pack pilots, and capture across actual host modes, guest effects, visual history, cadence, latency and recovery. Stage interpolation/HDR/VRR evaluation separately. [Feature acceptance](ENHANCEMENTS.md#visual-enhancements) |
 | [M6-21](https://github.com/boburning/pinch64/issues/421) | Deterministic movies and headless verification | Applicable M2-06, M3-05, M4-02/03 and D24 boundaries | Demonstrate a versioned movie and explicit first-divergence/completion result with isolated effects on the declared renderer and guest configuration. |
 | [M6-22](https://github.com/boburning/pinch64/issues/422) | Homebrew and developer workflow | Applicable M2 normal execution and M5-01 tools | Reproduce a pinned libdragon workflow, verify bounded diagnostics and local symbol identity, and evaluate an existing debugger against real use. |

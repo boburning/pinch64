@@ -1166,6 +1166,39 @@ executed backend, adapter, device, gameplay, and release claims. A feature remai
 in Verification while explicit acceptance is incomplete. Passing tests do not
 establish universal compatibility, and a merge does not establish release readiness.
 
+## Artwork and catalog qualification
+
+Apply these cases to the claimed [M6-19 artwork slice](ARTWORK.md#delivery-sequence-and-ownership),
+using authored or cleared images and deterministic provider responses. They
+qualify optional artwork delivery, not an additional beta or all-provider gate.
+
+- Match a known release and distinguish another region/revision, ambiguous
+  names, renamed paths/display labels and unknown/homebrew content. Exercise
+  correction and per-role selection. None may change content/save identity,
+  hardware resolution, compatibility claims or the ability to Open directly.
+- Exercise offline first use with local art/fallback, successful acquisition
+  followed by offline restart, and timeout/quota/stale-reference failures.
+  Entries and launch remain usable; cached permitted art survives failure.
+  Observe the actual UI's missing/loading/result behavior, not only a service
+  response. Bound prefetch and background work against usable navigation/play.
+- Refresh and clear evictable caches while explicit local and downloaded
+  selections remain intact. Check corrupt/oversized data, cancellation,
+  interrupted writes and stale asynchronous completion after a selection change.
+  Verify no partial replacement, escaped path or deletion of originals/saves.
+- When catalog distribution is introduced, verify reproducible imports and
+  reviewable diffs with source/notices. Exercise stale asset repair, invalid or
+  incompatible data, interrupted replacement and last-usable-catalog recovery.
+  Local corrections/selections and running sessions remain unchanged; packaged
+  catalogs need no online freshness check. Independently delivered corrections
+  qualify their own origin/integrity and compatibility path.
+
+Record the real provider access, cache/distribution terms, credential handling
+and request limits before enabling that integration. A successful mocked request
+does not qualify external access or asset rights. Keep live-provider checks out
+of ordinary required CI; recheck external conditions at adoption and when the
+integration or relevant terms change. No recurring provider matrix or copyrighted
+game-art fixture collection is needed.
+
 ## Product boundary qualification
 
 Apply these checks to the affected path in the existing package. Use authored
@@ -1175,6 +1208,7 @@ the result. Optional features add checks when claimed.
 | Boundary | Evidence |
 | --- | --- |
 | Local content and write authority | Use the normal launch path for a known image, a same-image alternate byte order and an unsupported/truncated input. Verify bounded reads before allocation and that failed input retains the running session where supported. An archive or patch adds corrupt entries, cumulative expansion/work limits, cancellation and exact source/result checks. Test that read-only input and optional/unavailable library metadata cannot change saves or block a valid direct open. |
+| Optional library artwork | Apply the [artwork cases](#artwork-and-catalog-qualification) when that slice is claimed. Qualify identity/region selection, offline availability, failure/cancellation, protected user art and catalog updates without giving metadata authority over play or progress. |
 | Ordinary saves and recovery | Test asymmetric authored values for each claimed medium and foreign profile, so byte reversal, padding, Pak slot and truncation are observable. Exercise a successful cold reload, rejection, external replacement/concurrent writer protection, disk-full or interrupted commit and recovery. Verify source and previous destination retention and exact round-trip only for claimed lossless formats. Qualify frontend-owned storage on a real frontend when applicable. |
 | Checkpoints, movies and tools | Start from a declared boot/media set or checkpoint. Cover unfinished modeled work and compare uninterrupted with restored continuation. For a supported movie, vary an input intentionally and report the first divergent observation. Exercise relevant ports and actual input polls separately from VI and displayed frames. Verify idle/unavailable renderer paths honestly, and enforce the playback effect and persistence scope. Decoder-only success does not qualify a foreign movie or hardware playback. |
 | Host lifecycle and accessibility | Run normal Open/Play/Pause/Return plus a recoverable failure through the packaged controls. Observe focus/modal navigation with keyboard and a representative controller, including reconnect and ambiguity. Test a real assistive technology for each claimed accessibility path. For claimed display/audio modes, exercise mode/default-device changes and restore with measured pacing and clear status. A support claim requires the actual host and device capability. |
