@@ -321,12 +321,13 @@ impl Drop for Killed {
     }
 }
 
-/// #36's process-interruption boundary: the adapter is killed (SIGKILL on
-/// Unix, TerminateProcess on Windows) at several delays after it was seen to
-/// commit a field's save, so the kill lands at different points of the next
-/// writes. Each time the file holds a whole committed save, and the next boot
-/// continues from it. This does not cover power loss, which also depends on
-/// the storage stack.
+/// #36's process-interruption boundary: the adapter is killed at several
+/// delays after it was seen to commit a field's save, so some kills land
+/// during later writes; where is a matter of chance, so this guards against a
+/// writer that replaces the file in place without proving every point. Each
+/// time the file holds a whole committed save, and the next boot continues
+/// from it. Qualified on Linux (SIGKILL) only. Power loss and OS crashes,
+/// which also depend on the storage stack, are not covered.
 #[test]
 fn a_killed_session_leaves_a_whole_save_that_the_next_boot_continues() {
     let dir = out_dir("desktop-cartridge-killed");
@@ -343,18 +344,21 @@ fn a_killed_session_leaves_a_whole_save_that_the_next_boot_continues() {
     )
     .unwrap();
     let save = dir.join("loop.sav");
+    let log = dir.join("stderr.txt");
     let mut committed: Option<u32> = None;
     for delay in [0, 10, 20, 40, 80, 160, 320, 640] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+        let child = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
             .env("SDL_VIDEO_DRIVER", "offscreen")
             .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
             .env("SDL_AUDIO_DRIVER", "disk")
             .env("SDL_AUDIO_DISK_OUTPUT_FILE", dir.join("disk.raw"))
-            .args(["--scale", "1", "--frames", "1000000", "--no-pacing"])
+            // Far more fields than a round needs, but bounded so that a
+            // session outliving a killed test run ends on its own.
+            .args(["--scale", "1", "--frames", "100000", "--no-pacing"])
             .args(["--cartridge".as_ref(), "--save".as_ref(), save.as_os_str()])
             .arg(&rom)
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
             .spawn()
             .unwrap();
         let mut child = Killed(child);
@@ -372,7 +376,8 @@ fn a_killed_session_leaves_a_whole_save_that_the_next_boot_continues() {
             }
             assert!(
                 child.try_wait().unwrap().is_none(),
-                "the session ended before it was killed"
+                "the session ended before it was killed: {}",
+                std::fs::read_to_string(&log).unwrap_or_default()
             );
             assert!(
                 start.elapsed() < std::time::Duration::from_secs(120),
