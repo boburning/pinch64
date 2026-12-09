@@ -508,13 +508,13 @@ pub fn run(options: &Options) -> Result<(), String> {
         }
         Ok(())
     })();
-    // An error exit relies on SDL, which stops a pad when it is closed. The
-    // motors stop before the writes, which can block on stalled storage.
+    // The motors stop before the writes, which can block on stalled storage.
     if let Some(gamepads) = gamepads.as_mut() {
         gamepads.stop_rumble();
     }
     // Both files are tried, whichever fails, before a control client's
-    // step is answered, so an answered step's files are up to date.
+    // step is answered. A failed write does not change that answer; it
+    // fails the session afterwards.
     let written = [
         save.sync(session.save()),
         pak_file.sync(session.controller_pak().map(|pak| pak.as_slice())),
