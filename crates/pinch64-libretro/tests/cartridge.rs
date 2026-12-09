@@ -132,6 +132,11 @@ fn build(parts: Parts) -> Vec<u8> {
         0x2900_0000, // SYNC_FULL
         0,
     ];
+    // Before any RDP work, which halts a core without a renderer.
+    if parts.rumble {
+        code.extend(pif_exchange(PAK_FRAMES));
+        code.extend(pif_exchange(PAK_FRAMES + 0x40));
+    }
     if parts.fill {
         code.push(0x3c08_a410); // lui t0, DPC
         code.extend(store(0x00, RDP_LIST));
@@ -139,10 +144,6 @@ fn build(parts: Parts) -> Vec<u8> {
     }
     if parts.pak {
         code.extend(count_pak());
-    }
-    if parts.rumble {
-        code.extend(pif_exchange(PAK_FRAMES));
-        code.extend(pif_exchange(PAK_FRAMES + 0x40));
     }
     code.extend([0x1000_ffff, 0]); // idle
     assert!(0x400 + 4 * code.len() as u32 <= BUFFER);
@@ -314,8 +315,40 @@ static OFFER_RUMBLE: Mutex<bool> = Mutex::new(false);
 static RUMBLE: Mutex<Vec<(c_uint, c_uint, u16)>> = Mutex::new(Vec::new());
 
 unsafe extern "C" fn set_rumble_state(port: c_uint, effect: c_uint, strength: u16) -> bool {
-    RUMBLE.lock().unwrap().push((port, effect, strength));
+    RUMBLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((port, effect, strength));
+    // Re-enter the core as RetroArch does from other callbacks: the core must
+    // hold no lock across this call.
+    // SAFETY: a frontend may call this entry point from inside a callback.
+    unsafe { retro_set_environment(Some(environment)) };
     true
+}
+
+/// The rumble calls so far.
+fn rumble_calls() -> Vec<(c_uint, c_uint, u16)> {
+    RUMBLE.lock().unwrap().clone()
+}
+
+/// Run `entry` on another thread and fail if it does not return: a lock held
+/// across a frontend callback that re-enters the core deadlocks. On failure
+/// the core is leaked, since unloading it would deadlock too.
+fn returns(core: PakCore, entry: unsafe extern "C" fn()) -> PakCore {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: the test calls entry points in libretro's order, one at a time.
+        unsafe { entry() };
+        done.send(()).unwrap();
+    });
+    if finished
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .is_err()
+    {
+        std::mem::forget(core);
+        panic!("the entry point did not return: a lock is held across a callback");
+    }
+    core
 }
 
 static INSTANCE: Mutex<()> = Mutex::new(());
@@ -849,30 +882,40 @@ fn a_rumble_pak_vibrates_controller_1_while_the_guest_runs_its_motor() {
     let mut core = load_with_pak(Some(c"rumble"), &rumbler());
     core.0.run(RUNS);
     // Told once, not every run.
-    assert_eq!(*RUMBLE.lock().unwrap(), [ON]);
+    assert_eq!(rumble_calls(), [ON]);
     // The Pak region stays as the frontend left it.
     assert!(fresh_except(core.0.save_ram(), 0..0));
     // A reset stops the motor, and the guest starts it again.
     core.0.reset();
-    assert_eq!(*RUMBLE.lock().unwrap(), [ON, OFF]);
+    assert_eq!(rumble_calls(), [ON, OFF]);
     core.0.run(RUNS);
-    assert_eq!(*RUMBLE.lock().unwrap(), [ON, OFF, ON]);
+    assert_eq!(rumble_calls(), [ON, OFF, ON]);
     // A Pak choice changed during play applies at the next reset.
     *PAK_OPTION.lock().unwrap() = Some(c"none");
     core.0.run(RUNS);
-    assert_eq!(RUMBLE.lock().unwrap().len(), 3);
+    assert_eq!(rumble_calls().len(), 3);
     core.0.reset();
     core.0.run(RUNS);
-    assert_eq!(*RUMBLE.lock().unwrap(), [ON, OFF, ON, OFF]);
+    assert_eq!(rumble_calls(), [ON, OFF, ON, OFF]);
     *PAK_OPTION.lock().unwrap() = Some(c"rumble");
     core.0.reset();
     core.0.run(RUNS);
-    assert_eq!(*RUMBLE.lock().unwrap(), [ON, OFF, ON, OFF, ON]);
+    assert_eq!(rumble_calls(), [ON, OFF, ON, OFF, ON]);
     // Unloading stops it.
-    // SAFETY: content is loaded; dropping the core unloads again, which is
-    // allowed with nothing loaded.
-    unsafe { retro_unload_game() };
-    assert_eq!(*RUMBLE.lock().unwrap(), [ON, OFF, ON, OFF, ON, OFF]);
+    // Unloading stops it. Dropping the core unloads again, which is allowed
+    // with nothing loaded.
+    let _core = returns(core, retro_unload_game);
+    assert_eq!(rumble_calls(), [ON, OFF, ON, OFF, ON, OFF]);
+}
+
+#[test]
+fn deinit_stops_a_running_motor() {
+    let core = load_with_pak(Some(c"rumble"), &rumbler());
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON]);
+    // A frontend may deinit without unloading first.
+    let _core = returns(core, retro_deinit);
+    assert_eq!(rumble_calls(), [ON, OFF]);
 }
 
 #[test]
@@ -886,5 +929,25 @@ fn an_empty_pak_slot_keeps_the_pak_region_for_a_later_controller_pak() {
     core.0.reset();
     core.0.run(RUNS);
     assert_eq!(core.0.save_ram()[PAK_COUNTER], 6);
-    assert!(RUMBLE.lock().unwrap().is_empty());
+    assert!(rumble_calls().is_empty());
+}
+
+#[cfg(not(feature = "rdp"))]
+#[test]
+fn a_halted_guest_does_not_keep_controller_1_vibrating() {
+    // The guest starts the motor, then submits RDP work, which halts a core
+    // without a renderer.
+    let core = load_with_pak(
+        Some(c"rumble"),
+        &build(Parts {
+            count: false,
+            fill: true,
+            pak: false,
+            rumble: true,
+        }),
+    );
+    core.0.run(RUNS);
+    let calls = rumble_calls();
+    assert!(calls.is_empty() || calls == [ON, OFF], "{calls:?}");
+    assert_ne!(calls.last(), Some(&ON));
 }

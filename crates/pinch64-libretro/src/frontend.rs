@@ -113,7 +113,9 @@ impl PakChoice {
 /// Called with no lock held.
 fn set_rumble(rumble: sys::retro_set_rumble_state_t, on: bool) {
     if let Some(set_rumble_state) = rumble {
-        // SAFETY: frontend callback from `RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE`.
+        // SAFETY: frontend callback from `RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE`,
+        // valid until replaced or until `retro_deinit` returns; `retro_deinit`
+        // calls it before returning.
         unsafe {
             set_rumble_state(
                 0,
@@ -242,8 +244,9 @@ impl Cartridge {
 
     /// Whether the frontend must be told to start or stop vibrating: the
     /// motor's state, when it differs from what the frontend was last told.
-    fn rumble_change(&mut self) -> Option<bool> {
-        let motor = self.session.rumble().unwrap_or(false);
+    /// A halted guest is stopped like a paused console, so it stops vibrating.
+    fn rumble_change(&mut self, halted: bool) -> Option<bool> {
+        let motor = !halted && self.session.rumble().unwrap_or(false);
         (motor != std::mem::replace(&mut self.vibrating, motor)).then_some(motor)
     }
 }
@@ -658,7 +661,7 @@ pub unsafe extern "C" fn retro_reset() {
                 // A new Pak choice applies here, as with the console off.
                 cartridge.start();
                 cartridge.reset(choice);
-                cartridge.rumble_change()
+                cartridge.rumble_change(false)
             }
             None => return,
         };
@@ -708,7 +711,7 @@ pub unsafe extern "C" fn retro_run() {
                 let outcome = cartridge.session.run_field(input);
                 let started = matches!(outcome, CartridgeField::Field);
                 cartridge.publish_save();
-                rumble = cartridge.rumble_change();
+                rumble = cartridge.rumble_change(matches!(outcome, CartridgeField::Halted(_)));
                 let halt = match outcome {
                     CartridgeField::Halted(halt) => Some(format!(
                         "Pinch64: the guest stopped ({halt:?}); reset resumes it\n"
@@ -1229,8 +1232,10 @@ pub unsafe extern "C" fn retro_unload_game() {
         state.release_frames();
         vibrating
     };
+    // Copied out first: the guard must not live across the callback.
+    let rumble = callbacks().rumble;
     if vibrating {
-        set_rumble(callbacks().rumble, false);
+        set_rumble(rumble, false);
     }
 }
 
