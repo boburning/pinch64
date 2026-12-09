@@ -47,6 +47,8 @@ struct SaveFile<'a> {
     path: Option<&'a Path>,
     persisted: Option<Vec<u8>>,
     unsaved_reported: bool,
+    /// The last write failed; reported once until a write succeeds.
+    failing: bool,
 }
 
 impl SaveFile<'_> {
@@ -74,6 +76,26 @@ impl SaveFile<'_> {
             None => {}
         }
         Ok(())
+    }
+
+    /// [`Self::sync`] at the end of a field. A failed write is reported once
+    /// and retried at the end of each later field, so a transient failure
+    /// (a full disk, a removed volume) does not end the session and lose the
+    /// guest's progress. The file keeps its last committed contents. The
+    /// write at exit still fails the session if it cannot be made.
+    fn sync_field(&mut self, current: Option<&[u8]>) {
+        match self.sync(current) {
+            Ok(()) if self.failing => {
+                self.failing = false;
+                eprintln!("the {} is written again", self.what);
+            }
+            Ok(()) => {}
+            Err(e) if !self.failing => {
+                self.failing = true;
+                eprintln!("{e}; the session continues and retries at each field");
+            }
+            Err(_) => {}
+        }
     }
 }
 
@@ -176,6 +198,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         path: options.save.as_deref(),
         persisted: existing.or_else(|| session.save().map(<[u8]>::to_vec)),
         unsaved_reported: false,
+        failing: false,
     };
     // A new Pak file is written at the first change, as a new save file is.
     let mut pak_file = SaveFile {
@@ -185,6 +208,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             .flatten()
             .or_else(|| session.controller_pak().map(|pak| pak.to_vec())),
         unsaved_reported: false,
+        failing: false,
     };
     if let Some(path) = &options.save
         && session.save().is_none()
@@ -382,8 +406,8 @@ pub fn run(options: &Options) -> Result<(), String> {
             CartridgeField::Halted(_) => {}
         }
         let elapsed = session.machine().observe_cpu().time.retired() - before;
-        save.sync(session.save())?;
-        pak_file.sync(session.controller_pak().map(|pak| pak.as_slice()))?;
+        save.sync_field(session.save());
+        pak_file.sync_field(session.controller_pak().map(|pak| pak.as_slice()));
         let batch = session.take_audio();
         if let Some(batch) = &batch {
             if batch.incomplete && !reported.audio_gap {
