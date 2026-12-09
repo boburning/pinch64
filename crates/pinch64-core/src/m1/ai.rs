@@ -37,6 +37,16 @@ struct CartridgeFifo {
     paused: bool,
 }
 
+/// The last computed sample deadline, keyed by every input it depends on.
+/// It is derived state, so it is neither encoded nor compared.
+#[derive(Clone, Copy)]
+struct SampleDeadline {
+    frame: u128,
+    clocks_per_sample: u16,
+    clock_hz: u32,
+    ticks: u128,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Ai {
     dram: u32,
@@ -45,6 +55,7 @@ pub(crate) struct Ai {
     transfer: Option<Transfer>,
     output: Option<AudioBatch>,
     cartridge: Option<CartridgeFifo>,
+    deadline: Option<SampleDeadline>,
 }
 
 impl Ai {
@@ -209,14 +220,22 @@ impl Ai {
         true
     }
 
-    pub(crate) fn advance(&mut self, tick: u64, ram: &[u8], layout: RdramMap) {
-        let Some(dma) = self.transfer.as_mut() else {
-            return;
+    /// Whether `advance` at `tick` would take a sample or finish a buffer.
+    /// Skipping it otherwise is exact.
+    pub(crate) fn due(&mut self, tick: u64) -> bool {
+        let Some(dma) = &self.transfer else {
+            return false;
         };
-        let empty = dma.next_address == dma.end;
-        if !self.enabled && !empty {
-            return;
+        if !self.enabled && dma.next_address != dma.end {
+            return false;
         }
+        let start_tick = dma.start_tick;
+        u128::from(tick - start_tick) >= self.next_sample_ticks()
+    }
+
+    /// Ticks from the transfer's start to its next sampling deadline.
+    fn next_sample_ticks(&mut self) -> u128 {
+        let dma = self.transfer.as_ref().expect("an AI transfer");
         let clocks_per_sample = self.dac_rate + 1;
         let (clock_hz, prior_frames) = self
             .cartridge
@@ -225,10 +244,36 @@ impl Ai {
                 (fifo.clock_hz, fifo.samples_before_active)
             });
         let frame = u128::from(prior_frames) + u128::from(dma.samples_read) + 1;
-        let next = cpu_ticks_at(frame * u128::from(clocks_per_sample), u128::from(clock_hz));
-        if u128::from(tick - dma.start_tick) < next {
+        if let Some(deadline) = self.deadline
+            && deadline.frame == frame
+            && deadline.clocks_per_sample == clocks_per_sample
+            && deadline.clock_hz == clock_hz
+        {
+            return deadline.ticks;
+        }
+        let ticks = cpu_ticks_at(frame * u128::from(clocks_per_sample), u128::from(clock_hz));
+        self.deadline = Some(SampleDeadline {
+            frame,
+            clocks_per_sample,
+            clock_hz,
+            ticks,
+        });
+        ticks
+    }
+
+    pub(crate) fn advance(&mut self, tick: u64, ram: &[u8], layout: RdramMap) {
+        if !self.due(tick) {
             return;
         }
+        let clocks_per_sample = self.dac_rate + 1;
+        let clock_hz = self
+            .cartridge
+            .as_ref()
+            .map_or(NTSC_VIDEO_HZ as u32, |fifo| fifo.clock_hz);
+        let Some(dma) = self.transfer.as_mut() else {
+            return;
+        };
+        let empty = dma.next_address == dma.end;
         if !empty {
             let mut bytes = [0; 4];
             if let Some(range) = layout.range(PhysicalAddress(dma.next_address as u32), bytes.len())
@@ -415,6 +460,7 @@ impl Ai {
             transfer,
             output,
             cartridge: None,
+            deadline: None,
         })
     }
 }

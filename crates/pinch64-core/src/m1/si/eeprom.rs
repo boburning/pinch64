@@ -78,6 +78,11 @@ impl Eeprom {
         true
     }
 
+    /// Whether `advance` at `time` would commit the pending write.
+    pub(super) fn due(&self, time: GuestTime) -> bool {
+        self.pending.as_ref().is_some_and(|write| write.due <= time)
+    }
+
     pub(super) fn advance(&mut self, time: GuestTime) {
         if let Some(write) = self.pending.take_if(|write| write.due <= time) {
             self.bytes[Self::range(write.block)].copy_from_slice(&write.bytes);

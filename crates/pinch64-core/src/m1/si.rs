@@ -594,6 +594,26 @@ impl Si {
         true
     }
 
+    /// Whether `advance` at `time` would change any state. Skipping it
+    /// otherwise is exact.
+    pub(crate) fn due(&self, time: GuestTime) -> bool {
+        if let Joybus::Cartridge(cartridge) = &self.joybus
+            && (cartridge
+                .eeprom
+                .as_ref()
+                .is_some_and(|eeprom| eeprom.due(time))
+                || cartridge
+                    .word_write
+                    .as_ref()
+                    .is_some_and(|write| write.due <= time))
+        {
+            return true;
+        }
+        self.pending
+            .as_ref()
+            .is_some_and(|transfer| transfer.due <= time)
+    }
+
     pub(crate) fn advance(
         &mut self,
         time: GuestTime,
