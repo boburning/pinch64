@@ -20,7 +20,7 @@ This is a navigation summary of the accepted [Implementation Plan v1.5 decision 
 | D10 | Cranelift as first native CPU backend | Approved starting choice | Measure actual execution, reconstruction, compilation, memory and host behavior. |
 | D11 | MLIR to LLVM, with ORC/JITLink if adopted | Conditional experiment | Evaluate selected workloads only after a concrete limitation warrants it. |
 | D12 | Copy-and-patch compilation | Conditional experiment | Investigate a demonstrated compilation-latency or footprint problem. |
-| D13 | SDL3 desktop services, egui initial/developer UI, Kotlin Android shell | Approved starting choices | Host services remain outside the machine; initial UI stays small. |
+| D13 | Qt Quick/QML product frontend with shared Rust services and native presentation | Approved direction; integration unqualified | Qualify the first integrated slice before broad UI work. Retain useful SDL/native services and diagnostics; shared Android QML is preferred subject to its own evidence. [Frontend plan](FRONTEND.md) |
 | D14 | Thin libretro adapter over the same core | Approved | Exercise lifecycle, input/output, serialization and graphics negotiation early. |
 | D15 | Solver-assisted checks for selected transformations | Conditional experiment | Scoped arithmetic/vector proofs; no ordinary-play solver or prerequisite proof framework. |
 | D16 | CPU rendering alongside GPU rendering | Experiment | Adoption requires benefits exceeding duplicated computation. |
@@ -35,6 +35,25 @@ This is a navigation summary of the accepted [Implementation Plan v1.5 decision 
 | D25 | Documented N64 peripherals in the shared guest machine | Approved objective and staged roadmap | Use observed bus/device behavior, explicit media/state and host commit boundaries. Qualify by game mode. Default to shared evidence-based hardware selection within the declared beta scope. |
 | D26 | Player-owned progress, effective content identity and staged product integration | Approved architecture and roadmap | Keep direct open, one save owner and one deterministic machine. Qualify host trust boundaries and integrations in the existing stages. [Product roadmap](PRODUCT_ROADMAP.md) |
 | D27 | Evidence-based automatic player decisions | Approved product principle and staged roadmap | Resolve by owner and scope. Explain effective behavior and protect progress. Reuse D22 and D24–D26, preserve the beta scope, and qualify claims at the affected adapter. [Automation contract](ARCHITECTURE.md#automatic-player-decisions) |
+
+## D13 frontend delivery boundaries
+
+The December 9, 2026 [frontend decision](FRONTEND.md) supersedes the planned
+egui product UI and separate Kotlin product-shell assumption. Existing SDL3
+desktop and Kotlin Android diagnostics remain implemented paths, not evidence
+of a delivered Qt frontend. Keep application/session policy in Rust and use a
+narrow bridge and native presentation adapter. Qt's documented Vulkan adoption
+fits the existing renderer more directly; SDK/bridge, native-interface update
+costs and Android behavior still need qualification.
+
+M4-09 starts with an integrated renderer/session slice and an early packaging
+proof, then completes the player journey. M4-05 owns Android product acceptance;
+prepare its build/storage/lifecycle boundaries early under D23 without a new
+AVD/phone or all-host PC gate. M5-05 owns delivered packages and recovery.
+Slint is the strongest alternative if concrete integration evidence favors it;
+do not maintain parallel complete product frontends. The [qualification](TESTING.md#frontend-integration-qualification)
+and [reconsideration conditions](FRONTEND.md#decision-checkpoint) distinguish the
+accepted direction from an implemented or measured result.
 
 ## D20 delivery boundaries
 

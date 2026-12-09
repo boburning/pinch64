@@ -140,7 +140,7 @@ jobs:
       - name: Run the host cartridge sessions with paraLLEl-RDP
         run: cargo test --locked -p pinch64-host --features rdp -- --nocapture
       - name: Run desktop cartridges with paraLLEl-RDP
-        run: cargo test --locked -p pinch64-desktop --features rdp --test cartridge -- --nocapture
+        run: cargo test --locked -p pinch64-desktop --features rdp --test cartridge --test control -- --nocapture
       - name: Run libretro cartridges with the interim paraLLEl-RDP renderer
         run: cargo test --locked -p pinch64-libretro --features rdp --test cartridge -- --nocapture
       - name: Run headless cartridge fields with paraLLEl-RDP

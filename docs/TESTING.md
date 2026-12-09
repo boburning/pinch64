@@ -812,6 +812,18 @@ renderer memory mode, driver, OS/device, network profile, settings, and proof
 that the purported mode and execution backend ran. Scope headline claims to
 the tested envelope.
 
+### Virtual controllers
+
+Use the desktop's [agent control](../crates/pinch64-desktop/README.md#agent-control)
+for multiplayer and input scenarios that need no physical controller. Its SDL
+virtual pads go through the desktop's own SDL discovery, port assignment,
+mapping and polling. They do not exercise the OS device path, a physical
+USB/Bluetooth pad, hardware latency, another frontend or Android input. Report
+those separately. A `--record` made under control is mapped N64 input: its
+replay checks deterministic guest behavior, not host input handling. An OS-level
+virtual device, such as Linux uinput (planned in #445), covers the device-discovery path and external
+frontends such as RetroArch.
+
 ### Focused regression cases
 
 - Author a redistributable guest that reads all four separate digital/analog
@@ -998,6 +1010,42 @@ claim pending. For numerical budgets use test repeat variability, hardware
 cadence and user-visible consequences. Resolve or narrow an unmet release
 claim through the existing tradeoff workflow. Keep the budget separate from
 the measured result and from any optional feature comparison.
+
+## Frontend integration qualification
+
+M4-09 owns the first [D13 integration slice](FRONTEND.md) before broad desktop
+screen work. Use the real renderer/session or a representative redistributable
+fixture, the intended presentation path and an isolated profile. Record the
+candidate, Qt/modules/Rust bridge/native inputs, host/backend, configuration,
+actual operations and remaining gaps. A fixture result does not claim retail
+compatibility, renderer-backed restore or release qualification.
+
+| Boundary | Evidence required for the evaluated slice |
+| --- | --- |
+| Build and deployment | Reproduce setup and build on the scoped authorized environment. Launch a package outside the development environment with its intended runtime/plugins; no user SDK installation. Inspect dependency boundaries so core/headless/libretro do not acquire Qt. Record component licenses, build inputs and platform-specific gaps under M5-05. |
+| Graphics and ownership | Show renderer-produced output in the intended game view with a UI overlay. Verify device/queue/image requirements, synchronization, lifetime and resource generations. Exercise resize, fullscreen, hide/return and supported surface recreation. Identify CPU readback/upload or sharing actually used; measure transfers, frame timing, memory and UI contention using the existing player protocol. Do not infer zero-copy or efficient presentation from a visible pixel-buffer demo. |
+| Session, input and audio | Exercise Open/Play/Pause/Return and applicable failure/cancellation with explicit operation completion. Verify one application/window/event owner, SDL pumping where retained, keyboard/controller focus across UI/game/modal transitions, input release and healthy output. Reuse M4-02's multiport/device scenarios and M4-04's audio/pacing evidence instead of a second mapper or clock. Protect progress through shutdown and failed transitions. |
+| Access and automation | Check keyboard/controller navigation, visible focus, text scaling, role/name/state/action semantics and an applicable real assistive path on the claimed host. Use stable semantic/test identifiers and observable completion; avoid coordinate, fixed-sleep, incidental copy or tab-count assertions. Reuse Rust service tests and D20 agent operations, plus a small set of real UI journeys. Service/headless success alone does not qualify visible interaction or screen-reader behavior. |
+| Android preparation and acceptance | Investigate the chosen bridge's Android build, native loading, storage grants and lifecycle/model boundaries early. Record unavailable tools or untested behavior explicitly. Optional AVD/device checks may exercise surface/activity recreation, background/resume, input and accessible navigation; identify their actual scope. M4-05 requires the actual Android path before its product claim. Desktop results, cross-builds or mocks do not establish Android rendering or TalkBack support. |
+
+Apply the [current host scope](#current-host-verification-scope). Early desktop
+integration and later player acceptance are separately scoped; missing Android
+or other-host evidence does not block independently qualified PC work. Before
+expanding the Android UI, resolve the bridge/platform limitations relevant to
+that work. Existing diagnostics remain usable while a replacement is qualified.
+
+Use [player measurements](#player-experience-measurement-and-release-budgets)
+and a matched existing host path where applicable; do not invent universal FPS,
+latency, memory or package-size thresholds from toolkit marketing. Classify
+missing capabilities as unverified rather than a passing fallback. Record an
+adopt/narrow/reconsider result under [D13](FRONTEND.md#decision-checkpoint).
+
+Keep most policy/state verification in Rust and UI checks focused on actual
+interaction risk. Qt Quick Test is a candidate for component checks; headless
+component tests do not replace native presentation/lifecycle evidence. Run
+affected integration checks when their contracts or dependencies change, and
+release checks for the declared artifact scope. This plan adds no broad CI
+matrix, paid testing service, screenshot-golden suite or new per-PR report.
 
 ## Automatic behavior qualification
 

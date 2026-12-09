@@ -5,7 +5,7 @@
 //! The core authenticates the image, selects its destination and save board,
 //! and runs the guest's own IPL3. This session asks it for one VI field at a
 //! time, delivers controller input, drains guest PCM and exposes the committed
-//! save bytes, and those of a Controller Pak in port 1, for the adapter to
+//! save bytes, and those of each port's Controller Pak, for the adapter to
 //! persist. With the `rdp` feature a [`Renderer`] renders guest RDP submissions
 //! and scans out each field; without one, a guest that draws through the RDP
 //! stops with the core's explicit unsupported exit.
@@ -19,7 +19,7 @@ use pinch64_core::{
 /// The memory of one Controller Pak.
 pub type ControllerPak = Box<[u8; CONTROLLER_PAK_BYTES]>;
 
-/// An accessory in the Pak slot of port 1's controller.
+/// An accessory in the Pak slot of a controller.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Accessory {
     /// A Controller Pak with these committed contents.
@@ -246,7 +246,7 @@ impl CartridgeSession {
     }
 
     /// Cold-boot the same image again, keeping the committed save bytes, as a console
-    /// reset keeps the cartridge's save, and port 1's accessory: a Controller Pak with
+    /// reset keeps the cartridge's save, and each port's accessory: a Controller Pak with
     /// its contents, or a Rumble Pak with its motor stopped. An attached renderer
     /// stays attached with fresh RDP state and no frame; if that state cannot be
     /// created, the session halts with the error until the next reset.
@@ -285,6 +285,47 @@ impl CartridgeSession {
             .expect("a booted image boots again");
     }
 
+    /// Insert, replace or remove the accessory in the Pak slot of port 2, 3
+    /// or 4 (`port` 1–3, as `Machine::set_extra_controller` numbers them),
+    /// at the boundary between requests, as plugging a Pak into that
+    /// controller would. The slot keeps its accessory while the port is
+    /// empty and across resets; the accessory answers only through a
+    /// connected controller, and reports its insertion on the next status
+    /// request, and again after its controller is plugged in or out, which
+    /// also stops a Rumble Pak's motor. Returns `false`,
+    /// changing nothing, for another port or while a halted session's
+    /// machine stopped inside an unfinished tick.
+    pub fn set_extra_accessory(&mut self, port: usize, accessory: Option<Accessory>) -> bool {
+        let accessory = accessory.map(|accessory| match accessory {
+            Accessory::ControllerPak(pak) => pinch64_core::Accessory::ControllerPak(pak),
+            Accessory::RumblePak => pinch64_core::Accessory::RumblePak,
+        });
+        self.machine.set_extra_pak(port, accessory)
+    }
+
+    /// Committed bytes of the Controller Pak in port 2, 3 or 4 (`port` 1–3),
+    /// for the adapter to store. `None` without one.
+    pub fn extra_controller_pak(&self, port: usize) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        self.machine.extra_controller_pak(port)
+    }
+
+    /// Whether the Rumble Pak in port 2, 3 or 4 (`port` 1–3) runs its motor,
+    /// or `None` without one there. An adapter mirrors it as [`Self::rumble`].
+    pub fn extra_rumble(&self, port: usize) -> Option<bool> {
+        self.machine.extra_rumble_motor(port)
+    }
+
+    /// The accessories of ports 2–4, with their current contents.
+    fn extra_copies(&self) -> [Option<Accessory>; 3] {
+        std::array::from_fn(|index| {
+            let port = index + 1;
+            if let Some(pak) = self.extra_controller_pak(port) {
+                return Some(Accessory::ControllerPak(Box::new(*pak)));
+            }
+            self.extra_rumble(port).map(|_| Accessory::RumblePak)
+        })
+    }
+
     /// The accessory in port 1, with its current contents, for a reset.
     fn pak_copy(&self) -> Option<Accessory> {
         if let Some(pak) = self.controller_pak() {
@@ -299,7 +340,14 @@ impl CartridgeSession {
         accessory: Option<Accessory>,
     ) -> Result<(), CartridgeLoadError> {
         let cartridge = CartridgeImage::from_bytes(self.image.clone()).expect("a loaded image");
+        let extras = self.extra_copies();
         self.machine = Self::start(cartridge, save, self.hardware, accessory)?;
+        // Ports 2–4 keep their accessories, freshly inserted as at power-on.
+        for (port, accessory) in (1..).zip(extras) {
+            if accessory.is_some() {
+                assert!(self.set_extra_accessory(port, accessory));
+            }
+        }
         self.halted = None;
         #[cfg(feature = "rdp")]
         if let Some(renderer) = self.renderer.as_mut() {

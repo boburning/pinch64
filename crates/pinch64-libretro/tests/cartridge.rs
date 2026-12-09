@@ -75,6 +75,37 @@ struct Parts {
     rumble: bool,
     /// Poll all four controller ports and copy the 32-byte reply to SRAM.
     ports: bool,
+    /// Play [`AUDIO_FRAMES`] through AI at [`FIRST_DACRATE`], wait for the
+    /// buffer to finish and a field start, then play them again at
+    /// [`SECOND_DACRATE`].
+    audio: bool,
+}
+
+/// The audio guest's buffer: 64 stereo frames at `PAK_FRAMES`.
+const AUDIO_FRAMES: u32 = 64;
+/// About 31.96 kHz, then about 22.05 kHz (DACRATE + 1 VI clocks per sample
+/// of 48,681,818 Hz).
+const FIRST_DACRATE: u32 = 1522;
+const SECOND_DACRATE: u32 = 2207;
+
+/// Program AI to play the buffer once at `dacrate` and wait until it is done.
+fn play_buffer(dacrate: u32) -> Vec<u32> {
+    let mut code = vec![0x3c08_a450]; // lui t0, AI
+    for (offset, value) in [
+        (0x10, dacrate),
+        (0x14, 15), // AI_BITRATE
+        (0x08, 1),  // AI_CONTROL: DMA enable
+        (0x00, PAK_FRAMES),
+        (0x04, 4 * AUDIO_FRAMES), // AI_LEN starts the buffer
+    ] {
+        code.extend(store(offset, value));
+    }
+    code.extend([
+        0x8d0c_0004, // lw t4, AI_LEN: the bytes left in the buffer
+        0x1580_fffe, // bnez t4, back one
+        0,
+    ]);
+    code
 }
 
 fn build(parts: Parts) -> Vec<u8> {
@@ -169,6 +200,18 @@ fn build(parts: Parts) -> Vec<u8> {
         ]);
         code.extend(pi_wait());
     }
+    if parts.audio {
+        code.extend(play_buffer(FIRST_DACRATE));
+        // Spin past a field start: the core drops a request's PCM after a
+        // rate change within that request (#452), so each rate gets its own.
+        code.extend([
+            0x3c0b_0010, // lui t3, 0x10
+            0x256b_ffff, // addiu t3, t3, -1
+            0x1560_fffe, // bnez t3, back one
+            0,
+        ]);
+        code.extend(play_buffer(SECOND_DACRATE));
+    }
     code.extend([0x1000_ffff, 0]); // idle
     assert!(0x400 + 4 * code.len() as u32 <= BUFFER);
     code.resize(((RDP_LIST - 0x400) / 4) as usize, 0);
@@ -208,6 +251,10 @@ fn build(parts: Parts) -> Vec<u8> {
                 .map(|word| u32::from_be_bytes(*word)),
         );
         code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
+    }
+    if parts.audio {
+        code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
+        code.extend((0..AUDIO_FRAMES).map(|n| 0x1000_0000 | n << 8));
     }
     let mut rom = COMPAT_IPL3.to_vec();
     rom[0x10..0x14].copy_from_slice(&(4 * code.len() as u32).to_be_bytes());
@@ -293,6 +340,7 @@ fn counter() -> Vec<u8> {
         pak: false,
         rumble: false,
         ports: false,
+        audio: false,
     })
 }
 
@@ -322,7 +370,24 @@ unsafe extern "C" {
     fn retro_unserialize(data: *const c_void, size: usize) -> bool;
     fn retro_get_memory_data(id: c_uint) -> *mut c_void;
     fn retro_get_memory_size(id: c_uint) -> usize;
+    fn retro_get_system_av_info(info: *mut AvInfo);
 }
+
+/// `struct retro_system_av_info` from libretro.h.
+#[repr(C)]
+#[derive(Default)]
+struct AvInfo {
+    base_width: c_uint,
+    base_height: c_uint,
+    max_width: c_uint,
+    max_height: c_uint,
+    aspect_ratio: f32,
+    fps: f64,
+    sample_rate: f64,
+}
+
+/// The sample rate of every `SET_SYSTEM_AV_INFO` the core sent.
+static ANNOUNCED_RATES: Mutex<Vec<f64>> = Mutex::new(Vec::new());
 
 /// `struct retro_game_info` from libretro.h.
 #[repr(C)]
@@ -524,10 +589,13 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             }
             true
         }
-        _ => matches!(
-            command,
-            ENVIRONMENT_SET_PIXEL_FORMAT | ENVIRONMENT_SET_SYSTEM_AV_INFO
-        ),
+        ENVIRONMENT_SET_SYSTEM_AV_INFO => {
+            // SAFETY: the core passes a valid `retro_system_av_info`.
+            let rate = unsafe { (*data.cast::<AvInfo>()).sample_rate };
+            ANNOUNCED_RATES.lock().unwrap().push(rate);
+            true
+        }
+        _ => command == ENVIRONMENT_SET_PIXEL_FORMAT,
     }
 }
 
@@ -542,7 +610,16 @@ unsafe extern "C" fn video(data: *const c_void, width: c_uint, height: c_uint, p
     FRAMES.lock().unwrap().push((width, height, black, centre));
 }
 
-unsafe extern "C" fn audio(_data: *const i16, frames: usize) -> usize {
+/// Every stereo frame the core passed, in order.
+static AUDIO: Mutex<Vec<[i16; 2]>> = Mutex::new(Vec::new());
+
+unsafe extern "C" fn audio(data: *const i16, frames: usize) -> usize {
+    // SAFETY: the core passes `frames` interleaved stereo pairs, alive for the call.
+    let pcm = unsafe { std::slice::from_raw_parts(data, frames * 2) };
+    AUDIO
+        .lock()
+        .unwrap()
+        .extend(pcm.as_chunks::<2>().0.iter().copied());
     frames
 }
 
@@ -590,6 +667,8 @@ impl Core {
         *HELD.lock().unwrap() = [0; 4];
         configure();
         FRAMES.lock().unwrap().clear();
+        AUDIO.lock().unwrap().clear();
+        ANNOUNCED_RATES.lock().unwrap().clear();
         RUMBLE.lock().unwrap().clear();
         DECLARED.lock().unwrap().clear();
         PORT_TYPES.lock().unwrap().clear();
@@ -747,6 +826,7 @@ fn an_image_without_a_save_board_still_keeps_the_controller_pak() {
         pak: false,
         rumble: false,
         ports: false,
+        audio: false,
     }))
     .unwrap();
     assert_eq!(core.save_ram().len(), SAVE_MEMORY_BYTES);
@@ -763,6 +843,7 @@ fn pak_counter() -> Vec<u8> {
         pak: true,
         rumble: false,
         ports: false,
+        audio: false,
     })
 }
 
@@ -810,6 +891,7 @@ fn declaring(code: u8) -> Vec<u8> {
         pak: false,
         rumble: false,
         ports: false,
+        audio: false,
     });
     image[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', code << 4]);
     image
@@ -882,6 +964,7 @@ fn filling_counter() -> Vec<u8> {
         pak: false,
         rumble: false,
         ports: false,
+        audio: false,
     })
 }
 
@@ -974,6 +1057,7 @@ fn rumbler() -> Vec<u8> {
         pak: false,
         rumble: true,
         ports: false,
+        audio: false,
     })
 }
 
@@ -1081,6 +1165,7 @@ fn a_halted_guest_does_not_keep_controller_1_vibrating() {
             pak: false,
             rumble: true,
             ports: false,
+            audio: false,
         }),
     );
     core.0.run(2 * RUNS);
@@ -1099,6 +1184,7 @@ fn port_poller() -> Vec<u8> {
         pak: false,
         rumble: false,
         ports: true,
+        audio: false,
     })
 }
 
@@ -1198,4 +1284,37 @@ fn every_port_has_a_controller_until_the_frontend_says_otherwise() {
     }
     // This poll ran after the reset.
     assert_eq!((reply[4], reply[28]), (0x80, 0x10));
+}
+
+#[test]
+fn cartridge_audio_reaches_the_frontend_at_one_fixed_rate() {
+    let rom = build(Parts {
+        count: false,
+        fill: false,
+        pak: false,
+        rumble: false,
+        ports: false,
+        audio: true,
+    });
+    let core = Core::load(&rom).unwrap();
+    let mut info = AvInfo::default();
+    // SAFETY: content is loaded; `info` is writable.
+    unsafe { retro_get_system_av_info(&mut info) };
+    assert_eq!(info.sample_rate, 48_000.0);
+    core.run(RUNS);
+    // The guest played at two rates, but the frontend was never asked to
+    // change its audio rate.
+    assert_eq!(*ANNOUNCED_RATES.lock().unwrap(), Vec::<f64>::new());
+    let pcm = AUDIO.lock().unwrap().clone();
+    // 64 frames at 48,681,818 / 1523 Hz, then 64 at 48,681,818 / 2208 Hz,
+    // each scaled to 48 kHz: 96.1 + 139.3 output frames.
+    let expected = 64.0 * 48_000.0 * (1523.0 + 2208.0) / 48_681_818.0;
+    assert!(
+        (pcm.len() as f64 - expected).abs() <= 2.0,
+        "{} frames, expected about {expected}",
+        pcm.len()
+    );
+    // The left channel holds 0x1000 throughout, across the rate change; only
+    // the first frames rise from the resampler's initial silence.
+    assert!(pcm[8..].iter().all(|frame| frame[0] == 0x1000), "{pcm:?}");
 }

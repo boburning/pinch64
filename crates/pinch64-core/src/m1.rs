@@ -8,9 +8,9 @@ mod vi;
 pub(crate) use ai::Ai;
 pub use ai::AudioBatch;
 pub use codec::SnapshotError;
-pub use si::CONTROLLER_PAK_BYTES;
 pub use si::ControllerState;
 pub(crate) use si::Si;
+pub use si::{Accessory, CONTROLLER_PAK_BYTES};
 pub use vi::{VideoError, VideoFrame};
 
 use crate::{GuestTime, Machine, RunReport, RunRequest, ri::RdramMap};
@@ -125,11 +125,7 @@ impl Machine {
     /// tick whose host-rendered RDP submission has not finished: host input is
     /// accepted only at finished tick boundaries.
     pub fn set_controller(&mut self, state: ControllerState) -> bool {
-        if self
-            .dp
-            .as_ref()
-            .is_some_and(crate::dp::Dpc::tick_unfinished)
-        {
+        if self.input_closed() {
             return false;
         }
         let si = self
@@ -155,16 +151,51 @@ impl Machine {
     /// configured frame, or a configuring SI write still in flight, sends that
     /// port a command a controller does not accept.
     pub fn set_extra_controller(&mut self, port: usize, input: Option<ControllerState>) -> bool {
-        if self
-            .dp
-            .as_ref()
-            .is_some_and(crate::dp::Dpc::tick_unfinished)
-        {
+        if self.input_closed() {
             return false;
         }
         self.cartridge_si
             .as_mut()
             .is_some_and(|si| si.set_extra_controller(port, input))
+    }
+
+    /// Insert, replace or remove the accessory in the Pak slot of port 2, 3
+    /// or 4, numbered as in [`Self::set_extra_controller`]. The slot keeps
+    /// its accessory while the port is empty; the accessory answers only
+    /// through a connected controller. An inserted accessory, a Controller
+    /// Pak with these contents or a Rumble Pak with its motor stopped,
+    /// reports its insertion on the next status request that controller
+    /// answers, and again after the port's controller is connected or
+    /// disconnected, which also stops a Rumble Pak's motor. Returns `false`, changing nothing, for another port, without
+    /// cartridge SI, or inside an unfinished tick.
+    pub fn set_extra_pak(&mut self, port: usize, accessory: Option<Accessory>) -> bool {
+        if self.input_closed() {
+            return false;
+        }
+        self.cartridge_si
+            .as_mut()
+            .is_some_and(|si| si.set_extra_pak(port, accessory))
+    }
+
+    /// Committed contents of the Controller Pak in port 2, 3 or 4 (`port`
+    /// 1–3), or `None` without one.
+    pub fn extra_controller_pak(&self, port: usize) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        self.cartridge_si
+            .as_ref()?
+            .extra_controller_pak_contents(port)
+    }
+
+    /// Whether the Rumble Pak in port 2, 3 or 4 (`port` 1–3) runs its motor,
+    /// or `None` without a Rumble Pak there.
+    pub fn extra_rumble_motor(&self, port: usize) -> Option<bool> {
+        self.cartridge_si.as_ref()?.extra_rumble_motor(port)
+    }
+
+    /// Host input is accepted only at finished tick boundaries.
+    fn input_closed(&self) -> bool {
+        self.dp
+            .as_ref()
+            .is_some_and(crate::dp::Dpc::tick_unfinished)
     }
 
     /// Pre-instruction time of the latest controller read request, suitable for replay.
