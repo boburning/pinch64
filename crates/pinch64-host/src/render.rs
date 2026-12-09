@@ -15,7 +15,8 @@
 //! since the previous update. After a submission it reads back only the images its commands can
 //! write ([`WriteTargets`]), and debug builds check that nothing else changed.
 //! Each completion returns TMEM to the machine, which also records the register
-//! state; no renderer is rebuilt from that record after a restore yet.
+//! state. After a restore the renderer is rebuilt from that record
+//! ([`Renderer::restore`]).
 
 use std::ops::Range;
 
@@ -135,6 +136,46 @@ impl Renderer {
         self.synced = false;
         self.targets = WriteTargets::default();
         self.rdp = Rdp::new(self.rdram_bytes()).map_err(RenderError::Renderer)?;
+        Ok(())
+    }
+
+    /// Replace the RDP state with one rebuilt from the machine's record, for a
+    /// restore of the machine it serves, and forget the frame.
+    ///
+    /// A fresh renderer receives TMEM through one 16-bit Load Block of 2048
+    /// texels with `dxt` 0, which copies RDRAM to TMEM unchanged, from its own
+    /// RDRAM before the next sync replaces that with the machine's. Then the
+    /// recorded state commands replay in order; they overwrite the texture
+    /// image, tile 0 and its size that the upload used, or put back the
+    /// power-on zeros where the guest never set them. Debug builds compare
+    /// the rebuilt TMEM with the record.
+    pub(crate) fn restore(&mut self, machine: &Machine) -> Result<(), RenderError> {
+        let state = machine
+            .rdp_state()
+            .expect("session snapshots are never taken while a submission is pending");
+        self.reset()?;
+        self.rdp
+            .rdram()
+            .map_err(RenderError::Renderer)?
+            .write(0, &state.tmem[..])
+            .expect("TMEM fits in RDRAM");
+        let upload: [[u32; 2]; 6] = [
+            [0x3d10_0000, 0],           // Set Texture Image: RGBA 16-bit, width 1, at 0
+            [0x3510_0000, 0],           // Set Tile 0: RGBA 16-bit at TMEM 0
+            [0x3300_0000, 0x007f_f000], // Load Block tile 0: texels 0..=2047, dxt 0
+            [0x3d00_0000, 0],           // power-on texture image
+            [0x3500_0000, 0],           // power-on tile 0
+            [0x3200_0000, 0],           // power-on tile 0 size
+        ];
+        for command in upload.iter().chain(&state.commands) {
+            self.targets.observe(command);
+            self.rdp.command(command).map_err(RenderError::Command)?;
+        }
+        #[cfg(debug_assertions)]
+        assert!(
+            self.rdp.tmem().map_err(RenderError::Renderer)?[..] == state.tmem[..],
+            "the rebuilt renderer does not hold the machine's TMEM"
+        );
         Ok(())
     }
 

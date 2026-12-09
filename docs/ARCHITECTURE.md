@@ -1995,9 +1995,9 @@ and `complete_rdp_with_hidden` leave the TMEM record unchanged. Both are in
 snapshots and the fingerprint, and `Machine::rdp_state` returns them in
 replay order. It returns nothing while a submission awaits the host, because
 the record then holds that submission's state commands but TMEM from before
-it. Restoring a snapshot still restores no renderer, and until a
-host rebuilds one from that record, a session that adopts `RdpOutput::Host`
-must report any restore as unsupported. Texture reads at their modeled time
+it. Restoring a machine snapshot restores no renderer: a host that adopts
+`RdpOutput::Host` rebuilds its renderer from that record after each restore,
+and must not snapshot while a submission is pending. Texture reads at their modeled time
 beyond what the mirror provides are not connected yet. See [RDP interface rev.
 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
@@ -2564,9 +2564,23 @@ commands can write. These are the bound color image and depth image, from the
 pixel holding their start address down to the scissor's lower bound, wrapping
 at the RDRAM size, as paraLLEl-RDP writes back a render pass. Debug builds
 compare all of RDRAM and hidden RDRAM to check that bound, and that each update
-leaves the renderer holding exactly the machine's contents. Snapshots hold hidden RDRAM and the
-RDP state record with TMEM, but no host rebuilds a renderer from them yet, so a
-session with a renderer offers none. Without a renderer, a guest submission that reaches RDRAM
+leaves the renderer holding exactly the machine's contents.
+
+A session with a renderer offers snapshots, except while a submission awaits
+the renderer, which only a render error leaves. A snapshot restores only into
+a session with the same renderer choice (`RestoreError::OtherRenderer`). On
+restore the session replaces the renderer's RDP state with a fresh instance
+and forgets its frame. It writes the recorded TMEM into the renderer's own
+RDRAM and loads it with one 16-bit Load Block of 2048 texels and `dxt` 0,
+which copies RDRAM to TMEM unchanged. Then it puts the texture image, tile 0
+and tile 0's size that the upload used back to zero and replays the recorded
+state commands in order. The next submission or field then sends all of
+RDRAM and hidden RDRAM. Debug builds compare the rebuilt TMEM with the
+record. A rebuild that fails halts the session with the render error. One
+case can still differ from an uninterrupted session: a load that
+paraLLEl-RDP treats as a no-op keeps its tile's old size there, while the
+record and so the rebuilt renderer take the load's coordinates, as
+angrylion-rdp-plus does. Without a renderer, a guest submission that reaches RDRAM
 halts with the core's unsupported-access exit. `cargo test -p pinch64-host
 --test cartridge`, plus `--features rdp` on a Vulkan device, runs authored
 guests booted through libdragon's compatibility IPL3.

@@ -830,7 +830,7 @@ mod rendered {
         let mut session = Guest::default().video().fill_red().idle().boot();
         assert!(session.attach_renderer(Renderer::new().unwrap()));
         assert!(!session.attach_renderer(Renderer::new().unwrap()));
-        assert!(session.snapshot().is_none());
+        assert!(session.snapshot().is_some());
         assert!(session.frame().is_none());
         assert_eq!(
             session.run_field(ControllerState::default()),
@@ -1081,16 +1081,121 @@ mod rendered {
     }
 
     #[test]
-    fn a_renderer_session_has_no_states() {
-        let guest = Guest::default().video().idle();
-        let snapshot = guest.boot().snapshot().unwrap();
+    fn a_state_restores_only_with_the_same_renderer_choice() {
+        let guest = Guest::default().video().fill_red().idle();
+        let plain = guest.boot().snapshot().unwrap();
         let mut session = guest.boot();
         assert!(session.attach_renderer(Renderer::new().unwrap()));
-        assert!(session.snapshot().is_none());
+        let rendered = session.snapshot().unwrap();
+        assert_eq!(session.restore(&plain), Err(RestoreError::OtherRenderer));
         assert_eq!(
-            session.restore(&snapshot),
-            Err(RestoreError::RendererAttached)
+            guest.boot().restore(&rendered),
+            Err(RestoreError::OtherRenderer)
         );
+        assert_eq!(session.restore(&rendered), Ok(()));
+    }
+
+    /// A state taken between two submissions restores into another session
+    /// with a fresh renderer, which then draws the second submission exactly
+    /// as the uninterrupted session does. The second submission is only a
+    /// COPY-mode texture rectangle: it relies on the first one's color image,
+    /// scissor, other modes, tile and the texel its Load Tile put in TMEM.
+    /// Command fields follow N64brew "Reality Display Processor/Commands"
+    /// rev. 5947, as in `each_submission_reads_what_the_cpu_wrote_since_the_last`.
+    #[test]
+    fn a_restored_renderer_draws_with_the_state_and_tmem_of_the_snapshot() {
+        const TEX: u32 = 0x0020_0000;
+        const LIST_2: u32 = RDP_LIST + 0x60;
+        const LINE: u32 = 10;
+        let first = vec![
+            0x3f10_027f, // SET_COLOR_IMAGE RGBA 16-bit, width 640
+            FB,
+            0x2d00_0000, // SET_SCISSOR (0, 0) to (639.0, 240.0)
+            0x009f_c3c0,
+            0x2f20_0000, // SET_OTHER_MODES, COPY cycle
+            0,
+            0x3d10_0001, // SET_TEXTURE_IMAGE RGBA 16-bit, width 2
+            TEX,
+            0x3510_0200, // SET_TILE RGBA 16-bit, line 1, TMEM 0, tile 0
+            0,
+            0x3400_0000, // LOAD_TILE tile 0, (0, 0) to (1, 0)
+            0x0000_4000,
+            0x2900_0000, // SYNC_FULL
+            0,
+        ];
+        let second = vec![
+            0x2400_0000 | (LINE * 4 + 4), // TEXTURE_RECTANGLE to (0, LINE + 1)
+            LINE * 4,                     // tile 0 from (0, LINE)
+            0,                            // s = t = 0
+            0x1000_0400,                  // dsdx 4.0 (COPY), dtdy 1.0
+            0x2900_0000,                  // SYNC_FULL
+            0,
+        ];
+        let submit = |code: &mut Vec<u32>, list: u32, words: usize| {
+            code.push(0x3c08_a410); // lui t0, DPC
+            code.extend(store(0x00, list));
+            code.extend(store(0x04, list + 4 * words as u32));
+        };
+        let mut guest = Guest::default().video();
+        guest.code.push(0x3c08_a020); // lui t0, uncached TEX
+        guest.code.extend(store(0, 0xf801_f801));
+        submit(&mut guest.code, RDP_LIST, first.len());
+        guest.code.extend([
+            0x3c0a_000f, // t2 = 1,000,000: about 2.5 fields of delay
+            0x354a_4240,
+            0x254a_ffff, // loop: addiu t2, t2, -1
+            0x1540_fffe, // bne t2, zero, loop
+            0,
+        ]);
+        submit(&mut guest.code, LIST_2, second.len());
+        guest.data.push((RDP_LIST, first));
+        guest.data.push((LIST_2, second));
+        let guest = guest.idle();
+
+        let pixel = |session: &CartridgeSession| {
+            session
+                .machine()
+                .observe_bytes(PhysicalAddress(FB + 2 * 640 * LINE), 2)
+                .map(<[u8]>::to_vec)
+        };
+        let field = |session: &mut CartridgeSession| {
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::Field
+            );
+        };
+        let mut session = guest.boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        let mut fields = 0;
+        while session.machine().rdp_state().unwrap().commands.is_empty() {
+            field(&mut session);
+            fields += 1;
+            assert!(fields < 4, "the first submission ran");
+        }
+        assert_eq!(pixel(&session), Some(vec![0, 0]), "before the second");
+        let snapshot = session.snapshot().unwrap();
+        let mut after = 0;
+        while pixel(&session) == Some(vec![0, 0]) {
+            field(&mut session);
+            after += 1;
+            assert!(after < 6, "the second submission ran");
+        }
+        assert_eq!(pixel(&session), Some(vec![0xf8, 0x01]), "the loaded texel");
+        let frame = session.frame().unwrap().pixel(0, LINE);
+
+        let mut restored = guest.boot();
+        assert!(restored.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(restored.restore(&snapshot), Ok(()));
+        assert!(restored.frame().is_none(), "the frame waits for a field");
+        for _ in 0..after {
+            field(&mut restored);
+        }
+        assert_eq!(pixel(&restored), Some(vec![0xf8, 0x01]));
+        assert_eq!(
+            restored.machine().state_digest(),
+            session.machine().state_digest()
+        );
+        assert_eq!(restored.frame().unwrap().pixel(0, LINE), frame);
     }
 
     #[test]
