@@ -545,8 +545,18 @@ impl Pi {
                         .is_some_and(|end| self.cart + length.next_multiple_of(2) <= end),
                     _ => unreachable!("PI transfer retains its selected save device"),
                 };
-                let aligned_save = self.dram.is_multiple_of(8) && length.is_multiple_of(2);
-                if (!matches!(kind, DmaKind::RomToRdram | DmaKind::OpenBusToRdram) && !aligned_save)
+                // The PI's RDRAM buffer handling does not depend on the
+                // domain (pinned ares `PI::dmaWrite`), so an SRAM read to
+                // unaligned RDRAM drops the same trailing bytes as a ROM
+                // read. No hardware capture covers this for SRAM. Other
+                // save and open-bus write transfers stay limited to even
+                // lengths and eight-byte-aligned RDRAM.
+                let qualified_shape = match kind {
+                    DmaKind::RomToRdram | DmaKind::OpenBusToRdram => true,
+                    DmaKind::SramToRdram => length.is_multiple_of(2),
+                    _ => self.dram.is_multiple_of(8) && length.is_multiple_of(2),
+                };
+                if !qualified_shape
                     || !layout.covers(self.dram, buffer.destination_end(self.dram, length))
                     || !valid_cartridge_range
                 {
