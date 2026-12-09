@@ -71,6 +71,21 @@ measured memory/I/O and verified guest visibility. [RomPatcher.js](https://githu
 [RT64 packs](https://github.com/rt64/rt64/blob/d9817c68ffd7328cd0af383af124971489366e18/TEXTURE-PACKS.md) ·
 [RetroAchievements hardcore rules](https://github.com/RetroAchievements/docs/blob/b327e9e241b6e469a433f6fd54805842005eb430/docs/general/hardcore-compliance-requirements.md)
 
+## Achievement-service eligibility
+
+The December 9, 2026 review distinguishes integration capability from service
+support. [Libretro memory monitoring](https://docs.libretro.com/guides/memorymonitoring/)
+is not by itself RetroAchievements core approval. The current
+[hardcore requirements](https://docs.retroachievements.org/general/hardcore-compliance-requirements.html)
+include a six-month interval from a new emulator or fork's first public release
+before eligibility for approval. Confirm the applicable core/frontend treatment
+and current policy before making a Pinch64 support claim. The current
+[recomp/decomp policy](https://github.com/RetroAchievements/docs/blob/main/docs/general/recomps-and-decomps.md)
+allows existing sets in casual mode with a distinct client identity; native
+exports under M6-02 cannot inherit an emulator hardcore claim. Keep these as
+future integration constraints. They create no beta dependency or standalone
+achievement implementation commitment.
+
 ## Presentation and access
 
 | Evidence | Design consequence |

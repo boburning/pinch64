@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod cartridge;
+mod control;
 mod gamepad;
 mod input;
 
@@ -86,8 +87,8 @@ struct Options {
     /// Write the controller input used, per field, as a script on exit.
     #[arg(long, value_name = "SCRIPT")]
     record: Option<PathBuf>,
-    /// Write the guest PCM handed to SDL, as interleaved signed 16-bit
-    /// little-endian stereo, before SDL converts it for the device.
+    /// Write the guest PCM, as interleaved signed 16-bit little-endian
+    /// stereo, before host resampling.
     #[arg(long, value_name = "FILE")]
     audio_dump: Option<PathBuf>,
     /// Write one line per field: the canonical state digest, the field's new
@@ -98,6 +99,17 @@ struct Options {
     /// It is an error if the run ends without reaching that boundary.
     #[arg(long, value_name = "FIELD", requires = "state")]
     save_state_at: Option<u64>,
+    /// Let an agent drive the cartridge session with virtual gamepads: listen
+    /// on a loopback port and write its address and token to FILE, which must
+    /// not exist. The session starts paused and runs fields only when the
+    /// client steps it (see the README's Agent control section).
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "cartridge",
+        conflicts_with = "input"
+    )]
+    control: Option<PathBuf>,
     /// Restore this state file before the first field.
     #[arg(long, value_name = "FILE")]
     restore: Option<PathBuf>,
@@ -288,6 +300,8 @@ fn run(options: &Options) -> Result<(), String> {
                 eprintln!("guest audio capture was incomplete: delivering what was captured");
             }
             sound.play(audio.as_ref(), batch)?;
+        } else {
+            sound.guest_silent();
         }
         // The field's new scanout, for the trace; the window keeps showing
         // the last one when there is none.
@@ -526,6 +540,7 @@ struct Reported {
 /// symlinked path keeps its link: the file it names is replaced.
 fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    #[cfg(unix)]
     let shown = path;
     let resolved;
     let path = if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -583,31 +598,140 @@ fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Host audio output. Opened when the guest first produces PCM, at the guest's
-/// own rate rounded to whole hertz; SDL converts to the device format.
-#[derive(Default)]
+/// Host audio output. Opened when the guest first produces PCM, at
+/// [`host::OUTPUT_RATE`]; guest PCM at any guest rate is resampled to it, so a
+/// guest rate change continues the same stream without a gap. The conversion
+/// ratio is steered by the measured queue (at most 0.5%) to hold about
+/// [`Sound::TARGET_QUEUE`] of output, which absorbs drift between guest-time
+/// pacing and the device clock without accumulating latency.
 struct Sound {
-    /// The output stream for the guest rate, or `None` at that rate if the
-    /// host could not open one.
-    stream: Option<(Option<AudioStreamOwner>, (u32, u16))>,
+    /// The output stream, or `None` inside if the host could not open one.
+    stream: Option<Option<AudioStreamOwner>>,
     dump: Option<std::io::BufWriter<std::fs::File>>,
     reported: bool,
+    resampler: host::Resampler,
+    steering: host::QueueSteering,
+    /// Reused resampler output.
+    output: Vec<[i16; 2]>,
+    /// Whether output has been queued since the stream opened, was cleared or
+    /// the guest went silent, so a queue below [`Sound::DRY_QUEUE`] afterwards
+    /// is an underrun.
+    started: bool,
+    stats: SoundStats,
+}
+
+/// How [`Sound::play`] treats one batch, from the measured queue alone.
+#[derive(Debug, PartialEq)]
+struct QueuePlan {
+    /// The queue ran dry although output had started: an underrun.
+    underrun: bool,
+    /// Silence to queue first, so a start or restart begins at the target.
+    silence: u32,
+    /// The resampling ratio.
+    ratio: f64,
+    /// Frames the queue can still take, or `None` when it cannot be measured.
+    room: Option<usize>,
+}
+
+impl QueuePlan {
+    /// `queued` is the SDL queue in output frames, `None` if the query
+    /// failed: an unmeasurable queue is neither steered, bounded nor counted.
+    /// `started` says output has been queued since the stream opened, was
+    /// cleared or the guest went silent.
+    fn new(queued: Option<u32>, started: bool, steering: host::QueueSteering) -> Self {
+        let Some(queued) = queued else {
+            return Self {
+                underrun: false,
+                silence: 0,
+                ratio: 1.0,
+                room: None,
+            };
+        };
+        // SDL keeps a few resampler padding frames queued when the device
+        // rate is not 48 kHz, so a starved stream never reads exactly empty.
+        let dry = queued < Sound::DRY_QUEUE;
+        Self {
+            underrun: started && dry,
+            // Starting, or restarting after the queue ran dry, begins with
+            // silence up to the target, so steering need not refill it slowly.
+            silence: if !started || dry {
+                steering.target_frames.saturating_sub(queued)
+            } else {
+                0
+            },
+            ratio: steering.ratio(queued),
+            room: Some(Sound::MAX_QUEUE.saturating_sub(queued) as usize),
+        }
+    }
+}
+
+/// Host output health over the run, reported on exit when not clean.
+#[derive(Default)]
+struct SoundStats {
+    /// Fields at which the queue had run dry although the guest had produced
+    /// PCM in the previous field.
+    underruns: u64,
+    /// Output frames discarded because the queue was already at its bound.
+    dropped_frames: u64,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self {
+            stream: None,
+            dump: None,
+            reported: false,
+            resampler: host::Resampler::new(host::OUTPUT_RATE),
+            steering: host::QueueSteering {
+                target_frames: Self::TARGET_QUEUE,
+                max_deviation: host::QueueSteering::DEFAULT_MAX_DEVIATION,
+            },
+            output: Vec::new(),
+            started: false,
+            stats: SoundStats::default(),
+        }
+    }
 }
 
 impl Sound {
+    /// Queue depth to hold, in output frames: 50 ms, three NTSC fields.
+    const TARGET_QUEUE: u32 = host::OUTPUT_RATE / 20;
+    /// Bound on queued output, in output frames: 250 ms. A host running
+    /// ahead of the device (such as `--no-pacing`) drops new output here
+    /// instead of growing the queue and its latency without limit.
+    const MAX_QUEUE: u32 = host::OUTPUT_RATE / 4;
+    /// A queue below this many frames has run dry: SDL's resampler holds up
+    /// to 7 padding frames that never play until the stream is flushed.
+    const DRY_QUEUE: u32 = 16;
+
+    /// The guest produced no PCM this field. A queue that drains during a
+    /// guest gap is a producer stall, not a host underrun, so the next output
+    /// starts afresh instead of being counted.
+    fn guest_silent(&mut self) {
+        self.started = false;
+        // The last input frames still in the resampler's window belong to
+        // the audio before the gap; they must not play after its silence.
+        self.resampler.reset();
+    }
+
     fn play(&mut self, audio: Option<&AudioSubsystem>, batch: &AudioBatch) -> Result<(), String> {
         if batch.samples.is_empty() {
+            self.guest_silent();
             return Ok(());
         }
-        let rate = (batch.clock_hz, batch.clocks_per_sample);
-        if self
-            .stream
-            .as_ref()
-            .is_none_or(|(_, current)| *current != rate)
-        {
-            let hz = (f64::from(rate.0) / f64::from(rate.1)).round() as i32;
+        if let Some(dump) = &mut self.dump {
+            let bytes: Vec<u8> = batch
+                .samples
+                .as_flattened()
+                .iter()
+                .flat_map(|s| s.to_le_bytes())
+                .collect();
+            dump.write_all(&bytes)
+                .map_err(|e| format!("cannot write the audio dump: {e}"))?;
+        }
+        if self.stream.is_none() {
             let spec = AudioSpec {
-                freq: Some(hz),
+                freq: Some(host::OUTPUT_RATE as i32),
                 channels: Some(2),
                 format: Some(AudioFormat::s16_sys()),
             };
@@ -628,30 +752,51 @@ impl Sound {
                     }
                 })
                 .ok();
-            self.stream = Some((stream, rate));
+            self.stream = Some(stream);
         }
-        let pcm = batch.samples.as_flattened();
-        if let Some(dump) = &mut self.dump {
-            let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
-            dump.write_all(&bytes)
-                .map_err(|e| format!("cannot write the audio dump: {e}"))?;
+        let Some(Some(stream)) = &self.stream else {
+            return Ok(());
+        };
+        let queued = stream
+            .queued_bytes()
+            .ok()
+            .map(|bytes| u32::try_from(bytes / 4).unwrap_or(0));
+        let plan = QueuePlan::new(queued, self.started, self.steering);
+        if plan.underrun {
+            self.stats.underruns += 1;
+        }
+        self.output.clear();
+        self.output.resize(plan.silence as usize, [0, 0]);
+        self.resampler.process(batch, plan.ratio, &mut self.output);
+        if let Some(room) = plan.room
+            && self.output.len() > room
+        {
+            self.stats.dropped_frames += (self.output.len() - room) as u64;
+            self.output.truncate(room);
+        }
+        if self.output.is_empty() {
+            return Ok(());
         }
         // Like a device that does not open, a failed write costs only sound; the
         // requested audio dump above stays a hard error.
-        if let Some((Some(stream), _)) = &self.stream
-            && let Err(e) = stream.put_data_i16(pcm)
-            && !std::mem::replace(&mut self.reported, true)
-        {
-            eprintln!("audio output failed ({e}); continuing without sound");
+        match stream.put_data_i16(self.output.as_flattened()) {
+            Ok(()) => self.started = true,
+            Err(e) => {
+                if !std::mem::replace(&mut self.reported, true) {
+                    eprintln!("audio output failed ({e}); continuing without sound");
+                }
+            }
         }
         Ok(())
     }
 
     /// Drop queued output, so a reset or restore does not play the old timeline.
     fn clear(&mut self) {
-        if let Some((Some(stream), _)) = &self.stream {
+        if let Some(Some(stream)) = &self.stream {
             let _ = stream.clear();
         }
+        self.resampler.reset();
+        self.started = false;
     }
 
     /// Finish the dump, and with `play_out` let queued output play for at
@@ -661,10 +806,19 @@ impl Sound {
             dump.flush()
                 .map_err(|e| format!("cannot write the audio dump: {e}"))?;
         }
+        let SoundStats {
+            underruns,
+            dropped_frames,
+        } = self.stats;
+        if underruns > 0 || dropped_frames > 0 {
+            eprintln!(
+                "audio output: {underruns} underruns, {dropped_frames} frames dropped at the queue bound"
+            );
+        }
         if !play_out {
             return Ok(());
         }
-        let Some((Some(stream), _)) = &self.stream else {
+        let Some(Some(stream)) = &self.stream else {
             return Ok(());
         };
         let _ = stream.flush();
@@ -707,5 +861,84 @@ impl Pacer {
         } else if self.next > now {
             thread::sleep(self.next - now);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn steering() -> host::QueueSteering {
+        Sound::default().steering
+    }
+
+    #[test]
+    fn a_first_batch_starts_at_the_target_without_an_underrun() {
+        let plan = QueuePlan::new(Some(0), false, steering());
+        assert!(!plan.underrun);
+        assert_eq!(plan.silence, Sound::TARGET_QUEUE);
+        assert_eq!(plan.room, Some(Sound::MAX_QUEUE as usize));
+    }
+
+    #[test]
+    fn a_dry_queue_after_output_is_an_underrun_and_refills() {
+        // Seven padding frames are what SDL keeps off 48 kHz devices.
+        let plan = QueuePlan::new(Some(7), true, steering());
+        assert!(plan.underrun);
+        assert_eq!(plan.silence, Sound::TARGET_QUEUE - 7);
+        assert!(plan.ratio > 1.0);
+    }
+
+    #[test]
+    fn a_healthy_queue_gets_no_silence_and_is_bounded() {
+        let plan = QueuePlan::new(Some(Sound::TARGET_QUEUE), true, steering());
+        assert_eq!(
+            plan,
+            QueuePlan {
+                underrun: false,
+                silence: 0,
+                ratio: 1.0,
+                room: Some((Sound::MAX_QUEUE - Sound::TARGET_QUEUE) as usize),
+            }
+        );
+        let full = QueuePlan::new(Some(Sound::MAX_QUEUE + 10), true, steering());
+        assert_eq!(full.room, Some(0));
+        assert!(full.ratio < 1.0);
+    }
+
+    #[test]
+    fn an_unmeasurable_queue_is_left_alone() {
+        let plan = QueuePlan::new(None, true, steering());
+        assert_eq!(
+            plan,
+            QueuePlan {
+                underrun: false,
+                silence: 0,
+                ratio: 1.0,
+                room: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_guest_gap_restarts_from_silence_without_the_old_tail() {
+        let mut sound = Sound::default();
+        let batch = AudioBatch {
+            clock_hz: host::OUTPUT_RATE,
+            clocks_per_sample: 1,
+            samples: vec![[1_000, 1_000]; 8],
+            incomplete: false,
+        };
+        let mut output = Vec::new();
+        sound.resampler.process(&batch, 1.0, &mut output);
+        sound.guest_silent();
+        output.clear();
+        let after = AudioBatch {
+            samples: vec![[2_000, 2_000]; 4],
+            ..batch
+        };
+        sound.resampler.process(&after, 1.0, &mut output);
+        // Two frames of resampler delay, now silence rather than 1,000s.
+        assert_eq!(output, [[0, 0], [0, 0], [2_000, 2_000], [2_000, 2_000]]);
     }
 }

@@ -275,6 +275,8 @@ dependencies = [
  "pinch64-libretro",
  "sdl3",
  "sdl3-sys",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

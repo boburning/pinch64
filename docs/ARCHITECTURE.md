@@ -54,7 +54,9 @@ Keep reference CPU/RSP diagnostic builds independent of compiler, Vulkan and GUI
 
 The core, shared host library, headless binary and desktop binary forbid unsafe
 Rust in first-party production code. JNI, libretro and the renderer own their
-foreign interfaces. Document the safety obligations at those interfaces.
+foreign interfaces. The planned Qt bridge must isolate any required foreign
+interface in its own narrow integration boundary rather than relaxing those
+existing prohibitions. Document the safety obligations at those interfaces.
 Integration tests may exercise a foreign interface directly when that is the
 boundary being verified.
 
@@ -64,6 +66,47 @@ development CPU's instruction set; capability-specific code needs an explicit
 supported target or runtime check and a qualified baseline. Use the
 [portable development workflow](DEVELOPMENT.md#portable-local-and-cloud-development)
 without speculative abstractions for every future host.
+
+## Standalone UI and presentation
+
+D13 selects Qt Quick/QML for the product interface. The [frontend plan](FRONTEND.md)
+owns the rationale and delivery sequence. Keep launch/configuration, session
+control, input/Pak policy, progress/recovery and effective capability state in
+shared Rust services. UI-generated types, QObjects, native handles and display
+strings stay out of the guest machine and durable domain representations.
+Headless and libretro deployment remain independent of Qt.
+
+Use typed requests and observations across the narrow UI boundary. Distinguish
+accepted from completed operations and preserve session/resource identity so
+obsolete replies cannot modify a replacement session. Bound/coalesce optional
+UI notifications; do not route guest instructions, PCM or per-frame pixel data
+through a serialized UI command channel. Reuse the [session and agent-control
+contracts](AGENT_TESTING.md#session-control-and-observations) instead of a second UI-only command/state model. A new
+external protocol or universal frontend abstraction is not required.
+
+Emulation scheduling and audio timing remain independent of the Qt UI/render
+callbacks. Give the standalone integration one explicit owner for its window,
+application event loop and presentation resources. Reuse SDL input/audio where
+qualified, with explicit event pumping, thread and focus rules; do not run
+competing window/swapchain or pacing owners. UI overlays, modal interactions
+and controller navigation must obey the same session pause/input policy.
+
+Negotiate the renderer's instance/device/queue requirements before resource
+creation, including required presentation extensions and synchronization.
+Keep native graphics handles, image layouts, thread affinity and destruction
+order inside the presentation boundary. Borrowed images remain alive until
+their consumers finish. Scene-graph invalidation, hide/minimize, fullscreen,
+surface/device loss and recreation must retire or detach obsolete work before
+replacement resources are used. Apply the existing generation and persistence
+contracts; surface loss does not itself reset guest state or grant a second
+save writer. Presentation may still be affected by UI contention and must be
+measured rather than assumed independent.
+
+Prefer shared QML components with platform-appropriate desktop/Android layouts.
+Keep Android grants, lifecycle and native services with their platform owner.
+The existing diagnostic shell need not be rewritten before useful core work.
+Qualify actual Android behavior under its release scope; do not infer it from
+desktop success or remove a working path before its replacement is verified.
 
 ## Limits and change boundaries
 
@@ -1028,8 +1071,22 @@ television type still comes from the cartridge header, as below. The
 explicit `start_ntsc_6102_ipl3` and `start_pal_7101_ipl3` entries accept
 only the 6102/7101 checksum. A mismatch returns the checksum computed
 with seed `0x3f` and starts no code. 64DD, Aleck64 and 5167 seeds are not
-cartridge boot variants here. The X105 IMEM residue and challenge
-command are not modeled.
+cartridge boot variants here.
+
+A 6105/7105 boot also answers the PIF challenge. After boot terminates,
+an RD64B with control bit 1 set clears the bit and replaces the 15
+challenge bytes at PIF RAM `0x30` through `0x3e` with the X105 response,
+instead of running Joybus. The read requires a complete written frame, as
+a Joybus read does. Before termination the read returns PIF RAM
+unchanged, as in the
+[pinned SM5 PIF model](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c).
+The response follows X-Scale's algorithm in the pinned ares
+`CIC::challenge` and mupen64plus `n64_cic_nus_6105.c`. The read completes on
+the normal RD64B schedule rather than waiting for the serial CIC
+exchange. As in the SM5 model, the CIC timeout nibbles stay out of
+PIF RAM. The Joybus
+layout survives the challenge. Other CIC
+families refuse the request as an unsupported access.
 
 `start_cartridge_ipl3` selects PAL for the normalized ROM destination
 codes `D`, `F`, `H`, `I`, `L`, `P`, `S`, `U`, `W`, `X`, `Y` and `Z`.
@@ -1066,9 +1123,10 @@ seed and the PIF version flag. The NTSC entry supplies television type 1
 and the PAL entry supplies type 0. The CPU stack pointer starts at
 `0xFFFFFFFFA4001FF0`, `t3` and `ra` hold the IPL2 values above, and
 guest retirement time starts at this handoff. Other volatile GPRs, DMEM
-below offset 0x40 and initial IMEM start at zero in this profile. The
-X105 IPL3 decrypts its RSP code with the IPL2 words that hardware leaves
-in the first eight words of SP IMEM (`0xA4001000`), so 6105/7105 images authenticate but do not yet boot.
+below offset 0x40 and IMEM past its first eight words start at zero in
+this profile. Those eight words hold the IPL2 instructions that hardware
+leaves at `0xA4001000`. The X105 IPL3 decrypts its RSP code with them. See
+the [owner-approved firmware exception](DEPENDENCIES.md#ipl2-imem-residue-owner-approved-firmware-exception).
 
 The handoff exposes the initialized zero word at PIF RAM offset `0x3C`.
 Guest code can set control bit 3 in that word to terminate cold boot.
@@ -1152,18 +1210,19 @@ Byte and halfword loads use the same PI halfword alignment and CPU lane
 selection as ROM loads. EEPROM uses Joybus independently.
 
 The same idle PIO read rule applies when both halfwords of a CPU data
-access are beyond the mounted ROM image in Domain 1, outside the
-IS-Viewer window. This models the image's decoded bytes and unpopulated
+access are beyond the mounted ROM image in Domain 1, outside an
+attached IS-Viewer board's window. This models the image's decoded bytes and unpopulated
 space. A ROM-to-RDRAM DMA starting beyond the complete mounted image
 uses the same unpopulated Domain 1 span and the existing external
-page latch. Its rounded halfword span must stay within one open region
-outside the IS-Viewer window. A transfer starting with ROM data and
+page latch. Its rounded halfword span must stay within one open
+region. That region ends at the ROM aperture end, or at the window of
+an attached IS-Viewer board. A transfer starting with ROM data and
 crossing its decoded end requires separate evidence.
 
 The mounted image keeps its exact size. Pinch64 neither mirrors it nor
 pads it, so no byte past the image is ROM. Those addresses decode as
-unpopulated Domain 1 space, except where another device such as the
-IS-Viewer window answers or stops. Retail carts exist whose ROM is not
+unpopulated Domain 1 space, except where an attached device such as
+the IS-Viewer board answers or stops. Retail carts exist whose ROM is not
 a power of two in size, such as the 12 MiB carts that the
 [dumping guide](https://dumping.guide/carts/nintendo/n64) mentions, so
 rounding an image up would invent data. A trimmed image is mounted as
@@ -1221,7 +1280,12 @@ and the [pinned ares board](https://github.com/ares-emulator/ares/blob/99a40a486
 The model leaves out the ares read-pointer reset at offset `0x04`, which
 ares itself labels a compatibility workaround, and stops a count at the
 window end where ares wraps. Neither choice has hardware evidence. Without the board the
-window keeps its unsupported stop.
+window is unpopulated Domain 1 space, as on a retail cartridge. Loads and
+PI_WR_LEN use the open-bus rules above, and stores only drive the PI
+write latch. PI_RD_LEN into the window stops, as for other unpopulated
+ROM space.
+Retail games probe the window for a development board and must see the
+open bus rather than a stop.
 
 PI_WR_LEN can read one unpopulated window into RDRAM. The initial
 physical address supplies the low halfword for the open bus. The PI
@@ -1732,9 +1796,30 @@ caller-owned contents and takes precedence over a different header
 declaration. PI_RD_LEN sends bytes from
 physical RDRAM to SRAM and PI_WR_LEN receives bytes in the other
 direction. Both use PI Domain 2 registers and the nominal deadlines
-above. The test profile covers even lengths, eight-byte-aligned RDRAM
-and the physical window `0x08000000–0x08007FFF`. These requests are
-validated through the end of both windows when issued. Each buffer reads
+above. Transfers need even lengths. PI_WR_LEN (SRAM to RDRAM) may target
+unaligned RDRAM: the PI's RDRAM buffer handling does not depend on the
+domain in the pinned ares `PI::dmaWrite`, so it fills and masks each buffer
+as for a Domain 1 ROM read, whose unaligned shapes the hardware transfer
+captures above qualify, dropping the same trailing bytes. Those captures
+are Domain 1 only: no hardware capture covers an unaligned SRAM read, so this
+follows the ares model and the shared PI buffer, not an SRAM measurement.
+PI_RD_LEN (RDRAM to SRAM) still requires eight-byte-aligned RDRAM.
+Following the pinned ares RAM device, the board answers throughout Domain 2
+Address 2 (`0x08000000–0x0FFFFFFF`) and an address beyond its 32 KiB
+selects the aliased byte (offset modulo 32 KiB). A DMA that crosses the
+end of the chip continues at its start when the request's Domain 2 PGS is
+at most 13 (libultra's SRAM setting is 13), because each 32 KiB boundary is
+then a PI page boundary where ares strobes the aliased address. Crossings
+with PGS 14 or 15 are refused conservatively, even where a strobe would
+land, as is a PIO word whose second halfword would pass the end. Sources
+disagree on this decode, and no probe of an original board is available:
+pinned Mupen64Plus and gopher64 mask SRAM addresses with `0xFFFF` (gopher64
+reads zeros above 32 KiB), and the pinned SummerCart64 decoder maps its
+32 KiB type linearly over `0x08000000–0x0801FFFF` with no alias. Some retail
+games read all 32 KiB from offset `0x20` after loading a valid save, so the
+request must be accepted; the 32 bytes past the chip are ares's model, not
+established hardware behavior. These requests are validated through the
+end of both windows when issued. Each buffer reads
 physical bytes and commits at its scheduled boundary. Dirty CPU cache
 lines remain separate from physical RAM. Resetting the PI preserves the
 committed buffers and prevents later buffers from committing.
@@ -1751,11 +1836,15 @@ PI_CART_ADDR, sets IO_BUSY and publishes to SRAM at the nominal Domain 2
 deadline. Further valid stores while busy leave it intact. A covered SRAM
 or ROM data read can consume an SRAM write latch early and commit its word
 at the original store address. A pending ROM store still stops reads of
-configured SRAM before effects. Additional aliases and combined physical
-bus arbitration remain outside this profile. See
+configured SRAM before effects. Aliases of the banked and 128 KiB
+boards and combined physical bus arbitration remain outside this profile. See
 the [physical memory map](https://n64brew.dev/wiki/Memory_Map?oldid=5763),
 [libdragon DMA directions](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/dma.c),
 [ares SRAM device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp),
+[ares PI DMA page strobes](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp),
+[Mupen64Plus SRAM](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/cart/sram.c),
+[gopher64 SRAM](https://github.com/gopher64/gopher64/blob/adcde0fb76c13d9d0d0e5a985c7623b5e87420cf/src/device/cart/sram.rs),
+[SummerCart64 PI decoder](https://github.com/Polprzewodnikowy/SummerCart64/blob/a1e7996d2cbece686820a5c785029c68514f17b0/fw/rtl/n64/n64_pi.sv#L211-L230),
 and [Mupen64Plus PI](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/rcp/pi/pi_controller.c).
 
 The `ED` save nibble 4 selects 96 KiB of SRAM in three 32 KiB banks. The
@@ -1795,7 +1884,7 @@ the start of its 32 KiB burst region when a programmed read starts at the
 last halfword, matching the pinned ares halfword path. PI_CART_ADDR still
 advances past the two bus halfwords. The complete ID and status word must
 fit within their covered first 64 KiB views.
-PI Domain 2 DMA requires even lengths and eight-byte-aligned RDRAM. It
+Flash DMA requires even lengths and eight-byte-aligned RDRAM. It
 can read the eight-byte ID at `0x08000000` in a single PI page, read
 selected array bytes or write within the 128-byte page buffer. PI pages
 of 32 KiB or less can split an array transfer at the flash wrap boundary.
@@ -1891,8 +1980,21 @@ DMA_BUSY read 0 because the modeled work is finished. FREEZE defers command
 fetches, for a started transfer or a frozen extension, until it clears. The
 pinned cases observe PIPE_BUSY and START_GCLK only without FREEZE; their
 values for a frozen transfer extrapolate from that. While FREEZE holds
-unfetched commands, a DPC_CURRENT or DPC_STATUS read stops: hardware may
-fetch ahead there, and how far is unqualified. For the same reason a START
+unfetched commands, hardware may fetch ahead, and how far is unqualified.
+Reads there, from the CPU and from RSP `$c10`/`$c11`, report this model,
+which fetches nothing while frozen: DPC_CURRENT is the first unfetched
+address, and DPC_STATUS reads FREEZE, the pending bits, CBUF_READY, and
+PIPE_BUSY and START_GCLK as modeled (set from a transfer's start until
+SYNC_FULL), with TMEM_BUSY, CMD_BUSY and DMA_BUSY clear. The
+[pinned ares RDP](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp)
+also fetches nothing while frozen and reports CURRENT unchanged and DMA_BUSY
+and its buffer-busy bit clear. It sets PIPE_BUSY and START_GCLK only on
+release. It agrees only because it also models no fetch-ahead; hardware may
+advance CURRENT (the pinned nemu64-test notes up to 240 bytes) and show
+different busy bits. Retail microcode polls both registers under FREEZE
+(#449). While an END waits behind the held transfer, a fetch-ahead could
+already have promoted it, so CURRENT and STATUS reads stop. For the same
+reason a START
 while an END waits behind the held transfer, an incremental END below the
 held end, a lower END for the waiting transfer, and an XBUS change stop.
 Guest stores and DMA writes into held command memory (RDRAM, or DMEM under
@@ -1960,11 +2062,27 @@ tick has finished. A host whose drained capture is `incomplete` cannot
 produce the writes and must not complete. The output mode is session
 configuration, but it decides whether a later store completes or stops. It
 is therefore carried in the snapshot and fingerprint with the submission's
-progress. Restoring a snapshot restores no renderer state. Until renderer
-state is materialized, a session that adopts `RdpOutput::Host` must report
-any restore as unsupported. Texture reads at their modeled time beyond
-what the mirror provides and the remaining renderer state (TMEM, pipeline
-state) in snapshots are not connected yet. See [RDP interface rev.
+progress.
+
+The machine also keeps the RDP state that a fresh renderer would lack.
+Command framing records the latest value of each state command: the keys,
+convert, scissor, primitive depth, other modes, the fill, fog, blend,
+primitive and environment colors, the combiner, the texture, Z and color
+images, Set Tile for each tile, and each tile's size. Load Tile, Load Block
+and Load TLUT also set their tile's size from their own fields, as
+angrylion-rdp-plus does unconditionally; paraLLEl-RDP skips that for a load
+that does nothing, so the record can differ from that renderer there.
+TMEM changes only through loads, and every load reads RDRAM, so each change
+ends a host-rendered submission: the host returns TMEM with
+`Machine::finish_rdp_submission`, and the machine stores it. `complete_rdp`
+and `complete_rdp_with_hidden` leave the TMEM record unchanged. Both are in
+snapshots and the fingerprint, and `Machine::rdp_state` returns them in
+replay order. It returns nothing while a submission awaits the host, because
+the record then holds that submission's state commands but TMEM from before
+it. Restoring a machine snapshot restores no renderer: a host that adopts
+`RdpOutput::Host` rebuilds its renderer from that record after each restore,
+and must not snapshot while a submission is pending. Texture reads at their modeled time
+beyond what the mirror provides are not connected yet. See [RDP interface rev.
 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
 Hidden RDRAM is guest state. Each RDRAM byte has a ninth bit that only the
@@ -2025,9 +2143,10 @@ The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, execution clock, SP DMA
 cursor, progress and queued state, the DPC registers, partial command,
-host command capture, RDP output mode and submission stage, hidden RDRAM, and cartridge SI, AI, VI and save state when present. The
+host command capture, RDP output mode and submission stage, RDP state record
+and TMEM, hidden RDRAM, and cartridge SI, AI, VI and save state when present. The
 fingerprint uses the kernel test field order with the installed RAM (4 MiB,
-or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v51` plus a zero byte. It appends
+or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v52` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -2095,6 +2214,11 @@ byte) and its words (BE u32) follow. The host command capture is excluded.
 When a DPC counter origin or accumulated pipe count is nonzero,
 `DPCT` and a zero byte precede the 24-bit clock origin, pipe origin and
 accumulated pipe count (BE u32 each).
+When any RDP state command has been framed, `RDPS` and a zero byte precede
+the BE u32 mask of recorded slots and each recorded command doubleword
+(BE u64) in slot order. When TMEM is not all zero, `TMEM` and a zero byte
+precede its 4096 bytes in hardware byte order. Either makes the DPC differ
+from reset.
 `HRDR` and a zero byte then precede hidden RDRAM, one byte per RAM
 halfword in RAM order.
 The cartridge fingerprint then
@@ -2131,8 +2255,8 @@ commands for the controller channels and the EEPROM commands on channel 4.
 TX bit 7 also skips execution of an individual handshake. Its packet still
 occupies one channel and the declared byte ranges using the low six bits of
 each length. The skipped handshake retains RX flags and reply bytes and
-has no peripheral effects. A direct TX flag edit with the same prepared
-layout takes effect on the next RD64B. See [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
+has no peripheral effects. A direct TX flag edit takes effect on the
+next RD64B. See [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
 the [pinned ares PIF execute order](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp).
 
 Controller port 1 returns `05 00 02` on Info without a Controller Pak.
@@ -2144,10 +2268,22 @@ displacement outside the signed wire byte takes a precise unsupported
 exit before executing the frame. A nonzero origin adds `JORI`, a zero
 byte, and the signed X and Y bytes after the Controller Pak fields in
 the cartridge fingerprint. `Machine::set_extra_controller` connects,
-updates or removes a standard controller with no pak in ports 2–4
-(channels 1–3) at finished tick boundaries. Each one answers Info, Poll,
-Reset/Info and pak commands as port 1 does without a pak, with its own
-held input, origin and address-error status. The axis check covers every
+updates or removes a standard controller in ports 2–4 (channels 1–3) at
+finished tick boundaries. Each one answers Info, Poll, Reset/Info and pak
+commands as port 1 does, with its own held input, origin, address-error
+status and Pak slot. `Machine::set_extra_pak` inserts, replaces or removes
+an `Accessory` (a Controller Pak or a Rumble Pak, modelled as port 1's) in
+a port's slot at the same boundaries. An inserted accessory reports its
+insertion on the next status request. The slot keeps its accessory while
+the port is empty, as a Pak stays in an unplugged controller, and it
+answers only through a connected controller. Connecting or disconnecting a
+port's controller cycles its power: the slot's accessory reports its
+insertion again and a Rumble Pak's motor stops, as ares does in its
+gamepad's `connect` and `disconnect`. `extra_controller_pak` and
+`extra_rumble_motor` observe the slots. Each filled slot appends `JPAK`, a zero
+byte, its API index and the accessory's port-1 encoding (the insertion
+latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
+`JCFR` and `JCHL`. The axis check covers every
 polled port before any channel runs, and a poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
 zero origin, as port 1 does at power-on; hardware latches the stick
@@ -2159,7 +2295,9 @@ issued can stop parsing at commit if a controller was connected in
 between. The next RD64B then takes a precise unsupported exit, and the
 state appends `JCFR` and a zero byte until the next configure. A
 controller connected after the configure committed is checked when the
-RD64B re-parses the frame, with the same exit.
+RD64B checks each prepared packet's command, with the same exit.
+A 6105/7105 boot, which answers the PIF challenge, appends `JCHL` and
+a zero byte. Other boots keep their digest.
 
 The empty controller channels and a cartridge with no modeled serial
 peripheral set RX bit 7 and retain the prepared response bytes for any
@@ -2192,7 +2330,8 @@ above the single SRAM bank reads as zero and ignores writes with the ordinary
 CRC. Identify reports a bad address CRC in the previous controller command
 using status bit 2. A skipped PIF handshake leaves that status alone.
 Writes update the Pak at RD64B issue. `cartridge_controller_pak` exposes
-committed bytes for a subsequent launch. Formatting, hotplug, accessories
+committed bytes for a subsequent launch. Ports 2–4 have their own slots,
+described with the controller ports above. Formatting, port-1 Pak hotplug, accessories
 other than the Rumble Pak below, and adapter persistence are outside this
 profile.
 
@@ -2265,9 +2404,35 @@ The PIF clears the bit on completion and remembers the packet ranges.
 A WR64B with a control byte without bit 0 transfers raw data and preserves any
 configured ranges. Without a configured layout, RD64B returns the
 initialized 64 bytes unchanged, without sampling input or advancing a
-save command. With a layout, RD64B can use edits that preserve the
-configured ranges and packet validity. The modeled RD64B stops on an
-incompatible edit until another parse.
+save command.
+
+With a layout, RD64B follows the SM5 firmware. The PIF keeps each
+channel's start offset and its skip or line-reset status from the last
+parse. Each read takes the TX and RX lengths again from the bytes now at
+those offsets. Bytes elsewhere in PIF RAM, including at channels the
+parse skipped, do not change what runs. At a prepared offset:
+
+- TX bit 7 skips the channel at execution.
+- A `00 00` header sends and receives nothing and leaves PIF RAM as
+  written. A rewrite of all zeros therefore reads back unchanged and
+  samples no input.
+- Other lengths run as a packet of that size when the cartridge
+  profile supports its command.
+
+The modeled RD64B stops before effects on the shapes left unqualified:
+
+- a TX reset flag (bit 6);
+- a receive length with no transmitted command;
+- a packet that would reach the control byte or wrap past PIF RAM;
+- a packet that overlaps another prepared one.
+
+See the pinned SM5 cmodel's
+[transfer](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c#L624-L762)
+and the pinned
+[ares `joyRun`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp#L120-L180).
+Both keep the parsed offsets. For a `00 00` header, ares passes an unset
+command byte to the device, so it gives no independent expectation for
+that header.
 Reads during a pending WR64B or RD64B, DMA overlap, other control commands,
 locked ROM readback, and physical serial timing remain uncovered. See
 [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
@@ -2371,7 +2536,8 @@ without reading RDRAM, emitting PCM or consuming an address carry.
 An empty queue after completion raises no new IRQ.
 
 AI samples physical RDRAM at the modeled frame boundary and presents signed
-big-endian 16-bit stereo PCM through the existing capture API. The field clock
+big-endian 16-bit stereo PCM through the existing capture API, one batch per
+contiguous rate. The field clock
 is 48,681,818 Hz for direct test programs and authenticated NTSC entry, and
 49,656,530 Hz for authenticated PAL entry. Each stereo frame uses
 `AI_DACRATE + 1` video clocks. The ceiling conversion to nominal CPU ticks
@@ -2482,7 +2648,9 @@ controller state on port 1, leaves ports 2–4 empty, and runs to the next field
 `Machine::run_to_field` and at most `CARTRIDGE_FIELD_BUDGET` (2,000,000)
 retirements, longer than any standard field, so a blank VI ends the request with
 `NoField`. `run_field_with_controllers` also holds an optional controller state
-on each of ports 2–4. Exceptions the guest's own handlers take (interrupts, TLB, address,
+on each of ports 2–4. `set_extra_accessory` sets their Pak slots between
+requests, and a reset keeps every port's accessory, a Rumble Pak's motor
+stopped. Exceptions the guest's own handlers take (interrupts, TLB, address,
 software and coprocessor exceptions) continue inside the request. The core
 charges no time for exception entry, so the session charges each machine stop at
 least one retirement against the request, and consecutive deliveries that retire
@@ -2499,11 +2667,12 @@ and the libretro adapter uses it for the Pak its frontend loads before play.
 the board does not accept without a change; the libretro adapter uses it for the
 save its frontend loads before play. `reset` cold-boots the same image with the
 committed save and gives an attached renderer fresh RDP state and no frame.
-Without a renderer, `snapshot` returns a `CartridgeSnapshot` of the machine
-tagged with the cartridge identity and launch hardware; `restore` refuses
-another cartridge's snapshot, a snapshot taken with other launch hardware, or a
-session with a renderer (`RestoreError`), leaving the session unchanged, and
-otherwise clears any halt.
+`snapshot` returns a `CartridgeSnapshot` of the machine tagged with the
+cartridge identity, launch hardware and renderer choice, except while an RDP
+submission awaits the renderer; `restore` refuses another cartridge's
+snapshot, one taken with other launch hardware, or one taken with the other
+renderer choice (`RestoreError`), leaving the session unchanged, and
+otherwise clears any halt and rebuilds an attached renderer (below).
 
 With the `rdp` feature an attached `Renderer` selects `RdpOutput::Host` before
 the guest first uses the RDP. At each `RdpOutputPending` it brings
@@ -2524,9 +2693,30 @@ commands can write. These are the bound color image and depth image, from the
 pixel holding their start address down to the scissor's lower bound, wrapping
 at the RDRAM size, as paraLLEl-RDP writes back a render pass. Debug builds
 compare all of RDRAM and hidden RDRAM to check that bound, and that each update
-leaves the renderer holding exactly the machine's contents. Renderer-held state (hidden
-RDRAM bits, TMEM, pipeline) is outside machine snapshots, so a session with a
-renderer offers none. Without a renderer, a guest submission that reaches RDRAM
+leaves the renderer holding exactly the machine's contents.
+
+A session with a renderer offers snapshots, except while a submission awaits
+the renderer, which only a render error leaves. A snapshot restores only into
+a session with the same renderer choice (`RestoreError::OtherRenderer`). On
+restore the session replaces the renderer's RDP state with a fresh instance
+and forgets its frame. A fresh renderer holds zero TMEM. Other TMEM is
+written into the renderer's own RDRAM and loaded with one 16-bit Load Block
+of 2048 texels and `dxt` 0 into tile 0, which copies RDRAM to TMEM
+unchanged. Then the recorded state commands replay in order and overwrite
+every register the upload set. TMEM can only be nonzero after a Set Texture
+Image, so the record holds the texture image. The upload never sets tile 0:
+the fresh renderer's power-on tile (RGBA 16-bit at TMEM 0, no clamp flags),
+which no Set Tile can produce, already suits the load. Zero TMEM is not
+uploaded, so the 4-bit power-on texture image stays too. Tile 0's size returns to the record's, or to the power-on
+zeros through a Set Tile Size. The next submission or field then sends all
+of RDRAM and hidden RDRAM. Debug builds compare the rebuilt TMEM with the
+record. A rebuild that fails halts the session with the render error. Each
+restore creates a new paraLLEl-RDP instance, with its Vulkan device and
+shaders, so it costs far more than a machine restore; rewind and rollback
+need a cheaper path. One case can still differ from an uninterrupted
+session: a load that paraLLEl-RDP treats as a no-op keeps its tile's old size
+there, while the record and so the rebuilt renderer take the load's
+coordinates, as angrylion-rdp-plus does. Without a renderer, a guest submission that reaches RDRAM
 halts with the core's unsupported-access exit. `cargo test -p pinch64-host
 --test cartridge`, plus `--features rdp` on a Vulkan device, runs authored
 guests booted through libdragon's compatibility IPL3.

@@ -14,12 +14,15 @@
 //! from the machine, comparing only the pages the machine reports as written
 //! since the previous update. After a submission it reads back only the images its commands can
 //! write ([`WriteTargets`]), and debug builds check that nothing else changed.
-//! TMEM and pipeline state stay inside the renderer and are not part of machine
-//! snapshots yet.
+//! Each completion returns TMEM to the machine, which also records the register
+//! state. After a restore the renderer is rebuilt from that record
+//! ([`Renderer::restore`]).
 
 use std::ops::Range;
 
-use pinch64_core::{Machine, RdpCompletionError, RdpHiddenWrite, RdpWrite};
+use pinch64_core::{
+    Machine, RDP_TMEM_BYTES, RdpCompletion, RdpCompletionError, RdpHiddenWrite, RdpWrite,
+};
 use pinch64_rdp::{
     CommandError, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp, RdpError, Scanout, ViRegister,
 };
@@ -133,6 +136,62 @@ impl Renderer {
         self.synced = false;
         self.targets = WriteTargets::default();
         self.rdp = Rdp::new(self.rdram_bytes()).map_err(RenderError::Renderer)?;
+        Ok(())
+    }
+
+    /// Replace the RDP state with one rebuilt from the machine's record, for a
+    /// restore of the machine it serves, and forget the frame.
+    ///
+    /// A fresh renderer holds zero TMEM (`CommandProcessor` clears it). Other
+    /// TMEM arrives through one 16-bit Load Block of 2048 texels with `dxt` 0
+    /// into tile 0, which copies RDRAM to TMEM unchanged, from the renderer's
+    /// own RDRAM before the next sync replaces that with the machine's. Then
+    /// the recorded state commands replay in order and overwrite the two
+    /// registers the upload set:
+    /// - The texture image. TMEM can only be nonzero after a Set Texture
+    ///   Image, because paraLLEl-RDP refuses loads from its 4-bit power-on
+    ///   image, so the record holds one. With zero TMEM nothing is uploaded,
+    ///   so that power-on image stays where the guest never replaced it.
+    /// - Tile 0's size, which the load sets: the record's, or the power-on
+    ///   zeros from a Set Tile Size after the load.
+    ///
+    /// Tile 0's settings stay as the fresh renderer has them, paraLLEl-RDP's
+    /// power-on tile (RGBA 16-bit at TMEM 0, no clamp flags), which suits the
+    /// load; the replay then sets them if the guest did. No Set Tile produces
+    /// that power-on tile.
+    ///
+    /// Debug builds compare the rebuilt TMEM with the record.
+    pub(crate) fn restore(&mut self, machine: &Machine) -> Result<(), RenderError> {
+        let state = machine
+            .rdp_state()
+            .expect("session snapshots are never taken while a submission is pending");
+        self.reset()?;
+        let mut upload = Vec::new();
+        if state.tmem.iter().any(|&byte| byte != 0) {
+            self.rdp
+                .rdram()
+                .map_err(RenderError::Renderer)?
+                .write(0, &state.tmem[..])
+                .expect("TMEM fits in RDRAM");
+            let size_recorded = state
+                .commands
+                .iter()
+                .any(|[high, low]| high >> 24 & 0x3f == 0x32 && low >> 24 & 7 == 0);
+            upload.push([0x3d10_0000, 0]); // Set Texture Image: RGBA 16-bit, width 1, at 0
+            upload.push([0x3300_0000, 0x007f_f000]); // Load Block tile 0: texels 0..=2047, dxt 0
+            if !size_recorded {
+                upload.push([0x3200_0000, 0]); // Set Tile Size 0: power-on zeros
+            }
+        }
+        for command in upload.iter().chain(&state.commands) {
+            self.targets.observe(command);
+            self.rdp.command(command).map_err(RenderError::Command)?;
+        }
+        #[cfg(debug_assertions)]
+        assert!(
+            self.rdp.tmem().map_err(RenderError::Renderer)?[..] == state.tmem[..],
+            "the rebuilt renderer does not hold the machine's TMEM"
+        );
         Ok(())
     }
 
@@ -338,8 +397,21 @@ impl Renderer {
                     .map_err(RenderError::Renderer)?;
             }
         }
+        // Only loads change TMEM and each reads RDRAM, so every change ends a
+        // submission here: returning it keeps the machine's record current.
+        let tmem: Box<[u8; RDP_TMEM_BYTES]> = self
+            .rdp
+            .tmem()
+            .map_err(RenderError::Renderer)?
+            .into_boxed_slice()
+            .try_into()
+            .expect("TMEM has its fixed size");
         machine
-            .complete_rdp_with_hidden(&writes, &hidden_writes)
+            .finish_rdp_submission(RdpCompletion {
+                writes: &writes,
+                hidden: &hidden_writes,
+                tmem: Some(&tmem),
+            })
             .map_err(RenderError::Completion)?;
         for range in &targets {
             self.rdram[range.clone()].copy_from_slice(&self.scratch[range.clone()]);

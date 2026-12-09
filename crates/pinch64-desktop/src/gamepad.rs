@@ -104,6 +104,8 @@ pub struct Gamepads {
     ports: [Option<Gamepad>; PORTS],
     /// Ports whose pad was last asked to vibrate.
     rumbling: [bool; PORTS],
+    /// Ports whose pad refused the last vibration request sent to it.
+    refused: [bool; PORTS],
     /// Whether a pad that cannot vibrate was reported.
     no_rumble_reported: bool,
 }
@@ -114,6 +116,7 @@ impl Gamepads {
             subsystem,
             ports: Default::default(),
             rumbling: [false; PORTS],
+            refused: [false; PORTS],
             no_rumble_reported: false,
         }
     }
@@ -129,13 +132,22 @@ impl Gamepads {
             return true;
         };
         self.rumbling[port] = on;
-        if let Err(e) = pad.set_rumble(strength, strength, duration)
+        let result = pad.set_rumble(strength, strength, duration);
+        self.refused[port] = result.is_err();
+        if let Err(e) = result
             && on
             && !std::mem::replace(&mut self.no_rumble_reported, true)
         {
             eprintln!("controller {}'s gamepad cannot vibrate: {e}", port + 1);
         }
         true
+    }
+
+    /// Whether `port`'s pad was last asked to vibrate, and whether SDL
+    /// refused the last request sent to it: what the adapter asked of SDL,
+    /// not whether a motor turned.
+    pub fn rumble_state(&self, port: usize) -> (bool, bool) {
+        (self.rumbling[port], self.refused[port])
     }
 
     /// Stop every pad this asked to vibrate.
@@ -165,10 +177,12 @@ impl Gamepads {
         let port = self.port_of(id)?;
         self.ports[port] = None;
         self.rumbling[port] = false;
+        self.refused[port] = false;
         Some(port)
     }
 
-    fn port_of(&self, id: JoystickId) -> Option<usize> {
+    /// The port of the open gamepad `id` (0 for port 1).
+    pub fn port_of(&self, id: JoystickId) -> Option<usize> {
         self.ports
             .iter()
             .position(|pad| pad.as_ref().and_then(|pad| pad.id().ok()) == Some(id))
@@ -200,6 +214,11 @@ impl Gamepads {
             }
             _ => {}
         }
+    }
+
+    /// The gamepad open in `port`, as SDL reports it.
+    pub fn pad(&self, port: usize) -> Option<&Gamepad> {
+        self.ports[port].as_ref()
     }
 
     /// The state of each port's gamepad, `None` for a port without one.

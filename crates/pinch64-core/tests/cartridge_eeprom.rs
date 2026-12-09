@@ -157,7 +157,7 @@ fn cartridge_si_dma_round_trips_raw_bytes_without_configuring_joybus() {
 
 #[test]
 fn cartridge_si_dma_keeps_configured_joybus_layout_when_control_is_zero() {
-    let program = [&TRANSFER[..9], &TRANSFER, &TRANSFER[..12]].concat();
+    let program = [&TRANSFER[..9], &TRANSFER, &TRANSFER].concat();
     let mut machine = Machine::load_cartridge_test_program(cartridge(&program), ENTRY).unwrap();
     let mut request = [0; 64];
     request[..8].copy_from_slice(&[1, 4, 1, 0x55, 0x55, 0x55, 0x55, 0xfe]);
@@ -185,25 +185,21 @@ fn cartridge_si_dma_keeps_configured_joybus_layout_when_control_is_zero() {
         Some(GuestTime::from_retired(20))
     );
 
-    request[0] = 0xfe; // The raw write may replace the configured stream.
+    // A raw write may change the byte at a prepared offset. The PIF reads
+    // the TX header again there: `fe` has bit 7 set, which skips the
+    // channel, so the read leaves PIF RAM and input alone. See the pinned
+    // SM5 cmodel (joybusCopySendCount) and ares joyRun.
+    request[0] = 0xfe;
     write_frame(&mut machine, request);
-    run(&mut machine, 11);
-    let before = machine.state_digest();
+    run(&mut machine, 13);
     assert_eq!(
-        machine.run(RunRequest {
-            instruction_budget: 1,
-            stop_at: None,
-            event_at: None
-        }),
-        RunReport {
-            exit: ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a480_0004),
-                access: Access::Store,
-            },
-            retired: 0,
-        }
+        machine.observe_bytes(PhysicalAddress(REPLY), 64),
+        Some(request.as_slice())
     );
-    assert_eq!(machine.state_digest(), before);
+    assert_eq!(
+        machine.last_controller_sample(),
+        Some(GuestTime::from_retired(20))
+    );
 }
 
 #[test]
@@ -1188,7 +1184,7 @@ fn direct_word_writes_prepare_but_only_rd64_samples_controller_input() {
 }
 
 #[test]
-fn direct_edits_do_not_implicitly_replace_the_prepared_joybus_layout() {
+fn a_direct_edit_runs_the_lengths_now_at_the_prepared_offset() {
     let mut identify = [0; 64];
     identify[..7].copy_from_slice(&[1, 3, 0, 0, 0, 0, 0xfe]);
     identify[63] = 1;
@@ -1206,26 +1202,21 @@ fn direct_edits_do_not_implicitly_replace_the_prepared_joybus_layout() {
     ]);
     let staged = program.len() as u64;
     program.extend(REPEAT_READ);
+    program.push(0); // let the reply commit
     let mut machine = Machine::load_cartridge_test_program(cartridge(&program), ENTRY).unwrap();
     run(&mut machine, staged + 2);
     assert_eq!(machine.observe_cpu().register(2), Some(0x0104_0100));
-    let before = machine.state_digest();
+    // The PIF keeps the prepared offset 0 and reads the new lengths there,
+    // so the edited poll runs with its four-byte reply.
+    run(&mut machine, 3);
     assert_eq!(
-        machine.run(RunRequest {
-            instruction_budget: 1,
-            stop_at: None,
-            event_at: None,
-        }),
-        RunReport {
-            exit: ExecutionExit::UnsupportedAddress {
-                address: VirtualAddress(0xffff_ffff_a480_0004),
-                access: Access::Store,
-            },
-            retired: 0,
-        }
+        machine.observe_bytes(PhysicalAddress(REPLY), 8),
+        Some(&[1, 4, 1, 0, 0, 0, 0, 0xfe][..])
     );
-    assert_eq!(machine.state_digest(), before);
-    assert_eq!(machine.last_controller_sample(), None);
+    assert_eq!(
+        machine.last_controller_sample(),
+        Some(GuestTime::from_retired(staged + 2))
+    );
 }
 
 #[test]

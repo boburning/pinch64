@@ -55,8 +55,9 @@ creating new milestone or PC-release requirements.
   Cranelift is the first CPU native backend candidate.
 - paraLLEl-RDP and its existing shaders as the initial renderer. Retain
   paraLLEl-RSP as a comparator under D18.
-- SDL3 desktop services, an initial egui interface, a Kotlin Android shell, and
-  thin frontend adapters around the same core.
+- Qt Quick/QML for the planned product frontend, shared Rust application/session
+  services, and a narrow native presentation boundary. Retain useful SDL3 services
+  and the existing desktop/Android diagnostics; qualify shared QML for Android.
 - Optional compiled-code reuse and known-code preparation after native execution
   qualifies. Broader AOT and native exports remain later experiments.
 - Automatic performance and quality control using qualified host-side controls.
@@ -65,10 +66,11 @@ creating new milestone or PC-release requirements.
 
 These are approved directions, partly implemented. The machine, reference CPU/RSP
 behavior, executable CPU IR, paraLLEl-RDP, and the thin diagnostic adapters exist
-in early form. Native backends, code reuse, egui, and automatic quality control
-are not implemented yet.
+in early form. Native backends, code reuse, the Qt product frontend, and automatic
+quality control are not implemented yet.
 See the [architecture](docs/ARCHITECTURE.md), [decision register](docs/DECISIONS.md),
-and [full implementation plan](docs/IMPLEMENTATION_PLAN.md) for their boundaries.
+[frontend delivery plan](docs/FRONTEND.md), and
+[full implementation plan](docs/IMPLEMENTATION_PLAN.md) for their boundaries.
 
 Pinch64 aims to support documented software-visible N64 hardware over time,
 including regional and third-party peripherals and modern homebrew devices.
@@ -77,14 +79,14 @@ research gaps and which devices can share a protocol or host mapping.
 
 ## Roadmap
 
-The approved plan contains 63 work packages. GitHub Issues and the linked Project
-own assignment, dependencies, evidence, and current status.
+The approved plan defines the work packages below. GitHub Issues and the linked
+Project own assignment, dependencies, evidence, and current status.
 
 | Milestone | Intended outcome | Packages |
 | --- | --- | ---: |
 | M0 | Contracts, small workspace, deterministic diagnostics, and measurement | 5 |
 | M1 | PC desktop/libretro diagnostics and early portable host boundaries | 5 |
-| M2 | Coherent machine and reproducible gameplay | 6 |
+| M2 | Coherent machine and reproducible gameplay | 7 |
 | M3 | Qualified accelerated execution and rendering | 9 |
 | M4 | Complete desktop/libretro workflows, followed by Android | 9 |
 | M5 | Compatibility evidence, performance qualification, and packages | 5 |

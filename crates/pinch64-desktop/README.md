@@ -19,12 +19,12 @@ crate owns only the desktop host side:
 | Stepping | Each loop iteration samples input, holds it on the controller ports (see Input) and runs the guest to its next field boundary. A guest that stops for any other reason is reported once until a reset or state load resumes it, and the window keeps showing its last image. |
 | Pacing | The host clock: one field per nominal field period (the core's `Machine::m1_nominal_field_rate`). If the host falls more than four fields behind, the schedule restarts instead of running a burst. `--no-pacing` runs as fast as the host allows. Guest time never depends on host time. |
 | Video | The latest scanout, expanded from RGBA5551 to XRGB8888 by bit replication, in a streaming texture with nearest sampling. Logical presentation is 320×240 letterboxed; `--scale` sets the initial window size. |
-| Audio | An SDL audio stream opened when the guest first produces PCM, at the guest rate rounded to whole hertz, signed 16-bit stereo, first halfword first. SDL resamples to the device. A reset or restore clears queued output. An incomplete guest capture is reported once and the captured samples are still played. Without an audio output (no device, SDL's audio cannot start, or a write to the stream fails), this is reported once and the diagnostic continues without sound; `--audio-dump` still works, and its write errors stay fatal. |
+| Audio | One SDL audio stream opened when the guest first produces PCM, at 48 kHz signed 16-bit stereo, first halfword first. `pinch64-host`'s resampler converts each guest rate to it (cubic interpolation) and keeps its phase across guest rate changes, so a rate change continues the same stream without a gap. The conversion ratio is steered by at most 0.5% from the measured queue to hold about 50 ms of output, absorbing drift between guest-time pacing and the device clock; output starts, and restarts after a guest gap or after the queue runs dry, with silence up to that target. The queue is bounded at 250 ms, past which new output is dropped (as under `--no-pacing`). On exit, underruns and dropped frames are reported if any occurred. An underrun is a field at which the queue had run dry (under 16 frames, since SDL keeps a few resampler padding frames when the device is not at 48 kHz) although the guest produced PCM in the previous field; a guest gap is not counted. A reset or restore clears queued output and the resampler; a field without guest PCM also resets the resampler, so audio from before a guest gap does not play after it. An incomplete guest capture is reported once and the captured samples are still played. Without an audio output (no device, SDL's audio cannot start, or a write to the stream fails), this is reported once and the diagnostic continues without sound; `--audio-dump` still works, and its write errors stay fatal. |
 | Input | Keyboard (below) and SDL gamepads, or a per-field script with `--input`. Each gamepad takes the lowest free controller port when SDL reports it and keeps it until it is disconnected; the program's output names the port. The keyboard also plays controller 1, its buttons combined with controller 1's pad and its arrows winning over that pad's stick. A direct-load program reads controller 1 only. In cartridge mode, an input script plays all four controllers, and a recording records all four. A pad connected while all four ports are taken is not used until it is reconnected. Pads have no deadzone, as in the libretro core, where the frontend owns it. A pad plugged into ports 2–4 can stop the guest in the narrow case `Machine::set_extra_controller` describes, as in the libretro core. |
 | State | F5 saves `pinch64-host`'s state envelope (the loaded program's SHA-256 and the core snapshot), F7 restores it. It goes to the `--state` file, written through a temporary `.partial` file and a rename so that a failed write keeps the previous state, or to one in-memory slot without it. The temporary file is flushed to disk before the rename (and, on Unix, the rename after it; if only that last step fails, the save is reported as done but not synced), the new file takes the mode (on Windows, the read-only flag) of the one it replaces, set before any data is written (owner and ACLs are not copied, and a filesystem that refuses the mode fails the write and keeps the previous file), and a symlinked `--state` keeps its link: the file it names is replaced, and the temporary `.partial` file is written next to that file, in its directory. A dangling link is replaced by the new file. State saved from another program, or damaged, is rejected and leaves the running session unchanged. The libretro adapter's serialized state is the same envelope, zero-padded. |
 
 Not provided: configurable keys or buttons, UI, and audio/video synchronisation
-beyond host-clock pacing.
+beyond host-clock pacing and audio queue steering.
 
 ## Keys
 
@@ -81,9 +81,9 @@ that ends before the run's first field is refused. A reset or state load from
 the keyboard ends the recording, the trace and a pending `--save-state-at`,
 because the sequence no longer describes one timeline.
 
-`--audio-dump FILE` writes exactly the PCM handed to SDL, as interleaved signed
-16-bit little-endian stereo. SDL's own output is resampled: SDL 3 opens
-playback devices at 44,100 Hz or more, so device output is not sample-exact.
+`--audio-dump FILE` writes exactly the guest PCM, before host resampling, as
+interleaved signed 16-bit little-endian stereo at the guest's rate. Device
+output is resampled to 48 kHz and steered, so it is not sample-exact.
 
 Headless runs use SDL's own drivers, for example:
 
@@ -107,12 +107,12 @@ field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 
 | Concern | Behaviour |
 | --- | --- |
-| Save | `--save FILE` is the cartridge's save file, and this adapter is its only writer. An existing file is the committed save at boot; its size must match the image's save board, or boot is refused and the file kept. The file is replaced, through the same `.partial` write and rename as state files, at the end of every field whose committed EEPROM, SRAM or FlashRAM bytes differ from the file, and at exit. A save the guest never changes is not written. Without `--save`, a changed save is reported once and lost at exit. For an image with no recognized save board, an existing file refuses boot and a missing one is reported as unused. |
+| Save | `--save FILE` is the cartridge's save file, and this adapter is its only writer. An existing file is the committed save at boot; its size must match the image's save board, or boot is refused and the file kept. The file is replaced, through the same `.partial` write and rename as state files, at the end of every field whose committed EEPROM, SRAM or FlashRAM bytes differ from the file, and at exit. A save the guest never changes is not written. If a field's write fails, the file keeps its last committed save, the failure is reported once until a write succeeds, the session continues and the write is retried at the end of each later field (and reported when the file is up to date again). At exit, including an error exit, both the save and the Controller Pak are written if they changed; a write that still fails then fails the session. Retrying a write that blocks (a stalled disk or mount) can slow pacing. A killed process leaves the previous or the new whole save (checked on Linux only); power loss and OS crashes, which also depend on the storage stack, are not qualified. Without `--save`, a changed save is reported once and lost at exit. For an image with no recognized save board, an existing file refuses boot and a missing one is reported as unused. |
 | Video | Built with `--features rdp`, a paraLLEl-RDP renderer draws guest RDP work and scans out each field start, presented like the diagnostic's image. Without the feature, or when no Vulkan device is usable (reported at start), a guest that draws stops with the core's unsupported-access report. |
 | Pacing | Guest time: each request is paced to the nominal 93.75 MHz ticks it retired, so the field rate follows the guest's own VI timing (PAL or NTSC). A blank VI ends each request after `pinch64-host`'s field budget. A halted session retires nothing and waits one nominal 60 Hz period per request. `--frames` counts requests, including blank and halted ones. |
 | Controller Pak | `--controller-pak FILE` inserts a Controller Pak in controller 1, with the file as its 32 KiB memory, owned and written like the save file. An existing file must hold exactly 32,768 bytes, or boot is refused and the file kept. A missing file is a new Pak whose memory is all zeros. It holds no file system, so most games that use it report it as unformatted or damaged and offer to initialize it; this adapter does not invent one. `--save` and `--controller-pak` must name different files. Without the option, controller 1 has no Pak. |
 | Rumble Pak | `--rumble-pak` inserts a Rumble Pak in controller 1 instead; it holds no data and conflicts with `--controller-pak`. While the guest runs its motor, controller 1's gamepad vibrates at full strength on both of SDL's motors. The request expires after 250 ms and is renewed each field; because it expires, SDL stops the pad when it is closed, on an error exit too. SDL enforces the expiry only when the adapter pumps events, so a stall inside a field does not stop the pad. The pad stops when the guest halts, when F1 or F7 changes the timeline (the next field's motor state decides), and at exit. A pad that cannot vibrate is reported once. The first field whose motor runs without a gamepad in controller 1 is reported. The motor follows the guest when an input script plays controller 1, too. |
-| Keys | As above. F1 cold-boots the same image with the current committed save and the same Pak, a Rumble Pak's motor stopped. F5/F7 save and load one in-memory state, which includes the save board and the Pak, so a load also restores both files at the end of the next field; they are unavailable while the renderer is attached. |
+| Keys | As above. F1 cold-boots the same image with the current committed save and the same Pak, a Rumble Pak's motor stopped. F5/F7 save and load one in-memory state, which includes the save board and the Pak, so a load also restores both files at the end of the next field. With the renderer attached, a load rebuilds its RDP state and the next field redraws the image. |
 
 `--input`, `--record` and `--trace` work as in [Automation](#automation) and
 [Replay and restore](#replay-and-restore-m1-05), with one field per request
@@ -133,24 +133,185 @@ the recording and the trace, as for the diagnostic. `--state`, `--restore` and
 `--save-state-at` do not apply to cartridges yet: cartridge states exist only in
 memory.
 
-`tests/cartridge.rs` runs the binary through SDL's offscreen video with
-authored images booted by libdragon's compatibility IPL3: the save file across
-three boots, a refused save size, an unchanged save that is never written, a
-drawing guest that is rendered (`--features rdp`, checked on lavapipe) or stops
-with a report, and recordings that replay to the same trace from either dump
-byte order, from a blank board and from a save file, and are refused with
-another save. A guest that counts in its Controller Pak checks the Pak file
-across five boots, the `pak` and `save … pak …` identities, a Pak recording
-refused without its Pak, a refused Pak size, a Pak file that is also the save
-file, and `--controller-pak` without `--cartridge`. A guest that starts a Rumble
-Pak's motor checks that the motor reaches the adapter (reported once without a
-pad), the `rumble` identity and its refusal without a Rumble Pak or with a
-Controller Pak, and `--rumble-pak` without `--cartridge` or with
-`--controller-pak`. Unit tests drive the vibration requests and an SDL virtual
-pad, which has no motors. To check a real input path and its rumble
-without a physical pad, [`tools/virtual-gamepad`](../../tools/virtual-gamepad/README.md)
-creates an OS-level pad through Linux uinput, plays every mapped input into
-this binary and records SDL's force-feedback requests.
+`tests/cartridge.rs` runs the binary through SDL's offscreen video with authored
+images booted by libdragon's compatibility IPL3: the save file across three
+boots, a session killed eight times (SIGKILL, at spread delays after it is seen
+to commit a save, so kills can land during later writes) that always leaves a
+whole save the next boot continues from, a save write that fails at every field
+and keeps the previous save, one that recovers when the blocking path is removed
+and keeps the guest's progress, a blocked save and Pak that are both tried and
+reported at exit, an error exit that still tries the save, a refused save size,
+an unchanged save that is never written, a drawing guest that is rendered
+(`--features rdp`, checked on lavapipe) or stops with a report, and recordings
+that replay to the same trace from either dump byte order, from a blank board
+and from a save file, and are refused with another save. A guest that counts in
+its Controller Pak checks the Pak file across five boots, the `pak` and `save …
+pak …` identities, a Pak recording refused without its Pak, a refused Pak size,
+a Pak file that is also the save file, and `--controller-pak` without
+`--cartridge`. A guest that starts a Rumble Pak's motor checks that the motor
+reaches the adapter (reported once without a pad), the `rumble` identity and its
+refusal without a Rumble Pak or with a Controller Pak, and `--rumble-pak`
+without `--cartridge` or with `--controller-pak`. Unit tests drive the vibration
+requests and an SDL virtual pad, which has no motors. To check a real input path
+and its rumble without a physical pad,
+[`tools/virtual-gamepad`](../../tools/virtual-gamepad/README.md) creates an
+OS-level pad through Linux uinput, plays every mapped input into this binary and
+records SDL's force-feedback requests.
+
+## Agent control
+
+`--cartridge --control FILE` lets an agent or a test play the session with
+virtual gamepads, without physical controllers. The adapter listens on a
+loopback TCP port and writes `{"address", "token", "pid", "protocol"}` to
+`FILE` (mode 0600 on Unix) before it creates any other output file. `FILE`
+must not exist yet, because another session may own it. The adapter removes
+it at exit if it still names this session. A crash or kill leaves it behind;
+its `pid` shows whether that session still runs. One client at a time sends JSON
+requests, one per line. Each request gets one JSON reply line with `"ok"` and
+the request's `"id"`. A refused request has `"ok": false` and an `"error"`, and
+changes nothing, except that a request other than `hello` on a new connection,
+or a `hello` with a wrong token, closes the connection. A connection that sends
+no `hello` within 5 seconds is closed, so a stray connection cannot hold the
+client slot. The token keeps other local processes from driving a session by
+accident. It is not a security boundary.
+
+Each pad that the client attaches is an SDL virtual gamepad in the adapter's
+own SDL instance. SDL discovers it, [Gamepads](#gamepads) assigns it the
+lowest free port and maps it, and each field polls it, as for a physical pad.
+The control code only calls SDL's virtual-device setters. Requests name pads
+by the client's own pad names. SDL calls every agent pad `Pinch64 agent pad`.
+`observe` also reports pads that the client did not attach, such as physical
+pads, with their port, SDL state and device path, but control requests never
+change or detach them.
+
+The session starts paused. Fields run only inside a `step`, and SDL events
+are pumped all the time, paused or not. Pad states hold until changed. A `set`
+takes effect at the next field boundary: SDL applies it at the next event
+pump, which comes before the next step's first field samples its input. All
+pads in one `set` change for the same field. Requests that arrive during a
+step wait until it ends, so all of a step's fields see the same pad states.
+
+| Request | Reply |
+| --- | --- |
+| `{"op":"hello","token":T}` | Must come first. The cartridge's SHA-256, its `start` line (as in recordings), the next `field`, `max_step` (600), `focus` and `ports`. A wrong token closes the connection; a second `hello` is refused. |
+| `{"op":"attach","pad":NAME,"port":P}` | Attaches a pad (`NAME`: 1–32 letters, digits, `_` or `-`). The reply comes after SDL has assigned it, with its `port` (1–4). With `port`, a pad that would get another port is detached and refused, so a physical pad never silently moves a test's assignment. A pad that finds all four ports taken, or that SDL does not open as a gamepad (for example because of `SDL_GAMECONTROLLER_IGNORE_DEVICES`), is detached and refused with that reason. |
+| `{"op":"detach","pad":NAME}` | Stops the pad's vibration and detaches it. The reply comes after SDL has removed it, with the `port` it freed. The port is empty from the next field. |
+| `{"op":"set","pads":{NAME:STATE,…}}` | Replaces each named pad's complete state. Other pads keep theirs. All or nothing. |
+| `{"op":"release"}` | Sets every pad of this client to neutral. |
+| `{"op":"step","fields":N}` | Runs up to N (1–600) fields. See below. |
+| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad (all `null` for an empty port), and each of the client's pads' `requested` and `sdl` state. |
+| `{"op":"read_memory","address":A,"length":L}` | `L` (1–4096) bytes of guest physical memory at `A`, as hex, through the core's observation interface. |
+| `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports its `image` serial and `image_field`. Refused before any image was presented. |
+| `{"op":"quit"}` | Ends the run, as Esc does. |
+
+A pad `STATE` names the held buttons by position and gives axes in SDL's
+gamepad ranges. Anything not named is released or centered:
+`{"buttons":["south","start"],"left_x":32767,"left_y":-32768,"left_trigger":16385}`.
+The buttons are `south`, `east`, `west`, `north`, `back`, `guide`, `start`,
+`left_stick`, `right_stick`, `left_shoulder`, `right_shoulder`, `dpad_up`,
+`dpad_down`, `dpad_left` and `dpad_right`. Sticks (`left_x`, `left_y`,
+`right_x`, `right_y`) run from −32768 to 32767 with **positive Y down**, as SDL
+reports them. The N64 stick is up-positive (see [Gamepads](#gamepads)).
+Triggers (`left_trigger`, `right_trigger`) run from 0 to 32767. A virtual
+pad's axes are raw joystick axes, and SDL's gamepad mapping rescales a raw
+trigger (raw 0 reads as half pressed). So the control code sends the raw value
+that SDL maps to the requested trigger value. Each step reports what SDL
+actually read.
+
+A `step` reply has `stop`, `ran`, `next_field` and one entry per field run:
+
+- `field`, and `outcome`: `field` when a VI field started, `no_field` when the
+  VI was blank, or `halted`, with the `halt`;
+- `image`: the serial of the new image that the field presented, or `null`. A
+  screenshot with an older serial is stale;
+- `focus`;
+- `pads`: each pad's `port` and the `sdl` state read just before the field
+  sampled its input;
+- `ports`: the controller state that each N64 port received, as
+  `{"buttons":"0x8000","x":0,"y":0}`, or `null` for an empty port;
+- `rumble`: for each port with a pad, `on` (the adapter asked SDL to vibrate
+  it) and `refused` (SDL refused the last request).
+
+`stop` is `fields` when all N fields ran, `halted` when the guest stopped,
+`frames` when `--frames` ended the run, and `quit` when the window was closed.
+Port 1 is always connected, because the keyboard plays it. Ports 2–4 are empty
+without a pad. A connected neutral pad (`0x0000 0 0`) and an empty port
+(`null`) are different to the guest.
+
+When the client disconnects, sends `quit`, or the run ends, its pads are
+released, their vibration is stopped and their virtual devices are detached.
+A step in progress, or an attach or detach waiting for SDL, is cancelled and
+answered with an error. Closing the connection is how a client cancels, so a
+client keeps its sending side open until its last reply: requests not yet
+answered when it closes, or half-closes, may not run. Another client can then
+connect. The session never touches pads that
+it did not attach. SDL virtual pads exist only inside the process that made
+them, so concurrent sessions cannot see each other's pads. Each session needs
+its own `--control` file. Give each its own `--save` and `--controller-pak`
+files too.
+
+SDL ignores gamepad input while the window lacks keyboard focus, for physical
+and virtual pads alike. This policy is unchanged. Steps and `observe` report
+`focus`. Under the offscreen video driver the window always has focus. To
+drive a visible window in the background, start the session with SDL's own
+`SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1`.
+
+What each kind of evidence shows:
+
+| Evidence | Covers | Does not cover |
+| --- | --- | --- |
+| Control replies (`pads.*.sdl`, `ports`) with the client's SDL virtual pads | Host-controller input through SDL: discovery, port assignment, mapping and polling | The OS device path and physical pads |
+| `--record` under `--control` | The mapped N64 input per field, which `--input` replays to the same `--trace` | Host input: a replay bypasses SDL pads |
+| `read_memory`, `--trace`, `screenshot` | What the guest read and did | — |
+| [`tools/virtual-gamepad`](../../tools/virtual-gamepad/README.md) (Linux uinput) | The OS-visible device path: `verify` for controller 1 and rumble, `ports` for four pads through a `--control` session | Other frontends such as RetroArch, other OSes |
+
+Rumble: with `--rumble-pak`, steps report whether the adapter asked SDL to
+vibrate controller 1's pad. An SDL virtual pad has no motors, so SDL refuses
+(`refused: true`). This is evidence that the software requested vibration,
+not that anything vibrated. SDL can report a virtual pad's rumble to a
+callback, but the pinned `sdl3` 0.23 bindings do not expose it, and this crate
+forbids unsafe code, so the callback is not used.
+
+[`tools/desktop-control/pinch64_control.py`](../../tools/desktop-control/pinch64_control.py)
+is a Python client that needs only the standard library. It has a `Session`
+class, and a `run` command that sends a file of JSON request lines (`-` for
+stdin), prints the replies and fails on the first refusal. For example, with
+`scenario.jsonl`:
+
+```text
+{"op":"attach","pad":"p1","port":1}
+{"op":"attach","pad":"p2","port":2}
+{"op":"set","pads":{"p1":{"buttons":["start"]},"p2":{"left_x":-32768}}}
+{"op":"step","fields":2}
+{"op":"release"}
+{"op":"step","fields":60}
+{"op":"quit"}
+```
+
+```bash
+SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy cargo run --locked -p pinch64-desktop -- --cartridge --no-pacing --control "${TMPDIR:-/tmp}/p64.control" --record "${TMPDIR:-/tmp}/p64.script" game.z64 &
+python3 tools/desktop-control/pinch64_control.py "${TMPDIR:-/tmp}/p64.control" run scenario.jsonl
+```
+
+`tests/control.rs` drives the binary over this protocol. Its guest reads all
+four controllers into RDRAM in a loop. The expected bytes come from the
+Joybus controller layout and the table above, not from the mapping code. The
+tests check:
+
+- four pads with different buttons, diagonals, partial sticks, the trigger and
+  right-stick thresholds and unmapped buttons, in step replies and in what the
+  guest read; states that hold across fields; `release`;
+- validation and atomic refusal, and a taken port that is refused instead of
+  moved;
+- unplugging a pad while its button is held, and a new pad that takes the
+  lowest free port as a connected, neutral controller;
+- a client that disconnects in the middle of a step and leaves no pads or held
+  input, two concurrent sessions, and stray connections that send junk, no
+  `hello`, or a request before `hello`;
+- a recording made under control that replays to the same trace;
+- Rumble Pak requests that reach controller 1's pad only;
+- the `halted` and `frames` stop reasons, or with `--features rdp` a
+  screenshot of the rendered field.
 
 ## Replay and restore (M1-05)
 

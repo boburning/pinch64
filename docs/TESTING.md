@@ -280,6 +280,57 @@ it, and exercise a selected compatible integration before building substantial
 code around it. Expand combinations only for a concrete risk or existing gate.
 See [dependency updates](DEPENDENCIES.md#updates-and-verification).
 
+## Agent control and reproduction qualification
+
+Use the [D20 delivery map](AGENT_TESTING.md) and its existing package owners.
+M2-07 qualifies reusable control and run evidence; each adapter still qualifies
+its real behavior. Reuse current cases/results and virtual-controller tools.
+Observe conditions with bounded deadlines under the reliability policy above.
+
+| Claim | Required evidence |
+| --- | --- |
+| A command completed | Request/session/timeline identity and the actual application or consumed-input boundary. Receipt alone is insufficient; distinguish failure, unavailability and unfinished work. |
+| Input worked | Attribute direct guest script, in-process SDL device, OS-visible device or physical input. Match requested state to assignment and sampled guest input; cover neutral/disconnect, concurrent ports and cleanup on the path under test. |
+| The UI worked | Select a semantic control and exercise actual UI input/callback routing. Observe resulting state, focus/modal ownership and readiness. Shared session calls may prepare a case but do not prove UI interaction. |
+| Output is correct and current | Associate captures with the session/boundary and capture stage. Distinguish guest framebuffer/PCM, composed window, presented output and host audio delivery. Stale frames, dummy devices and unpaced output do not qualify missing host behavior. |
+| Progress survived | Use the normal persistence owner, observe commit outcome, stop and cold relaunch into the saved result. Distinguish graceful shutdown, forced termination, checkpoint restore and ordinary-save reload. |
+| Lifecycle recovery worked | Exercise the real transition, including actual picker/lifecycle callbacks where claimed; reject obsolete work after replacement or resource recreation and report scoped native/AVD evidence. |
+| The requested backend ran | Record executed work, actual backend/device, fallback and missing capabilities. Separate cold/warm, traced/untraced and paced/unpaced results; account for concurrent load in performance claims. |
+| A failure is reproducible | A second isolated session follows the report's command with declared public inputs and reproduces a deliberate mismatch, with explicit outcome, expected/actual values and bounded evidence. |
+
+The initial end-to-end check runs two independent isolated sessions without
+colliding profiles, writable saves/Paks, devices, outputs or local endpoints.
+Exercise a structured startup failure, guest budget exhaustion, cancellation
+with held input and a supervised nonresponsive process. Verify owned-resource
+cleanup and preserve the last available evidence. Unavailable required
+capabilities cannot pass; qualified cold-start replay remains useful without
+renderer checkpoints. Broader platform, physical-device and sustained checks
+retain their existing cadence and acceptance owners. No universal PR matrix
+or new mandatory service follows from this roadmap.
+
+## Timing-model qualification
+
+M2-04 owns the accuracy of the guest clock and device schedule. A deterministic
+retirement coordinate and matching reference/IR results do not establish N64
+cycle timing. Keep retired work, modeled elapsed guest time and host elapsed
+time distinguishable in observations and performance claims. State their units
+and the timing model used; do not freeze a diagnostic one-retirement-per-tick
+assumption into a durable host or native-code contract as hardware truth.
+
+For the claimed workloads, use independently derived or hardware-backed cases
+for relevant Count/Compare, VI region/cadence, AI production and DMA/interrupt
+ordering. Refine costs, stalls or contention when evidence requires them rather
+than imposing a universal cycle simulator. Across a refinement, preserve precise
+next-event exits, unfinished transfers and restored continuation on the covered
+reference/IR/native paths. Retain the declared semantics of historical diagnostic
+fixtures and identify the scope of newer evidence.
+
+M3-02 can start a bounded real-native experiment on qualified semantics while
+these checks advance. Host pacing in M4-04 consumes the declared guest-time
+contract; faster host execution or a chosen presentation rate cannot qualify
+1× guest speed or repair incorrect guest timing. Final release claims still
+require the applicable timing and host evidence.
+
 ## Cold cartridge boot diagnostic
 
 Run the repository's redistributable libdragon IPL3 through the reference core
@@ -435,11 +486,14 @@ lines are not included. The command also prints the machine state digest.
 
 Each field request also drains the guest audio the AI read from RDRAM during
 it, before any host resampling. A request with captured audio reports its
-frame count, AI clock (`clock_hz`), `clocks_per_sample` (DACRATE + 1),
-`pcm_sha256` and `incomplete`. The digest covers the frames as interleaved
-big-endian signed 16-bit left/right pairs, the byte order AI reads. A capture
-is `incomplete` when the core dropped frames: after a rate change within the
-request, or past 65,534 frames in one request. Frame counts include only
+frame count, the AI clock (`clock_hz`) and `clocks_per_sample` (DACRATE + 1)
+of its last frame, `segments` (`frames`, `clock_hz`, `clocks_per_sample` for
+each contiguous rate in order; two or more when the guest changed its rate
+during the request, with the text form adding `segments
+F@CLOCK/CPS+...`), `pcm_sha256` and `incomplete`. The digest covers all the
+request's frames as interleaved big-endian signed 16-bit left/right pairs,
+the byte order AI reads. A capture is `incomplete` when the core dropped
+frames past 65,534 in one request. Frame counts include only
 captured frames. The report also gives the run's total `frames`, the digest of all
 frames in order and whether any request was incomplete. Because the capture
 is drained each request, it does not fill across requests. Like the scanout
@@ -473,7 +527,7 @@ The JSON form is `{"format": "pinch64-cartridge-run", "version": 1, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
 `requested_fields`, `fields[]` (`index`, `outcome`, `retired`, `scanout`:
 `null` or `{width, height, rgb_sha256}`, `audio`: `null` or `{frames,
-clock_hz, clocks_per_sample, pcm_sha256, incomplete}`), `audio` (`frames`,
+clock_hz, clocks_per_sample, segments, pcm_sha256, incomplete}`), `audio` (`frames`,
 `pcm_sha256`, `incomplete` for the whole run), `halt` (`null` or `{kind,
 detail, pc, retired}`; `retired` is the retirement total where the session
 stopped and `pc` is the CPU's next, unexecuted instruction: the faulting
@@ -527,7 +581,9 @@ exits with status 1.
 A third guest plays one 64-frame AI buffer from its own payload at the
 slowest rate, so it spans field requests. The test expects those exact
 frames, in order, at the programmed rate, from the field digests and the run
-digest.
+digest. A fourth plays its buffer at
+DACRATE 1522, waits for AI_LEN 0 and plays it again at DACRATE 2207 within
+one request; the test expects all 128 frames and both segments.
 
 ## nemu64-test baseline
 
@@ -540,6 +596,17 @@ prints its summary. The tracked `baseline.json` lists every test as `pass`,
 come from the ROM, not from Pinch64. The walk needs the ROM's own toolchain
 and a Vulkan device, so CI does not run it. A PR that changes a listed result
 refreshes the file and explains the change.
+
+M5-01 and M2-07 own the runner reliability follow-up identified in the
+[December 9 audit](audits/2026-12-09-roadmap.md#qualification-and-agent-workflow).
+Bound build and emulator subprocesses with explicit host deadlines and owned
+process cleanup; reject a repeated blocking test when the skip set made no
+progress. Retain the last useful output and distinguish host timeout, harness
+failure and guest-budget exhaustion. Recurring reports should identify the tested
+Pinch64 source/binary, fixture/patch/skip inputs and actual host/backend/device
+scope in the existing evidence record. A historical baseline must retain its
+original identity. These are pending acceptance requirements, not a claim that
+the current walker implements them or a new per-PR conformance job.
 
 ## Decompilation-assisted diagnostics
 
@@ -794,6 +861,19 @@ renderer memory mode, driver, OS/device, network profile, settings, and proof
 that the purported mode and execution backend ran. Scope headline claims to
 the tested envelope.
 
+### Virtual controllers
+
+Use the desktop's [agent control](../crates/pinch64-desktop/README.md#agent-control)
+for multiplayer and input scenarios that need no physical controller. Its SDL
+virtual pads go through the desktop's own SDL discovery, port assignment,
+mapping and polling. They do not exercise the OS device path, a physical
+USB/Bluetooth pad, hardware latency, another frontend or Android input. Report
+those separately. A `--record` made under control is mapped N64 input: its
+replay checks deterministic guest behavior, not host input handling. An OS-level
+virtual device, such as the Linux uinput pads of
+[`tools/virtual-gamepad`](../tools/virtual-gamepad/README.md), covers the OS device-discovery path. Driving an
+external frontend such as RetroArch with them is not qualified yet.
+
 ### Focused regression cases
 
 - Author a redistributable guest that reads all four separate digital/analog
@@ -980,6 +1060,42 @@ claim pending. For numerical budgets use test repeat variability, hardware
 cadence and user-visible consequences. Resolve or narrow an unmet release
 claim through the existing tradeoff workflow. Keep the budget separate from
 the measured result and from any optional feature comparison.
+
+## Frontend integration qualification
+
+M4-09 owns the first [D13 integration slice](FRONTEND.md) before broad desktop
+screen work. Use the real renderer/session or a representative redistributable
+fixture, the intended presentation path and an isolated profile. Record the
+candidate, Qt/modules/Rust bridge/native inputs, host/backend, configuration,
+actual operations and remaining gaps. A fixture result does not claim retail
+compatibility, renderer-backed restore or release qualification.
+
+| Boundary | Evidence required for the evaluated slice |
+| --- | --- |
+| Build and deployment | Reproduce setup and build on the scoped authorized environment. Launch a package outside the development environment with its intended runtime/plugins; no user SDK installation. Inspect dependency boundaries so core/headless/libretro do not acquire Qt. Record component licenses, build inputs and platform-specific gaps under M5-05. |
+| Graphics and ownership | Show renderer-produced output in the intended game view with a UI overlay. Verify device/queue/image requirements, synchronization, lifetime and resource generations. Exercise resize, fullscreen, hide/return and supported surface recreation. Identify CPU readback/upload or sharing actually used; measure transfers, frame timing, memory and UI contention using the existing player protocol. Do not infer zero-copy or efficient presentation from a visible pixel-buffer demo. |
+| Session, input and audio | Exercise Open/Play/Pause/Return and applicable failure/cancellation with explicit operation completion. Verify one application/window/event owner, SDL pumping where retained, keyboard/controller focus across UI/game/modal transitions, input release and healthy output. Reuse M4-02's multiport/device scenarios and M4-04's audio/pacing evidence instead of a second mapper or clock. Protect progress through shutdown and failed transitions. |
+| Access and automation | Check keyboard/controller navigation, visible focus, text scaling, role/name/state/action semantics and an applicable real assistive path on the claimed host. Use stable semantic/test identifiers and observable completion; avoid coordinate, fixed-sleep, incidental copy or tab-count assertions. Reuse Rust service tests and D20 agent operations, plus a small set of real UI journeys. Service/headless success alone does not qualify visible interaction or screen-reader behavior. |
+| Android preparation and acceptance | Investigate the chosen bridge's Android build, native loading, storage grants and lifecycle/model boundaries early. Record unavailable tools or untested behavior explicitly. Optional AVD/device checks may exercise surface/activity recreation, background/resume, input and accessible navigation; identify their actual scope. M4-05 requires the actual Android path before its product claim. Desktop results, cross-builds or mocks do not establish Android rendering or TalkBack support. |
+
+Apply the [current host scope](#current-host-verification-scope). Early desktop
+integration and later player acceptance are separately scoped; missing Android
+or other-host evidence does not block independently qualified PC work. Before
+expanding the Android UI, resolve the bridge/platform limitations relevant to
+that work. Existing diagnostics remain usable while a replacement is qualified.
+
+Use [player measurements](#player-experience-measurement-and-release-budgets)
+and a matched existing host path where applicable; do not invent universal FPS,
+latency, memory or package-size thresholds from toolkit marketing. Classify
+missing capabilities as unverified rather than a passing fallback. Record an
+adopt/narrow/reconsider result under [D13](FRONTEND.md#decision-checkpoint).
+
+Keep most policy/state verification in Rust and UI checks focused on actual
+interaction risk. Qt Quick Test is a candidate for component checks; headless
+component tests do not replace native presentation/lifecycle evidence. Run
+affected integration checks when their contracts or dependencies change, and
+release checks for the declared artifact scope. This plan adds no broad CI
+matrix, paid testing service, screenshot-golden suite or new per-PR report.
 
 ## Automatic behavior qualification
 

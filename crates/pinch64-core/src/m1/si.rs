@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod cic;
 mod controller_pak;
 mod eeprom;
 mod joybus;
@@ -14,6 +15,7 @@ const PIF_RAM_ADDRESS: u32 = PIF_ROM_ADDRESS + crate::machine::PIF_ROM_BYTES as 
 const PIF_BYTES: usize = 64;
 const RDRAM_BEAT_BYTES: usize = 8;
 const CONFIGURE_JOYBUS: u8 = 1;
+const CIC_CHALLENGE: u8 = 2;
 const TERMINATE_BOOT: u8 = 8;
 
 /// Joybus button bits and the two signed analog axes of a standard controller.
@@ -38,7 +40,16 @@ enum Joybus {
     Cartridge(Box<CartridgeJoybus>),
 }
 
-/// A standard controller without a pak in port 2, 3 or 4.
+/// An accessory for the Pak slot of the controller in port 2, 3 or 4.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Accessory {
+    /// A Controller Pak with these committed contents.
+    ControllerPak(Box<[u8; CONTROLLER_PAK_BYTES]>),
+    /// A Rumble Pak, its motor stopped.
+    RumblePak,
+}
+
+/// A standard controller in port 2, 3 or 4.
 #[derive(Clone, Copy, Default)]
 struct Controller {
     input: ControllerState,
@@ -54,25 +65,41 @@ struct CartridgeJoybus {
     controller_origin: [i8; 2],
     // Ports 2–4. Port 1 always has a controller.
     controllers: [Option<Controller>; joybus::PORTS - 1],
+    // The Pak slots of ports 2–4. A slot keeps its accessory while its port
+    // is empty, as a Pak stays in an unplugged controller.
+    paks: [Option<ControllerPak>; joybus::PORTS - 1],
     // The last configure no longer parsed when it committed.
     configure_refused: bool,
     written_words: u16,
     layout: Option<joybus::PacketLayout>,
     word_write: Option<WordWrite>,
     awaiting_boot_termination: bool,
+    // A CIC-NUS-6105/7105 answers the PIF challenge command.
+    x105_challenge: bool,
 }
 
 impl CartridgeJoybus {
-    fn packet_layout(&self, frame: &[u8; PIF_BYTES]) -> Option<joybus::PacketLayout> {
+    /// Which controller ports have a standard controller. Port 1 always does.
+    fn connected(&self) -> [bool; joybus::PORTS] {
         let [second, third, fourth] = self.controllers.each_ref().map(Option::is_some);
-        joybus::packets(frame, [true, second, third, fourth], self.eeprom.is_some())
+        [true, second, third, fourth]
+    }
+
+    fn packet_layout(&self, frame: &[u8; PIF_BYTES]) -> Option<joybus::PacketLayout> {
+        joybus::packets(frame, self.connected(), self.eeprom.is_some())
     }
 
     fn supports_control(&self, command: u8) -> bool {
         // Bit 3 is a command only while boot waits for termination. In
         // running mode the PIF keeps it as a Joybus flag, which changes
-        // timing only together with bit 2.
-        command & !(CONFIGURE_JOYBUS | TERMINATE_BOOT) == 0
+        // timing only together with bit 2. Only an X105 CIC answers the
+        // challenge in bit 1.
+        let challenge = if self.x105_challenge {
+            CIC_CHALLENGE
+        } else {
+            0
+        };
+        command & !(CONFIGURE_JOYBUS | challenge | TERMINATE_BOOT) == 0
     }
 
     fn apply_control(&mut self, frame: &mut [u8; PIF_BYTES]) {
@@ -168,6 +195,14 @@ impl Si {
         }
     }
 
+    /// Answer the PIF challenge command as a CIC-NUS-6105/7105 does.
+    pub(crate) fn attach_x105_challenge(&mut self) {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            unreachable!("the CIC challenge uses cartridge SI")
+        };
+        cartridge.x105_challenge = true;
+    }
+
     pub(crate) fn enter_cold_handoff(&mut self) {
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             unreachable!("cold IPL3 uses cartridge SI")
@@ -220,7 +255,15 @@ impl Si {
         };
         match (slot.as_mut(), input) {
             (Some(controller), Some(input)) => controller.input = input,
-            (_, input) => {
+            (connected, input) => {
+                // Plugging a controller in or out cycles its power: its Pak
+                // reports insertion again and a Rumble Pak's motor stops, as
+                // ares latches and stops them in `connect` and `disconnect`.
+                if connected.is_some() != input.is_some()
+                    && let Some(pak) = &mut cartridge.paks[port - 1]
+                {
+                    pak.power_cycle();
+                }
                 *slot = input.map(|input| Controller {
                     input,
                     ..Controller::default()
@@ -228,6 +271,44 @@ impl Si {
             }
         }
         true
+    }
+
+    /// Insert, replace or remove the accessory in port 2, 3 or 4 (`port`
+    /// 1–3). An inserted accessory reports its insertion on the next status
+    /// request its controller answers.
+    pub(crate) fn set_extra_pak(&mut self, port: usize, accessory: Option<Accessory>) -> bool {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            return false;
+        };
+        let Some(slot) = port
+            .checked_sub(1)
+            .and_then(|index| cartridge.paks.get_mut(index))
+        else {
+            return false;
+        };
+        *slot = accessory.map(|accessory| match accessory {
+            Accessory::ControllerPak(contents) => ControllerPak::new(contents),
+            Accessory::RumblePak => ControllerPak::rumble(),
+        });
+        true
+    }
+
+    fn extra_pak(&self, port: usize) -> Option<&ControllerPak> {
+        let Joybus::Cartridge(cartridge) = &self.joybus else {
+            return None;
+        };
+        cartridge.paks.get(port.checked_sub(1)?)?.as_ref()
+    }
+
+    pub(crate) fn extra_rumble_motor(&self, port: usize) -> Option<bool> {
+        self.extra_pak(port)?.motor()
+    }
+
+    pub(crate) fn extra_controller_pak_contents(
+        &self,
+        port: usize,
+    ) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        self.extra_pak(port)?.contents()
     }
 
     pub(crate) fn rumble_motor(&self) -> Option<bool> {
@@ -320,6 +401,17 @@ impl Si {
         }
         if cartridge.configure_refused {
             output.extend(b"JCFR\0");
+        }
+        if cartridge.x105_challenge {
+            output.extend(b"JCHL\0");
+        }
+        for (port, pak) in cartridge.paks.iter().enumerate() {
+            let Some(pak) = pak else {
+                continue;
+            };
+            output.extend(b"JPAK\0");
+            output.push(port as u8 + 1);
+            pak.encode(output);
         }
     }
 
@@ -569,6 +661,25 @@ impl Si {
             return true;
         };
 
+        // SM5 PIF firmware: a 64-byte read with the challenge bit runs the
+        // CIC exchange instead of Joybus once boot has terminated. Before
+        // that, the read returns PIF RAM unchanged.
+        if frame[PIF_BYTES - 1] & CIC_CHALLENGE != 0 {
+            // Earlier PIF RAM words hold OSInfo and checksum bytes that
+            // the cold profile does not model, as for a Joybus read.
+            if !cartridge.x105_challenge || cartridge.written_words != u16::MAX {
+                return false;
+            }
+            if !cartridge.awaiting_boot_termination {
+                frame[PIF_BYTES - 1] &= !CIC_CHALLENGE;
+                let challenge = (&mut frame[cic::CHALLENGE])
+                    .try_into()
+                    .expect("15 challenge bytes");
+                cic::x105_respond(challenge);
+            }
+            return true;
+        }
+
         if cartridge.configure_refused {
             return false;
         }
@@ -577,10 +688,16 @@ impl Si {
         };
 
         // A write without the configure bit may have edited the bytes since
-        // they were parsed. The packets must still fit the configured offsets.
-        if cartridge.packet_layout(frame).as_ref() != Some(layout) {
+        // they were parsed. The PIF reads the lengths again at the offsets
+        // it prepared.
+        let Some(layout) = joybus::prepared_packets(
+            frame,
+            layout,
+            cartridge.connected(),
+            cartridge.eeprom.is_some(),
+        ) else {
             return false;
-        }
+        };
         // An out-of-range axis is unqualified. Check only requested bytes,
         // in every polled port, and stop before this frame executes any channel.
         let mut replies = [[0; 4]; joybus::PORTS];
@@ -594,7 +711,7 @@ impl Si {
             };
             *reply = input.reply();
             if let joybus::Channel::Packet(window) = &layout[port]
-                && frame[window.start] & joybus::TX_SKIP == 0
+                && window.len() > 2
                 && frame[window.start + 2] == 1
             {
                 let reply_len = window.len() - 3;
@@ -619,10 +736,11 @@ impl Si {
                 continue;
             };
             let packet = &mut frame[window];
-            if packet[0] & joybus::TX_SKIP != 0 {
+            packet[1] &= 0x3f;
+            if packet.len() == 2 {
+                // A `00 00` header sends and receives nothing.
                 continue;
             }
-            packet[1] &= 0x3f;
             match channel {
                 0 => {
                     let port = Port {
@@ -644,7 +762,7 @@ impl Si {
                         input: controller.input,
                         origin: &mut controller.origin,
                         address_error: &mut controller.address_error,
-                        pak: None,
+                        pak: cartridge.paks[channel - 1].as_mut(),
                     };
                     if port.exchange(packet, &replies[channel]) {
                         self.sampled_at = Some(time);
@@ -812,5 +930,18 @@ mod tests {
         assert!(!can_decode(&altered));
         si.pending.as_mut().unwrap().rdram_destination = Some(72);
         assert!(!can_decode(&si));
+    }
+
+    #[test]
+    fn the_x105_challenge_appends_its_digest_tag() {
+        let mut plain = Si::cartridge(None);
+        plain.enter_cold_handoff();
+        let mut x105 = plain.clone();
+        x105.attach_x105_challenge();
+        let mut without = Vec::new();
+        plain.encode_cartridge(&mut without);
+        let mut with = Vec::new();
+        x105.encode_cartridge(&mut with);
+        assert_eq!(with, [without.as_slice(), b"JCHL\0"].concat());
     }
 }

@@ -7,20 +7,23 @@
 //! headless adapters would otherwise duplicate: the M1 direct-load session
 //! (load, reset, one guest field per request, halting), its saved-state
 //! envelope, the RGBA5551 → XRGB8888 host conversion, the cartridge
-//! session ([`CartridgeSession`]) and per-field controller scripts
+//! session ([`CartridgeSession`]), host audio resampling with queue steering
+//! ([`Resampler`], [`QueueSteering`]) and per-field controller scripts
 //! ([`script`]).
 //! It has no host-platform dependencies except, with the optional `rdp` feature,
-//! paraLLEl-RDP and Vulkan through `pinch64-rdp`. Pacing, presentation, audio
-//! buffering, input devices and where state or saves are stored stay with each
+//! paraLLEl-RDP and Vulkan through `pinch64-rdp`. Pacing, presentation, the audio
+//! device and its queue, input devices and where state or saves are stored stay with each
 //! adapter.
 
 #![forbid(unsafe_code)]
 
+mod audio;
 mod cartridge;
 #[cfg(feature = "rdp")]
 mod render;
 pub mod script;
 
+pub use audio::{OUTPUT_RATE, QueueSteering, Resampler};
 pub use cartridge::{
     Accessory, CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession,
     CartridgeSnapshot, ControllerPak, GUEST_TICKS_PER_SECOND, Halt, LaunchHardware, RestoreError,

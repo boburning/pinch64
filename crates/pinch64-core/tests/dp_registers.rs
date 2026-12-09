@@ -21,9 +21,9 @@
 //! writes nothing, so only the interface behavior is under test.
 
 use pinch64_core::{
-    Access, CartridgeImage, ControllerState, ExecutionExit, HIDDEN_RDRAM_POWER_ON, Machine,
-    PhysicalAddress, RdpCapture, RdpCompletionError, RdpHiddenWrite, RdpOutput, RdpWrite,
-    RunReport, RunRequest, TestWriteError, VirtualAddress,
+    Access, Accessory, CartridgeImage, ControllerState, ExecutionExit, HIDDEN_RDRAM_POWER_ON,
+    Machine, PhysicalAddress, RDP_TMEM_BYTES, RdpCapture, RdpCompletion, RdpCompletionError,
+    RdpHiddenWrite, RdpOutput, RdpWrite, RunReport, RunRequest, TestWriteError, VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -305,15 +305,18 @@ fn freeze_defers_the_fetch_of_a_transfer_that_end_still_starts() {
 }
 
 #[test]
-fn current_and_status_reads_stop_while_freeze_holds_unfetched_commands() {
-    // Hardware may fetch ahead of a frozen RDP (nemu64-test's FREEZE TODO), so
-    // CURRENT and the buffer and busy bits are not qualified there.
+fn reads_stop_while_an_end_waits_behind_a_frozen_transfer() {
+    // Hardware may fetch ahead of a frozen RDP (nemu64-test's FREEZE TODO) and
+    // so may already have promoted the waiting transfer: CURRENT and the
+    // pending bits are not qualified there.
     for offset in [0x08, 0x0c, 0x28, 0x2c] {
         let mut p = Program::new();
         p.commands(T0, 0x3000, &[SET_FILL_COLOR, SYNC_FULL]);
         p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
         p.store(T1, 0x00, 0x3000);
-        p.store(T1, 0x04, 0x3010);
+        p.store(T1, 0x04, 0x3008);
+        p.store(T1, 0x00, 0x3008);
+        p.store(T1, 0x04, 0x3010); // waits behind the held command
         p.lw(T1, offset);
         let mut machine = p.machine();
         retire_all_but_last(&mut machine, p.words.len() - 1);
@@ -330,6 +333,49 @@ fn current_and_status_reads_stop_while_freeze_holds_unfetched_commands() {
         );
         assert_eq!(machine.state_digest(), digest, "no effect before the stop");
     }
+}
+
+#[test]
+fn reads_report_a_frozen_transfer_without_fetch_progress() {
+    // FREEZE stays set and nothing is fetched, so CURRENT stays at START and
+    // DMA_BUSY and the buffer-busy bit read clear, as in the pinned ares RDP.
+    // PIPE_BUSY | START_GCLK extrapolate nemu64-test StatusFlagsDuringRun,
+    // which runs without FREEZE; ares sets them only on release. Both mirrors
+    // read the same value, and releasing FREEZE then runs the held commands.
+    let mut p = Program::new();
+    p.commands(T0, 0x3000, &[SET_FILL_COLOR, SYNC_FULL]);
+    p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    p.store(T1, 0x00, 0x3000);
+    p.store(T1, 0x04, 0x3010);
+    let held = p.lw(T1, 0x0c);
+    let mirror = p.lw(T1, 0x2c);
+    let held_current = p.lw(T1, 0x08);
+    let current_mirror = p.lw(T1, 0x28);
+    p.store(T1, 0x00, 0x3010); // a second START waits behind the hold
+    let pending = p.lw(T1, 0x0c);
+    p.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+    let released = p.lw(T1, 0x0c);
+    let current = p.lw(T1, 0x08);
+
+    let mut machine = p.machine();
+    retire_all(&mut machine, &p);
+    assert_eq!(reg(&machine, held), STATUS_FREEZE | STATUS_RUNNING);
+    assert_eq!(reg(&machine, mirror), STATUS_FREEZE | STATUS_RUNNING);
+    assert_eq!(reg(&machine, held_current), 0x3000);
+    assert_eq!(reg(&machine, current_mirror), 0x3000);
+    assert_eq!(
+        reg(&machine, pending),
+        STATUS_FREEZE | STATUS_RUNNING | STATUS_START_PENDING
+    );
+    assert_eq!(
+        reg(&machine, released),
+        STATUS_CBUF_READY | STATUS_START_PENDING
+    );
+    assert_eq!(reg(&machine, current), 0x3010);
+    assert_eq!(
+        machine.take_rdp_commands().unwrap().commands,
+        vec![command(&[SET_FILL_COLOR]), command(&[SYNC_FULL])]
+    );
 }
 
 #[test]
@@ -894,6 +940,133 @@ fn hidden_rdram_is_guest_state_that_a_renderer_reads_and_completes() {
     assert_eq!(hidden, [HIDDEN_RDRAM_POWER_ON; 4]);
 }
 
+/// Field layouts from "Reality Display Processor/Commands" rev. 5947: the
+/// state commands keep their latest value, and Load Tile, Load Block and Load
+/// TLUT set their tile's size with Set Tile Size's fields (angrylion-rdp-plus
+/// `rdp_load_tile`, `rdp_load_block`, `rdp_load_tlut`).
+#[test]
+fn the_machine_records_rdp_state_and_the_tmem_a_renderer_returns() {
+    let mut p = Program::new();
+    p.commands(
+        T0,
+        0x1000,
+        &[
+            [0x3c11_2233, 0x4455_6677], // Set Combine, replaced below
+            [0x2a00_0123, 0x0456_0789], // Set Key GB
+            [0x2b00_0abc, 0x0000_0def], // Set Key R
+            [0x2c01_2345, 0x0678_9abc], // Set Convert
+            [0x2d00_1002, 0x0028_0030], // Set Scissor
+            [0x2e00_0000, 0x1234_0056], // Set Prim Depth
+            [0x2f00_00ff, 0x0000_0001], // Set Other Modes
+            SET_FILL_COLOR,
+            [0x3800_0000, 0x1111_1111], // Set Fog Color
+            [0x3900_0000, 0x2222_2222], // Set Blend Color
+            [0x3a00_0102, 0x3333_3333], // Set Prim Color
+            [0x3b00_0000, 0x4444_4444], // Set Env Color
+            [0x3d10_0000, 0x0000_3000], // Set Texture Image
+            [0x3e00_0000, 0x0000_4000], // Set Mask (Z) Image
+            [0x3f10_027f, 0x0000_5000], // Set Color Image
+            [0x3510_0000, 0x0200_0000], // Set Tile 2
+            [0x3500_0100, 0x0500_0000], // Set Tile 5
+            [0x3200_4008, 0x0500_8010], // Set Tile Size 5, replaced by the load below
+            [0x2700_0000, 0x0000_0000], // Sync Pipe: no state
+            [0x3400_0000, 0x0207_c07c], // Load Tile 2
+            [0x3300_0000, 0x0507_ff80], // Load Block 5
+            [0x3000_0000, 0x0703_c000], // Load TLUT 7
+            [0x3c00_0001, 0x0000_0002], // Set Combine
+            SYNC_FULL,
+        ],
+    );
+    p.store(T1, 0x00, 0x1000);
+    p.store(T1, 0x04, 0x10c0);
+    let mut machine = p.machine();
+    assert!(Machine::new(VirtualAddress(0)).rdp_state().is_none());
+    let power_on = machine.rdp_state().unwrap();
+    assert!(power_on.commands.is_empty());
+    assert_eq!(
+        power_on.tmem, &[0; RDP_TMEM_BYTES],
+        "paraLLEl-RDP clears TMEM"
+    );
+
+    assert_eq!(
+        run_once(&mut machine, p.words.len()).exit,
+        ExecutionExit::RdpOutputPending
+    );
+    // While pending, the record holds this submission's state but not its TMEM.
+    assert!(machine.rdp_state().is_none());
+    let expected = [
+        [0x2a00_0123, 0x0456_0789],
+        [0x2b00_0abc, 0x0000_0def],
+        [0x2c01_2345, 0x0678_9abc],
+        [0x2d00_1002, 0x0028_0030],
+        [0x2e00_0000, 0x1234_0056],
+        [0x2f00_00ff, 0x0000_0001],
+        [0x3700_0000, 0x1234_5678],
+        [0x3800_0000, 0x1111_1111],
+        [0x3900_0000, 0x2222_2222],
+        [0x3a00_0102, 0x3333_3333],
+        [0x3b00_0000, 0x4444_4444],
+        [0x3c00_0001, 0x0000_0002],
+        [0x3d10_0000, 0x0000_3000],
+        [0x3e00_0000, 0x0000_4000],
+        [0x3f10_027f, 0x0000_5000],
+        [0x3510_0000, 0x0200_0000],
+        [0x3500_0100, 0x0500_0000],
+        [0x3200_0000, 0x0207_c07c],
+        [0x3200_0000, 0x0507_ff80],
+        [0x3200_0000, 0x0703_c000],
+    ];
+    let pending = machine.snapshot();
+    let digest = machine.state_digest();
+
+    let mut tmem = [0; RDP_TMEM_BYTES];
+    for (index, byte) in tmem.iter_mut().enumerate() {
+        *byte = (index * 7 + 1) as u8;
+    }
+    assert_eq!(
+        machine.finish_rdp_submission(RdpCompletion {
+            writes: &[RdpWrite {
+                address: 0x003f_fffe,
+                bytes: &[0, 0, 0, 0],
+            }],
+            hidden: &[],
+            tmem: Some(&tmem),
+        }),
+        Err(RdpCompletionError::Unmapped {
+            address: 0x003f_fffe
+        })
+    );
+    assert_eq!(machine.state_digest(), digest, "nothing applied");
+    assert!(machine.rdp_output_pending());
+    assert_eq!(
+        machine.finish_rdp_submission(RdpCompletion {
+            tmem: Some(&tmem),
+            ..RdpCompletion::default()
+        }),
+        Ok(())
+    );
+    assert!(!machine.rdp_output_pending());
+    let state = machine.rdp_state().unwrap();
+    assert_eq!(state.commands, expected);
+    assert_eq!(state.tmem, &tmem);
+
+    // The record alone distinguishes two states, and restore brings it back.
+    let mut other = Machine::new(VirtualAddress(0));
+    other.restore(&pending);
+    assert!(other.rdp_state().is_none());
+    other.complete_rdp(&[]).unwrap();
+    assert_eq!(other.rdp_state().unwrap().commands, expected);
+    assert_eq!(
+        other.rdp_state().unwrap().tmem,
+        &[0; RDP_TMEM_BYTES],
+        "complete_rdp keeps TMEM"
+    );
+    assert_ne!(other.state_digest(), machine.state_digest());
+    other.restore(&machine.snapshot());
+    assert_eq!(other.state_digest(), machine.state_digest());
+    assert_eq!(other.rdp_state().unwrap().tmem, &tmem);
+}
+
 #[test]
 fn the_expansion_pak_adds_hidden_rdram_at_its_power_on_value() {
     let mut machine = Program::new().machine();
@@ -1090,12 +1263,14 @@ fn the_dp_interrupt_of_a_pending_submission_waits_for_its_completion() {
     };
     assert!(!machine.set_controller(held), "SI progress is still to run");
     assert!(!machine.set_extra_controller(1, Some(held)));
+    assert!(!machine.set_extra_pak(1, Some(Accessory::RumblePak)));
     let pending = machine.state_digest();
     machine.complete_rdp(&[]).unwrap();
     let applied = machine.state_digest();
     assert_ne!(applied, pending, "the applied stage is fingerprinted");
     assert!(!machine.set_controller(held));
     assert!(!machine.set_extra_controller(1, Some(held)));
+    assert!(!machine.set_extra_pak(1, Some(Accessory::RumblePak)));
     assert_eq!(
         run_once(&mut machine, p.words.len()),
         RunReport {

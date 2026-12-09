@@ -9,8 +9,8 @@
 //! and an empty port sets the No Device flag (bit 7) of its RX length.
 
 use pinch64_core::{
-    Access, CartridgeImage, ControllerState, ExecutionExit, GuestTime, Machine, PhysicalAddress,
-    RunReport, RunRequest, VirtualAddress,
+    Access, Accessory, CONTROLLER_PAK_BYTES, CartridgeImage, ControllerState, ExecutionExit,
+    GuestTime, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -656,5 +656,356 @@ fn connecting_after_a_configure_commits_refuses_the_next_read() {
     run(&mut machine, 8); // The configure has committed.
     assert!(machine.set_extra_controller(1, Some(ControllerState::default())));
     run(&mut machine, READ_ISSUE - 8);
+    assert_read_refused(&mut machine);
+}
+
+/// One packet on port `port` (0 for port 1): the channels before it are
+/// skipped with zero bytes, as libdragon addresses a single port.
+fn on_port(port: usize, packet: &[u8], reply_bytes: usize) -> ([u8; 64], usize) {
+    let mut frame = [0; 64];
+    let at = port + packet.len();
+    frame[port..at].copy_from_slice(packet);
+    frame[at..at + reply_bytes].fill(0xff);
+    frame[at + reply_bytes] = 0xfe;
+    frame[63] = 1;
+    (frame, at)
+}
+
+/// Run one packet on `port` and return its RX length byte and reply.
+fn port_exchange(
+    machine: &mut Machine,
+    port: usize,
+    packet: &[u8],
+    reply_bytes: usize,
+) -> (u8, Vec<u8>) {
+    let (frame, at) = on_port(port, packet, reply_bytes);
+    let reply = transfer(machine, frame);
+    (reply[port + 1], reply[at..at + reply_bytes].to_vec())
+}
+
+/// A 35-byte accessory write of 32 equal bytes to a checksummed address.
+fn fill_write(address: u16, fill: u8) -> [u8; 37] {
+    let mut packet = [fill; 37];
+    packet[..3].copy_from_slice(&[35, 1, 3]);
+    packet[3..5].copy_from_slice(&address.to_be_bytes());
+    packet
+}
+
+// libdragon `joybus_accessory_calculate_addr_checksum` and
+// `joybus_accessory_calculate_data_crc` (src/joybus/joybus_accessory.c,
+// public domain): 0x0200 is 0x0219 and 0xc000 is 0xc01b. Its CRC8
+// (polynomial 0x85, MSB first, eight zero bits appended), run separately,
+// gives 0xd1 for 32 bytes of 0x5a; it also reproduces the pinned 0xeb for
+// 32 bytes of 0x01 and 0x33 for the bytes 0 through 31.
+const BLOCK: u16 = 0x0219;
+const MOTOR: u16 = 0xc01b;
+
+#[test]
+fn ports_2_to_4_carry_their_own_paks() {
+    let mut machine = machine(18);
+    let held = ControllerState::default();
+    for port in 1..=3 {
+        assert!(machine.set_extra_controller(port, Some(held)));
+    }
+    let data: [u8; 32] = std::array::from_fn(|i| i as u8);
+    let mut contents = Box::new([0; CONTROLLER_PAK_BYTES]);
+    contents[0x200..0x220].copy_from_slice(&data);
+    assert!(machine.set_extra_pak(1, Some(Accessory::ControllerPak(contents))));
+    assert!(machine.set_extra_pak(3, Some(Accessory::RumblePak)));
+    assert_eq!(machine.extra_rumble_motor(3), Some(false));
+    assert_eq!(machine.extra_rumble_motor(1), None);
+    assert_eq!(machine.extra_controller_pak(2), None);
+    assert_eq!(machine.cartridge_controller_pak(), None);
+
+    // Status: pak inserted and newly inserted (CONT_CARD_ON | CONT_CARD_PULL)
+    // once, then only inserted; no pak reports 2 (CONT_CARD_PULL alone).
+    let reply = transfer(&mut machine, every_port(&IDENTIFY, 3));
+    for (port, status) in [2, 3, 2, 3].into_iter().enumerate() {
+        let at = rx(port, 3, 3);
+        assert_eq!(&reply[at..at + 3], &[5, 0, status], "port {}", port + 1);
+    }
+    let reply = transfer(&mut machine, every_port(&IDENTIFY, 3));
+    for (port, status) in [2, 1, 2, 1].into_iter().enumerate() {
+        let at = rx(port, 3, 3);
+        assert_eq!(&reply[at..at + 3], &[5, 0, status], "port {}", port + 1);
+    }
+
+    // Port 2 reads and writes its Controller Pak.
+    let read = [3, 33, 2, 0x02, 0x19];
+    let (flags, reply) = port_exchange(&mut machine, 1, &read, 33);
+    assert_eq!(flags, 33);
+    assert_eq!(reply[..32], data);
+    assert_eq!(reply[32], 0x33);
+    assert_eq!(
+        port_exchange(&mut machine, 1, &fill_write(BLOCK, 0x5a), 1).1,
+        [0xd1]
+    );
+    assert_eq!(
+        machine.extra_controller_pak(1).unwrap()[0x200..0x220],
+        [0x5a; 32]
+    );
+    // Port 3 has no pak: zero data and the complemented CRC.
+    let (_, reply) = port_exchange(&mut machine, 2, &read, 33);
+    assert_eq!(reply, [[0; 32].as_slice(), &[0xff]].concat());
+    // Port 4's Rumble Pak runs its motor; port 1 has no accessory.
+    assert_eq!(
+        port_exchange(&mut machine, 3, &fill_write(MOTOR, 1), 1).1,
+        [0xeb]
+    );
+    assert_eq!(machine.extra_rumble_motor(3), Some(true));
+    assert_eq!(machine.cartridge_rumble_motor(), None);
+
+    // Unplugging port 4's controller stops its motor, which stays stopped
+    // when it is plugged back in.
+    let running = machine.state_digest();
+    assert!(machine.set_extra_controller(3, None));
+    assert_eq!(machine.extra_rumble_motor(3), Some(false));
+    assert_ne!(machine.state_digest(), running);
+    assert!(machine.set_extra_controller(3, Some(held)));
+    assert_eq!(machine.extra_rumble_motor(3), Some(false));
+    assert_eq!(port_exchange(&mut machine, 3, &IDENTIFY, 3).1, [5, 0, 3]);
+    assert_eq!(
+        port_exchange(&mut machine, 3, &fill_write(MOTOR, 1), 1).1,
+        [0xeb]
+    );
+    assert_eq!(machine.extra_rumble_motor(3), Some(true));
+
+    // A restore brings back every slot.
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    assert_eq!(replay.state_digest(), machine.state_digest());
+    assert_eq!(replay.extra_rumble_motor(3), Some(true));
+    assert_eq!(
+        replay.extra_controller_pak(1).unwrap()[0x200..0x220],
+        [0x5a; 32]
+    );
+
+    // An unplugged controller keeps its Pak; the port answers no device
+    // meanwhile, and the Pak answers again once the controller is back.
+    assert!(machine.set_extra_controller(1, None));
+    assert_eq!(port_exchange(&mut machine, 1, &read, 33).0, 0x80 | 33);
+    assert!(machine.extra_controller_pak(1).is_some());
+    assert!(machine.set_extra_controller(1, Some(held)));
+    // The controller powers up with the Pak in place, so the Pak reports its
+    // insertion again and answers as absent until a status request (as ares
+    // `Gamepad::connect` latches it).
+    let (_, reply) = port_exchange(&mut machine, 1, &read, 33);
+    assert_eq!(reply, [[0; 32].as_slice(), &[0xff]].concat());
+    assert_eq!(port_exchange(&mut machine, 1, &IDENTIFY, 3).1, [5, 0, 3]);
+    assert_eq!(port_exchange(&mut machine, 1, &IDENTIFY, 3).1, [5, 0, 1]);
+    let (_, reply) = port_exchange(&mut machine, 1, &read, 33);
+    assert_eq!(reply[..32], [0x5a; 32]);
+    // Updating a connected controller's input does not.
+    assert!(machine.set_extra_controller(
+        1,
+        Some(ControllerState {
+            buttons: 0x8000,
+            x: 0,
+            y: 0
+        })
+    ));
+    assert_eq!(port_exchange(&mut machine, 1, &IDENTIFY, 3).1, [5, 0, 1]);
+
+    // Removing the Pak empties the slot.
+    assert!(machine.set_extra_pak(1, None));
+    assert_eq!(machine.extra_controller_pak(1), None);
+    let (_, reply) = port_exchange(&mut machine, 1, &read, 33);
+    assert_eq!(reply[32], 0xff);
+    assert_eq!(machine.last_controller_sample(), None);
+}
+
+#[test]
+fn extra_paks_change_the_digest_and_refuse_other_ports() {
+    let mut machine = machine(1);
+    let empty = machine.state_digest();
+    assert!(!machine.set_extra_pak(0, Some(Accessory::RumblePak)));
+    assert!(!machine.set_extra_pak(4, Some(Accessory::RumblePak)));
+    assert_eq!(machine.state_digest(), empty);
+    assert!(machine.set_extra_pak(2, Some(Accessory::RumblePak)));
+    let rumble = machine.state_digest();
+    assert_ne!(rumble, empty);
+    let blank = Box::new([0; CONTROLLER_PAK_BYTES]);
+    assert!(machine.set_extra_pak(2, Some(Accessory::ControllerPak(blank))));
+    assert_ne!(machine.state_digest(), rumble);
+    assert!(machine.set_extra_pak(2, None));
+    assert_eq!(machine.state_digest(), empty);
+    // The same accessory in another slot is another state.
+    assert!(machine.set_extra_pak(1, Some(Accessory::RumblePak)));
+    let second = machine.state_digest();
+    assert!(machine.set_extra_pak(1, None));
+    assert!(machine.set_extra_pak(2, Some(Accessory::RumblePak)));
+    assert_ne!(machine.state_digest(), second);
+    // A direct-load diagnostic has no Pak slots.
+    let mut diagnostic = Machine::new(VirtualAddress(0));
+    assert!(!diagnostic.set_extra_pak(1, Some(Accessory::RumblePak)));
+}
+
+/// Configure `configured`, then write `rewrite` without the configure bit
+/// and stop before its RD64B issues.
+fn rewrite_after_configure(machine: &mut Machine, configured: [u8; 64], rewrite: [u8; 64]) {
+    transfer(machine, configured);
+    install(machine, rewrite);
+    run(machine, READ_ISSUE);
+}
+
+#[test]
+fn an_all_zero_rewrite_after_a_configure_reads_back_unchanged() {
+    // The SM5 PIF keeps the configured channel offsets and reads each TX
+    // and RX length again at a read. `00 00` sends and receives nothing,
+    // so PIF RAM reads back as written and no input is sampled. See the
+    // pinned SM5 cmodel, joybusTransferChannel and joybusCopySendCount.
+    let mut machine = machine(3);
+    assert!(machine.set_extra_controller(1, Some(ControllerState::default())));
+    rewrite_after_configure(&mut machine, every_port(&POLL, 4), [0; 64]);
+    let sampled = machine.last_controller_sample();
+    assert_eq!(sampled, Some(GuestTime::from_retired(READ_ISSUE)));
+    run(&mut machine, 3);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY), 64),
+        Some(&[0; 64][..])
+    );
+    assert_eq!(machine.last_controller_sample(), sampled);
+
+    // The same offsets stay prepared: a frame that only restores the
+    // packets, still without the configure bit, polls again.
+    let mut again = every_port(&POLL, 4);
+    again[63] = 0;
+    let reply = transfer(&mut machine, again);
+    assert_eq!(&reply[rx(0, 3, 4)..rx(0, 3, 4) + 4], &[0; 4]);
+    assert_eq!(
+        machine.last_controller_sample(),
+        Some(GuestTime::from_retired(
+            2 * TRANSFER.len() as u64 + READ_ISSUE
+        ))
+    );
+}
+
+#[test]
+fn a_read_takes_the_lengths_now_at_each_prepared_offset() {
+    // Identify prepares packets of 3 + 3 bytes. A raw rewrite puts a poll
+    // with a four-byte reply at the same offsets, reaching into each
+    // port's trailing NOP, and the read runs it.
+    let mut machine = machine(2);
+    assert!(machine.set_extra_controller(
+        1,
+        Some(ControllerState {
+            buttons: 0x0200,
+            x: 0,
+            y: 0
+        })
+    ));
+    let configured = every_port(&IDENTIFY, 3);
+    let mut rewrite = configured;
+    for port in 0..4 {
+        let start = rx(port, 3, 3) - 3;
+        rewrite[start..start + 3].copy_from_slice(&POLL);
+    }
+    rewrite[63] = 0;
+    rewrite_after_configure(&mut machine, configured, rewrite);
+    run(&mut machine, 3);
+    let reply = machine.observe_bytes(PhysicalAddress(REPLY), 64).unwrap();
+    let at = |port| rx(port, 3, 3);
+    assert_eq!(&reply[at(0)..at(0) + 4], &[0; 4]);
+    assert_eq!(&reply[at(1)..at(1) + 4], &[0x02, 0, 0, 0]);
+    // Ports 3 and 4 are empty: No Device in the RX length, data kept. The
+    // last reply now covers the end marker.
+    for (port, kept) in [(2, [0xff; 4]), (3, [0xff, 0xff, 0xff, 0xfe])] {
+        assert_eq!(reply[at(port) - 2], 0x84);
+        assert_eq!(reply[at(port)..at(port) + 4], kept);
+    }
+}
+
+#[test]
+fn a_rewrite_the_model_does_not_cover_stops_before_the_read() {
+    // A receive with no command byte, a TX reset flag, and a packet that
+    // now overlaps the next prepared one are left unqualified.
+    let configured = every_port(&IDENTIFY, 3);
+    let start = rx(0, 3, 3) - 3;
+    let mut receive_only = configured;
+    receive_only[start..start + 2].copy_from_slice(&[0, 3]);
+    let mut reset_flag = configured;
+    reset_flag[start] = 0x41;
+    let mut overlapping = configured;
+    overlapping[start + 1] = 9; // Reaches into port 2's packet.
+    for mut rewrite in [receive_only, reset_flag, overlapping] {
+        rewrite[63] = 0;
+        let mut machine = machine(2);
+        rewrite_after_configure(&mut machine, configured, rewrite);
+        assert_read_refused(&mut machine);
+    }
+}
+
+/// A port-1 frame: `packet` at `start`, its reply bytes filled with `ff`,
+/// then the end marker.
+fn port_1_frame(start: usize, packet: &[u8], reply_bytes: usize, configure: bool) -> [u8; 64] {
+    let mut frame = [0; 64];
+    frame[..start].fill(0xff);
+    frame[start..start + packet.len()].copy_from_slice(packet);
+    let end = start + packet.len() + reply_bytes;
+    frame[start + packet.len()..end].fill(0xff);
+    if end < 63 {
+        frame[end] = 0xfe;
+    }
+    frame[63] = u8::from(configure);
+    frame
+}
+
+#[test]
+fn a_rewrite_runs_only_at_the_offsets_the_configure_prepared() {
+    // A re-parse of each rewrite would find an Identify and answer it. The
+    // PIF instead keeps what the configure prepared, so none of these
+    // runs and PIF RAM reads back exactly as written.
+    let identify_at_0 = port_1_frame(0, &IDENTIFY, 3, false);
+    let mut skip_then_end = [0; 64];
+    skip_then_end[1] = 0xfe; // Channel 0 skipped, parsing ends.
+    skip_then_end[63] = 1;
+    let mut line_reset = [0; 64];
+    line_reset[0] = 0xfd;
+    line_reset[1] = 0xfe;
+    line_reset[63] = 1;
+    for (configured, rewrite) in [
+        // Offset 0 now holds a NOP byte, whose bit 7 skips the channel.
+        (
+            port_1_frame(0, &IDENTIFY, 3, true),
+            port_1_frame(1, &IDENTIFY, 3, false),
+        ),
+        (skip_then_end, identify_at_0),
+        (line_reset, identify_at_0),
+    ] {
+        let mut machine = machine(2);
+        rewrite_after_configure(&mut machine, configured, rewrite);
+        run(&mut machine, 3);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY), 64),
+            Some(&rewrite[..])
+        );
+    }
+}
+
+#[test]
+fn an_idle_header_clears_its_rx_flags() {
+    // SM5 clears RX bits 7 and 6 in PIF RAM for a channel it does not skip,
+    // before it sends or receives anything.
+    let mut rewrite = [0; 64];
+    rewrite[1] = 0xc0;
+    let mut machine = machine(2);
+    rewrite_after_configure(&mut machine, port_1_frame(0, &IDENTIFY, 3, true), rewrite);
+    run(&mut machine, 3);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY), 64),
+        Some(&[0; 64][..])
+    );
+}
+
+#[test]
+fn a_rewritten_packet_must_end_before_the_control_byte() {
+    // Identify prepared to end at byte 62. A four-byte reply would reach
+    // the control byte, which the model leaves unqualified.
+    let configured = port_1_frame(57, &IDENTIFY, 3, true);
+    let mut rewrite = configured;
+    rewrite[58] = 4;
+    rewrite[63] = 0;
+    let mut machine = machine(2);
+    rewrite_after_configure(&mut machine, configured, rewrite);
     assert_read_refused(&mut machine);
 }

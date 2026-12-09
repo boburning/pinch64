@@ -89,8 +89,8 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 | `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
-| `serde` | `pinch64-headless` | Typed case manifests and results | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
-| `serde_json` | `pinch64-headless` | `pinch64-case`, `pinch64-result` and `pinch64-cartridge-run` JSON | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
+| `serde` | `pinch64-headless`, `pinch64-desktop` | Typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
+| `serde_json` | `pinch64-headless`, `pinch64-desktop` | `pinch64-case`, `pinch64-result` and `pinch64-cartridge-run` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
 | `sdl3` 0.23.0 (exact) | `pinch64-desktop` | Window, renderer, keyboard, gamepads and audio stream of the desktop adapter (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-desktop` | Feature selection only: leaves unused SDL subsystems out of the native build | `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
 | `jni` 0.22.4 | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
@@ -596,11 +596,12 @@ standalone subset Pinch64 compiles.
   RDRAM and with `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`.
 - *State.* Upstream keeps RDP state (other modes, combiner, tiles, scissor,
   colors) inside `CommandProcessor` without a serialization API. Hidden RDRAM
-  is machine state now (see above). TMEM is a readable buffer; `Rdp::tmem`
-  reads it, but nothing writes it back yet. Snapshot restore needs a materialization strategy;
-  host handles stay outside guest state. Until one exists, a session using
-  `RdpOutput::Host` must report any restore as unsupported rather than render
-  from an empty renderer.
+  is machine state now (see above). The machine also records the latest
+  state commands and the TMEM that `Rdp::tmem` returns at each completion
+  (`Machine::rdp_state`). On restore the host rebuilds a fresh renderer from
+  that record: TMEM through a 16-bit Load Block from the renderer's own RDRAM,
+  then the state commands replayed (see ARCHITECTURE.md). Host handles stay
+  outside guest state.
 - *Timing.* Upstream completion is a host timeline. Guest-visible DP progress and
   interrupt timing must come from the machine's deterministic clock.
 - *Environment.* The compiled code reads `PARALLEL_RDP_*` variables (dump path,
@@ -648,8 +649,9 @@ and keep untested host claims pending without blocking unrelated work.
 | Vulkan integration/tooling | D08; graphics host interface | Separate SDK version from runtime requirements. Inspect upstream profiles and fallback code, then exercise required/optional capabilities through the PC desktop/libretro paths. Qualify Android and other drivers separately when pursued. |
 | [Cranelift](https://cranelift.dev/) | D10; first native CPU backend | Select a compatible patched crate family. Evaluate existing module/JIT allocation, symbols, and relocation facilities before custom machinery. Qualify native execution, guest exits, code lifetime, and deployment cost. |
 | [paraLLEl-RSP](https://github.com/libretro/parallel-rsp) | D18; reuse evaluation | Inspect actual native inputs and reuse relevant instruction/fuzzer tools. Check exits, scheduling, DMA/status, state, invalidation, and debugging. A comparator remains a valid outcome. |
-| SDL3 and egui | D13; desktop services and initial/developer UI | Reuse SDL services before another platform stack. A minimal SDL diagnostic can precede UI. When UI is needed, qualify the native SDL/binding/event-adapter/egui/renderer combination and GPU ownership together. |
-| Kotlin and Android native tooling | D13; thin Android shell | Select a supported AGP/Kotlin/Gradle/JDK/NDK set at its first use. Reuse supported Kotlin/build integration and evaluate JNI/cargo-ndk before custom glue. Preserve suitable build/model checks; [Android Studio/AVD execution](TESTING.md#optional-android-development-on-the-pc) is an optional route for loading, storage, surfaces, lifecycle and page-size checks, with no current setup or success gate. Physical-device qualification remains separately scoped evidence. |
+| Qt Quick/QML and a narrow Rust bridge | Revised D13; product interface | Follow the [frontend plan](FRONTEND.md). Evaluate maintained integration such as CXX-Qt before custom glue. Pin a compatible Qt/module/bridge/native-build set; qualify Vulkan ownership, update compatibility, Android build limits, clean setup and packaged runtime/plugin loading. Record module licenses and redistribution obligations. No commercial tooling purchase is implied. Keep Qt out of core/headless/libretro dependencies. |
+| SDL3 | D13; implemented diagnostics and reusable input/audio services | Retain qualified services while Qt takes product window/event-loop ownership. Qualify event pumping, focus and device lifetimes together; do not add competing windows, swapchains or pacing loops. No intermediate egui product is required. |
+| Kotlin and Android native tooling | Implemented diagnostic shell and platform integration; shared Qt product direction subject to qualification | Select compatible AGP/Kotlin/Gradle/JDK/NDK and Qt/bridge inputs where used. Retain useful JNI/native services and avoid a parallel complete Android UI without a demonstrated need. Preserve early build/model checks; [Android Studio/AVD execution](TESTING.md#optional-android-development-on-the-pc) remains optional, without a PC setup/success gate. Physical-device and Android product claims require their own evidence. |
 | [Libretro headers/interfaces](https://github.com/libretro/libretro-common/blob/master/include/libretro.h) | D14; frontend adapter | Pin canonical interfaces actually used and verify wrapper/generated-binding coverage. Qualify ABI, callback/resource ownership, and Vulkan negotiation against a real frontend. |
 | [nemu64-test](https://github.com/thelemmy/nemu64-test), [libdragon](https://github.com/n64brew/libdragon) | Diagnostic/evidence candidates; nemu64-test `9a8b9f7` is adopted for the [tracked baseline](../conformance/nemu64-test/README.md) | Pin redistributable fixtures and their build inputs separately from the emulator toolchain. Reuse suitable diagnostic output and tests as behavior becomes implemented. |
 
@@ -891,6 +893,24 @@ The library could not identify the pinned libdragon bootcode, and the
 header checksum requires the payload through offset `0x100fff`.
 The six-byte IPL2 check serves a different boot step over the IPL3 area.
 
+### IPL2 IMEM residue (owner-approved firmware exception)
+
+The cold IPL3 handoff writes eight 32-bit words to SP IMEM `0x04001000`
+(32 bytes). They are the first eight instructions of the PIF ROM's IPL2,
+which IPL1 copies to IMEM and which stay there when IPL2 enters IPL3. The
+CIC-6105/7105 IPL3 XORs them into its RSP stage as a decryption key, so
+without them all 19 owned 6105/7105 images run still-encrypted RSP code.
+They are firmware bytes, an exception to the
+[firmware rule](#research-data-and-generated-artifacts). The owner approved
+embedding them on December 9, 2026 (#27), as the smallest functional key
+other emulators also ship. `IPL2_IMEM_RESIDUE` takes the values from
+[mupen64plus bootrom_hle.c](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/bootrom_hle.c)
+at `eb403312affbf1e17ad3338367e9a998b2dc90a0` ("required by CIC x105";
+file copyright 2016 Bobby Smiles, GPL-2.0-or-later). The bytes themselves
+are PIF ROM content included under the owner's approval, not under
+mupen64plus's license. No other PIF ROM bytes are included, and
+Pinch64 still needs no firmware file.
+
 ### RSP upstream reuse evaluation
 
 Use the paraLLEl-RSP runner and selected vector helpers as external
@@ -1069,7 +1089,8 @@ is current; a Cargo scan does not inventory all separately vendored source.
 Original code is GPL-3.0-or-later as described in [COPYING](../COPYING.md). Inspect
 the actual incorporated files and preserve applicable third-party terms and
 notices. Do not publish proprietary games, firmware, SDK material, or game-derived
-captures without applicable redistribution rights. Keep personal saves,
+captures without applicable redistribution rights, except for the recorded
+[IPL2 IMEM residue](#ipl2-imem-residue-owner-approved-firmware-exception). Keep personal saves,
 credentials, and private diagnostics out of the repository.
 
 Keep necessary patches/forks narrow, with a reason, owner, regression evidence,

@@ -543,7 +543,7 @@ fn pi_open_bus_dma_rejects_cross_aperture_and_configured_parallel_save_sources()
         (0x05ff_fffe, 3, None),    // Mixes two external bus domains.
         (0x07ff_fffe, 3, None),    // Crosses the IPL-to-save aperture.
         (0x0fff_fffe, 3, None),    // Fetched length extends past the save aperture.
-        (0x0834_abce, 2, Some(3)), // Outside configured 32 KiB SRAM.
+        (0x0834_abce, 2, Some(4)), // Outside configured banked SRAM.
         (0x0834_abce, 2, Some(5)), // Outside configured FlashRAM.
         (0x1fcf_fffe, 4, None),    // Crosses from the SI window.
         (0x7fff_fffe, 3, None),    // Rounds to four bytes, past the qualified upper range.
@@ -1307,6 +1307,58 @@ fn misaligned_first_row_does_not_arm_a_transfer_with_an_out_of_ram_tail() {
                 },
                 retired: 0,
             }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+}
+
+#[test]
+fn without_an_is_viewer_board_its_window_is_unpopulated_rom_space() {
+    // Retail carts leave 0x13FF0000 empty, so a span may run through it to
+    // the end of the ROM aperture. The external page latch takes a new
+    // address at 0x13FF0000, a page boundary for any PGS.
+    for (source, length, expected) in [
+        (0x13fe_fffe, 4, [0xff, 0xfe, 0, 0]),
+        (0x13ff_0000, 2, [0, 0, 0, 0]),
+        (0x1fbf_fffc, 4, [0xff, 0xfc, 0xff, 0xfc]),
+    ] {
+        let start = start_rom_open_bus(source, length);
+        let program = [start.as_slice(), &WAIT_AND_READ].concat();
+        let mut machine = fixture_with_payload(&program, &[]);
+        let snapshot = machine.snapshot();
+        let request = RunRequest {
+            stop_at: Some(VirtualAddress(ENTRY + 4 * program.len() as u64)),
+            instruction_budget: 200,
+            event_at: None,
+        };
+        let report = machine.run(request);
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "source {source:#x}");
+        let written = &expected[..length as usize];
+        assert_eq!(
+            machine.observe_bytes(DESTINATION, length as usize),
+            Some(written)
+        );
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&snapshot);
+        assert_eq!(replay.run_integer_ir(request).run, report);
+        assert_eq!(replay.state_digest(), machine.state_digest());
+    }
+    // Crossing the image end and leaving the aperture still stop.
+    for (source, length) in [(0x1000_187c, 6), (0x1fbf_fffe, 3)] {
+        let start = start_rom_open_bus(source, length);
+        let mut machine = fixture_with_payload(&start, &[0xa5; 126]);
+        complete(&mut machine, start.len() as u64 - 1);
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a460_000c),
+                    access: Access::Store,
+                },
+                retired: 0,
+            },
+            "source {source:#x}"
         );
         assert_eq!(machine.state_digest(), before);
     }

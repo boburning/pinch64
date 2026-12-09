@@ -350,12 +350,14 @@ fn partial_word_stores_apply_their_byte_mask() {
 
 #[test]
 fn mi_repeat_ninth_bits_follow_the_store_lane_and_the_row_wrap() {
+    // The repeated bus word is t3 = 0x0001_0200: the odd byte of each
+    // halfword at word offset 0 has LSB 1, the one at offset 2 has LSB 0.
     let repeat = |count: u32, store_word: u32| {
         [
-            lui(T0, 0xa430),     // MI
-            lui(T1, 0xa000),     // RAM
-            lui(11, 0x89aa),     // t3 = 0x89aa_cdee: odd bytes have LSB 0
-            ori(11, 11, 0xcdee), //
+            lui(T0, 0xa430), // MI
+            lui(T1, 0xa000), // RAM
+            lui(11, 0x0001), // t3 = 0x0001_0200
+            ori(11, 11, 0x0200),
             ori(12, 0, 0x100 | (count - 1)),
             0xad0c_0000, // sw t4, MI_MODE(t0)
             store_word,
@@ -366,35 +368,55 @@ fn mi_repeat_ninth_bits_follow_the_store_lane_and_the_row_wrap() {
     let words = repeat(11, SB << 26 | T1 << 21 | 11 << 16 | 0x103);
     let mut m = machine(&words, &[]);
     run(&mut m, words.len());
-    // $102: odd byte alone (bit 1 keeps power-on). $104..$108: whole
-    // halfwords. $10a: even byte alone clears bit 1.
-    let lsb = |address: u32| {
-        m.observe_bytes(pinch64_core::PhysicalAddress(address), 1)
-            .unwrap()[0]
-            & 1
-    };
-    let (first, middle) = (0b10 | lsb(0x103), lsb(0x105) * 0b11);
     assert_eq!(
-        hidden::<7>(&m, 0x100),
-        [
-            P,
-            first,
-            middle,
-            lsb(0x107) * 0b11,
-            lsb(0x109) * 0b11,
-            0b01,
-            P
-        ]
+        m.observe_bytes(pinch64_core::PhysicalAddress(0x100), 12),
+        Some([0, 0, 0, 0, 0, 1, 2, 0, 0, 1, 2, 0].as_slice()),
+        "each byte from its lane of the bus word"
     );
+    // $102: odd byte alone, LSB 0 (bit 1 keeps power-on). $104 and $108:
+    // whole halfwords with odd LSB 1. $106: odd LSB 0. $10a: even byte alone
+    // clears bit 1 and keeps bit 0.
+    assert_eq!(hidden::<7>(&m, 0x100), [P, 0b10, 0b11, 0, 0b11, 0b01, P]);
 
     // SW at $7f8 with 128 bytes: $7f8..$7ff, then $0..$77 at the row start.
     let words = repeat(128, SW << 26 | T1 << 21 | 11 << 16 | 0x7f8);
     let mut m = machine(&words, &[]);
     run(&mut m, words.len());
-    assert_eq!(hidden::<4>(&m, 0x7f8), [0; 4]);
+    assert_eq!(hidden::<4>(&m, 0x7f8), [0b11, 0, 0b11, 0]);
     assert_eq!(hidden::<1>(&m, 0x800), [P], "next row untouched");
-    assert_eq!(hidden::<60>(&m, 0), [0; 60]);
+    let pairs: [u8; 60] = std::array::from_fn(|index| if index % 2 == 0 { 0b11 } else { 0 });
+    assert_eq!(hidden::<60>(&m, 0), pairs);
     assert_eq!(hidden::<1>(&m, 120), [P]);
+}
+
+#[test]
+fn pi_dma_from_rdram_leaves_ninth_bits_unchanged() {
+    // RDRAM to the SRAM window: hidden RDRAM is only written, never read.
+    let mut words = vec![lui(T0, 0xa000)];
+    words.extend(store(SW, 0x2200, 0x0101_0101)); // odd LSB 1: both bits stay set
+    words.extend(store(SH, 0x2204, 0x0100)); // odd LSB 0: clears both
+    words.extend([
+        lui(T0, 0xa460),
+        ori(T1, 0, 0x2200),
+        0xad09_0000, // PI_DRAM_ADDR
+        lui(T1, 0x0800),
+        0xad09_0004, // PI_CART_ADDR: SRAM window
+        ori(T1, 0, 7),
+        0xad09_0008, // PI_RD_LEN: RDRAM to cartridge
+    ]);
+    let started = words.len();
+    words.push(0x8d0a_0010); // lw t2, PI_STATUS(t0)
+    words.extend([0; 400]);
+    words.push(0x8d0b_0010); // lw t3, PI_STATUS(t0)
+    let mut machine = collected(machine(&words, &[]));
+    run(&mut machine, started);
+    assert_eq!(hidden::<4>(&machine, 0x2200), [0b11, 0b11, 0, P]);
+    assert_eq!(written(&mut machine), Some(vec![PAGE_2]));
+    run(&mut machine, words.len() - started);
+    let status = |register| machine.observe_cpu().register(register).unwrap() as u32 & 1;
+    assert_eq!([status(10), status(11)], [1, 0], "the DMA ran and finished");
+    assert_eq!(hidden::<4>(&machine, 0x2200), [0b11, 0b11, 0, P]);
+    assert_eq!(written(&mut machine), Some(vec![]));
 }
 
 #[test]

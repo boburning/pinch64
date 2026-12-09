@@ -42,15 +42,16 @@ pub use cartridge::{
 };
 pub use diagnostic::{Snapshot, TestLoadError, TestWrite, TestWriteError};
 pub use dp::{
-    HIDDEN_RDRAM_POWER_ON, RdpCapture, RdpCommand, RdpCompletionError, RdpHiddenWrite, RdpOutput,
-    RdpWrite,
+    HIDDEN_RDRAM_POWER_ON, RDP_TMEM_BYTES, RdpCapture, RdpCommand, RdpCompletion,
+    RdpCompletionError, RdpHiddenWrite, RdpOutput, RdpStateRecord, RdpWrite,
 };
 pub use execution::{
     Access, ExecutionExit, IntegerIrReport, RunReport, RunRequest, SoftwareException, TlbFault,
 };
 pub use is_viewer::{IsViewerAttachError, IsViewerOutput};
 pub use m1::{
-    AudioBatch, CONTROLLER_PAK_BYTES, ControllerState, SnapshotError, VideoError, VideoFrame,
+    Accessory, AudioBatch, CONTROLLER_PAK_BYTES, ControllerState, SnapshotError, VideoError,
+    VideoFrame,
 };
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 

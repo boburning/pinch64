@@ -747,12 +747,15 @@ fn pi_cancel_keeps_visible_sram_and_discarded_cache_data_stays_private() {
 
 #[test]
 fn pi_sram_rejects_unqualified_requests_without_starting_dma() {
-    for (dram, cart, count) in [
-        (0x502, 0x100, 135),
-        (0x500, 0x100, 134),
-        (0x500, 0x7f80, 135),
+    for (dram, cart, count, pgs) in [
+        (0x502, 0x100, 135, 5),
+        (0x500, 0x100, 134, 5),
+        // 64 KiB pages: no address strobe where the request crosses the end
+        // of the chip, so the bus there is unmodeled.
+        (0x500, 0x7f80, 135, 0xe),
     ] {
         let mut words = WRITE;
+        words[7] = 0x3408_0000 | pgs;
         words[2] = 0x3631_0000 | cart;
         words[11] = 0x3408_0000 | dram;
         words[14] = 0x3408_0000 | count;
@@ -764,6 +767,284 @@ fn pi_sram_rejects_unqualified_requests_without_starting_dma() {
             RunReport {
                 exit: ExecutionExit::UnsupportedAddress {
                     address: VirtualAddress(0xffff_ffff_a460_0008),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+}
+
+/// One 32 KiB SRAM whose byte `i` is the low byte of `i * 7 + i / 256`, so
+/// no two nearby 32-byte runs repeat.
+fn patterned_sram() -> Box<[u8; SRAM_BYTES]> {
+    Box::new(std::array::from_fn(|i| (i * 7 + i / 256) as u8))
+}
+
+/// Set Domain 2 to LAT 0, PWD 0, PGS `pgs`, RLS 0, then start a
+/// cartridge-to-RDRAM transfer of `length` bytes from `cart` to `dram`, and
+/// idle.
+fn sram_to_rdram(pgs: u32, cart: u32, dram: u32, length: u32) -> Vec<u32> {
+    vec![
+        0x3c10_a460,                // lui s0, $a460
+        0xae00_0024,                // sw zero, PI_BSD_DOM2_LAT
+        0xae00_0028,                // sw zero, PI_BSD_DOM2_PWD
+        0x3408_0000 | pgs,          // ori t0, zero, pgs
+        0xae08_002c,                // sw t0, PI_BSD_DOM2_PGS
+        0xae00_0030,                // sw zero, PI_BSD_DOM2_RLS
+        0x3c08_0000 | (dram >> 16), // lui t0, dram
+        0x3508_0000 | (dram & 0xffff),
+        0xae08_0000,                // sw t0, PI_DRAM_ADDR
+        0x3c11_0000 | (cart >> 16), // lui s1, cart
+        0x3631_0000 | (cart & 0xffff),
+        0xae11_0004, // sw s1, PI_CART_ADDR
+        0x3c08_0000 | ((length - 1) >> 16),
+        0x3508_0000 | ((length - 1) & 0xffff),
+        0xae08_000c, // sw t0, PI_WR_LEN (cartridge to RDRAM)
+        0x1000_ffff, // idle: beq zero, zero, idle
+        0,
+    ]
+}
+
+#[test]
+fn single_sram_continues_at_its_start_where_a_page_strobe_crosses_its_end() {
+    // The shape a retail game issues after loading its save: all 32 KiB from
+    // 32 bytes into the chip, with libultra's SRAM page size (PGS 13, 32 KiB
+    // pages), so the PI strobes 08008000 for the last 32 bytes. Following the
+    // pinned ares RAM device (offset & mask at each page strobe), that alias
+    // answers with the chip's first bytes; hardware is unprobed.
+    const DRAM: u32 = 0x0010_0000;
+    let sram = patterned_sram();
+    let mut expected = sram[0x20..].to_vec();
+    expected.extend_from_slice(&sram[..0x20]);
+    for pgs in [13, 5] {
+        let program = sram_to_rdram(pgs, 0x0800_0020, DRAM, 0x8000);
+        let mut machine =
+            Machine::load_cartridge_test_program_with_sram(image(&program), ENTRY, sram.clone())
+                .unwrap();
+        run(&mut machine, 400_000);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(DRAM), 0x8000),
+            Some(expected.as_slice()),
+            "PGS {pgs}"
+        );
+        assert_eq!(machine.cartridge_sram(), Some(&*sram));
+    }
+}
+
+#[test]
+fn single_sram_answers_at_its_aliases_in_the_save_window() {
+    // An access beyond the 32 KiB chip selects the aliased byte, for DMA and
+    // for a CPU word read through the idle PI.
+    const DRAM: u32 = 0x0010_0000;
+    let sram = patterned_sram();
+    let alias = 0x0f00_0000 + 0x18_8000 + 0x40; // offset 0x40 in the chip
+    let mut program = sram_to_rdram(13, alias, DRAM, 64);
+    program.truncate(program.len() - 2);
+    program.extend([
+        0x3c08_a460, // lui t0, PI
+        0x8d09_0010, // poll PI_STATUS.DMA_BUSY
+        0x3129_0001,
+        0x1520_fffd,
+        0,
+        0x3c09_0000 | ((alias | 0xa000_0000) >> 16),
+        0x3529_0000 | ((alias & 0xffff) + 8),
+        0x8d32_0000, // lw s2, the alias of offset 0x48
+        0x1000_ffff, // idle
+        0,
+    ]);
+    let mut machine =
+        Machine::load_cartridge_test_program_with_sram(image(&program), ENTRY, sram.clone())
+            .unwrap();
+    run(&mut machine, 20_000);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(DRAM), 64),
+        Some(&sram[0x40..0x80])
+    );
+    let word = u32::from_be_bytes(sram[0x48..0x4c].try_into().unwrap());
+    assert_eq!(
+        machine.observe_cpu().register(18),
+        Some(i64::from(word as i32) as u64)
+    );
+}
+
+#[test]
+fn single_sram_writes_continue_at_its_start_where_a_page_strobe_crosses_its_end() {
+    // RDRAM to SRAM, 136 bytes from the last 64 of the chip, with 128-byte
+    // pages: the first 128-byte buffer itself wraps, and the last 72 bytes
+    // reach the chip's first 72.
+    let mut program = WRITE.to_vec();
+    program[2] = 0x3631_7fc0; // ori s1, s1, $7fc0
+    program.extend([0x1000_ffff, 0]); // idle
+    let mut machine = load_sram(&program, 0xe7);
+    let payload: [u8; LENGTH] = std::array::from_fn(|i| (0x40 + i) as u8);
+    fill_input(&mut machine, &payload);
+    run(&mut machine, 2_000);
+    let sram = machine.cartridge_sram().unwrap();
+    assert_eq!(&sram[0x7fc0..], &payload[..64]);
+    assert_eq!(&sram[..72], &payload[64..]);
+    assert!(sram[72..0x7fc0].iter().all(|&byte| byte == 0xe7));
+}
+
+#[test]
+fn single_sram_requests_past_the_save_window_are_refused() {
+    // An alias near the top of Domain 2 Address 2 whose request would leave
+    // the window, and a PIO word that would cross the end of the chip.
+    let dma = sram_to_rdram(13, 0x0fff_ffe0, 0x0010_0000, 0x40);
+    let mut machine = load_sram(&dma, 0xe7);
+    run(&mut machine, 14);
+    let before = machine.state_digest();
+    assert_eq!(
+        request(&mut machine, 1),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a460_000c),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+
+    let pio = [
+        0x3c09_a800, // lui t1, $a800 (uncached 08000000)
+        0x3529_fffe, // ori t1, t1, $fffe: an alias of the chip's last halfword
+        0x9532_0000, // lhu s2, 0(t1): its PI word's second halfword passes the end
+    ];
+    let mut machine = load_sram(&pio, 0xe7);
+    run(&mut machine, 2);
+    let before = machine.state_digest();
+    let report = request(&mut machine, 1);
+    assert_eq!(report.retired, 0);
+    assert!(
+        matches!(
+            report.exit,
+            ExecutionExit::UnsupportedAddress {
+                access: Access::Load,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    assert_eq!(machine.state_digest(), before);
+}
+
+#[test]
+fn sram_reads_to_unaligned_rdram_mask_bytes_like_rom_reads() {
+    // The PI's RDRAM buffer handling does not depend on the domain (pinned
+    // ares `PI::dmaWrite`), and the rasky n64_pi_dma_test captures qualify
+    // it for ROM reads. Spans below are worked from that loop by hand: a
+    // first buffer shorter than 123 - misalignment bytes publishes
+    // `length - misalignment` bytes, a longer one drops its last
+    // `misalignment` bytes, and each next buffer starts at the next
+    // eight-byte RDRAM address and the next unread SRAM byte. Each span is
+    // (RDRAM offset, SRAM offset, bytes); other bytes keep their 0xaa.
+    const WINDOW: usize = 0x110;
+    let sram = patterned_sram();
+    for (cart, dram, length, next_dram, next_cart, readback, spans) in [
+        // The retail shape from #453: 16 bytes to RDRAM low bits 0b100.
+        (
+            0x0800_05f0,
+            0x0010_0004,
+            16,
+            0x0010_0010u32,
+            0x0800_0600u32,
+            0x7f,
+            &[(0, 0x5f0, 12)][..],
+        ),
+        // A buffer of 8 bytes or less reads back 0x7f - misalignment.
+        (
+            0x0800_05f0,
+            0x0010_0004,
+            8,
+            0x0010_0008,
+            0x0800_05f8,
+            0x7b,
+            &[(0, 0x5f0, 4)][..],
+        ),
+        // Three buffers: 124 bytes fetched with 4 dropped, then 128 and 4.
+        (
+            0x0800_0100,
+            0x0010_0004,
+            0x100,
+            0x0010_0108,
+            0x0800_0200,
+            0x7f,
+            &[(0, 0x100, 120), (0x7c, 0x17c, 132)][..],
+        ),
+        // Across the chip's end (PGS 13): 12 of the 16 bytes from 0x7ff8
+        // land, continuing at the chip's start.
+        (
+            0x0800_7ff8,
+            0x0010_0004,
+            16,
+            0x0010_0010,
+            0x0800_8008,
+            0x7f,
+            &[(0, 0x7ff8, 8), (8, 0, 4)][..],
+        ),
+    ] {
+        let mut program = sram_to_rdram(13, cart, dram, length);
+        program.truncate(program.len() - 2);
+        program.extend([
+            0x8e09_0010, // poll PI_STATUS.DMA_BUSY
+            0x3129_0001,
+            0x1520_fffd,
+            0,
+            0x8e12_0000, // lw s2, PI_DRAM_ADDR
+            0x8e13_0004, // lw s3, PI_CART_ADDR
+            0x8e14_000c, // lw s4, PI_WR_LEN
+            0x1000_ffff, // idle
+            0,
+        ]);
+        let mut machine =
+            Machine::load_cartridge_test_program_with_sram(image(&program), ENTRY, sram.clone())
+                .unwrap();
+        for offset in 0..WINDOW as u32 {
+            machine
+                .record_test_write(PhysicalAddress(dram + offset), 0xaa)
+                .unwrap();
+        }
+        run(&mut machine, 20_000);
+        let mut expected = [0xaa; WINDOW];
+        for &(offset, source, bytes) in spans {
+            expected[offset..offset + bytes].copy_from_slice(&sram[source..source + bytes]);
+        }
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(dram), WINDOW),
+            Some(expected.as_slice()),
+            "{length} bytes from {cart:#x}"
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(18), Some(u64::from(next_dram)));
+        assert_eq!(cpu.register(19), Some(u64::from(next_cart)));
+        assert_eq!(cpu.register(20), Some(readback));
+        assert_eq!(machine.cartridge_sram(), Some(&*sram));
+    }
+}
+
+#[test]
+fn unaligned_sram_writes_and_odd_reads_stay_refused() {
+    // RDRAM-to-SRAM from unaligned RDRAM is unqualified, and save reads keep
+    // even lengths.
+    for (dram, length, register) in [(0x0010_0004, 16, 0x08), (0x0010_0004, 15, 0x0c)] {
+        let mut program = sram_to_rdram(13, 0x0800_0000, dram, length);
+        program[14] = 0xae08_0000 | register;
+        let mut machine = Machine::load_cartridge_test_program_with_sram(
+            image(&program),
+            ENTRY,
+            patterned_sram(),
+        )
+        .unwrap();
+        let report = request(&mut machine, 14);
+        assert_eq!(report.retired, 14);
+        let before = machine.state_digest();
+        assert_eq!(
+            request(&mut machine, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedAddress {
+                    address: VirtualAddress(0xffff_ffff_a460_0000 | u64::from(register)),
                     access: Access::Store,
                 },
                 retired: 0,

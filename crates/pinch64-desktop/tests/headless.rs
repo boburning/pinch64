@@ -84,8 +84,8 @@ fn fixture_inputs_reach_the_window_and_the_audio_stream() {
         assert_eq!(*pixel, expected, "pixel ({x}, {y})");
     }
 
-    // The PCM handed to SDL is the README's square-wave buffer, repeated in
-    // order: only whole guest samples, first halfword first.
+    // The dump is the guest PCM before host resampling: the README's
+    // square-wave buffer, repeated in order, whole samples, first halfword first.
     let pcm = std::fs::read(&pcm).unwrap();
     assert!(
         pcm.len() >= 1024 * 4,
