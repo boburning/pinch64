@@ -22,8 +22,8 @@
 
 use pinch64_core::{
     Access, CartridgeImage, ControllerState, ExecutionExit, HIDDEN_RDRAM_POWER_ON, Machine,
-    PhysicalAddress, RdpCapture, RdpCompletionError, RdpHiddenWrite, RdpOutput, RdpWrite,
-    RunReport, RunRequest, TestWriteError, VirtualAddress,
+    PhysicalAddress, RDP_TMEM_BYTES, RdpCapture, RdpCompletion, RdpCompletionError, RdpHiddenWrite,
+    RdpOutput, RdpWrite, RunReport, RunRequest, TestWriteError, VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -938,6 +938,133 @@ fn hidden_rdram_is_guest_state_that_a_renderer_reads_and_completes() {
     assert_eq!(other.state_digest(), digest);
     assert!(other.read_hidden_rdram_for_rdp(0x2000, &mut hidden));
     assert_eq!(hidden, [HIDDEN_RDRAM_POWER_ON; 4]);
+}
+
+/// Field layouts from "Reality Display Processor/Commands" rev. 5947: the
+/// state commands keep their latest value, and Load Tile, Load Block and Load
+/// TLUT set their tile's size with Set Tile Size's fields (angrylion-rdp-plus
+/// `rdp_load_tile`, `rdp_load_block`, `rdp_load_tlut`).
+#[test]
+fn the_machine_records_rdp_state_and_the_tmem_a_renderer_returns() {
+    let mut p = Program::new();
+    p.commands(
+        T0,
+        0x1000,
+        &[
+            [0x3c11_2233, 0x4455_6677], // Set Combine, replaced below
+            [0x2a00_0123, 0x0456_0789], // Set Key GB
+            [0x2b00_0abc, 0x0000_0def], // Set Key R
+            [0x2c01_2345, 0x0678_9abc], // Set Convert
+            [0x2d00_1002, 0x0028_0030], // Set Scissor
+            [0x2e00_0000, 0x1234_0056], // Set Prim Depth
+            [0x2f00_00ff, 0x0000_0001], // Set Other Modes
+            SET_FILL_COLOR,
+            [0x3800_0000, 0x1111_1111], // Set Fog Color
+            [0x3900_0000, 0x2222_2222], // Set Blend Color
+            [0x3a00_0102, 0x3333_3333], // Set Prim Color
+            [0x3b00_0000, 0x4444_4444], // Set Env Color
+            [0x3d10_0000, 0x0000_3000], // Set Texture Image
+            [0x3e00_0000, 0x0000_4000], // Set Mask (Z) Image
+            [0x3f10_027f, 0x0000_5000], // Set Color Image
+            [0x3510_0000, 0x0200_0000], // Set Tile 2
+            [0x3500_0100, 0x0500_0000], // Set Tile 5
+            [0x3200_4008, 0x0500_8010], // Set Tile Size 5, replaced by the load below
+            [0x2700_0000, 0x0000_0000], // Sync Pipe: no state
+            [0x3400_0000, 0x0207_c07c], // Load Tile 2
+            [0x3300_0000, 0x0507_ff80], // Load Block 5
+            [0x3000_0000, 0x0703_c000], // Load TLUT 7
+            [0x3c00_0001, 0x0000_0002], // Set Combine
+            SYNC_FULL,
+        ],
+    );
+    p.store(T1, 0x00, 0x1000);
+    p.store(T1, 0x04, 0x10c0);
+    let mut machine = p.machine();
+    assert!(Machine::new(VirtualAddress(0)).rdp_state().is_none());
+    let power_on = machine.rdp_state().unwrap();
+    assert!(power_on.commands.is_empty());
+    assert_eq!(
+        power_on.tmem, &[0; RDP_TMEM_BYTES],
+        "paraLLEl-RDP clears TMEM"
+    );
+
+    assert_eq!(
+        run_once(&mut machine, p.words.len()).exit,
+        ExecutionExit::RdpOutputPending
+    );
+    // While pending, the record holds this submission's state but not its TMEM.
+    assert!(machine.rdp_state().is_none());
+    let expected = [
+        [0x2a00_0123, 0x0456_0789],
+        [0x2b00_0abc, 0x0000_0def],
+        [0x2c01_2345, 0x0678_9abc],
+        [0x2d00_1002, 0x0028_0030],
+        [0x2e00_0000, 0x1234_0056],
+        [0x2f00_00ff, 0x0000_0001],
+        [0x3700_0000, 0x1234_5678],
+        [0x3800_0000, 0x1111_1111],
+        [0x3900_0000, 0x2222_2222],
+        [0x3a00_0102, 0x3333_3333],
+        [0x3b00_0000, 0x4444_4444],
+        [0x3c00_0001, 0x0000_0002],
+        [0x3d10_0000, 0x0000_3000],
+        [0x3e00_0000, 0x0000_4000],
+        [0x3f10_027f, 0x0000_5000],
+        [0x3510_0000, 0x0200_0000],
+        [0x3500_0100, 0x0500_0000],
+        [0x3200_0000, 0x0207_c07c],
+        [0x3200_0000, 0x0507_ff80],
+        [0x3200_0000, 0x0703_c000],
+    ];
+    let pending = machine.snapshot();
+    let digest = machine.state_digest();
+
+    let mut tmem = [0; RDP_TMEM_BYTES];
+    for (index, byte) in tmem.iter_mut().enumerate() {
+        *byte = (index * 7 + 1) as u8;
+    }
+    assert_eq!(
+        machine.finish_rdp_submission(RdpCompletion {
+            writes: &[RdpWrite {
+                address: 0x003f_fffe,
+                bytes: &[0, 0, 0, 0],
+            }],
+            hidden: &[],
+            tmem: Some(&tmem),
+        }),
+        Err(RdpCompletionError::Unmapped {
+            address: 0x003f_fffe
+        })
+    );
+    assert_eq!(machine.state_digest(), digest, "nothing applied");
+    assert!(machine.rdp_output_pending());
+    assert_eq!(
+        machine.finish_rdp_submission(RdpCompletion {
+            tmem: Some(&tmem),
+            ..RdpCompletion::default()
+        }),
+        Ok(())
+    );
+    assert!(!machine.rdp_output_pending());
+    let state = machine.rdp_state().unwrap();
+    assert_eq!(state.commands, expected);
+    assert_eq!(state.tmem, &tmem);
+
+    // The record alone distinguishes two states, and restore brings it back.
+    let mut other = Machine::new(VirtualAddress(0));
+    other.restore(&pending);
+    assert!(other.rdp_state().is_none());
+    other.complete_rdp(&[]).unwrap();
+    assert_eq!(other.rdp_state().unwrap().commands, expected);
+    assert_eq!(
+        other.rdp_state().unwrap().tmem,
+        &[0; RDP_TMEM_BYTES],
+        "complete_rdp keeps TMEM"
+    );
+    assert_ne!(other.state_digest(), machine.state_digest());
+    other.restore(&machine.snapshot());
+    assert_eq!(other.state_digest(), machine.state_digest());
+    assert_eq!(other.rdp_state().unwrap().tmem, &tmem);
 }
 
 #[test]
