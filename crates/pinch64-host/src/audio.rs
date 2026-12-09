@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Host audio output support: resampling guest PCM to one fixed output rate
+//! and steering that rate by the adapter's measured queue occupancy.
+//!
+//! The guest's AI produces PCM at `clock_hz / clocks_per_sample`, which games
+//! change at run time and which never exactly matches the host's audio clock.
+//! An adapter that hands each guest rate straight to its audio device must
+//! reopen the device on every rate change, losing queued output, and cannot
+//! correct drift between the guest-time pacing and the device clock, so its
+//! queue slowly grows (latency) or empties (gaps).
+//!
+//! [`Resampler`] converts to one output rate and keeps its phase and history
+//! across batches and rate changes, so the output stays continuous.
+//! [`QueueSteering`] nudges the conversion ratio by at most a small, inaudible
+//! amount to hold the adapter's queue near a target (the "dynamic rate
+//! control" scheme of H.-K. Arntzen, *Dynamic Rate Control for Retro Game
+//! Emulators*, 2012, used by RetroArch). Neither changes guest time or guest
+//! PCM: they act only on the host copy, after the guest produced it.
+//!
+//! Interpolation is 4-point Catmull-Rom (cubic Hermite). Guest rates are at or
+//! below common device rates in practice, so no anti-alias filter is applied
+//! when the ratio is near one; a guest rate far above the output rate aliases.
+
+use pinch64_core::AudioBatch;
+
+/// The output rate adapters open their device at. SDL and most devices run
+/// natively at 48 kHz, so the device needs no second conversion.
+pub const OUTPUT_RATE: u32 = 48_000;
+
+/// Converts guest PCM batches, at any guest rate, to one output rate.
+#[derive(Clone, Debug)]
+pub struct Resampler {
+    output_rate: f64,
+    /// The last four input frames, oldest first. Output is interpolated
+    /// between `window[1]` and `window[2]`.
+    window: [[f32; 2]; 4],
+    /// Position of the next output frame after `window[1]`, in input frames.
+    phase: f64,
+}
+
+impl Resampler {
+    /// A resampler that starts from silence.
+    pub fn new(output_rate: u32) -> Self {
+        assert!(output_rate > 0, "the output rate must be nonzero");
+        Self {
+            output_rate: f64::from(output_rate),
+            window: [[0.0; 2]; 4],
+            phase: 0.0,
+        }
+    }
+
+    /// Forget history and phase, as after a reset or a state load: the next
+    /// batch starts a new timeline from silence.
+    pub fn reset(&mut self) {
+        self.window = [[0.0; 2]; 4];
+        self.phase = 0.0;
+    }
+
+    /// Append `batch` resampled to the output rate onto `output`. `ratio`
+    /// scales the number of output frames: above 1 produces more (fills an
+    /// adapter queue), below 1 fewer. A batch with a zero rate is skipped.
+    pub fn process(&mut self, batch: &AudioBatch, ratio: f64, output: &mut Vec<[i16; 2]>) {
+        if batch.clock_hz == 0 || batch.clocks_per_sample == 0 || !ratio.is_finite() || ratio <= 0.0
+        {
+            return;
+        }
+        let input_rate = f64::from(batch.clock_hz) / f64::from(batch.clocks_per_sample);
+        // Input frames advanced per output frame.
+        let step = input_rate / (self.output_rate * ratio);
+        output.reserve((batch.samples.len() as f64 / step) as usize + 1);
+        for &[left, right] in &batch.samples {
+            self.window.rotate_left(1);
+            self.window[3] = [f32::from(left), f32::from(right)];
+            while self.phase < 1.0 {
+                output.push(self.interpolate(self.phase as f32));
+                self.phase += step;
+            }
+            self.phase -= 1.0;
+        }
+    }
+
+    fn interpolate(&self, t: f32) -> [i16; 2] {
+        let [x0, x1, x2, x3] = self.window;
+        let channel = |c: usize| {
+            let (p0, p1, p2, p3) = (x0[c], x1[c], x2[c], x3[c]);
+            let a = 0.5 * (p3 - p0) + 1.5 * (p1 - p2);
+            let b = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3;
+            let d = 0.5 * (p2 - p0);
+            let y = ((a * t + b) * t + d) * t + p1;
+            // `as` saturates, so overshoot past full scale clips.
+            y.round() as i16
+        };
+        [channel(0), channel(1)]
+    }
+}
+
+/// Chooses the resampling ratio from the adapter's queued output.
+#[derive(Clone, Copy, Debug)]
+pub struct QueueSteering {
+    /// The queue depth to hold, in output frames.
+    pub target_frames: u32,
+    /// The largest relative change of the ratio from 1.
+    pub max_deviation: f64,
+}
+
+impl QueueSteering {
+    /// At most 0.5%: a pitch change of under nine cents, below what listeners
+    /// notice, yet far more than any device clock's error.
+    pub const DEFAULT_MAX_DEVIATION: f64 = 0.005;
+
+    /// The ratio for a queue holding `queued_frames`: 1 at the target, up to
+    /// `1 + max_deviation` when empty, down to `1 - max_deviation` at twice
+    /// the target or more.
+    pub fn ratio(&self, queued_frames: u32) -> f64 {
+        let target = f64::from(self.target_frames.max(1));
+        let error = ((target - f64::from(queued_frames)) / target).clamp(-1.0, 1.0);
+        1.0 + self.max_deviation * error
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn batch(rate: u32, samples: Vec<[i16; 2]>) -> AudioBatch {
+        // A clock of `rate` with one clock per sample gives exactly `rate` Hz.
+        AudioBatch {
+            clock_hz: rate,
+            clocks_per_sample: 1,
+            samples,
+            incomplete: false,
+        }
+    }
+
+    #[test]
+    fn equal_rates_reproduce_the_input_two_frames_late() {
+        let input: Vec<[i16; 2]> = (0..100).map(|n| [n * 100, -n * 50]).collect();
+        let mut resampler = Resampler::new(48_000);
+        let mut output = Vec::new();
+        resampler.process(&batch(48_000, input.clone()), 1.0, &mut output);
+        assert_eq!(output.len(), input.len());
+        // The window starts with silence; t = 0 lands on window[1], so output
+        // n is input n - 2.
+        assert_eq!(output[..2], [[0, 0], [0, 0]]);
+        assert_eq!(output[2..], input[..98]);
+    }
+
+    #[test]
+    fn output_length_follows_the_rate_and_ratio() {
+        let input = vec![[0, 0]; 32_000];
+        for (ratio, expected) in [(1.0, 48_000.0), (1.005, 48_240.0), (0.995, 47_760.0)] {
+            let mut resampler = Resampler::new(48_000);
+            let mut output = Vec::new();
+            resampler.process(&batch(32_000, input.clone()), ratio, &mut output);
+            assert!(
+                (output.len() as f64 - expected).abs() <= 1.0,
+                "ratio {ratio}: {} frames",
+                output.len()
+            );
+        }
+    }
+
+    #[test]
+    fn splitting_a_batch_does_not_change_the_output() {
+        let input: Vec<[i16; 2]> = (0..997i32)
+            .map(|n| [((n * 37) % 2000 - 1000) as i16, (n % 300) as i16])
+            .collect();
+        let mut whole = Vec::new();
+        Resampler::new(48_000).process(&batch(22_050, input.clone()), 1.0, &mut whole);
+        let mut resampler = Resampler::new(48_000);
+        let mut parts = Vec::new();
+        for chunk in input.chunks(61) {
+            resampler.process(&batch(22_050, chunk.to_vec()), 1.0, &mut parts);
+        }
+        assert_eq!(whole, parts);
+    }
+
+    #[test]
+    fn a_sine_keeps_its_frequency_and_amplitude() {
+        // 1 kHz at 32 kHz in, 48 kHz out: 48 output frames per cycle.
+        let input: Vec<[i16; 2]> = (0..3200)
+            .map(|n| {
+                let v = (f64::from(n) * std::f64::consts::TAU / 32.0).sin() * 10_000.0;
+                [v as i16, -(v as i16)]
+            })
+            .collect();
+        let mut output = Vec::new();
+        Resampler::new(48_000).process(&batch(32_000, input), 1.0, &mut output);
+        // Compare with the ideal 1 kHz sine, delayed two input frames.
+        let mut worst = 0f64;
+        for (m, frame) in output.iter().enumerate().skip(96) {
+            let t = m as f64 / 48_000.0 - 2.0 / 32_000.0;
+            let ideal = (t * 1_000.0 * std::f64::consts::TAU).sin() * 10_000.0;
+            worst = worst.max((f64::from(frame[0]) - ideal).abs());
+            assert_eq!(frame[1], -frame[0]);
+        }
+        // Cubic interpolation of a 32-point-per-cycle sine is within 0.5%.
+        assert!(worst < 50.0, "worst error {worst}");
+    }
+
+    #[test]
+    fn a_rate_change_continues_without_a_gap_or_jump() {
+        // A constant level across a rate change stays constant: no silence and
+        // no restart from the window's initial zeros.
+        let mut resampler = Resampler::new(48_000);
+        let mut output = Vec::new();
+        resampler.process(&batch(32_000, vec![[5_000, 5_000]; 400]), 1.0, &mut output);
+        let before = output.len();
+        resampler.process(&batch(22_050, vec![[5_000, 5_000]; 400]), 1.0, &mut output);
+        assert!(output.len() > before);
+        assert!(output[8..].iter().all(|&frame| frame == [5_000, 5_000]));
+    }
+
+    #[test]
+    fn reset_starts_from_silence() {
+        let mut resampler = Resampler::new(48_000);
+        let mut output = Vec::new();
+        resampler.process(&batch(48_000, vec![[7, 7]; 10]), 1.0, &mut output);
+        resampler.reset();
+        output.clear();
+        resampler.process(&batch(48_000, vec![[9, 9]; 4]), 1.0, &mut output);
+        assert_eq!(output, [[0, 0], [0, 0], [9, 9], [9, 9]]);
+    }
+
+    #[test]
+    fn steering_is_bounded_and_centred_on_the_target() {
+        let steering = QueueSteering {
+            target_frames: 2_000,
+            max_deviation: QueueSteering::DEFAULT_MAX_DEVIATION,
+        };
+        assert_eq!(steering.ratio(2_000), 1.0);
+        assert_eq!(steering.ratio(0), 1.005);
+        assert_eq!(steering.ratio(4_000), 0.995);
+        assert_eq!(steering.ratio(100_000), 0.995);
+        assert!(steering.ratio(1_000) > 1.0 && steering.ratio(3_000) < 1.0);
+    }
+
+    #[test]
+    fn a_zero_rate_batch_is_skipped() {
+        let mut output = Vec::new();
+        let mut resampler = Resampler::new(48_000);
+        resampler.process(&batch(0, vec![[1, 1]; 4]), 1.0, &mut output);
+        assert!(output.is_empty());
+    }
+}
