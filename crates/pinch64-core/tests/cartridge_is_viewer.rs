@@ -8,8 +8,8 @@
 //! models the board as 64 KiB of PI RAM whose 0x16 halfword triggers output.
 
 use pinch64_core::{
-    CartridgeImage, ExecutionExit, IsViewerAttachError, Machine, PhysicalAddress, RunRequest,
-    VirtualAddress,
+    Access, CartridgeImage, ExecutionExit, IsViewerAttachError, Machine, PhysicalAddress,
+    RunRequest, VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -108,7 +108,7 @@ fn without_the_board_the_window_reads_as_unpopulated_open_bus() {
     assert_eq!(run(&mut machine, 3 + 10), ExecutionExit::BudgetExhausted);
     let cpu = machine.observe_cpu();
     // Each first load returns the pending write latch; the next repeats
-    // the halfword address, as decision #410 records for Domain 1.
+    // the halfword address, like other unpopulated Domain 1 space (PR #410).
     assert_eq!(cpu.register(10), Some(0x6869_0a21));
     assert_eq!(cpu.register(11), Some(0x0020_0020));
     assert_eq!(cpu.register(13), Some(3));
@@ -185,8 +185,8 @@ fn without_the_board_dma_from_the_window_reads_open_bus() {
         run(&mut machine, 3 + 9 + 2000),
         ExecutionExit::BudgetExhausted
     );
-    // Each bus word repeats its own halfword address, as other
-    // unpopulated Domain 1 DMA does.
+    // PGS is left at 0, so each four-byte page latches its own halfword
+    // address, as other unpopulated Domain 1 DMA does.
     assert_eq!(
         machine.observe_bytes(PhysicalAddress(0x800), 8),
         Some(&[0x00, 0x20, 0x00, 0x20, 0x00, 0x24, 0x00, 0x24][..])
@@ -196,8 +196,14 @@ fn without_the_board_dma_from_the_window_reads_open_bus() {
     let mut machine = machine_running_from_ram(&DMA_FROM_WINDOW);
     machine.attach_is_viewer().unwrap();
     // With the board attached, DMA to or from its RAM stays a stop.
-    assert!(matches!(
-        run(&mut machine, 3 + 9),
-        ExecutionExit::UnsupportedAddress { .. }
-    ));
+    assert_eq!(run(&mut machine, 3 + 7), ExecutionExit::BudgetExhausted);
+    let before = machine.state_digest();
+    assert_eq!(
+        run(&mut machine, 1),
+        ExecutionExit::UnsupportedAddress {
+            address: VirtualAddress(0xffff_ffff_a460_000c),
+            access: Access::Store,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
 }

@@ -1214,8 +1214,9 @@ access are beyond the mounted ROM image in Domain 1, outside an
 attached IS-Viewer board's window. This models the image's decoded bytes and unpopulated
 space. A ROM-to-RDRAM DMA starting beyond the complete mounted image
 uses the same unpopulated Domain 1 span and the existing external
-page latch. Its rounded halfword span must stay within one open region,
-which ends at an attached IS-Viewer board's window. A transfer starting with ROM data and
+page latch. Its rounded halfword span must stay within one open
+region. That region ends at the ROM aperture end, or at the window of
+an attached IS-Viewer board. A transfer starting with ROM data and
 crossing its decoded end requires separate evidence.
 
 The mounted image keeps its exact size. Pinch64 neither mirrors it nor
@@ -1279,8 +1280,10 @@ and the [pinned ares board](https://github.com/ares-emulator/ares/blob/99a40a486
 The model leaves out the ares read-pointer reset at offset `0x04`, which
 ares itself labels a compatibility workaround, and stops a count at the
 window end where ares wraps. Neither choice has hardware evidence. Without the board the
-window is unpopulated Domain 1 space, as on a retail cartridge: loads and
-DMA use the open-bus rules above, and stores only drive the PI write latch.
+window is unpopulated Domain 1 space, as on a retail cartridge. Loads and
+PI_WR_LEN use the open-bus rules above, and stores only drive the PI
+write latch. PI_RD_LEN into the window stops, as for other unpopulated
+ROM space.
 Retail games probe the window for a development board and must see the
 open bus rather than a stop.
 
