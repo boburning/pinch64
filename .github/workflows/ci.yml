@@ -23,7 +23,7 @@ concurrency:
 jobs:
   required:
     name: Required
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # The desktop adapter builds SDL 3 from source with CMake, and pinch64-rdp
     # builds the pinned paraLLEl-RDP export with the C++ compiler.
     timeout-minutes: 20
