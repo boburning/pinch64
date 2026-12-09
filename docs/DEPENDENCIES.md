@@ -685,13 +685,24 @@ standalone subset Pinch64 compiles.
   texels put their byte in every channel and IA8 texels widen the high nibble
   to `i << 4 | i`. Expectations follow angrylion-rdp-plus `fetch_texel` and
   `fetch_texel_entlut_quadro_nearest`. Coverage bits, filtering, 4-bit I and
-  IA, 16-bit IA and CI, and TLUT lookups of I and IA textures are not
-  asserted.
+  IA, 16-bit IA and CI, TLUT lookups of I and IA textures and palette loads
+  that start past entry 0 are not asserted.
+- *Stored Z* (`stored_z.rs`). Primitive-depth rectangles with Z update and
+  no compare store one 15.3 Z in each exponent's range of the Programming
+  Manual's 14-bit floating-point format (15.5.9: 3-bit exponent, 11-bit
+  mantissa, its decoding table read backwards with the mantissa truncated),
+  with Set Primitive Depth's z as `z << 3`. Power-of-two DeltaZ values, as
+  libdragon requires, are stored as `log2`: the top two bits in the
+  halfword's bits 1:0 and the low two as its hidden bits, the layout of
+  angrylion-rdp-plus `z_store`. Every encoding of both halves is used. Z from
+  triangles, partial coverage, DeltaZ other than a power of two (where
+  angrylion and paraLLEl-RDP OR the bit positions instead of encoding the
+  priority) and Z compare against stored values are not asserted.
 - *Not yet covered.* YUV, RGBA 32-bit and the other texel sizes, 2-cycle
   texturing, 1-cycle filtering, texture shift, mask, clamp and mirror, blends
   other than fog-alpha forced blends, triangle edges, perspective, coverage,
-  stored Z values, hidden-RDRAM contents, VI filters, interlace, upscaling and
-  per-scanline registers. Load Block has one fixture: a 16-bit load with `dxt`
+  Z stored by triangles, other hidden-RDRAM contents, VI filters, interlace,
+  upscaling and per-scanline registers. Load Block has one fixture: a 16-bit load with `dxt`
   0 copies 4 KiB unchanged (`texture.rs`).
 
 ## Planned adoption
