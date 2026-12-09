@@ -438,10 +438,12 @@ unless a test derives the expected PCM from the guest's own data.
 
 The report is printed once the field requests have run. Exit status 1 means
 a halt, a range that is not observable guest memory (its `sha256` is `null`),
-or a `--scanout` file that was not written, because no field was scanned out
-or the write failed (`scanout_written` is `false`); the reason is also written
-to stderr. An error before any field request, such as an unreadable image or
-no usable Vulkan device, also exits 1 but prints no report. `--render` in a
+a `--scanout` file that was not written, because no field was scanned out
+or the write failed (`scanout_written` is `false`), or a `--save-out` file that
+was not written, because the image has no save board or the write failed
+(`save_written` is `false`); the reason is also written to stderr. An error
+before any field request, such as an unreadable image, no usable Vulkan device,
+or a `--save` file the board refuses, also exits 1 but prints no report. `--render` in a
 build without the `rdp` feature is such an error. Usage errors exit 2.
 
 `--expansion-pak` and `--is-viewer` choose the session's launch hardware, as
@@ -479,9 +481,12 @@ needs version 2.
 size, at most 128 KiB; an image without a board refuses it) and only reads it.
 `--save-out FILE` writes the committed bytes after the run, changed or not; it
 is a plain diagnostic write, not the desktop adapter's replacing save writer,
-and fails the run for an image without a board. Together they show whether a
-game writes its save in a run and reads it back after a cold restart, without
-a renderer or input.
+and fails the run for an image without a board. The two must name different
+files, so a failed write cannot destroy the input. Only committed bytes are
+digested and written: a FlashRAM erase or program, or an SRAM DMA or PIO
+write, still in flight after the last request is left out, as at power-off.
+Together they show whether a program that saves without input writes its save
+in a run and reads it back after a cold restart.
 
 The two digests are different kinds of evidence. A guest memory digest, such
 as the framebuffer the VI reads, can be derived from the program's source.

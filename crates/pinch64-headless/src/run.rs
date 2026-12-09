@@ -119,6 +119,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         "cartridge image",
     )
     .map_err(|error| error.to_string())?;
+    if let (Some(save), Some(out)) = (options.save, options.save_out)
+        && same_file(save, out)
+    {
+        // Truncating the output would destroy the only input before the write.
+        return Err(format!(
+            "--save and --save-out both name {}: write the save to another file",
+            out.display()
+        ));
+    }
     let save = match options.save {
         Some(path) => Some(
             crate::case::read_bounded(path, SAVE_READ_LIMIT, "save file")
@@ -521,6 +530,14 @@ fn save_board(session: &CartridgeSession) -> Option<(&'static str, &[u8])> {
     };
     debug_assert_eq!(session.save(), Some(bytes));
     Some((kind, bytes))
+}
+
+/// Whether two paths name one existing file, links resolved.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 fn write_save(path: &Path, bytes: &[u8]) -> Result<(), String> {
