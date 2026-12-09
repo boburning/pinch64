@@ -52,6 +52,108 @@ struct SaveFile<'a> {
     unsaved_reported: bool,
     /// The last write's error, until a write succeeds; reported once.
     error: Option<String>,
+    /// The file as this session last read or wrote it (`None`: absent).
+    known: Option<FileIdentity>,
+    /// Where the session writes instead, once another program changed the
+    /// file.
+    diverted: Option<PathBuf>,
+}
+
+/// What tells a file's contents apart without reading them: replacing or
+/// rewriting the file changes at least one of these on common file systems.
+/// A coarse modification time can hide a rewrite of the same length within
+/// its granularity.
+#[derive(Clone, Debug, PartialEq)]
+struct FileIdentity {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    inode: (u64, u64),
+}
+
+impl FileIdentity {
+    /// The identity of the file `path` names, through links, or `None` if
+    /// it does not exist.
+    fn of(path: &Path) -> std::io::Result<Option<Self>> {
+        let metadata = match std::fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            inode: (metadata.dev(), metadata.ino()),
+        }))
+    }
+}
+
+/// The first of `FILE.conflict`, `FILE.conflict-2`, … that does not exist,
+/// so an earlier session's diverted save is kept.
+fn conflict_path(path: &Path) -> PathBuf {
+    (1..)
+        .map(|n| match n {
+            1 => path.with_added_extension("conflict"),
+            n => path.with_added_extension(format!("conflict-{n}")),
+        })
+        .find(|candidate| std::fs::symlink_metadata(candidate).is_err())
+        .expect("some name is free")
+}
+
+impl<'a> SaveFile<'a> {
+    /// A file holding `persisted`, as read at boot (or the board's starting
+    /// bytes for a file that does not exist yet).
+    fn new(
+        what: &'static str,
+        key: &'static str,
+        path: Option<&'a Path>,
+        persisted: Option<Vec<u8>>,
+    ) -> Self {
+        Self {
+            what,
+            key,
+            path,
+            persisted,
+            unsaved_reported: false,
+            error: None,
+            known: path.and_then(|path| FileIdentity::of(path).ok().flatten()),
+            diverted: None,
+        }
+    }
+
+    /// The file to write: the `--save` or Pak file, or, once another program
+    /// changed or created that file since this session last read or wrote
+    /// it, a `.conflict` file beside it, so neither its contents nor the
+    /// session's are lost.
+    fn target(&mut self, path: &'a Path) -> Result<PathBuf, String> {
+        if let Some(diverted) = &self.diverted {
+            return Ok(diverted.clone());
+        }
+        let current = FileIdentity::of(path).map_err(|e| {
+            format!(
+                "cannot check the {} file {}: {e}",
+                self.what,
+                path.display()
+            )
+        })?;
+        // A file removed by another program is simply written again.
+        if current.is_none() || current == self.known {
+            return Ok(path.to_path_buf());
+        }
+        let diverted = conflict_path(path);
+        eprintln!(
+            "{} was changed by another program while this session used it; it is left as it \
+             is, and the session's {} goes to {} (restart to use the changed file)",
+            path.display(),
+            self.what,
+            diverted.display()
+        );
+        self.diverted = Some(diverted.clone());
+        Ok(diverted)
+    }
 }
 
 impl SaveFile<'_> {
@@ -69,10 +171,21 @@ impl SaveFile<'_> {
         }
         match self.path {
             Some(path) => {
-                if let Err(e) = write_state(path, current) {
-                    let e = format!("cannot write the {} to {}: {e}", self.what, path.display());
+                let written = self.target(path).and_then(|target| {
+                    write_state(&target, current).map_err(|e| {
+                        format!(
+                            "cannot write the {} to {}: {e}",
+                            self.what,
+                            target.display()
+                        )
+                    })
+                });
+                if let Err(e) = written {
                     self.error = Some(e.clone());
                     return Err(e);
+                }
+                if self.diverted.is_none() {
+                    self.known = FileIdentity::of(path).ok().flatten();
                 }
                 self.persisted = Some(current.to_vec());
                 self.error = None;
@@ -112,6 +225,7 @@ impl SaveFile<'_> {
             // As displayed: a path need not be UTF-8.
             "path": path.display().to_string(),
             "error": self.error,
+            "conflict": self.diverted.as_ref().map(|path| path.display().to_string()),
         }))
     }
 }
@@ -322,40 +436,34 @@ pub fn run(options: &Options) -> Result<(), String> {
     let mut ended = false;
     // A new save file is written at the first change, not at boot, so an
     // existing file always holds what the guest last committed.
-    let mut save = SaveFile {
-        what: "save",
-        key: "save",
-        path: options.save.as_deref(),
-        persisted: existing.or_else(|| session.save().map(<[u8]>::to_vec)),
-        unsaved_reported: false,
-        error: None,
-    };
+    let mut save = SaveFile::new(
+        "save",
+        "save",
+        options.save.as_deref(),
+        existing.or_else(|| session.save().map(<[u8]>::to_vec)),
+    );
     // A new Pak file is written at the first change, as a new save file is.
-    let mut pak_file = SaveFile {
-        what: "Controller Pak",
-        key: "controller_pak_1",
-        path: options.controller_pak.as_deref(),
-        persisted: pak_existing
+    let mut pak_file = SaveFile::new(
+        "Controller Pak",
+        "controller_pak_1",
+        options.controller_pak.as_deref(),
+        pak_existing
             .flatten()
             .or_else(|| session.controller_pak().map(|pak| pak.to_vec())),
-        unsaved_reported: false,
-        error: None,
-    };
+    );
     let mut port_files: [Option<SaveFile>; 3] = Default::default();
     for (index, file) in port_files.iter_mut().enumerate() {
         if let Some(PortPak::Controller(path)) = &ports[index] {
-            *file = Some(SaveFile {
-                what: PORT_PAK_NAMES[index],
-                key: PORT_PAK_KEYS[index],
-                path: Some(path.as_path()),
-                persisted: port_existing[index].take().flatten().or_else(|| {
+            *file = Some(SaveFile::new(
+                PORT_PAK_NAMES[index],
+                PORT_PAK_KEYS[index],
+                Some(path.as_path()),
+                port_existing[index].take().flatten().or_else(|| {
                     session
                         .extra_controller_pak(index + 1)
                         .map(|pak| pak.to_vec())
                 }),
-                unsaved_reported: false,
-                error: None,
-            });
+            ));
         }
     }
     if let Some(path) = &options.save

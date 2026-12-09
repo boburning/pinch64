@@ -893,7 +893,8 @@ fn a_failed_save_write_is_reported_to_the_client_until_it_succeeds() {
         &["--save", save.to_str().unwrap()],
     );
     let (mut client, _) = desktop.client();
-    let file = |error: Value| json!([{ "file": "save", "path": save, "error": error }]);
+    let file =
+        |error: Value| json!([{ "file": "save", "path": save, "error": error, "conflict": null }]);
     assert_eq!(
         client.ok(json!({ "op": "observe" }))["files"],
         file(Value::Null)
@@ -1030,10 +1031,10 @@ fn files_lists_the_save_and_controller_paks_the_session_writes() {
     assert_eq!(
         client.ok(json!({ "op": "observe" }))["files"],
         json!([
-            { "file": "save", "path": save, "error": null },
-            { "file": "controller_pak_1", "path": paks[0], "error": null },
-            { "file": "controller_pak_2", "path": paks[1], "error": null },
-            { "file": "controller_pak_4", "path": paks[2], "error": null },
+            { "file": "save", "path": save, "error": null, "conflict": null },
+            { "file": "controller_pak_1", "path": paks[0], "error": null, "conflict": null },
+            { "file": "controller_pak_2", "path": paks[1], "error": null, "conflict": null },
+            { "file": "controller_pak_4", "path": paks[2], "error": null, "conflict": null },
         ])
     );
     desktop.quit(&mut client);
@@ -1049,7 +1050,7 @@ fn files_lists_the_save_and_controller_paks_the_session_writes() {
     let (mut client, _) = desktop.client();
     assert_eq!(
         client.ok(json!({ "op": "observe" }))["files"],
-        json!([{ "file": "controller_pak_3", "path": pak_3, "error": null }])
+        json!([{ "file": "controller_pak_3", "path": pak_3, "error": null, "conflict": null }])
     );
     desktop.quit(&mut client);
 
@@ -1114,7 +1115,51 @@ fn a_save_path_that_is_not_utf8_is_listed_as_displayed() {
     let files = client.ok(json!({ "op": "observe" }))["files"].clone();
     assert_eq!(
         files,
-        json!([{ "file": "save", "path": save.display().to_string(), "error": null }])
+        json!([{ "file": "save", "path": save.display().to_string(), "error": null, "conflict": null }])
     );
     client.ok(json!({ "op": "quit" }));
+}
+
+#[test]
+fn a_save_file_changed_by_another_program_is_not_overwritten() {
+    let dir = out_dir("desktop-control-save-conflict");
+    let save = dir.join("saving.sav");
+    std::fs::write(&save, vec![0xff; 32 * 1024]).unwrap();
+    // An earlier session's diverted save is kept too.
+    let earlier = save.with_added_extension("conflict");
+    std::fs::write(&earlier, b"earlier").unwrap();
+    let desktop = Desktop::launch(
+        &dir,
+        "saving",
+        &saving_probe(true),
+        &["--save", save.to_str().unwrap()],
+    );
+    let (mut client, _) = desktop.client();
+    client.step(1);
+    assert_eq!(first_save_word(&save), SAVED);
+
+    // Another program rewrites the file in place, keeping its length.
+    let mut theirs = vec![0xff; 32 * 1024];
+    theirs[..4].copy_from_slice(&0xaaaa_aaaau32.to_be_bytes());
+    std::fs::write(&save, &theirs).unwrap();
+    // The guest's next change, putting back 0xffffffff, goes beside it.
+    let diverted = save.with_added_extension("conflict-2");
+    let step = client.step(60);
+    let expected = json!([{
+        "file": "save",
+        "path": save,
+        "error": null,
+        "conflict": diverted,
+    }]);
+    assert_eq!(step["files"], expected, "{step}");
+    assert_eq!(client.ok(json!({ "op": "observe" }))["files"], expected);
+    let log = desktop.quit(&mut client);
+    assert_eq!(std::fs::read(&save).unwrap(), theirs);
+    assert_eq!(std::fs::read(&earlier).unwrap(), b"earlier");
+    assert_eq!(first_save_word(&diverted), 0xffff_ffff);
+    assert_eq!(
+        log.matches("was changed by another program").count(),
+        1,
+        "{log}"
+    );
 }
