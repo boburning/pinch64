@@ -4,13 +4,14 @@
 //! buffer, executed by paraLLEl-RDP on a real Vulkan device.
 //!
 //! Field positions come from N64brew "Reality Display Processor/Commands"
-//! revision 5947 (see `common`): Set Other Modes, Set Combine Mode (inputs A, B,
-//! C, D with D = 3 for PRIMITIVE and A/B/C fixed zero), Set Primitive Depth,
-//! Set Fog/Blend Color and the blender selectors (P/M: 0 combined color,
-//! 1 framebuffer, 2 blend color, 3 fog color; A: 1 fog alpha; B: 0 one minus
-//! A). "No dither" is value 3
-//! of both dither selectors (libdragon `SOM_RGBDITHER_NONE`,
-//! `SOM_ALPHADITHER_NONE`).
+//! revision 5947 (see `common`): Set Other Modes (cycle type 53:52, 1 for
+//! 2-cycle), Set Combine Mode (inputs A, B, C, D: 0 COMBINED, 3 PRIMITIVE,
+//! 5 ENVIRONMENT; zero is RGB A and B 15, RGB C 31, RGB D 7 and alpha 7),
+//! Set Primitive Depth, Set Fog/Blend/Environment Color and the blender
+//! selectors (P/M: 0 combined color, 1 framebuffer, 2 blend color, 3 fog
+//! color; A: 0 combined alpha, 1 fog alpha; B: 0 one minus A, 3 zero). "No
+//! dither" is value 3 of both dither selectors (libdragon
+//! `SOM_RGBDITHER_NONE`, `SOM_ALPHADITHER_NONE`).
 //!
 //! Behavior comes from the Nintendo 64 Programming Manual, 15.5 "Blender"
 //! (<https://ultra64.ca/files/documentation/online-manuals/man-v5-1/pro-man/pro15/15-05.htm>):
@@ -348,8 +349,8 @@ fn two_cycle(low: u32) -> [u32; 2] {
 /// as COMBINED. The first cycle passes the primitive color; the second
 /// multiplies COMBINED by the environment color: `(A - B) * C + D` with A
 /// COMBINED, B and D zero and C ENVIRONMENT (N64brew "Reality Display
-/// Processor/Commands", Set Combine Mode; Programming Manual 12.6 "Color
-/// Combiner").
+/// Processor/Commands", Set Combine Mode; libdragon `rdpq_macros.h` and
+/// angrylion-rdp-plus `rdp_set_combine` agree on the inputs).
 ///
 /// Each product is chosen so that `p * e / 256` is a whole number that also
 /// survives `/ 255` and rounding (`+ 0x80 >> 8` in paraLLEl-RDP and
