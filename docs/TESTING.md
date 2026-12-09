@@ -1004,7 +1004,7 @@ loading, host waiting, and instrumentation costs. Report frame-time tails,
 deadlines, audio health, latency, memory, and transition costs where relevant;
 average FPS alone is insufficient.
 
-Measure headless guest throughput with the original benchmark cartridges and
+Measure headless guest throughput with the benchmark cartridges and
 comparison runner in [tools/bench](../tools/bench/README.md). A change meant
 only for speed must print the same output as its base on every image.
 

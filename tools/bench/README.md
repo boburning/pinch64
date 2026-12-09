@@ -9,8 +9,10 @@ at 93.75 MHz.
 ## Cartridges
 
 `roms.py OUT_DIR` writes three images. Each is the repository's libdragon
-compatibility IPL3 fixture (Unlicense) followed by a small original guest
-that first programs the VI, so `cartridge run --fields` counts fields:
+compatibility IPL3 fixture
+([Unlicense](../../crates/pinch64-core/tests/fixtures/README.md)) followed
+by a small original guest that first programs the VI, so
+`cartridge run --fields` counts fields:
 
 | Image | Guest work | What it measures |
 |---|---|---|

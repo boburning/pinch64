@@ -21,7 +21,7 @@ import sys
 import time
 
 FULL_SPEED_FIELDS = 59.83  # NTSC: 3,094 clocks x 263 lines at 48,681,818 Hz
-LAST_RETIRED = re.compile(r"^Field \d+ \S+ retired (\d+)$", re.MULTILINE)
+FIELD_RETIRED = re.compile(r"^Field \d+ \S+ retired (\d+)\b", re.MULTILINE)
 
 
 def main():
@@ -44,22 +44,25 @@ def main():
             command = [args.builds[index], "cartridge", "run", "--fields", str(args.fields),
                        *args.arg, args.rom]
             start = time.perf_counter()
-            result = subprocess.run(command, capture_output=True, text=True)
+            try:
+                result = subprocess.run(command, capture_output=True, text=True)
+            except OSError as error:
+                sys.exit(f"{args.builds[index]} could not start: {error}")
             elapsed = time.perf_counter() - start
             if result.returncode != 0:
-                sys.exit(f"{args.builds[index]} failed ({result.returncode}): "
-                         f"{result.stderr.strip()}")
+                detail = (result.stderr or result.stdout).strip() or "no output"
+                sys.exit(f"{args.builds[index]} failed with status {result.returncode}: {detail}")
             best[index] = min(best[index], elapsed)
             outputs[index].append(result.stdout)
 
     reference = outputs[0][0]
     differs = [any(stdout != reference for stdout in runs) for runs in outputs]
-    retired = [int(m) for m in LAST_RETIRED.findall(reference)]
-    ticks = retired[-1] if retired else 0
     for index, build in enumerate(args.builds):
         rate = args.fields / best[index]
-        print(f"{build}: {rate:.1f} fields/s ({rate / FULL_SPEED_FIELDS:.2f}x), "
-              f"{ticks / best[index] / 1e6:.1f}M guest ticks/s "
+        retired = FIELD_RETIRED.findall(outputs[index][0])
+        ticks = (f"{int(retired[-1]) / best[index] / 1e6:.1f}M guest ticks/s"
+                 if retired else "guest ticks/s n/a")
+        print(f"{build}: {rate:.1f} fields/s ({rate / FULL_SPEED_FIELDS:.2f}x), {ticks} "
               f"(best {best[index]:.3f} s of {args.runs}); "
               f"output {'DIFFERENT' if differs[index] else 'same'}")
     sys.exit(1 if any(differs) else 0)
