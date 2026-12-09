@@ -128,17 +128,35 @@ impl Ai {
             }
             0x10 => {
                 let rate = (value & 0x3fff) as u16;
-                if let Some(dma) = &self.transfer {
-                    let Some(fifo) = &self.cartridge else {
+                if rate != self.dac_rate
+                    && let Some(dma) = &mut self.transfer
+                {
+                    let Some(fifo) = &mut self.cartridge else {
                         return false;
                     };
-                    // An unstarted nonempty buffer takes its phase from the
-                    // initial enable. A zero-length entry already has a deadline.
-                    if rate != self.dac_rate
-                        && (self.enabled || fifo.paused || dma.next_address == dma.end)
-                    {
+                    // A zero-length entry already has a deadline, and a paused
+                    // buffer's phase is still running.
+                    if fifo.paused || dma.next_address == dma.end {
                         return false;
                     }
+                    if self.enabled {
+                        // A running buffer accepts a new rate only before its
+                        // first sample. The new period then counts from the
+                        // last sample deadline, or from the buffer's start
+                        // if there was none: the anchor this model already uses
+                        // for each buffer's phase. Later in a buffer the
+                        // in-progress period has a phase that no published
+                        // evidence yet decides (#377).
+                        if dma.samples_read != 0 {
+                            return false;
+                        }
+                        let taken =
+                            u128::from(fifo.samples_before_active) * u128::from(self.dac_rate + 1);
+                        dma.start_tick += cpu_ticks_at(taken, u128::from(fifo.clock_hz)) as u64;
+                        fifo.samples_before_active = 0;
+                    }
+                    // Otherwise an unstarted buffer takes its phase from the
+                    // initial enable.
                 }
                 self.dac_rate = rate;
             }

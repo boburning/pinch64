@@ -832,3 +832,115 @@ fn changing_dacrate_while_gated_still_refuses_a_started_phase() {
         assert!(machine.audio_samples().is_none());
     }
 }
+
+/// A cartridge program from `code`, with two-frame PCM buffers at 0x200
+/// (`FRAMES[..2]`) and 0x210 (`FRAMES[2..]`).
+fn rate_change_machine(code: &[u32]) -> Machine {
+    let mut rom = vec![0; 0x1000];
+    rom[..4].copy_from_slice(&0x8037_1240u32.to_be_bytes());
+    rom.extend(code.iter().flat_map(|word| word.to_be_bytes()));
+    let mut machine =
+        Machine::load_cartridge_test_program(CartridgeImage::from_bytes(rom).unwrap(), ENTRY)
+            .unwrap();
+    for (target, frames) in [(0x200, &FRAMES[..2]), (0x210, &FRAMES[2..])] {
+        let bytes = frames
+            .iter()
+            .flatten()
+            .flat_map(|sample| sample.to_be_bytes());
+        put_bytes(&mut machine, target, bytes);
+    }
+    machine
+}
+
+/// Every captured frame so far, by batch: `(clocks_per_sample, frames)`.
+fn captured(machine: &mut Machine) -> Vec<(u16, Vec<[i16; 2]>)> {
+    std::iter::from_fn(|| machine.take_audio())
+        .map(|batch| {
+            assert!(!batch.incomplete);
+            (batch.clocks_per_sample, batch.samples)
+        })
+        .collect()
+}
+
+// Deadlines below are ceil(n * (DACRATE + 1) * 93,750,000 / 48,681,818) CPU
+// ticks after a buffer's start: 16, 31, 47 for DACRATE 7 and 8, 16 for 3.
+
+#[test]
+fn a_running_buffer_takes_a_new_rate_before_its_first_sample() {
+    let mut code = vec![
+        0x3c08_a450, // t0 = AI registers
+        0x2409_0007,
+        0xad09_0010, // AI_DACRATE = 7
+        0x240a_0200,
+        0xad0a_0000, // AI_DRAM_ADDR
+        0x240a_0008,
+        0xad0a_0004, // queue two frames while gated
+        0x240c_0001,
+        0xad0c_0008, // AI_CONTROL releases the DMA: the buffer starts at 9
+        0x240d_0003,
+        0xad0d_0010, // AI_DACRATE = 3 at tick 10, before the first sample
+    ];
+    code.resize(40, 0);
+    let mut machine = rate_change_machine(&code);
+    tick(&mut machine, 11);
+    let changed = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
+        machine.restore(&changed);
+        // The new period counts from the buffer's start at 9: 17 and 25.
+        tick(&mut machine, 16);
+        assert!(machine.audio_samples().is_none());
+        tick(&mut machine, 17);
+        assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
+        tick(&mut machine, 24);
+        assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..1]);
+        tick(&mut machine, 25);
+        assert_eq!(captured(&mut machine), [(4, FRAMES[..2].to_vec())]);
+        let end = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(end), end);
+    }
+}
+
+#[test]
+fn a_chained_buffer_takes_a_new_rate_from_the_last_sample() {
+    let mut code = vec![
+        0x3c08_a450, // t0 = AI registers
+        0x2409_0007,
+        0xad09_0010, // AI_DACRATE = 7
+        0x240a_0200,
+        0xad0a_0000, // AI_DRAM_ADDR = first buffer
+        0x240a_0008,
+        0xad0a_0004, // queue two frames while gated
+        0x240b_0210,
+        0xad0b_0000, // AI_DRAM_ADDR = second buffer
+        0xad0a_0004, // queue two more frames
+        0x240c_0001,
+        0xad0c_0008, // AI_CONTROL releases the DMA: the chain starts at 12
+    ];
+    code.resize(44, 0);
+    code.extend([
+        0x240d_0003,
+        0xad0d_0010, // AI_DACRATE = 3 at tick 46, before the second buffer's
+                     // first sample (old deadlines 28, 43, then 59)
+    ]);
+    code.resize(80, 0);
+    let mut machine = rate_change_machine(&code);
+    tick(&mut machine, 43);
+    assert_eq!(machine.audio_samples().unwrap().samples, FRAMES[..2]);
+    tick(&mut machine, 47);
+    let changed = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
+        machine.restore(&changed);
+        // The new period counts from the last sample, at 43: 51 and 59.
+        tick(&mut machine, 50);
+        assert_eq!(captured(&mut machine), [(8, FRAMES[..2].to_vec())]);
+        tick(&mut machine, 51);
+        tick(&mut machine, 58);
+        assert_eq!(captured(&mut machine), [(4, FRAMES[2..3].to_vec())]);
+        tick(&mut machine, 59);
+        assert_eq!(captured(&mut machine), [(4, FRAMES[3..].to_vec())]);
+        let end = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(end), end);
+    }
+}

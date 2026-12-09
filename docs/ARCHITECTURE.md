@@ -2618,9 +2618,17 @@ after the carry. The profile covers transfers with stable configuration and
 the 16-bit PCM path. Rewriting the same 14-bit `AI_DACRATE` while the
 cartridge DMA is queued or running preserves sample phase. Cartridge
 `AI_BITRATE` writes ignore bits above the four-bit field. The covered
-setting is 15 and writing it preserves the active FIFO and phase. Rate
-changes while active, other bit-clock settings and physical bit-clock
-output remain uncovered.
+setting is 15 and writing it preserves the active FIFO and phase. A new
+`AI_DACRATE` while DMA runs is accepted only before the current buffer's
+first sample (#377). The new period then counts from the last sample
+deadline (a sample taken, a skipped paused deadline or a zero-length entry),
+or from the buffer's start if there was none, which is the anchor
+the model already uses for each buffer's phase. The rebased start rounds
+to a whole CPU tick. Hardware may instead finish or rescale the period in
+progress; either would move this buffer's first sample by less than one
+old period. Rate changes after a buffer's first sample, rate changes while
+paused or on a zero-length entry, other bit-clock settings and physical
+bit-clock output remain uncovered.
 
 The in-memory cartridge snapshot retains active and queued DMA state, the
 clock phase, delayed carry, IRQ and any undrained capture. The fingerprint
