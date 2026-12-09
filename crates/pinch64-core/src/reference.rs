@@ -458,12 +458,11 @@ impl Machine {
         let Some(cop0) = self.cop0.as_ref() else {
             return;
         };
-        // Both words must come from valid instruction-cache lines in
-        // cached kernel KSEG0, so fetching them changes no state.
-        if cop0.address_mode().0 != OperatingMode::Kernel
-            || !pc.is_kseg0()
-            || !VirtualAddress(pc.0.wrapping_add(4)).is_kseg0()
-            || !cop0.cached_kseg0()
+        // Both words must be valid instruction-cache hits at cached kernel
+        // addresses whose fetch translation succeeds without side effects,
+        // so fetching them changes no state.
+        if cop0.address_mode() != (OperatingMode::Kernel, false)
+            || cop0.error_level()
             || !pc.0.is_multiple_of(4)
         {
             return;
@@ -472,7 +471,7 @@ impl Machine {
             return;
         };
         let word = |address: VirtualAddress| {
-            let physical = address.direct_physical(true)?;
+            let physical = Self::idle_fetch_physical(cop0, address)?;
             icache.read(address, physical)
         };
         if word(pc) != Some(IDLE_BRANCH) || word(VirtualAddress(pc.0.wrapping_add(4))) != Some(0) {
@@ -503,6 +502,32 @@ impl Machine {
             !self.any_device_due(self.cpu.time),
             "a device became due inside a skipped idle loop"
         );
+    }
+
+    /// The physical address a kernel-mode, 32-bit, ERL-clear fetch at
+    /// `address` reads through the instruction cache, when `access_address`
+    /// would return it without side effects: cached KSEG0, or a valid cached
+    /// TLB mapping in KUSEG, KSSEG or KSEG3. Anything else is `None`.
+    fn idle_fetch_physical(cop0: &Cop0, address: VirtualAddress) -> Option<PhysicalAddress> {
+        if address.0 != address.0 as i32 as i64 as u64 {
+            return None;
+        }
+        if address.is_kseg0() {
+            return cop0
+                .cached_kseg0()
+                .then(|| address.direct_physical(true))
+                .flatten();
+        }
+        if address.kseg1_physical().is_some() {
+            return None;
+        }
+        match cop0.tlb.translate(address, Access::Fetch) {
+            Translation::Mapped(TranslatedAddress {
+                physical,
+                cached: true,
+            }) => Some(physical),
+            _ => None,
+        }
     }
 
     /// Any device access that can reprogram SI, AI, VI or PI calls this, so
