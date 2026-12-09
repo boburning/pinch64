@@ -278,7 +278,8 @@ or `disk` drivers, or without pacing, they do not qualify real-time audio.
 a path need not be UTF-8) and `error`. `error` is the message of the file's last
 failed write, or `null` when no write is pending: the file holds the guest's
 committed bytes, or the guest has not changed them since boot (a new file is
-written only at the first change). A failed write is retried at the end of each
+written only at the first change). It is updated at each field boundary and at
+exit, so after F7 loads a state it can be stale until the next field. A failed write is retried at the end of each
 later field, so `error` clears when one succeeds or when the guest puts back the
 bytes the file holds. A file the session does not write, such as the save
 without `--save` or for an image with no save board, is not listed. The step

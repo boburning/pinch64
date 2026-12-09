@@ -1004,26 +1004,48 @@ fn a_guest_that_restores_the_files_bytes_clears_the_error() {
 #[test]
 fn files_lists_the_save_and_controller_paks_the_session_writes() {
     let dir = out_dir("desktop-control-files");
-    let (pak_1, pak_3) = (dir.join("one.pak"), dir.join("three.pak"));
+    let save = dir.join("game.sav");
+    let paks = ["one", "two", "four"].map(|name| dir.join(format!("{name}.pak")));
+    // Given out of order: the save comes first, then the Paks by controller.
     let desktop = Desktop::launch(
         &dir,
         "paks",
         &probe(false, false),
         &[
-            "--controller-pak",
-            pak_1.to_str().unwrap(),
             "--port-controller-pak",
-            &format!("3={}", pak_3.display()),
+            &format!("4={}", paks[2].display()),
+            "--controller-pak",
+            paks[0].to_str().unwrap(),
+            "--save",
+            save.to_str().unwrap(),
+            "--port-controller-pak",
+            &format!("2={}", paks[1].display()),
         ],
     );
     let (mut client, _) = desktop.client();
-    // No --save: the save is not listed; each Pak is, by its controller.
     assert_eq!(
         client.ok(json!({ "op": "observe" }))["files"],
         json!([
-            { "file": "controller_pak_1", "path": pak_1, "error": null },
-            { "file": "controller_pak_3", "path": pak_3, "error": null },
+            { "file": "save", "path": save, "error": null },
+            { "file": "controller_pak_1", "path": paks[0], "error": null },
+            { "file": "controller_pak_2", "path": paks[1], "error": null },
+            { "file": "controller_pak_4", "path": paks[2], "error": null },
         ])
+    );
+    desktop.quit(&mut client);
+
+    // Without --save, the save is not listed.
+    let pak_3 = dir.join("three.pak");
+    let desktop = Desktop::launch(
+        &dir,
+        "pak3",
+        &probe(false, false),
+        &["--port-controller-pak", &format!("3={}", pak_3.display())],
+    );
+    let (mut client, _) = desktop.client();
+    assert_eq!(
+        client.ok(json!({ "op": "observe" }))["files"],
+        json!([{ "file": "controller_pak_3", "path": pak_3, "error": null }])
     );
     desktop.quit(&mut client);
 

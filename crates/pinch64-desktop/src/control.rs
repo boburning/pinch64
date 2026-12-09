@@ -822,6 +822,7 @@ impl Control {
             return;
         };
         let (port1, others) = run.ports;
+        let files = run.files;
         let ports: Vec<Value> = std::iter::once(Some(port1))
             .chain(others)
             .map(port_json)
@@ -839,7 +840,7 @@ impl Control {
             "ports": ports,
             "rumble": rumble,
             "focus": focus,
-            "files": run.files,
+            "files": files,
         }));
         step.remaining -= 1;
         let stop = if run.halt.is_some() {
@@ -850,10 +851,6 @@ impl Control {
             None
         };
         if let Some(stop) = stop {
-            let files = step
-                .fields
-                .last()
-                .map_or(Value::Null, |field| field["files"].clone());
             client.finish_step(stop, run.field + 1, files);
         }
     }

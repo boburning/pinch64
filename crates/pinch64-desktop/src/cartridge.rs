@@ -200,9 +200,10 @@ fn read_pak(path: &Path) -> Result<PakFile, String> {
     Ok((existing, pak))
 }
 
-/// Names of controllers 2–4's Pak files in reports.
+/// Controllers 2–4's Pak files in control replies.
 const PORT_PAK_KEYS: [&str; 3] = ["controller_pak_2", "controller_pak_3", "controller_pak_4"];
 
+/// Names of controllers 2–4's Pak files in reports.
 const PORT_PAK_NAMES: [&str; 3] = [
     "Controller Pak of controller 2",
     "Controller Pak of controller 3",
