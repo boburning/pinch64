@@ -1083,8 +1083,12 @@ and [pinned ares LL](https://github.com/ares-emulator/ares/blob/99a40a48677075c4
 Physical addresses from `0x80000000` onward are outside the modeled PI bus.
 A CPU store in the PI aperture drives the PI write latch and expires without
 a device effect, or a covered PIO read consumes the latch first. This
-lets guest software probe for absent flashcarts. PIF addresses, ROM
-fetch, partial ROM words and DMA coverage use their existing rules.
+lets guest software probe for absent flashcarts. A PI DMA wholly within the
+unpopulated upper aperture uses the same resumable open-bus transfer as
+other empty windows, with Domain 1 timing and page strobes. A halfword
+transfer can end at `0x80000000`, the exclusive end of the qualified
+window. Transfer validation includes the rounded halfword span. Mounted
+ROM decoding and DMA across its image boundary require separate evidence.
 See [N64brew Memory Map rev. 5763](https://n64brew.dev/wiki/Memory_map?oldid=5763)
 and [libdragon flashcart detection](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/usb.c#L480-L547).
 
