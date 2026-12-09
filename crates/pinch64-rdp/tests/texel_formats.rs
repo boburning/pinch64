@@ -30,7 +30,8 @@
 //! - angrylion-rdp-plus `9c8b9ed3e7d7f00dff8bc872ccdd3fba1a3673fc` (MIT),
 //!   `src/core/n64video/rdp/tmem.c`: `fetch_texel` gives a CI4 texel as
 //!   `palette << 4 | index`, the high nibble first (lines 260–273; the TLUT
-//!   path below computes the same index in its case 0), IA8 as
+//!   path, `fetch_texel_entlut_quadro_nearest`, computes the same index in
+//!   its case 0), IA8 as
 //!   intensity `i << 4 | i` from the high nibble and alpha from the low one
 //!   (lines 323–337) and I8 as the byte in every channel (lines 384–395);
 //!   `fetch_texel_entlut_quadro_nearest` (lines 1678–1863) looks the index up

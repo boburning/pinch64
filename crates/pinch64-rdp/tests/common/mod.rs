@@ -152,6 +152,15 @@ pub fn set_primitive_color(rgba: u32) -> [u32; 2] {
 pub const Z_UPDATE: u32 = 1 << 5;
 pub const Z_COMPARE: u32 = 1 << 4;
 
+/// Set Other Modes low-word bit 2: Z from Set Primitive Depth (libdragon
+/// `SOM_ZSOURCE_PRIM`).
+pub const Z_SOURCE_PRIMITIVE: u32 = 1 << 2;
+
+/// Set Primitive Depth (0x2E): z 31:16, dz 15:0.
+pub fn set_primitive_depth(z: u16, dz: u16) -> [u32; 2] {
+    [op(0x2e), u32::from(z) << 16 | u32::from(dz)]
+}
+
 /// Set Mask (Z) Image (0x3E): address 23:0.
 pub fn set_z_image(address: u32) -> [u32; 2] {
     [op(0x3e), address & 0x00ff_ffff]
