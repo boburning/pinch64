@@ -900,12 +900,15 @@ The cold IPL3 handoff writes eight 32-bit words to SP IMEM `0x04001000`
 which IPL1 copies to IMEM and which stay there when IPL2 enters IPL3. The
 CIC-6105/7105 IPL3 XORs them into its RSP stage as a decryption key, so
 without them all 19 owned 6105/7105 images run still-encrypted RSP code.
-They are firmware bytes, an exception to the rule above. Rob approved
+They are firmware bytes, an exception to the
+[firmware rule](#research-data-and-generated-artifacts). The owner approved
 embedding them on December 9, 2026 (#27), as the smallest functional key
-other emulators also ship. Source: `IPL2_IMEM_RESIDUE` is copied from
+other emulators also ship. `IPL2_IMEM_RESIDUE` takes the values from
 [mupen64plus bootrom_hle.c](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/bootrom_hle.c)
-at `eb403312affbf1e17ad3338367e9a998b2dc90a0` (GPL-2.0-or-later,
-"required by CIC x105"). No other PIF ROM bytes are included, and
+at `eb403312affbf1e17ad3338367e9a998b2dc90a0` ("required by CIC x105";
+file copyright 2016 Bobby Smiles, GPL-2.0-or-later). The bytes themselves
+are PIF ROM content included under the owner's approval, not under
+mupen64plus's license. No other PIF ROM bytes are included, and
 Pinch64 still needs no firmware file.
 
 ### RSP upstream reuse evaluation
@@ -1086,7 +1089,8 @@ is current; a Cargo scan does not inventory all separately vendored source.
 Original code is GPL-3.0-or-later as described in [COPYING](../COPYING.md). Inspect
 the actual incorporated files and preserve applicable third-party terms and
 notices. Do not publish proprietary games, firmware, SDK material, or game-derived
-captures without applicable redistribution rights. Keep personal saves,
+captures without applicable redistribution rights, except for the recorded
+[IPL2 IMEM residue](#ipl2-imem-residue-owner-approved-firmware-exception). Keep personal saves,
 credentials, and private diagnostics out of the repository.
 
 Keep necessary patches/forks narrow, with a reason, owner, regression evidence,

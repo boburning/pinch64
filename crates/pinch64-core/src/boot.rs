@@ -12,10 +12,11 @@ const IPL3_ROM_END: usize = 0x1000;
 const IMEM_START: u32 = 0x0400_1000;
 /// The first eight IPL2 instructions, which IPL1 copied to SP IMEM and which
 /// stay there when IPL2 enters IPL3. The X105 IPL3 uses them as the key that
-/// decrypts its RSP stage. Firmware bytes, embedded with the owner's approval
-/// and provenance in docs/DEPENDENCIES.md; copied from mupen64plus
-/// `src/device/pif/bootrom_hle.c` at eb403312affbf1e17ad3338367e9a998b2dc90a0
-/// (GPL-2.0-or-later).
+/// decrypts its RSP stage. These are PIF ROM bytes, included under the
+/// owner's approval recorded in docs/DEPENDENCIES.md. The values are taken
+/// from mupen64plus `src/device/pif/bootrom_hle.c` at
+/// eb403312affbf1e17ad3338367e9a998b2dc90a0 (file copyright 2016 Bobby
+/// Smiles, GPL-2.0-or-later); that license does not cover the bytes.
 const IPL2_IMEM_RESIDUE: [u32; 8] = [
     0x3c0d_bfc0,
     0x8da8_07fc,
@@ -1688,7 +1689,7 @@ mod tests {
                         0x8da8_07fc, // lw t0, $7fc(t5)
                         0x25ad_07c0, // addiu t5, t5, $7c0
                         0x3108_0080, // andi t0, t0, $80
-                        0x5500_fffc, // bnezl t0, -4
+                        0x5500_fffc, // bnezl t0, back to the lw
                         0x3c0d_bfc0, // lui t5, $bfc0
                         0x8da8_0024, // lw t0, $24(t5)
                         0x3c0b_b000, // lui t3, $b000
