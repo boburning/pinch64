@@ -9,9 +9,10 @@
 //! Hidden RDRAM travels with it: the renderer receives the machine's ninth bits
 //! with RDRAM and returns every changed value.
 //!
-//! Neither direction copies all of RDRAM each time. The renderer keeps a mirror
-//! of what its RDRAM and hidden RDRAM hold and sends only what differs from the
-//! machine. After a submission it reads back only the images its commands can
+//! Neither direction transfers all of RDRAM each time. The renderer keeps a
+//! mirror of what its RDRAM and hidden RDRAM hold and sends only what differs
+//! from the machine (finding that still copies and compares all of the
+//! machine's RDRAM on the CPU). After a submission it reads back only the images its commands can
 //! write ([`WriteTargets`]), and debug builds check that nothing else changed.
 //! TMEM and pipeline state stay inside the renderer and are not part of machine
 //! snapshots yet.
@@ -240,7 +241,7 @@ impl Renderer {
             // wider value stays in the renderer and its mirror, so the next
             // sync replaces it with the machine's. This is a safeguard:
             // paraLLEl-RDP's I4 store writes back the alpha it loaded from
-            // hidden RDRAM, so no wider value is expected.
+            // hidden RDRAM, or 0 in COPY mode, so no wider value is expected.
             for (masked, &raw) in self.hidden_masked[values.clone()]
                 .iter_mut()
                 .zip(&self.hidden_scratch[values])
@@ -539,7 +540,12 @@ mod tests {
     #[test]
     fn every_drawing_opcode_has_targets() {
         let setup: [&[u32]; 3] = [&COLOR_16, &SCISSOR_240, &DEPTH];
-        for opcode in (0x08..=0x0f).chain([0x24, 0x25, 0x36]) {
+        // Display lists usually set the two bits above the opcode (0xc8..,
+        // 0xe4, 0xf6), which the RDP ignores.
+        for opcode in (0x08..=0x0f)
+            .chain([0x24, 0x25, 0x36])
+            .flat_map(|opcode| [opcode, opcode | 0xc0])
+        {
             let draw = [opcode << 24, 0];
             let mut commands = setup.to_vec();
             commands.push(&draw);

@@ -2400,9 +2400,10 @@ continues; an incomplete capture or renderer error halts. At each field start
 it brings RDRAM up to date again, sets the 14 VI registers and keeps
 paraLLEl-RDP's scanout as the session frame. The renderer holds all of RDRAM
 (4 MiB, or 8 MiB with the Expansion Pak, whose renderer must be created with
-that size) but does not copy all of it each time (#428). It keeps a mirror of
-its own RDRAM and hidden RDRAM and sends only the bytes that differ from the
-machine. After the commands run, it reads back only the images that drawing
+that size) but does not receive all of it each time (#428). It keeps a mirror
+of its own RDRAM and hidden RDRAM and sends only the bytes that differ from
+the machine. Finding them still copies and compares all of the machine's RDRAM
+and hidden RDRAM on the CPU. After the commands run, it reads back only the images that drawing
 commands can write. These are the bound color image and depth image, from the
 pixel holding their start address down to the scissor's lower bound, wrapping
 at the RDRAM size, as paraLLEl-RDP writes back a render pass. Debug builds

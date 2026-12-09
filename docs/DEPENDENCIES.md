@@ -564,10 +564,15 @@ standalone subset Pinch64 compiles.
   ARCHITECTURE.md describes, so the renderer sees ninth bits that the guest
   set without the RDP. The session renderer returns only the two ninth bits of
   each value. Upstream's I4 color store writes back the alpha it loaded from
-  hidden RDRAM, so a renderer that starts from the machine's values holds no
+  hidden RDRAM, or 0 in COPY mode, so a renderer that starts from the machine's values holds no
   wider values; the session renderer still resends any it finds. The shim
   writes only the unscaled hidden buffer, so enabling upscaling would also need
   the upscaled one refreshed.
+  The machine's RAM is in guest byte order, while upstream addresses RDRAM as
+  little-endian 32-bit words (guest byte `a` at host byte `a ^ 3`; the crate
+  builds only for little-endian hosts). Zero-copy import needs a canonical word
+  layout or an explicit copy at synchronization points; the crate keeps the
+  upstream layout private and exposes guest byte order.
 - *Write bound on updates.* The session renderer reads back only the targets
   `WriteTargets` (`pinch64-host/src/render.rs`) derives from upstream's render
   pass writeback. Release builds cannot detect a wrong bound. A paraLLEl-RDP
@@ -575,11 +580,6 @@ standalone subset Pinch64 compiles.
   hidden RDRAM, deduced height, address indexing and wrap) and run the
   rendered debug tests, where every submission checks it, both with imported
   RDRAM and with `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`.
-  The machine's RAM is in guest byte order, while upstream addresses RDRAM as
-  little-endian 32-bit words (guest byte `a` at host byte `a ^ 3`; the crate
-  builds only for little-endian hosts). Zero-copy import needs a canonical word
-  layout or an explicit copy at synchronization points; the crate keeps the
-  upstream layout private and exposes guest byte order.
 - *State.* Upstream keeps RDP state (other modes, combiner, tiles, scissor,
   colors) inside `CommandProcessor` without a serialization API. Hidden RDRAM
   is machine state now (see above). TMEM is a readable buffer; `Rdp::tmem`
