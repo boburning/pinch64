@@ -541,6 +541,7 @@ struct Reported {
 /// symlinked path keeps its link: the file it names is replaced.
 fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    #[cfg(unix)]
     let shown = path;
     let resolved;
     let path = if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -620,6 +621,51 @@ struct Sound {
     stats: SoundStats,
 }
 
+/// How [`Sound::play`] treats one batch, from the measured queue alone.
+#[derive(Debug, PartialEq)]
+struct QueuePlan {
+    /// The queue ran dry although output had started: an underrun.
+    underrun: bool,
+    /// Silence to queue first, so a start or restart begins at the target.
+    silence: u32,
+    /// The resampling ratio.
+    ratio: f64,
+    /// Frames the queue can still take, or `None` when it cannot be measured.
+    room: Option<usize>,
+}
+
+impl QueuePlan {
+    /// `queued` is the SDL queue in output frames, `None` if the query
+    /// failed: an unmeasurable queue is neither steered, bounded nor counted.
+    /// `started` says output has been queued since the stream opened, was
+    /// cleared or the guest went silent.
+    fn new(queued: Option<u32>, started: bool, steering: host::QueueSteering) -> Self {
+        let Some(queued) = queued else {
+            return Self {
+                underrun: false,
+                silence: 0,
+                ratio: 1.0,
+                room: None,
+            };
+        };
+        // SDL keeps a few resampler padding frames queued when the device
+        // rate is not 48 kHz, so a starved stream never reads exactly empty.
+        let dry = queued < Sound::DRY_QUEUE;
+        Self {
+            underrun: started && dry,
+            // Starting, or restarting after the queue ran dry, begins with
+            // silence up to the target, so steering need not refill it slowly.
+            silence: if !started || dry {
+                steering.target_frames.saturating_sub(queued)
+            } else {
+                0
+            },
+            ratio: steering.ratio(queued),
+            room: Some(Sound::MAX_QUEUE.saturating_sub(queued) as usize),
+        }
+    }
+}
+
 /// Host output health over the run, reported on exit when not clean.
 #[derive(Default)]
 struct SoundStats {
@@ -664,6 +710,9 @@ impl Sound {
     /// starts afresh instead of being counted.
     fn guest_silent(&mut self) {
         self.started = false;
+        // The last input frames still in the resampler's window belong to
+        // the audio before the gap; they must not play after its silence.
+        self.resampler.reset();
     }
 
     fn play(&mut self, audio: Option<&AudioSubsystem>, batch: &AudioBatch) -> Result<(), String> {
@@ -709,34 +758,22 @@ impl Sound {
         let Some(Some(stream)) = &self.stream else {
             return Ok(());
         };
-        // An unmeasurable queue is neither steered, bounded nor counted.
         let queued = stream
             .queued_bytes()
             .ok()
             .map(|bytes| u32::try_from(bytes / 4).unwrap_or(0));
-        // SDL keeps a few resampler padding frames queued when the device
-        // rate is not 48 kHz, so a starved stream never reads exactly empty.
-        let dry = queued.is_some_and(|queued| queued < Self::DRY_QUEUE);
-        if self.started && dry {
+        let plan = QueuePlan::new(queued, self.started, self.steering);
+        if plan.underrun {
             self.stats.underruns += 1;
         }
         self.output.clear();
-        // Starting, or restarting after the queue ran dry, begins with silence
-        // up to the target, so steering need not refill it slowly.
-        if let Some(queued) = queued
-            && (!self.started || dry)
+        self.output.resize(plan.silence as usize, [0, 0]);
+        self.resampler.process(batch, plan.ratio, &mut self.output);
+        if let Some(room) = plan.room
+            && self.output.len() > room
         {
-            let silence = self.steering.target_frames.saturating_sub(queued);
-            self.output.resize(silence as usize, [0, 0]);
-        }
-        let ratio = queued.map_or(1.0, |queued| self.steering.ratio(queued));
-        self.resampler.process(batch, ratio, &mut self.output);
-        if let Some(queued) = queued {
-            let room = Self::MAX_QUEUE.saturating_sub(queued) as usize;
-            if self.output.len() > room {
-                self.stats.dropped_frames += (self.output.len() - room) as u64;
-                self.output.truncate(room);
-            }
+            self.stats.dropped_frames += (self.output.len() - room) as u64;
+            self.output.truncate(room);
         }
         if self.output.is_empty() {
             return Ok(());
@@ -825,5 +862,84 @@ impl Pacer {
         } else if self.next > now {
             thread::sleep(self.next - now);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn steering() -> host::QueueSteering {
+        Sound::default().steering
+    }
+
+    #[test]
+    fn a_first_batch_starts_at_the_target_without_an_underrun() {
+        let plan = QueuePlan::new(Some(0), false, steering());
+        assert!(!plan.underrun);
+        assert_eq!(plan.silence, Sound::TARGET_QUEUE);
+        assert_eq!(plan.room, Some(Sound::MAX_QUEUE as usize));
+    }
+
+    #[test]
+    fn a_dry_queue_after_output_is_an_underrun_and_refills() {
+        // Seven padding frames are what SDL keeps off 48 kHz devices.
+        let plan = QueuePlan::new(Some(7), true, steering());
+        assert!(plan.underrun);
+        assert_eq!(plan.silence, Sound::TARGET_QUEUE - 7);
+        assert!(plan.ratio > 1.0);
+    }
+
+    #[test]
+    fn a_healthy_queue_gets_no_silence_and_is_bounded() {
+        let plan = QueuePlan::new(Some(Sound::TARGET_QUEUE), true, steering());
+        assert_eq!(
+            plan,
+            QueuePlan {
+                underrun: false,
+                silence: 0,
+                ratio: 1.0,
+                room: Some((Sound::MAX_QUEUE - Sound::TARGET_QUEUE) as usize),
+            }
+        );
+        let full = QueuePlan::new(Some(Sound::MAX_QUEUE + 10), true, steering());
+        assert_eq!(full.room, Some(0));
+        assert!(full.ratio < 1.0);
+    }
+
+    #[test]
+    fn an_unmeasurable_queue_is_left_alone() {
+        let plan = QueuePlan::new(None, true, steering());
+        assert_eq!(
+            plan,
+            QueuePlan {
+                underrun: false,
+                silence: 0,
+                ratio: 1.0,
+                room: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_guest_gap_restarts_from_silence_without_the_old_tail() {
+        let mut sound = Sound::default();
+        let batch = AudioBatch {
+            clock_hz: host::OUTPUT_RATE,
+            clocks_per_sample: 1,
+            samples: vec![[1_000, 1_000]; 8],
+            incomplete: false,
+        };
+        let mut output = Vec::new();
+        sound.resampler.process(&batch, 1.0, &mut output);
+        sound.guest_silent();
+        output.clear();
+        let after = AudioBatch {
+            samples: vec![[2_000, 2_000]; 4],
+            ..batch
+        };
+        sound.resampler.process(&after, 1.0, &mut output);
+        // Two frames of resampler delay, now silence rather than 1,000s.
+        assert_eq!(output, [[0, 0], [0, 0], [2_000, 2_000], [2_000, 2_000]]);
     }
 }
