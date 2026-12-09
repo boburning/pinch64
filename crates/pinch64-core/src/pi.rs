@@ -467,7 +467,7 @@ impl Pi {
     pub(crate) fn advance(
         &mut self,
         time: GuestTime,
-        ram: &mut [u8],
+        ram: crate::hidden_rdram::Rdram<'_>,
         cartridge: &CartridgeImage,
         mut save: Option<&mut ParallelSave>,
         is_viewer: Option<&mut IsViewer>,
@@ -488,9 +488,15 @@ impl Pi {
             return;
         }
 
+        let crate::hidden_rdram::Rdram { data: ram, hidden } = ram;
         let length = transfer.buffer.published as usize;
         let mut buffer = [0; BUFFER_BYTES as usize];
         let range = layout.range(PhysicalAddress(self.dram), length);
+        let to_rdram = !matches!(
+            transfer.kind,
+            DmaKind::RdramToSram | DmaKind::RdramToFlash | DmaKind::RdramToOpenBus
+        );
+        let written = range.clone().filter(|_| to_rdram);
         let ram_bytes = if matches!(transfer.kind, DmaKind::RdramToSram | DmaKind::RdramToFlash) {
             let bytes = &mut buffer[..length];
             if let Some(range) = range {
@@ -545,16 +551,16 @@ impl Pi {
             (DmaKind::RdramToOpenBus, _) => {} // No selected device receives the bytes.
             _ => unreachable!("pending PI transfer retains its selected cartridge device"),
         }
+        if let Some(range) = written {
+            crate::hidden_rdram::bytewise(hidden, ram, range);
+        }
         let capacity = next_buffer_capacity(self.dram);
         let misalignment = self.dram & 7;
         self.dram = transfer.buffer.next_dram(self.dram);
         self.cart += transfer.buffer.fetched;
         transfer.remaining = transfer.remaining.saturating_sub(transfer.buffer.fetched);
         if transfer.remaining == 0 {
-            if !matches!(
-                transfer.kind,
-                DmaKind::RdramToSram | DmaKind::RdramToFlash | DmaKind::RdramToOpenBus
-            ) {
+            if to_rdram {
                 self.write_length = if transfer.buffer.fetched <= 8 {
                     0x7f - misalignment as u8
                 } else {

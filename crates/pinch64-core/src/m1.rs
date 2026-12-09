@@ -78,7 +78,7 @@ impl Devices {
 
     pub(crate) fn advance(&mut self, time: GuestTime, ram: &mut [u8]) {
         let layout = RdramMap::Linear(ram.len());
-        self.si.advance(time, ram, layout);
+        self.si.advance(time, ram, None, layout);
         self.ai.advance(time.retired(), ram, layout);
         self.vi.advance(time.retired(), ram);
     }

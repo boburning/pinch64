@@ -786,8 +786,41 @@ mod rendered {
         let machine = session.machine();
         assert!(machine.read_hidden_rdram_for_rdp(FB, &mut hidden));
         assert_eq!(hidden, [0, 0b11, 0, 0b11]);
+        // Below the framebuffer the boot code's RAM writes cleared them.
         assert!(machine.read_hidden_rdram_for_rdp(FB - 8, &mut hidden));
-        assert_eq!(hidden, [0b11; 4], "below the framebuffer");
+        assert_eq!(hidden, [0; 4], "below the framebuffer");
+    }
+
+    #[test]
+    fn the_renderer_receives_ninth_bits_that_cpu_stores_set() {
+        // Boot code leaves the ninth bits here clear, and an uncached halfword
+        // store with LSB 1 sets both for its halfword (pinch64-core's
+        // hidden_rdram_writes.rs). The renderer's own buffer still holds its
+        // cleared 0b11 everywhere. The submission must start from the machine's
+        // values, or its completion would return 0b11 for the next halfword.
+        const OUTSIDE: u32 = 0x0008_0000;
+        let mut session = Guest::default()
+            .video()
+            .tap(|code| {
+                code.push(0x3c08_a000 | OUTSIDE >> 16); // lui t0, KSEG1 | OUTSIDE
+                code.push(0x3409_0001); // ori t1, zero, 1
+                code.push(0xa509_0000); // sh t1, 0(t0)
+            })
+            .fill_red()
+            .idle()
+            .boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let mut hidden = [0; 2];
+        assert!(
+            session
+                .machine()
+                .read_hidden_rdram_for_rdp(OUTSIDE, &mut hidden)
+        );
+        assert_eq!(hidden, [0b11, 0]);
     }
 
     #[test]

@@ -87,6 +87,7 @@ impl MipsInterface {
         physical: PhysicalAddress,
         pattern: [u8; 8],
         ram: &mut [u8],
+        mut hidden: Option<&mut [u8]>,
         layout: crate::ri::RdramMap,
     ) -> bool {
         let count = u32::from(self.repeat_count) + 1;
@@ -108,13 +109,13 @@ impl MipsInterface {
             };
             Some(range)
         };
-        Self::repeat_pattern(
-            &mut ram[first.start..first.start + first_bytes as usize],
-            pattern,
-            lane as usize,
-        );
+        let first = first.start..first.start + first_bytes as usize;
+        Self::repeat_pattern(&mut ram[first.clone()], pattern, lane as usize);
+        // Each repeat is a doubleword transfer; only the edges can be partial.
+        crate::hidden_rdram::transfer(hidden.as_deref_mut(), ram, first);
         if let Some(range) = wrapped {
-            Self::repeat_pattern(&mut ram[range], pattern, 0);
+            Self::repeat_pattern(&mut ram[range.clone()], pattern, 0);
+            crate::hidden_rdram::transfer(hidden, ram, range);
         }
         self.consume_repeat();
         true
