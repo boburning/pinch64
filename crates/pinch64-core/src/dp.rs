@@ -912,7 +912,8 @@ impl crate::Machine {
     /// host: the record then already holds that submission's state commands
     /// but TMEM from before it, so a renderer rebuilt from it would draw the
     /// submission's earlier commands with later state. Between submissions,
-    /// the undrained capture holds no loads or draws that read RDRAM, so
+    /// for a host that drains and renders the capture at each completion, the
+    /// complete undrained capture holds no loads or draws that read RDRAM, so
     /// replaying it after the record changes nothing. Reading has no guest effect.
     pub fn rdp_state(&self) -> Option<RdpStateRecord<'_>> {
         if self.rdp_output_pending() {
@@ -1032,15 +1033,15 @@ mod tests {
             digest(&with([0x3200_0004, 0x0400_0008])),
             "tiles are separate"
         );
-        let tmem = |address: usize| {
-            let mut dpc = Dpc::default();
-            dpc.state.tmem[4095] = 1;
+        let mut base = Dpc::default();
+        base.state.tmem[2048] = 1;
+        let base_digest = digest(&base);
+        assert_ne!(base_digest, reset);
+        for address in 0..super::RDP_TMEM_BYTES {
+            let mut dpc = base.clone();
             dpc.state.tmem[address] ^= 2;
-            digest(&dpc)
-        };
-        assert_ne!(tmem(0), reset);
-        assert_ne!(tmem(0), tmem(1), "every TMEM byte counts");
-        assert_ne!(tmem(1), tmem(4095));
+            assert_ne!(digest(&dpc), base_digest, "TMEM byte {address}");
+        }
     }
 
     #[test]
