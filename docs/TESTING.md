@@ -1097,6 +1097,30 @@ affected integration checks when their contracts or dependencies change, and
 release checks for the declared artifact scope. This plan adds no broad CI
 matrix, paid testing service, screenshot-golden suite or new per-PR report.
 
+## Enhancement qualification
+
+Apply D28's [feature scope and delivery map](ENHANCEMENTS.md) to the actual
+standalone or libretro path. Record content/revision, active recipes/assets,
+build/backend, host/display, effective settings and declared observations.
+Separate native baseline, enhanced output and deliberately changed game behavior.
+
+| Claimed family | Focused acceptance evidence |
+| --- | --- |
+| Scaling, filters and display geometry | Compare guest-visible memory/events with native operation; inspect enhanced output, active aspect, HUD/text, 2D seams, interlace and relevant history across mode/scale/restore changes. Check supported values, reset and live versus launch-only limits. |
+| Packs, presets and capture | Exercise the adopted format, invalid/partial input, cancellation, bounded decoded resources, cache invalidation, disable/removal and original-output fallback. Measure cold/warm/streaming cost; identify raw/composed capture and overhead. |
+| Game modifications and cheats | Derive intended effects independently, then verify revision matching, conflicts, application/removal, restart and code-write visibility. Cover game speed/physics/timers/audio where affected, safe progress identity, and refusal of incompatible restore/replay/peer settings. |
+| Speed, input and progress conveniences | Check effective speed, hold/toggle/focus loss, return to 1× and audio/deadline recovery without altered guest event ordering. Reuse actual input, persistence and renderer-backed restore evidence; verify confirmed effects under rewind/speculation where claimed. |
+| Interpolation, HDR and VRR | Qualify actual scene/history and display/compositor behavior, latency and costs; screenshots, present-mode selection or repeated output alone do not prove smoother game updates, HDR or VRR support. |
+
+Use representative behavior/scene cohorts and meaningful unsupported controls,
+then only the combinations a release claims. Exercise applicable frontend
+ownership, save/replay/netplay and achievement/service eligibility explicitly;
+unverified combinations remain unavailable with a reason. Keep tests at the
+smallest useful boundary and reuse existing diagnostics. This adds no exhaustive
+matrix, per-game CI job, new mandatory device lab or blanket suite requirement.
+Record each optional family's adopt/narrow/defer/reject or delivered outcome and
+outstanding work in its issue; an early pilot is not universal compatibility.
+
 ## Automatic behavior qualification
 
 Use the normal entry paths and existing [player journey measurements](#player-experience-measurement-and-release-budgets).

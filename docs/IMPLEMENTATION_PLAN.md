@@ -3,7 +3,8 @@
 > Repository edition of the approved v1.5 plan, with the December 8, 2026
 > [player-focused qualification update](#11-beta-acceptance-criteria) and
 > [peripheral expansion](#m6--enhancement-and-hardware-expansion), with the December 9
-> [product and ecosystem audit](PRODUCT_ROADMAP.md).
+> [product and ecosystem audit](PRODUCT_ROADMAP.md) and
+> [common-enhancement roadmap](ENHANCEMENTS.md).
 > Historical setup observations below describe the planning snapshot. The
 > [repository README](../README.md) states implementation status; the
 > [GitHub Project](https://github.com/users/boburning/projects/3) owns live work
@@ -56,6 +57,15 @@ frontend, host-output and platform acceptance to the existing M4/M5 owners.
 Reuse delivered diagnostics and virtual-controller tools. Start on runnable
 slices without waiting for complete renderer restore, changing D13, reopening
 closed M0/M1 work or blocking independent M2/M3 progress.
+
+**Enhancement roadmap update — December 9, 2026:** D28 approves staged delivery
+of common emulation enhancements. The [enhancement contract](ENHANCEMENTS.md)
+owns per-feature scope and acceptance. Existing M3/M4 packages retain resolution,
+pacing, input and progress contracts; M6-20 owns optional visual presentation
+and capture, M6-19 supplies verified patch launches, and new
+[M6-25 #499](https://github.com/boburning/pinch64/issues/499) owns scoped game
+enhancements and cheats. Preserve all existing IDs and initial beta gates.
+Approval records planned work, not implemented or qualified support.
 
 ## 1. Product goal
 
@@ -163,6 +173,7 @@ Games requiring unsupported peripherals must be labeled accordingly. The first r
 | D25 | Documented N64 peripherals through the shared machine | Approved objective and staged roadmap | Qualify guest behavior at its bus and observation boundary. Default to evidence-based hardware selection through one shared resolver within the declared beta scope. Keep host capabilities and external effects separate. |
 | D26 | Player-owned progress, effective content identity and staged product integration | Approved architecture and roadmap | Keep direct open, one save owner and one deterministic machine. Qualify host trust boundaries and integrations in the existing stages. [Product roadmap](PRODUCT_ROADMAP.md) |
 | D27 | Evidence-based automatic player decisions | Approved product principle and staged roadmap | Keep normal play approachable and offline. Derive effective settings from the applicable owner, capability, user intent and qualified evidence. Protect progress through failure and expose meaningful override and recovery. [Automation contract](ARCHITECTURE.md#automatic-player-decisions) |
+| D28 | Common enhancements through qualified presentation and opt-in game changes | Approved staged roadmap; implementation unqualified | Reuse existing resolution, pacing, input and progress owners. M6-20 owns visual enhancements; M6-25 owns scoped game changes and cheats, using M6-19 when content is patched. Preserve native defaults, frontend ownership and beta gates. [Scope and acceptance](ENHANCEMENTS.md) |
 
 The project does not commit to shipping Cranelift, LLVM, a custom optimizing emitter, and copy-and-patch simultaneously. A small direct-emission kernel can be a useful comparison without becoming a permanent full backend.
 
@@ -779,11 +790,11 @@ merit a work package.
 
 | Candidate | Qualification before adoption |
 | --- | --- |
-| Further rendering and presentation options | M6-20 extends qualified D22 controls. Preserve native memory, feedback/history, depth and VI when adding scaling or filtering. |
-| Widescreen, frame-rate conversion and texture replacement | Opt in. Widescreen and frame-rate changes can affect culling, HUD, game logic and timing. Texture replacement needs stable identification and bounded memory/IO. Compare affected scenes with baseline and preserve unmodified play. Defer generalized compatibility and pack maintenance. |
-| Fast-forward, capture and replay | M6-20 covers capture stage and M6-21 covers deterministic replay. Fast-forward uses a host pacing/audio/input policy while the simulated interval retains guest timing. |
+| Further rendering and presentation options | D28 stages explicit scaling, filtering/VI appearance, shader and capture controls in M6-20 over qualified D22 capabilities. Preserve native memory, feedback/history, depth and VI. [Visual scope](ENHANCEMENTS.md#visual-enhancements) |
+| Widescreen, frame-rate conversion and texture replacement | M6-25 plans scoped opt-in game widescreen/FPS changes; M6-20 owns texture-pack pilots and separate interpolation evaluation. Native game widescreen, host crop/stretch and wider game geometry remain distinct. Broad compatibility/catalog coverage remains later work. [Game scope](ENHANCEMENTS.md#game-enhancements-and-cheats) |
+| Fast-forward, slow motion, capture and replay | Reuse M4-04 pacing/audio/input and M4-09 controls for optional speed modes; M6-20 owns capture and M6-21 deterministic replay/frame advance. These additions do not expand beta gates. [Speed and progress scope](ENHANCEMENTS.md#speed-input-and-progress) |
 | Rewind, run-ahead and input-latency enhancements | M4-07 evaluates these after restore/state correctness and measured latency and resource cost. Scope support to the actual host/frontend and contain irreversible save, audio and rumble effects. |
-| Cheats and debugging | Keep existing diagnostic work available to contributors. Player-facing cheats alter guest behavior and need an explicit compatibility policy and state/replay identity. Inspect guest state through side-effect-free views. |
+| Cheats and debugging | M6-25 plans a scoped player-facing cheat pilot with explicit compatibility, activation/removal and state/replay identity. Existing diagnostics and M6-22 retain developer tooling. [Game scope](ENHANCEMENTS.md#game-enhancements-and-cheats) |
 | RetroAchievements | Consider a supported libretro frontend first once memory exposure, content identity and safe inspection qualify. Validate supported-game and hardcore behavior with the service. Ordinary play remains offline and account-free. |
 | Standalone netplay | M6-03 through M6-05 stage deterministic simulation, LAN/direct play and optional online connectivity and recovery. [Multiplayer contract](MULTIPLAYER.md) |
 | macOS | Qualify the additional host, graphics, input and storage paths for the declared product scope. |
@@ -839,11 +850,19 @@ behavior on the relevant path.
 | --- | --- | --- | --- |
 | [M6-18](https://github.com/boburning/pinch64/issues/418) | Software-emulator save migration | M4-03 and applicable M4-02/06 behavior | Qualify named source formats and safe conversions. Verify actual cold reload, recoverable originals and conflicts, with a declared lossless round-trip scope. |
 | [M6-19](https://github.com/boburning/pinch64/issues/419) | Optional local library and verified patch launches | M4-01/03/09 | Independently qualify optional local indexing with direct open/relink, and an exact-base patch launch with isolated progress and verified effective identity. |
-| [M6-20](https://github.com/boburning/pinch64/issues/420) | Optional standalone presentation and capture | Applicable M3-04/05, M4-04/08 and M5-04 | Qualify added aspect/VI or capture controls across actual host modes, canonical guest effects, visual history, cadence, latency and recovery. |
+| [M6-20](https://github.com/boburning/pinch64/issues/420) | Optional presentation, visual enhancements and capture | Applicable M3-04/05, M4-04/08 and M5-04 | Independently qualify display/appearance controls, shader and texture-pack pilots, and capture across actual host modes, guest effects, visual history, cadence, latency and recovery. Stage interpolation/HDR/VRR evaluation separately. [Feature acceptance](ENHANCEMENTS.md#visual-enhancements) |
 | [M6-21](https://github.com/boburning/pinch64/issues/421) | Deterministic movies and headless verification | Applicable M2-06, M3-05, M4-02/03 and D24 boundaries | Demonstrate a versioned movie and explicit first-divergence/completion result with isolated effects on the declared renderer and guest configuration. |
 | [M6-22](https://github.com/boburning/pinch64/issues/422) | Homebrew and developer workflow | Applicable M2 normal execution and M5-01 tools | Reproduce a pinned libdragon workflow, verify bounded diagnostics and local symbol identity, and evaluate an existing debugger against real use. |
 | [M6-23](https://github.com/boburning/pinch64/issues/423) | Standalone accessibility and localization | M4-02/09 and M4-05 for Android claims | Verify full navigation and recovery, input accessibility, assistive technology, scaled text and localization behavior on the claimed hosts. |
 | [M6-24](https://github.com/boburning/pinch64/issues/424) | Launcher integration pilot | M4-09, M5-05 and M6-19 only for patch/profile use | Demonstrate one external integration using ordinary launch, storage and process contracts with no competing settings owner. |
+| [M6-25](https://github.com/boburning/pinch64/issues/499) | Qualify opt-in game enhancements and cheats | Applicable M6-19 content preparation and M3/M4 renderer, input, progress and session behavior | Deliver scoped widescreen/FPS/control enhancements and a cheat pilot with exact applicability, baseline recovery and explicit state/replay/session compatibility. Qualify each independently; broad catalogs are not required. [Feature acceptance](ENHANCEMENTS.md#game-enhancements-and-cheats) |
+
+D28's [delivery map](ENHANCEMENTS.md#delivery-map) keeps correct baseline
+geometry and supported game-native widescreen in existing M3/M4 scope.
+Optional display preferences and speed additions are later slices, with no new
+mandatory beta gate. Each feature completes against its own
+[qualification](ENHANCEMENTS.md#qualification-and-completion); initial aspect or
+capture delivery need not wait for texture packs, interpolation or game patches.
 
 ## 8. Parallel work and sequencing
 

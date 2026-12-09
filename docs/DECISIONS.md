@@ -35,6 +35,7 @@ This is a navigation summary of the accepted [Implementation Plan v1.5 decision 
 | D25 | Documented N64 peripherals in the shared guest machine | Approved objective and staged roadmap | Use observed bus/device behavior, explicit media/state and host commit boundaries. Qualify by game mode. Default to shared evidence-based hardware selection within the declared beta scope. |
 | D26 | Player-owned progress, effective content identity and staged product integration | Approved architecture and roadmap | Keep direct open, one save owner and one deterministic machine. Qualify host trust boundaries and integrations in the existing stages. [Product roadmap](PRODUCT_ROADMAP.md) |
 | D27 | Evidence-based automatic player decisions | Approved product principle and staged roadmap | Resolve by owner and scope. Explain effective behavior and protect progress. Reuse D22 and D24–D26, preserve the beta scope, and qualify claims at the affected adapter. [Automation contract](ARCHITECTURE.md#automatic-player-decisions) |
+| D28 | Common enhancements through qualified presentation and opt-in game changes | Approved staged roadmap; implementation unqualified | Reuse existing resolution, pacing, input and progress owners. M6-20 owns visual enhancements; M6-25 owns scoped game changes and cheats, using M6-19 when content is patched. Preserve native defaults, frontend ownership and beta gates. [Scope and acceptance](ENHANCEMENTS.md) |
 
 ## D13 frontend delivery boundaries
 
@@ -210,6 +211,24 @@ persistence, pacing and player workflows. M5 records outcome, comparator and
 release evidence. Optional library, migration, enhancements, connectivity and
 other expansion stay with their existing M6 packages. Source leads and
 reconsideration criteria are in the [Joey64 audit](JOEY64_RESEARCH.md).
+
+## D28 delivery boundaries
+
+The December 9, 2026 owner approval makes the [enhancement delivery map](ENHANCEMENTS.md#delivery-map)
+explicit staged work. Existing M3/M4 owners retain correct geometry, supported
+game-native widescreen, resolution, pacing, input and progress. Optional display
+preferences and speed controls add no mandatory beta gate. M6-20 stages visual
+enhancements and capture; M6-19 supplies exact-content patch preparation; new
+[M6-25 #499](https://github.com/boburning/pinch64/issues/499) owns scoped opt-in
+widescreen/FPS/control modifications and cheats. Broad coverage and catalogs
+remain later work, and renderer adoption does not qualify an enhancement.
+
+Keep original play available, D22 within its existing guest-preserving controls,
+and libretro presentation under frontend ownership. Scope feature identity,
+restore, replay, persistence and session restrictions to the actual behavior.
+The [per-feature qualification](ENHANCEMENTS.md#qualification-and-completion)
+distinguishes roadmap approval from implemented support and lets independently
+qualified slices ship without waiting for every optional enhancement.
 
 ## Reconsidering a choice
 
