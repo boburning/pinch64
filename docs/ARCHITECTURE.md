@@ -1210,18 +1210,19 @@ Byte and halfword loads use the same PI halfword alignment and CPU lane
 selection as ROM loads. EEPROM uses Joybus independently.
 
 The same idle PIO read rule applies when both halfwords of a CPU data
-access are beyond the mounted ROM image in Domain 1, outside the
-IS-Viewer window. This models the image's decoded bytes and unpopulated
+access are beyond the mounted ROM image in Domain 1, outside an
+attached IS-Viewer board's window. This models the image's decoded bytes and unpopulated
 space. A ROM-to-RDRAM DMA starting beyond the complete mounted image
 uses the same unpopulated Domain 1 span and the existing external
-page latch. Its rounded halfword span must stay within one open region
-outside the IS-Viewer window. A transfer starting with ROM data and
+page latch. Its rounded halfword span must stay within one open
+region. That region ends at the ROM aperture end, or at the window of
+an attached IS-Viewer board. A transfer starting with ROM data and
 crossing its decoded end requires separate evidence.
 
 The mounted image keeps its exact size. Pinch64 neither mirrors it nor
 pads it, so no byte past the image is ROM. Those addresses decode as
-unpopulated Domain 1 space, except where another device such as the
-IS-Viewer window answers or stops. Retail carts exist whose ROM is not
+unpopulated Domain 1 space, except where an attached device such as
+the IS-Viewer board answers or stops. Retail carts exist whose ROM is not
 a power of two in size, such as the 12 MiB carts that the
 [dumping guide](https://dumping.guide/carts/nintendo/n64) mentions, so
 rounding an image up would invent data. A trimmed image is mounted as
@@ -1279,7 +1280,12 @@ and the [pinned ares board](https://github.com/ares-emulator/ares/blob/99a40a486
 The model leaves out the ares read-pointer reset at offset `0x04`, which
 ares itself labels a compatibility workaround, and stops a count at the
 window end where ares wraps. Neither choice has hardware evidence. Without the board the
-window keeps its unsupported stop.
+window is unpopulated Domain 1 space, as on a retail cartridge. Loads and
+PI_WR_LEN use the open-bus rules above, and stores only drive the PI
+write latch. PI_RD_LEN into the window stops, as for other unpopulated
+ROM space.
+Retail games probe the window for a development board and must see the
+open bus rather than a stop.
 
 PI_WR_LEN can read one unpopulated window into RDRAM. The initial
 physical address supplies the low halfword for the open bus. The PI
@@ -2073,9 +2079,9 @@ and `complete_rdp_with_hidden` leave the TMEM record unchanged. Both are in
 snapshots and the fingerprint, and `Machine::rdp_state` returns them in
 replay order. It returns nothing while a submission awaits the host, because
 the record then holds that submission's state commands but TMEM from before
-it. Restoring a snapshot still restores no renderer, and until a
-host rebuilds one from that record, a session that adopts `RdpOutput::Host`
-must report any restore as unsupported. Texture reads at their modeled time
+it. Restoring a machine snapshot restores no renderer: a host that adopts
+`RdpOutput::Host` rebuilds its renderer from that record after each restore,
+and must not snapshot while a submission is pending. Texture reads at their modeled time
 beyond what the mirror provides are not connected yet. See [RDP interface rev.
 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
@@ -2504,7 +2510,8 @@ without reading RDRAM, emitting PCM or consuming an address carry.
 An empty queue after completion raises no new IRQ.
 
 AI samples physical RDRAM at the modeled frame boundary and presents signed
-big-endian 16-bit stereo PCM through the existing capture API. The field clock
+big-endian 16-bit stereo PCM through the existing capture API, one batch per
+contiguous rate. The field clock
 is 48,681,818 Hz for direct test programs and authenticated NTSC entry, and
 49,656,530 Hz for authenticated PAL entry. Each stereo frame uses
 `AI_DACRATE + 1` video clocks. The ceiling conversion to nominal CPU ticks
@@ -2634,11 +2641,12 @@ and the libretro adapter uses it for the Pak its frontend loads before play.
 the board does not accept without a change; the libretro adapter uses it for the
 save its frontend loads before play. `reset` cold-boots the same image with the
 committed save and gives an attached renderer fresh RDP state and no frame.
-Without a renderer, `snapshot` returns a `CartridgeSnapshot` of the machine
-tagged with the cartridge identity and launch hardware; `restore` refuses
-another cartridge's snapshot, a snapshot taken with other launch hardware, or a
-session with a renderer (`RestoreError`), leaving the session unchanged, and
-otherwise clears any halt.
+`snapshot` returns a `CartridgeSnapshot` of the machine tagged with the
+cartridge identity, launch hardware and renderer choice, except while an RDP
+submission awaits the renderer; `restore` refuses another cartridge's
+snapshot, one taken with other launch hardware, or one taken with the other
+renderer choice (`RestoreError`), leaving the session unchanged, and
+otherwise clears any halt and rebuilds an attached renderer (below).
 
 With the `rdp` feature an attached `Renderer` selects `RdpOutput::Host` before
 the guest first uses the RDP. At each `RdpOutputPending` it brings
@@ -2659,9 +2667,30 @@ commands can write. These are the bound color image and depth image, from the
 pixel holding their start address down to the scissor's lower bound, wrapping
 at the RDRAM size, as paraLLEl-RDP writes back a render pass. Debug builds
 compare all of RDRAM and hidden RDRAM to check that bound, and that each update
-leaves the renderer holding exactly the machine's contents. Snapshots hold hidden RDRAM and the
-RDP state record with TMEM, but no host rebuilds a renderer from them yet, so a
-session with a renderer offers none. Without a renderer, a guest submission that reaches RDRAM
+leaves the renderer holding exactly the machine's contents.
+
+A session with a renderer offers snapshots, except while a submission awaits
+the renderer, which only a render error leaves. A snapshot restores only into
+a session with the same renderer choice (`RestoreError::OtherRenderer`). On
+restore the session replaces the renderer's RDP state with a fresh instance
+and forgets its frame. A fresh renderer holds zero TMEM. Other TMEM is
+written into the renderer's own RDRAM and loaded with one 16-bit Load Block
+of 2048 texels and `dxt` 0 into tile 0, which copies RDRAM to TMEM
+unchanged. Then the recorded state commands replay in order and overwrite
+every register the upload set. TMEM can only be nonzero after a Set Texture
+Image, so the record holds the texture image. The upload sets tile 0 only
+when the record holds its Set Tile: paraLLEl-RDP's power-on tile (RGBA
+16-bit at TMEM 0, no clamp flags), which no Set Tile can produce, already
+suits the load. Tile 0's size returns to the record's, or to the power-on
+zeros through a Set Tile Size. The next submission or field then sends all
+of RDRAM and hidden RDRAM. Debug builds compare the rebuilt TMEM with the
+record. A rebuild that fails halts the session with the render error. Each
+restore creates a new paraLLEl-RDP instance, with its Vulkan device and
+shaders, so it costs far more than a machine restore; rewind and rollback
+need a cheaper path. One case can still differ from an uninterrupted
+session: a load that paraLLEl-RDP treats as a no-op keeps its tile's old size
+there, while the record and so the rebuilt renderer take the load's
+coordinates, as angrylion-rdp-plus does. Without a renderer, a guest submission that reaches RDRAM
 halts with the core's unsupported-access exit. `cargo test -p pinch64-host
 --test cartridge`, plus `--features rdp` on a Vulkan device, runs authored
 guests booted through libdragon's compatibility IPL3.

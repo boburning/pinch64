@@ -112,7 +112,7 @@ field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 | Pacing | Guest time: each request is paced to the nominal 93.75 MHz ticks it retired, so the field rate follows the guest's own VI timing (PAL or NTSC). A blank VI ends each request after `pinch64-host`'s field budget. A halted session retires nothing and waits one nominal 60 Hz period per request. `--frames` counts requests, including blank and halted ones. |
 | Controller Pak | `--controller-pak FILE` inserts a Controller Pak in controller 1, with the file as its 32 KiB memory, owned and written like the save file. An existing file must hold exactly 32,768 bytes, or boot is refused and the file kept. A missing file is a new Pak whose memory is all zeros. It holds no file system, so most games that use it report it as unformatted or damaged and offer to initialize it; this adapter does not invent one. `--save` and `--controller-pak` must name different files. Without the option, controller 1 has no Pak. |
 | Rumble Pak | `--rumble-pak` inserts a Rumble Pak in controller 1 instead; it holds no data and conflicts with `--controller-pak`. While the guest runs its motor, controller 1's gamepad vibrates at full strength on both of SDL's motors. The request expires after 250 ms and is renewed each field; because it expires, SDL stops the pad when it is closed, on an error exit too. SDL enforces the expiry only when the adapter pumps events, so a stall inside a field does not stop the pad. The pad stops when the guest halts, when F1 or F7 changes the timeline (the next field's motor state decides), and at exit. A pad that cannot vibrate is reported once. The first field whose motor runs without a gamepad in controller 1 is reported. The motor follows the guest when an input script plays controller 1, too. |
-| Keys | As above. F1 cold-boots the same image with the current committed save and the same Pak, a Rumble Pak's motor stopped. F5/F7 save and load one in-memory state, which includes the save board and the Pak, so a load also restores both files at the end of the next field; they are unavailable while the renderer is attached. |
+| Keys | As above. F1 cold-boots the same image with the current committed save and the same Pak, a Rumble Pak's motor stopped. F5/F7 save and load one in-memory state, which includes the save board and the Pak, so a load also restores both files at the end of the next field. With the renderer attached, a load rebuilds its RDP state and the next field redraws the image. |
 
 `--input`, `--record` and `--trace` work as in [Automation](#automation) and
 [Replay and restore](#replay-and-restore-m1-05), with one field per request
@@ -180,6 +180,9 @@ own SDL instance. SDL discovers it, [Gamepads](#gamepads) assigns it the
 lowest free port and maps it, and each field polls it, as for a physical pad.
 The control code only calls SDL's virtual-device setters. Requests name pads
 by the client's own pad names. SDL calls every agent pad `Pinch64 agent pad`.
+`observe` also reports pads that the client did not attach, such as physical
+pads, with their port, SDL state and device path, but control requests never
+change or detach them.
 
 The session starts paused. Fields run only inside a `step`, and SDL events
 are pumped all the time, paused or not. Pad states hold until changed. A `set`
@@ -196,7 +199,7 @@ step wait until it ends, so all of a step's fields see the same pad states.
 | `{"op":"set","pads":{NAME:STATE,…}}` | Replaces each named pad's complete state. Other pads keep theirs. All or nothing. |
 | `{"op":"release"}` | Sets every pad of this client to neutral. |
 | `{"op":"step","fields":N}` | Runs up to N (1–600) fields. See below. |
-| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, owning `pad` and `rumble`, and each pad's `requested` and `sdl` state. |
+| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad (all `null` for an empty port), and each of the client's pads' `requested` and `sdl` state. |
 | `{"op":"read_memory","address":A,"length":L}` | `L` (1–4096) bytes of guest physical memory at `A`, as hex, through the core's observation interface. |
 | `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports its `image` serial and `image_field`. Refused before any image was presented. |
 | `{"op":"quit"}` | Ends the run, as Esc does. |
@@ -257,10 +260,10 @@ What each kind of evidence shows:
 
 | Evidence | Covers | Does not cover |
 | --- | --- | --- |
-| Control replies (`pads.*.sdl`, `ports`) | Host-controller input through SDL: discovery, port assignment, mapping and polling | The OS device path and physical pads |
+| Control replies (`pads.*.sdl`, `ports`) with the client's SDL virtual pads | Host-controller input through SDL: discovery, port assignment, mapping and polling | The OS device path and physical pads |
 | `--record` under `--control` | The mapped N64 input per field, which `--input` replays to the same `--trace` | Host input: a replay bypasses SDL pads |
 | `read_memory`, `--trace`, `screenshot` | What the guest read and did | — |
-| An OS-level virtual pad, such as Linux uinput (planned in #445) | The OS-visible device path, for this adapter or another frontend | — |
+| [`tools/virtual-gamepad`](../../tools/virtual-gamepad/README.md) (Linux uinput) | The OS-visible device path: `verify` for controller 1 and rumble, `ports` for four pads through a `--control` session | Other frontends such as RetroArch, other OSes |
 
 Rumble: with `--rumble-pak`, steps report whether the adapter asked SDL to
 vibrate controller 1's pad. An SDL virtual pad has no motors, so SDL refuses

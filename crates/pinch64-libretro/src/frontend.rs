@@ -244,16 +244,23 @@ impl Cartridge {
     /// `SET_SYSTEM_AV_INFO` makes frontends such as RetroArch reinitialise
     /// their audio (and restart recordings). The ratio stays 1: the frontend
     /// owns rate control and buffering.
+    /// A field in which the guest changed its rate yields one batch per
+    /// rate; they are resampled in order into one continuous stream.
     fn audio(&mut self) -> Option<AudioBatch> {
-        let batch = self.session.take_audio()?;
+        let batches = self.session.take_audio();
+        if batches.is_empty() {
+            return None;
+        }
         let mut samples = Vec::new();
-        self.resampler.process(&batch, 1.0, &mut samples);
+        for batch in &batches {
+            self.resampler.process(batch, 1.0, &mut samples);
+        }
         let (clock_hz, clocks_per_sample) = CARTRIDGE_SAMPLE_RATE;
         Some(AudioBatch {
             clock_hz,
             clocks_per_sample,
             samples,
-            incomplete: batch.incomplete,
+            incomplete: batches.iter().any(|batch| batch.incomplete),
         })
     }
 

@@ -9,6 +9,7 @@ and records every rumble request. Python 3 standard library only.
 
     vpad.py check
     vpad.py verify --desktop BIN --rumble-image IMAGE [--program PROGRAM] [--out DIR]
+    vpad.py ports --desktop BIN --image IMAGE [--out DIR]
     vpad.py serve
 
 See README.md in this directory.
@@ -53,6 +54,8 @@ UI_SET_EVBIT = _ioc(1, 100, 4)
 UI_SET_KEYBIT = _ioc(1, 101, 4)
 UI_SET_ABSBIT = _ioc(1, 103, 4)
 UI_SET_FFBIT = _ioc(1, 107, 4)
+SYSNAME_LENGTH = 64
+UI_GET_SYSNAME = _ioc(2, 44, SYSNAME_LENGTH)
 # struct uinput_ff_upload: request_id, retval, then two 48-byte struct
 # ff_effect (8-byte aligned on LP64 by the union's pointer member).
 FF_UPLOAD = struct.Struct("=Ii48s48s")
@@ -82,7 +85,7 @@ NEUTRAL = {**{key: 0 for key in KEYS}, **{axis: 0 for axis in AXES}}
 class VirtualPad:
     """A uinput Xbox 360 pad that records force-feedback requests."""
 
-    def __init__(self):
+    def __init__(self, name=NAME):
         try:
             self.fd = os.open("/dev/uinput", os.O_RDWR | os.O_NONBLOCK)
         except OSError as error:
@@ -100,11 +103,12 @@ class VirtualPad:
         absmax, absmin = [0] * 64, [0] * 64
         for axis, (low, high) in AXES.items():
             absmin[axis], absmax[axis] = low, high
-        setup = struct.pack("=80sHHHHI64i64i64i64i", NAME.encode(), BUS_USB,
+        setup = struct.pack("=80sHHHHI64i64i64i64i", name.encode(), BUS_USB,
                             VENDOR, PRODUCT, VERSION, 16, *absmax, *absmin,
                             *[0] * 64, *[0] * 64)
         os.write(self.fd, setup)
         fcntl.ioctl(self.fd, UI_DEV_CREATE)
+        self.name = name
         self.state = dict(NEUTRAL)
         self.lock = threading.Lock()
         self.log = []  # (monotonic time, kind, details)
@@ -190,6 +194,24 @@ class VirtualPad:
             self.playing.discard(ident)
         self._record("erase", effect=ident)
         fcntl.ioctl(self.fd, UI_END_FF_ERASE, bytes(buffer))
+
+    def event_node(self, timeout=10):
+        """The pad's /dev/input/event* node once the kernel has published it,
+        or None: the device discovery that SDL's evdev path depends on."""
+        buffer = bytearray(SYSNAME_LENGTH)
+        fcntl.ioctl(self.fd, UI_GET_SYSNAME, buffer)
+        sysname = buffer.split(b"\0", 1)[0].decode()
+        directory = f"/sys/devices/virtual/input/{sysname}"
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                events = [e for e in os.listdir(directory) if e.startswith("event")]
+            except OSError:
+                events = []
+            if events and os.path.exists(f"/dev/input/{events[0]}"):
+                return f"/dev/input/{events[0]}"
+            time.sleep(0.05)
+        return None
 
     def vibrating(self):
         """Whether an uploaded effect with a non-zero magnitude is playing."""
@@ -499,6 +521,242 @@ def verify(args):
     return 0 if passed else 1
 
 
+# Four players' pad states for the `ports` command, and what SDL and each
+# N64 port must report, by the desktop README's gamepad table and the
+# xpad-to-SDL layout (A south, X west, LB/RB shoulders, hat D-pad): (uinput
+# changes, SDL buttons, SDL axes that must be near a value, N64 state).
+PLAYERS = [
+    ({BTN_A: 1, ABS_X: _stick(64), ABS_Y: -_stick(32)}, {"south"},
+     {"left_x": _stick(64), "left_y": -_stick(32)}, (0x8000, 64, 32)),
+    ({BTN_X: 1, ABS_Z: 255}, {"west"}, {"left_trigger": 32767}, (0x6000, 0, 0)),
+    ({ABS_HAT0Y: -1, ABS_RX: 32767}, {"dpad_up"}, {"right_x": 32767}, (0x0801, 0, 0)),
+    ({BTN_START: 1, BTN_TR: 1, ABS_X: _stick(-100)}, {"start", "right_shoulder"},
+     {"left_x": _stick(-100)}, (0x1010, -100, 0)),
+]
+
+
+def _matches(reading, buttons, axes):
+    if reading is None or set(reading["buttons"]) != buttons:
+        return False
+    for name in ("left_x", "left_y", "right_x", "right_y", "left_trigger", "right_trigger"):
+        if abs(reading[name] - axes.get(name, 0)) > 1:
+            return False
+    return True
+
+
+def _control():
+    """The desktop's control client, from tools/desktop-control. Appended to
+    the module path, so it cannot shadow the standard library, and without
+    writing bytecode into the tree."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path.append(os.path.join(here, "..", "desktop-control"))
+    sys.dont_write_bytecode = True
+    import pinch64_control
+    return pinch64_control
+
+
+def _nonzero_plays(pad):
+    with pad.lock:
+        return [d for _, kind, d in pad.log
+                if kind == "play" and (d["strong"], d["weak"]) != (0, 0)]
+
+
+def _remove_stale(desktop, control_file):
+    """A crashed desktop leaves its control file; it names no live session."""
+    if os.path.exists(control_file) and desktop.process.poll() is not None:
+        os.remove(control_file)
+
+
+def ports(args):
+    """Four OS-level pads on ports 1-4 of a `--control` session: routing,
+    sampling, hotplug and Rumble Pak routing, synchronized through the
+    session's own observations instead of sleeps."""
+    if check():
+        return 2
+    others = other_pads()
+    if others:
+        print(f"other devices with this identity are connected: {others}; the "
+              "desktop would open them too, so four pads cannot have ports 1-4. "
+              "Disconnect them, and run one `ports` at a time.", file=sys.stderr)
+        return 2
+    control = _control()
+    os.makedirs(args.out, exist_ok=True)
+    tag = f"{os.getpid()}"
+    report = {"checks": {}, "pads": {}, "ports": {}}
+    checks = report["checks"]
+    every, pads, desktop, session = [], [], None, None
+    control_file = os.path.join(args.out, f"ports-{tag}.control")
+    if os.path.exists(control_file):
+        # Left by an earlier run with this process id; no live session owns it.
+        os.remove(control_file)
+    interrupted = None
+
+    def new_pad(name):
+        pad = VirtualPad(f"{NAME} {tag}-{name}")
+        every.append(pad)
+        # Confirm the device node exists before any input is sent.
+        node = pad.event_node()
+        report["pads"][pad.name] = node
+        if node is None:
+            checks[f"pad {name} published as an event node"] = False
+            raise RuntimeError(f"pad {name} has no event node")
+        return pad, node
+
+    def deadline_loop(what):
+        deadline = time.monotonic() + args.timeout
+        while time.monotonic() < deadline:
+            yield
+            time.sleep(0.02)
+        checks[what] = False
+        raise RuntimeError(f"timed out: {what}")
+
+    try:
+        for index in range(4):
+            pads.append(new_pad(str(index + 1))[0])
+        checks["four pads published as event nodes"] = True
+        desktop = Desktop(args.desktop, ["--scale", "1", "--cartridge", "--rumble-pak",
+                                         "--control", control_file,
+                                         "--record", os.path.join(args.out, "ports.script"),
+                                         args.image], args.out, args.window)
+        for _ in deadline_loop("the desktop wrote its control file"):
+            if desktop.process.poll() is not None:
+                checks["the desktop wrote its control file"] = False
+                raise RuntimeError(f"the desktop exited with {desktop.process.returncode}")
+            if os.path.exists(control_file):
+                break
+        session = control.Session(control_file, timeout=args.timeout)
+
+        def observe_until(condition, what):
+            for _ in deadline_loop(what):
+                observed = session.call("observe")
+                if condition(observed):
+                    return observed
+
+        nodes = [report["pads"][pad.name] for pad in pads]
+        observed = observe_until(
+            lambda o: sorted(p["path"] or "" for p in o["ports"]) == sorted(nodes),
+            "SDL opened the four pads, each on its own port")
+        checks["SDL opened the four pads, each on its own port"] = True
+        port_of = {p["path"]: p["port"] - 1 for p in observed["ports"]}
+        order = [port_of[node] for node in nodes]
+        report["ports"] = {pad.name: port + 1 for pad, port in zip(pads, order)}
+        for pad in pads:
+            # A press SDL reads on exactly one port proves which pad that is.
+            pad.set({BTN_B: 1})
+            port = port_of[report["pads"][pad.name]]
+            observe_until(lambda o, port=port: [
+                "east" in (p["sdl"] or {}).get("buttons", []) for p in o["ports"]
+            ] == [i == port for i in range(4)], f"{pad.name} reads only on its port")
+            pad.set({})
+        checks["each pad reads only on its port"] = True
+
+        # Each round, every pad takes a different player's state.
+        rounds = []
+        for shift in range(4):
+            wanted = [PLAYERS[(port + shift) % 4] for port in range(4)]
+            for pad in pads:
+                pad.set(wanted[port_of[report["pads"][pad.name]]][0])
+            observe_until(lambda o, wanted=wanted: all(
+                _matches(o["ports"][i]["sdl"], wanted[i][1], wanted[i][2]) for i in range(4)),
+                f"round {shift + 1}: SDL read every pad's state")
+            step = session.step(1)
+            got = [step["fields"][0]["ports"][i] for i in range(4)]
+            expected = [{"buttons": f"0x{w[3][0]:04x}", "x": w[3][1], "y": w[3][2]} for w in wanted]
+            rounds.append({"field": step["fields"][0]["field"], "ports": got,
+                           "expected": expected})
+        report["rounds"] = rounds
+        checks["every port received its own player's state in every round"] = all(
+            r["ports"] == r["expected"] for r in rounds)
+
+        # Rumble Pak in controller 1: the adapter asks port 1's pad, and the
+        # pad plays a non-zero effect.
+        first = pads[order.index(0)]
+        session.step(30)
+        observe_until(lambda o: (o["ports"][0]["rumble"] or {}).get("on"),
+                      "the adapter asked port 1's pad to vibrate")
+        for _ in deadline_loop("the Rumble Pak vibrates the pad on port 1"):
+            if _nonzero_plays(first):
+                break
+        checks["the Rumble Pak vibrates the pad on port 1"] = True
+
+        # Unplug port 2's pad while A is held; port 2 empties. A new pad
+        # takes the lowest free port, port 2, as a connected neutral pad.
+        second_index = order.index(1)
+        second = pads[second_index]
+        second.set({BTN_A: 1})
+        observe_until(lambda o: "south" in (o["ports"][1]["sdl"] or {}).get("buttons", []),
+                      "port 2 reads the held button")
+        second.close()
+        observe_until(lambda o: o["ports"][1]["path"] is None, "SDL removed the unplugged pad")
+        step = session.step(1)
+        checks["an unplugged port is empty"] = step["fields"][0]["ports"][1] is None
+        replacement, node = new_pad("5")
+        pads[second_index] = replacement
+        observe_until(lambda o: o["ports"][1]["path"] == node, "the new pad took port 2")
+        report["ports"][second.name] = None  # unplugged
+        report["ports"][replacement.name] = 2
+        step = session.step(1)
+        checks["a new pad is connected and neutral"] = (
+            step["fields"][0]["ports"][1] == {"buttons": "0x0000", "x": 0, "y": 0})
+        session.call("quit")
+        session.close()
+        session = None
+        code = desktop.process.wait(args.timeout)
+        checks["clean exit"] = code == 0
+        with first.lock:
+            log = list(first.log)
+        last_on = max((i for i, (_, kind, d) in enumerate(log) if kind == "play"
+                       and (d["strong"], d["weak"]) != (0, 0)), default=None)
+        checks["port 1's pad was stopped through SDL at exit"] = last_on is not None and any(
+            kind == "upload" and (d["strong"], d["weak"]) == (0, 0)
+            for _, kind, d in log[last_on + 1:])
+        # Over the whole run, every other pad, the unplugged one and its
+        # replacement included, got no force-feedback request.
+        asked = {}
+        for pad in every:
+            if pad is not first:
+                with pad.lock:
+                    asked[pad.name] = list(pad.log)
+        checks["no other pad was asked to vibrate"] = not any(asked.values())
+    except BaseException as error:  # the report is written, then an interrupt re-raised
+        report["error"] = f"{type(error).__name__}: {error}"
+        checks.setdefault("completed", False)
+        if not isinstance(error, Exception):
+            interrupted = error
+    finally:
+        cleanup = []
+        if session is not None:
+            cleanup.append(session.close)
+        if desktop is not None:
+            cleanup.append(desktop.finish)
+            cleanup.append(lambda: _remove_stale(desktop, control_file))
+        cleanup += [pad.close for pad in every if not pad.closed]
+        for step_ in cleanup:
+            try:
+                step_()
+            except Exception as error:
+                report.setdefault("cleanup errors", []).append(repr(error))
+        if desktop is not None:
+            report["stderr"] = desktop.lines
+        errors = {pad.name: pad.error for pad in every if pad.error}
+        if errors:
+            report["force-feedback thread errors"] = errors
+            checks["force-feedback threads healthy"] = False
+    passed = bool(checks) and all(checks.values())
+    report["passed"] = passed
+    path = os.path.join(args.out, "ports-report.json")
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump(report, file, indent=2)
+    for name, ok in checks.items():
+        print(f"{'pass' if ok else 'FAIL'}  ports: {name}")
+    if "error" in report:
+        print(f"error  {report['error']}")
+    print(f"{'PASS' if passed else 'FAIL'}  report: {path}")
+    if interrupted is not None:
+        raise interrupted
+    return 0 if passed else 1
+
+
 def serve(_args):
     """Keep a pad connected and print force-feedback requests until Ctrl+C."""
     if check():
@@ -534,9 +792,17 @@ def main():
     run.add_argument("--hold", type=float, default=0.5, help="seconds per pad state")
     run.add_argument("--rumble-frames", type=int, default=120, help="fields in the rumble run")
     run.add_argument("--window", action="store_true", help="show the window instead of offscreen video")
+    four = sub.add_parser("ports", help="drive four pads into a --control session")
+    four.add_argument("--desktop", required=True, help="the pinch64-desktop binary")
+    four.add_argument("--image", required=True,
+                      help="a cartridge image whose guest runs a Rumble Pak motor")
+    four.add_argument("--out", default="target/virtual-gamepad", help="output directory")
+    four.add_argument("--timeout", type=float, default=30, help="seconds to wait for any condition")
+    four.add_argument("--window", action="store_true", help="show the window instead of offscreen video")
     sub.add_parser("serve", help="keep a pad connected and print rumble requests")
     args = parser.parse_args()
-    return {"check": lambda _: check(), "verify": verify, "serve": serve}[args.command](args)
+    return {"check": lambda _: check(), "verify": verify, "ports": ports,
+            "serve": serve}[args.command](args)
 
 
 if __name__ == "__main__":

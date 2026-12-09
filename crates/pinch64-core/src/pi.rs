@@ -308,17 +308,21 @@ impl Pi {
         }
     }
 
+    /// The end of the unpopulated Domain 1 span at `address`, past the
+    /// mounted image. Without an attached IS-Viewer board its window is
+    /// unpopulated too, as on a retail cartridge.
     pub(crate) fn unpopulated_rom_window_end(
         address: PhysicalAddress,
         cartridge: &CartridgeImage,
+        has_is_viewer: bool,
     ) -> Option<u32> {
         if !CartridgeImage::in_rom_aperture(address)
-            || IsViewer::contains(address)
+            || has_is_viewer && IsViewer::contains(address)
             || cartridge.read_bytes(address, 1).is_some()
         {
             return None;
         }
-        Some(if address.0 < IS_VIEWER_BASE {
+        Some(if has_is_viewer && address.0 < IS_VIEWER_BASE {
             IS_VIEWER_BASE
         } else {
             CARTRIDGE_ROM_END
@@ -495,7 +499,11 @@ impl Pi {
             0x08 | 0x0c => {
                 let open_bus_end = open_bus_end.or_else(|| {
                     if offset == 0x0c {
-                        Self::unpopulated_rom_window_end(PhysicalAddress(self.cart), cartridge)
+                        Self::unpopulated_rom_window_end(
+                            PhysicalAddress(self.cart),
+                            cartridge,
+                            has_is_viewer,
+                        )
                     } else {
                         None
                     }

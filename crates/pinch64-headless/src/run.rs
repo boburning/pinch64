@@ -80,8 +80,12 @@ struct FieldRecord {
 /// The guest PCM captured during one request, before any host processing.
 struct AudioDigest {
     frames: usize,
+    /// The AI rate of the request's last captured frame.
     clock_hz: u32,
     clocks_per_sample: u16,
+    /// One `(frames, clock_hz, clocks_per_sample)` per contiguous rate, in
+    /// order: more than one when the guest changed its rate in the request.
+    segments: Vec<(usize, u32, u16)>,
     /// SHA-256 of the frames as interleaved big-endian signed 16-bit
     /// left/right pairs, the order AI reads them from RDRAM.
     pcm_sha256: String,
@@ -161,17 +165,27 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     for _ in 0..options.fields {
         let outcome = session.run_field(ControllerState::default());
         // Drain the capture every request so it never fills and drops frames.
-        let audio = session.take_audio().map(|batch| {
-            let bytes = pcm_be(&batch.samples);
+        let batches = session.take_audio();
+        let audio = batches.last().map(|last| {
+            let mut bytes = Vec::new();
+            for batch in &batches {
+                bytes.extend(pcm_be(&batch.samples));
+            }
             pcm.update(&bytes);
-            audio_frames += batch.samples.len();
-            audio_incomplete |= batch.incomplete;
+            let frames = bytes.len() / 4;
+            let incomplete = batches.iter().any(|batch| batch.incomplete);
+            audio_frames += frames;
+            audio_incomplete |= incomplete;
             AudioDigest {
-                frames: batch.samples.len(),
-                clock_hz: batch.clock_hz,
-                clocks_per_sample: batch.clocks_per_sample,
+                frames,
+                clock_hz: last.clock_hz,
+                clocks_per_sample: last.clocks_per_sample,
+                segments: batches
+                    .iter()
+                    .map(|batch| (batch.samples.len(), batch.clock_hz, batch.clocks_per_sample))
+                    .collect(),
                 pcm_sha256: sha256_hex(&bytes),
-                incomplete: batch.incomplete,
+                incomplete,
             }
         });
         let drained = session.take_is_viewer_output();
@@ -315,6 +329,16 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         audio.pcm_sha256,
                         if audio.incomplete { " incomplete" } else { "" }
                     );
+                    if audio.segments.len() > 1 {
+                        let segments: Vec<String> = audio
+                            .segments
+                            .iter()
+                            .map(|(frames, clock_hz, clocks_per_sample)| {
+                                format!("{frames}@{clock_hz}/{clocks_per_sample}")
+                            })
+                            .collect();
+                        line += &format!(" segments {}", segments.join("+"));
+                    }
                 }
                 println!("{line}");
             }
@@ -383,6 +407,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         "frames": audio.frames,
                         "clock_hz": audio.clock_hz,
                         "clocks_per_sample": audio.clocks_per_sample,
+                        "segments": audio.segments.iter().map(|&(frames, clock_hz, clocks_per_sample)| serde_json::json!({
+                            "frames": frames,
+                            "clock_hz": clock_hz,
+                            "clocks_per_sample": clocks_per_sample,
+                        })).collect::<Vec<_>>(),
                         "pcm_sha256": audio.pcm_sha256,
                         "incomplete": audio.incomplete,
                     })),

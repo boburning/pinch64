@@ -284,7 +284,11 @@ fn four_virtual_pads_play_four_controllers_through_sdl() {
     assert_eq!(hello["field"], 0);
     assert_eq!(hello["start"], "start boot");
     assert_eq!(hello["cartridge"].as_str().unwrap().len(), 64);
-    assert_eq!(hello["ports"][1]["device"], Value::Null);
+    // An empty port has every key, each null.
+    assert_eq!(
+        hello["ports"][1],
+        json!({ "port": 2, "device": null, "path": null, "pad": null, "sdl": null, "rumble": null })
+    );
     for (pad, port) in [("p1", 1), ("p2", 2), ("p3", 3), ("p4", 4)] {
         client.attach(pad, port);
     }
@@ -292,6 +296,18 @@ fn four_virtual_pads_play_four_controllers_through_sdl() {
     assert!(full.contains("all four controller ports"), "{full}");
     let observed = client.ok(json!({ "op": "observe" }));
     assert_eq!(observed["ports"][3]["pad"], "p4");
+    assert_eq!(observed["ports"][3]["sdl"]["left_trigger"], 0);
+    // An occupied port has the same keys as an empty one; an SDL virtual
+    // pad has no device path.
+    let keys = |port: &Value| {
+        port.as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&observed["ports"][3]), keys(&hello["ports"][1]));
+    assert_eq!(observed["ports"][3]["path"], Value::Null);
     assert_eq!(
         observed["pads"].as_object().unwrap().len(),
         4,
@@ -343,6 +359,15 @@ fn four_virtual_pads_play_four_controllers_through_sdl() {
         assert_eq!(field["pads"][pad]["sdl"][axis], value, "{pad} {axis}");
     }
     assert_eq!(field["pads"]["p2"]["port"], 2);
+    // Each port reports its pad's SDL state.
+    let observed = client.ok(json!({ "op": "observe" }));
+    for (index, pad) in ["p1", "p2", "p3", "p4"].into_iter().enumerate() {
+        assert_eq!(
+            observed["ports"][index]["sdl"], observed["pads"][pad]["sdl"],
+            "{pad}"
+        );
+    }
+    assert_eq!(observed["ports"][1]["sdl"]["left_trigger"], 0x4001);
     assert_eq!(
         client.guest_ports(),
         expected.map(|(buttons, x, y)| read(buttons, x, y))

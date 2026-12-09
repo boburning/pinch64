@@ -412,14 +412,16 @@ pub fn run(options: &Options) -> Result<(), String> {
             let elapsed = session.machine().observe_cpu().time.retired() - before;
             save.sync_field(session.save());
             pak_file.sync_field(session.controller_pak().map(|pak| pak.as_slice()));
-            let batch = session.take_audio();
-            if let Some(batch) = &batch {
+            // One batch per AI rate the guest used this request, in order.
+            let batches = session.take_audio();
+            for batch in &batches {
                 if batch.incomplete && !reported.audio_gap {
                     reported.audio_gap = true;
                     eprintln!("guest audio capture was incomplete: delivering what was captured");
                 }
                 sound.play(audio.as_ref(), batch)?;
-            } else {
+            }
+            if batches.is_empty() {
                 sound.guest_silent();
             }
             // The request's new scanout, for the trace: only a request that
@@ -459,7 +461,10 @@ pub fn run(options: &Options) -> Result<(), String> {
                     run,
                     &session.machine().state_digest(),
                     scanout.map(|(width, height)| (width, height, pixels.as_slice())),
-                    batch.as_ref().map_or(&[][..], |batch| &batch.samples),
+                    &batches
+                        .iter()
+                        .flat_map(|batch| batch.samples.iter().copied())
+                        .collect::<Vec<_>>(),
                 );
                 writeln!(trace, "{line}").map_err(|e| format!("cannot write the trace: {e}"))?;
             }
@@ -641,12 +646,12 @@ fn command(
         Scancode::F5 => {
             match session.snapshot() {
                 Some(snapshot) => *slot = Some(snapshot),
-                None => eprintln!("states are unavailable while the RDP renderer is attached"),
+                None => eprintln!("no state while an RDP submission awaits the renderer"),
             }
             false
         }
-        // The slot holds only this session's states, taken without a renderer,
-        // which is never attached later.
+        // The slot holds only this session's states, taken with the renderer
+        // choice it keeps for its whole run.
         Scancode::F7 => match slot {
             Some(snapshot) => {
                 session

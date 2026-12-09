@@ -204,3 +204,30 @@ fn copy_mode_texture_rectangle_copies_texels_verbatim() {
         mismatches[..mismatches.len().min(16)].join("\n")
     );
 }
+
+/// A 16-bit Load Block of 2048 texels with `dxt` 0 copies 4 KiB of RDRAM into
+/// TMEM unchanged: `t` never advances, so no line has its words swapped
+/// (angrylion-rdp-plus `rdp_load_block`; Commands rev. 5947 for the fields).
+/// The host relies on this to give a rebuilt renderer the machine's TMEM.
+#[test]
+fn a_16_bit_load_block_without_dxt_copies_rdram_to_tmem_unchanged() {
+    let mut rdp = renderer();
+    let mut state = 0x1234_5678u32;
+    let pattern: Vec<u8> = (0..TMEM_BYTES)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .collect();
+    rdp.rdram().unwrap().write(TEX as usize, &pattern).unwrap();
+    submit(
+        &mut rdp,
+        &[
+            set_texture_image(FORMAT_RGBA, SIZE_16, 1, TEX),
+            set_tile(FORMAT_RGBA, SIZE_16, 0, 0, 5),
+            [0x3300_0000, 5 << 24 | 0x7ff << 12], // LOAD_BLOCK tile 5, texels 0..=2047, dxt 0
+            sync_load(),
+        ],
+    );
+    assert_eq!(rdp.tmem().unwrap(), pattern);
+}

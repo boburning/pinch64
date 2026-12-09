@@ -453,11 +453,14 @@ lines are not included. The command also prints the machine state digest.
 
 Each field request also drains the guest audio the AI read from RDRAM during
 it, before any host resampling. A request with captured audio reports its
-frame count, AI clock (`clock_hz`), `clocks_per_sample` (DACRATE + 1),
-`pcm_sha256` and `incomplete`. The digest covers the frames as interleaved
-big-endian signed 16-bit left/right pairs, the byte order AI reads. A capture
-is `incomplete` when the core dropped frames: after a rate change within the
-request, or past 65,534 frames in one request. Frame counts include only
+frame count, the AI clock (`clock_hz`) and `clocks_per_sample` (DACRATE + 1)
+of its last frame, `segments` (`frames`, `clock_hz`, `clocks_per_sample` for
+each contiguous rate in order; two or more when the guest changed its rate
+during the request, with the text form adding `segments
+F@CLOCK/CPS+...`), `pcm_sha256` and `incomplete`. The digest covers all the
+request's frames as interleaved big-endian signed 16-bit left/right pairs,
+the byte order AI reads. A capture is `incomplete` when the core dropped
+frames past 65,534 in one request. Frame counts include only
 captured frames. The report also gives the run's total `frames`, the digest of all
 frames in order and whether any request was incomplete. Because the capture
 is drained each request, it does not fill across requests. Like the scanout
@@ -491,7 +494,7 @@ The JSON form is `{"format": "pinch64-cartridge-run", "version": 1, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
 `requested_fields`, `fields[]` (`index`, `outcome`, `retired`, `scanout`:
 `null` or `{width, height, rgb_sha256}`, `audio`: `null` or `{frames,
-clock_hz, clocks_per_sample, pcm_sha256, incomplete}`), `audio` (`frames`,
+clock_hz, clocks_per_sample, segments, pcm_sha256, incomplete}`), `audio` (`frames`,
 `pcm_sha256`, `incomplete` for the whole run), `halt` (`null` or `{kind,
 detail, pc, retired}`; `retired` is the retirement total where the session
 stopped and `pc` is the CPU's next, unexecuted instruction: the faulting
@@ -545,7 +548,9 @@ exits with status 1.
 A third guest plays one 64-frame AI buffer from its own payload at the
 slowest rate, so it spans field requests. The test expects those exact
 frames, in order, at the programmed rate, from the field digests and the run
-digest.
+digest. A fourth plays its buffer at
+DACRATE 1522, waits for AI_LEN 0 and plays it again at DACRATE 2207 within
+one request; the test expects all 128 frames and both segments.
 
 ## nemu64-test baseline
 
@@ -821,8 +826,9 @@ mapping and polling. They do not exercise the OS device path, a physical
 USB/Bluetooth pad, hardware latency, another frontend or Android input. Report
 those separately. A `--record` made under control is mapped N64 input: its
 replay checks deterministic guest behavior, not host input handling. An OS-level
-virtual device, such as Linux uinput (planned in #445), covers the device-discovery path and external
-frontends such as RetroArch.
+virtual device, such as the Linux uinput pads of
+[`tools/virtual-gamepad`](../tools/virtual-gamepad/README.md), covers the OS device-discovery path. Driving an
+external frontend such as RetroArch with them is not qualified yet.
 
 ### Focused regression cases
 
