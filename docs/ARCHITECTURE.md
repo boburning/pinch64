@@ -1978,11 +1978,27 @@ tick has finished. A host whose drained capture is `incomplete` cannot
 produce the writes and must not complete. The output mode is session
 configuration, but it decides whether a later store completes or stops. It
 is therefore carried in the snapshot and fingerprint with the submission's
-progress. Restoring a snapshot restores no renderer state. Until renderer
-state is materialized, a session that adopts `RdpOutput::Host` must report
-any restore as unsupported. Texture reads at their modeled time beyond
-what the mirror provides and the remaining renderer state (TMEM, pipeline
-state) in snapshots are not connected yet. See [RDP interface rev.
+progress.
+
+The machine also keeps the RDP state that a fresh renderer would lack.
+Command framing records the latest value of each state command: the keys,
+convert, scissor, primitive depth, other modes, the fill, fog, blend,
+primitive and environment colors, the combiner, the texture, Z and color
+images, Set Tile for each tile, and each tile's size. Load Tile, Load Block
+and Load TLUT also set their tile's size from their own fields, as
+angrylion-rdp-plus does unconditionally; paraLLEl-RDP skips that for a load
+that does nothing, so the record can differ from that renderer there.
+TMEM changes only through loads, and every load reads RDRAM, so each change
+ends a host-rendered submission: the host returns TMEM with
+`Machine::finish_rdp_submission`, and the machine stores it. `complete_rdp`
+and `complete_rdp_with_hidden` leave the TMEM record unchanged. Both are in
+snapshots and the fingerprint, and `Machine::rdp_state` returns them in
+replay order. It returns nothing while a submission awaits the host, because
+the record then holds that submission's state commands but TMEM from before
+it. Restoring a snapshot still restores no renderer, and until a
+host rebuilds one from that record, a session that adopts `RdpOutput::Host`
+must report any restore as unsupported. Texture reads at their modeled time
+beyond what the mirror provides are not connected yet. See [RDP interface rev.
 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
 Hidden RDRAM is guest state. Each RDRAM byte has a ninth bit that only the
@@ -2043,9 +2059,10 @@ The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, execution clock, SP DMA
 cursor, progress and queued state, the DPC registers, partial command,
-host command capture, RDP output mode and submission stage, hidden RDRAM, and cartridge SI, AI, VI and save state when present. The
+host command capture, RDP output mode and submission stage, RDP state record
+and TMEM, hidden RDRAM, and cartridge SI, AI, VI and save state when present. The
 fingerprint uses the kernel test field order with the installed RAM (4 MiB,
-or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v51` plus a zero byte. It appends
+or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v52` plus a zero byte. It appends
 the canonical ROM SHA-256 after the kernel CPU fields, followed by DMEM and
 IMEM in guest byte order, RSP PC and SP_STATUS (BE u16 each), and the
 semaphore (one byte). The 32 scalar registers (BE u32s) follow, then a
@@ -2113,6 +2130,11 @@ byte) and its words (BE u32) follow. The host command capture is excluded.
 When a DPC counter origin or accumulated pipe count is nonzero,
 `DPCT` and a zero byte precede the 24-bit clock origin, pipe origin and
 accumulated pipe count (BE u32 each).
+When any RDP state command has been framed, `RDPS` and a zero byte precede
+the BE u32 mask of recorded slots and each recorded command doubleword
+(BE u64) in slot order. When TMEM is not all zero, `TMEM` and a zero byte
+precede its 4096 bytes in hardware byte order. Either makes the DPC differ
+from reset.
 `HRDR` and a zero byte then precede hidden RDRAM, one byte per RAM
 halfword in RAM order.
 The cartridge fingerprint then
@@ -2542,9 +2564,9 @@ commands can write. These are the bound color image and depth image, from the
 pixel holding their start address down to the scissor's lower bound, wrapping
 at the RDRAM size, as paraLLEl-RDP writes back a render pass. Debug builds
 compare all of RDRAM and hidden RDRAM to check that bound, and that each update
-leaves the renderer holding exactly the machine's contents. Renderer-held state (hidden
-RDRAM bits, TMEM, pipeline) is outside machine snapshots, so a session with a
-renderer offers none. Without a renderer, a guest submission that reaches RDRAM
+leaves the renderer holding exactly the machine's contents. Snapshots hold hidden RDRAM and the
+RDP state record with TMEM, but no host rebuilds a renderer from them yet, so a
+session with a renderer offers none. Without a renderer, a guest submission that reaches RDRAM
 halts with the core's unsupported-access exit. `cargo test -p pinch64-host
 --test cartridge`, plus `--features rdp` on a Vulkan device, runs authored
 guests booted through libdragon's compatibility IPL3.

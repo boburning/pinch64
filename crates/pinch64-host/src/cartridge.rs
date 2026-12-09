@@ -115,7 +115,7 @@ pub enum RestoreError {
     OtherCartridge,
     /// The snapshot was taken with other launch hardware.
     OtherHardware,
-    /// A renderer is attached; its RDP state is not part of snapshots.
+    /// A renderer is attached; no renderer is rebuilt from a snapshot yet.
     RendererAttached,
 }
 
@@ -477,7 +477,7 @@ impl CartridgeSession {
     }
 
     /// In-memory state for this session. `None` while a renderer is attached:
-    /// renderer-held RDP state is not part of the machine snapshot yet.
+    /// a restore cannot rebuild the renderer from the machine's RDP state yet.
     pub fn snapshot(&self) -> Option<CartridgeSnapshot> {
         (!self.renderer_attached()).then(|| CartridgeSnapshot {
             cartridge_sha256: self.cartridge_sha256,
