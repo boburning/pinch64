@@ -125,11 +125,7 @@ impl Machine {
     /// tick whose host-rendered RDP submission has not finished: host input is
     /// accepted only at finished tick boundaries.
     pub fn set_controller(&mut self, state: ControllerState) -> bool {
-        if self
-            .dp
-            .as_ref()
-            .is_some_and(crate::dp::Dpc::tick_unfinished)
-        {
+        if self.input_closed() {
             return false;
         }
         let si = self
@@ -169,7 +165,8 @@ impl Machine {
     /// through a connected controller. An inserted accessory, a Controller
     /// Pak with these contents or a Rumble Pak with its motor stopped,
     /// reports its insertion on the next status request that controller
-    /// answers. Returns `false`, changing nothing, for another port, without
+    /// answers, and again whenever a controller is connected to the empty
+    /// port. Returns `false`, changing nothing, for another port, without
     /// cartridge SI, or inside an unfinished tick.
     pub fn set_extra_pak(&mut self, port: usize, accessory: Option<Accessory>) -> bool {
         if self.input_closed() {

@@ -2124,7 +2124,10 @@ an `Accessory` (a Controller Pak or a Rumble Pak, modelled as port 1's) in
 a port's slot at the same boundaries. An inserted accessory reports its
 insertion on the next status request. The slot keeps its accessory while
 the port is empty, as a Pak stays in an unplugged controller, and it
-answers only through a connected controller. `extra_controller_pak` and
+answers only through a connected controller. A controller connected to an
+empty port reports its slot's accessory as newly inserted again, as a
+controller powering up does (ares `Gamepad::connect` latches it too).
+`extra_controller_pak` and
 `extra_rumble_motor` observe it. Each filled slot appends `JPAK`, a zero
 byte, its API index and the accessory's port-1 encoding (the insertion
 latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
@@ -2174,7 +2177,7 @@ CRC. Identify reports a bad address CRC in the previous controller command
 using status bit 2. A skipped PIF handshake leaves that status alone.
 Writes update the Pak at RD64B issue. `cartridge_controller_pak` exposes
 committed bytes for a subsequent launch. Ports 2–4 have their own slots,
-described with the controller ports above. Formatting, hotplug, accessories
+described with the controller ports above. Formatting, port-1 Pak hotplug, accessories
 other than the Rumble Pak below, and adapter persistence are outside this
 profile.
 

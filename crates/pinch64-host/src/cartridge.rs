@@ -291,7 +291,9 @@ impl CartridgeSession {
     /// controller would. The slot keeps its accessory while the port is
     /// empty and across resets; the accessory answers only through a
     /// connected controller, and reports its insertion on the next status
-    /// request. Returns `false`, changing nothing, for another port.
+    /// request, and again whenever its controller reconnects. Returns `false`,
+    /// changing nothing, for another port or while a halted session's
+    /// machine stopped inside an unfinished tick.
     pub fn set_extra_accessory(&mut self, port: usize, accessory: Option<Accessory>) -> bool {
         let accessory = accessory.map(|accessory| match accessory {
             Accessory::ControllerPak(pak) => pinch64_core::Accessory::ControllerPak(pak),

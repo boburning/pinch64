@@ -232,7 +232,15 @@ impl Si {
         };
         match (slot.as_mut(), input) {
             (Some(controller), Some(input)) => controller.input = input,
-            (_, input) => {
+            (connected, input) => {
+                // A controller that powers up with a Pak in its slot reports
+                // the Pak as newly inserted, as at power-on.
+                if connected.is_none()
+                    && input.is_some()
+                    && let Some(pak) = &mut cartridge.paks[port - 1]
+                {
+                    pak.reinsert();
+                }
                 *slot = input.map(|input| Controller {
                     input,
                     ..Controller::default()

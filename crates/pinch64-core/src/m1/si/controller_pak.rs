@@ -46,6 +46,12 @@ impl ControllerPak {
         }
     }
 
+    /// Report insertion again, as a controller powering up with this
+    /// accessory in its slot does.
+    pub(super) fn reinsert(&mut self) {
+        self.inserted = true;
+    }
+
     pub(super) fn contents(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
         match &self.kind {
             Kind::Memory(bytes) => Some(bytes),

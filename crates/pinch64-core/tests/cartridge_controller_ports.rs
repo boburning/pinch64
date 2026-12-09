@@ -702,7 +702,7 @@ const MOTOR: u16 = 0xc01b;
 
 #[test]
 fn ports_2_to_4_carry_their_own_paks() {
-    let mut machine = machine(12);
+    let mut machine = machine(16);
     let held = ControllerState::default();
     for port in 1..=3 {
         assert!(machine.set_extra_controller(port, Some(held)));
@@ -771,8 +771,25 @@ fn ports_2_to_4_carry_their_own_paks() {
     assert_eq!(port_exchange(&mut machine, 1, &read, 33).0, 0x80 | 33);
     assert!(machine.extra_controller_pak(1).is_some());
     assert!(machine.set_extra_controller(1, Some(held)));
+    // The controller powers up with the Pak in place, so the Pak reports its
+    // insertion again and answers as absent until a status request (as ares
+    // `Gamepad::connect` latches it).
+    let (_, reply) = port_exchange(&mut machine, 1, &read, 33);
+    assert_eq!(reply, [[0; 32].as_slice(), &[0xff]].concat());
+    assert_eq!(port_exchange(&mut machine, 1, &IDENTIFY, 3).1, [5, 0, 3]);
+    assert_eq!(port_exchange(&mut machine, 1, &IDENTIFY, 3).1, [5, 0, 1]);
     let (_, reply) = port_exchange(&mut machine, 1, &read, 33);
     assert_eq!(reply[..32], [0x5a; 32]);
+    // Updating a connected controller's input does not.
+    assert!(machine.set_extra_controller(
+        1,
+        Some(ControllerState {
+            buttons: 0x8000,
+            x: 0,
+            y: 0
+        })
+    ));
+    assert_eq!(port_exchange(&mut machine, 1, &IDENTIFY, 3).1, [5, 0, 1]);
 
     // Removing the Pak empties the slot.
     assert!(machine.set_extra_pak(1, None));
@@ -797,6 +814,12 @@ fn extra_paks_change_the_digest_and_refuse_other_ports() {
     assert_ne!(machine.state_digest(), rumble);
     assert!(machine.set_extra_pak(2, None));
     assert_eq!(machine.state_digest(), empty);
+    // The same accessory in another slot is another state.
+    assert!(machine.set_extra_pak(1, Some(Accessory::RumblePak)));
+    let second = machine.state_digest();
+    assert!(machine.set_extra_pak(1, None));
+    assert!(machine.set_extra_pak(2, Some(Accessory::RumblePak)));
+    assert_ne!(machine.state_digest(), second);
     // A direct-load diagnostic has no Pak slots.
     let mut diagnostic = Machine::new(VirtualAddress(0));
     assert!(!diagnostic.set_extra_pak(1, Some(Accessory::RumblePak)));

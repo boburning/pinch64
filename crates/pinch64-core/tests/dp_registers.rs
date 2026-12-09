@@ -21,8 +21,8 @@
 //! writes nothing, so only the interface behavior is under test.
 
 use pinch64_core::{
-    Access, CartridgeImage, ControllerState, ExecutionExit, HIDDEN_RDRAM_POWER_ON, Machine,
-    PhysicalAddress, RdpCapture, RdpCompletionError, RdpHiddenWrite, RdpOutput, RdpWrite,
+    Access, Accessory, CartridgeImage, ControllerState, ExecutionExit, HIDDEN_RDRAM_POWER_ON,
+    Machine, PhysicalAddress, RdpCapture, RdpCompletionError, RdpHiddenWrite, RdpOutput, RdpWrite,
     RunReport, RunRequest, TestWriteError, VirtualAddress,
 };
 
@@ -1090,12 +1090,14 @@ fn the_dp_interrupt_of_a_pending_submission_waits_for_its_completion() {
     };
     assert!(!machine.set_controller(held), "SI progress is still to run");
     assert!(!machine.set_extra_controller(1, Some(held)));
+    assert!(!machine.set_extra_pak(1, Some(Accessory::RumblePak)));
     let pending = machine.state_digest();
     machine.complete_rdp(&[]).unwrap();
     let applied = machine.state_digest();
     assert_ne!(applied, pending, "the applied stage is fingerprinted");
     assert!(!machine.set_controller(held));
     assert!(!machine.set_extra_controller(1, Some(held)));
+    assert!(!machine.set_extra_pak(1, Some(Accessory::RumblePak)));
     assert_eq!(
         run_once(&mut machine, p.words.len()),
         RunReport {

@@ -1296,9 +1296,10 @@ fn ports_2_to_4_keep_their_accessories_across_resets() {
     assert_eq!(session.extra_rumble(1), Some(false));
     assert!(session.extra_controller_pak(3).is_some());
 
-    // Without a controller in port 2 the Pak stays inserted but unreached.
+    // Removing port 4's Pak empties its slot.
     assert!(session.set_extra_accessory(3, None));
     assert_eq!(session.extra_controller_pak(3), None);
+    // Without a controller in port 2 its Rumble Pak stays but is unreached.
     assert_eq!(
         session.run_field(ControllerState::default()),
         CartridgeField::Field
