@@ -56,6 +56,7 @@ pub enum Pak {
 }
 
 impl Start {
+    /// The first field the sequence covers.
     pub fn field(&self) -> u64 {
         match self {
             Self::Fresh | Self::Boot { .. } => 0,
@@ -84,6 +85,8 @@ impl std::fmt::Display for Start {
     }
 }
 
+/// A parsed controller script: optional identity lines, per-field changes for
+/// controllers 1–4, and an optional end.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Script {
     program: Option<String>,
@@ -120,6 +123,7 @@ fn sha256(text: &str) -> Option<String> {
 }
 
 impl Script {
+    /// Parse a script, or return an error that names the offending line.
     pub fn parse(text: &str) -> Result<Self, String> {
         let (mut program, mut start) = (None, None);
         let mut changes: Vec<(u64, ControllerState)> = Vec::new();
@@ -239,6 +243,11 @@ impl Script {
         })
     }
 
+    /// The start the script declares, if it has a `start` line.
+    pub fn start(&self) -> Option<&Start> {
+        self.start.as_ref()
+    }
+
     /// The first field the sequence does not cover, if it says.
     pub fn end(&self) -> Option<u64> {
         self.end
@@ -291,6 +300,7 @@ pub struct Recorder {
 }
 
 impl Recorder {
+    /// Start a recording with the identity lines for `program` and `start`.
     pub fn new(program: &str, start: &Start) -> Self {
         Self {
             text: format!("program {program}\n{start}\n"),

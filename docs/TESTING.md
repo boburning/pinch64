@@ -453,9 +453,19 @@ cargo test --locked -p pinch64-core --test cartridge_ipl3 \
 ## Headless cartridge field runs
 
 `pinch64 cartridge run` boots an image normally through the host
-`CartridgeSession` that the desktop adapter uses, with a blank save board.
-It then makes a declared number of VI field requests with no controller
-buttons held.
+`CartridgeSession` that the desktop adapter uses, with a blank save board
+unless `--save` supplies its contents.
+It then makes a declared number of VI field requests. By default controller 1
+is connected with no buttons held and ports 2–4 are empty. `--input SCRIPT`
+replays a per-field controller script for ports 1–4 instead. The format is the
+desktop's `--input` format ([desktop README](../crates/pinch64-desktop/README.md#automation)),
+parsed by the shared `pinch64_host::script`. Field `N` of the script is request
+`N`, counted from 0. A run refuses a script whose `program` line names another
+cartridge or whose `start` line is not `start boot` with this run's `--save`
+contents and no accessory. It also refuses one that ends before the last
+request. A `start` line does not record launch hardware, and desktop
+recordings boot without an Expansion Pak or IS-Viewer, so a script with a
+`start` line is refused together with `--expansion-pak` or `--is-viewer`.
 
 ```sh
 cargo run --locked -p pinch64-headless --features rdp -- cartridge run \

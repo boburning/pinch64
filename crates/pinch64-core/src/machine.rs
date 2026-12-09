@@ -120,6 +120,10 @@ pub struct Machine {
     /// halfword, in `ram` order. Bit 1 belongs to the even byte, bit 0 to the odd.
     pub(crate) hidden_rdram: Option<crate::hidden_rdram::HiddenRdram>,
     pub(crate) ri: Option<crate::ri::RdramInterface>,
+    /// No SI, AI, VI or PI advance is due before this tick unless a CPU
+    /// access reprograms a device. Derived scheduling state: never encoded,
+    /// and reset to 0 (recompute) at every access that can change a device.
+    pub(crate) device_deadline: u64,
 }
 
 /// A summary: the CPU boundary and which profile parts are present, without
@@ -175,6 +179,7 @@ impl Machine {
             dp: None,
             hidden_rdram: None,
             ri: None,
+            device_deadline: 0,
         }
     }
 

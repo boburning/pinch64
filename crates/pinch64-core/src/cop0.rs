@@ -275,8 +275,19 @@ impl Cop0 {
         self.cause | (u32::from(rcp_interrupt) * Self::RCP_PENDING)
     }
 
-    pub(crate) fn interrupt_ready(&self, rcp_interrupt: bool) -> bool {
+    /// Whether [`Self::interrupt_ready`] can depend on the RCP line: the
+    /// interrupt gate is open and IM2 is set. Otherwise any line value gives
+    /// the same answer, so callers can skip evaluating the RCP sources.
+    pub(crate) fn rcp_interrupt_observable(&self) -> bool {
+        self.interrupt_gate_open() && self.status & Self::RCP_PENDING != 0
+    }
+
+    fn interrupt_gate_open(&self) -> bool {
         self.status & (Self::IE | Self::EXL | Self::ERL) == Self::IE
+    }
+
+    pub(crate) fn interrupt_ready(&self, rcp_interrupt: bool) -> bool {
+        self.interrupt_gate_open()
             && self.status & self.cause(rcp_interrupt) & Self::INTERRUPT_MASK != 0
     }
 

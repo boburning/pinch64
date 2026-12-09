@@ -102,14 +102,15 @@ impl Rsp {
         &self.memory
     }
 
+    /// A CPU word read of DMEM or IMEM, running or halted. CPU accesses
+    /// at a tick complete before that tick's RSP issue.
     pub(crate) fn read_local_word(&self, address: PhysicalAddress) -> Option<u32> {
-        self.halted
-            .then(|| self.memory.read_word(address))
-            .flatten()
+        self.memory.read_word(address)
     }
 
+    /// A CPU word write of DMEM or IMEM, running or halted.
     pub(crate) fn write_local_word(&mut self, address: PhysicalAddress, value: u32) -> bool {
-        self.halted && self.memory.write_word(address, value)
+        self.memory.write_word(address, value)
     }
 
     fn status(&self) -> u16 {
@@ -203,6 +204,10 @@ impl Rsp {
             }
         }
         true
+    }
+
+    pub(crate) fn dma_active(&self) -> bool {
+        self.dma.active()
     }
 
     pub(crate) fn advance_dma(

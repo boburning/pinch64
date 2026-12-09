@@ -271,11 +271,23 @@ pub(crate) struct RdramInterface {
     // Entries past `installed` stay at reset and never respond.
     chips: [Chip; MAX_CHIPS],
     installed: usize,
+    /// The chip decode that [`Self::memory_map`] reports, derived from the
+    /// fields above whenever a method changes them. Every CPU memory access
+    /// needs it, and the chips change only through rare RI programming.
+    decode: ChipDecode,
+}
+
+/// The time-independent part of [`RdramMap::Chips`].
+#[derive(Clone, Copy)]
+struct ChipDecode {
+    selected: [Option<u32>; MAX_CHIPS],
+    bus_active: bool,
+    current: [u8; MAX_CHIPS],
 }
 
 impl Default for RdramInterface {
     fn default() -> Self {
-        Self {
+        let mut ri = Self {
             mode: 0x0c, // STOP_R and STOP_T are enabled at power-on.
             config: 0,
             select: 0,
@@ -286,7 +298,14 @@ impl Default for RdramInterface {
             unacknowledged: false,
             chips: [Chip::default(); MAX_CHIPS],
             installed: BASE_CHIPS,
-        }
+            decode: ChipDecode {
+                selected: [None; MAX_CHIPS],
+                bus_active: false,
+                current: [0; MAX_CHIPS],
+            },
+        };
+        ri.refresh_decode();
+        ri
     }
 }
 
@@ -294,6 +313,7 @@ impl RdramInterface {
     /// Extend the chain with the Expansion Pak's two devices.
     pub(crate) fn install_expansion_pak(&mut self) {
         self.installed = MAX_CHIPS;
+        self.refresh_decode();
     }
 
     pub(crate) fn installed_bytes(&self) -> usize {
@@ -306,28 +326,55 @@ impl RdramInterface {
 
     pub(crate) fn enable_chip_routing(&mut self) {
         self.route_chip_data = true;
+        self.refresh_decode();
     }
 
     pub(crate) fn memory_map(&self, ram_bytes: usize, time: GuestTime) -> RdramMap {
         if !self.route_chip_data {
             return RdramMap::Linear(ram_bytes);
         }
-        let bus_active = self.chip_bus_active();
-        let selected = if bus_active {
-            let mut selected = [None; MAX_CHIPS];
-            for (slot, chip) in selected.iter_mut().zip(self.installed_chips()) {
-                *slot = chip.enabled().then_some(chip.device_number() >> 1);
-            }
-            selected
-        } else {
-            [None; MAX_CHIPS]
-        };
+        debug_assert!(
+            self.decode_is_current(),
+            "an RI method changed the chip decode without refreshing it"
+        );
+        let ChipDecode {
+            selected,
+            bus_active,
+            current,
+        } = self.decode;
         RdramMap::Chips {
             selected,
             bus_active,
-            current: self.chips.map(Chip::current),
+            current,
             time,
         }
+    }
+
+    fn derive_decode(&self) -> ChipDecode {
+        let bus_active = self.chip_bus_active();
+        let mut selected = [None; MAX_CHIPS];
+        if bus_active {
+            for (slot, chip) in selected.iter_mut().zip(self.installed_chips()) {
+                *slot = chip.enabled().then_some(chip.device_number() >> 1);
+            }
+        }
+        ChipDecode {
+            selected,
+            bus_active,
+            current: self.chips.map(Chip::current),
+        }
+    }
+
+    /// Call after any change to the mode, select, broadcast delay or chips.
+    fn refresh_decode(&mut self) {
+        self.decode = self.derive_decode();
+    }
+
+    fn decode_is_current(&self) -> bool {
+        let (cached, derived) = (self.decode, self.derive_decode());
+        cached.selected == derived.selected
+            && cached.bus_active == derived.bus_active
+            && cached.current == derived.current
     }
 
     fn chip_bus_active(&self) -> bool {
@@ -375,6 +422,7 @@ impl RdramInterface {
             }
             _ => return false,
         }
+        self.refresh_decode();
         true
     }
 
@@ -406,6 +454,7 @@ impl RdramInterface {
             return false;
         }
         self.broadcast_delay = Some(sampled & 0x3838_1838);
+        self.refresh_decode();
         true
     }
 
@@ -505,6 +554,7 @@ impl RdramInterface {
         } else if let Some(index) = self.selected_chip(physical) {
             self.chips[index].write(register, value);
         }
+        self.refresh_decode();
         true
     }
 

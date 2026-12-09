@@ -39,6 +39,16 @@ struct CartridgeFifo {
     paused: bool,
 }
 
+/// The last computed sample deadline, keyed by every input it depends on.
+/// It is derived state, so it is neither encoded nor compared.
+#[derive(Clone, Copy)]
+struct SampleDeadline {
+    frame: u128,
+    clocks_per_sample: u16,
+    clock_hz: u32,
+    ticks: u128,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Ai {
     dram: u32,
@@ -50,6 +60,7 @@ pub(crate) struct Ai {
     /// rate change there marks that batch incomplete instead.
     output: Vec<AudioBatch>,
     cartridge: Option<CartridgeFifo>,
+    deadline: Option<SampleDeadline>,
 }
 
 impl Ai {
@@ -214,14 +225,34 @@ impl Ai {
         true
     }
 
-    pub(crate) fn advance(&mut self, tick: u64, ram: &[u8], layout: RdramMap) {
-        let Some(dma) = self.transfer.as_mut() else {
-            return;
+    /// Whether `advance` at `tick` would take a sample or finish a buffer.
+    /// Skipping it otherwise is exact.
+    pub(crate) fn due(&mut self, tick: u64) -> bool {
+        let Some(dma) = &self.transfer else {
+            return false;
         };
-        let empty = dma.next_address == dma.end;
-        if !self.enabled && !empty {
-            return;
+        if !self.enabled && dma.next_address != dma.end {
+            return false;
         }
+        let start_tick = dma.start_tick;
+        u128::from(tick - start_tick) >= self.next_sample_ticks()
+    }
+
+    /// The earliest tick at which [`Self::due`] becomes true while no
+    /// register access intervenes, if any.
+    pub(crate) fn next_due(&mut self) -> Option<u64> {
+        let dma = self.transfer.as_ref()?;
+        if !self.enabled && dma.next_address != dma.end {
+            return None;
+        }
+        let start_tick = dma.start_tick;
+        let ticks = u64::try_from(self.next_sample_ticks()).unwrap_or(u64::MAX);
+        Some(start_tick.saturating_add(ticks))
+    }
+
+    /// Ticks from the transfer's start to its next sampling deadline.
+    fn next_sample_ticks(&mut self) -> u128 {
+        let dma = self.transfer.as_ref().expect("an AI transfer");
         let clocks_per_sample = self.dac_rate + 1;
         let (clock_hz, prior_frames) = self
             .cartridge
@@ -230,10 +261,36 @@ impl Ai {
                 (fifo.clock_hz, fifo.samples_before_active)
             });
         let frame = u128::from(prior_frames) + u128::from(dma.samples_read) + 1;
-        let next = cpu_ticks_at(frame * u128::from(clocks_per_sample), u128::from(clock_hz));
-        if u128::from(tick - dma.start_tick) < next {
+        if let Some(deadline) = self.deadline
+            && deadline.frame == frame
+            && deadline.clocks_per_sample == clocks_per_sample
+            && deadline.clock_hz == clock_hz
+        {
+            return deadline.ticks;
+        }
+        let ticks = cpu_ticks_at(frame * u128::from(clocks_per_sample), u128::from(clock_hz));
+        self.deadline = Some(SampleDeadline {
+            frame,
+            clocks_per_sample,
+            clock_hz,
+            ticks,
+        });
+        ticks
+    }
+
+    pub(crate) fn advance(&mut self, tick: u64, ram: &[u8], layout: RdramMap) {
+        if !self.due(tick) {
             return;
         }
+        let clocks_per_sample = self.dac_rate + 1;
+        let clock_hz = self
+            .cartridge
+            .as_ref()
+            .map_or(NTSC_VIDEO_HZ as u32, |fifo| fifo.clock_hz);
+        let Some(dma) = self.transfer.as_mut() else {
+            return;
+        };
+        let empty = dma.next_address == dma.end;
         if !empty {
             let mut bytes = [0; 4];
             if let Some(range) = layout.range(PhysicalAddress(dma.next_address as u32), bytes.len())
@@ -431,6 +488,7 @@ impl Ai {
             transfer,
             output,
             cartridge: None,
+            deadline: None,
         })
     }
 }
@@ -438,6 +496,73 @@ impl Ai {
 #[cfg(test)]
 mod tests {
     use super::{Ai, MAX_DMA_BYTES, RdramMap};
+
+    /// The memoized deadline agrees with a fresh derivation, and `due` is
+    /// true exactly at the ticks where `advance` changes the encoded state.
+    /// The schedule pauses and resumes the first buffer and then the promoted
+    /// queued buffer while each plays, changes the rate between transfers and
+    /// queues a zero-length entry.
+    #[test]
+    fn due_matches_state_changes_and_a_fresh_deadline() {
+        let ram = vec![0x11; 0x4000];
+        let layout = RdramMap::Linear(ram.len());
+        let mut ai = Ai::cartridge(false);
+        let encoded = |ai: &Ai| {
+            let mut bytes = Vec::new();
+            ai.encode_cartridge(&mut bytes);
+            (bytes, ai.output.clone())
+        };
+        // About 19 CPU ticks per sample at 10 clocks per sample.
+        assert!(ai.write(0x10, 9, 0, layout));
+        assert!(ai.write(0, 0x1000, 0, layout));
+        assert!(ai.write(4, 64, 0, layout));
+        assert!(ai.write(0, 0x1800, 0, layout));
+        assert!(ai.write(4, 256, 0, layout));
+        assert!(ai.write(8, 1, 0, layout));
+        let mut changes = 0;
+        let mut paused = false;
+        for tick in 1..8_000 {
+            // A store retires at the tick before the one the devices advance to.
+            let store = tick - 1;
+            match tick {
+                // Mid-buffer, then again while the second buffer plays.
+                100 | 900 => {
+                    assert!(ai.transfer.is_some(), "pause at {tick} hits a buffer");
+                    assert!(ai.write(8, 0, store, layout));
+                    paused = true;
+                }
+                400 | 1_200 => {
+                    assert!(ai.write(8, 1, store, layout));
+                    paused = false;
+                }
+                3_000 => {
+                    assert!(ai.transfer.is_none(), "rate changes between transfers");
+                    assert!(ai.write(0x10, 14, store, layout));
+                }
+                4_000 => {
+                    assert!(ai.write(0, 0x2000, store, layout));
+                    assert!(ai.write(4, 128, store, layout));
+                    assert!(ai.write(4, 0, store, layout));
+                }
+                _ => {}
+            }
+            let mut fresh = ai.clone();
+            fresh.deadline = None;
+            let due = ai.due(tick);
+            assert_eq!(due, fresh.due(tick), "memo disagrees at tick {tick}");
+            let before = encoded(&ai);
+            ai.advance(tick, &ram, layout);
+            let changed = encoded(&ai) != before;
+            assert_eq!(due, changed, "due disagrees with advance at tick {tick}");
+            assert!(
+                !(paused && changed),
+                "a paused buffer changed at tick {tick}"
+            );
+            changes += usize::from(changed);
+        }
+        assert!(ai.transfer.is_none(), "the schedule drains every buffer");
+        assert!(changes > 100, "the schedule exercised {changes} changes");
+    }
 
     #[test]
     fn empty_cartridge_entry_completes_with_dma_gated() {

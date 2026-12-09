@@ -65,13 +65,30 @@ const NO_CALLBACKS: Callbacks = Callbacks {
     rumble: None,
 };
 
-/// The core option choosing what controller 1's Pak slot holds.
-const PAK_OPTION: &CStr = c"pinch64_pak1";
-/// Its description and values, the first being the default, in the
-/// `RETRO_ENVIRONMENT_SET_VARIABLES` format.
-const PAK_OPTION_VALUES: &CStr = c"Controller 1 Pak (applies at reset); memory|rumble|none";
+/// The core options choosing what each controller's Pak slot holds, with
+/// their descriptions and values, the first being the default, in the
+/// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Controller 1 has a Controller Pak
+/// by default and the others none, as in Mupen64Plus-Next.
+const PAK_OPTIONS: [(&CStr, &CStr); PORTS] = [
+    (
+        c"pinch64_pak1",
+        c"Controller 1 Pak (applies at reset); memory|rumble|none",
+    ),
+    (
+        c"pinch64_pak2",
+        c"Controller 2 Pak (applies at reset); none|memory|rumble",
+    ),
+    (
+        c"pinch64_pak3",
+        c"Controller 3 Pak (applies at reset); none|memory|rumble",
+    ),
+    (
+        c"pinch64_pak4",
+        c"Controller 4 Pak (applies at reset); none|memory|rumble",
+    ),
+];
 
-/// What controller 1's Pak slot holds, as the core option chooses.
+/// What a controller's Pak slot holds, as its core option chooses.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PakChoice {
     Memory,
@@ -80,13 +97,20 @@ enum PakChoice {
 }
 
 impl PakChoice {
-    /// The frontend's current choice; the default when it offers no value.
-    fn current(environment: sys::retro_environment_t) -> Self {
+    /// The frontend's current choice for each controller.
+    fn all(environment: sys::retro_environment_t) -> [Self; PORTS] {
+        std::array::from_fn(|port| Self::current(environment, port))
+    }
+
+    /// The frontend's current choice for controller `port + 1`; the default
+    /// when it offers no value.
+    fn current(environment: sys::retro_environment_t, port: usize) -> Self {
+        let default = if port == 0 { Self::Memory } else { Self::Empty };
         let Some(environment) = environment else {
-            return Self::Memory;
+            return default;
         };
         let mut variable = sys::retro_variable {
-            key: PAK_OPTION.as_ptr(),
+            key: PAK_OPTIONS[port].0.as_ptr(),
             value: core::ptr::null(),
         };
         // SAFETY: frontend callback with a valid `retro_variable` whose key
@@ -98,27 +122,28 @@ impl PakChoice {
                 (&raw mut variable).cast(),
             ) || variable.value.is_null()
             {
-                return Self::Memory;
+                return default;
             }
             match CStr::from_ptr(variable.value).to_bytes() {
+                b"memory" => Self::Memory,
                 b"rumble" => Self::Rumble,
                 b"none" => Self::Empty,
-                _ => Self::Memory,
+                _ => default,
             }
         }
     }
 }
 
-/// Start or stop controller 1's vibration, if the frontend offers rumble.
-/// Called with no lock held.
-fn set_rumble(rumble: sys::retro_set_rumble_state_t, on: bool) {
+/// Start or stop controller `port + 1`'s vibration, if the frontend offers
+/// rumble. Called with no lock held.
+fn set_rumble(rumble: sys::retro_set_rumble_state_t, port: usize, on: bool) {
     if let Some(set_rumble_state) = rumble {
         // SAFETY: frontend callback from `RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE`,
         // valid until replaced or until `retro_deinit` returns; `retro_deinit`
         // calls it before returning.
         unsafe {
             set_rumble_state(
-                0,
+                port as c_uint,
                 sys::retro_rumble_effect::RETRO_RUMBLE_STRONG,
                 if on { u16::MAX } else { 0 },
             );
@@ -130,6 +155,18 @@ static CALLBACKS: Mutex<Callbacks> = Mutex::new(NO_CALLBACKS);
 
 /// Controller ports the core offers. Port 1 always has a controller.
 const PORTS: usize = 4;
+// Each port's Controller Pak has a region in save memory.
+const _: () = assert!(PORTS == save::PAKS);
+
+/// Apply each port's vibration change: `Some(on)` where it changed. Called
+/// with no lock held.
+fn set_rumbles(rumble: sys::retro_set_rumble_state_t, changes: [Option<bool>; PORTS]) {
+    for (port, change) in changes.into_iter().enumerate() {
+        if let Some(on) = change {
+            set_rumble(rumble, port, on);
+        }
+    }
+}
 
 /// Whether the frontend has a controller in each of ports 2–4. libretro
 /// assumes a joypad in every port until `retro_set_controller_port_device`
@@ -194,10 +231,11 @@ struct Cartridge {
     save_memory: SaveMemory,
     /// The first run has applied what the frontend loaded into save memory.
     started: bool,
-    /// What controller 1's Pak slot holds since the latest cold boot.
-    pak: PakChoice,
-    /// Whether the frontend was last told to vibrate controller 1.
-    vibrating: bool,
+    /// What each controller's Pak slot holds: controller 1's since the
+    /// latest cold boot, the others' since they were last set.
+    pak: [PakChoice; PORTS],
+    /// Whether the frontend was last told to vibrate each controller.
+    vibrating: [bool; PORTS],
     /// Converts guest PCM to [`CARTRIDGE_SAMPLE_RATE`] (see [`Self::audio`]).
     resampler: host::Resampler,
 }
@@ -218,25 +256,33 @@ struct Cartridge {
 unsafe impl Send for Cartridge {}
 
 impl Cartridge {
-    fn new(session: CartridgeSession, pak: PakChoice) -> Self {
+    /// A booted session with controller 1's accessory for `pak[0]`; the other
+    /// controllers' accessories are inserted here, before anything runs.
+    fn new(session: CartridgeSession, pak: [PakChoice; PORTS]) -> Self {
         let mut save_memory = SaveMemory::new(save::Layout::of(session.machine()));
         // Erased boards read all ones, as `SaveMemory::new` starts; publishing
         // keeps save memory equal to the core's blank board whatever it holds.
         if let Some(blank) = session.save() {
             save_memory.publish(blank);
         }
-        // The Pak region holds a new Pak whatever the slot holds now, so a
+        // Every Pak region holds a new Pak whatever the slot holds now, so a
         // later choice of a Controller Pak starts from one.
         let blank = Box::new([0; CONTROLLER_PAK_BYTES]);
-        save_memory.publish_pak(session.controller_pak().unwrap_or(&blank));
-        Self {
+        for port in 0..PORTS {
+            save_memory.publish_pak(port, &blank);
+        }
+        let mut cartridge = Self {
             session,
             save_memory,
             started: false,
             pak,
-            vibrating: false,
+            vibrating: [false; PORTS],
             resampler: host::Resampler::new(CARTRIDGE_SAMPLE_RATE.0),
+        };
+        for (port, choice) in pak.into_iter().enumerate().skip(1) {
+            cartridge.insert_extra(port, choice);
         }
+        cartridge
     }
 
     /// The field's guest PCM at the fixed [`CARTRIDGE_SAMPLE_RATE`]. Games
@@ -245,10 +291,13 @@ impl Cartridge {
     /// their audio (and restart recordings). The ratio stays 1: the frontend
     /// owns rate control and buffering.
     /// A field in which the guest changed its rate yields one batch per
-    /// rate; they are resampled in order into one continuous stream.
+    /// rate; they are resampled in order into one continuous stream. A field
+    /// without guest PCM resets the resampler, so the input it still holds
+    /// from before a guest gap is not played after it.
     fn audio(&mut self) -> Option<AudioBatch> {
         let batches = self.session.take_audio();
         if batches.is_empty() {
+            self.resampler.reset();
             return None;
         }
         let mut samples = Vec::new();
@@ -264,36 +313,66 @@ impl Cartridge {
         })
     }
 
-    /// The accessory for `choice`; a Controller Pak holds what save memory
-    /// holds for it.
-    fn accessory(&self, choice: PakChoice) -> Option<Accessory> {
+    /// The accessory for `choice` in controller `port + 1`; a Controller Pak
+    /// holds what save memory holds for it.
+    fn accessory(&self, port: usize, choice: PakChoice) -> Option<Accessory> {
         match choice {
-            PakChoice::Memory => Some(Accessory::ControllerPak(self.save_memory.pak())),
+            PakChoice::Memory => Some(Accessory::ControllerPak(self.save_memory.pak(port))),
             PakChoice::Rumble => Some(Accessory::RumblePak),
             PakChoice::Empty => None,
         }
     }
 
+    /// Put `choice` in the Pak slot of controller `port + 1` (2–4). Only
+    /// before anything runs or right after a cold boot: a halted session can
+    /// stop inside an unfinished tick, where the host refuses the change.
+    fn insert_extra(&mut self, port: usize, choice: PakChoice) {
+        let accessory = self.accessory(port, choice);
+        assert!(
+            self.session.set_extra_accessory(port, accessory),
+            "a booted machine that has not run is at a finished tick"
+        );
+        self.pak[port] = choice;
+    }
+
     /// Cold-boot again with the committed save, as `retro_reset` does, with
-    /// `choice` in controller 1's Pak slot.
-    fn reset(&mut self, choice: PakChoice) {
+    /// `choices` in the controllers' Pak slots. A slot whose choice is
+    /// unchanged keeps its accessory and contents.
+    fn reset(&mut self, choices: [PakChoice; PORTS]) {
         // The new boot's audio starts from silence, not the old timeline's tail.
         self.resampler.reset();
-        if choice == self.pak {
+        // Cold-boot first: a halted session may have stopped inside an
+        // unfinished tick, and the new machine has not run. The boot keeps
+        // the old extras; a changed choice then replaces them before anything
+        // runs, as at power-on.
+        if choices[0] == self.pak[0] {
             self.session.reset();
         } else {
-            let accessory = self.accessory(choice);
+            let accessory = self.accessory(0, choices[0]);
             self.session.reset_with_accessory(accessory);
-            self.pak = choice;
+            self.pak[0] = choices[0];
+        }
+        for port in 1..PORTS {
+            if choices[port] != self.pak[port] {
+                self.insert_extra(port, choices[port]);
+            }
         }
     }
 
-    /// Before the first run, cold-boot again with a save and a Controller Pak
+    /// Before the first run, cold-boot again with a save and Controller Paks
     /// the frontend loaded into save memory; nothing has run yet, so this is
     /// the boot it would have been with them inserted.
     fn start(&mut self) {
         if std::mem::replace(&mut self.started, true) {
             return;
+        }
+        // Resets keep these, so they go in first.
+        for port in 1..PORTS {
+            if self.pak[port] == PakChoice::Memory
+                && self.session.extra_controller_pak(port) != Some(&*self.save_memory.pak(port))
+            {
+                self.insert_extra(port, PakChoice::Memory);
+            }
         }
         if let Some(loaded) = self.save_memory.board()
             && self.session.save() != Some(loaded.as_slice())
@@ -302,32 +381,45 @@ impl Cartridge {
                 .reset_with_save(loaded.into_boxed_slice())
                 .expect("save memory holds the declared board's size");
         }
-        if self.pak == PakChoice::Memory {
-            let pak = self.save_memory.pak();
+        if self.pak[0] == PakChoice::Memory {
+            let pak = self.save_memory.pak(0);
             if self.session.controller_pak() != Some(&*pak) {
                 self.session.reset_with_controller_pak(pak);
             }
         }
     }
 
-    /// Store the committed save and Controller Pak in save memory, for the
+    /// Store the committed save and Controller Paks in save memory, for the
     /// frontend to persist.
     fn publish_save(&mut self) {
         if let Some(save) = self.session.save() {
             self.save_memory.publish(save);
         }
-        // Without a Controller Pak, its region stays as the frontend loaded it.
+        // Without a Controller Pak, a region stays as the frontend loaded it.
         if let Some(pak) = self.session.controller_pak() {
-            self.save_memory.publish_pak(pak);
+            self.save_memory.publish_pak(0, pak);
+        }
+        for port in 1..PORTS {
+            if let Some(pak) = self.session.extra_controller_pak(port) {
+                self.save_memory.publish_pak(port, pak);
+            }
         }
     }
 
-    /// Whether the frontend must be told to start or stop vibrating: the
-    /// motor's state, when it differs from what the frontend was last told.
-    /// A halted guest is stopped like a paused console, so it stops vibrating.
-    fn rumble_change(&mut self, halted: bool) -> Option<bool> {
-        let motor = !halted && self.session.rumble().unwrap_or(false);
-        (motor != std::mem::replace(&mut self.vibrating, motor)).then_some(motor)
+    /// Which controllers the frontend must be told to start or stop
+    /// vibrating: each motor's state, where it differs from what the frontend
+    /// was last told. A halted guest is stopped like a paused console, so it
+    /// stops vibrating.
+    fn rumble_change(&mut self, halted: bool) -> [Option<bool>; PORTS] {
+        std::array::from_fn(|port| {
+            let motor = if port == 0 {
+                self.session.rumble()
+            } else {
+                self.session.extra_rumble(port)
+            };
+            let motor = !halted && motor.unwrap_or(false);
+            (motor != std::mem::replace(&mut self.vibrating[port], motor)).then_some(motor)
+        })
     }
 }
 
@@ -606,16 +698,19 @@ pub unsafe extern "C" fn retro_set_environment(callback: sys::retro_environment_
     let Some(environment) = callback else {
         return;
     };
-    let mut variables = [
-        sys::retro_variable {
-            key: PAK_OPTION.as_ptr(),
-            value: PAK_OPTION_VALUES.as_ptr(),
-        },
-        sys::retro_variable {
-            key: core::ptr::null(),
-            value: core::ptr::null(),
-        },
-    ];
+    // The options, then the null terminator.
+    let mut variables: [sys::retro_variable; PORTS + 1] = std::array::from_fn(|i| {
+        PAK_OPTIONS.get(i).map_or(
+            sys::retro_variable {
+                key: core::ptr::null(),
+                value: core::ptr::null(),
+            },
+            |(key, value)| sys::retro_variable {
+                key: key.as_ptr(),
+                value: value.as_ptr(),
+            },
+        )
+    });
     // SAFETY: frontend callback with a null-terminated `retro_variable` array
     // of static strings, then a terminated `retro_controller_info` array of
     // static data, which the frontend only reads. No lock is held, as the
@@ -671,17 +766,16 @@ pub unsafe extern "C" fn retro_deinit() {
         state.release_frames();
         unload(&mut state)
     };
-    if vibrating {
-        set_rumble(rumble, false);
-    }
+    set_rumbles(rumble, vibrating);
 }
 
-/// Drop the content; whether controller 1 was left vibrating.
-fn unload(state: &mut Frontend) -> bool {
-    matches!(
-        state.content.take(),
-        Some(Content::Cartridge(cartridge)) if cartridge.vibrating
-    )
+/// Drop the content; a stop for each controller it left vibrating.
+fn unload(state: &mut Frontend) -> [Option<bool>; PORTS] {
+    let vibrating = match state.content.take() {
+        Some(Content::Cartridge(cartridge)) => cartridge.vibrating,
+        _ => [false; PORTS],
+    };
+    vibrating.map(|on| on.then_some(false))
 }
 
 #[unsafe(no_mangle)]
@@ -754,13 +848,13 @@ pub unsafe extern "C" fn retro_set_controller_port_device(port: c_uint, device: 
 pub unsafe extern "C" fn retro_reset() {
     let callbacks = *callbacks();
     // Read before taking the lock: the frontend may re-enter.
-    let choice = PakChoice::current(callbacks.environment);
+    let choice = PakChoice::all(callbacks.environment);
     let rumble = {
         let mut state = frontend();
         let rumble = match state.content.as_mut() {
             Some(Content::Program(session)) => {
                 session.reset();
-                None
+                [None; PORTS]
             }
             Some(Content::Cartridge(cartridge)) => {
                 // A console reset keeps the cartridge's committed save.
@@ -776,9 +870,7 @@ pub unsafe extern "C" fn retro_reset() {
         state.reported_halt = false;
         rumble
     };
-    if let Some(on) = rumble {
-        set_rumble(callbacks.rumble, on);
-    }
+    set_rumbles(callbacks.rumble, rumble);
 }
 
 #[unsafe(no_mangle)]
@@ -792,7 +884,7 @@ pub unsafe extern "C" fn retro_run() {
         let others = pads.1.map(|pad| pad.map(retro::controller));
         // A halted guest keeps presenting its last frame until reset (or, for
         // a program, a state load) resumes it.
-        let mut rumble = None;
+        let mut rumble = [None; PORTS];
         let (halt, audio, fresh) = match state.content.as_mut() {
             None => return,
             Some(Content::Program(session)) => {
@@ -842,9 +934,7 @@ pub unsafe extern "C" fn retro_run() {
         (audio, audio_gap, halted, fresh, rumble)
     };
 
-    if let Some(on) = rumble {
-        set_rumble(callbacks.rumble, on);
-    }
+    set_rumbles(callbacks.rumble, rumble);
     if let Some(message) = halted {
         warn_text(&message);
     }
@@ -1219,14 +1309,14 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
         )
     };
     callbacks().rumble = rumble.set_rumble_state.filter(|_| offered);
-    let choice = PakChoice::current(Some(environment));
+    let choice = PakChoice::all(Some(environment));
     // SAFETY: a non-null path is a NUL-terminated string readable during this
     // call (module contract).
     let path = (!game.path.is_null()).then(|| unsafe { CStr::from_ptr(game.path) });
     let content = if is_cartridge(path, program) {
         // A Controller Pak is new and unformatted until the frontend loads
         // a save file (`save` module).
-        let accessory = match choice {
+        let accessory = match choice[0] {
             PakChoice::Memory => Some(Accessory::ControllerPak(Box::new(
                 [0; CONTROLLER_PAK_BYTES],
             ))),
@@ -1369,9 +1459,7 @@ pub unsafe extern "C" fn retro_unload_game() {
     };
     // Copied out first: the guard must not live across the callback.
     let rumble = callbacks().rumble;
-    if vibrating {
-        set_rumble(rumble, false);
-    }
+    set_rumbles(rumble, vibrating);
 }
 
 #[unsafe(no_mangle)]

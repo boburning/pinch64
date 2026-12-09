@@ -104,6 +104,11 @@ impl SpDma {
         });
     }
 
+    /// Whether a transfer is active. `advance` counts its beat only then.
+    pub(crate) fn active(&self) -> bool {
+        self.active.is_some()
+    }
+
     pub(crate) fn advance(
         &mut self,
         memory: &mut SpLocalMemory,

@@ -191,6 +191,16 @@ impl Flash {
         true
     }
 
+    /// Whether `advance` at `time` would complete the pending operation.
+    pub(crate) fn due(&self, time: GuestTime) -> bool {
+        self.pending.is_some_and(|pending| pending.due <= time)
+    }
+
+    /// The earliest tick at which [`Self::due`] becomes true, if any.
+    pub(crate) fn next_due(&self) -> Option<u64> {
+        self.pending.map(|pending| pending.due.retired())
+    }
+
     pub(crate) fn advance(&mut self, time: GuestTime) {
         let Some(pending) = self.pending.filter(|pending| pending.due <= time) else {
             return;

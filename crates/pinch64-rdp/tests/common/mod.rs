@@ -105,6 +105,32 @@ pub fn sync_full() -> [u32; 2] {
     [op(0x29), 0]
 }
 
+/// Set Other Modes, 1-cycle with no RGB or alpha dither (value 3 of both
+/// selectors, libdragon `SOM_RGBDITHER_NONE` and `SOM_ALPHADITHER_NONE`), and
+/// `low` as bits 31:0.
+pub fn one_cycle(low: u32) -> [u32; 2] {
+    [op(0x2f) | 3 << 6 | 3 << 4, low]
+}
+
+/// Set Combine Mode (0x3C): RGB and alpha are D = PRIMITIVE (3) in both
+/// cycles, with A, B and C fixed zero.
+pub fn combine_primitive() -> [u32; 2] {
+    let high = op(0x3c) | 15 << 20 | 31 << 15 | 7 << 12 | 7 << 9 | 15 << 5 | 31;
+    let low =
+        15 << 28 | 15 << 24 | 7 << 21 | 7 << 18 | 3 << 15 | 7 << 12 | 3 << 9 | 3 << 6 | 7 << 3 | 3;
+    [high, low]
+}
+
+/// Set Primitive Color (0x3A): RGBA 31:0.
+pub fn set_primitive_color(rgba: u32) -> [u32; 2] {
+    [op(0x3a), rgba]
+}
+
+/// An RGBA 5/5/5/1 pixel without its coverage bit.
+pub fn rgb5(r: u16, g: u16, b: u16) -> u16 {
+    r << 11 | g << 6 | b << 1
+}
+
 /// Creates a renderer, failing loudly when no Vulkan device can run it: these
 /// fixtures need real paraLLEl-RDP execution and have no fallback.
 pub fn renderer() -> Rdp {

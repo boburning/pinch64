@@ -286,6 +286,10 @@ pub fn run(options: &Options) -> Result<(), String> {
     let mut reported = Reported::default();
     let mut run = 0u64;
     let mut screenshot_taken = false;
+    // The last request's guest PCM, and all guest PCM frames, for the
+    // control client.
+    let mut last_audio: Option<(u64, control::GuestAudio)> = None;
+    let mut guest_frames = 0u64;
 
     // The fields run in a closure so that the save and Pak are written below
     // whichever way they end, an error exit included.
@@ -345,6 +349,11 @@ pub fn run(options: &Options) -> Result<(), String> {
                     image,
                     focus,
                     halted: halt.clone(),
+                    audio: control::AudioView {
+                        last: last_audio.as_ref().map(|(field, audio)| (*field, audio)),
+                        total_frames: guest_frames,
+                        host: &|| sound.host_audio(),
+                    },
                     screenshot: &mut screenshot,
                 });
                 match next {
@@ -424,6 +433,8 @@ pub fn run(options: &Options) -> Result<(), String> {
             if batches.is_empty() {
                 sound.guest_silent();
             }
+            let guest_audio = control::GuestAudio::new(&batches);
+            guest_frames += guest_audio.frames() as u64;
             // The request's new scanout, for the trace: only a request that
             // reached a field start has one, whatever the window still shows.
             let mut scanout = None;
@@ -494,12 +505,14 @@ pub fn run(options: &Options) -> Result<(), String> {
                         image: image
                             .filter(|image| started && image.field == run - 1)
                             .map(|image| image.serial),
+                        audio: guest_audio.clone(),
                     },
                     readings,
                     gamepads.as_ref(),
                     focus,
                 );
             }
+            last_audio = Some((run - 1, guest_audio));
             if last {
                 stop = "frames";
                 break;

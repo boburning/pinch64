@@ -874,3 +874,176 @@ fn an_eeprom_board_the_guest_leaves_alone_is_reported_unchanged() {
     assert_eq!(json["save"]["changed"], false);
     assert_eq!(json["save_written"], false);
 }
+
+/// Where the four-port poll frame sits and where its reply lands.
+const POLL_FRAME: u32 = RDP_LIST;
+const REPLY: u32 = 0xb40;
+
+/// Exchange the four-port poll frame through the PIF forever, leaving each
+/// reply at `REPLY`, as `pinch64-host/tests/cartridge.rs` does.
+fn poll_four_ports() -> Vec<u32> {
+    let mut code = vec![
+        0x3c08_a480, // t0 = SI
+        0x3c0a_1fc0,
+        0x354a_07c0, // t2 = PIF RAM
+    ];
+    let top = code.len();
+    let wait = [
+        0x8d09_0018, // poll SI busy bits
+        0x3129_0003,
+        0x1520_fffd,
+        0,
+        0xad00_0018, // acknowledge SI
+    ];
+    code.extend([0x3409_0000 | POLL_FRAME, 0xad09_0000, 0xad0a_0010]); // WR64B
+    code.extend(wait);
+    code.extend([0x3409_0000 | REPLY, 0xad09_0000, 0xad0a_0004]); // RD64B
+    code.extend(wait);
+    let back = top as i32 - code.len() as i32 - 1;
+    code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    code
+}
+
+/// Ports 1–4 each send one byte and receive four, command 0x01 (read
+/// buttons); then the end marker and the PIF configure bit (N64brew Joybus
+/// and PIF-NUS).
+fn poll_frame() -> Vec<u32> {
+    let mut bytes = [0u8; 64];
+    for packet in bytes[..28].as_chunks_mut::<7>().0 {
+        packet[..3].copy_from_slice(&[1, 4, 1]);
+    }
+    bytes[28] = 0xfe;
+    bytes[63] = 1;
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect()
+}
+
+fn controller_image() -> Vec<u8> {
+    image(&[video(), poll_four_ports()].concat(), &poll_frame())
+}
+
+#[test]
+fn an_input_script_drives_controllers_per_field() {
+    let scratch = Scratch::new("input");
+    let rom_bytes = controller_image();
+    let rom = scratch.file("poll.z64", &rom_bytes);
+    // Start on port 1 from field 0, port 3 from field 1, then A on port 1
+    // with the stick at (-2, 9) from field 2. The comment and identity lines
+    // follow the desktop's format.
+    let script = format!(
+        "# scripted presses\nprogram {}\nstart boot\n0 0x1000 0 0\n1 port 3 0x8000 5 -7\n2 0x8000 -2 9\nend 3\n",
+        sha256_hex(&rom_bytes)
+    );
+    let input = scratch.file("poll.script", script.as_bytes());
+    let range = format!("{REPLY:#x}:28");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--memory",
+            &range,
+            "--input",
+            input.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    // The reply bytes the last poll leaves: the TX/RX header and command, then
+    // buttons and the signed stick bytes; an empty port sets RX bit 7 (No
+    // Device) and leaves its buffer as the frame wrote it.
+    let expected: [u8; 28] = [
+        1, 4, 1, 0x80, 0, 0xfe, 9, // port 1: A, (-2, 9)
+        1, 0x84, 1, 0, 0, 0, 0, // port 2: empty
+        1, 4, 1, 0x80, 0, 5, 0xf9, // port 3: A, (5, -7)
+        1, 0x84, 1, 0, 0, 0, 0, // port 4: empty
+    ];
+    assert_eq!(
+        json["memory"][0]["sha256"],
+        sha256_hex(&expected).as_str(),
+        "{json}"
+    );
+
+    // Earlier requests see the state held during their own field: Start on
+    // port 1 with port 3 connected in field 1, and port 3 still empty in field 0.
+    let mut field_1 = expected;
+    field_1[3..7].copy_from_slice(&[0x10, 0, 0, 0]);
+    let mut field_0 = field_1;
+    field_0[14..21].copy_from_slice(&[1, 0x84, 1, 0, 0, 0, 0]);
+    for (fields, reply) in [("2", field_1), ("1", field_0)] {
+        let (output, json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                fields,
+                "--memory",
+                &range,
+                "--input",
+                input.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{json}");
+        assert_eq!(
+            json["memory"][0]["sha256"],
+            sha256_hex(&reply).as_str(),
+            "{fields}: {json}"
+        );
+    }
+
+    // Without a script every port but the first is empty and nothing is held.
+    let (output, json) = run_json(&rom, &["--fields", "1", "--memory", &range]);
+    assert!(output.status.success(), "{json}");
+    let mut idle = expected;
+    idle[3..7].fill(0);
+    idle[14..21].copy_from_slice(&[1, 0x84, 1, 0, 0, 0, 0]);
+    assert_eq!(
+        json["memory"][0]["sha256"],
+        sha256_hex(&idle).as_str(),
+        "{json}"
+    );
+}
+
+#[test]
+fn an_input_script_for_another_run_is_refused() {
+    let scratch = Scratch::new("input-refused");
+    let rom = scratch.file("poll.z64", &controller_image());
+    let other = format!("program {}\n0 0x1000 0 0\n", "0".repeat(64));
+    for (script, fields, hardware, message) in [
+        (other.as_str(), "1", None, "is for program 0000"),
+        (
+            "start fresh\n0 0x1000 0 0\n",
+            "1",
+            None,
+            "declares `start fresh`",
+        ),
+        ("0 0x1000 0 0\nend 2\n", "3", None, "ends before field 2"),
+        ("0 nonsense\n", "1", None, "expected `FIELD 0xBUTTONS X Y`"),
+        // A desktop recording's start assumes no launch hardware.
+        (
+            "start boot\n0 0x1000 0 0\n",
+            "1",
+            Some("--expansion-pak"),
+            "drop its `start` line",
+        ),
+        (
+            "start boot\n0 0x1000 0 0\n",
+            "1",
+            Some("--is-viewer"),
+            "drop its `start` line",
+        ),
+    ] {
+        let input = scratch.file("poll.script", script.as_bytes());
+        let mut arguments = vec!["cartridge", "run", "--fields", fields];
+        arguments.extend(hardware);
+        arguments.extend(["--input", input.to_str().unwrap(), rom.to_str().unwrap()]);
+        let output = pinch64(&arguments);
+        assert!(!output.status.success(), "{script}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(message), "{script}: {stderr}");
+        assert!(output.stdout.is_empty(), "{script}");
+    }
+}
