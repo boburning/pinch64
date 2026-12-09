@@ -246,7 +246,8 @@ impl CartridgeSession {
     }
 
     /// Cold-boot the same image again, keeping the committed save bytes, as a console
-    /// reset keeps the cartridge's save, and the Controller Pak's. An attached renderer
+    /// reset keeps the cartridge's save, and port 1's accessory: a Controller Pak with
+    /// its contents, or a Rumble Pak with its motor stopped. An attached renderer
     /// stays attached with fresh RDP state and no frame; if that state cannot be
     /// created, the session halts with the error until the next reset.
     pub fn reset(&mut self) {

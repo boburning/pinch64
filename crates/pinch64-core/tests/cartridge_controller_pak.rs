@@ -474,7 +474,7 @@ fn rumble_pak_answers_libdragon_accessory_detection() {
     // libdragon `joypad_accessory.c` writes 0..31 to the Controller Pak label
     // at 0x0000 and reads it back. A Rumble Pak returns other bytes, so it
     // writes 0x80 to the probe address and expects 0x80 back.
-    let mut machine = with_rumble_pak(6);
+    let mut machine = with_rumble_pak(10);
     assert_eq!(machine.cartridge_controller_pak(), None);
     assert_eq!(machine.cartridge_rumble_motor(), Some(false));
     assert_eq!(exchange(&mut machine, &[1, 3, 0], 3), [5, 0, 3]);
@@ -490,13 +490,24 @@ fn rumble_pak_answers_libdragon_accessory_detection() {
     let probe = [3, 33, 2, 0x80, 0x01];
     assert_eq!(exchange(&mut machine, &probe, 33), filled_read(0x80, 0xb8));
     assert_eq!(machine.cartridge_rumble_motor(), Some(false));
+    // Writes below the motor blocks leave it alone, whatever bit 0 holds.
+    assert_eq!(exchange(&mut machine, &fill_write(PROBE, 1), 1), [0xeb]);
+    assert_eq!(exchange(&mut machine, &fill_write(0, 0xff), 1), [0x0a]);
+    assert_eq!(machine.cartridge_rumble_motor(), Some(false));
+    // The identifier answers through 0x8fe0 (CRC5 0x06), not at 0x9000
+    // (0x1d), as in ares and Mupen64Plus.
+    assert_eq!(
+        exchange(&mut machine, &[3, 33, 2, 0x8f, 0xe6], 33),
+        filled_read(0x80, 0xb8)
+    );
+    assert_eq!(exchange(&mut machine, &[3, 33, 2, 0x90, 0x1d], 33), [0; 33]);
 }
 
 #[test]
 fn rumble_pak_answers_libultra_motor_init_and_drives_the_motor() {
     // libultra `osMotorInit` writes 0xfe to the probe address and fails if
     // byte 31 reads back as 0xfe (a Controller Pak), then writes 0x80 and
-    // requires 0x80. `__osMotorAccess` writes 32 bytes of 1 or 0 to 0xc000
+    // requires 0x80. `osMotorStart` and `osMotorStop` write 32 bytes of 1 or 0 to 0xc000
     // and checks the returned data CRC (libreultra `src/io/motor.c`, addresses
     // 1024 and 1536 in 32-byte blocks). Games call `osContInit` first, whose
     // status query ends the Pak's insertion report.
@@ -509,8 +520,7 @@ fn rumble_pak_answers_libultra_motor_init_and_drives_the_motor() {
     assert_eq!(exchange(&mut machine, &probe, 33), filled_read(0x80, 0xb8));
     assert_eq!(exchange(&mut machine, &fill_write(MOTOR, 1), 1), [0xeb]);
     assert_eq!(machine.cartridge_rumble_motor(), Some(true));
-    // The motor keeps running across a restore, and the digest tells the two
-    // motor states apart.
+    // The motor keeps running across a restore.
     let running = machine.state_digest();
     let mut replay = Machine::new(VirtualAddress(0));
     replay.restore(&machine.snapshot());
@@ -519,7 +529,6 @@ fn rumble_pak_answers_libultra_motor_init_and_drives_the_motor() {
     for candidate in [&mut machine, &mut replay] {
         assert_eq!(exchange(candidate, &fill_write(MOTOR, 0), 1), [0]);
         assert_eq!(candidate.cartridge_rumble_motor(), Some(false));
-        assert_ne!(candidate.state_digest(), running);
         // A write with a bad address CRC leaves the motor alone.
         assert_eq!(
             exchange(candidate, &fill_write(MOTOR ^ 1, 1), 1),
@@ -546,4 +555,18 @@ fn a_controller_pak_fails_the_rumble_probe() {
         with_rumble_pak(1).state_digest(),
         "a Rumble Pak is part of the state"
     );
+}
+
+#[test]
+fn the_digest_tells_the_motor_states_apart() {
+    // Two machines run the same frames except for the motor data.
+    let digest = |fill: u8| {
+        let mut machine = with_rumble_pak(3);
+        assert_eq!(exchange(&mut machine, &[1, 3, 0], 3), [5, 0, 3]);
+        exchange(&mut machine, &fill_write(MOTOR, fill), 1);
+        exchange(&mut machine, &fill_write(PROBE, 0x80), 1);
+        assert_eq!(machine.cartridge_rumble_motor(), Some(fill == 1));
+        machine.state_digest()
+    };
+    assert_ne!(digest(1), digest(0));
 }

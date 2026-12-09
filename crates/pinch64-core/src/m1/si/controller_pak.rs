@@ -6,8 +6,9 @@ const BLOCK_BYTES: usize = 32;
 const ADDRESS_MASK: u16 = !0x1f;
 const DATA_START: usize = 5;
 const CRC_OFFSET: usize = DATA_START + BLOCK_BYTES;
-/// Rumble Pak blocks that answer reads with its identifier.
-const RUMBLE_PROBE: std::ops::Range<usize> = 0x8000..0xc000;
+/// Rumble Pak blocks that answer reads with its identifier. Guest libraries
+/// read only 0x8000; ares and Mupen64Plus both answer 0x8000 through 0x8fff.
+const RUMBLE_PROBE: std::ops::Range<usize> = 0x8000..0x9000;
 /// libdragon `JOYBUS_ACCESSORY_PROBE_RUMBLE_PAK`; libultra `osMotorInit`
 /// checks the same value.
 const RUMBLE_IDENTIFIER: u8 = 0x80;
@@ -22,6 +23,7 @@ enum Kind {
 }
 
 /// An accessory in the controller's Pak slot: a Controller Pak or a Rumble Pak.
+/// (The name predates the Rumble Pak.)
 #[derive(Clone)]
 pub(super) struct ControllerPak {
     kind: Kind,
