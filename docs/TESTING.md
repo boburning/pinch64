@@ -428,10 +428,11 @@ it, before any host resampling. A request with captured audio reports its
 frame count, AI clock (`clock_hz`), `clocks_per_sample` (DACRATE + 1),
 `pcm_sha256` and `incomplete`. The digest covers the frames as interleaved
 big-endian signed 16-bit left/right pairs, the byte order AI reads. A capture
-is `incomplete` when the core dropped frames, such as after a mid-request rate
-change. The report also gives the run's total `frames`, the digest of all
+is `incomplete` when the core dropped frames: after a rate change within the
+request, or past 65,534 frames in one request. Frame counts include only
+captured frames. The report also gives the run's total `frames`, the digest of all
 frames in order and whether any request was incomplete. Because the capture
-is drained each request, a long run does not fill it. Like the scanout
+is drained each request, it does not fill across requests. Like the scanout
 digest, the PCM digest is a regression observation of Pinch64's AI model,
 unless a test derives the expected PCM from the guest's own data.
 
@@ -496,9 +497,10 @@ list. It checks the scanout pixels inside and outside the rectangle. It also
 checks that every field and a second process give the same digests.
 Without a renderer, the RDP guest halts at the DPC_END store and the command
 exits with status 1.
-A third guest plays one 64-frame AI buffer from its own payload. The test
-expects those exact frames, in order, at the programmed rate, from the field
-digests and the run digest.
+A third guest plays one 64-frame AI buffer from its own payload at the
+slowest rate, so it spans field requests. The test expects those exact
+frames, in order, at the programmed rate, from the field digests and the run
+digest.
 
 ## nemu64-test baseline
 

@@ -300,8 +300,9 @@ fn pcm_frames() -> Vec<u32> {
         .collect()
 }
 
-/// AI_DACRATE value: 1523 VI clocks per sample, about 31.96 kHz on NTSC.
-const DACRATE: u32 = 1522;
+/// AI_DACRATE value: the slowest rate, 16,384 VI clocks per sample (about
+/// 2.97 kHz on NTSC), so the 64 frames (about 21.5 ms) span field requests.
+const DACRATE: u32 = 0x3fff;
 
 /// Program AI to play the 256-byte buffer at `RDP_LIST` once, then the VI.
 fn audio_image() -> Vec<u8> {
@@ -327,6 +328,7 @@ fn guest_audio_is_reported_per_field_and_for_the_run() {
     // The guest stored these words big-endian, the order AI reads them.
     let expected: Vec<u8> = pcm_frames().iter().flat_map(|w| w.to_be_bytes()).collect();
     let mut delivered = 0;
+    let mut fields_with_audio = 0;
     for field in json["fields"].as_array().unwrap() {
         let audio = &field["audio"];
         if audio.is_null() {
@@ -342,8 +344,10 @@ fn guest_audio_is_reported_per_field_and_for_the_run() {
             sha256_hex(&expected[4 * delivered..4 * (delivered + frames)]).as_str()
         );
         delivered += frames;
+        fields_with_audio += 1;
     }
     assert_eq!(delivered, 64, "{json}");
+    assert!(fields_with_audio >= 2, "{json}");
     assert_eq!(json["audio"]["frames"], 64);
     assert_eq!(json["audio"]["incomplete"], false);
     assert_eq!(json["audio"]["pcm_sha256"], sha256_hex(&expected).as_str());
@@ -356,6 +360,23 @@ fn guest_audio_is_reported_per_field_and_for_the_run() {
         text.contains(&format!("\nAudio 64 frames {}\n", sha256_hex(&expected))),
         "{text}"
     );
+    // Field lines carry the same per-request digests as the JSON.
+    for (index, field) in json["fields"].as_array().unwrap().iter().enumerate() {
+        let audio = &field["audio"];
+        if !audio.is_null() {
+            let suffix = format!(
+                " audio {} frames 48681818/{} {}",
+                audio["frames"],
+                DACRATE + 1,
+                audio["pcm_sha256"].as_str().unwrap()
+            );
+            let line = text
+                .lines()
+                .find(|line| line.starts_with(&format!("Field {} ", index + 1)))
+                .unwrap();
+            assert!(line.ends_with(&suffix), "{line}");
+        }
+    }
 }
 
 #[test]
