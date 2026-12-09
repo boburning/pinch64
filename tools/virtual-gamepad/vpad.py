@@ -1,0 +1,543 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Drive pinch64-desktop with an OS-level virtual gamepad (Linux uinput).
+
+The kernel sees an Xbox 360 pad as the xpad driver presents one, so SDL opens
+it through its ordinary Linux evdev path, exactly like a physical pad. The tool
+presses buttons and moves sticks, and it answers SDL's force-feedback uploads
+and records every rumble request. Python 3 standard library only.
+
+    vpad.py check
+    vpad.py verify --desktop BIN --rumble-image IMAGE [--program PROGRAM] [--out DIR]
+    vpad.py serve
+
+See README.md in this directory.
+"""
+
+import argparse
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import re
+import select
+import signal
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+# linux/input-event-codes.h
+EV_SYN, EV_KEY, EV_ABS, EV_FF, EV_UINPUT = 0x00, 0x01, 0x03, 0x15, 0x0101
+SYN_REPORT = 0
+BTN_A, BTN_B, BTN_X, BTN_Y = 0x130, 0x131, 0x133, 0x134
+BTN_TL, BTN_TR, BTN_SELECT, BTN_START = 0x136, 0x137, 0x13A, 0x13B
+BTN_MODE, BTN_THUMBL, BTN_THUMBR = 0x13C, 0x13D, 0x13E
+ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05
+ABS_HAT0X, ABS_HAT0Y = 0x10, 0x11
+FF_RUMBLE = 0x50
+UI_FF_UPLOAD, UI_FF_ERASE = 1, 2
+BUS_USB = 0x03
+
+
+def _ioc(direction, nr, size):
+    return direction << 30 | size << 16 | ord("U") << 8 | nr
+
+
+# linux/uinput.h
+UI_DEV_CREATE = _ioc(0, 1, 0)
+UI_DEV_DESTROY = _ioc(0, 2, 0)
+UI_SET_EVBIT = _ioc(1, 100, 4)
+UI_SET_KEYBIT = _ioc(1, 101, 4)
+UI_SET_ABSBIT = _ioc(1, 103, 4)
+UI_SET_FFBIT = _ioc(1, 107, 4)
+# struct uinput_ff_upload: request_id, retval, then two 48-byte struct
+# ff_effect (8-byte aligned on LP64 by the union's pointer member).
+FF_UPLOAD = struct.Struct("=Ii48s48s")
+FF_ERASE = struct.Struct("=IiI")
+UI_BEGIN_FF_UPLOAD = _ioc(3, 200, FF_UPLOAD.size)
+UI_END_FF_UPLOAD = _ioc(1, 201, FF_UPLOAD.size)
+UI_BEGIN_FF_ERASE = _ioc(3, 202, FF_ERASE.size)
+UI_END_FF_ERASE = _ioc(1, 203, FF_ERASE.size)
+# struct input_event on LP64: struct timeval, type, code, value.
+EVENT = struct.Struct("=qqHHi")
+
+# The identity the xpad driver gives a wired Xbox 360 pad, so SDL maps it with
+# its own controller database entry, as it would map the physical pad.
+VENDOR, PRODUCT, VERSION = 0x045E, 0x028E, 0x0114
+NAME = "Pinch64 virtual Xbox 360 pad"
+KEYS = [BTN_A, BTN_B, BTN_X, BTN_Y, BTN_TL, BTN_TR, BTN_SELECT, BTN_START,
+        BTN_MODE, BTN_THUMBL, BTN_THUMBR]
+AXES = {
+    ABS_X: (-32768, 32767), ABS_Y: (-32768, 32767),
+    ABS_RX: (-32768, 32767), ABS_RY: (-32768, 32767),
+    ABS_Z: (0, 255), ABS_RZ: (0, 255),
+    ABS_HAT0X: (-1, 1), ABS_HAT0Y: (-1, 1),
+}
+NEUTRAL = {**{key: 0 for key in KEYS}, **{axis: 0 for axis in AXES}}
+
+
+class VirtualPad:
+    """A uinput Xbox 360 pad that records force-feedback requests."""
+
+    def __init__(self):
+        try:
+            self.fd = os.open("/dev/uinput", os.O_RDWR | os.O_NONBLOCK)
+        except OSError as error:
+            raise SystemExit(f"cannot open /dev/uinput: {error}; see `vpad.py check`")
+        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_KEY)
+        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_ABS)
+        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_FF)
+        for key in KEYS:
+            fcntl.ioctl(self.fd, UI_SET_KEYBIT, key)
+        for axis in AXES:
+            fcntl.ioctl(self.fd, UI_SET_ABSBIT, axis)
+        fcntl.ioctl(self.fd, UI_SET_FFBIT, FF_RUMBLE)
+        # The legacy struct uinput_user_dev: name, input_id, ff_effects_max,
+        # absmax/absmin/absfuzz/absflat[64].
+        absmax, absmin = [0] * 64, [0] * 64
+        for axis, (low, high) in AXES.items():
+            absmin[axis], absmax[axis] = low, high
+        setup = struct.pack("=80sHHHHI64i64i64i64i", NAME.encode(), BUS_USB,
+                            VENDOR, PRODUCT, VERSION, 16, *absmax, *absmin,
+                            *[0] * 64, *[0] * 64)
+        os.write(self.fd, setup)
+        fcntl.ioctl(self.fd, UI_DEV_CREATE)
+        self.state = dict(NEUTRAL)
+        self.lock = threading.Lock()
+        self.log = []  # (monotonic time, kind, details)
+        self.effects = {}  # id -> (strong, weak, length)
+        self.playing = set()
+        self.closed = False
+        self.error = None  # what stopped the force-feedback thread, if anything
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def set(self, changes):
+        """Release everything not in `changes`, apply them, then one SYN."""
+        target = {**NEUTRAL, **changes}
+        events = b""
+        for code, value in target.items():
+            if self.state[code] != value:
+                kind = EV_KEY if code in KEYS else EV_ABS
+                events += EVENT.pack(0, 0, kind, code, value)
+                self.state[code] = value
+        events += EVENT.pack(0, 0, EV_SYN, SYN_REPORT, 0)
+        os.write(self.fd, events)
+
+    def _record(self, kind, **details):
+        with self.lock:
+            self.log.append((time.monotonic(), kind, details))
+
+    def _serve(self):
+        """Answer force-feedback uploads and erasures and record plays."""
+        try:
+            self._serve_loop()
+        except Exception as error:  # reported by `verify`; SDL's next upload would hang
+            self.error = repr(error)
+            print(f"virtual pad force-feedback thread failed: {error!r}", file=sys.stderr)
+
+    def _serve_loop(self):
+        while not self.closed:
+            ready, _, _ = select.select([self.fd], [], [], 0.05)
+            if not ready:
+                continue
+            try:
+                data = os.read(self.fd, EVENT.size * 64)
+            except OSError as error:
+                if error.errno in (errno.EAGAIN, errno.EBADF):
+                    continue
+                raise
+            for offset in range(0, len(data) - EVENT.size + 1, EVENT.size):
+                _, _, kind, code, value = EVENT.unpack_from(data, offset)
+                if kind == EV_UINPUT and code == UI_FF_UPLOAD:
+                    self._upload(value)
+                elif kind == EV_UINPUT and code == UI_FF_ERASE:
+                    self._erase(value)
+                elif kind == EV_FF:
+                    with self.lock:
+                        (self.playing.add if value else self.playing.discard)(code)
+                        strong, weak, _ = self.effects.get(code, (0, 0, 0))
+                    self._record("play" if value else "stop", effect=code, count=value,
+                                 strong=strong, weak=weak)
+
+    def _upload(self, request):
+        buffer = bytearray(FF_UPLOAD.pack(request, 0, b"", b""))
+        fcntl.ioctl(self.fd, UI_BEGIN_FF_UPLOAD, buffer)
+        _, _, effect, _ = FF_UPLOAD.unpack(buffer)
+        # struct ff_effect: type, id, direction, trigger (2 x u16), replay
+        # (length, delay), padding, then the union; FF_RUMBLE's is
+        # strong_magnitude, weak_magnitude.
+        kind, ident, _, _, _, length, delay = struct.unpack_from("=HhHHHHH", effect)
+        strong, weak = struct.unpack_from("=HH", effect, 16)
+        ok = kind == FF_RUMBLE
+        if ok:
+            with self.lock:
+                self.effects[ident] = (strong, weak, length)
+        self._record("upload", effect=ident, type=kind, strong=strong, weak=weak,
+                     length=length, delay=delay, accepted=ok)
+        buffer[4:8] = struct.pack("=i", 0 if ok else -errno.EINVAL)
+        fcntl.ioctl(self.fd, UI_END_FF_UPLOAD, bytes(buffer))
+
+    def _erase(self, request):
+        buffer = bytearray(FF_ERASE.pack(request, 0, 0))
+        fcntl.ioctl(self.fd, UI_BEGIN_FF_ERASE, buffer)
+        _, _, ident = FF_ERASE.unpack(buffer)
+        with self.lock:
+            self.effects.pop(ident, None)
+            self.playing.discard(ident)
+        self._record("erase", effect=ident)
+        fcntl.ioctl(self.fd, UI_END_FF_ERASE, bytes(buffer))
+
+    def vibrating(self):
+        """Whether an uploaded effect with a non-zero magnitude is playing."""
+        with self.lock:
+            return any(self.effects.get(i, (0, 0, 0))[:2] != (0, 0) for i in self.playing)
+
+    def close(self):
+        self.closed = True
+        self.thread.join()
+        fcntl.ioctl(self.fd, UI_DEV_DESTROY)
+        os.close(self.fd)
+
+
+def other_pads():
+    """Existing input devices with this tool's vendor and product."""
+    try:
+        text = open("/proc/bus/input/devices", encoding="utf-8").read()
+    except OSError:
+        return []
+    found = []
+    for block in text.split("\n\n"):
+        ident = f"Vendor={VENDOR:04x} Product={PRODUCT:04x}"
+        if ident in block:
+            name = re.search(r'N: Name="(.*)"', block)
+            found.append(name.group(1) if name else "?")
+    return found
+
+
+def check():
+    problems = []
+    if not os.path.exists("/dev/uinput"):
+        problems.append("/dev/uinput is missing: load the module with `modprobe uinput`")
+    elif not os.access("/dev/uinput", os.R_OK | os.W_OK):
+        problems.append("/dev/uinput is not readable and writable by this user")
+    if not os.path.isdir("/sys/module/evdev"):
+        problems.append("evdev is not loaded, so no /dev/input/event* node appears: `modprobe evdev`")
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
+        print("See tools/virtual-gamepad/README.md#setup.", file=sys.stderr)
+        return 1
+    if other_pads():
+        print(f"warning: a device with the same identity exists: {other_pads()}", file=sys.stderr)
+    print("ok: uinput and evdev are usable")
+    return 0
+
+
+# The pad states the input phase steps through, and the controller each must
+# produce under crates/pinch64-desktop/README.md#gamepads: (buttons, x, y).
+# A stick byte is the high byte of SDL's value with up as +Y; each value sits
+# mid-bucket, so SDL's axis rescaling by up to one unit cannot move it.
+def _stick(byte):
+    return byte * 256 + 128
+
+
+STEPS = [
+    ("neutral", {}, (0x0000, 0, 0)),
+    ("Xbox Y (unmapped)", {BTN_Y: 1}, (0x0000, 0, 0)),
+    ("Back (unmapped)", {BTN_SELECT: 1}, (0x0000, 0, 0)),
+    ("right trigger (unmapped)", {ABS_RZ: 255}, (0x0000, 0, 0)),
+    ("Xbox A", {BTN_A: 1}, (0x8000, 0, 0)),
+    ("Xbox X", {BTN_X: 1}, (0x4000, 0, 0)),
+    ("left trigger", {ABS_Z: 255}, (0x2000, 0, 0)),
+    ("left trigger under half", {ABS_Z: 100}, (0x0000, 0, 0)),
+    ("Start", {BTN_START: 1}, (0x1000, 0, 0)),
+    ("D-pad up", {ABS_HAT0Y: -1}, (0x0800, 0, 0)),
+    ("D-pad down", {ABS_HAT0Y: 1}, (0x0400, 0, 0)),
+    ("D-pad left", {ABS_HAT0X: -1}, (0x0200, 0, 0)),
+    ("D-pad right", {ABS_HAT0X: 1}, (0x0100, 0, 0)),
+    ("left shoulder", {BTN_TL: 1}, (0x0020, 0, 0)),
+    ("right shoulder", {BTN_TR: 1}, (0x0010, 0, 0)),
+    ("right stick up", {ABS_RY: -32768}, (0x0008, 0, 0)),
+    ("right stick down", {ABS_RY: 32767}, (0x0004, 0, 0)),
+    ("right stick left", {ABS_RX: -32768}, (0x0002, 0, 0)),
+    ("right stick right", {ABS_RX: 32767}, (0x0001, 0, 0)),
+    ("left stick right and up", {ABS_X: _stick(64), ABS_Y: -_stick(32)}, (0x0000, 64, 32)),
+    ("left stick left and down", {ABS_X: _stick(-100), ABS_Y: -_stick(-50)}, (0x0000, -100, -50)),
+    ("A + B + Z + Start", {BTN_A: 1, BTN_X: 1, ABS_Z: 255, BTN_START: 1}, (0xF000, 0, 0)),
+    ("neutral", {}, (0x0000, 0, 0)),
+]
+
+
+def scanout_digest(buttons):
+    """The trace VIDEO field for cases/m1-input-video-audio's framebuffer with
+    top-left colour `buttons | 1`, from that README's region table."""
+    def xrgb(pixel):
+        c = [(pixel >> shift) & 0x1F for shift in (11, 6, 1)]
+        r, g, b = [(v << 3) | (v >> 2) for v in c]
+        return struct.pack("<I", r << 16 | g << 8 | b)
+    top = xrgb(buttons | 1) * 160 + xrgb(0xF801) * 160
+    bottom = xrgb(0x07C1) * 160 + xrgb(0x003F) * 160
+    return "320x240:" + hashlib.sha256(top * 120 + bottom * 120).hexdigest()
+
+
+class Desktop:
+    """A pinch64-desktop run whose stderr is collected as it arrives."""
+
+    def __init__(self, binary, args, out, window):
+        env = dict(os.environ)
+        if not window:
+            env["SDL_VIDEO_DRIVER"] = "offscreen"
+        env.setdefault("SDL_AUDIO_DRIVER", "dummy")
+        # Only pads with this tool's identity are opened.
+        env["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = f"0x{VENDOR:04x}/0x{PRODUCT:04x}"
+        self.command = [binary, *args]
+        self.process = subprocess.Popen(self.command, env=env, stderr=subprocess.PIPE,
+                                        stdout=subprocess.DEVNULL, text=True,
+                                        errors="replace")
+        self.lines = []
+        self.out = out
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
+
+    def _read(self):
+        for line in self.process.stderr:
+            self.lines.append(line.rstrip("\n"))
+
+    def wait_for(self, pattern, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if any(re.search(pattern, line) for line in self.lines):
+                return True
+            if self.process.poll() is not None:
+                self.reader.join(1)
+                return any(re.search(pattern, line) for line in self.lines)
+            time.sleep(0.02)
+        return False
+
+    def finish(self, timeout=30):
+        """Ask SDL to quit (SIGINT becomes SDL's quit event) and wait."""
+        if self.process.poll() is None:
+            self.process.send_signal(signal.SIGINT)
+        try:
+            code = self.process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            code = self.process.wait()
+        self.reader.join(5)
+        return code
+
+
+CONTROLLER_1 = r" is controller 1$"
+
+
+def input_phase(args, pad, report):
+    out = args.out
+    record, trace = os.path.join(out, "input.script"), os.path.join(out, "input.trace")
+    desktop = Desktop(args.desktop, ["--scale", "1", "--frames", "36000", "--record", record,
+                                     "--trace", trace, args.program], out, args.window)
+    phase = {"command": desktop.command, "checks": {}}
+    report["input"] = phase
+    named = desktop.wait_for(CONTROLLER_1, 30)
+    applied = []
+    if named:
+        time.sleep(args.hold)
+        for label, changes, expected in STEPS:
+            pad.set(changes)
+            applied.append(label)
+            time.sleep(args.hold)
+    code = desktop.finish()
+    phase["exit"] = code
+    phase["stderr"] = desktop.lines
+    checks = phase["checks"]
+    checks["controller 1 named"] = named
+    checks["clean exit"] = code == 0
+    if not named or not os.path.exists(record):
+        return
+    recorded = parse_recording(record)
+    seen = collapse([state for _, state in recorded])
+    wanted = collapse([expected for _, _, expected in STEPS])
+    phase["recorded states"] = [list(state) for state in seen]
+    phase["expected states"] = [list(state) for state in wanted]
+    checks["recorded controller states match the pad"] = seen == wanted
+    if seen != wanted and is_subsequence(seen, wanted):
+        phase["hint"] = ("some pad states were never sampled: the build ran slower than "
+                         "--hold; use a release build or a longer --hold")
+    # The guest draws its top-left quadrant in buttons | 1. Each button state
+    # must reach the scanout while it is held (or within two fields after).
+    scanouts = parse_trace(trace)
+    guest = {}
+    for index, (field, state) in enumerate(recorded):
+        end = recorded[index + 1][0] if index + 1 < len(recorded) else max(scanouts, default=field) + 1
+        digest = scanout_digest(state[0])
+        hit = any(scanouts.get(f) == digest for f in range(field, end + 2))
+        guest[f"0x{state[0]:04X} from field {field}"] = hit
+    phase["guest scanouts"] = guest
+    checks["guest draws every recorded button state"] = bool(guest) and all(guest.values())
+
+
+def parse_recording(path):
+    states = []
+    for line in open(path, encoding="utf-8"):
+        parts = line.split("#")[0].split()
+        if len(parts) == 4 and parts[0].isdigit():
+            states.append((int(parts[0]), (int(parts[1], 16), int(parts[2]), int(parts[3]))))
+    if not states or states[0][0] != 0:
+        states.insert(0, (0, (0, 0, 0)))
+    return states
+
+
+def parse_trace(path):
+    scanouts = {}
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8"):
+            parts = line.split()
+            if len(parts) == 4:
+                scanouts[int(parts[0])] = parts[2]
+    return scanouts
+
+
+def is_subsequence(short, long):
+    items = iter(long)
+    return all(any(item == wanted for wanted in items) for item in short)
+
+
+def collapse(states):
+    return [s for i, s in enumerate(states) if i == 0 or states[i - 1] != s]
+
+
+def rumble_phase(args, pad, report):
+    with pad.lock:
+        start = len(pad.log)
+    desktop = Desktop(args.desktop, ["--scale", "1", "--frames", str(args.rumble_frames),
+                                     "--cartridge", "--rumble-pak", args.rumble_image],
+                      args.out, args.window)
+    phase = {"command": desktop.command, "checks": {}}
+    report["rumble"] = phase
+    named = desktop.wait_for(CONTROLLER_1, 30)
+    seen_vibrating = False
+    while desktop.process.poll() is None:
+        seen_vibrating |= pad.vibrating()
+        time.sleep(0.01)
+    code = desktop.finish()
+    time.sleep(0.2)  # let the closing erase or stop arrive
+    with pad.lock:
+        log = pad.log[start:]
+    phase["exit"] = code
+    phase["stderr"] = desktop.lines
+    phase["force feedback"] = summarize(log)
+    full = [d for _, kind, d in log if kind == "upload" and d["accepted"]
+            and d["strong"] == 0xFFFF and d["weak"] == 0xFFFF]
+    plays = [d for _, kind, d in log if kind == "play" and (d["strong"], d["weak"]) != (0, 0)]
+    # Closing the event node makes the kernel stop and erase every effect,
+    # so the pad going still proves nothing by itself. A stop through SDL is
+    # a zero-magnitude rumble: an upload of zeros after the last non-zero
+    # play and before the first erase. It comes from the desktop's own stop
+    # or from SDL_CloseJoystick, which also stops a pad with a pending rumble
+    # request; the two cannot be told apart from outside the process.
+    erase = next((i for i, (_, kind, _) in enumerate(log) if kind == "erase"), len(log))
+    last_on = max((i for i, (_, kind, d) in enumerate(log[:erase]) if kind == "play"
+                   and (d["strong"], d["weak"]) != (0, 0)), default=None)
+    stopped = last_on is not None and any(
+        kind == "upload" and (d["strong"], d["weak"]) == (0, 0)
+        for _, kind, d in log[last_on + 1:erase])
+    checks = phase["checks"]
+    checks["controller 1 named"] = named
+    checks["clean exit"] = code == 0
+    checks["full-strength rumble uploaded"] = bool(full)
+    checks["rumble played"] = bool(plays)
+    checks["pad vibrated while the guest ran"] = seen_vibrating
+    checks["pad stopped through SDL before its node closed"] = stopped
+    checks["pad still after exit"] = not pad.vibrating()
+    checks["no vibration refusal"] = not any("cannot vibrate" in line for line in desktop.lines)
+    checks["motor never ran without the pad"] = not any(
+        "has no gamepad to vibrate" in line for line in desktop.lines)
+
+
+def summarize(log):
+    """The force-feedback log, with runs of identical requests counted."""
+    out = []
+    for when, kind, details in log:
+        entry = {"kind": kind, **details}
+        if out and {k: v for k, v in out[-1].items() if k not in ("repeats", "first", "last")} == entry:
+            out[-1]["repeats"] += 1
+            out[-1]["last"] = round(when, 3)
+        else:
+            out.append({**entry, "repeats": 1, "first": round(when, 3), "last": round(when, 3)})
+    return out
+
+
+def verify(args):
+    if check():
+        return 2
+    os.makedirs(args.out, exist_ok=True)
+    report = {"pad": {"name": NAME, "vendor": f"{VENDOR:04x}", "product": f"{PRODUCT:04x}"}}
+    pad = VirtualPad()
+    try:
+        time.sleep(0.5)  # let udev publish the event node
+        input_phase(args, pad, report)
+        pad.set({})
+        rumble_phase(args, pad, report)
+    finally:
+        pad.close()
+    report["pad"]["force-feedback thread error"] = pad.error
+    if pad.error and "rumble" in report:
+        report["rumble"]["checks"]["force-feedback thread healthy"] = False
+    passed = all(all(report[p]["checks"].values()) for p in ("input", "rumble") if p in report)
+    report["passed"] = passed
+    path = os.path.join(args.out, "report.json")
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump(report, file, indent=2)
+    for name in ("input", "rumble"):
+        for check_name, ok in report.get(name, {}).get("checks", {}).items():
+            print(f"{'pass' if ok else 'FAIL'}  {name}: {check_name}")
+        if "hint" in report.get(name, {}):
+            print(f"hint  {name}: {report[name]['hint']}")
+    print(f"{'PASS' if passed else 'FAIL'}  report: {path}")
+    return 0 if passed else 1
+
+
+def serve(_args):
+    """Keep a pad connected and print force-feedback requests until Ctrl+C."""
+    if check():
+        return 2
+    pad = VirtualPad()
+    print(f"{NAME} connected; Ctrl+C removes it", flush=True)
+    shown = 0
+    try:
+        while True:
+            time.sleep(0.1)
+            with pad.lock:
+                new, shown = pad.log[shown:], len(pad.log)
+            for when, kind, details in new:
+                print(f"{when:.3f} {kind} {details}", flush=True)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        pad.close()
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("check", help="check that uinput and evdev are usable")
+    run = sub.add_parser("verify", help="drive pinch64-desktop and check input and rumble")
+    run.add_argument("--desktop", required=True, help="the pinch64-desktop binary")
+    run.add_argument("--program", default="cases/m1-input-video-audio/program.bin",
+                     help="the M1 input diagnostic program")
+    run.add_argument("--rumble-image", required=True,
+                     help="a cartridge image whose guest runs a Rumble Pak motor")
+    run.add_argument("--out", default="target/virtual-gamepad", help="output directory")
+    run.add_argument("--hold", type=float, default=0.5, help="seconds per pad state")
+    run.add_argument("--rumble-frames", type=int, default=120, help="fields in the rumble run")
+    run.add_argument("--window", action="store_true", help="show the window instead of offscreen video")
+    sub.add_parser("serve", help="keep a pad connected and print rumble requests")
+    args = parser.parse_args()
+    return {"check": lambda _: check(), "verify": verify, "serve": serve}[args.command](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -45,7 +45,7 @@ SDL's standard gamepad layout, as the libretro core maps a RetroPad:
 
 | Gamepad | Controller | Gamepad | Controller |
 | --- | --- | --- | --- |
-| South (A on Xbox, Cross) | A | Left stick | Stick (the high byte of SDL's value, up is +Y) |
+| South (A on Xbox, Cross) | A | Left stick | Stick (the high byte of SDL's value, with Y negated first so that up is +Y) |
 | West (X on Xbox, Square) | B | Right stick past half | C up / down / left / right |
 | Left trigger past half | Z | Left / right shoulder | L / R |
 | Start | Start | D-pad | D-pad |
@@ -147,7 +147,10 @@ Pak's motor checks that the motor reaches the adapter (reported once without a
 pad), the `rumble` identity and its refusal without a Rumble Pak or with a
 Controller Pak, and `--rumble-pak` without `--cartridge` or with
 `--controller-pak`. Unit tests drive the vibration requests and an SDL virtual
-pad, which has no motors.
+pad, which has no motors. To check a real input path and its rumble
+without a physical pad, [`tools/virtual-gamepad`](../../tools/virtual-gamepad/README.md)
+creates an OS-level pad through Linux uinput, plays every mapped input into
+this binary and records SDL's force-feedback requests.
 
 ## Replay and restore (M1-05)
 
