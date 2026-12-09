@@ -73,6 +73,8 @@ struct Parts {
     pak: bool,
     /// Start a Rumble Pak's motor as libultra `osMotorStart` does.
     rumble: bool,
+    /// Poll all four controller ports and copy the 32-byte reply to SRAM.
+    ports: bool,
 }
 
 fn build(parts: Parts) -> Vec<u8> {
@@ -154,6 +156,19 @@ fn build(parts: Parts) -> Vec<u8> {
     if parts.pak {
         code.extend(count_pak());
     }
+    if parts.ports {
+        code.extend(pif_exchange(PAK_FRAMES));
+        code.extend([
+            0x3c08_a460,             // lui t0, PI
+            0x3409_0000 | PIF_REPLY, // t1 = the reply
+            0x3c0a_0800,             // t2 = SRAM, PI address 0x0800_0000
+            0x340b_001f,             // t3 = 32 bytes minus one
+            0xad09_0000,             // PI_DRAM_ADDR
+            0xad0a_0004,             // PI_CART_ADDR
+            0xad0b_0008,             // PI_RD_LEN copies RDRAM to SRAM
+        ]);
+        code.extend(pi_wait());
+    }
     code.extend([0x1000_ffff, 0]); // idle
     assert!(0x400 + 4 * code.len() as u32 <= BUFFER);
     code.resize(((RDP_LIST - 0x400) / 4) as usize, 0);
@@ -176,9 +191,27 @@ fn build(parts: Parts) -> Vec<u8> {
         code.extend(pif_frame(&motor, 1));
         code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
     }
+    if parts.ports {
+        // Libultra's osContStartReadData frame: a NOP, then a poll, per port.
+        let mut frame = [0; 64];
+        for packet in frame[..32].as_chunks_mut::<8>().0 {
+            *packet = [0xff, 1, 4, 1, 0xff, 0xff, 0xff, 0xff];
+        }
+        frame[32] = 0xfe;
+        frame[63] = 1;
+        code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
+        code.extend(
+            frame
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| u32::from_be_bytes(*word)),
+        );
+        code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
+    }
     let mut rom = COMPAT_IPL3.to_vec();
     rom[0x10..0x14].copy_from_slice(&(4 * code.len() as u32).to_be_bytes());
-    if parts.count {
+    if parts.count || parts.ports {
         // Libdragon's header extension: 32 KiB SRAM.
         rom[0x3c..0x40].copy_from_slice(b"EDE\x30");
     }
@@ -259,6 +292,7 @@ fn counter() -> Vec<u8> {
         fill: false,
         pak: false,
         rumble: false,
+        ports: false,
     })
 }
 
@@ -279,6 +313,7 @@ unsafe extern "C" {
     );
     fn retro_init();
     fn retro_deinit();
+    fn retro_set_controller_port_device(port: c_uint, device: c_uint);
     fn retro_load_game(game: *const GameInfo) -> bool;
     fn retro_unload_game();
     fn retro_run();
@@ -307,6 +342,28 @@ const ENVIRONMENT_GET_VARIABLE: c_uint = 15;
 const ENVIRONMENT_SET_VARIABLES: c_uint = 16;
 const ENVIRONMENT_GET_RUMBLE_INTERFACE: c_uint = 23;
 const RUMBLE_STRONG: c_uint = 0;
+const ENVIRONMENT_SET_CONTROLLER_INFO: c_uint = 35;
+const DEVICE_NONE: c_uint = 0;
+const DEVICE_JOYPAD: c_uint = 1;
+const JOYPAD_B: c_uint = 0;
+const JOYPAD_START: c_uint = 3;
+const JOYPAD_L: c_uint = 10;
+
+/// `struct retro_controller_description` and `retro_controller_info`.
+#[repr(C)]
+struct ControllerDescription {
+    desc: *const c_char,
+    id: c_uint,
+}
+
+#[repr(C)]
+struct ControllerInfo {
+    types: *const ControllerDescription,
+    num_types: c_uint,
+}
+
+/// Each port's offered device names and ids, as the core declared them.
+static PORT_TYPES: Mutex<Vec<Vec<(String, c_uint)>>> = Mutex::new(Vec::new());
 
 /// `struct retro_variable` from libretro.h.
 #[repr(C)]
@@ -405,6 +462,30 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             }
             true
         }
+        ENVIRONMENT_SET_CONTROLLER_INFO => {
+            let mut info = data.cast::<ControllerInfo>();
+            let mut ports = Vec::new();
+            // SAFETY: the core passes an array of `retro_controller_info`
+            // ending in a null `types`, each with `num_types` descriptions.
+            unsafe {
+                while !(*info).types.is_null() {
+                    let types =
+                        std::slice::from_raw_parts((*info).types, (*info).num_types as usize);
+                    ports.push(
+                        types
+                            .iter()
+                            .map(|kind| {
+                                let name = std::ffi::CStr::from_ptr(kind.desc);
+                                (name.to_string_lossy().into_owned(), kind.id)
+                            })
+                            .collect(),
+                    );
+                    info = info.add(1);
+                }
+            }
+            *PORT_TYPES.lock().unwrap() = ports;
+            true
+        }
         ENVIRONMENT_GET_RUMBLE_INTERFACE => {
             if !*OFFER_RUMBLE.lock().unwrap() {
                 return false;
@@ -443,8 +524,15 @@ unsafe extern "C" fn audio(_data: *const i16, frames: usize) -> usize {
 
 unsafe extern "C" fn poll() {}
 
-unsafe extern "C" fn input(_port: c_uint, _device: c_uint, _index: c_uint, _id: c_uint) -> i16 {
-    0
+/// The joypad buttons held on each port, as `RETRO_DEVICE_ID_JOYPAD_*` bits,
+/// and the ports the core has read.
+static HELD: Mutex<[u16; 4]> = Mutex::new([0; 4]);
+static READ_PORTS: Mutex<[bool; 4]> = Mutex::new([false; 4]);
+
+unsafe extern "C" fn input(port: c_uint, device: c_uint, _index: c_uint, id: c_uint) -> i16 {
+    let port = port as usize;
+    READ_PORTS.lock().unwrap()[port] = true;
+    i16::from(device == DEVICE_JOYPAD && HELD.lock().unwrap()[port] & 1 << id != 0)
 }
 
 /// One loaded content, unloaded and deinitialized on drop.
@@ -478,6 +566,8 @@ impl Core {
         FRAMES.lock().unwrap().clear();
         RUMBLE.lock().unwrap().clear();
         DECLARED.lock().unwrap().clear();
+        PORT_TYPES.lock().unwrap().clear();
+        *READ_PORTS.lock().unwrap() = [false; 4];
         let game = GameInfo {
             path: path.map_or(std::ptr::null(), std::ffi::CStr::as_ptr),
             data: content.as_ptr().cast(),
@@ -629,6 +719,7 @@ fn an_image_without_a_save_board_still_keeps_the_controller_pak() {
         fill: false,
         pak: false,
         rumble: false,
+        ports: false,
     }))
     .unwrap();
     assert_eq!(core.save_ram().len(), SAVE_MEMORY_BYTES);
@@ -644,6 +735,7 @@ fn pak_counter() -> Vec<u8> {
         fill: false,
         pak: true,
         rumble: false,
+        ports: false,
     })
 }
 
@@ -690,6 +782,7 @@ fn declaring(code: u8) -> Vec<u8> {
         fill: false,
         pak: false,
         rumble: false,
+        ports: false,
     });
     image[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', code << 4]);
     image
@@ -761,6 +854,7 @@ fn filling_counter() -> Vec<u8> {
         fill: true,
         pak: false,
         rumble: false,
+        ports: false,
     })
 }
 
@@ -852,6 +946,7 @@ fn rumbler() -> Vec<u8> {
         fill: false,
         pak: false,
         rumble: true,
+        ports: false,
     })
 }
 
@@ -958,6 +1053,7 @@ fn a_halted_guest_does_not_keep_controller_1_vibrating() {
             fill: true,
             pak: false,
             rumble: true,
+            ports: false,
         }),
     );
     core.0.run(2 * RUNS);
@@ -967,4 +1063,102 @@ fn a_halted_guest_does_not_keep_controller_1_vibrating() {
     assert_eq!(rumble_calls(), [ON, OFF]);
     core.0.run(2 * RUNS);
     assert_eq!(rumble_calls(), [ON, OFF, ON, OFF]);
+}
+
+fn port_poller() -> Vec<u8> {
+    build(Parts {
+        count: false,
+        fill: false,
+        pak: false,
+        rumble: false,
+        ports: true,
+    })
+}
+
+/// The guest's copy of PIF RAM's first 32 bytes, in cartridge byte order.
+fn polled(core: &mut Core) -> Vec<u8> {
+    core.save_ram()[SRAM][..32]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|word| u32::from_le_bytes(*word).to_be_bytes())
+        .collect()
+}
+
+#[test]
+fn the_core_offers_a_controller_in_each_port_and_none_in_ports_2_to_4() {
+    let _core = Core::load(&port_poller()).unwrap();
+    let controller = ("N64 Controller".to_owned(), DEVICE_JOYPAD);
+    let none = ("None".to_owned(), DEVICE_NONE);
+    assert_eq!(
+        *PORT_TYPES.lock().unwrap(),
+        [
+            vec![controller.clone()],
+            vec![controller.clone(), none.clone()],
+            vec![controller.clone(), none.clone()],
+            vec![controller, none],
+        ]
+    );
+}
+
+#[test]
+fn each_connected_port_reads_its_own_frontend_pad() {
+    let mut core = Core::load_with(&port_poller(), || {
+        *HELD.lock().unwrap() = [1 << JOYPAD_B, 1 << JOYPAD_START, 1 << JOYPAD_L, 0];
+    })
+    .unwrap();
+    // A frontend sets devices after loading. Port 3 is unplugged; any other
+    // device id, subclassed or not, is a controller.
+    // SAFETY: content is loaded.
+    unsafe {
+        retro_set_controller_port_device(2, DEVICE_NONE);
+        retro_set_controller_port_device(3, DEVICE_JOYPAD | 1 << 8);
+    }
+    core.run(RUNS);
+    *HELD.lock().unwrap() = [0; 4];
+    assert_eq!(*READ_PORTS.lock().unwrap(), [true, true, false, true]);
+    let reply = polled(&mut core);
+    // Per port: NOP, then TX 1, RX 4 (bit 7 set for No Device), the poll
+    // command, and the reply. libretro B is N64 A (0x8000), Start is 0x1000.
+    assert_eq!(
+        reply,
+        [
+            0xff, 1, 4, 1, 0x80, 0, 0, 0, // port 1
+            0xff, 1, 4, 1, 0x10, 0, 0, 0, // port 2
+            0xff, 1, 0x84, 1, 0xff, 0xff, 0xff, 0xff, // port 3: none, buffer kept
+            0xff, 1, 4, 1, 0, 0, 0, 0, // port 4
+        ]
+    );
+}
+
+#[test]
+fn every_port_has_a_controller_until_the_frontend_says_otherwise() {
+    {
+        let _core = Core::load(&port_poller()).unwrap();
+        // SAFETY: content is loaded.
+        unsafe { retro_set_controller_port_device(1, DEVICE_NONE) };
+    }
+    // A new instance starts with every port connected again.
+    let mut core = Core::load(&port_poller()).unwrap();
+    core.run(RUNS);
+    let reply = polled(&mut core);
+    for port in 0..4 {
+        assert_eq!(reply[port * 8 + 2], 4, "port {}", port + 1);
+    }
+    // Port 1 cannot be unplugged; port numbers past 4 change nothing.
+    // SAFETY: content is loaded.
+    unsafe {
+        retro_set_controller_port_device(0, DEVICE_NONE);
+        retro_set_controller_port_device(4, DEVICE_NONE);
+    }
+    *HELD.lock().unwrap() = [1 << JOYPAD_B, 0, 0, 1 << JOYPAD_START];
+    core.reset();
+    core.run(RUNS);
+    *HELD.lock().unwrap() = [0; 4];
+    let reply = polled(&mut core);
+    for port in 0..4 {
+        assert_eq!(reply[port * 8 + 2], 4, "port {}", port + 1);
+    }
+    // This poll ran after the reset.
+    assert_eq!((reply[4], reply[28]), (0x80, 0x10));
 }
