@@ -12,7 +12,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - idle.z64: enables VI and COP0 timer interrupts and idles in `b .`;
   the handler counts both kinds at 0x300000 (timer) and 0x300004 (VI).
 
-All three program the VI first (libdragon vi_ntsc_p, 640-wide 16-bit), so
+All four program the VI first (libdragon vi_ntsc_p, 640-wide 16-bit), so
 `pinch64 cartridge run --fields N` counts fields.
 
 Usage: roms.py OUT_DIR
