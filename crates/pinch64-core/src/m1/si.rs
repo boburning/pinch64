@@ -621,7 +621,8 @@ impl Si {
         mut hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
         layout: RdramMap,
     ) {
-        // Callers may skip a tick that is not due, so `due` owns the guard.
+        // Advancing is a no-op unless due. `advance_tick` also checks `due` first
+        // to avoid the RDRAM decode, so this is the one guard for both.
         if !self.due(time) {
             return;
         }

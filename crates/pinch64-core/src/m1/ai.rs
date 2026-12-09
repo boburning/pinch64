@@ -470,8 +470,10 @@ mod tests {
     use super::{Ai, MAX_DMA_BYTES, RdramMap};
 
     /// The memoized deadline agrees with a fresh derivation, and `due` is
-    /// true exactly at the ticks where `advance` changes the encoded state,
-    /// across buffer changes, a rate change, a pause and a re-enable.
+    /// true exactly at the ticks where `advance` changes the encoded state.
+    /// The schedule pauses and resumes the first buffer and then the promoted
+    /// queued buffer while each plays, changes the rate between transfers and
+    /// queues a zero-length entry.
     #[test]
     fn due_matches_state_changes_and_a_fresh_deadline() {
         let ram = vec![0x11; 0x4000];
@@ -483,21 +485,37 @@ mod tests {
             ai.encode_output(&mut bytes);
             bytes
         };
-        assert!(ai.write(0x10, 99, 0, layout));
+        // About 19 CPU ticks per sample at 10 clocks per sample.
+        assert!(ai.write(0x10, 9, 0, layout));
         assert!(ai.write(0, 0x1000, 0, layout));
         assert!(ai.write(4, 64, 0, layout));
-        assert!(ai.write(4, 32, 0, layout));
+        assert!(ai.write(0, 0x1800, 0, layout));
+        assert!(ai.write(4, 256, 0, layout));
         assert!(ai.write(8, 1, 0, layout));
         let mut changes = 0;
-        for tick in 1..40_000 {
+        let mut paused = false;
+        for tick in 1..8_000 {
             // A store retires at the tick before the one the devices advance to.
             let store = tick - 1;
             match tick {
-                5_000 => assert!(ai.write(8, 0, store, layout)),
-                9_000 => assert!(ai.write(8, 1, store, layout)),
-                20_000 => {
+                // Mid-buffer, then again while the second buffer plays.
+                100 | 900 => {
+                    assert!(ai.transfer.is_some(), "pause at {tick} hits a buffer");
+                    assert!(ai.write(8, 0, store, layout));
+                    paused = true;
+                }
+                400 | 1_200 => {
+                    assert!(ai.write(8, 1, store, layout));
+                    paused = false;
+                }
+                3_000 => {
+                    assert!(ai.transfer.is_none(), "rate changes between transfers");
+                    assert!(ai.write(0x10, 14, store, layout));
+                }
+                4_000 => {
                     assert!(ai.write(0, 0x2000, store, layout));
-                    assert!(ai.write(4, 48, store, layout));
+                    assert!(ai.write(4, 128, store, layout));
+                    assert!(ai.write(4, 0, store, layout));
                 }
                 _ => {}
             }
@@ -509,9 +527,14 @@ mod tests {
             ai.advance(tick, &ram, layout);
             let changed = encoded(&ai) != before;
             assert_eq!(due, changed, "due disagrees with advance at tick {tick}");
+            assert!(
+                !(paused && changed),
+                "a paused buffer changed at tick {tick}"
+            );
             changes += usize::from(changed);
         }
-        assert!(changes > 20, "the schedule exercised {changes} changes");
+        assert!(ai.transfer.is_none(), "the schedule drains every buffer");
+        assert!(changes > 100, "the schedule exercised {changes} changes");
     }
 
     #[test]
