@@ -741,7 +741,7 @@ impl crate::Machine {
         at_reset
     }
 
-    /// Whether a submission's RDRAM effects await [`Machine::complete_rdp`].
+    /// Whether a submission's RDRAM effects await [`Self::complete_rdp`].
     pub fn rdp_output_pending(&self) -> bool {
         self.dp.as_ref().is_some_and(Dpc::output_pending)
     }
@@ -828,7 +828,7 @@ impl crate::Machine {
     /// Applies a pending submission's RDRAM writes, in order, and lets the guest
     /// continue; after a CPU store, the next `run` first finishes its tick.
     /// Nothing is applied on error. Hidden RDRAM stays unchanged: use
-    /// [`Machine::complete_rdp_with_hidden`] when the submission changed it.
+    /// [`Self::complete_rdp_with_hidden`] when the submission changed it.
     ///
     /// The writes must be the effects of every command the guest submitted:
     /// a host whose drained capture was `incomplete` cannot produce them and
@@ -837,9 +837,9 @@ impl crate::Machine {
         self.complete_rdp_with_hidden(writes, &[])
     }
 
-    /// [`Machine::complete_rdp`] that also applies the submission's hidden RDRAM
+    /// [`Self::complete_rdp`] that also applies the submission's hidden RDRAM
     /// writes, after the data writes. Nothing is applied on error. The TMEM
-    /// record stays unchanged: use [`Machine::finish_rdp_submission`] to return it.
+    /// record stays unchanged: use [`Self::finish_rdp_submission`] to return it.
     pub fn complete_rdp_with_hidden(
         &mut self,
         writes: &[RdpWrite<'_>],
@@ -854,12 +854,12 @@ impl crate::Machine {
 
     /// Applies a pending submission's RDRAM data and hidden writes and records
     /// the TMEM it left, then lets the guest continue as
-    /// [`Machine::complete_rdp`] does. Nothing is applied on error.
+    /// [`Self::complete_rdp`] does. Nothing is applied on error.
     ///
     /// TMEM is guest state the machine cannot compute: only loads change it,
     /// and every load reads RDRAM, so each change reaches the machine through
     /// a completion. Snapshots and the digest include the record, and
-    /// [`Machine::rdp_state`] returns it for a renderer created after a restore.
+    /// [`Self::rdp_state`] returns it for a renderer created after a restore.
     pub fn finish_rdp_submission(
         &mut self,
         completion: RdpCompletion<'_>,

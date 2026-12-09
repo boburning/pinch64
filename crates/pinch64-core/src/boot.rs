@@ -904,7 +904,7 @@ mod tests {
             0x8d05_0010, // CPU #7, read running status, no RSP tick
             0x8d06_0010, // CPU #8, read running status, then RSP BREAK
             0x8d07_0010, // CPU #9, read HALT | BROKE | INTR_BREAK
-            0x8d28_0000, // resulting SP DMEM word, only accessible after HALT
+            0x8d28_0000, // resulting SP DMEM word
             0x8d49_0000, // resulting SP PC
             0x3c0b_a430,
             0x8d6c_0008, // MI SP pending
@@ -945,6 +945,87 @@ mod tests {
             machine = Machine::new(VirtualAddress(0));
             machine.restore(&snapshot);
         }
+    }
+
+    #[test]
+    fn a_dependent_rsp_move_waits_for_a_late_load_result() {
+        // The RSP loads at tick #8, then interlocks for the ticks at #9 and
+        // #11 before its dependent MTC0 issues at #12. A CPU read at a tick
+        // precedes that tick's issue, so signal 0 first shows at #13.
+        let program = [
+            0x3c08_a404, // t0 = SP_STATUS
+            0x3c09_a400, // t1 = SP DMEM
+            0x240a_0400, // t2 = set signal 0
+            0xad2a_0000, // CPU #4, DMEM word 0 while halted
+            0x240b_0001, // t3 = clear HALT
+            0,
+            0,
+            0xad0b_0010, // CPU #8, release; RSP LW $1, 0($0)
+            0x8d04_0010, // CPU #9, interlock
+            0x8d05_0010, // CPU #10, no RSP tick
+            0x8d06_0010, // CPU #11, interlock
+            0x8d07_0010, // CPU #12, then RSP MTC0 $1, SP_STATUS
+            0x8d10_0010, // CPU #13
+        ];
+        let rsp = [0x8c01_0000, 0x4081_2000, 0x0000_000d];
+        let mut machine = cpu_rsp_probe(&program, &rsp);
+        // Snapshot inside the interlock; a restore must finish it the same way.
+        assert_eq!(run_probe(&mut machine, 9).retired, 9);
+        let snapshot = machine.snapshot();
+        let mut restored = Machine::new(VirtualAddress(0));
+        restored.restore(&snapshot);
+        let remaining = program.len() as u64 - 9;
+        let mut digest = None;
+        for machine in [&mut machine, &mut restored] {
+            assert_eq!(run_probe(machine, remaining).retired, remaining);
+            let cpu = machine.observe_cpu();
+            for register in 4..=7 {
+                assert_eq!(cpu.register(register), Some(0), "r{register}");
+            }
+            assert_eq!(cpu.register(16), Some(0x80), "signal 0 set");
+            let end = machine.state_digest();
+            assert_eq!(*digest.get_or_insert(end), end);
+        }
+    }
+
+    #[test]
+    fn cpu_sp_memory_accesses_land_before_the_same_ticks_rsp_issue() {
+        // Ticks fall on retirements 8, 9, 11, 12, 14 and 15 after the release.
+        // At retirement 9 the CPU stores the DMEM word the RSP loads; at 11
+        // it replaces the IMEM word the RSP fetches next. That store reads
+        // the loaded register, so it interlocks at 11 and 12 and issues at
+        // 14; BREAK follows at 15. Both CPU effects show.
+        let program = [
+            0x3c08_a404, // t0 = SP_STATUS
+            0x3c09_a400, // t1 = SP DMEM
+            0x240a_0077, // t2 = 0x77
+            0x3c0c_ac01, // t4 = sw $1, 8($0)
+            0x358c_0008,
+            0x240b_0001, // t3 = clear HALT
+            0,
+            0xad0b_0010, // CPU #8, release; RSP NOP
+            0xad2a_0000, // CPU #9, DMEM word 0, then RSP LW $1, 0($0)
+            0,           // CPU #10, no RSP tick
+            0xad2c_1008, // CPU #11, IMEM word 8, then RSP fetches it
+            0,           // CPU #12, interlock
+            0,           // CPU #13, no RSP tick
+            0,           // CPU #14, then RSP SW $1, 8($0)
+            0x8d24_0008, // CPU #15, a0 = DMEM word 8, then RSP BREAK
+            0x8d05_0010, // CPU #16, a1 = SP_STATUS
+        ];
+        let rsp = [0, 0x8c01_0000, 0x0000_000d, 0x0000_000d];
+        let mut machine = cpu_rsp_probe(&program, &rsp);
+        let retired = program.len() as u64;
+        assert_eq!(
+            run_probe(&mut machine, retired),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired
+            }
+        );
+        let cpu = machine.observe_cpu();
+        assert_eq!(cpu.register(4), Some(0x77));
+        assert_eq!(cpu.register(5), Some(0x3), "halted and broke");
     }
 
     #[test]
@@ -999,8 +1080,8 @@ mod tests {
     }
 
     fn cpu_rsp_probe(cpu_program: &[u32], rsp_program: &[u32]) -> Machine {
-        // Run the CPU from uncached RDRAM so it can continue while the RSP
-        // owns local memory, using the cartridge handoff device state.
+        // Run the CPU from uncached RDRAM, independent of SP local memory,
+        // using the cartridge handoff device state.
         let mut machine = handoff_with_probe(&[]);
         machine.cpu.pc = VirtualAddress(0xffff_ffff_a000_0000);
         for (i, &word) in cpu_program.iter().enumerate() {

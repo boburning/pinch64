@@ -1216,8 +1216,20 @@ space. A ROM-to-RDRAM DMA starting beyond the complete mounted image
 uses the same unpopulated Domain 1 span and the existing external
 page latch. Its rounded halfword span must stay within one open
 region. That region ends at the ROM aperture end, or at the window of
-an attached IS-Viewer board. A transfer starting with ROM data and
-crossing its decoded end requires separate evidence.
+an attached IS-Viewer board. A transfer that starts in an even-sized
+image and runs past its end into one such region applies the pinned
+ares PI bus ([memory device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/device.hpp),
+[bus latch](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/bus.hpp),
+[page strobes](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp))
+at the image's exact end: the ROM selected by the most recent strobe
+(the transfer start or a page start) answers nothing past its last
+byte, so the bus keeps the last halfword the ROM drove until the next
+page strobe, which selects no device and latches its own address.
+ares itself truncates a loaded ROM to a multiple of eight bytes, so for
+other sizes its output differs; Pinch64 keeps the exact size. No
+hardware capture covers this, so it is an extrapolation of ares's
+model, not a measurement. An odd-sized image has no qualified end, and
+such a transfer still stops.
 
 The mounted image keeps its exact size. Pinch64 neither mirrors it nor
 pads it, so no byte past the image is ROM. Those addresses decode as
@@ -1490,9 +1502,16 @@ bits shifted into the addressed lane. A doubleword store writes its
 high word and leaves the following word intact. These rules follow the
 [pinned SP memory probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/sp_memory/mod.rs)
 and [N64brew bus rules](https://n64brew.dev/wiki/Memory_Map?oldid=5763#Physical_Memory_Map_accesses).
-CPU local memory access requires a halted RSP in this profile. Cached
-accesses, doubleword reads, CPU merge accesses and simultaneous local
-memory activity remain outside the covered behavior.
+CPU local memory loads, stores and uncached instruction fetches do
+not wait for HALT. A CPU access at a
+retirement completes before that tick's RSP issue, and an IMEM write is
+visible to the next fetch. The X105 IPL3 needs this: it keeps its stack
+at the top of IMEM and stores to it while its RSP stage runs, as in the
+[N-IPL decomp](https://github.com/decompals/N64-IPL/blob/928f59089c18a95cbffa59938a18fa6032c5d78c/src/ipl3.s).
+The pinned [ares bus](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/bus.hpp)
+also serves CPU local memory without checking HALT. Cached accesses,
+doubleword reads, CPU merge accesses, any RSP fetch buffering of IMEM
+and same-cycle bank arbitration remain outside the covered behavior.
 
 The CPU accesses implemented SP DMA, status and semaphore registers
 through 32-byte mirrors in `0x04040000–0x0407ffff`. SP_PC has its own
@@ -1546,8 +1565,43 @@ If the RSP instruction is unsupported, the CPU retirement remains committed.
 The run reports the IMEM PC and word and preserves the pending tick for
 retry before another CPU instruction or interrupt. Request stops are checked
 before retry. The direct cartridge test driver continues to use an independent
-budget. Pipeline stalls, dual issue and simultaneous bus arbitration need
-separate timing evidence.
+budget.
+
+Under the CPU clock, scalar-unit interlocks use RSP ticks without issuing:
+
+- A result from a scalar load, MFC0, MFC2 or CFC2 delays an instruction
+  that reads it by two ticks when it issues in the next cycle, and by
+  one tick when it issues one cycle later. Interlock and idle cycles
+  count as cycles. ALU results and links bypass.
+- A store, a vector store or a COP0/COP2 move waits while the instruction
+  two stages back was a load or a COP0/COP2 move.
+- The delay slot of a taken branch is followed by one idle tick.
+
+The interlock elapses before the dependent instruction issues. Idle ticks
+are dropped when the RSP halts, and a new SP_PC restarts the check. The
+issue history, the idle count and the taken-slot flag are guest state:
+when any of them is set, the digest appends `SPPL`, a zero, three stages
+of a load flag and a 32-bit late-write mask, the idle count, the
+interlock-paid flag and the taken-slot flag, with big-endian masks.
+The manual test driver counts instructions and keeps no history. These
+rules follow the
+pinned ares [pipeline](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/rsp.hpp#L163-L261),
+[operand table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/decoder.cpp) and
+[branch epilogue](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/rsp.cpp#L49-L104).
+
+They matter for the X105 IPL3. Its RSP stage waits for the CPU to
+release SP_SEMAPHORE after the 1 MiB game-code PI DMA, giving up after
+0x200000 iterations of `bltz`, `mfc0`, `bnez`, `addi`. That is seven
+cycles per iteration with the interlock and the branch bubble, but only
+four without them. The four-cycle loop gives up before the modeled DMA
+completes, and the game later finds the RDRAM words that the stage
+should have written missing. See the
+[N64-IPL decomp](https://github.com/decompals/N64-IPL/blob/928f59089c18a95cbffa59938a18fa6032c5d78c/src/ipl3.s).
+Vector-register dependencies, dual issue and simultaneous bus
+arbitration need separate timing evidence. Because the model only adds
+cycles, vector-heavy microcode runs longer than the pinned ares model
+where ares would dual-issue, and shorter where ares would stall on a
+vector register.
 
 Both CPUs can set and acknowledge the latched SP interrupt with
 SP_STATUS and control InterruptOnBreak. BREAK sets the interrupt only
@@ -2165,6 +2219,8 @@ a queued request and precedes its direction and address/length registers.
 The fingerprint omits the entire DMA extension at reset. It appends an
 `SPIR` marker plus a zero byte while an SP interrupt is pending.
 InterruptOnBreak is in the existing SP_STATUS field.
+While the scalar pipeline holds history, idle cycles or a taken slot,
+the `SPPL` record described under the CPU clock follows.
 Cold cartridge execution appends an `SPCK` marker plus a zero byte and a
 one-byte pending tick flag. Tick phase derives from the saved CPU retirement
 position.
