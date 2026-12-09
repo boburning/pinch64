@@ -107,12 +107,12 @@ field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 
 | Concern | Behaviour |
 | --- | --- |
-| Save | `--save FILE` is the cartridge's save file, and this adapter is its only writer. An existing file is the committed save at boot; its size must match the image's save board, or boot is refused and the file kept. The file is replaced, through the same `.partial` write and rename as state files, at the end of every field whose committed EEPROM, SRAM or FlashRAM bytes differ from the file, and at exit. A save the guest never changes is not written. If a field's write fails, the file keeps its last committed save, the failure is reported once until a write succeeds, the session continues and the write is retried at the end of each later field (and reported when the file is up to date again). At exit, including an error exit, both the save and the Controller Pak are written if they changed; a write that still fails then fails the session. After a normal end, the trace, audio dump and `--record` file of the fields that ran are still written, with any of their errors reported, before the session fails; after an error exit the `--record` file is not written, and the trace and audio dump are flushed without reporting errors. Retrying a write that blocks (a stalled disk or mount) can slow pacing. A write that fails partway through its data removes its temporary file and keeps the previous save (checked on Linux with a file size limit standing in for a full disk; ENOSPC itself, errors reported only at fsync, and removed media are not exercised). A killed process leaves the previous or the new whole save (checked on Linux only); power loss and OS crashes, which also depend on the storage stack, are not qualified. Without `--save`, a changed save is reported once and lost at exit. For an image with no recognized save board, an existing file refuses boot and a missing one is reported as unused. |
+| Save | `--save FILE` is the cartridge's save file, and this adapter is its only writer. An existing file is the committed save at boot; its size must match the image's save board, or boot is refused and the file kept. The file is replaced, through the same `.partial` write and rename as state files, at the end of every field whose committed EEPROM, SRAM or FlashRAM bytes differ from the file, and at exit. A save the guest never changes is not written. If a field's write fails, the file keeps its last committed save, the failure is reported once until a write succeeds, the session continues and the write is retried at the end of each later field (and reported when the file is up to date again). At exit, including an error exit, the save and every Controller Pak file are written if they changed; a write that still fails then fails the session. After a normal end, the trace, audio dump and `--record` file of the fields that ran are still written, with any of their errors reported, before the session fails; after an error exit the `--record` file is not written, and the trace and audio dump are flushed without reporting errors. Retrying a write that blocks (a stalled disk or mount) can slow pacing. A write that fails partway through its data removes its temporary file and keeps the previous save (checked on Linux with a file size limit standing in for a full disk; ENOSPC itself, errors reported only at fsync, and removed media are not exercised). A killed process leaves the previous or the new whole save (checked on Linux only); power loss and OS crashes, which also depend on the storage stack, are not qualified. Without `--save`, a changed save is reported once and lost at exit. For an image with no recognized save board, an existing file refuses boot and a missing one is reported as unused. |
 | Video | Built with `--features rdp`, a paraLLEl-RDP renderer draws guest RDP work and scans out each field start, presented like the diagnostic's image. Without the feature, or when no Vulkan device is usable (reported at start), a guest that draws stops with the core's unsupported-access report. |
 | Pacing | Guest time: each request is paced to the nominal 93.75 MHz ticks it retired, so the field rate follows the guest's own VI timing (PAL or NTSC). A blank VI ends each request after `pinch64-host`'s field budget. A halted session retires nothing and waits one nominal 60 Hz period per request. `--frames` counts requests, including blank and halted ones. |
-| Controller Pak | `--controller-pak FILE` inserts a Controller Pak in controller 1, with the file as its 32 KiB memory, owned and written like the save file. An existing file must hold exactly 32,768 bytes, or boot is refused and the file kept. A missing file is a new Pak whose memory is all zeros. It holds no file system, so most games that use it report it as unformatted or damaged and offer to initialize it; this adapter does not invent one. `--save` and `--controller-pak` must name different files. Without the option, controller 1 has no Pak. |
-| Rumble Pak | `--rumble-pak` inserts a Rumble Pak in controller 1 instead; it holds no data and conflicts with `--controller-pak`. While the guest runs its motor, controller 1's gamepad vibrates at full strength on both of SDL's motors. The request expires after 250 ms and is renewed each field; because it expires, SDL stops the pad when it is closed, on an error exit too. SDL enforces the expiry only when the adapter pumps events, so a stall inside a field does not stop the pad. The pad stops when the guest halts, when F1 or F7 changes the timeline (the next field's motor state decides), and at exit. A pad that cannot vibrate is reported once. The first field whose motor runs without a gamepad in controller 1 is reported. The motor follows the guest when an input script plays controller 1, too. |
-| Keys | As above. F1 cold-boots the same image with the current committed save and the same Pak, a Rumble Pak's motor stopped. F5/F7 save and load one in-memory state, which includes the save board and the Pak, so a load also restores both files at the end of the next field. With the renderer attached, a load rebuilds its RDP state and the next field redraws the image. |
+| Controller Pak | `--controller-pak FILE` inserts a Controller Pak in controller 1, with the file as its 32 KiB memory, owned and written like the save file. An existing file must hold exactly 32,768 bytes, or boot is refused and the file kept. A missing file is a new Pak whose memory is all zeros. It holds no file system, so most games that use it report it as unformatted or damaged and offer to initialize it; this adapter does not invent one. `--port-controller-pak PORT=FILE` does the same for controller 2, 3 or 4, and can be repeated, one per controller. Every save and Pak option must name a different file, and a controller takes at most one Pak. Without an option, a controller has no Pak. A Pak answers the guest only while its controller is connected: a gamepad, an input script or a control client puts a controller in ports 2–4. |
+| Rumble Pak | `--rumble-pak` inserts a Rumble Pak in controller 1 instead; it holds no data and conflicts with `--controller-pak`. While the guest runs its motor, controller 1's gamepad vibrates at full strength on both of SDL's motors. The request expires after 250 ms and is renewed each field; because it expires, SDL stops the pad when it is closed, on an error exit too. SDL enforces the expiry only when the adapter pumps events, so a stall inside a field does not stop the pad. The pad stops when the guest halts, when F1 or F7 changes the timeline (the next field's motor state decides), and at exit. A pad that cannot vibrate is reported once. The first field whose motor runs without a gamepad in controller 1 is reported. The motor follows the guest when an input script plays controller 1, too. `--port-rumble-pak PORT` inserts a Rumble Pak in controller 2, 3 or 4 and vibrates that controller's gamepad the same way. |
+| Keys | As above. F1 cold-boots the same image with the current committed save and the same Paks in every controller, a Rumble Pak's motor stopped. F5/F7 save and load one in-memory state, which includes the save board and every controller's Pak, so a load also restores all their files at the end of the next field. With the renderer attached, a load rebuilds its RDP state and the next field redraws the image. |
 
 `--input`, `--record` and `--trace` work as in [Automation](#automation) and
 [Replay and restore](#replay-and-restore-m1-05), with one field per request
@@ -120,7 +120,8 @@ field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 cartridge's canonical SHA-256, so it replays from any dump byte order. Its start
 is `start boot`, followed by `save SHA256` for a save file read at boot and
 `pak SHA256` for an inserted Controller Pak's starting memory (a new, all-zero Pak
-included), or `rumble` for a Rumble Pak. A save file that holds a blank board still counts as a save file.
+included), or `rumble` for a Rumble Pak, then `port P pak SHA256` or `port P
+rumble` for each of controllers 2–4 that holds a Pak, in port order. A save file that holds a blank board still counts as a save file.
 Cartridge and direct-load starts never match, so neither mode replays the
 other's recordings, even for the same file. A run replaces the save and Pak
 files as the guest writes them, so to replay a recording again, put the starting
@@ -153,7 +154,16 @@ refused Pak size, a Pak file that is also the save file, and `--controller-pak`
 without `--cartridge`. A guest that starts a Rumble Pak's motor checks that the
 motor reaches the adapter (reported once without a pad), the `rumble` identity
 and its refusal without a Rumble Pak or with a Controller Pak, and
-`--rumble-pak` without `--cartridge` or with `--controller-pak`. Unit tests
+`--rumble-pak` without `--cartridge` or with `--controller-pak`. The same
+guests, addressed to controller 2 or 3 and with that controller connected by an
+input script, check controller 2's own Pak file across boots and its `port 2
+pak` identity;
+that controller 1's Pak file and an unused controller 3 Pak file are never
+written; that a blocked controller 2 Pak file is reported during the fields
+and at exit and fails the session; that the recording is refused without
+the Pak; refused shared files, duplicate controllers and bad ports; and
+controller 3's `port 3 rumble` identity and no-pad report, which neither
+controller 1's Rumble Pak nor an unconnected controller 3 gives. Unit tests
 drive the vibration requests and an SDL virtual pad, which has no motors. To
 check a real input path and its rumble without a physical pad,
 [`tools/virtual-gamepad`](../../tools/virtual-gamepad/README.md) creates an
@@ -284,7 +294,7 @@ not yet answered when it closes, or half-closes, may not run. Another client can
 then connect. The session never touches pads that it did not attach. SDL virtual
 pads exist only inside the process that made them, so concurrent sessions cannot
 see each other's pads. Each session needs its own `--control` file. Give each
-its own `--save` and `--controller-pak` files too.
+its own `--save`, `--controller-pak` and `--port-controller-pak` files too.
 
 SDL ignores gamepad input while the window lacks keyboard focus, for physical
 and virtual pads alike. This policy is unchanged. Steps and `observe` report
@@ -302,8 +312,8 @@ What each kind of evidence shows:
 | Step and `observe` `audio` | Guest PCM per request, and delivery into the SDL output stream | What the device played; real-time audio health under SDL's `dummy` or `disk` drivers or without pacing |
 | [`tools/virtual-gamepad`](../../tools/virtual-gamepad/README.md) (Linux uinput) | The OS-visible device path: `verify` for controller 1 and rumble, `ports` for four pads through a `--control` session | Other frontends such as RetroArch, other OSes |
 
-Rumble: with `--rumble-pak`, steps report whether the adapter asked SDL to
-vibrate controller 1's pad. An SDL virtual pad has no motors, so SDL refuses
+Rumble: with `--rumble-pak` or `--port-rumble-pak`, steps report, per port,
+whether the adapter asked SDL to vibrate that controller's pad. An SDL virtual pad has no motors, so SDL refuses
 (`refused: true`). This is evidence that the software requested vibration,
 not that anything vibrated. SDL can report a virtual pad's rumble to a
 callback, but the pinned `sdl3` 0.23 bindings do not expose it, and this crate
