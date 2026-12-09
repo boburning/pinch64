@@ -127,7 +127,7 @@ impl Cop0 {
     }
 
     fn count_ticks(time: GuestTime) -> u32 {
-        // One nominal PClock per retirement in the kernel test profile.
+        // Count runs at half the nominal PClock that guest ticks measure.
         (time.ticks() / 2) as u32
     }
 

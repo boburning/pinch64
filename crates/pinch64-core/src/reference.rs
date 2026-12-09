@@ -2343,14 +2343,13 @@ impl Machine {
         } else {
             None
         };
-        let stall = self
-            .dcache
-            .as_ref()
-            .map_or(cpu_stall::DATA_LINE_FILL, |cache| {
-                cache.miss_stall(address, physical)
-            });
         if self.cpu_stall.is_some() {
-            self.stall_accrued += stall;
+            self.stall_accrued += self
+                .dcache
+                .as_ref()
+                .map_or(cpu_stall::DATA_LINE_FILL, |cache| {
+                    cache.miss_stall(address, physical)
+                });
         }
         let cache = self.dcache.get_or_insert_with(Box::default);
         let (line, unanswered) = cache

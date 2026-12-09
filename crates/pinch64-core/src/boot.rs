@@ -1163,6 +1163,27 @@ mod tests {
     }
 
     #[test]
+    fn each_uncached_data_access_charges_once_at_any_width() {
+        let program = [
+            0x3c08_a000, // lui t0, $a000
+            0xdd09_0100, // ld t1, $100(t0)
+            0x890a_0101, // lwl t2, $101(t0)
+            0xa109_0200, // sb t1, $200(t0)
+            0xe10b_0100, // sc t3, $100(t0): LLBit clear, so no access
+        ];
+        let mut machine = stall_probe(UNCACHED_CODE, &program);
+        let fetch = 38;
+        for (index, stall) in [fetch, fetch + 38, fetch + 38, fetch + 38, fetch]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(run_probe(&mut machine, 1).retired, 1, "word {index}");
+            assert_eq!(pending_stall(&machine), stall, "word {index}");
+        }
+        assert_eq!(machine.cpu.register(11), Some(0));
+    }
+
+    #[test]
     fn a_request_can_stop_inside_a_stall_and_resume_from_a_snapshot() {
         let mut machine = stall_probe(UNCACHED_CODE, &[0, 0x2408_0001, 0]);
         assert_eq!(run_probe(&mut machine, 1).retired, 1);

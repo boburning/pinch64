@@ -398,7 +398,7 @@ also starts from the production IPL3. Its guest loads authored microcode
 into IMEM via SP DMA. The microcode creates both stereo frames in DMEM
 and sends them back to RDRAM through SP DMA. The CPU queues the result
 through AI. The test verifies the RAM transfer, the NTSC DAC boundaries
-at 124 and 247 nominal retirements, and fresh-machine replay from
+at 124 and 247 guest ticks, and fresh-machine replay from
 snapshots taken after releasing the RSP and after queuing AI.
 
 ```sh
@@ -474,7 +474,7 @@ cargo run --locked -p pinch64-headless --features rdp -- cartridge run \
 ```
 
 For each request it reports `field`, `no_field` (a blank VI reached the
-session's field budget) or `halted`, and the machine's retirement total.
+session's field budget) or `halted`, and the machine's guest time in ticks.
 With `--render`, paraLLEl-RDP renders guest RDP work and scans out each field
 on the first usable Vulkan device. The report then names that device and
 gives each field's scanout size and the SHA-256 of its row-major RGB8 pixels

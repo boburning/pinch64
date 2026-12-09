@@ -1006,7 +1006,7 @@ appends BadVAddr (u64), Status (u32), Cause (u32), EPC and ErrorEPC
 (u64 each), Count offset (u32), Compare (u32), WatchLo (u32),
 WatchHi and PErr (one byte each), the COP0 write latch (u64), HI (u64) and LO
 (u64), all big-endian. The offset is relative to the low
-32 bits of floor(retired / 2). The TLB follows with Index (u32), Random,
+32 bits of floor(ticks / 2), the guest time in nominal ticks. The TLB follows with Index (u32), Random,
 Wired and any pending Wired value (one byte each, pending absent as ff),
 then the staged entry in EntryHi, EntryLo0, EntryLo1 and PageMask order (BE u64
 and three BE u32s). Each slot in index order has a one-byte presence flag
@@ -1599,13 +1599,19 @@ retires owes stall ticks for its accesses:
 
 | Access | Stall ticks |
 | --- | ---: |
-| Uncached word or doubleword fetch, load or store, at any physical address | 38 |
+| Uncached fetch, load or store of any width, at any physical address | 38 |
 | Instruction-cache line fill on a fetch miss | 48 |
 | Data-cache line fill on a load or store miss | 44 |
 | Writing back the dirty line that a data-cache fill replaces | 44 |
 
-The values follow the pinned [CEN64 VR4300 model](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.h#L15-L17)
+The first three rows are the interlock constants (`cycles_to_stall`) of the
+pinned [CEN64 VR4300 model](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.h#L15-L17)
 ([use](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.c#L280-L398)).
+CEN64's pipeline restart may add about one more cycle to each, which is not
+modeled. CEN64 writes a dirty victim back inside the fill's interlock. The
+separate write-back row follows ares, which charges a write-back apart from
+the fill ([`cpu/dcache.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/dcache.cpp#L6-L17)),
+at CEN64's fill magnitude.
 Pinned ares agrees in magnitude but differs in detail: 20 for an uncached RCP
 read and none for uncached RDRAM ([`memory/io.hpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp#L3-L8)),
 48 for an instruction fill and 40 for a data fill. Both are software models,
@@ -1620,7 +1626,8 @@ before. The stall ticks follow before the next instruction issues: Count,
 devices, DMA and the CPU-clocked RSP advance through them, Random does not,
 and no interrupt is taken until they end. A request can stop between stall
 ticks, and the owed count is guest state. An instruction that faults or
-stops before effects charges nothing. CACHE operations are not charged. Each
+stops before effects charges nothing. An instruction-cache line filled for an
+instruction that then takes an exception stays filled, uncharged. CACHE operations are not charged. Each
 access charges once per instruction, whatever its width; a failed SC that
 makes no access charges nothing. Run budgets and reports count
 retirements, not stall ticks. Other profiles keep one tick per retirement.
@@ -1875,8 +1882,8 @@ uses one address setup of `14 + LAT + 1` RCP clocks at the first address and
 each new `2^(PGS+2)`-byte cartridge page, and `PWD + RLS + 2` clocks per
 halfword. The cumulative deadline uses three half CPU ticks per RCP clock
 and retires each buffer at the first whole tick at or past the deadline.
-This models cartridge bus timing with retirement as the time coordinate.
-RDRAM service time, arbitration and pipeline stalls remain unqualified.
+This models cartridge bus timing with guest ticks as the time coordinate.
+RDRAM service time and arbitration remain unqualified.
 
 PI_STATUS reports DMA busy until the last write and then raises the local
 completion flag. Idle readback gives the advanced cartridge address, the
@@ -2007,7 +2014,7 @@ Page-buffer writes clear bits, and page program clears bits in the selected
 page. Erase restores all bits in a selected 16-KiB sector or the complete chip.
 
 Page program, sector erase and chip erase commit status and data after
-28,125, 26,250,000 and 28,125,000 nominal retirement ticks, respectively.
+28,125, 26,250,000 and 28,125,000 nominal guest ticks, respectively.
 They use the approximate upper bounds from [N64brew Flash rev. 5773](https://n64brew.dev/wiki/Flash?oldid=5773).
 Until then the status reports busy and the caller observes previously
 committed bytes. Snapshots retain the pending operation, deadline and
@@ -2253,7 +2260,7 @@ an EBUS bit still stop as unsupported.
 
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
-vector state, SP status and semaphore, any pending branch, execution clock, SP DMA
+vector state, SP status and semaphore, any pending branch, execution clock, owed CPU stall ticks, SP DMA
 cursor, progress and queued state, the DPC registers, partial command,
 host command capture, RDP output mode and submission stage, RDP state record
 and TMEM, hidden RDRAM, and cartridge SI, AI, VI and save state when present. The
@@ -2290,7 +2297,7 @@ RDRAM to SRAM = 2, FlashRAM to RDRAM = 3, RDRAM to flash page buffer = 4,
 unpopulated PI window to RDRAM = 5, RDRAM to unpopulated PI window = 6),
 remaining requested bytes and
 current buffer's fetched and published byte counts (BE u32 each), the start
-retirement coordinate and the cumulative deadline in half CPU ticks
+guest tick and the cumulative deadline in half CPU ticks
 (BE u64 each). Direction 5 appends its current open-bus latch (BE u16).
 A pending ROM write appends `PIPW` and a zero. A pending SRAM write appends
 `PISW`, a zero and the store's starting physical address (BE u32). A pending
