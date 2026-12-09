@@ -526,31 +526,36 @@ pub fn run(options: &Options) -> Result<(), String> {
     ];
     let mut failures: Vec<String> = written.into_iter().filter_map(Result::err).collect();
     match looped {
-        // The step in progress is answered, and a failed write still fails
-        // the session.
+        // The step in progress is answered, and the trace and recording are
+        // still written: a failed save write fails the session afterwards.
         Ok(()) => {
             if let Some(control) = control.as_mut() {
                 control.finish(stop, run, gamepads.as_mut());
             }
         }
         // An error that ended the fields is the one returned.
-        Err(e) => failures.push(e),
-    }
-    if let Some(returned) = failures.pop() {
-        for e in failures {
-            eprintln!("{e}");
+        Err(e) => {
+            failures.push(e);
+            return Err(last_failure(failures));
         }
-        return Err(returned);
     }
-    if let Some(trace) = &mut trace {
-        trace
-            .flush()
-            .map_err(|e| format!("cannot write the trace: {e}"))?;
+    if let Some(trace) = &mut trace
+        && let Err(e) = trace.flush()
+    {
+        failures.push(format!("cannot write the trace: {e}"));
     }
-    sound.drain_if(options.frames.is_some() || ended)?;
-    if let Some(path) = &options.record {
-        std::fs::write(path, recorder.finish(recorded_until.unwrap_or(run)))
-            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    // After a failure the dump is still finished, without the play-out wait.
+    let play_out = (options.frames.is_some() || ended) && failures.is_empty();
+    if let Err(e) = sound.drain_if(play_out) {
+        failures.push(e);
+    }
+    if let Some(path) = &options.record
+        && let Err(e) = std::fs::write(path, recorder.finish(recorded_until.unwrap_or(run)))
+    {
+        failures.push(format!("cannot write {}: {e}", path.display()));
+    }
+    if !failures.is_empty() {
+        return Err(last_failure(failures));
     }
     if options.screenshot.is_some() && !screenshot_taken {
         let note = if run == 0 {
@@ -561,6 +566,15 @@ pub fn run(options: &Options) -> Result<(), String> {
         eprintln!("{note}");
     }
     Ok(())
+}
+
+/// Report all but the last of `failures`, which is returned.
+fn last_failure(mut failures: Vec<String>) -> String {
+    let returned = failures.pop().expect("at least one failure");
+    for e in failures {
+        eprintln!("{e}");
+    }
+    returned
 }
 
 /// Draw the latest image, letterboxed, into the canvas's back buffer.

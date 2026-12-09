@@ -370,18 +370,34 @@ fn a_failed_save_write_is_reported_once_and_keeps_the_previous_save() {
     let rom = dir.join("counter.z64");
     std::fs::write(&rom, image()).unwrap();
     let save = blocked_save(&dir, "counter.sav", 5);
+    let trace = dir.join("counter.trace");
+    let record = dir.join("counter.rec");
     let output = desktop(
         &dir,
         &[
             "--cartridge".as_ref(),
             "--save".as_ref(),
             save.as_os_str(),
+            "--trace".as_ref(),
+            trace.as_os_str(),
+            "--record".as_ref(),
+            record.as_os_str(),
             rom.as_os_str(),
         ],
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     // Every field's write fails, the first is reported, the session runs
-    // its fields, and the write at exit fails the session.
+    // its fields, and the write at exit fails the session. The recording of
+    // the fields that ran is still written (the trace check only guards
+    // against a regression: its buffer is flushed when dropped anyway).
+    let read =
+        |path: &Path| std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{e}\n{stderr}"));
+    assert_eq!(read(&trace).lines().count(), 3, "{stderr}");
+    let recording = read(&record);
+    assert!(
+        recording.contains("\nstart boot save ") && recording.ends_with("end 3\n"),
+        "{recording}\n{stderr}"
+    );
     assert!(!output.status.success(), "{stderr}");
     assert_eq!(
         stderr.matches("retries at each field").count(),
