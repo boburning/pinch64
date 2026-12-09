@@ -427,10 +427,11 @@ commit when pinned). The submodule is unpatched.
   the timeline worker, so access deadlocked. Documented NOPs are therefore
   accepted and dropped, and the shim rejects any opcode below 0x08. Destruction
   idles the device before RDRAM is freed. Each scanout ends a Granite frame
-  context (`begin_frame_context`), as upstream integrations do once per VI
-  frame. Granite recycles command pools and staging memory and destroys
-  released objects only when a frame context rotates. Renderer creation is serialized because
-  volk and Granite publish Vulkan entry points through process globals.
+  context (`begin_frame_context`). Apart from `Device::wait_idle`, which the
+  shim calls only at destruction, Granite recycles command pools and staging
+  memory and destroys released objects only when a frame context rotates.
+  Renderer creation is serialized because volk and Granite publish Vulkan entry
+  points through process globals.
 
 **Local evidence (2026-12-07).** WSL2 on x86-64, Ubuntu 26.04, Mesa 26.0.8.
 This host exposes no D3D12-backed Vulkan driver, so every run used Mesa

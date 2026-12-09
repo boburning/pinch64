@@ -274,10 +274,11 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 		std::vector<RDP::RGBA> colors;
 		unsigned w = 0, h = 0;
 		rdp->processor->scanout_sync(colors, w, h);
-		// Each scanout ends a Granite frame context, as upstream integrations do once per
-		// VI frame. Granite recycles command pools and staging memory and destroys released
-		// buffers, images and fences only when a frame context rotates. Without this,
-		// every field's scanout and coherency resources stay live until destruction.
+		// Each scanout ends a Granite frame context. Apart from Device::wait_idle, which
+		// runs only at destruction, Granite recycles command pools and staging memory and
+		// destroys released buffers, images and fences only when a frame context rotates.
+		// Without this, every field's scanout and coherency resources stay live until
+		// destruction. RDP work submitted while no field starts still does not rotate.
 		rdp->processor->begin_frame_context();
 		*width = w;
 		*height = h;
