@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Transfer Pak in the Pak slot of controllers 2–4.
+//!
+//! Expected bytes come from libdragon (`src/joybus/tpak.c`, `include/tpak.h`
+//! and `src/joybus/joypad_accessory.c`, trunk 2026, public domain) and Pan
+//! Docs for the Game Boy side, not from the core's Pak model:
+//!
+//! - libdragon detects a Transfer Pak by writing 0x84 to 0x8000 and reading
+//!   0x84 back, after a Rumble Pak probe (0x80) that reads back otherwise.
+//! - `tpak_init` writes 0x84 to 0x8000 and 1 to 0xB000, then requires
+//!   status bit 0 (ready) and no bit 6 (cartridge removed). Bit 7 reports
+//!   power and bits 2–3 the reset state.
+//! - Bank `n` at 0xA000 maps Game Boy addresses `n * 0x4000` onward at
+//!   0xC000–0xFFFF; cartridge RAM (A000–BFFF) is in bank 2 at 0xE000.
+//! - The reset-state step from 3 to 2 after access mode turns on is ares's
+//!   and Mupen64Plus's. Its decay after access mode turns off (2, 1, 0),
+//!   access-mode gating and the cartridge reset on access entry are ares's
+//!   alone. Stepping once per read packet with every status byte equal is
+//!   Pinch64's own choice (ares steps per byte; libdragon reads byte 0);
+//!   the test that depends on it says so.
+
+use std::sync::Arc;
+
+use pinch64_core::{
+    Accessory, CartridgeImage, ControllerState, ExecutionExit, GameBoyCartridge, GameBoyMapper,
+    Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+};
+
+const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
+const FRAME: u32 = 0x200;
+const REPLY: u32 = 0x280;
+
+const TRANSFER: [u32; 13] = [
+    0x3c08_a480, // lui t0, $a480, SI
+    0x3409_0200, // ori t1, zero, $200, request
+    0xad09_0000, // sw t1, SI_DRAM_ADDR
+    0x3c0a_1fc0, // lui t2, $1fc0
+    0x354a_07c0, // ori t2, t2, $7c0
+    0xad0a_0010, // sw t2, WR64B
+    0,
+    0xad00_0018, // acknowledge the completed WR64B
+    0x3409_0280, // ori t1, zero, $280, response
+    0xad09_0000, // sw t1, SI_DRAM_ADDR
+    0xad0a_0004, // sw t2, RD64B
+    0,           // let the reply commit
+    0xad00_0018, // acknowledge the completed RD64B
+];
+
+fn machine(transfers: usize) -> Machine {
+    let mut rom = vec![0; 0x1000 + transfers * TRANSFER.len() * 4];
+    rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    for (bytes, word) in rom[0x1000..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(TRANSFER.repeat(transfers))
+    {
+        *bytes = word.to_be_bytes();
+    }
+    let image = CartridgeImage::from_bytes(rom).unwrap();
+    Machine::load_cartridge_test_program(image, ENTRY).unwrap()
+}
+
+/// Run one frame through WR64B and RD64B and return PIF RAM as read back.
+fn transfer(machine: &mut Machine, frame: [u8; 64]) -> [u8; 64] {
+    for (offset, byte) in frame.into_iter().enumerate() {
+        machine
+            .record_test_write(PhysicalAddress(FRAME + offset as u32), byte)
+            .unwrap();
+    }
+    let retired = TRANSFER.len() as u64;
+    assert_eq!(
+        machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: retired,
+            event_at: None
+        }),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired
+        }
+    );
+    machine
+        .observe_bytes(PhysicalAddress(REPLY), 64)
+        .unwrap()
+        .try_into()
+        .unwrap()
+}
+
+/// Run one packet on `port` (0 for port 1), the channels before it skipped
+/// with zero bytes as libdragon addresses a single port, and return its RX
+/// length byte and reply.
+fn exchange(
+    machine: &mut Machine,
+    port: usize,
+    packet: &[u8],
+    reply_bytes: usize,
+) -> (u8, Vec<u8>) {
+    let mut frame = [0; 64];
+    let at = port + packet.len();
+    frame[port..at].copy_from_slice(packet);
+    frame[at..at + reply_bytes].fill(0xff);
+    frame[at + reply_bytes] = 0xfe;
+    frame[63] = 1;
+    let reply = transfer(machine, frame);
+    (reply[port + 1], reply[at..at + reply_bytes].to_vec())
+}
+
+// libdragon `joybus_accessory_calculate_addr_checksum`.
+fn checksummed(address: u16) -> u16 {
+    const XOR: [u16; 16] = [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0x1f, 0x0b, 0x16, 0x19, 0x07, 0x0e, 0x1c, 0x0d, 0x1a,
+        0x01,
+    ];
+    let address = address & !0x1f;
+    let checksum = (5..16)
+        .filter(|bit| address >> bit & 1 != 0)
+        .fold(0, |checksum, bit| checksum ^ XOR[bit]);
+    address | checksum & 0x1f
+}
+
+// libdragon `joybus_accessory_calculate_data_crc`, which applies one XOR
+// term per set bit of each byte.
+fn data_crc(data: &[u8; 32]) -> u8 {
+    const TERMS: [u8; 8] = [0x85, 0x8f, 0x9b, 0xb3, 0xe3, 0x43, 0x86, 0x89];
+    data.iter().fold(0, |crc, byte| {
+        let x = crc ^ byte;
+        (0..8)
+            .filter(|bit| x >> bit & 1 != 0)
+            .fold(0, |crc, bit| crc ^ TERMS[bit])
+    })
+}
+
+const PORT_2: usize = 1;
+
+fn read_block(machine: &mut Machine, address: u16) -> [u8; 32] {
+    let [high, low] = checksummed(address).to_be_bytes();
+    let (flags, reply) = exchange(machine, PORT_2, &[3, 33, 2, high, low], 33);
+    assert_eq!(flags, 33);
+    let data: [u8; 32] = reply[..32].try_into().unwrap();
+    assert_eq!(reply[32], data_crc(&data), "read CRC at {address:#06x}");
+    data
+}
+
+fn write_block(machine: &mut Machine, address: u16, data: [u8; 32]) {
+    let mut packet = vec![35, 1, 3];
+    packet.extend(checksummed(address).to_be_bytes());
+    packet.extend(data);
+    let (_, reply) = exchange(machine, PORT_2, &packet, 1);
+    assert_eq!(reply, [data_crc(&data)], "write CRC at {address:#06x}");
+}
+
+fn set(machine: &mut Machine, address: u16, value: u8) {
+    write_block(machine, address, [value; 32]);
+}
+
+/// Status byte 0, the one libdragon's `tpak_get_status` reads.
+fn status(machine: &mut Machine) -> u8 {
+    read_block(machine, 0xb000)[0]
+}
+
+/// An MBC1 cartridge with 128 KiB of ROM, whose bytes name their 16 KiB
+/// bank, and 8 KiB of battery-backed RAM.
+fn game_boy_rom() -> Arc<[u8]> {
+    let mut rom: Vec<u8> = (0..8u8)
+        .flat_map(|bank| std::iter::repeat_n(bank, 0x4000))
+        .collect();
+    rom[0x134..0x13f].copy_from_slice(b"PINCH64TEST");
+    rom[0x147] = 0x03; // MBC1+RAM+BATTERY
+    rom[0x148] = 0x02; // 128 KiB
+    rom[0x149] = 0x02; // 8 KiB
+    rom.into()
+}
+
+fn with_transfer_pak(transfers: usize, cartridge: Option<GameBoyCartridge>) -> Machine {
+    let mut machine = machine(transfers);
+    assert!(machine.set_extra_controller(PORT_2, Some(ControllerState::default())));
+    assert!(machine.set_extra_pak(PORT_2, Some(Accessory::TransferPak(cartridge))));
+    // Consume the insertion report, as libultra and libdragon do first.
+    let (_, reply) = exchange(&mut machine, PORT_2, &[1, 3, 0], 3);
+    assert_eq!(reply, [5, 0, 3]);
+    machine
+}
+
+fn mounted() -> GameBoyCartridge {
+    let save = vec![0xa5; 0x2000].into_boxed_slice();
+    let cartridge = GameBoyCartridge::new(game_boy_rom(), Some(save)).unwrap();
+    assert_eq!(cartridge.mapper(), GameBoyMapper::Mbc1);
+    cartridge
+}
+
+#[test]
+fn libdragon_detection_tells_a_transfer_pak_from_a_rumble_pak() {
+    let mut machine = with_transfer_pak(8, Some(mounted()));
+    set(&mut machine, 0x8000, 0xfe);
+    // Rumble Pak probe: writes 0x80 and expects it back.
+    set(&mut machine, 0x8000, 0x80);
+    assert_ne!(read_block(&mut machine, 0x8000)[0], 0x80);
+    // Transfer Pak probe: writes 0x84 and reads it back, then powers off.
+    set(&mut machine, 0x8000, 0x84);
+    assert_eq!(read_block(&mut machine, 0x8000), [0x84; 32]);
+    set(&mut machine, 0x8000, 0xfe);
+    assert_eq!(read_block(&mut machine, 0x8000), [0; 32]);
+    assert_eq!(machine.extra_rumble_motor(PORT_2), None);
+    assert_eq!(machine.extra_controller_pak(PORT_2), None);
+}
+
+#[test]
+fn tpak_init_finds_a_ready_cartridge_and_the_reset_state_decays() {
+    let mut machine = with_transfer_pak(12, Some(mounted()));
+    assert_eq!(status(&mut machine), 0, "an unpowered Pak reads 0");
+    set(&mut machine, 0x8000, 0x84);
+    assert_eq!(status(&mut machine), 0x80, "powered, access mode off");
+    set(&mut machine, 0xb000, 1);
+    // Powered, reset state 3 then 2, ready.
+    assert_eq!(status(&mut machine), 0x8d);
+    assert_eq!(status(&mut machine), 0x89);
+    assert_eq!(status(&mut machine), 0x89);
+    set(&mut machine, 0xb000, 0);
+    assert_eq!(status(&mut machine), 0x88);
+    // Pinch64's choice: one step per read packet, the same in every byte.
+    // ares would answer 0x80 here, having stepped through 1 within the
+    // previous packet.
+    assert_eq!(read_block(&mut machine, 0xb000), [0x84; 32]);
+    assert_eq!(status(&mut machine), 0x80);
+}
+
+#[test]
+fn an_empty_transfer_pak_reports_the_cartridge_removed() {
+    let mut machine = with_transfer_pak(6, None);
+    assert_eq!(machine.extra_transfer_pak(PORT_2), Some(None));
+    set(&mut machine, 0x8000, 0x84);
+    set(&mut machine, 0xb000, 1);
+    let status = status(&mut machine);
+    assert_ne!(status & 0x40, 0, "TPAK_STATUS_REMOVED");
+    assert_eq!(status & 0x80, 0x80);
+    assert_eq!(read_block(&mut machine, 0xc000), [0; 32]);
+}
+
+#[test]
+fn the_cartridge_window_reads_rom_and_switches_mbc_banks() {
+    let mut machine = with_transfer_pak(16, Some(mounted()));
+    set(&mut machine, 0x8000, 0x84);
+    set(&mut machine, 0xb000, 1);
+    // Bank 0 maps Game Boy 0000–3FFF: the header's title and type bytes.
+    set(&mut machine, 0xa000, 0);
+    let header = read_block(&mut machine, 0xc120);
+    assert_eq!(&header[0x14..0x1f], b"PINCH64TEST");
+    let header = read_block(&mut machine, 0xc140);
+    assert_eq!(header[7..10], [0x03, 0x02, 0x02]);
+    // Bank 1 maps 4000–7FFF, the MBC's switchable bank, at power-on bank 1.
+    set(&mut machine, 0xa000, 1);
+    assert_eq!(read_block(&mut machine, 0xfe00), [1; 32]);
+    // A write to Game Boy 2000 (Transfer Pak bank 0, 0xE000) selects bank 5.
+    set(&mut machine, 0xa000, 0);
+    set(&mut machine, 0xe000, 5);
+    set(&mut machine, 0xa000, 1);
+    assert_eq!(read_block(&mut machine, 0xc000), [5; 32]);
+    // A bank above 3 selects bank 0 (not bank 1, as `5 & 3` would).
+    set(&mut machine, 0xa000, 5);
+    assert_eq!(read_block(&mut machine, 0xc000), [0; 32]);
+}
+
+#[test]
+fn cartridge_ram_needs_the_mbc_enable_and_commits_to_the_save() {
+    let mut machine = with_transfer_pak(12, Some(mounted()));
+    set(&mut machine, 0x8000, 0x84);
+    set(&mut machine, 0xb000, 1);
+    set(&mut machine, 0xa000, 2);
+    // Disabled RAM reads open bus and ignores writes.
+    assert_eq!(read_block(&mut machine, 0xe000), [0xff; 32]);
+    let data: [u8; 32] = std::array::from_fn(|index| index as u8 * 3);
+    write_block(&mut machine, 0xe000, data);
+    // Writing 0x0A to Game Boy 0000 enables it.
+    set(&mut machine, 0xa000, 0);
+    set(&mut machine, 0xc000, 0x0a);
+    set(&mut machine, 0xa000, 2);
+    assert_eq!(read_block(&mut machine, 0xe000), [0xa5; 32]);
+    write_block(&mut machine, 0xe020, data);
+    assert_eq!(read_block(&mut machine, 0xe020), data);
+    let cartridge = machine.extra_transfer_pak(PORT_2).unwrap().unwrap();
+    let save = cartridge.save().unwrap();
+    assert_eq!(save[..0x20], [0xa5; 32]);
+    assert_eq!(save[0x20..0x40], data);
+}
+
+#[test]
+fn access_mode_off_hides_the_cartridge_and_re_entry_resets_the_mbc() {
+    let mut machine = with_transfer_pak(20, Some(mounted()));
+    set(&mut machine, 0x8000, 0x84);
+    set(&mut machine, 0xb000, 1);
+    set(&mut machine, 0xa000, 0);
+    set(&mut machine, 0xe000, 6); // ROM bank 6
+    set(&mut machine, 0xc000, 0x0a); // RAM enabled
+    set(&mut machine, 0xa000, 1);
+    assert_eq!(read_block(&mut machine, 0xc000), [6; 32]);
+    set(&mut machine, 0xb000, 0);
+    // Access mode off: reads 0 and ignores writes, here to the RAM.
+    assert_eq!(read_block(&mut machine, 0xc000), [0; 32]);
+    set(&mut machine, 0xa000, 2);
+    set(&mut machine, 0xe000, 0x3c);
+    let cartridge = machine.extra_transfer_pak(PORT_2).unwrap().unwrap();
+    assert_eq!(cartridge.save().unwrap()[0], 0xa5);
+    // Re-entry resets the MBC: ROM bank 1 and RAM disabled again.
+    set(&mut machine, 0xb000, 1);
+    assert_eq!(read_block(&mut machine, 0xe000), [0xff; 32]);
+    set(&mut machine, 0xa000, 1);
+    assert_eq!(read_block(&mut machine, 0xc000), [1; 32]);
+}
+
+#[test]
+fn the_last_block_of_each_bank_ends_at_its_window_edge() {
+    let mut machine = with_transfer_pak(12, Some(mounted()));
+    set(&mut machine, 0x8000, 0x84);
+    set(&mut machine, 0xb000, 1);
+    set(&mut machine, 0xa000, 0);
+    set(&mut machine, 0xc000, 0x0a);
+    // Bank 2's last block is the end of cartridge RAM (Game Boy BFE0).
+    set(&mut machine, 0xa000, 2);
+    let data: [u8; 32] = std::array::from_fn(|index| 0x80 | index as u8);
+    write_block(&mut machine, 0xffe0, data);
+    assert_eq!(read_block(&mut machine, 0xffe0), data);
+    let cartridge = machine.extra_transfer_pak(PORT_2).unwrap().unwrap();
+    assert_eq!(cartridge.save().unwrap()[0x1fe0..], data);
+    // Bank 3's last block ends at Game Boy FFFF, which no cartridge drives.
+    set(&mut machine, 0xa000, 3);
+    assert_eq!(read_block(&mut machine, 0xffe0), [0xff; 32]);
+}
+
+#[test]
+fn an_unpowered_pak_ignores_everything_but_power() {
+    let mut machine = with_transfer_pak(8, Some(mounted()));
+    set(&mut machine, 0xa000, 1);
+    set(&mut machine, 0xb000, 1);
+    assert_eq!(read_block(&mut machine, 0xc000), [0; 32]);
+    // Powering on selects bank 3 with access mode off.
+    set(&mut machine, 0x8000, 0x84);
+    assert_eq!(read_block(&mut machine, 0xa000), [3; 32]);
+    assert_eq!(status(&mut machine), 0x80);
+}
+
+#[test]
+fn replugging_the_controller_powers_the_pak_down_and_restores_exactly() {
+    let mut machine = with_transfer_pak(12, Some(mounted()));
+    set(&mut machine, 0x8000, 0x84);
+    set(&mut machine, 0xb000, 1);
+    let powered = machine.state_digest();
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    assert_eq!(replay.state_digest(), powered);
+    assert_eq!(
+        replay.extra_transfer_pak(PORT_2),
+        machine.extra_transfer_pak(PORT_2)
+    );
+
+    assert!(machine.set_extra_controller(PORT_2, None));
+    assert!(machine.set_extra_controller(PORT_2, Some(ControllerState::default())));
+    assert_ne!(machine.state_digest(), powered);
+    let (_, reply) = exchange(&mut machine, PORT_2, &[1, 3, 0], 3);
+    assert_eq!(reply, [5, 0, 3], "the Pak reports insertion again");
+    assert_eq!(status(&mut machine), 0, "and is unpowered");
+    // The battery-backed RAM survives.
+    let cartridge = machine.extra_transfer_pak(PORT_2).unwrap().unwrap();
+    assert_eq!(cartridge.save().unwrap()[0], 0xa5);
+}
+
+#[test]
+fn transfer_pak_media_changes_the_digest() {
+    let empty = with_transfer_pak(1, None).state_digest();
+    let loaded = with_transfer_pak(1, Some(mounted())).state_digest();
+    let other_save = GameBoyCartridge::new(game_boy_rom(), None).unwrap();
+    let other = with_transfer_pak(1, Some(other_save)).state_digest();
+    let mut rumble = machine(1);
+    assert!(rumble.set_extra_controller(PORT_2, Some(ControllerState::default())));
+    assert!(rumble.set_extra_pak(PORT_2, Some(Accessory::RumblePak)));
+    let _ = exchange(&mut rumble, PORT_2, &[1, 3, 0], 3);
+    let rumble = rumble.state_digest();
+    for (index, a) in [empty, loaded, other, rumble].iter().enumerate() {
+        for b in [empty, loaded, other, rumble].iter().skip(index + 1) {
+            assert_ne!(a, b);
+        }
+    }
+}
