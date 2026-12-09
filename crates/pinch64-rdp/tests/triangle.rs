@@ -447,7 +447,7 @@ impl Depth {
 /// angrylion-rdp-plus `z_compare`, opaque mode compares exactly that whenever
 /// coverage overflows, and it always does here: inside pixels are fully
 /// covered, and with image read off memory coverage reads as 7. It also
-/// passes any pixel over the farthest stored Z, which here matters only for
+/// passes any pixel over the farthest stored Z, which here applies only to
 /// red's draw over the cleared buffer. Where in a pixel Z is sampled, how
 /// stored Z is compressed and how dz widens the nearer test are not modeled:
 /// pixels whose plane at the center lies within twice the plane's change over
