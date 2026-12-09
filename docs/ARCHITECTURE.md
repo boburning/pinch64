@@ -2124,11 +2124,11 @@ an `Accessory` (a Controller Pak or a Rumble Pak, modelled as port 1's) in
 a port's slot at the same boundaries. An inserted accessory reports its
 insertion on the next status request. The slot keeps its accessory while
 the port is empty, as a Pak stays in an unplugged controller, and it
-answers only through a connected controller. A controller connected to an
-empty port reports its slot's accessory as newly inserted again, as a
-controller powering up does (ares `Gamepad::connect` latches it too).
-`extra_controller_pak` and
-`extra_rumble_motor` observe it. Each filled slot appends `JPAK`, a zero
+answers only through a connected controller. Connecting or disconnecting a
+port's controller cycles its power: the slot's accessory reports its
+insertion again and a Rumble Pak's motor stops, as ares does in its
+gamepad's `connect` and `disconnect`. `extra_controller_pak` and
+`extra_rumble_motor` observe the slots. Each filled slot appends `JPAK`, a zero
 byte, its API index and the accessory's port-1 encoding (the insertion
 latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
 `JCFR`. The axis check covers every

@@ -233,13 +233,13 @@ impl Si {
         match (slot.as_mut(), input) {
             (Some(controller), Some(input)) => controller.input = input,
             (connected, input) => {
-                // A controller that powers up with a Pak in its slot reports
-                // the Pak as newly inserted, as at power-on.
-                if connected.is_none()
-                    && input.is_some()
+                // Plugging a controller in or out cycles its power: its Pak
+                // reports insertion again and a Rumble Pak's motor stops, as
+                // ares latches and stops them in `connect` and `disconnect`.
+                if connected.is_some() != input.is_some()
                     && let Some(pak) = &mut cartridge.paks[port - 1]
                 {
-                    pak.reinsert();
+                    pak.power_cycle();
                 }
                 *slot = input.map(|input| Controller {
                     input,

@@ -702,7 +702,7 @@ const MOTOR: u16 = 0xc01b;
 
 #[test]
 fn ports_2_to_4_carry_their_own_paks() {
-    let mut machine = machine(16);
+    let mut machine = machine(18);
     let held = ControllerState::default();
     for port in 1..=3 {
         assert!(machine.set_extra_controller(port, Some(held)));
@@ -754,6 +754,21 @@ fn ports_2_to_4_carry_their_own_paks() {
     );
     assert_eq!(machine.extra_rumble_motor(3), Some(true));
     assert_eq!(machine.cartridge_rumble_motor(), None);
+
+    // Unplugging port 4's controller stops its motor, which stays stopped
+    // when it is plugged back in.
+    let running = machine.state_digest();
+    assert!(machine.set_extra_controller(3, None));
+    assert_eq!(machine.extra_rumble_motor(3), Some(false));
+    assert_ne!(machine.state_digest(), running);
+    assert!(machine.set_extra_controller(3, Some(held)));
+    assert_eq!(machine.extra_rumble_motor(3), Some(false));
+    assert_eq!(port_exchange(&mut machine, 3, &IDENTIFY, 3).1, [5, 0, 3]);
+    assert_eq!(
+        port_exchange(&mut machine, 3, &fill_write(MOTOR, 1), 1).1,
+        [0xeb]
+    );
+    assert_eq!(machine.extra_rumble_motor(3), Some(true));
 
     // A restore brings back every slot.
     let mut replay = Machine::new(VirtualAddress(0));

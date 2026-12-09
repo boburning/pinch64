@@ -291,7 +291,8 @@ impl CartridgeSession {
     /// controller would. The slot keeps its accessory while the port is
     /// empty and across resets; the accessory answers only through a
     /// connected controller, and reports its insertion on the next status
-    /// request, and again whenever its controller reconnects. Returns `false`,
+    /// request, and again after its controller is plugged in or out, which
+    /// also stops a Rumble Pak's motor. Returns `false`,
     /// changing nothing, for another port or while a halted session's
     /// machine stopped inside an unfinished tick.
     pub fn set_extra_accessory(&mut self, port: usize, accessory: Option<Accessory>) -> bool {
