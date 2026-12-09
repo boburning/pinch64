@@ -659,11 +659,12 @@ standalone subset Pinch64 compiles.
   alpha are not asserted. Texture Triangle (0x0A) samples an 8x8 RGBA 16-bit
   texture with a TEXEL0 combiner, RGB filtering, point sampling and no
   perspective, with S and T as 10.5 texels (libdragon scales by 32). Each
-  texel covers 8x8 pixels; only pixels whose neighborhood, half a pixel
+  texel covers 8x8 pixels (a parallelogram of that area in the slanted
+  fixture); only pixels whose neighborhood, half a pixel
   beyond them on every side, selects one texel are asserted, because the
   sampling point is undocumented. A slanted major edge with S changing in Y
-  checks DsDe. Perspective, W, filtering, wrapping, clamping and mirroring
-  are not asserted.
+  checks DsDe. Perspective, W, the DsDy and DtDy words, shifts under one
+  pixel, filtering, wrapping, clamping and mirroring are not asserted.
 - *Not yet covered.* Load TLUT, other texel formats and sizes, 1/2-cycle
   texturing and filtering, partial blends, triangle edges, perspective,
   coverage, stored Z values, hidden-RDRAM contents, VI filters,

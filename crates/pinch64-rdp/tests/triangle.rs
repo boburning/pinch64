@@ -562,7 +562,10 @@ fn texture_texel(s: u32, t: u32) -> u16 {
 ///
 /// Where in a pixel the rasterizer samples S and T is not documented, so a
 /// pixel is asserted only when every point from half a pixel before to half
-/// a pixel past it, in X and Y, selects the same texel.
+/// a pixel past it, in X and Y, selects the same texel. That window cannot
+/// see a one-pixel (an eighth of a texel) shift, and the DsDy and DtDy words
+/// are not checked: angrylion-rdp-plus uses them only for subscanline
+/// corrections.
 fn assert_textured_triangle(triangle: &Triangle, st: &Shade) {
     let mut texels = Vec::new();
     for t in 0..TEXTURE_SIZE {
@@ -581,12 +584,13 @@ fn assert_textured_triangle(triangle: &Triangle, st: &Shade) {
     let setup = [
         set_texture_image(FORMAT_RGBA, SIZE_16, TEXTURE_SIZE, TEX),
         set_tile(FORMAT_RGBA, SIZE_16, line, 0, 0),
-        load_tile(0, 0, 0, px(TEXTURE_SIZE - 1), px(TEXTURE_SIZE - 1)),
         sync_load(),
+        load_tile(0, 0, 0, px(TEXTURE_SIZE - 1), px(TEXTURE_SIZE - 1)),
+        sync_pipe(),
         combine_d(1),
         // RGB texture filtering in both cycles (libdragon `SOM_TF0_RGB` bit 43
-        // and `SOM_TF1_RGB` bit 42), not YUV conversion; point sampling and
-        // perspective correction stay off (bits 44 and 51 clear).
+        // and `SOM_TF1_RGB` bit 42), not YUV conversion; point sampling (bit
+        // 45 clear), no mid-texel (bit 44) and no perspective (bit 51).
         [one_cycle(0)[0] | 3 << 10, 0],
     ];
     let mut sampled = 0;
