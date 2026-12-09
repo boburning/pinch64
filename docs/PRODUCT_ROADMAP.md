@@ -6,6 +6,23 @@ own active work, status and acceptance. [Architecture](ARCHITECTURE.md) owns
 boundaries, [testing](TESTING.md) owns evidence, and [ecosystem research](ECOSYSTEM.md)
 records the upstream comparisons. This roadmap makes no compatibility or release claim.
 
+## Frontend direction — December 9, 2026
+
+The revised D13 selects **Qt Quick/QML with shared Rust application/session
+services and a narrow native presentation boundary**. It supersedes the planned
+egui product UI and separate Kotlin product-shell assumption. Existing SDL3 and
+Kotlin diagnostics remain real implemented paths; the Qt product is planned.
+The [frontend plan](FRONTEND.md) records the comparison, ownership and criteria
+for reconsidering Slint or another alternative.
+
+Start M4-09 with a small real-renderer/session integration and early packaged
+launch before broad desktop UI work, then complete the normal player journey.
+Prepare the preferred shared Android QML path early under M4-05 and D23's host
+scope; missing AVD/device evidence does not gate qualified PC delivery. M5-05
+owns release packaging and recovery. Reuse the existing agent/session contracts
+and keep optional library, achievements and expanded UI scope in their current
+M6 packages. See [frontend qualification](TESTING.md#frontend-integration-qualification).
+
 ## December 2026 baseline
 
 Implementation was audited on [`7a20757`](https://github.com/boburning/pinch64/tree/7a20757f34ad2c96cac0a74524d89678bd71af70).
@@ -22,7 +39,7 @@ govern PC progression.
 | Acceleration and research | No production Cranelift path, persistent native cache, or static preparation. [#2](https://github.com/boburning/pinch64/issues/2) tracks guarded native execution and dependency acceptance. D18 selected paraLLEl-RSP as a comparator for M2. [#372](https://github.com/boburning/pinch64/pull/372) already integrated decompilation-assisted diagnosis and staged use of reusable code knowledge under D21. |
 | Renderer and host | paraLLEl-RDP/Vulkan-backed headless and desktop work exists within test coverage. Libretro has an interim core-owned Vulkan device with a software video callback and frontend-owned save memory. Negotiated Vulkan, renderer-capable checkpoints, device timing and actual product pacing remain owned by M2–M4. |
 | Persistence and input | Desktop can pass exact-size ordinary saves and one Pak by file. Libretro exposes a combined save-memory envelope. Desktop field scripts and M1 portable diagnostics exist. The current cartridge replay diagnostic can write to the supplied save paths. The renderer-backed cartridge snapshot, general save management, four-port product workflows, and product replay do not follow from those diagnostics. |
-| Frontends | The repository contains the SDL3 desktop diagnostic and the Android M1 diagnostic shell. D13 selects egui as an initial/developer UI and Kotlin for Android. M4-09 owns the product journey. The audit found no separate visual prototype in the repository or linked PRs, so visual fidelity and accessibility of a separate prototype remain unverified. |
+| Frontends | The audited repository contains the SDL3 desktop diagnostic and the Android M1 diagnostic shell. The then-current egui/Kotlin product choices are superseded by the December 9 D13 update above; neither egui nor the Qt product frontend was implemented at this audit. M4-09 owns the product journey. The audit found no separate visual prototype in the repository or linked PRs, so visual fidelity and accessibility of a separate prototype remain unverified. |
 | Concurrent delivery | Multiplayer [#415](https://github.com/boburning/pinch64/pull/415) and hardware/peripherals [#417](https://github.com/boburning/pinch64/pull/417) landed D24/D25 and own M6-03 through M6-17. They share machine restore, ports, timing, evidence and save ownership with this work. Player experience [#366](https://github.com/boburning/pinch64/pull/366), compatibility [#39](https://github.com/boburning/pinch64/issues/39), and recompilation [#2](https://github.com/boburning/pinch64/issues/2) retain their existing implementation owners. |
 
 The subsequent [automatic hardware audit](HARDWARE_RESEARCH.md#pinch64-audit)
@@ -54,6 +71,15 @@ display settings, compiler artifacts, a debug protocol or remote metadata part
 of canonical guest state. Apply file and execution trust boundaries when their
 owning paths are introduced. Existing M2/M3 and M4 packages can advance
 independently wherever their consumed contracts already hold.
+
+**Agent control and testing.** [M2-07](https://github.com/boburning/pinch64/issues/454)
+adds local production-session control, observable completion and reproducible
+failures from runnable slices. The [delivery map](AGENT_TESTING.md) assigns
+virtual-controller extensions, isolated save/relaunch, semantic frontend actions,
+actual output and platform evidence to existing M4/M5 owners. Reuse current
+diagnostics and toolkit facilities. Qualify the packaged path separately; basic
+agent operation does not depend on optional movie/debugger products or a toolkit
+change.
 
 **Initial beta.** Use the existing M4/M5 owners for direct open, understandable
 recovery, controller and keyboard basics, dependable native presentation and
@@ -135,5 +161,5 @@ declared PC desktop/libretro path and the existing milestone scope.
 | Defer | HDR, VRR certification, encoder/streaming suite, interpolation and game-specific widescreen/FPS | Native cadence, pacing, display/driver recovery and capture stage come first. Prefer existing capture tools. Adopt optional enhancements only with a scoped visual, latency and guest-behavior result. |
 | Defer | Universal movies, cross-version deterministic guarantees, arbitrary remote scripting, TAS editor and hardware playback | Confirm deterministic observation and restore, establish a small movie scope and validate input-poll correspondence on actual hardware. Revisit after verified community use and agreed integrity rules. |
 | Defer | Standalone RetroAchievements, managed online services, all package channels or platforms | Qualify supported libretro paths first for achievements. Respect the multiplayer decision for online delivery. Use official package channels only with a qualified build, support owner and sustainable obligations. |
-| Defer | Toolkit rewrite or additional UI shell | The first usable slice supplies the evidence. Compare a concrete failing focus, assistive or input journey on the selected host before changing D13. |
+| Defer | Additional complete product frontends or replacement of the revised D13 choice | Implement the scoped Qt integration first. Reconsider Slint or a platform-specific alternative only against a concrete rendering, lifecycle, access or sustainable-build limitation and representative evidence. Do not maintain parallel product shells. [Decision checkpoint](FRONTEND.md#decision-checkpoint). |
 | Unsupported | Per-title default fidelity workarounds, automatic native code imports or external executable plugins | Diagnose hardware behavior and use qualified fallback. Local D21 compilation can use verified descriptive hints within the existing pipeline. Behavior-changing enhancements require a separate decision and reproducible scope. |

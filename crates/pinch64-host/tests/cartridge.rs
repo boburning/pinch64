@@ -999,6 +999,21 @@ mod rendered {
                 .read_hidden_rdram_for_rdp(TEX, &mut hidden)
         );
         assert_eq!(hidden, [0, 0]);
+        // The machine records the renderer's TMEM and the register state, so
+        // a renderer created after a restore can start from them.
+        let state = session.machine().rdp_state().unwrap();
+        assert_eq!(state.tmem[..4], [0x07, 0xc0, 0x07, 0xc0], "the second load");
+        assert_eq!(
+            state.commands,
+            [
+                [0x2d00_0000, 0x009f_c3c0],
+                [0x2f20_0000, 0],
+                [0x3d10_0001, TEX],
+                [0x3f10_027f, FB],
+                [0x3510_0200, 0],
+                [0x3200_0000, 0x0000_4000],
+            ]
+        );
     }
 
     /// Boot a guest that submits `list` once, then idles.

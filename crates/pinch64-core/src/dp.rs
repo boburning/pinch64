@@ -208,6 +208,121 @@ impl std::error::Error for RdpCompletionError {}
 /// One framed RDP command: two words per 64-bit command doubleword, high word first.
 pub type RdpCommand = Box<[u32]>;
 
+/// Bytes of RDP texture memory (TMEM).
+pub const RDP_TMEM_BYTES: usize = 4096;
+
+/// What a host returns when it finishes a pending submission, for
+/// [`Machine::finish_rdp_submission`](crate::Machine::finish_rdp_submission).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RdpCompletion<'a> {
+    /// RDRAM data writes, applied in order.
+    pub writes: &'a [RdpWrite<'a>],
+    /// Hidden RDRAM writes, applied in order after the data writes.
+    pub hidden: &'a [RdpHiddenWrite<'a>],
+    /// TMEM after every submitted command, in hardware byte order: byte `b` is
+    /// TMEM byte address `b`, as `pinch64_rdp::Rdp::tmem` returns it. `None`
+    /// leaves the machine's TMEM record unchanged.
+    pub tmem: Option<&'a [u8; RDP_TMEM_BYTES]>,
+}
+
+/// RDP state recorded by the machine, from [`Machine::rdp_state`](crate::Machine::rdp_state).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RdpStateRecord<'a> {
+    /// The latest of each state command framed since power-on, one doubleword
+    /// each, high word first. Replaying them in order into a fresh renderer
+    /// recreates the register state: the keys, convert, scissor, primitive
+    /// depth, other modes, colors, combiner and images, then Set Tile for each
+    /// tile, then each tile's size. The last load into a tile appears as a Set
+    /// Tile Size with the load's coordinates. Commands never framed are absent.
+    pub commands: Vec<[u32; 2]>,
+    /// TMEM as the host last returned it, zero at power-on.
+    pub tmem: &'a [u8; RDP_TMEM_BYTES],
+}
+
+/// Opcodes whose latest value is the RDP register state they set, in replay
+/// order: the keys, convert, scissor, primitive depth, other modes, the fill,
+/// fog, blend, primitive and environment colors, the combiner, and the
+/// texture, Z and color images (Commands rev. 5947).
+const STATE_OPCODES: [u32; 15] = [
+    0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
+];
+const SET_TILE: u32 = 0x35;
+const SET_TILE_SIZE: u32 = 0x32;
+const STATE_SLOTS: usize = STATE_OPCODES.len() + 16;
+const _: () = assert!(STATE_SLOTS <= 32, "RdpState::framed has one bit per slot");
+
+/// RDP state that a fresh renderer lacks: the latest value of every state
+/// command the DPC framed, and TMEM as the host last returned it.
+///
+/// Load Tile, Load Block and Load TLUT also set their tile's size, with the
+/// fields of Set Tile Size: angrylion-rdp-plus `rdp_load_tile`, `rdp_load_block`
+/// and `rdp_load_tlut` store them unconditionally, and Load Block's `dxt` takes
+/// the place of `th`. paraLLEl-RDP skips that when a load does nothing
+/// (`Renderer::load_tile` returns early for an empty or invalid load and for
+/// one over 2 KiB in a line); the record follows angrylion.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct RdpState {
+    /// One command doubleword per slot: [`STATE_OPCODES`], then Set Tile for
+    /// tiles 0–7, then tile size for tiles 0–7.
+    words: [u64; STATE_SLOTS],
+    /// Bit `n` set when slot `n` was framed since power-on.
+    framed: u32,
+    tmem: Box<[u8; RDP_TMEM_BYTES]>,
+}
+
+impl Default for RdpState {
+    fn default() -> Self {
+        Self {
+            words: [0; STATE_SLOTS],
+            framed: 0,
+            // paraLLEl-RDP's `Renderer::init_buffers` clears TMEM to zero.
+            tmem: Box::new([0; RDP_TMEM_BYTES]),
+        }
+    }
+}
+
+impl RdpState {
+    fn record(&mut self, command: &[u32]) {
+        let (high, low) = (command[0], command[1]);
+        let opcode = high >> 24 & 0x3f;
+        let tile = (low >> 24 & 7) as usize;
+        let (slot, high) = match opcode {
+            SET_TILE => (STATE_OPCODES.len() + tile, high),
+            SET_TILE_SIZE | 0x30 | 0x33 | 0x34 => (
+                STATE_OPCODES.len() + 8 + tile,
+                high & !(0x3f << 24) | SET_TILE_SIZE << 24,
+            ),
+            _ => match STATE_OPCODES.iter().position(|&state| state == opcode) {
+                Some(slot) => (slot, high),
+                None => return,
+            },
+        };
+        self.words[slot] = u64::from(high) << 32 | u64::from(low);
+        self.framed |= 1 << slot;
+    }
+
+    fn is_power_on(&self) -> bool {
+        self.framed == 0 && self.tmem.iter().all(|&byte| byte == 0)
+    }
+
+    fn hash(&self, hash: &mut sha2::Sha256) {
+        use sha2::Digest;
+        if self.framed != 0 {
+            hash.update(b"RDPS\0");
+            hash.update(self.framed.to_be_bytes());
+            for (slot, word) in self.words.iter().enumerate() {
+                if self.framed & 1 << slot != 0 {
+                    hash.update(word.to_be_bytes());
+                }
+            }
+        }
+        if self.tmem.iter().any(|&byte| byte != 0) {
+            hash.update(b"TMEM\0");
+            hash.update(&self.tmem[..]);
+        }
+    }
+}
+
 /// Commands the guest submitted since the previous drain, in submission order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RdpCapture {
@@ -263,6 +378,7 @@ pub(crate) struct Dpc {
     captured_doublewords: usize,
     output: RdpOutput,
     stage: OutputStage,
+    state: RdpState,
 }
 
 /// Progress of a host-rendered submission's RDRAM effects.
@@ -478,6 +594,7 @@ impl Dpc {
             return;
         }
         let command = std::mem::take(&mut self.partial).into_boxed_slice();
+        self.state.record(&command);
         if opcode == SYNC_FULL {
             self.pipe_busy = false;
             self.interrupt = true;
@@ -538,6 +655,7 @@ impl Dpc {
             && self.partial.is_empty()
             && self.stage == OutputStage::Idle
             && counters == [0; 3]
+            && self.state.is_power_on()
         {
             return;
         }
@@ -575,6 +693,7 @@ impl Dpc {
                 hash.update(count.to_be_bytes());
             }
         }
+        self.state.hash(hash);
     }
 }
 
@@ -702,12 +821,37 @@ impl crate::Machine {
     }
 
     /// [`Machine::complete_rdp`] that also applies the submission's hidden RDRAM
-    /// writes, after the data writes. Nothing is applied on error.
+    /// writes, after the data writes. Nothing is applied on error. The TMEM
+    /// record stays unchanged: use [`Machine::finish_rdp_submission`] to return it.
     pub fn complete_rdp_with_hidden(
         &mut self,
         writes: &[RdpWrite<'_>],
         hidden: &[RdpHiddenWrite<'_>],
     ) -> Result<(), RdpCompletionError> {
+        self.finish_rdp_submission(RdpCompletion {
+            writes,
+            hidden,
+            tmem: None,
+        })
+    }
+
+    /// Applies a pending submission's RDRAM data and hidden writes and records
+    /// the TMEM it left, then lets the guest continue as
+    /// [`Machine::complete_rdp`] does. Nothing is applied on error.
+    ///
+    /// TMEM is guest state the machine cannot compute: only loads change it,
+    /// and every load reads RDRAM, so each change reaches the machine through
+    /// a completion. Snapshots and the digest include the record, and
+    /// [`Machine::rdp_state`] returns it for a renderer created after a restore.
+    pub fn finish_rdp_submission(
+        &mut self,
+        completion: RdpCompletion<'_>,
+    ) -> Result<(), RdpCompletionError> {
+        let RdpCompletion {
+            writes,
+            hidden,
+            tmem,
+        } = completion;
         if !self.rdp_output_pending() {
             return Err(RdpCompletionError::NotPending);
         }
@@ -753,11 +897,39 @@ impl crate::Machine {
             }
         }
         let dp = self.dp.as_mut().expect("pending");
+        if let Some(tmem) = tmem {
+            dp.state.tmem.copy_from_slice(tmem);
+        }
         dp.stage = match dp.stage {
             OutputStage::Pending { tail_owed: true } => OutputStage::Applied,
             _ => OutputStage::Idle,
         };
         Ok(())
+    }
+
+    /// RDP state a renderer created now would lack. `None` for a profile
+    /// without the RDP command interface, and while a submission awaits the
+    /// host: the record then already holds that submission's state commands
+    /// but TMEM from before it, so a renderer rebuilt from it would draw the
+    /// submission's earlier commands with later state. Between submissions,
+    /// for a host that drains and renders the capture at each completion, the
+    /// complete undrained capture holds no loads or draws that read RDRAM, so
+    /// replaying it after the record changes nothing. Reading has no guest effect.
+    pub fn rdp_state(&self) -> Option<RdpStateRecord<'_>> {
+        if self.rdp_output_pending() {
+            return None;
+        }
+        let state = &self.dp.as_ref()?.state;
+        Some(RdpStateRecord {
+            commands: (0..STATE_SLOTS)
+                .filter(|slot| state.framed & 1 << slot != 0)
+                .map(|slot| {
+                    let word = state.words[slot];
+                    [(word >> 32) as u32, word as u32]
+                })
+                .collect(),
+            tmem: &state.tmem,
+        })
     }
 
     /// The RSP and the DPC it reaches through COP0 $c8–$c15, if the profile has an RSP.
@@ -828,7 +1000,49 @@ pub(crate) fn fetch_doubleword(
 
 #[cfg(test)]
 mod tests {
-    use super::{GuestTime, counter_elapsed, rcp_counter_clock};
+    use super::{Dpc, GuestTime, counter_elapsed, rcp_counter_clock};
+
+    fn digest(dpc: &Dpc) -> Vec<u8> {
+        use sha2::Digest;
+        let mut hash = sha2::Sha256::new();
+        dpc.hash_state(&mut hash);
+        hash.finalize().to_vec()
+    }
+
+    /// Each recorded register and TMEM byte alone changes the DPC's digest;
+    /// framing a command that sets no state changes nothing.
+    #[test]
+    fn the_rdp_state_record_alone_changes_the_digest() {
+        let reset = digest(&Dpc::default());
+        let with = |command: [u32; 2]| {
+            let mut dpc = Dpc::default();
+            dpc.state.record(&command);
+            dpc
+        };
+        assert_eq!(digest(&with([0x2700_0000, 0])), reset, "Sync Pipe");
+        let combine = digest(&with([0x3c00_0000, 1]));
+        assert_ne!(combine, reset);
+        assert_ne!(digest(&with([0x3c00_0000, 2])), combine);
+        // Set Tile Size and Load Tile with the same fields set the same state.
+        assert_eq!(
+            digest(&with([0x3200_0004, 0x0300_0008])),
+            digest(&with([0x3400_0004, 0x0300_0008]))
+        );
+        assert_ne!(
+            digest(&with([0x3200_0004, 0x0300_0008])),
+            digest(&with([0x3200_0004, 0x0400_0008])),
+            "tiles are separate"
+        );
+        let mut base = Dpc::default();
+        base.state.tmem[2048] = 1;
+        let base_digest = digest(&base);
+        assert_ne!(base_digest, reset);
+        for address in 0..super::RDP_TMEM_BYTES {
+            let mut dpc = base.clone();
+            dpc.state.tmem[address] ^= 2;
+            assert_ne!(digest(&dpc), base_digest, "TMEM byte {address}");
+        }
+    }
 
     #[test]
     fn counter_wrap_retains_the_cpu_to_rcp_phase() {
