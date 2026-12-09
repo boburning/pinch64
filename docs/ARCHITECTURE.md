@@ -2116,10 +2116,19 @@ displacement outside the signed wire byte takes a precise unsupported
 exit before executing the frame. A nonzero origin adds `JORI`, a zero
 byte, and the signed X and Y bytes after the Controller Pak fields in
 the cartridge fingerprint. `Machine::set_extra_controller` connects,
-updates or removes a standard controller with no pak in ports 2–4
-(channels 1–3) at finished tick boundaries. Each one answers Info, Poll,
-Reset/Info and pak commands as port 1 does without a pak, with its own
-held input, origin and address-error status. The axis check covers every
+updates or removes a standard controller in ports 2–4 (channels 1–3) at
+finished tick boundaries. Each one answers Info, Poll, Reset/Info and pak
+commands as port 1 does, with its own held input, origin, address-error
+status and Pak slot. `Machine::set_extra_pak` inserts, replaces or removes
+an `Accessory` (a Controller Pak or a Rumble Pak, modelled as port 1's) in
+a port's slot at the same boundaries. An inserted accessory reports its
+insertion on the next status request. The slot keeps its accessory while
+the port is empty, as a Pak stays in an unplugged controller, and it
+answers only through a connected controller. `extra_controller_pak` and
+`extra_rumble_motor` observe it. Each filled slot appends `JPAK`, a zero
+byte, its API index and the accessory's port-1 encoding (the insertion
+latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
+`JCFR`. The axis check covers every
 polled port before any channel runs, and a poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
 zero origin, as port 1 does at power-on; hardware latches the stick
@@ -2164,7 +2173,8 @@ above the single SRAM bank reads as zero and ignores writes with the ordinary
 CRC. Identify reports a bad address CRC in the previous controller command
 using status bit 2. A skipped PIF handshake leaves that status alone.
 Writes update the Pak at RD64B issue. `cartridge_controller_pak` exposes
-committed bytes for a subsequent launch. Formatting, hotplug, accessories
+committed bytes for a subsequent launch. Ports 2–4 have their own slots,
+described with the controller ports above. Formatting, hotplug, accessories
 other than the Rumble Pak below, and adapter persistence are outside this
 profile.
 
@@ -2454,7 +2464,9 @@ controller state on port 1, leaves ports 2–4 empty, and runs to the next field
 `Machine::run_to_field` and at most `CARTRIDGE_FIELD_BUDGET` (2,000,000)
 retirements, longer than any standard field, so a blank VI ends the request with
 `NoField`. `run_field_with_controllers` also holds an optional controller state
-on each of ports 2–4. Exceptions the guest's own handlers take (interrupts, TLB, address,
+on each of ports 2–4. `set_extra_accessory` sets their Pak slots between
+requests, and a reset keeps every port's accessory, a Rumble Pak's motor
+stopped. Exceptions the guest's own handlers take (interrupts, TLB, address,
 software and coprocessor exceptions) continue inside the request. The core
 charges no time for exception entry, so the session charges each machine stop at
 least one retirement against the request, and consecutive deliveries that retire

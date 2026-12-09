@@ -9,8 +9,8 @@
 //! and an empty port sets the No Device flag (bit 7) of its RX length.
 
 use pinch64_core::{
-    Access, CartridgeImage, ControllerState, ExecutionExit, GuestTime, Machine, PhysicalAddress,
-    RunReport, RunRequest, VirtualAddress,
+    Access, Accessory, CONTROLLER_PAK_BYTES, CartridgeImage, ControllerState, ExecutionExit,
+    GuestTime, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
@@ -657,4 +657,147 @@ fn connecting_after_a_configure_commits_refuses_the_next_read() {
     assert!(machine.set_extra_controller(1, Some(ControllerState::default())));
     run(&mut machine, READ_ISSUE - 8);
     assert_read_refused(&mut machine);
+}
+
+/// One packet on port `port` (0 for port 1): the channels before it are
+/// skipped with zero bytes, as libdragon addresses a single port.
+fn on_port(port: usize, packet: &[u8], reply_bytes: usize) -> ([u8; 64], usize) {
+    let mut frame = [0; 64];
+    let at = port + packet.len();
+    frame[port..at].copy_from_slice(packet);
+    frame[at..at + reply_bytes].fill(0xff);
+    frame[at + reply_bytes] = 0xfe;
+    frame[63] = 1;
+    (frame, at)
+}
+
+/// Run one packet on `port` and return its RX length byte and reply.
+fn port_exchange(
+    machine: &mut Machine,
+    port: usize,
+    packet: &[u8],
+    reply_bytes: usize,
+) -> (u8, Vec<u8>) {
+    let (frame, at) = on_port(port, packet, reply_bytes);
+    let reply = transfer(machine, frame);
+    (reply[port + 1], reply[at..at + reply_bytes].to_vec())
+}
+
+/// A 35-byte accessory write of 32 equal bytes to a checksummed address.
+fn fill_write(address: u16, fill: u8) -> [u8; 37] {
+    let mut packet = [fill; 37];
+    packet[..3].copy_from_slice(&[35, 1, 3]);
+    packet[3..5].copy_from_slice(&address.to_be_bytes());
+    packet
+}
+
+// libdragon `joybus_accessory_calculate_addr_checksum` and
+// `joybus_accessory_calculate_data_crc` (src/joybus/joybus_accessory.c,
+// public domain): 0x0200 is 0x0219 and 0xc000 is 0xc01b. Its CRC8
+// (polynomial 0x85, MSB first, eight zero bits appended), run separately,
+// gives 0xd1 for 32 bytes of 0x5a; it also reproduces the pinned 0xeb for
+// 32 bytes of 0x01 and 0x33 for the bytes 0 through 31.
+const BLOCK: u16 = 0x0219;
+const MOTOR: u16 = 0xc01b;
+
+#[test]
+fn ports_2_to_4_carry_their_own_paks() {
+    let mut machine = machine(12);
+    let held = ControllerState::default();
+    for port in 1..=3 {
+        assert!(machine.set_extra_controller(port, Some(held)));
+    }
+    let data: [u8; 32] = std::array::from_fn(|i| i as u8);
+    let mut contents = Box::new([0; CONTROLLER_PAK_BYTES]);
+    contents[0x200..0x220].copy_from_slice(&data);
+    assert!(machine.set_extra_pak(1, Some(Accessory::ControllerPak(contents))));
+    assert!(machine.set_extra_pak(3, Some(Accessory::RumblePak)));
+    assert_eq!(machine.extra_rumble_motor(3), Some(false));
+    assert_eq!(machine.extra_rumble_motor(1), None);
+    assert_eq!(machine.extra_controller_pak(2), None);
+    assert_eq!(machine.cartridge_controller_pak(), None);
+
+    // Status: pak inserted and newly inserted (CONT_CARD_ON | CONT_CARD_PULL)
+    // once, then only inserted; no pak reports 2 (CONT_CARD_PULL alone).
+    let reply = transfer(&mut machine, every_port(&IDENTIFY, 3));
+    for (port, status) in [2, 3, 2, 3].into_iter().enumerate() {
+        let at = rx(port, 3, 3);
+        assert_eq!(&reply[at..at + 3], &[5, 0, status], "port {}", port + 1);
+    }
+    let reply = transfer(&mut machine, every_port(&IDENTIFY, 3));
+    for (port, status) in [2, 1, 2, 1].into_iter().enumerate() {
+        let at = rx(port, 3, 3);
+        assert_eq!(&reply[at..at + 3], &[5, 0, status], "port {}", port + 1);
+    }
+
+    // Port 2 reads and writes its Controller Pak.
+    let read = [3, 33, 2, 0x02, 0x19];
+    let (flags, reply) = port_exchange(&mut machine, 1, &read, 33);
+    assert_eq!(flags, 33);
+    assert_eq!(reply[..32], data);
+    assert_eq!(reply[32], 0x33);
+    assert_eq!(
+        port_exchange(&mut machine, 1, &fill_write(BLOCK, 0x5a), 1).1,
+        [0xd1]
+    );
+    assert_eq!(
+        machine.extra_controller_pak(1).unwrap()[0x200..0x220],
+        [0x5a; 32]
+    );
+    // Port 3 has no pak: zero data and the complemented CRC.
+    let (_, reply) = port_exchange(&mut machine, 2, &read, 33);
+    assert_eq!(reply, [[0; 32].as_slice(), &[0xff]].concat());
+    // Port 4's Rumble Pak runs its motor; port 1 has no accessory.
+    assert_eq!(
+        port_exchange(&mut machine, 3, &fill_write(MOTOR, 1), 1).1,
+        [0xeb]
+    );
+    assert_eq!(machine.extra_rumble_motor(3), Some(true));
+    assert_eq!(machine.cartridge_rumble_motor(), None);
+
+    // A restore brings back every slot.
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    assert_eq!(replay.state_digest(), machine.state_digest());
+    assert_eq!(replay.extra_rumble_motor(3), Some(true));
+    assert_eq!(
+        replay.extra_controller_pak(1).unwrap()[0x200..0x220],
+        [0x5a; 32]
+    );
+
+    // An unplugged controller keeps its Pak; the port answers no device
+    // meanwhile, and the Pak answers again once the controller is back.
+    assert!(machine.set_extra_controller(1, None));
+    assert_eq!(port_exchange(&mut machine, 1, &read, 33).0, 0x80 | 33);
+    assert!(machine.extra_controller_pak(1).is_some());
+    assert!(machine.set_extra_controller(1, Some(held)));
+    let (_, reply) = port_exchange(&mut machine, 1, &read, 33);
+    assert_eq!(reply[..32], [0x5a; 32]);
+
+    // Removing the Pak empties the slot.
+    assert!(machine.set_extra_pak(1, None));
+    assert_eq!(machine.extra_controller_pak(1), None);
+    let (_, reply) = port_exchange(&mut machine, 1, &read, 33);
+    assert_eq!(reply[32], 0xff);
+    assert_eq!(machine.last_controller_sample(), None);
+}
+
+#[test]
+fn extra_paks_change_the_digest_and_refuse_other_ports() {
+    let mut machine = machine(1);
+    let empty = machine.state_digest();
+    assert!(!machine.set_extra_pak(0, Some(Accessory::RumblePak)));
+    assert!(!machine.set_extra_pak(4, Some(Accessory::RumblePak)));
+    assert_eq!(machine.state_digest(), empty);
+    assert!(machine.set_extra_pak(2, Some(Accessory::RumblePak)));
+    let rumble = machine.state_digest();
+    assert_ne!(rumble, empty);
+    let blank = Box::new([0; CONTROLLER_PAK_BYTES]);
+    assert!(machine.set_extra_pak(2, Some(Accessory::ControllerPak(blank))));
+    assert_ne!(machine.state_digest(), rumble);
+    assert!(machine.set_extra_pak(2, None));
+    assert_eq!(machine.state_digest(), empty);
+    // A direct-load diagnostic has no Pak slots.
+    let mut diagnostic = Machine::new(VirtualAddress(0));
+    assert!(!diagnostic.set_extra_pak(1, Some(Accessory::RumblePak)));
 }

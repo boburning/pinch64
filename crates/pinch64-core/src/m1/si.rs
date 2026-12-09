@@ -38,7 +38,16 @@ enum Joybus {
     Cartridge(Box<CartridgeJoybus>),
 }
 
-/// A standard controller without a pak in port 2, 3 or 4.
+/// An accessory for the Pak slot of the controller in port 2, 3 or 4.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Accessory {
+    /// A Controller Pak with these committed contents.
+    ControllerPak(Box<[u8; CONTROLLER_PAK_BYTES]>),
+    /// A Rumble Pak, its motor stopped.
+    RumblePak,
+}
+
+/// A standard controller in port 2, 3 or 4.
 #[derive(Clone, Copy, Default)]
 struct Controller {
     input: ControllerState,
@@ -54,6 +63,9 @@ struct CartridgeJoybus {
     controller_origin: [i8; 2],
     // Ports 2–4. Port 1 always has a controller.
     controllers: [Option<Controller>; joybus::PORTS - 1],
+    // The Pak slots of ports 2–4. A slot keeps its accessory while its port
+    // is empty, as a Pak stays in an unplugged controller.
+    paks: [Option<ControllerPak>; joybus::PORTS - 1],
     // The last configure no longer parsed when it committed.
     configure_refused: bool,
     written_words: u16,
@@ -230,6 +242,44 @@ impl Si {
         true
     }
 
+    /// Insert, replace or remove the accessory in port 2, 3 or 4 (`port`
+    /// 1–3). An inserted accessory reports its insertion on the next status
+    /// request its controller answers.
+    pub(crate) fn set_extra_pak(&mut self, port: usize, accessory: Option<Accessory>) -> bool {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            return false;
+        };
+        let Some(slot) = port
+            .checked_sub(1)
+            .and_then(|index| cartridge.paks.get_mut(index))
+        else {
+            return false;
+        };
+        *slot = accessory.map(|accessory| match accessory {
+            Accessory::ControllerPak(contents) => ControllerPak::new(contents),
+            Accessory::RumblePak => ControllerPak::rumble(),
+        });
+        true
+    }
+
+    fn extra_pak(&self, port: usize) -> Option<&ControllerPak> {
+        let Joybus::Cartridge(cartridge) = &self.joybus else {
+            return None;
+        };
+        cartridge.paks.get(port.checked_sub(1)?)?.as_ref()
+    }
+
+    pub(crate) fn extra_rumble_motor(&self, port: usize) -> Option<bool> {
+        self.extra_pak(port)?.motor()
+    }
+
+    pub(crate) fn extra_controller_pak_contents(
+        &self,
+        port: usize,
+    ) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        self.extra_pak(port)?.contents()
+    }
+
     pub(crate) fn rumble_motor(&self) -> Option<bool> {
         match &self.joybus {
             Joybus::Cartridge(cartridge) => cartridge.controller_pak.as_ref()?.motor(),
@@ -320,6 +370,14 @@ impl Si {
         }
         if cartridge.configure_refused {
             output.extend(b"JCFR\0");
+        }
+        for (port, pak) in cartridge.paks.iter().enumerate() {
+            let Some(pak) = pak else {
+                continue;
+            };
+            output.extend(b"JPAK\0");
+            output.push(port as u8 + 1);
+            pak.encode(output);
         }
     }
 
@@ -644,7 +702,7 @@ impl Si {
                         input: controller.input,
                         origin: &mut controller.origin,
                         address_error: &mut controller.address_error,
-                        pak: None,
+                        pak: cartridge.paks[channel - 1].as_mut(),
                     };
                     if port.exchange(packet, &replies[channel]) {
                         self.sampled_at = Some(time);

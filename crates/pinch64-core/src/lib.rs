@@ -50,7 +50,8 @@ pub use execution::{
 };
 pub use is_viewer::{IsViewerAttachError, IsViewerOutput};
 pub use m1::{
-    AudioBatch, CONTROLLER_PAK_BYTES, ControllerState, SnapshotError, VideoError, VideoFrame,
+    Accessory, AudioBatch, CONTROLLER_PAK_BYTES, ControllerState, SnapshotError, VideoError,
+    VideoFrame,
 };
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 
