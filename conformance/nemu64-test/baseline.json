@@ -21,7 +21,7 @@
   "json",
   "--render"
  ],
- "summary": "Finished in 3.38s. Base: Failed 0 of 4631 tests (100% success rate)",
+ "summary": "Finished in 3.38s. Base: Failed 0 of 4632 tests (100% success rate)",
  "tests": [
   {
    "name": "StartupTest",
@@ -4108,8 +4108,7 @@
   },
   {
    "name": "Loads from 64 bit address (0x90xxxxxx_xxxxxxxx) (limits)",
-   "status": "blocked",
-   "stop": "unsupported_address: Load at 0x900000007FFFFFF8 (PC 0xFFFFFFFF8010F3A4)"
+   "status": "pass"
   },
   {
    "name": "TLB: Use TLB for reading (64 bit addressing mode)",

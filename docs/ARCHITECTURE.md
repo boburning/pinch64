@@ -1074,8 +1074,14 @@ The same idle PIO read rule applies when both halfwords of a CPU data
 access are beyond the mounted ROM image in Domain 1, outside the
 IS-Viewer window. This models the image's decoded bytes and unpopulated
 space. Physical cartridge mirroring remains unqualified. The upper
-PI aperture `0x1fd00000–0x1fffffff` also uses the same data-port open
-bus. A CPU store there drives the PI write latch and then expires without
+PI aperture `0x1fd00000–0x7fffffff` also uses the same data-port open
+bus. XKPHYS or a TLB mapping can reach the part above `0x1fffffff`.
+An uncached word LL in this aperture uses the PI word read, then records
+the translated physical address in LLAddr (`physical >> 4`) and sets LLBit.
+See the [pinned XKPHYS limit probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb64/mod.rs#L379-L437)
+and [pinned ares LL](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L526-L534).
+Physical addresses from `0x80000000` onward are outside the modeled PI bus.
+A CPU store in the PI aperture drives the PI write latch and expires without
 a device effect, or a covered PIO read consumes the latch first. This
 lets guest software probe for absent flashcarts. PIF addresses, ROM
 fetch, partial ROM words and DMA coverage use their existing rules.

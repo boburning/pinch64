@@ -1981,9 +1981,18 @@ impl Machine {
                 let access = Access::Load;
                 let mapped = self.linked_address(address, width, access)?;
                 let ll_addr = mapped.physical.0 >> 4;
-                let mut bytes = [0; 8];
-                self.read_ram_bytes(address, mapped, &mut bytes[8 - width..])?;
-                let value = u64::from_be_bytes(bytes);
+                let value = if width == 4
+                    && !mapped.cached
+                    && self.pi.is_some()
+                    && Pi::upper_cartridge_pio_word(mapped.physical)
+                {
+                    u64::from(self.read_uncached_word(address, mapped.physical, access)?)
+                } else {
+                    self.check_linked_ram(address, &mapped, width, access)?;
+                    let mut bytes = [0; 8];
+                    self.read_ram_bytes(address, mapped, &mut bytes[8 - width..])?;
+                    u64::from_be_bytes(bytes)
+                };
                 let value = if width == 4 {
                     sign_extend_word(value as u32)
                 } else {
@@ -2001,6 +2010,7 @@ impl Machine {
                 let target = self.cpu.gpr[register];
                 let access = Access::Store;
                 let mapped = self.linked_address(address, width, access)?;
+                self.check_linked_ram(address, &mapped, width, access)?;
                 let linked = self
                     .cop0
                     .as_ref()
@@ -2028,7 +2038,16 @@ impl Machine {
         if access == Access::Load || self.cop0.as_ref().is_some_and(|cop0| cop0.ll_bit) {
             self.check_data_watch(address, mapped.physical, access)?;
         }
-        let mapped = self.memory_lane(address, mapped, width, access)?;
+        self.memory_lane(address, mapped, width, access)
+    }
+
+    fn check_linked_ram(
+        &self,
+        address: VirtualAddress,
+        mapped: &TranslatedAddress,
+        width: usize,
+        access: Access,
+    ) -> Result<(), ExecutionExit> {
         let layout = self.rdram_map();
         let supported = if mapped.cached {
             layout.contains_cached_address(mapped.physical, width)
@@ -2040,7 +2059,7 @@ impl Machine {
         if !supported {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
-        Ok(mapped)
+        Ok(())
     }
 
     fn cached_data_line(
