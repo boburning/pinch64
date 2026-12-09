@@ -152,6 +152,158 @@ without a physical pad, [`tools/virtual-gamepad`](../../tools/virtual-gamepad/RE
 creates an OS-level pad through Linux uinput, plays every mapped input into
 this binary and records SDL's force-feedback requests.
 
+## Agent control
+
+`--cartridge --control FILE` lets an agent or a test play the session with
+virtual gamepads, without physical controllers. The adapter listens on a
+loopback TCP port and writes `{"address", "token", "pid", "protocol"}` to
+`FILE` (mode 0600 on Unix) before it creates any other output file. `FILE`
+must not exist yet, because another session may own it. The adapter removes
+it at exit if it still names this session. A crash or kill leaves it behind;
+its `pid` shows whether that session still runs. One client at a time sends JSON
+requests, one per line. Each request gets one JSON reply line with `"ok"` and
+the request's `"id"`. A refused request has `"ok": false` and an `"error"`, and
+changes nothing, except that a request other than `hello` on a new connection,
+or a `hello` with a wrong token, closes the connection. A connection that sends
+no `hello` within 5 seconds is closed, so a stray connection cannot hold the
+client slot. The token keeps other local processes from driving a session by
+accident. It is not a security boundary.
+
+Each pad that the client attaches is an SDL virtual gamepad in the adapter's
+own SDL instance. SDL discovers it, [Gamepads](#gamepads) assigns it the
+lowest free port and maps it, and each field polls it, as for a physical pad.
+The control code only calls SDL's virtual-device setters. Requests name pads
+by the client's own pad names. SDL calls every agent pad `Pinch64 agent pad`.
+
+The session starts paused. Fields run only inside a `step`, and SDL events
+are pumped all the time, paused or not. Pad states hold until changed. A `set`
+takes effect at the next field boundary: SDL applies it at the next event
+pump, which comes before the next step's first field samples its input. All
+pads in one `set` change for the same field. Requests that arrive during a
+step wait until it ends, so all of a step's fields see the same pad states.
+
+| Request | Reply |
+| --- | --- |
+| `{"op":"hello","token":T}` | Must come first. The cartridge's SHA-256, its `start` line (as in recordings), the next `field`, `max_step` (600), `focus` and `ports`. A wrong token closes the connection; a second `hello` is refused. |
+| `{"op":"attach","pad":NAME,"port":P}` | Attaches a pad (`NAME`: 1–32 letters, digits, `_` or `-`). The reply comes after SDL has assigned it, with its `port` (1–4). With `port`, a pad that would get another port is detached and refused, so a physical pad never silently moves a test's assignment. A pad that finds all four ports taken, or that SDL does not open as a gamepad (for example because of `SDL_GAMECONTROLLER_IGNORE_DEVICES`), is detached and refused with that reason. |
+| `{"op":"detach","pad":NAME}` | Stops the pad's vibration and detaches it. The reply comes after SDL has removed it, with the `port` it freed. The port is empty from the next field. |
+| `{"op":"set","pads":{NAME:STATE,…}}` | Replaces each named pad's complete state. Other pads keep theirs. All or nothing. |
+| `{"op":"release"}` | Sets every pad of this client to neutral. |
+| `{"op":"step","fields":N}` | Runs up to N (1–600) fields. See below. |
+| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, owning `pad` and `rumble`, and each pad's `requested` and `sdl` state. |
+| `{"op":"read_memory","address":A,"length":L}` | `L` (1–4096) bytes of guest physical memory at `A`, as hex, through the core's observation interface. |
+| `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports its `image` serial and `image_field`. Refused before any image was presented. |
+| `{"op":"quit"}` | Ends the run, as Esc does. |
+
+A pad `STATE` names the held buttons by position and gives axes in SDL's
+gamepad ranges. Anything not named is released or centered:
+`{"buttons":["south","start"],"left_x":32767,"left_y":-32768,"left_trigger":16385}`.
+The buttons are `south`, `east`, `west`, `north`, `back`, `guide`, `start`,
+`left_stick`, `right_stick`, `left_shoulder`, `right_shoulder`, `dpad_up`,
+`dpad_down`, `dpad_left` and `dpad_right`. Sticks (`left_x`, `left_y`,
+`right_x`, `right_y`) run from −32768 to 32767 with **positive Y down**, as SDL
+reports them. The N64 stick is up-positive (see [Gamepads](#gamepads)).
+Triggers (`left_trigger`, `right_trigger`) run from 0 to 32767. A virtual
+pad's axes are raw joystick axes, and SDL's gamepad mapping rescales a raw
+trigger (raw 0 reads as half pressed). So the control code sends the raw value
+that SDL maps to the requested trigger value. Each step reports what SDL
+actually read.
+
+A `step` reply has `stop`, `ran`, `next_field` and one entry per field run:
+
+- `field`, and `outcome`: `field` when a VI field started, `no_field` when the
+  VI was blank, or `halted`, with the `halt`;
+- `image`: the serial of the new image that the field presented, or `null`. A
+  screenshot with an older serial is stale;
+- `focus`;
+- `pads`: each pad's `port` and the `sdl` state read just before the field
+  sampled its input;
+- `ports`: the controller state that each N64 port received, as
+  `{"buttons":"0x8000","x":0,"y":0}`, or `null` for an empty port;
+- `rumble`: for each port with a pad, `on` (the adapter asked SDL to vibrate
+  it) and `refused` (SDL refused the last request).
+
+`stop` is `fields` when all N fields ran, `halted` when the guest stopped,
+`frames` when `--frames` ended the run, and `quit` when the window was closed.
+Port 1 is always connected, because the keyboard plays it. Ports 2–4 are empty
+without a pad. A connected neutral pad (`0x0000 0 0`) and an empty port
+(`null`) are different to the guest.
+
+When the client disconnects, sends `quit`, or the run ends, its pads are
+released, their vibration is stopped and their virtual devices are detached.
+A step in progress, or an attach or detach waiting for SDL, is cancelled and
+answered with an error. Closing the connection is how a client cancels, so a
+client keeps its sending side open until its last reply: requests not yet
+answered when it closes, or half-closes, may not run. Another client can then
+connect. The session never touches pads that
+it did not attach. SDL virtual pads exist only inside the process that made
+them, so concurrent sessions cannot see each other's pads. Each session needs
+its own `--control` file. Give each its own `--save` and `--controller-pak`
+files too.
+
+SDL ignores gamepad input while the window lacks keyboard focus, for physical
+and virtual pads alike. This policy is unchanged. Steps and `observe` report
+`focus`. Under the offscreen video driver the window always has focus. To
+drive a visible window in the background, start the session with SDL's own
+`SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1`.
+
+What each kind of evidence shows:
+
+| Evidence | Covers | Does not cover |
+| --- | --- | --- |
+| Control replies (`pads.*.sdl`, `ports`) | Host-controller input through SDL: discovery, port assignment, mapping and polling | The OS device path and physical pads |
+| `--record` under `--control` | The mapped N64 input per field, which `--input` replays to the same `--trace` | Host input: a replay bypasses SDL pads |
+| `read_memory`, `--trace`, `screenshot` | What the guest read and did | — |
+| An OS-level virtual pad, such as Linux uinput (planned in #445) | The OS-visible device path, for this adapter or another frontend | — |
+
+Rumble: with `--rumble-pak`, steps report whether the adapter asked SDL to
+vibrate controller 1's pad. An SDL virtual pad has no motors, so SDL refuses
+(`refused: true`). This is evidence that the software requested vibration,
+not that anything vibrated. SDL can report a virtual pad's rumble to a
+callback, but the pinned `sdl3` 0.23 bindings do not expose it, and this crate
+forbids unsafe code, so the callback is not used.
+
+[`tools/desktop-control/pinch64_control.py`](../../tools/desktop-control/pinch64_control.py)
+is a Python client that needs only the standard library. It has a `Session`
+class, and a `run` command that sends a file of JSON request lines (`-` for
+stdin), prints the replies and fails on the first refusal. For example, with
+`scenario.jsonl`:
+
+```text
+{"op":"attach","pad":"p1","port":1}
+{"op":"attach","pad":"p2","port":2}
+{"op":"set","pads":{"p1":{"buttons":["start"]},"p2":{"left_x":-32768}}}
+{"op":"step","fields":2}
+{"op":"release"}
+{"op":"step","fields":60}
+{"op":"quit"}
+```
+
+```bash
+SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy cargo run --locked -p pinch64-desktop -- --cartridge --no-pacing --control "${TMPDIR:-/tmp}/p64.control" --record "${TMPDIR:-/tmp}/p64.script" game.z64 &
+python3 tools/desktop-control/pinch64_control.py "${TMPDIR:-/tmp}/p64.control" run scenario.jsonl
+```
+
+`tests/control.rs` drives the binary over this protocol. Its guest reads all
+four controllers into RDRAM in a loop. The expected bytes come from the
+Joybus controller layout and the table above, not from the mapping code. The
+tests check:
+
+- four pads with different buttons, diagonals, partial sticks, the trigger and
+  right-stick thresholds and unmapped buttons, in step replies and in what the
+  guest read; states that hold across fields; `release`;
+- validation and atomic refusal, and a taken port that is refused instead of
+  moved;
+- unplugging a pad while its button is held, and a new pad that takes the
+  lowest free port as a connected, neutral controller;
+- a client that disconnects in the middle of a step and leaves no pads or held
+  input, two concurrent sessions, and stray connections that send junk, no
+  `hello`, or a request before `hello`;
+- a recording made under control that replays to the same trace;
+- Rumble Pak requests that reach controller 1's pad only;
+- the `halted` and `frames` stop reasons, or with `--features rdp` a
+  screenshot of the rendered field.
+
 ## Replay and restore (M1-05)
 
 - `--trace FILE` writes one line per field in `pinch64-host`'s trace format:

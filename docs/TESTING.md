@@ -812,6 +812,18 @@ renderer memory mode, driver, OS/device, network profile, settings, and proof
 that the purported mode and execution backend ran. Scope headline claims to
 the tested envelope.
 
+### Virtual controllers
+
+Use the desktop's [agent control](../crates/pinch64-desktop/README.md#agent-control)
+for multiplayer and input scenarios that need no physical controller. Its SDL
+virtual pads go through the desktop's own SDL discovery, port assignment,
+mapping and polling. They do not exercise the OS device path, a physical
+USB/Bluetooth pad, hardware latency, another frontend or Android input. Report
+those separately. A `--record` made under control is mapped N64 input: its
+replay checks deterministic guest behavior, not host input handling. An OS-level
+virtual device, such as Linux uinput (planned in #445), covers the device-discovery path and external
+frontends such as RetroArch.
+
 ### Focused regression cases
 
 - Author a redistributable guest that reads all four separate digital/analog

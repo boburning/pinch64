@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod cartridge;
+mod control;
 mod gamepad;
 mod input;
 mod script;
@@ -99,6 +100,17 @@ struct Options {
     /// It is an error if the run ends without reaching that boundary.
     #[arg(long, value_name = "FIELD", requires = "state")]
     save_state_at: Option<u64>,
+    /// Let an agent drive the cartridge session with virtual gamepads: listen
+    /// on a loopback port and write its address and token to FILE, which must
+    /// not exist. The session starts paused and runs fields only when the
+    /// client steps it (see the README's Agent control section).
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "cartridge",
+        conflicts_with = "input"
+    )]
+    control: Option<PathBuf>,
     /// Restore this state file before the first field.
     #[arg(long, value_name = "FILE")]
     restore: Option<PathBuf>,
