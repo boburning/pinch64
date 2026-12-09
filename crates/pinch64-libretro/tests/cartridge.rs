@@ -14,9 +14,9 @@
 //! (`libretro/libretro_memory.h` at `8623e490`): EEPROM `0x800`, four
 //! Controller Paks of `0x8000`, SRAM `0x8000`, FlashRAM `0x20000`, with SRAM
 //! and FlashRAM stored as little-endian host words (`^S8`), so each 32-bit
-//! word's bytes are reversed from cartridge order. Controller 1 always holds a
-//! Controller Pak, kept bytewise in the first Pak region, and new as all
-//! zeros.
+//! word's bytes are reversed from cartridge order. Controller 1 holds a
+//! Controller Pak unless its option says otherwise, and controller *n*'s Pak
+//! is kept bytewise in the *n*th Pak region, new as all zeros.
 
 use pinch64_libretro::retro;
 use std::ffi::{c_char, c_uint, c_void};
@@ -28,6 +28,10 @@ const COMPAT_IPL3: &[u8; 4096] =
 const SAVE_MEMORY_BYTES: usize = 0x800 + 4 * 0x8000 + 0x8000 + 0x2_0000;
 /// Its `mempack[0]` member: Controller Pak 1.
 const PAK: std::ops::Range<usize> = 0x800..0x8800;
+/// Its `mempack[1]` member: Controller Pak 2.
+const PAK_2: std::ops::Range<usize> = 0x8800..0x1_0800;
+/// The whole `mempack[4]` member.
+const PAKS: std::ops::Range<usize> = 0x800..0x2_0800;
 /// The Pak byte the pak guest counts in: the first of its last 32-byte block,
 /// address 0x7fe0 with CRC5 0x0c (N64brew Joybus rev. 5942).
 const PAK_COUNTER: usize = PAK.start + 0x7fe0;
@@ -78,6 +82,12 @@ struct Parts {
 }
 
 fn build(parts: Parts) -> Vec<u8> {
+    build_on(parts, 0)
+}
+
+/// `build`, with the Pak and rumble frames addressed to controller
+/// `channel + 1`.
+fn build_on(parts: Parts, channel: usize) -> Vec<u8> {
     let mut code = Vec::new();
     if parts.count {
         code.extend([
@@ -154,7 +164,7 @@ fn build(parts: Parts) -> Vec<u8> {
         code.extend(store(0x04, RDP_LIST + 4 * list.len() as u32));
     }
     if parts.pak {
-        code.extend(count_pak());
+        code.extend(count_pak(channel as u32));
     }
     if parts.ports {
         code.extend(pif_exchange(PAK_FRAMES));
@@ -175,20 +185,20 @@ fn build(parts: Parts) -> Vec<u8> {
     code.extend(list);
     if parts.pak {
         code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
-        code.extend(pif_frame(&[1, 3, 0], 3)); // controller status
-        code.extend(pif_frame(&[3, 33, 2, 0x7f, 0xec], 33)); // read the block
+        code.extend(pif_frame(channel, &[1, 3, 0], 3)); // controller status
+        code.extend(pif_frame(channel, &[3, 33, 2, 0x7f, 0xec], 33)); // read the block
         let mut write = [0; 37];
         write[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
-        code.extend(pif_frame(&write, 1)); // write it back
+        code.extend(pif_frame(channel, &write, 1)); // write it back
         code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
     }
     if parts.rumble {
         code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
-        code.extend(pif_frame(&[1, 3, 0], 3)); // controller status
+        code.extend(pif_frame(channel, &[1, 3, 0], 3)); // controller status
         // 32 bytes of 1 to 0xc000, whose CRC5 is 0x1b (libdragon's table).
         let mut motor = [1; 37];
         motor[..5].copy_from_slice(&[35, 1, 3, 0xc0, 0x1b]);
-        code.extend(pif_frame(&motor, 1));
+        code.extend(pif_frame(channel, &motor, 1));
         code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
     }
     if parts.ports {
@@ -219,12 +229,13 @@ fn build(parts: Parts) -> Vec<u8> {
     rom
 }
 
-/// A PIF frame for channel 0: `packet`, `reply` bytes, the end marker and the
-/// PIF configure bit, as big-endian words.
-fn pif_frame(packet: &[u8], reply: usize) -> Vec<u32> {
+/// A PIF frame for `channel`: a skip byte for each channel before it,
+/// `packet`, `reply` bytes, the end marker and the PIF configure bit, as
+/// big-endian words.
+fn pif_frame(channel: usize, packet: &[u8], reply: usize) -> Vec<u32> {
     let mut frame = [0; 64];
-    frame[..packet.len()].copy_from_slice(packet);
-    frame[packet.len() + reply] = 0xfe;
+    frame[channel..channel + packet.len()].copy_from_slice(packet);
+    frame[channel + packet.len() + reply] = 0xfe;
     frame[63] = 1;
     frame
         .as_chunks::<4>()
@@ -262,28 +273,28 @@ fn pif_exchange(frame: u32) -> Vec<u32> {
     code
 }
 
-/// Ask controller 1 for its status, read the Pak block at 0x7fe0, and write
-/// it back with its first byte plus one and the rest zero.
-fn count_pak() -> Vec<u32> {
+/// Ask controller `channel + 1` for its status, read the Pak block at 0x7fe0,
+/// and write it back with its first byte plus one and the rest zero.
+fn count_pak(channel: u32) -> Vec<u32> {
     let (status, read, write) = (PAK_FRAMES, PAK_FRAMES + 0x40, PAK_FRAMES + 0x80);
     let mut code = pif_exchange(status);
     code.extend(pif_exchange(read));
     code.extend([
-        0x3c0d_a000,                   // t5 = uncached RDRAM
-        0x91ae_0000 | (PIF_REPLY + 5), // lbu t6, the block's first byte
-        0x25ce_0001,                   // addiu t6, t6, 1
-        0xa1ae_0000 | (write + 5),     // sb t6, into the write frame
+        0x3c0d_a000,                             // t5 = uncached RDRAM
+        0x91ae_0000 | (PIF_REPLY + channel + 5), // lbu t6, the block's first byte
+        0x25ce_0001,                             // addiu t6, t6, 1
+        0xa1ae_0000 | (write + channel + 5),     // sb t6, into the write frame
     ]);
     code.extend(pif_exchange(write));
     code
 }
 
 /// Whether save memory is as nothing loaded leaves it, outside `skip`:
-/// Controller Pak 1 new (all zeros), the rest erased.
+/// the four Controller Paks new (all zeros), the rest erased.
 fn fresh_except(save: &[u8], skip: std::ops::Range<usize>) -> bool {
     save.iter()
         .enumerate()
-        .all(|(at, &byte)| skip.contains(&at) || byte == if PAK.contains(&at) { 0 } else { 0xff })
+        .all(|(at, &byte)| skip.contains(&at) || byte == if PAKS.contains(&at) { 0 } else { 0xff })
 }
 
 fn counter() -> Vec<u8> {
@@ -386,8 +397,8 @@ struct Variable {
     value: *const c_char,
 }
 
-/// The value this frontend gives the core's Pak option, if any.
-static PAK_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+/// The values this frontend gives the core's Pak options, by port, if any.
+static PAK_OPTION: Mutex<[Option<&'static std::ffi::CStr>; 4]> = Mutex::new([None; 4]);
 /// The core options the core declared, as key and description pairs.
 static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Whether this frontend offers rumble, and the calls the core made.
@@ -465,15 +476,24 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
             true
         }
         ENVIRONMENT_GET_VARIABLE => {
-            let Some(value) = *PAK_OPTION.lock().unwrap() else {
+            // SAFETY: the core passes a writable `retro_variable` with a
+            // NUL-terminated key.
+            let variable = unsafe { &mut *data.cast::<Variable>() };
+            // SAFETY: as above.
+            let key = unsafe { std::ffi::CStr::from_ptr(variable.key) };
+            let port = [
+                c"pinch64_pak1",
+                c"pinch64_pak2",
+                c"pinch64_pak3",
+                c"pinch64_pak4",
+            ]
+            .iter()
+            .position(|&known| known == key)
+            .unwrap_or_else(|| panic!("an unknown option {key:?}"));
+            let Some(value) = PAK_OPTION.lock().unwrap()[port] else {
                 return false;
             };
-            // SAFETY: the core passes a writable `retro_variable` with a key.
-            unsafe {
-                let variable = &mut *data.cast::<Variable>();
-                assert_eq!(std::ffi::CStr::from_ptr(variable.key), c"pinch64_pak1");
-                variable.value = value.as_ptr();
-            }
+            variable.value = value.as_ptr();
             true
         }
         ENVIRONMENT_SET_INPUT_DESCRIPTORS => {
@@ -977,11 +997,17 @@ fn rumbler() -> Vec<u8> {
     })
 }
 
-/// Load `content` with the Pak option set to `pak` and rumble offered; the
-/// settings are put back when the returned core drops.
+/// Load `content` with controller 1's Pak option set to `pak` and rumble
+/// offered; the settings are put back when the returned core drops.
 fn load_with_pak(pak: Option<&'static std::ffi::CStr>, content: &[u8]) -> PakCore {
+    load_with_paks([pak, None, None, None], content)
+}
+
+/// Load `content` with each controller's Pak option set as in `paks` and
+/// rumble offered; the settings are put back when the returned core drops.
+fn load_with_paks(paks: [Option<&'static std::ffi::CStr>; 4], content: &[u8]) -> PakCore {
     let core = Core::load_with(content, || {
-        *PAK_OPTION.lock().unwrap() = pak;
+        *PAK_OPTION.lock().unwrap() = paks;
         *OFFER_RUMBLE.lock().unwrap() = true;
     })
     .unwrap();
@@ -993,7 +1019,7 @@ struct PakCore(Core);
 
 impl Drop for PakCore {
     fn drop(&mut self) {
-        *PAK_OPTION.lock().unwrap() = None;
+        *PAK_OPTION.lock().unwrap() = [None; 4];
         *OFFER_RUMBLE.lock().unwrap() = false;
     }
 }
@@ -1002,15 +1028,29 @@ const ON: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, u16::MAX);
 const OFF: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, 0);
 
 #[test]
-fn the_pak_option_is_declared_with_memory_first() {
+fn each_controller_has_a_pak_option_and_only_controller_1_a_pak_by_default() {
     let _core = Core::load(&pak_counter()).unwrap();
     let declared = DECLARED.lock().unwrap().clone();
     assert_eq!(
         declared,
-        [(
-            "pinch64_pak1".to_owned(),
-            "Controller 1 Pak (applies at reset); memory|rumble|none".to_owned()
-        )]
+        [
+            (
+                "pinch64_pak1".to_owned(),
+                "Controller 1 Pak (applies at reset); memory|rumble|none".to_owned()
+            ),
+            (
+                "pinch64_pak2".to_owned(),
+                "Controller 2 Pak (applies at reset); none|memory|rumble".to_owned()
+            ),
+            (
+                "pinch64_pak3".to_owned(),
+                "Controller 3 Pak (applies at reset); none|memory|rumble".to_owned()
+            ),
+            (
+                "pinch64_pak4".to_owned(),
+                "Controller 4 Pak (applies at reset); none|memory|rumble".to_owned()
+            ),
+        ]
     );
 }
 
@@ -1028,13 +1068,13 @@ fn a_rumble_pak_vibrates_controller_1_while_the_guest_runs_its_motor() {
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON, OFF, ON]);
     // A Pak choice changed during play applies at the next reset.
-    *PAK_OPTION.lock().unwrap() = Some(c"none");
+    PAK_OPTION.lock().unwrap()[0] = Some(c"none");
     core.0.run(RUNS);
     assert_eq!(rumble_calls().len(), 3);
     core.0.reset();
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON, OFF, ON, OFF]);
-    *PAK_OPTION.lock().unwrap() = Some(c"rumble");
+    PAK_OPTION.lock().unwrap()[0] = Some(c"rumble");
     core.0.reset();
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON, OFF, ON, OFF, ON]);
@@ -1061,7 +1101,7 @@ fn an_empty_pak_slot_keeps_the_pak_region_for_a_later_controller_pak() {
     core.0.run(RUNS);
     // No Pak: the guest's write goes nowhere, and the region is kept.
     assert_eq!(core.0.save_ram()[PAK_COUNTER], 5);
-    *PAK_OPTION.lock().unwrap() = Some(c"memory");
+    PAK_OPTION.lock().unwrap()[0] = Some(c"memory");
     core.0.reset();
     core.0.run(RUNS);
     assert_eq!(core.0.save_ram()[PAK_COUNTER], 6);
@@ -1090,6 +1130,133 @@ fn a_halted_guest_does_not_keep_controller_1_vibrating() {
     assert_eq!(rumble_calls(), [ON, OFF]);
     core.0.run(2 * RUNS);
     assert_eq!(rumble_calls(), [ON, OFF, ON, OFF]);
+}
+
+/// The rumble guest, driving controller 2's Pak.
+fn rumbler_2() -> Vec<u8> {
+    build_on(
+        Parts {
+            count: false,
+            fill: false,
+            pak: false,
+            rumble: true,
+            ports: false,
+        },
+        1,
+    )
+}
+
+const ON_2: (c_uint, c_uint, u16) = (1, RUMBLE_STRONG, u16::MAX);
+const OFF_2: (c_uint, c_uint, u16) = (1, RUMBLE_STRONG, 0);
+
+#[test]
+fn a_rumble_pak_in_controller_2_vibrates_that_controller() {
+    let mut core = load_with_paks([None, Some(c"rumble"), None, None], &rumbler_2());
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON_2]);
+    assert!(fresh_except(core.0.save_ram(), 0..0));
+    // A reset stops the motor, and the guest starts it again.
+    core.0.reset();
+    assert_eq!(rumble_calls(), [ON_2, OFF_2]);
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2, ON_2]);
+    // Taking the Pak out applies at the next reset.
+    PAK_OPTION.lock().unwrap()[1] = Some(c"none");
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls().len(), 3);
+    core.0.reset();
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2, ON_2, OFF_2]);
+    PAK_OPTION.lock().unwrap()[1] = Some(c"rumble");
+    core.0.reset();
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2, ON_2, OFF_2, ON_2]);
+    let _core = returns(core, retro_unload_game);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2, ON_2, OFF_2, ON_2, OFF_2]);
+}
+
+#[test]
+fn deinit_stops_controller_2s_motor() {
+    let core = load_with_paks([None, Some(c"rumble"), None, None], &rumbler_2());
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON_2]);
+    let _core = returns(core, retro_deinit);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2]);
+}
+
+#[test]
+fn a_rumble_pak_in_controller_1_leaves_controller_2_still() {
+    // The guest drives controller 2, whose slot is empty by default.
+    let core = load_with_pak(Some(c"rumble"), &rumbler_2());
+    core.0.run(RUNS);
+    assert!(rumble_calls().is_empty());
+}
+
+/// The Pak guest, counting in controller 2's Pak.
+fn pak_counter_2() -> Vec<u8> {
+    build_on(
+        Parts {
+            count: false,
+            fill: false,
+            pak: true,
+            rumble: false,
+            ports: false,
+        },
+        1,
+    )
+}
+
+/// The byte the Pak guest counts in, in controller 2's Pak.
+const PAK_2_COUNTER: usize = PAK_2.start + 0x7fe0;
+
+#[test]
+fn controller_2s_controller_pak_lives_in_the_second_pak_region() {
+    // Without the option, controller 2 has no Pak and the region is kept.
+    let mut core = load_with_pak(None, &pak_counter_2());
+    core.0.run(RUNS);
+    assert!(fresh_except(core.0.save_ram(), 0..0));
+    drop(core);
+
+    // A new Pak, kept across a reset.
+    let paks = [None, Some(c"memory"), None, None];
+    let mut core = load_with_paks(paks, &pak_counter_2());
+    core.0.run(RUNS);
+    assert_eq!(core.0.save_ram()[PAK_2_COUNTER], 1);
+    assert!(fresh_except(
+        core.0.save_ram(),
+        PAK_2_COUNTER..PAK_2_COUNTER + 1
+    ));
+    core.0.reset();
+    core.0.run(RUNS);
+    assert_eq!(core.0.save_ram()[PAK_2_COUNTER], 2);
+    drop(core);
+
+    // A loaded file's second Pak is the one the guest reads, and the other
+    // regions are kept as loaded.
+    let mut core = load_with_paks(paks, &pak_counter_2());
+    let file: Vec<u8> = (0..SAVE_MEMORY_BYTES).map(|i| (i % 251) as u8).collect();
+    core.0.save_ram().copy_from_slice(&file);
+    core.0.save_ram()[PAK_2_COUNTER] = 41;
+    core.0.run(RUNS);
+    let save = core.0.save_ram();
+    assert_eq!(save[PAK_2_COUNTER], 42);
+    assert!(
+        save[PAK_2_COUNTER + 1..PAK_2.end]
+            .iter()
+            .all(|&byte| byte == 0)
+    );
+    assert_eq!(save[..PAK_2_COUNTER], file[..PAK_2_COUNTER]);
+    assert_eq!(save[PAK_2.end..], file[PAK_2.end..]);
+
+    // Taking it out keeps its region, and putting it back reads it again.
+    PAK_OPTION.lock().unwrap()[1] = Some(c"none");
+    core.0.reset();
+    core.0.run(RUNS);
+    assert_eq!(core.0.save_ram()[PAK_2_COUNTER], 42);
+    PAK_OPTION.lock().unwrap()[1] = Some(c"memory");
+    core.0.reset();
+    core.0.run(RUNS);
+    assert_eq!(core.0.save_ram()[PAK_2_COUNTER], 43);
 }
 
 fn port_poller() -> Vec<u8> {

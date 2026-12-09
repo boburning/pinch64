@@ -40,8 +40,10 @@ use std::ops::Range;
 use pinch64_core::{CONTROLLER_PAK_BYTES, Machine};
 
 const EEPROM: Range<usize> = 0x0_0000..0x0_0800;
-/// Controller Pak 1, the one in controller 1.
+/// Controller Pak 1, the one in controller 1; Paks 2–4 follow it.
 const PAK: Range<usize> = 0x0_0800..0x0_8800;
+/// Controller Paks in save memory, one per controller port.
+pub const PAKS: usize = 4;
 const SRAM: Range<usize> = 0x2_0800..0x2_8800;
 const FLASHRAM: Range<usize> = 0x2_8800..0x4_8800;
 /// Size of the combined layout.
@@ -165,17 +167,19 @@ impl SaveMemory {
         Some(bytes)
     }
 
-    /// Controller Pak 1's bytes, as the frontend left them.
-    pub fn pak(&self) -> Box<[u8; CONTROLLER_PAK_BYTES]> {
-        self.read(PAK)
+    /// The bytes of the Controller Pak of controller `port + 1`, as the
+    /// frontend left them.
+    pub fn pak(&self, port: usize) -> Box<[u8; CONTROLLER_PAK_BYTES]> {
+        self.read(pak_region(port))
             .into_boxed_slice()
             .try_into()
-            .expect("the Pak region holds one Pak")
+            .expect("a Pak region holds one Pak")
     }
 
-    /// Store Controller Pak 1's committed bytes.
-    pub fn publish_pak(&mut self, pak: &[u8; CONTROLLER_PAK_BYTES]) {
-        self.write(PAK.start, pak);
+    /// Store the committed bytes of the Controller Pak of controller
+    /// `port + 1`.
+    pub fn publish_pak(&mut self, port: usize, pak: &[u8; CONTROLLER_PAK_BYTES]) {
+        self.write(pak_region(port).start, pak);
     }
 
     fn read(&self, range: Range<usize>) -> Vec<u8> {
@@ -224,6 +228,14 @@ impl Drop for SaveMemory {
         // SAFETY: `data` and `len` came from `Box::into_raw` in `new`.
         drop(unsafe { Box::from_raw(core::ptr::slice_from_raw_parts_mut(self.data, self.len)) });
     }
+}
+
+/// The region of the Controller Pak of controller `port + 1`: Mupen64Plus-Next's
+/// `mempack[4]` array.
+fn pak_region(port: usize) -> Range<usize> {
+    assert!(port < PAKS, "four controller ports");
+    let start = PAK.start + port * PAK.len();
+    start..start + PAK.len()
 }
 
 fn reverse_words(bytes: &mut [u8]) {
@@ -316,6 +328,9 @@ mod tests {
     fn regions_follow_the_combined_struct() {
         assert_eq!(EEPROM.len(), 0x800);
         assert_eq!(SRAM.start, 0x800 + 4 * 0x8000);
+        assert_eq!(pak_region(0), 0x800..0x8800);
+        assert_eq!(pak_region(3), 0x1_8800..0x2_0800);
+        assert_eq!(pak_region(3).end, SRAM.start);
         assert_eq!(SRAM.len(), 0x8000);
         assert_eq!(FLASHRAM.start, SRAM.end);
         assert_eq!(FLASHRAM.len(), 0x2_0000);
