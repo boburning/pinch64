@@ -562,6 +562,49 @@ impl Ai {
 mod tests {
     use super::{Ai, MAX_DMA_BYTES, RdramMap};
 
+    /// A PAL cartridge keeps the deadline in progress at a rate change, on
+    /// the PAL video clock, and the fingerprint records the kept phase.
+    #[test]
+    fn a_pal_rate_change_keeps_its_deadline_and_is_fingerprinted() {
+        let ram = vec![0x22; 0x2000];
+        let layout = RdramMap::Linear(ram.len());
+        let start = |ai: &mut Ai| {
+            assert!(ai.write(0x10, 7, 0, layout));
+            assert!(ai.write(0, 0x1000, 0, layout));
+            assert!(ai.write(4, 16, 0, layout)); // four frames
+            assert!(ai.write(8, 1, 0, layout)); // starts at tick 1
+        };
+        let mut kept = Ai::cartridge(true);
+        start(&mut kept);
+        let mut plain = Ai::cartridge(true);
+        start(&mut plain);
+        // ceil(n * 8 * 93,750,000 / 49,656,530) = 16, 31 ticks after the start.
+        assert!(kept.write(0x10, 3, 5, layout));
+        assert!(plain.write(0x10, 7, 5, layout));
+        let fingerprint = |ai: &Ai| {
+            let mut bytes = Vec::new();
+            ai.encode_cartridge(&mut bytes);
+            bytes
+        };
+        let (with, without) = (fingerprint(&kept), fingerprint(&plain));
+        assert_eq!(with.len(), without.len() + 16);
+        // Frame 1 of the chain, kept 16 ticks after its start.
+        let kept_phase: Vec<u8> = [1u64, 16].iter().flat_map(|v| v.to_be_bytes()).collect();
+        assert_eq!(with[without.len()..], kept_phase[..]);
+        let mut sampled = Vec::new();
+        for tick in 6..60 {
+            let before = kept.output.iter().map(|b| b.samples.len()).sum::<usize>();
+            kept.advance(tick, &ram, layout);
+            let after = kept.output.iter().map(|b| b.samples.len()).sum::<usize>();
+            if after > before {
+                sampled.push(tick);
+            }
+        }
+        // The kept deadline 1 + 16 = 17, then ceil(n * 4 * 93,750,000 /
+        // 49,656,530) = 8, 16, 23 ticks after it.
+        assert_eq!(sampled, [17, 25, 33, 40]);
+    }
+
     /// The memoized deadline agrees with a fresh derivation, and `due` is
     /// true exactly at the ticks where `advance` changes the encoded state.
     /// The schedule pauses and resumes the first buffer and then the promoted
