@@ -2539,11 +2539,12 @@ and the libretro adapter uses it for the Pak its frontend loads before play.
 the board does not accept without a change; the libretro adapter uses it for the
 save its frontend loads before play. `reset` cold-boots the same image with the
 committed save and gives an attached renderer fresh RDP state and no frame.
-Without a renderer, `snapshot` returns a `CartridgeSnapshot` of the machine
-tagged with the cartridge identity and launch hardware; `restore` refuses
-another cartridge's snapshot, a snapshot taken with other launch hardware, or a
-session with a renderer (`RestoreError`), leaving the session unchanged, and
-otherwise clears any halt.
+`snapshot` returns a `CartridgeSnapshot` of the machine tagged with the
+cartridge identity, launch hardware and renderer choice, except while an RDP
+submission awaits the renderer; `restore` refuses another cartridge's
+snapshot, one taken with other launch hardware, or one taken with the other
+renderer choice (`RestoreError`), leaving the session unchanged, and
+otherwise clears any halt and rebuilds an attached renderer (below).
 
 With the `rdp` feature an attached `Renderer` selects `RdpOutput::Host` before
 the guest first uses the RDP. At each `RdpOutputPending` it brings
@@ -2570,17 +2571,24 @@ A session with a renderer offers snapshots, except while a submission awaits
 the renderer, which only a render error leaves. A snapshot restores only into
 a session with the same renderer choice (`RestoreError::OtherRenderer`). On
 restore the session replaces the renderer's RDP state with a fresh instance
-and forgets its frame. It writes the recorded TMEM into the renderer's own
-RDRAM and loads it with one 16-bit Load Block of 2048 texels and `dxt` 0,
-which copies RDRAM to TMEM unchanged. Then it puts the texture image, tile 0
-and tile 0's size that the upload used back to zero and replays the recorded
-state commands in order. The next submission or field then sends all of
-RDRAM and hidden RDRAM. Debug builds compare the rebuilt TMEM with the
-record. A rebuild that fails halts the session with the render error. One
-case can still differ from an uninterrupted session: a load that
-paraLLEl-RDP treats as a no-op keeps its tile's old size there, while the
-record and so the rebuilt renderer take the load's coordinates, as
-angrylion-rdp-plus does. Without a renderer, a guest submission that reaches RDRAM
+and forgets its frame. A fresh renderer holds zero TMEM. Other TMEM is
+written into the renderer's own RDRAM and loaded with one 16-bit Load Block
+of 2048 texels and `dxt` 0, which copies RDRAM to TMEM unchanged. The load
+uses a tile whose Set Tile and size the record holds, and only when the
+record holds a texture image too, so the replay of the recorded state
+commands that follows overwrites every register the upload set. Tiles the
+guest never set keep paraLLEl-RDP's power-on value (16-bit, no clamp flags),
+which no Set Tile can produce. The next submission or field then sends all
+of RDRAM and hidden RDRAM. Debug builds compare the rebuilt TMEM with the
+record. A rebuild that fails halts the session with the render error. Each
+restore creates a new paraLLEl-RDP instance, with its Vulkan device and
+shaders, so it costs far more than a machine restore; rewind and rollback
+need a cheaper path. Two cases can still differ from an uninterrupted
+session. A load that paraLLEl-RDP treats as a no-op keeps its tile's old size
+there, while the record and so the rebuilt renderer take the load's
+coordinates, as angrylion-rdp-plus does. And a guest that loaded TMEM only
+through tiles it never set leaves no recorded tile for the upload, which then
+uses tile 7 and leaves it, its size and the texture image as it set them. Without a renderer, a guest submission that reaches RDRAM
 halts with the core's unsupported-access exit. `cargo test -p pinch64-host
 --test cartridge`, plus `--features rdp` on a Vulkan device, runs authored
 guests booted through libdragon's compatibility IPL3.

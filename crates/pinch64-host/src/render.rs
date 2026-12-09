@@ -142,31 +142,47 @@ impl Renderer {
     /// Replace the RDP state with one rebuilt from the machine's record, for a
     /// restore of the machine it serves, and forget the frame.
     ///
-    /// A fresh renderer receives TMEM through one 16-bit Load Block of 2048
-    /// texels with `dxt` 0, which copies RDRAM to TMEM unchanged, from its own
-    /// RDRAM before the next sync replaces that with the machine's. Then the
-    /// recorded state commands replay in order; they overwrite the texture
-    /// image, tile 0 and its size that the upload used, or put back the
-    /// power-on zeros where the guest never set them. Debug builds compare
-    /// the rebuilt TMEM with the record.
+    /// A fresh renderer holds zero TMEM. Other TMEM arrives through one 16-bit
+    /// Load Block of 2048 texels with `dxt` 0, which copies RDRAM to TMEM
+    /// unchanged, from the renderer's own RDRAM before the next sync replaces
+    /// that with the machine's. The load uses a tile whose Set Tile and size
+    /// the record holds, and only when it holds a texture image too: the
+    /// replay then overwrites every register the upload set. Then the
+    /// recorded state commands replay in order. paraLLEl-RDP's power-on tile
+    /// (16-bit, no clamp flags) is one no Set Tile can produce, so the upload
+    /// must not touch a tile the record leaves at power-on. Without such a
+    /// tile, which needs a guest that loaded TMEM through a tile it never set,
+    /// the upload uses tile 7 and leaves it, its size and the texture image
+    /// as the upload set them. Debug builds compare the rebuilt TMEM with the
+    /// record.
     pub(crate) fn restore(&mut self, machine: &Machine) -> Result<(), RenderError> {
         let state = machine
             .rdp_state()
             .expect("session snapshots are never taken while a submission is pending");
         self.reset()?;
-        self.rdp
-            .rdram()
-            .map_err(RenderError::Renderer)?
-            .write(0, &state.tmem[..])
-            .expect("TMEM fits in RDRAM");
-        let upload: [[u32; 2]; 6] = [
-            [0x3d10_0000, 0],           // Set Texture Image: RGBA 16-bit, width 1, at 0
-            [0x3510_0000, 0],           // Set Tile 0: RGBA 16-bit at TMEM 0
-            [0x3300_0000, 0x007f_f000], // Load Block tile 0: texels 0..=2047, dxt 0
-            [0x3d00_0000, 0],           // power-on texture image
-            [0x3500_0000, 0],           // power-on tile 0
-            [0x3200_0000, 0],           // power-on tile 0 size
-        ];
+        let mut upload = Vec::new();
+        if state.tmem.iter().any(|&byte| byte != 0) {
+            self.rdp
+                .rdram()
+                .map_err(RenderError::Renderer)?
+                .write(0, &state.tmem[..])
+                .expect("TMEM fits in RDRAM");
+            let recorded = |opcode: u32, tile: Option<u32>| {
+                state.commands.iter().any(|[high, low]| {
+                    high >> 24 & 0x3f == opcode && tile.is_none_or(|tile| low >> 24 & 7 == tile)
+                })
+            };
+            let tile = (0..8)
+                .find(|&tile| {
+                    recorded(0x3d, None) && recorded(0x35, Some(tile)) && recorded(0x32, Some(tile))
+                })
+                .unwrap_or(7);
+            upload.extend([
+                [0x3d10_0000, 0],          // Set Texture Image: RGBA 16-bit, width 1, at 0
+                [0x3510_0000, tile << 24], // Set Tile: RGBA 16-bit at TMEM 0
+                [0x3300_0000, tile << 24 | 0x007f_f000], // Load Block: texels 0..=2047, dxt 0
+            ]);
+        }
         for command in upload.iter().chain(&state.commands) {
             self.targets.observe(command);
             self.rdp.command(command).map_err(RenderError::Command)?;
