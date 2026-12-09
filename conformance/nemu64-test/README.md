@@ -53,7 +53,7 @@ Requirements: the nemu64-test toolchain (the nightly pinned in its
 `rust-toolchain.toml`, with `rust-src`), and `nust64` 0.4.1 on `PATH`
 (`cargo +stable install nust64 --version 0.4.1 --locked`). You also need a
 Vulkan device; lavapipe works. Each round takes about 30 seconds on a cloud
-container, and the walk on 67ca77b took 30 rounds.
+container. The walk on e83988d took 10 rounds.
 
 ```sh
 git clone https://github.com/thelemmy/nemu64-test /tmp/nemu64-test
