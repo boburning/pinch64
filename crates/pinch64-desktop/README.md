@@ -141,7 +141,10 @@ Pak's motor checks that the motor reaches the adapter (reported once without a
 pad), the `rumble` identity and its refusal without a Rumble Pak or with a
 Controller Pak, and `--rumble-pak` without `--cartridge` or with
 `--controller-pak`. Unit tests drive the vibration requests and an SDL virtual
-pad, which has no motors.
+pad, which has no motors. To check a real input path and its rumble
+without a physical pad, [`tools/virtual-gamepad`](../../tools/virtual-gamepad/README.md)
+creates an OS-level pad through Linux uinput, plays every mapped input into
+this binary and records SDL's force-feedback requests.
 
 ## Replay and restore (M1-05)
 
