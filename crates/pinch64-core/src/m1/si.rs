@@ -79,9 +79,14 @@ struct CartridgeJoybus {
 }
 
 impl CartridgeJoybus {
-    fn packet_layout(&self, frame: &[u8; PIF_BYTES]) -> Option<joybus::PacketLayout> {
+    /// Which controller ports have a standard controller. Port 1 always does.
+    fn connected(&self) -> [bool; joybus::PORTS] {
         let [second, third, fourth] = self.controllers.each_ref().map(Option::is_some);
-        joybus::packets(frame, [true, second, third, fourth], self.eeprom.is_some())
+        [true, second, third, fourth]
+    }
+
+    fn packet_layout(&self, frame: &[u8; PIF_BYTES]) -> Option<joybus::PacketLayout> {
+        joybus::packets(frame, self.connected(), self.eeprom.is_some())
     }
 
     fn supports_control(&self, command: u8) -> bool {
@@ -594,6 +599,26 @@ impl Si {
         true
     }
 
+    /// Whether `advance` at `time` would change any state. Skipping it
+    /// otherwise is exact.
+    pub(crate) fn due(&self, time: GuestTime) -> bool {
+        if let Joybus::Cartridge(cartridge) = &self.joybus
+            && (cartridge
+                .eeprom
+                .as_ref()
+                .is_some_and(|eeprom| eeprom.due(time))
+                || cartridge
+                    .word_write
+                    .as_ref()
+                    .is_some_and(|write| write.due <= time))
+        {
+            return true;
+        }
+        self.pending
+            .as_ref()
+            .is_some_and(|transfer| transfer.due <= time)
+    }
+
     pub(crate) fn advance(
         &mut self,
         time: GuestTime,
@@ -601,6 +626,11 @@ impl Si {
         mut hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
         layout: RdramMap,
     ) {
+        // Advancing is a no-op unless due. `advance_tick` also checks `due` first
+        // to avoid the RDRAM decode, so this is the one guard for both.
+        if !self.due(time) {
+            return;
+        }
         if let Joybus::Cartridge(cartridge) = &mut self.joybus {
             if let Some(eeprom) = &mut cartridge.eeprom {
                 eeprom.advance(time);
@@ -683,10 +713,16 @@ impl Si {
         };
 
         // A write without the configure bit may have edited the bytes since
-        // they were parsed. The packets must still fit the configured offsets.
-        if cartridge.packet_layout(frame).as_ref() != Some(layout) {
+        // they were parsed. The PIF reads the lengths again at the offsets
+        // it prepared.
+        let Some(layout) = joybus::prepared_packets(
+            frame,
+            layout,
+            cartridge.connected(),
+            cartridge.eeprom.is_some(),
+        ) else {
             return false;
-        }
+        };
         // An out-of-range axis is unqualified. Check only requested bytes,
         // in every polled port, and stop before this frame executes any channel.
         let mut replies = [[0; 4]; joybus::PORTS];
@@ -700,7 +736,7 @@ impl Si {
             };
             *reply = input.reply();
             if let joybus::Channel::Packet(window) = &layout[port]
-                && frame[window.start] & joybus::TX_SKIP == 0
+                && window.len() > 2
                 && frame[window.start + 2] == 1
             {
                 let reply_len = window.len() - 3;
@@ -725,10 +761,11 @@ impl Si {
                 continue;
             };
             let packet = &mut frame[window];
-            if packet[0] & joybus::TX_SKIP != 0 {
+            packet[1] &= 0x3f;
+            if packet.len() == 2 {
+                // A `00 00` header sends and receives nothing.
                 continue;
             }
-            packet[1] &= 0x3f;
             match channel {
                 0 => {
                     let port = Port {

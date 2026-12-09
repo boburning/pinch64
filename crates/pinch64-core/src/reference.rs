@@ -87,7 +87,13 @@ impl Machine {
             if self.cop0.as_ref().is_some_and(Cop0::tlb_shut_down) {
                 break ExecutionExit::TlbShutdown;
             }
-            let rcp_interrupt = self.rcp_interrupt_requested();
+            // Evaluating every RCP source is costly; skip it when COP0 would
+            // ignore the line anyway.
+            let rcp_interrupt = self
+                .cop0
+                .as_ref()
+                .is_none_or(Cop0::rcp_interrupt_observable)
+                && self.rcp_interrupt_requested();
             if let Some(cop0) = self.cop0.as_mut()
                 && cop0.interrupt_ready(rcp_interrupt)
             {
@@ -330,17 +336,33 @@ impl Machine {
         if let Some(devices) = self.devices.as_mut() {
             devices.advance(time, &mut self.ram);
         }
-        let layout = self.rdram_map();
-        if let Some(si) = self.cartridge_si.as_mut() {
-            si.advance(time, &mut self.ram, self.hidden_rdram.as_mut(), layout);
+        // Most ticks change no device. Each `due` check is exact, so skipping
+        // an advance that is not due, and the RI decode only those need,
+        // leaves guest behavior unchanged.
+        let ram_bytes = self.ram.len();
+        let (ri, map_time) = (self.ri.as_ref(), self.cpu.time);
+        let mut map = None;
+        let mut layout = || {
+            *map.get_or_insert_with(|| {
+                ri.map_or(crate::ri::RdramMap::Linear(ram_bytes), |ri| {
+                    ri.memory_map(ram_bytes, map_time)
+                })
+            })
+        };
+        if let Some(si) = self.cartridge_si.as_mut().filter(|si| si.due(time)) {
+            si.advance(time, &mut self.ram, self.hidden_rdram.as_mut(), layout());
         }
-        if let Some(ai) = self.cartridge_ai.as_mut() {
-            ai.advance(time.retired(), &self.ram, layout);
+        if let Some(ai) = self.cartridge_ai.as_mut()
+            && ai.due(time.retired())
+        {
+            ai.advance(time.retired(), &self.ram, layout());
         }
         if let Some(vi) = self.vi.as_mut() {
             vi.advance(time.retired());
         }
-        if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref()) {
+        if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
+            && pi.due(time, self.cartridge_save.as_ref())
+        {
             pi.advance(
                 time,
                 Rdram {
@@ -350,11 +372,11 @@ impl Machine {
                 cartridge,
                 self.cartridge_save.as_mut(),
                 self.is_viewer.as_mut(),
-                layout,
+                layout(),
             );
         }
-        if let Some(rsp) = &mut self.rsp {
-            rsp.advance_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout);
+        if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
+            rsp.advance_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout());
         }
     }
 
@@ -1768,7 +1790,7 @@ impl Machine {
         if existing_window.is_none()
             && !Pi::upper_cartridge_pio_word(physical)
             && !self.cartridge.as_ref().is_some_and(|rom| {
-                Pi::unpopulated_rom_window_end(physical, rom)
+                Pi::unpopulated_rom_window_end(physical, rom, self.is_viewer.is_some())
                     .is_some_and(|end| physical.0 <= end - 4)
             })
         {

@@ -598,11 +598,10 @@ standalone subset Pinch64 compiles.
   colors) inside `CommandProcessor` without a serialization API. Hidden RDRAM
   is machine state now (see above). The machine also records the latest
   state commands and the TMEM that `Rdp::tmem` returns at each completion
-  (`Machine::rdp_state`), but nothing writes TMEM or that state back into a
-  renderer yet. Snapshot restore needs a materialization strategy;
-  host handles stay outside guest state. Until one exists, a session using
-  `RdpOutput::Host` must report any restore as unsupported rather than render
-  from an empty renderer.
+  (`Machine::rdp_state`). On restore the host rebuilds a fresh renderer from
+  that record: TMEM through a 16-bit Load Block from the renderer's own RDRAM,
+  then the state commands replayed (see ARCHITECTURE.md). Host handles stay
+  outside guest state.
 - *Timing.* Upstream completion is a host timeline. Guest-visible DP progress and
   interrupt timing must come from the machine's deterministic clock.
 - *Environment.* The compiled code reads `PARALLEL_RDP_*` variables (dump path,
@@ -628,9 +627,22 @@ standalone subset Pinch64 compiles.
   there and also unasserted.
 - *Host-visible buffers.* See the creation-flag note above; readback on a
   device-local GPU buffer is unverified.
-- *Not yet covered.* Load Block, Load TLUT, other texel formats and sizes,
-  1/2-cycle texturing and filtering, rasterization, depth/coverage, hidden-RDRAM
-  contents, VI filters, interlace, upscaling and per-scanline registers.
+- *1-cycle blending and depth* (`blend_depth.rs`). Fixtures cover a
+  primitive-color combiner, a covered pixel without force blend taking P
+  unblended (cross-checked with angrylion-rdp-plus), forced blends at fog
+  alpha 0xff (P: fog color) and 0 (M: blend color), and primitive-depth Z
+  compare and update ordered by `PixZ < MemZ`. Expectations avoid
+  undocumented blender rounding: channels `8k + 7` with `k` up to 27 and black
+  memory at alpha 0xff, or alpha 0 where the result is exactly M. Upstream,
+  like angrylion's `+ 1` on the B weight, lets a small part of M through when
+  B is one minus a full A: white memory under fog `8k + 7` came out one 5-bit
+  step brighter (unasserted). The framebuffer as a blender input, equal
+  depths, coverage bits and stored Z values are not asserted.
+- *Not yet covered.* Load TLUT, other texel formats and sizes, 1/2-cycle
+  texturing and filtering, partial blends, rasterization, coverage, stored Z
+  values, hidden-RDRAM contents, VI filters, interlace, upscaling and
+  per-scanline registers. Load Block has one fixture: a 16-bit load with
+  `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
 
 ## Planned adoption
 
@@ -894,6 +906,24 @@ The library could not identify the pinned libdragon bootcode, and the
 header checksum requires the payload through offset `0x100fff`.
 The six-byte IPL2 check serves a different boot step over the IPL3 area.
 
+### IPL2 IMEM residue (owner-approved firmware exception)
+
+The cold IPL3 handoff writes eight 32-bit words to SP IMEM `0x04001000`
+(32 bytes). They are the first eight instructions of the PIF ROM's IPL2,
+which IPL1 copies to IMEM and which stay there when IPL2 enters IPL3. The
+CIC-6105/7105 IPL3 XORs them into its RSP stage as a decryption key, so
+without them all 19 owned 6105/7105 images run still-encrypted RSP code.
+They are firmware bytes, an exception to the
+[firmware rule](#research-data-and-generated-artifacts). The owner approved
+embedding them on December 9, 2026 (#27), as the smallest functional key
+other emulators also ship. `IPL2_IMEM_RESIDUE` takes the values from
+[mupen64plus bootrom_hle.c](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/bootrom_hle.c)
+at `eb403312affbf1e17ad3338367e9a998b2dc90a0` ("required by CIC x105";
+file copyright 2016 Bobby Smiles, GPL-2.0-or-later). The bytes themselves
+are PIF ROM content included under the owner's approval, not under
+mupen64plus's license. No other PIF ROM bytes are included, and
+Pinch64 still needs no firmware file.
+
 ### RSP upstream reuse evaluation
 
 Use the paraLLEl-RSP runner and selected vector helpers as external
@@ -1072,7 +1102,8 @@ is current; a Cargo scan does not inventory all separately vendored source.
 Original code is GPL-3.0-or-later as described in [COPYING](../COPYING.md). Inspect
 the actual incorporated files and preserve applicable third-party terms and
 notices. Do not publish proprietary games, firmware, SDK material, or game-derived
-captures without applicable redistribution rights. Keep personal saves,
+captures without applicable redistribution rights, except for the recorded
+[IPL2 IMEM residue](#ipl2-imem-residue-owner-approved-firmware-exception). Keep personal saves,
 credentials, and private diagnostics out of the repository.
 
 Keep necessary patches/forks narrow, with a reason, owner, regression evidence,

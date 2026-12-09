@@ -305,15 +305,18 @@ fn freeze_defers_the_fetch_of_a_transfer_that_end_still_starts() {
 }
 
 #[test]
-fn current_and_status_reads_stop_while_freeze_holds_unfetched_commands() {
-    // Hardware may fetch ahead of a frozen RDP (nemu64-test's FREEZE TODO), so
-    // CURRENT and the buffer and busy bits are not qualified there.
+fn reads_stop_while_an_end_waits_behind_a_frozen_transfer() {
+    // Hardware may fetch ahead of a frozen RDP (nemu64-test's FREEZE TODO) and
+    // so may already have promoted the waiting transfer: CURRENT and the
+    // pending bits are not qualified there.
     for offset in [0x08, 0x0c, 0x28, 0x2c] {
         let mut p = Program::new();
         p.commands(T0, 0x3000, &[SET_FILL_COLOR, SYNC_FULL]);
         p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
         p.store(T1, 0x00, 0x3000);
-        p.store(T1, 0x04, 0x3010);
+        p.store(T1, 0x04, 0x3008);
+        p.store(T1, 0x00, 0x3008);
+        p.store(T1, 0x04, 0x3010); // waits behind the held command
         p.lw(T1, offset);
         let mut machine = p.machine();
         retire_all_but_last(&mut machine, p.words.len() - 1);
@@ -330,6 +333,49 @@ fn current_and_status_reads_stop_while_freeze_holds_unfetched_commands() {
         );
         assert_eq!(machine.state_digest(), digest, "no effect before the stop");
     }
+}
+
+#[test]
+fn reads_report_a_frozen_transfer_without_fetch_progress() {
+    // FREEZE stays set and nothing is fetched, so CURRENT stays at START and
+    // DMA_BUSY and the buffer-busy bit read clear, as in the pinned ares RDP.
+    // PIPE_BUSY | START_GCLK extrapolate nemu64-test StatusFlagsDuringRun,
+    // which runs without FREEZE; ares sets them only on release. Both mirrors
+    // read the same value, and releasing FREEZE then runs the held commands.
+    let mut p = Program::new();
+    p.commands(T0, 0x3000, &[SET_FILL_COLOR, SYNC_FULL]);
+    p.store(T1, 0x0c, 1 << 3); // SET_FREEZE
+    p.store(T1, 0x00, 0x3000);
+    p.store(T1, 0x04, 0x3010);
+    let held = p.lw(T1, 0x0c);
+    let mirror = p.lw(T1, 0x2c);
+    let held_current = p.lw(T1, 0x08);
+    let current_mirror = p.lw(T1, 0x28);
+    p.store(T1, 0x00, 0x3010); // a second START waits behind the hold
+    let pending = p.lw(T1, 0x0c);
+    p.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+    let released = p.lw(T1, 0x0c);
+    let current = p.lw(T1, 0x08);
+
+    let mut machine = p.machine();
+    retire_all(&mut machine, &p);
+    assert_eq!(reg(&machine, held), STATUS_FREEZE | STATUS_RUNNING);
+    assert_eq!(reg(&machine, mirror), STATUS_FREEZE | STATUS_RUNNING);
+    assert_eq!(reg(&machine, held_current), 0x3000);
+    assert_eq!(reg(&machine, current_mirror), 0x3000);
+    assert_eq!(
+        reg(&machine, pending),
+        STATUS_FREEZE | STATUS_RUNNING | STATUS_START_PENDING
+    );
+    assert_eq!(
+        reg(&machine, released),
+        STATUS_CBUF_READY | STATUS_START_PENDING
+    );
+    assert_eq!(reg(&machine, current), 0x3010);
+    assert_eq!(
+        machine.take_rdp_commands().unwrap().commands,
+        vec![command(&[SET_FILL_COLOR]), command(&[SYNC_FULL])]
+    );
 }
 
 #[test]

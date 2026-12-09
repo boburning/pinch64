@@ -236,6 +236,8 @@ struct Cartridge {
     pak: [PakChoice; PORTS],
     /// Whether the frontend was last told to vibrate each controller.
     vibrating: [bool; PORTS],
+    /// Converts guest PCM to [`CARTRIDGE_SAMPLE_RATE`] (see [`Self::audio`]).
+    resampler: host::Resampler,
 }
 
 // SAFETY: with `pinch64-host`'s `rdp` feature, `CartridgeSession` can hold a
@@ -275,11 +277,37 @@ impl Cartridge {
             started: false,
             pak,
             vibrating: [false; PORTS],
+            resampler: host::Resampler::new(CARTRIDGE_SAMPLE_RATE.0),
         };
         for (port, choice) in pak.into_iter().enumerate().skip(1) {
             cartridge.insert_extra(port, choice);
         }
         cartridge
+    }
+
+    /// The field's guest PCM at the fixed [`CARTRIDGE_SAMPLE_RATE`]. Games
+    /// change the AI rate at run time; announcing each new rate with
+    /// `SET_SYSTEM_AV_INFO` makes frontends such as RetroArch reinitialise
+    /// their audio (and restart recordings). The ratio stays 1: the frontend
+    /// owns rate control and buffering.
+    /// A field in which the guest changed its rate yields one batch per
+    /// rate; they are resampled in order into one continuous stream.
+    fn audio(&mut self) -> Option<AudioBatch> {
+        let batches = self.session.take_audio();
+        if batches.is_empty() {
+            return None;
+        }
+        let mut samples = Vec::new();
+        for batch in &batches {
+            self.resampler.process(batch, 1.0, &mut samples);
+        }
+        let (clock_hz, clocks_per_sample) = CARTRIDGE_SAMPLE_RATE;
+        Some(AudioBatch {
+            clock_hz,
+            clocks_per_sample,
+            samples,
+            incomplete: batches.iter().any(|batch| batch.incomplete),
+        })
     }
 
     /// The accessory for `choice` in controller `port + 1`; a Controller Pak
@@ -308,6 +336,8 @@ impl Cartridge {
     /// `choices` in the controllers' Pak slots. A slot whose choice is
     /// unchanged keeps its accessory and contents.
     fn reset(&mut self, choices: [PakChoice; PORTS]) {
+        // The new boot's audio starts from silence, not the old timeline's tail.
+        self.resampler.reset();
         // Cold-boot first: a halted session may have stopped inside an
         // unfinished tick, and the new machine has not run. The boot keeps
         // the old extras; a changed choice then replaces them before anything
@@ -457,8 +487,10 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     reported_halt: false,
 });
 
-/// Guest audio rate announced to the frontend, packed as
-/// `clock_hz << 16 | clocks_per_sample`; 0 until audio is first announced.
+/// Audio rate announced to the frontend, packed as
+/// `clock_hz << 16 | clocks_per_sample`: a direct-load program's guest rate
+/// (0 until its audio first arrives), or [`CARTRIDGE_SAMPLE_RATE`] from a
+/// cartridge's load.
 static ANNOUNCED_RATE: AtomicU64 = AtomicU64::new(0);
 
 fn announced_rate() -> Option<(u32, u16)> {
@@ -552,6 +584,9 @@ const BASE_HEIGHT: c_uint = 240;
 const MAX_WIDTH: c_uint = 640;
 const MAX_HEIGHT: c_uint = 480;
 const PROVISIONAL_SAMPLE_RATE: f64 = 32_000.0;
+/// Cartridge audio is resampled to this fixed rate, announced from load.
+/// The frontend still owns device resampling and rate control.
+const CARTRIDGE_SAMPLE_RATE: (u32, u16) = (host::OUTPUT_RATE, 1);
 const LIBRARY_NAME: &CStr = c"Pinch64";
 const LIBRARY_VERSION: &CStr =
     match CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()) {
@@ -887,7 +922,7 @@ pub unsafe extern "C" fn retro_run() {
                         cartridge_frame(&cartridge.session, &mut state.pending, &mut state.retired)
                     })
                     .flatten();
-                (halt, cartridge.session.take_audio(), fresh)
+                (halt, cartridge.audio(), fresh)
             }
         };
         let halted = halt.filter(|_| !std::mem::replace(&mut state.reported_halt, true));
@@ -1306,11 +1341,14 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     match content {
         Ok(content) => {
             let mut state = frontend();
+            // Direct-load programs pass guest PCM unresampled, announcing its
+            // rate once audio arrives; cartridges use one fixed rate.
+            let rate = matches!(content, Content::Cartridge(_)).then_some(CARTRIDGE_SAMPLE_RATE);
             state.content = Some(content);
             state.reported_audio_gap = false;
             state.reported_halt = false;
             state.release_frames();
-            announce_rate(None);
+            announce_rate(rate);
             announce_max(None);
             REPORTED_SIZE_REFUSAL.store(false, Ordering::Relaxed);
             true

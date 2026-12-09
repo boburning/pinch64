@@ -22,5 +22,6 @@ upstream revision, the files used, their applicable terms, required notices, and
 integration boundary as described in [the dependency policy](docs/DEPENDENCIES.md).
 
 Do not commit proprietary game images or firmware, private saves, credentials, or
-unlicensed test material. External gameplay evidence identifies the tested image
+unlicensed test material. The one owner-approved exception is the 32-byte
+[IPL2 IMEM residue](docs/DEPENDENCIES.md#ipl2-imem-residue-owner-approved-firmware-exception). External gameplay evidence identifies the tested image
 and revision without redistributing it.
