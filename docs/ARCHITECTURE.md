@@ -108,6 +108,31 @@ The existing diagnostic shell need not be rewritten before useful core work.
 Qualify actual Android behavior under its release scope; do not infer it from
 desktop success or remove a working path before its replacement is verified.
 
+## Enhancement ownership
+
+D28 and the [enhancement roadmap](ENHANCEMENTS.md) stage optional capabilities
+through the existing renderer, session, input and progress owners. Describe
+internal resolution, output geometry/filtering and replacement assets as
+separate capabilities with actual supported values, application boundaries,
+effective state and unavailable reasons. The UI requests shared operations;
+it cannot infer renderer support or create another configuration authority.
+
+Host-only presentation stays outside canonical guest state and does not create
+a different ordinary-save owner. Keep native guest-visible graphics results
+authoritative and qualify enhanced image history through resource/scale changes.
+If an enhancement affects guest-visible data, treat it as guest-affecting even
+when its purpose is visual. D22 only adjusts qualified host controls within user
+intent; guest clocks, game patches and cheats remain outside Auto.
+
+M6-19 owns file-based patch preparation; M6-25 owns revision-qualified game
+modifications and runtime cheats. Keep content, active guest-affecting recipes,
+visual assets and host preferences distinct. Reuse existing mutation,
+instruction-visibility, snapshot, replay and multiplayer contracts, with
+explicit progress compatibility and restart/removal behavior. Qualify the
+particular mechanism before adding it; no universal enhancement/plugin framework
+or alternate production renderer is required in advance. Libretro retains
+frontend ownership of presentation, speed, shaders and persistence.
+
 ## Limits and change boundaries
 
 Keep implementation choices local enough to change without rewriting the machine
@@ -2618,18 +2643,29 @@ after the carry. The profile covers transfers with stable configuration and
 the 16-bit PCM path. Rewriting the same 14-bit `AI_DACRATE` while the
 cartridge DMA is queued or running preserves sample phase. Cartridge
 `AI_BITRATE` writes ignore bits above the four-bit field. The covered
-setting is 15 and writing it preserves the active FIFO and phase. Rate
-changes while active, other bit-clock settings and physical bit-clock
-output remain uncovered.
+setting is 15 and writing it preserves the active FIFO and phase. A new
+`AI_DACRATE` while DMA runs keeps the sample deadline in progress where the
+old rate put it, and the new period applies from that deadline on, as with
+the pinned ares comparator's already scheduled event (#377). The sample at
+the kept deadline is captured at the new rate. A hardware reload or rescale
+on the write would place that one sample differently, by less than one old
+period (about 31,500 CPU ticks for DACRATE 16383), and keep the new period
+after it. Mupen64Plus-style models that precompute one deadline per buffer
+instead play the rest of the current buffer at the old rate. A pause after the change resumes on the same phase.
+Rate changes while paused or on a zero-length entry, other bit-clock
+settings and physical bit-clock output remain uncovered.
 
 The in-memory cartridge snapshot retains active and queued DMA state, the
 clock phase, delayed carry, IRQ and any undrained capture. The fingerprint
 appends an AI presence byte after SI. When present it appends the M1 AI
 register and active transfer fields, video clock (BE u32), and frame count
 from prior buffers and skipped DAC deadlines (BE u64). It then appends an
-interrupt byte, a byte with delayed-carry in bit 0 and paused in bit 1, and
-a queued flag byte. A queued transfer appends start and exclusive end
-physical addresses (BE u32 each). The undrained capture is excluded from
+interrupt byte, a byte with delayed-carry in bit 0, paused in bit 1 and a
+kept rate-change deadline in bit 2, and a queued flag byte. A queued
+transfer appends start and exclusive end physical addresses (BE u32 each).
+A kept deadline then appends its frame number in the active chain and its
+offset from the chain's start tick, which promoted buffers inherit (BE u64
+each). The undrained capture is excluded from
 the fingerprint, as in M1. See
 [N64brew Audio Interface rev. 5924](https://n64brew.dev/wiki/Audio_Interface?oldid=5924),
 [pinned ares AI](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ai/ai.cpp),
@@ -3204,8 +3240,8 @@ Keep user snapshots and their undo/history, automatic recovery, ordinary
 saves, preferences and caches independently identifiable with retention
 appropriate to their owner. Apply frontend-owned persistence rules.
 
-Use existing owners for optional firmware, local speech models, texture and
-shader resources, and generated renderer or execution caches. On acquisition
+Use existing owners for optional firmware, artwork, local speech models, texture
+and shader resources, and generated renderer or execution caches. On acquisition
 show the source, size and purpose and obtain the applicable permission or
 consent. Validate identity, format, integrity and provenance before use, and
 qualify license, distribution and update authority for that channel. Use
@@ -3247,6 +3283,21 @@ where promised. Concurrent or externally changed opaque saves require explicit
 conflict handling that preserves versions. Local writer coordination and
 generation checks have a filesystem-specific scope and do not establish
 distributed locking. Disclose the scope on removable or synchronized roots.
+
+Optional library artwork follows the [M6-19 production plan](ARTWORK.md).
+Game/release groupings and provider mappings are host metadata linked to the
+existing exact-content resolver. Keep display names and provider hash conventions
+separate from normalized content identity. An artwork match, refresh or user
+correction cannot select saves, alter compatibility/hardware decisions or gate
+launch. Unknown content remains eligible for local artwork and ordinary Open.
+
+Shared Rust application services own matching, background acquisition, cache
+policy and durable overrides; QML receives local references and availability.
+Preserve user selections across provider/catalog updates and keep local originals
+and protected selections outside evictable caches. Downloads and data updates
+use bounded, validated staging and retain usable permitted local results on
+failure. Providers, credentials and art networking stay out of the guest machine
+and ordinary launch prerequisites. Libretro retains frontend artwork ownership.
 
 Separate durable saves, settings and optional user history from checkpoints and
 rebuildable caches. A bundled/portable install or alternative data directory
