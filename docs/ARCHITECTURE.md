@@ -1028,7 +1028,8 @@ television type still comes from the cartridge header, as below. The
 explicit `start_ntsc_6102_ipl3` and `start_pal_7101_ipl3` entries accept
 only the 6102/7101 checksum. A mismatch returns the checksum computed
 with seed `0x3f` and starts no code. 64DD, Aleck64 and 5167 seeds are not
-cartridge boot variants here. The X105 challenge command is not modeled.
+cartridge boot variants here. The X105 IMEM residue and challenge
+command are not modeled.
 
 `start_cartridge_ipl3` selects PAL for the normalized ROM destination
 codes `D`, `F`, `H`, `I`, `L`, `P`, `S`, `U`, `W`, `X`, `Y` and `Z`.
@@ -1060,12 +1061,14 @@ A matching cartridge contributes the PI Domain 1 timing fields from its
 header. The core copies the authenticated IPL3 bytes to SP DMEM at offset
 `0x40` and starts CPU execution at `0xFFFFFFFFA4000040`. Status starts
 with CU0, CU1 and FR enabled and Config selects cacheable KSEG0. The
-boot arguments specify a cartridge, cold reset, seed 0x3f and the PIF
-version flag. The NTSC entry supplies television type 1 and the PAL
-entry supplies type 0. The CPU stack pointer starts at
-`0xFFFFFFFFA4001FF0` and guest retirement time starts at this handoff.
-Unspecified volatile GPRs, DMEM below offset 0x40 and initial IMEM start
-at zero in this profile.
+boot arguments specify a cartridge, cold reset, the identified family's
+seed and the PIF version flag. The NTSC entry supplies television type 1
+and the PAL entry supplies type 0. The CPU stack pointer starts at
+`0xFFFFFFFFA4001FF0`, `t3` and `ra` hold the IPL2 values above, and
+guest retirement time starts at this handoff. Other volatile GPRs, DMEM
+below offset 0x40 and initial IMEM start at zero in this profile. The
+X105 IPL3 decrypts its RSP code with the IPL2 words that hardware leaves
+at IMEM `0x1000`, so 6105/7105 images authenticate but do not yet boot.
 
 The handoff exposes the initialized zero word at PIF RAM offset `0x3C`.
 Guest code can set control bit 3 in that word to terminate cold boot.

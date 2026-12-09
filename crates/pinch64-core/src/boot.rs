@@ -118,7 +118,9 @@ impl fmt::Display for Ipl3BootError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ChecksumMismatch { actual } => {
-                formatter.write_str("CIC 6102/7101 IPL2 checksum mismatch (calculated ")?;
+                formatter.write_str(
+                    "no supported CIC authenticates the IPL3; CIC 6102/7101 IPL2 checksum mismatch (calculated ",
+                )?;
                 for byte in actual {
                     write!(formatter, "{byte:02x}")?;
                 }
@@ -1636,6 +1638,9 @@ mod tests {
                     (22, u64::from(seed)),
                     (23, 1),
                     (29, 0xffff_ffff_a400_1ff0),
+                    // mupen64plus bootrom_hle.c at eb40331: t3 and ra after IPL2.
+                    (11, 0xffff_ffff_a400_0040),
+                    (31, 0xffff_ffff_a400_1550),
                 ] {
                     assert_eq!(
                         cpu.register(register),

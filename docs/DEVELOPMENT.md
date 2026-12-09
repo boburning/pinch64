@@ -239,6 +239,7 @@ bootcode check. Inspection still reports its image identity and metadata.
 A following `CIC` line names the supported family whose seed and checksum
 match, as listed in the
 [IPL3 handoff](ARCHITECTURE.md#cartridge-ipl3-handoff), or `unrecognized`.
+Full PIF/CIC handshaking and normal boot require separate qualification.
 
 For a positive check, run the command above on a local copy of
 [`boot/bin/ipl3_compat.z64`](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/bin/ipl3_compat.z64).
