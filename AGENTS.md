@@ -54,8 +54,8 @@ Record the exact candidate and base, native settings, and outcome. Keep merge
 pending when qualifying review is unavailable.
 
 Follow the [CI and merge contract](docs/DEVELOPMENT.md#ci-and-merge-contract) for
-`Required`, relevant integration evidence, and guarded squash merge of the
-verified head, up to date with `main`. Confirm the remote merge and finish
+`Required`, relevant integration evidence, and guarded squash merge against the
+reviewed head. Confirm the remote merge and finish
 [post-merge checks and owned-resource cleanup](docs/DEVELOPMENT.md#complete-a-merged-pr).
 Feature and release acceptance have their own evidence.
 

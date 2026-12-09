@@ -772,40 +772,21 @@ checks on the repaired head. Investigate repeated failures instead of retrying
 until green. Use existing step timings before adding caches, sharding, or services.
 
 Verify the active `main` protections and PR results. They require a PR, resolved
-review threads, the stable `Required` check from GitHub Actions, a head that is up
-to date with `main`, and protection from deletion and force pushes, with no bypass
-actors or general approval count. The up-to-date rule makes `Required` pass on the
-result that `main` will hold, so two PRs that pass alone cannot combine into a
-`main` that fails `Required`. GitHub's merge queue would do this without the extra
-update, but it is unavailable for repositories owned by a personal account.
-
+review threads, the stable `Required` check from GitHub Actions, and protection
+from deletion and force pushes, with no bypass actors or general approval count.
+They do not require a head that is up to date with `main`. The owner chose merge
+speed over that requirement on 2026-12-09: during a one-hour trial (#492), PRs from
+parallel lanes repeatedly lost the race to merge, and each loss cost another
+`Required` cycle. GitHub's merge queue is unavailable for repositories owned by a
+personal account. So two PRs that pass separately can still combine into a `main`
+that fails `Required`; the failed-integration rule above then applies.
 Once review and verification pass and material findings and applicable threads
 are resolved, the implementation owner can merge autonomously. Refresh the target
-and reassess conflicts or relevant interactions. Update a head that is behind
-`main` only when the PR is otherwise ready to merge. Update it with a merge from
-`main`: the PR's **Update branch** button, or
-`gh api -X PUT repos/boburning/pinch64/pulls/<number>/update-branch -f expected_head_sha=<sha>`.
-That merge commit is made on GitHub, so fetch the branch and fast-forward any owned
-worktree before another push or the cleanup checks. GitHub refuses the update
-when it conflicts; merge `main` locally, resolve, push without force, and reassess.
-Never rebase or force-push a branch that people or other agents use. Renovate
-rebases its own branches only on conflict; to refresh one, tick the rebase box in
-its PR description rather than merging into it, which would stop Renovate from
-maintaining that branch. On a fork PR, the update needs the author's permission
-for maintainer edits; otherwise the contributor updates it.
-
-Wait for `Required` on the updated head. Reuse applicable review and verification
-across unrelated base advances: a clean update merge needs fresh review only
-when `main`'s new changes interact with the candidate or the update had
-conflicts. Record the reviewed head, the merged head when it differs, and why the
-review still applies. Keep the candidate steady through `Required` and
-squash-merge against its exact head, for example with
+and reassess conflicts or relevant interactions. Reuse applicable review and
+verification across unrelated base advances. Keep the candidate steady through
+`Required` and squash-merge against its exact head (for example,
 `gh api -X PUT repos/boburning/pinch64/pulls/<number>/merge -f merge_method=squash -f sha=<sha>`
-or `gh pr merge <number> --squash --match-head-commit <sha>`. Merge promptly
-once `Required` passes. If another PR merges first, update and repeat. Auto-merge
-does not update a branch that falls behind. Do not ask an owner to bypass or relax
-the rule for a single PR; report repeated lost races as a blocker, and change the
-rule only through a reviewed policy PR.
+or `gh pr merge <number> --squash --match-head-commit <sha>`).
 The PR title and description become the default squash message. Confirm the actual
 merge and apply the [post-merge checks and cleanup](#complete-a-merged-pr).
 Merged head branches are deleted automatically. Merge readiness, feature acceptance,
@@ -916,8 +897,7 @@ checks when the result cannot change a decision.
 ### Complete a merged PR
 
 1. Use the expected-head constraint when merging. Confirm GitHub reports the
-   verified head (the reviewed candidate or its update merge) merged into the
-   intended repository/base. Record its head
+   reviewed candidate merged into the intended repository/base. Record its head
    and merge commit, refresh the target, and confirm it contains the merge result.
    Preserve resources if the outcome is uncertain.
 2. Record actual verification and outstanding acceptance. Preserve useful logs or
