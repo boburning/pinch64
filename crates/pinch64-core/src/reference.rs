@@ -1632,7 +1632,8 @@ impl Machine {
             return Ok(u32::from_be_bytes(bytes));
         }
         // Register reads borrow SI, AI, VI and PI immutably, so they cannot
-        // move the device deadline. The PI paths that mutate reschedule.
+        // move the device deadline. The RI and RSP changes on these paths do
+        // not feed `next_device_deadline`.
         if access == Access::Load
             && layout.unanswered(physical, 4)
             && !self.mi_repeat_active()
@@ -1937,7 +1938,8 @@ impl Machine {
         Ok(u64::from_be_bytes(self.read_data(address)?))
     }
 
-    /// PI changes only on a read that this answers, so only those reschedule.
+    /// PI changes only on a read that this answers. Those changes do not feed
+    /// `Pi::next_due` today; rescheduling them is defensive.
     fn read_pi_open_bus(&mut self, physical: PhysicalAddress) -> Option<u32> {
         let word = self.read_pi_open_bus_unscheduled(physical);
         if word.is_some() {
@@ -1972,7 +1974,8 @@ impl Machine {
         self.write_data::<8>(address, value)
     }
 
-    /// PI changes only on a read that this answers, so only those reschedule.
+    /// PI changes only on a read that this answers. Those changes do not feed
+    /// `Pi::next_due` today; rescheduling them is defensive.
     fn read_cartridge_data_word(&mut self, address: PhysicalAddress) -> Option<u32> {
         let word = self.read_cartridge_data_word_unscheduled(address);
         if word.is_some() {
