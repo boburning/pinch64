@@ -934,3 +934,78 @@ fn a_rewrite_the_model_does_not_cover_stops_before_the_read() {
         assert_read_refused(&mut machine);
     }
 }
+
+/// A port-1 frame: `packet` at `start`, its reply bytes filled with `ff`,
+/// then the end marker.
+fn port_1_frame(start: usize, packet: &[u8], reply_bytes: usize, configure: bool) -> [u8; 64] {
+    let mut frame = [0; 64];
+    frame[..start].fill(0xff);
+    frame[start..start + packet.len()].copy_from_slice(packet);
+    let end = start + packet.len() + reply_bytes;
+    frame[start + packet.len()..end].fill(0xff);
+    if end < 63 {
+        frame[end] = 0xfe;
+    }
+    frame[63] = u8::from(configure);
+    frame
+}
+
+#[test]
+fn a_rewrite_runs_only_at_the_offsets_the_configure_prepared() {
+    // A re-parse of each rewrite would find an Identify and answer it. The
+    // PIF instead keeps what the configure prepared, so none of these
+    // runs and PIF RAM reads back exactly as written.
+    let identify_at_0 = port_1_frame(0, &IDENTIFY, 3, false);
+    let mut skip_then_end = [0; 64];
+    skip_then_end[1] = 0xfe; // Channel 0 skipped, parsing ends.
+    skip_then_end[63] = 1;
+    let mut line_reset = [0; 64];
+    line_reset[0] = 0xfd;
+    line_reset[1] = 0xfe;
+    line_reset[63] = 1;
+    for (configured, rewrite) in [
+        // Offset 0 now holds a NOP byte, whose bit 7 skips the channel.
+        (
+            port_1_frame(0, &IDENTIFY, 3, true),
+            port_1_frame(1, &IDENTIFY, 3, false),
+        ),
+        (skip_then_end, identify_at_0),
+        (line_reset, identify_at_0),
+    ] {
+        let mut machine = machine(2);
+        rewrite_after_configure(&mut machine, configured, rewrite);
+        run(&mut machine, 3);
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(REPLY), 64),
+            Some(&rewrite[..])
+        );
+    }
+}
+
+#[test]
+fn an_idle_header_clears_its_rx_flags() {
+    // SM5 clears RX bits 7 and 6 in PIF RAM for a channel it does not skip,
+    // before it sends or receives anything.
+    let mut rewrite = [0; 64];
+    rewrite[1] = 0xc0;
+    let mut machine = machine(2);
+    rewrite_after_configure(&mut machine, port_1_frame(0, &IDENTIFY, 3, true), rewrite);
+    run(&mut machine, 3);
+    assert_eq!(
+        machine.observe_bytes(PhysicalAddress(REPLY), 64),
+        Some(&[0; 64][..])
+    );
+}
+
+#[test]
+fn a_rewritten_packet_must_end_before_the_control_byte() {
+    // Identify prepared to end at byte 62. A four-byte reply would reach
+    // the control byte, which the model leaves unqualified.
+    let configured = port_1_frame(57, &IDENTIFY, 3, true);
+    let mut rewrite = configured;
+    rewrite[58] = 4;
+    rewrite[63] = 0;
+    let mut machine = machine(2);
+    rewrite_after_configure(&mut machine, configured, rewrite);
+    assert_read_refused(&mut machine);
+}

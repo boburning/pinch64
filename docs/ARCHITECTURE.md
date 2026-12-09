@@ -2295,7 +2295,7 @@ issued can stop parsing at commit if a controller was connected in
 between. The next RD64B then takes a precise unsupported exit, and the
 state appends `JCFR` and a zero byte until the next configure. A
 controller connected after the configure committed is checked when the
-RD64B re-parses the frame, with the same exit.
+RD64B checks each prepared packet's command, with the same exit.
 A 6105/7105 boot, which answers the PIF challenge, appends `JCHL` and
 a zero byte. Other boots keep their digest.
 
@@ -2412,7 +2412,7 @@ parse. Each read takes the TX and RX lengths again from the bytes now at
 those offsets. Bytes elsewhere in PIF RAM, including at channels the
 parse skipped, do not change what runs. At a prepared offset:
 
-- TX bit 7 skips the channel, as during the parse.
+- TX bit 7 skips the channel at execution.
 - A `00 00` header sends and receives nothing and leaves PIF RAM as
   written. A rewrite of all zeros therefore reads back unchanged and
   samples no input.
@@ -2423,7 +2423,7 @@ The modeled RD64B stops before effects on the shapes left unqualified:
 
 - a TX reset flag (bit 6);
 - a receive length with no transmitted command;
-- a packet that would wrap past PIF RAM;
+- a packet that would reach the control byte or wrap past PIF RAM;
 - a packet that overlaps another prepared one.
 
 See the pinned SM5 cmodel's

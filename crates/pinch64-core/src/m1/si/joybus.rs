@@ -111,9 +111,9 @@ fn supported(
 /// from the configure. At each read it takes the TX and RX lengths again
 /// from the bytes now at that offset. A `00 00` header sends and receives
 /// nothing. Pinch64 models the TX skip flag, the idle header and complete
-/// supported packets that do not overlap. A TX reset flag, a receive
-/// without a command, or a packet that would wrap past PIF RAM returns
-/// `None`.
+/// supported packets that do not overlap. It returns `None` for a TX
+/// reset flag, a receive without a command, or a packet that would reach
+/// the control byte or wrap past PIF RAM.
 pub(super) fn prepared_packets(
     frame: &[u8; PIF_BYTES],
     prepared: &PacketLayout,
