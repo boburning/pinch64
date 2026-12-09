@@ -599,6 +599,26 @@ impl Si {
         true
     }
 
+    /// Whether `advance` at `time` would change any state. Skipping it
+    /// otherwise is exact.
+    pub(crate) fn due(&self, time: GuestTime) -> bool {
+        if let Joybus::Cartridge(cartridge) = &self.joybus
+            && (cartridge
+                .eeprom
+                .as_ref()
+                .is_some_and(|eeprom| eeprom.due(time))
+                || cartridge
+                    .word_write
+                    .as_ref()
+                    .is_some_and(|write| write.due <= time))
+        {
+            return true;
+        }
+        self.pending
+            .as_ref()
+            .is_some_and(|transfer| transfer.due <= time)
+    }
+
     pub(crate) fn advance(
         &mut self,
         time: GuestTime,
@@ -606,6 +626,11 @@ impl Si {
         mut hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
         layout: RdramMap,
     ) {
+        // Advancing is a no-op unless due. `advance_tick` also checks `due` first
+        // to avoid the RDRAM decode, so this is the one guard for both.
+        if !self.due(time) {
+            return;
+        }
         if let Joybus::Cartridge(cartridge) = &mut self.joybus {
             if let Some(eeprom) = &mut cartridge.eeprom {
                 eeprom.advance(time);

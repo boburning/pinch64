@@ -598,6 +598,21 @@ impl Pi {
         true
     }
 
+    /// Whether `advance` at `time` would change any state. Skipping it
+    /// otherwise is exact.
+    pub(crate) fn due(&self, time: GuestTime, save: Option<&ParallelSave>) -> bool {
+        let elapsed = |start: GuestTime, half_ticks: u64| {
+            time.retired() - start.retired() >= half_ticks.div_ceil(2)
+        };
+        matches!(save, Some(ParallelSave::Flash(flash)) if flash.due(time))
+            || self
+                .pio_write
+                .is_some_and(|write| elapsed(write.start, write.half_ticks))
+            || self
+                .pending
+                .is_some_and(|dma| elapsed(dma.start, dma.half_ticks))
+    }
+
     pub(crate) fn advance(
         &mut self,
         time: GuestTime,
@@ -607,6 +622,11 @@ impl Pi {
         is_viewer: Option<&mut IsViewer>,
         layout: RdramMap,
     ) {
+        // Advancing is a no-op unless due. `advance_tick` also checks `due` first
+        // to avoid the RDRAM decode, so this is the one guard for both.
+        if !self.due(time, save.as_deref()) {
+            return;
+        }
         if let Some(ParallelSave::Flash(flash)) = save.as_deref_mut() {
             flash.advance(time);
         }
