@@ -460,6 +460,7 @@ impl Machine {
         // cached kernel KSEG0, so fetching them changes no state.
         if cop0.address_mode().0 != OperatingMode::Kernel
             || !pc.is_kseg0()
+            || !VirtualAddress(pc.0.wrapping_add(4)).is_kseg0()
             || !cop0.cached_kseg0()
             || !pc.0.is_multiple_of(4)
         {
@@ -494,6 +495,12 @@ impl Machine {
             .expect("checked")
             .advance_without_timer(now, ticks);
         self.cpu.time = crate::GuestTime::from_retired(now.retired() + ticks);
+        self.idle_ticks_skipped += ticks;
+        // `due` is monotonic, so the window's last tick covers all of it.
+        debug_assert!(
+            !self.any_device_due(self.cpu.time),
+            "a device became due inside a skipped idle loop"
+        );
     }
 
     /// Any device access that can reprogram SI, AI, VI or PI calls this, so

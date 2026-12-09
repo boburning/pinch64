@@ -7,8 +7,8 @@
 //! libdragon's `vi_ntsc_p` preset (`src/vi.h` at e356bf3f).
 
 use pinch64_core::{
-    Access, CartridgeImageError, ControllerState, ExecutionExit, Ipl3BootError, PhysicalAddress,
-    SoftwareException, VirtualAddress,
+    Access, CartridgeImageError, ControllerState, ExecutionExit, GuestTime, Ipl3BootError, Machine,
+    PhysicalAddress, RunRequest, SoftwareException, VirtualAddress,
 };
 use pinch64_host::{
     Accessory, CARTRIDGE_FIELD_BUDGET, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeLoadError,
@@ -1669,4 +1669,56 @@ fn skipped_idle_loops_match_an_unskippable_equivalent() {
         .map(|counter| skipped.machine().observe_word(PhysicalAddress(counter)));
     // About 24 timer interrupts and one VI interrupt per field.
     assert!(counts[0] > Some(100) && counts[1] >= Some(4), "{counts:?}");
+    // Most of each field idles, and only the `nop` loop is skipped.
+    assert!(skipped.machine().idle_ticks_skipped() > 5 * 1_000_000);
+    assert_eq!(stepped.machine().idle_ticks_skipped(), 0);
+}
+
+#[test]
+fn skipped_idle_loops_match_the_stepping_ir_engine_at_every_boundary() {
+    // The integer IR engine never skips, so from one snapshot it is a
+    // full-state oracle for the reference's skip. Requests end at short
+    // budgets, events and a stop on the delay slot, and a long chain of
+    // requests crosses timer and VI interrupts.
+    let mut session = interrupting_idle_guest(0).boot();
+    session.run_field(ControllerState::default());
+    let snapshot = session.machine().snapshot();
+    let mut reference = Machine::new(VirtualAddress(0));
+    let mut ir = Machine::new(VirtualAddress(0));
+    reference.restore(&snapshot);
+    ir.restore(&snapshot);
+    let pc = reference.observe_cpu().pc;
+    let request = |budget: u64, stop_at: Option<VirtualAddress>, event_in: Option<u64>| {
+        move |now: u64| RunRequest {
+            instruction_budget: budget,
+            stop_at,
+            event_at: event_in.map(|offset| GuestTime::from_retired(now + offset)),
+        }
+    };
+    let mut requests = Vec::new();
+    for budget in (1..=12).chain([5_000, 70_001, 200_000]) {
+        requests.push(request(budget, None, None));
+    }
+    for offset in (1..=12).chain([4_097, 65_536]) {
+        requests.push(request(u64::MAX, None, Some(offset)));
+    }
+    requests.push(request(
+        1_000_000,
+        Some(VirtualAddress(pc.0.wrapping_add(4))),
+        None,
+    ));
+    requests.extend((0..200).map(|_| request(7_777, None, None)));
+    for (index, make) in requests.into_iter().enumerate() {
+        let now = reference.observe_cpu().time.retired();
+        assert_eq!(now, ir.observe_cpu().time.retired(), "request {index}");
+        let skipped = reference.run(make(now));
+        let stepped = ir.run_integer_ir(make(now)).run;
+        assert_eq!(skipped, stepped, "request {index}");
+        assert_eq!(
+            reference.state_digest(),
+            ir.state_digest(),
+            "request {index}"
+        );
+    }
+    assert!(reference.idle_ticks_skipped() > 1_000_000);
 }

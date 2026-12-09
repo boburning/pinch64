@@ -305,11 +305,17 @@ mod advance_tests {
     fn advance_by_matches_repeated_advance() {
         for wired in 0..64u8 {
             for random in 0..64u8 {
-                for pending in [None, Some(wired ^ 5)] {
+                for (pending, current) in [
+                    (None, None),
+                    (None, Some(wired ^ 5)),
+                    (Some(wired ^ 9), None),
+                    (Some(wired ^ 9), Some(wired ^ 5)),
+                ] {
                     let start = Tlb {
                         random,
                         wired,
-                        current_wired_write: pending,
+                        pending_wired: pending,
+                        current_wired_write: current,
                         ..Tlb::default()
                     };
                     for ticks in [0, 1, 2, 3, 31, 32, 33, 64, 65, 97, 200, 1_003] {
@@ -322,7 +328,7 @@ mod advance_tests {
                         assert_eq!(
                             (jumped.random, jumped.wired, jumped.pending_wired),
                             (stepped.random, stepped.wired, stepped.pending_wired),
-                            "wired {wired} random {random} pending {pending:?} ticks {ticks}"
+                            "wired {wired} random {random} {pending:?} {current:?} ticks {ticks}"
                         );
                     }
                 }

@@ -493,3 +493,41 @@ impl Cop0 {
         }
     }
 }
+
+#[cfg(test)]
+mod timer_tests {
+    use super::Cop0;
+    use crate::GuestTime;
+
+    /// The first tick after `now` at which stepping `advance` raises IP7.
+    fn stepped_timer_tick(cop0: &Cop0, now: u64, limit: u64) -> Option<u64> {
+        let mut cop0 = *cop0;
+        (now + 1..=now + limit).find(|&tick| {
+            cop0.cause &= !Cop0::TIMER_PENDING;
+            cop0.advance(GuestTime::from_retired(tick));
+            cop0.cause & Cop0::TIMER_PENDING != 0
+        })
+    }
+
+    #[test]
+    fn next_timer_tick_matches_stepping() {
+        for now in [0, 1, 2, 3, 1_000, 1_001, u64::from(u32::MAX) * 2 - 3] {
+            for count_offset in [0, 1, 0x8000_0000, u32::MAX, u32::MAX - 7] {
+                let mut cop0 = Cop0::default();
+                cop0.count_offset = count_offset;
+                let count = cop0.count(GuestTime::from_retired(now));
+                // At, just after, ahead of and just behind the current Count.
+                for delta in [0u32, 1, 2, 3, 40, u32::MAX] {
+                    cop0.compare = count.wrapping_add(delta);
+                    let expected = cop0.next_timer_tick(GuestTime::from_retired(now));
+                    let limit = 100;
+                    match stepped_timer_tick(&cop0, now, limit) {
+                        Some(tick) => assert_eq!(expected, tick, "now {now} delta {delta}"),
+                        None => assert!(expected > now + limit, "now {now} delta {delta}"),
+                    }
+                    assert!(expected > now);
+                }
+            }
+        }
+    }
+}
