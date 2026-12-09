@@ -59,7 +59,6 @@ fn blender(p: u32, a: u32, m: u32, b: u32) -> u32 {
 
 const FORCE_BLEND: u32 = 1 << 14;
 const IMAGE_READ: u32 = 1 << 6;
-const Z_SOURCE_PRIMITIVE: u32 = 1 << 2;
 
 fn set_fog_color(rgba: u32) -> [u32; 2] {
     [0x3800_0000, rgba]
@@ -67,11 +66,6 @@ fn set_fog_color(rgba: u32) -> [u32; 2] {
 
 fn set_blend_color(rgba: u32) -> [u32; 2] {
     [0x3900_0000, rgba]
-}
-
-/// Set Primitive Depth: z 31:16, dz 15:0.
-fn set_primitive_depth(z: u16, dz: u16) -> [u32; 2] {
-    [0x2e00_0000, u32::from(z) << 16 | u32::from(dz)]
 }
 
 /// Fills the color image with `color` and sets the image, scissor and combiner.
