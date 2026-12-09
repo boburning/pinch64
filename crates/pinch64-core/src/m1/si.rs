@@ -241,6 +241,23 @@ impl Si {
         cartridge.controller_pak = Some(ControllerPak::rumble());
     }
 
+    pub(crate) fn attach_transfer_pak(&mut self, game_boy: Option<GameBoyCartridge>) {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            unreachable!("Transfer Pak is attached only to cartridge SI")
+        };
+        cartridge.controller_pak = Some(ControllerPak::transfer(game_boy));
+    }
+
+    /// Whether port 1 holds a Transfer Pak, and its Game Boy cartridge if
+    /// it has one.
+    pub(crate) fn transfer_pak(&self) -> Option<Option<&GameBoyCartridge>> {
+        let Joybus::Cartridge(cartridge) = &self.joybus else {
+            return None;
+        };
+        let pak = cartridge.controller_pak.as_ref()?;
+        pak.is_transfer_pak().then(|| pak.game_boy_cartridge())
+    }
+
     /// Connect, update or disconnect the controller in port 2, 3 or 4
     /// (`port` 1–3). A newly connected controller starts with a centered
     /// origin and no address error.

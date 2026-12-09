@@ -224,6 +224,31 @@ impl Machine {
         Ok(machine)
     }
 
+    /// Start a cartridge test with a Transfer Pak in port 1, holding
+    /// `game_boy` if any, unpowered.
+    pub fn load_cartridge_test_program_with_transfer_pak(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+        game_boy: Option<crate::GameBoyCartridge>,
+    ) -> Result<Self, TestLoadError> {
+        let mut machine = Self::load_cartridge_test_program(cartridge, entry)?;
+        machine
+            .cartridge_si
+            .as_mut()
+            .expect("cartridge SI")
+            .attach_transfer_pak(game_boy);
+        Ok(machine)
+    }
+
+    /// The Transfer Pak in port 1: `Some(None)` when it is empty,
+    /// `Some(Some(cartridge))` with the Game Boy cartridge in it, and `None`
+    /// without a Transfer Pak. The cartridge's
+    /// [`GameBoyCartridge::save`](crate::GameBoyCartridge::save) holds its
+    /// committed battery-backed RAM.
+    pub fn cartridge_transfer_pak(&self) -> Option<Option<&crate::GameBoyCartridge>> {
+        self.cartridge_si.as_ref()?.transfer_pak()
+    }
+
     /// Whether the port-1 Rumble Pak's motor runs, or `None` without a Rumble
     /// Pak. The guest sets it with each motor write.
     pub fn cartridge_rumble_motor(&self) -> Option<bool> {

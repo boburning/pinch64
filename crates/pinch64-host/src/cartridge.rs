@@ -12,8 +12,8 @@
 
 use pinch64_core::{
     AudioBatch, CONTROLLER_PAK_BYTES, CartridgeImage, CartridgeImageError, ControllerState,
-    ExecutionExit, ExpansionPakError, Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine,
-    Snapshot,
+    ExecutionExit, ExpansionPakError, GameBoyCartridge, Ipl3BootError, IsViewerAttachError,
+    IsViewerOutput, Machine, Snapshot,
 };
 
 /// The memory of one Controller Pak.
@@ -26,6 +26,19 @@ pub enum Accessory {
     ControllerPak(ControllerPak),
     /// A Rumble Pak, its motor stopped at power-on.
     RumblePak,
+    /// A Transfer Pak, unpowered, with this Game Boy cartridge or none. The
+    /// cartridge keeps its battery-backed RAM; its mapper starts at power-on.
+    TransferPak(Option<GameBoyCartridge>),
+}
+
+impl From<Accessory> for pinch64_core::Accessory {
+    fn from(accessory: Accessory) -> Self {
+        match accessory {
+            Accessory::ControllerPak(pak) => Self::ControllerPak(pak),
+            Accessory::RumblePak => Self::RumblePak,
+            Accessory::TransferPak(game_boy) => Self::TransferPak(game_boy),
+        }
+    }
 }
 
 #[cfg(feature = "rdp")]
@@ -238,6 +251,9 @@ impl CartridgeSession {
             (save, Some(Accessory::RumblePak)) => {
                 Machine::start_cartridge_ipl3_with_rumble_pak(cartridge, save)
             }
+            (save, Some(Accessory::TransferPak(game_boy))) => {
+                Machine::start_cartridge_ipl3_with_transfer_pak(cartridge, save, game_boy)
+            }
             (Some(contents), None) => Machine::start_cartridge_ipl3_with_save(cartridge, contents),
             (None, None) => Machine::start_cartridge_ipl3(cartridge),
         }
@@ -257,7 +273,8 @@ impl CartridgeSession {
 
     /// Cold-boot the same image again, keeping the committed save bytes, as a console
     /// reset keeps the cartridge's save, and each port's accessory: a Controller Pak with
-    /// its contents, or a Rumble Pak with its motor stopped. An attached renderer
+    /// its contents, a Rumble Pak with its motor stopped, or an unpowered Transfer Pak
+    /// with its Game Boy cartridge and that cartridge's RAM. An attached renderer
     /// stays attached with fresh RDP state and no frame; if that state cannot be
     /// created, the session halts with the error until the next reset.
     pub fn reset(&mut self) {
@@ -306,11 +323,7 @@ impl CartridgeSession {
     /// for another port or while a halted session's machine stopped inside
     /// an unfinished tick.
     pub fn set_extra_accessory(&mut self, port: usize, accessory: Option<Accessory>) -> bool {
-        let accessory = accessory.map(|accessory| match accessory {
-            Accessory::ControllerPak(pak) => pinch64_core::Accessory::ControllerPak(pak),
-            Accessory::RumblePak => pinch64_core::Accessory::RumblePak,
-        });
-        self.machine.set_extra_pak(port, accessory)
+        self.machine.set_extra_pak(port, accessory.map(Into::into))
     }
 
     /// Committed bytes of the Controller Pak in port 2, 3 or 4 (`port` 1–3),
@@ -332,14 +345,27 @@ impl CartridgeSession {
             if let Some(pak) = self.extra_controller_pak(port) {
                 return Some(Accessory::ControllerPak(Box::new(*pak)));
             }
+            if let Some(game_boy) = self.extra_transfer_pak(port) {
+                return Some(Accessory::TransferPak(game_boy.cloned()));
+            }
             self.extra_rumble(port).map(|_| Accessory::RumblePak)
         })
+    }
+
+    /// The Transfer Pak in port 2, 3 or 4 (`port` 1–3): `Some(None)` when
+    /// empty, `Some(Some(cartridge))` with its Game Boy cartridge, whose
+    /// [`GameBoyCartridge::save`] the adapter stores; `None` without one.
+    pub fn extra_transfer_pak(&self, port: usize) -> Option<Option<&GameBoyCartridge>> {
+        self.machine.extra_transfer_pak(port)
     }
 
     /// The accessory in port 1, with its current contents, for a reset.
     fn pak_copy(&self) -> Option<Accessory> {
         if let Some(pak) = self.controller_pak() {
             return Some(Accessory::ControllerPak(Box::new(*pak)));
+        }
+        if let Some(game_boy) = self.transfer_pak() {
+            return Some(Accessory::TransferPak(game_boy.cloned()));
         }
         self.rumble().map(|_| Accessory::RumblePak)
     }
@@ -523,6 +549,12 @@ impl CartridgeSession {
     /// stops that device itself when play pauses or the session ends.
     pub fn rumble(&self) -> Option<bool> {
         self.machine.cartridge_rumble_motor()
+    }
+
+    /// The Transfer Pak in port 1, as [`Self::extra_transfer_pak`] reports
+    /// one in ports 2–4.
+    pub fn transfer_pak(&self) -> Option<Option<&GameBoyCartridge>> {
+        self.machine.cartridge_transfer_pak()
     }
 
     pub fn machine(&self) -> &Machine {

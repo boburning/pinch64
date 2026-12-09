@@ -217,6 +217,26 @@ impl Machine {
         Ok(machine)
     }
 
+    /// Authenticate a cold IPL3 launch with a Transfer Pak in port 1,
+    /// holding `game_boy` if any.
+    ///
+    /// The optional cartridge save follows the normal cold-import rules. The
+    /// Pak starts unpowered, the Game Boy cartridge's mapper in its power-on
+    /// state, and the Pak reports its insertion on the first Info request.
+    pub fn start_cartridge_ipl3_with_transfer_pak(
+        cartridge: CartridgeImage,
+        save_contents: Option<Box<[u8]>>,
+        game_boy: Option<crate::GameBoyCartridge>,
+    ) -> Result<Self, Ipl3BootError> {
+        let mut machine = Self::start_configured_ipl3(cartridge, save_contents)?;
+        machine
+            .cartridge_si
+            .as_mut()
+            .expect("cartridge SI")
+            .attach_transfer_pak(game_boy);
+        Ok(machine)
+    }
+
     fn start_configured_ipl3(
         cartridge: CartridgeImage,
         save_contents: Option<Box<[u8]>>,

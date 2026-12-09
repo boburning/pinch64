@@ -58,7 +58,12 @@ pub(super) struct TransferPak {
 }
 
 impl TransferPak {
-    pub(super) fn new(cartridge: Option<GameBoyCartridge>) -> Self {
+    /// An unpowered Transfer Pak. An inserted cartridge's mapper starts
+    /// from its power-on registers; its RAM keeps its contents.
+    pub(super) fn new(mut cartridge: Option<GameBoyCartridge>) -> Self {
+        if let Some(cartridge) = &mut cartridge {
+            cartridge.reset();
+        }
         Self {
             cartridge,
             ..Self::default()

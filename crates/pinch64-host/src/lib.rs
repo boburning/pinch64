@@ -28,7 +28,9 @@ pub use cartridge::{
     Accessory, CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError, CartridgeSession,
     CartridgeSnapshot, ControllerPak, GUEST_TICKS_PER_SECOND, Halt, LaunchHardware, RestoreError,
 };
-pub use pinch64_core::CONTROLLER_PAK_BYTES;
+pub use pinch64_core::{
+    CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyMapper,
+};
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};
 
