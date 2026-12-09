@@ -78,6 +78,9 @@ struct Parts {
     /// Play [`AUDIO_FRAMES`] through AI at [`FIRST_DACRATE`], wait for the
     /// buffer to finish, then play them again at [`SECOND_DACRATE`].
     audio: bool,
+    /// After `audio`, stay silent for more than a field, then play the
+    /// buffer once more at [`FIRST_DACRATE`].
+    replay: bool,
 }
 
 /// The audio guest's buffer: 64 stereo frames at `PAK_FRAMES`.
@@ -203,6 +206,17 @@ fn build(parts: Parts) -> Vec<u8> {
         // Both within one field request: the rate changes inside it.
         code.extend(play_buffer(FIRST_DACRATE));
         code.extend(play_buffer(SECOND_DACRATE));
+    }
+    if parts.replay {
+        // About 2.6 million CPU cycles: more than one NTSC field (about
+        // 1.56 million at 93.75 MHz).
+        code.extend([
+            0x3c0c_0014, // lui t4, 0x14: 1.3 million iterations
+            0x258c_ffff, // addiu t4, t4, -1
+            0x1580_fffe, // bnez t4, back one
+            0,
+        ]);
+        code.extend(play_buffer(FIRST_DACRATE));
     }
     code.extend([0x1000_ffff, 0]); // idle
     assert!(0x400 + 4 * code.len() as u32 <= BUFFER);
@@ -333,6 +347,7 @@ fn counter() -> Vec<u8> {
         rumble: false,
         ports: false,
         audio: false,
+        replay: false,
     })
 }
 
@@ -604,10 +619,13 @@ unsafe extern "C" fn video(data: *const c_void, width: c_uint, height: c_uint, p
 
 /// Every stereo frame the core passed, in order.
 static AUDIO: Mutex<Vec<[i16; 2]>> = Mutex::new(Vec::new());
+/// The frame count of each audio batch the core passed, in order.
+static AUDIO_BATCHES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 unsafe extern "C" fn audio(data: *const i16, frames: usize) -> usize {
     // SAFETY: the core passes `frames` interleaved stereo pairs, alive for the call.
     let pcm = unsafe { std::slice::from_raw_parts(data, frames * 2) };
+    AUDIO_BATCHES.lock().unwrap().push(frames);
     AUDIO
         .lock()
         .unwrap()
@@ -660,6 +678,7 @@ impl Core {
         configure();
         FRAMES.lock().unwrap().clear();
         AUDIO.lock().unwrap().clear();
+        AUDIO_BATCHES.lock().unwrap().clear();
         ANNOUNCED_RATES.lock().unwrap().clear();
         RUMBLE.lock().unwrap().clear();
         DECLARED.lock().unwrap().clear();
@@ -819,6 +838,7 @@ fn an_image_without_a_save_board_still_keeps_the_controller_pak() {
         rumble: false,
         ports: false,
         audio: false,
+        replay: false,
     }))
     .unwrap();
     assert_eq!(core.save_ram().len(), SAVE_MEMORY_BYTES);
@@ -836,6 +856,7 @@ fn pak_counter() -> Vec<u8> {
         rumble: false,
         ports: false,
         audio: false,
+        replay: false,
     })
 }
 
@@ -884,6 +905,7 @@ fn declaring(code: u8) -> Vec<u8> {
         rumble: false,
         ports: false,
         audio: false,
+        replay: false,
     });
     image[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', code << 4]);
     image
@@ -957,6 +979,7 @@ fn filling_counter() -> Vec<u8> {
         rumble: false,
         ports: false,
         audio: false,
+        replay: false,
     })
 }
 
@@ -1050,6 +1073,7 @@ fn rumbler() -> Vec<u8> {
         rumble: true,
         ports: false,
         audio: false,
+        replay: false,
     })
 }
 
@@ -1158,6 +1182,7 @@ fn a_halted_guest_does_not_keep_controller_1_vibrating() {
             rumble: true,
             ports: false,
             audio: false,
+            replay: false,
         }),
     );
     core.0.run(2 * RUNS);
@@ -1177,6 +1202,7 @@ fn port_poller() -> Vec<u8> {
         rumble: false,
         ports: true,
         audio: false,
+        replay: false,
     })
 }
 
@@ -1287,6 +1313,7 @@ fn cartridge_audio_reaches_the_frontend_at_one_fixed_rate() {
         rumble: false,
         ports: false,
         audio: true,
+        replay: false,
     });
     let core = Core::load(&rom).unwrap();
     let mut info = AvInfo::default();
@@ -1309,4 +1336,44 @@ fn cartridge_audio_reaches_the_frontend_at_one_fixed_rate() {
     // The left channel holds 0x1000 throughout, across the rate change; only
     // the first frames rise from the resampler's initial silence.
     assert!(pcm[8..].iter().all(|frame| frame[0] == 0x1000), "{pcm:?}");
+}
+
+#[test]
+fn audio_after_a_guest_gap_starts_afresh() {
+    let rom = build(Parts {
+        count: false,
+        fill: false,
+        pak: false,
+        rumble: false,
+        ports: false,
+        audio: true,
+        replay: true,
+    });
+    let core = Core::load(&rom).unwrap();
+    core.run(8);
+    let batches = AUDIO_BATCHES.lock().unwrap().clone();
+    let pcm = AUDIO.lock().unwrap().clone();
+    // The two-rate play (it may span requests), a silent field, then the
+    // replay in the last batch.
+    let (&last, before) = batches.split_last().unwrap();
+    let first: usize = before.iter().sum();
+    let two_rates = 64.0 * 48_000.0 * (1523.0 + 2208.0) / 48_681_818.0;
+    assert!((first as f64 - two_rates).abs() <= 2.0, "{batches:?}");
+    let replay = &pcm[first..];
+    assert_eq!(replay.len(), last);
+    // 64 frames at 48,681,818 / 1523 Hz scaled to 48 kHz: 96.1 frames.
+    let expected = 64.0 * 48_000.0 * 1523.0 / 48_681_818.0;
+    assert!(
+        (replay.len() as f64 - expected).abs() <= 2.0,
+        "{} frames, expected about {expected}",
+        replay.len()
+    );
+    // After the gap the stream rises from silence again, as at the start:
+    // no frames from before the gap are interpolated into it.
+    assert_eq!(replay[0], [0, 0], "{replay:?}");
+    assert_eq!(pcm[0], [0, 0]);
+    assert!(
+        replay[8..].iter().all(|frame| frame[0] == 0x1000),
+        "{replay:?}"
+    );
 }
