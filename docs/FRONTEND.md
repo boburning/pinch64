@@ -88,6 +88,45 @@ Build the initial UI around available behavior, with unavailable features
 explicit. A representative renderer fixture can qualify an integration without
 pretending a retail workload, save-state path or release has qualified.
 
+## Optional library artwork
+
+[M6-19 / #419](https://github.com/boburning/pinch64/issues/419) owns the
+[production artwork stages](ARTWORK.md). Shared Rust application services
+resolve source/match, acquire in the background and manage cache/overrides;
+QML displays local image references and their actual availability. Keep entries
+and launch usable before artwork arrives. Use stable missing-art presentation,
+offline cached images and accessible local selection/correction, with explicit
+user choices preserved through refresh.
+
+Original box art, custom covers, heroes, logos, gameplay screenshots and title
+screens have different roles. Present the selected region/source where useful
+and preserve meaningful composition and readable titles. Provider authentication,
+search and naming conventions stay out of QML. This optional feature does not
+expand M4-09's initial journey or require an artwork service in headless/libretro.
+
+## Enhancement controls
+
+Use the [enhancement delivery map](ENHANCEMENTS.md#delivery-map) and the shared
+Rust capability/settings model. M4-09 presents qualified resolution/Auto and
+normal display behavior as their existing owners deliver it. M6-20 adds optional
+appearance, aspect, pack and capture workflows; M6-25 adds revision-qualified
+game modifications. Optional speed controls and advanced progress conveniences
+remain separate slices with their existing owners, not new beta gates.
+
+Show requested and effective values, global inheritance versus per-game override,
+Auto source/reason, unsupported combinations and reset. Distinguish internal
+render resolution from output size; native widescreen, expanded view, stretch
+and crop need accurate labels. A preference can be unavailable, launch-only or
+restart-required. Explain that boundary before applying it, preserve progress
+and newer requests, and confirm the result through the shared session. Do not
+expose a working-looking control based on hypothetical backend support.
+
+Appearance reset must not silently change patch/cheat identity or save ownership.
+Returning to original game behavior can require restart or compatible restore.
+Reuse the same actions for accessible UI, controller shortcuts and agent control;
+keep shared policy out of QML. Headless/libretro do not gain a Qt dependency or
+a second set of frontend-owned controls.
+
 ## Decision checkpoint
 
 Record the evaluated Qt modules, Rust bridge, native build inputs, rendering

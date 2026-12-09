@@ -28,19 +28,23 @@ impl Default for InstructionCache {
 }
 
 impl InstructionCache {
+    #[inline(always)]
     fn index(virtual_address: VirtualAddress) -> usize {
         (virtual_address.0 as usize / LINE_BYTES) & (LINE_COUNT - 1)
     }
 
+    #[inline(always)]
     fn tag(physical: PhysicalAddress) -> u32 {
         physical.0 >> 12
     }
 
+    #[inline(always)]
     pub(crate) fn read(&self, address: VirtualAddress, physical: PhysicalAddress) -> Option<u32> {
         self.line_bytes(address, physical)
             .map(|data| Self::instruction(data, physical))
     }
 
+    #[inline(always)]
     pub(crate) fn line_bytes(
         &self,
         address: VirtualAddress,
@@ -50,6 +54,7 @@ impl InstructionCache {
         (line.valid && line.tag == Self::tag(physical)).then_some(&line.data)
     }
 
+    #[inline(always)]
     pub(crate) fn instruction(data: &[u8; LINE_BYTES], physical: PhysicalAddress) -> u32 {
         let offset = physical.0 as usize & (LINE_BYTES - 1);
         let word = data[offset..offset + 4]
