@@ -381,6 +381,23 @@ impl Cop0 {
         true
     }
 
+    /// The first tick after `now` at which [`Self::advance`] finds Count
+    /// equal to Compare and raises the timer interrupt.
+    pub(crate) fn next_timer_tick(&self, now: GuestTime) -> u64 {
+        // Count is (tick / 2) + count_offset, sampled at even ticks.
+        let first = now.retired() / 2 + 1;
+        let target = self.compare.wrapping_sub(self.count_offset);
+        let half = first + u64::from(target.wrapping_sub(first as u32));
+        half.saturating_mul(2)
+    }
+
+    /// Equivalent to calling [`Self::advance`] at each of the `ticks` ticks
+    /// after `now`, none of which may be [`Self::next_timer_tick`].
+    pub(crate) fn advance_without_timer(&mut self, now: GuestTime, ticks: u64) {
+        debug_assert!(self.next_timer_tick(now) > now.retired() + ticks);
+        self.tlb.advance_by(ticks);
+    }
+
     pub(crate) fn advance(&mut self, time: GuestTime) {
         self.tlb.advance();
         if time.retired().is_multiple_of(2) && self.count(time) == self.compare {
@@ -473,6 +490,50 @@ impl Cop0 {
         } else {
             self.status &= !Self::EXL;
             self.epc
+        }
+    }
+}
+
+#[cfg(test)]
+mod timer_tests {
+    use super::Cop0;
+    use crate::GuestTime;
+
+    /// The first tick after `now` at which stepping `advance` raises IP7.
+    fn stepped_timer_tick(cop0: &Cop0, now: u64, limit: u64) -> Option<u64> {
+        let mut cop0 = *cop0;
+        (now + 1..=now + limit).find(|&tick| {
+            cop0.cause &= !Cop0::TIMER_PENDING;
+            cop0.advance(GuestTime::from_retired(tick));
+            cop0.cause & Cop0::TIMER_PENDING != 0
+        })
+    }
+
+    #[test]
+    fn next_timer_tick_matches_stepping() {
+        for now in [0, 1, 2, 3, 1_000, 1_001, u64::from(u32::MAX) * 2 - 3] {
+            for count_offset in [0, 1, 0x8000_0000, u32::MAX, u32::MAX - 7] {
+                let mut cop0 = Cop0 {
+                    count_offset,
+                    ..Cop0::default()
+                };
+                let count = cop0.count(GuestTime::from_retired(now));
+                // At, just after, ahead of and just behind the current Count.
+                for delta in [0u32, 1, 2, 3, 40, u32::MAX] {
+                    cop0.compare = count.wrapping_add(delta);
+                    let expected = cop0.next_timer_tick(GuestTime::from_retired(now));
+                    let limit = 100;
+                    match stepped_timer_tick(&cop0, now, limit) {
+                        Some(tick) => assert_eq!(expected, tick, "now {now} delta {delta}"),
+                        None => assert!(expected > now + limit, "now {now} delta {delta}"),
+                    }
+                    assert!(expected > now);
+                    if delta == 0 {
+                        // The match at `now` repeats after the 32-bit Count wraps.
+                        assert_eq!(expected, (now & !1) + (1 << 33), "now {now}");
+                    }
+                }
+            }
         }
     }
 }

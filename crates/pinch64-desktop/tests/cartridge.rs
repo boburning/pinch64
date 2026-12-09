@@ -181,7 +181,17 @@ fn out_dir(name: &str) -> PathBuf {
 }
 
 fn desktop(dir: &Path, args: &[&std::ffi::OsStr]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+    desktop_in(
+        Command::new(env!("CARGO_BIN_EXE_pinch64-desktop")),
+        dir,
+        args,
+    )
+}
+
+/// Runs the adapter as `command`, which starts it, possibly through a
+/// wrapper.
+fn desktop_in(mut command: Command, dir: &Path, args: &[&std::ffi::OsStr]) -> Output {
+    command
         .env("SDL_VIDEO_DRIVER", "offscreen")
         // A host's own gamepads stay out of the run.
         .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
@@ -418,6 +428,65 @@ fn a_failed_save_write_is_reported_once_and_keeps_the_previous_save() {
         "{stderr}"
     );
     assert_eq!(first_word(&save).0, 5);
+}
+
+/// A write that fails partway through its data, as on a full disk: the
+/// shell ignores SIGXFSZ and caps the files the adapter writes at 512
+/// bytes, so the 32 KiB replacement fails with EFBIG after its first 512.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_save_write_that_fails_partway_keeps_the_previous_save_and_no_partial_file() {
+    let dir = out_dir("desktop-cartridge-file-limit");
+    let rom = dir.join("counter.z64");
+    std::fs::write(&rom, image()).unwrap();
+    let save = dir.join("counter.sav");
+    let mut bytes = vec![0xff; SRAM_BYTES];
+    bytes[..4].copy_from_slice(&5u32.to_be_bytes());
+    std::fs::write(&save, &bytes).unwrap();
+    let mut limited = Command::new("/bin/sh");
+    limited
+        .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_pinch64-desktop"))
+        // The limit also caps memfds, so lavapipe's device memory would
+        // fault (SIGBUS) under `--features rdp`: no Vulkan driver is found.
+        .env("VK_DRIVER_FILES", "/nonexistent.json")
+        .env("VK_ICD_FILENAMES", "/nonexistent.json");
+    let output = desktop_in(
+        limited,
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--save".as_ref(),
+            save.as_os_str(),
+            rom.as_os_str(),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // The guest changes its save at the first field. Each field's write
+    // fails, the first is reported, and the write at exit fails the session.
+    // The adapter's own error exit, not a signal.
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        stderr.matches("retries at each field").count(),
+        1,
+        "{stderr}"
+    );
+    assert_eq!(
+        stderr.matches("cannot write the save").count(),
+        2,
+        "{stderr}"
+    );
+    // EFBIG: the write itself failed, not the temporary file's creation.
+    assert!(stderr.contains("(os error 27)"), "{stderr}");
+    // The committed save is untouched and the cut-short temporary file is
+    // gone.
+    assert_eq!(first_word(&save).1, bytes);
+    let partial = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().ends_with(".partial"))
+        .count();
+    assert_eq!(partial, 0, "{stderr}");
 }
 
 #[test]

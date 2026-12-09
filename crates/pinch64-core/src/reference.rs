@@ -49,8 +49,10 @@ impl Machine {
     fn run_engine<const INTEGER_IR: bool>(&mut self, request: RunRequest) -> IntegerIrReport {
         let start = self.cpu.time.retired();
         let mut ir_retired = 0;
-        // The host may have changed devices between requests.
+        // The host may have changed devices between requests, and a restore
+        // or an integer IR request may have left a stale idle hint.
         self.reschedule_devices();
+        self.idle_hint = false;
         let exit = loop {
             if self.rdp_output_pending() {
                 break ExecutionExit::RdpOutputPending;
@@ -104,6 +106,10 @@ impl Machine {
                 self.cpu.pc = cop0.general_vector();
                 self.cpu.delay_slot = None;
                 break ExecutionExit::InterruptDelivered;
+            }
+            if !INTEGER_IR && self.idle_hint && self.cpu.delay_slot.is_none() {
+                self.idle_hint = false;
+                self.skip_idle_loop(&request, retired);
             }
             match self.step::<INTEGER_IR>() {
                 Ok(used_ir) => ir_retired += u64::from(used_ir),
@@ -288,7 +294,10 @@ impl Machine {
             InstructionFlow::Sequential => {
                 (prior_slot.map_or(next_pc, |slot| slot.resume_pc), None)
             }
-            InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
+            InstructionFlow::Delayed(slot) => {
+                self.idle_hint |= slot.resume_pc == pc;
+                (next_pc, Some(slot))
+            }
             InstructionFlow::Redirect(target) => (target, None),
             InstructionFlow::GeneralException {
                 code,
@@ -418,6 +427,82 @@ impl Machine {
         .flatten()
         .min()
         .unwrap_or(u64::MAX)
+    }
+
+    /// The guest's idle loop `b .` with a `nop` delay slot changes nothing
+    /// but time while no device, timer, RSP, RDP or request event is due.
+    /// Retire whole iterations of it at once, stopping at the branch before
+    /// the first tick where anything could happen, so the next step runs
+    /// exactly as it would have.
+    #[cold]
+    #[inline(never)]
+    fn skip_idle_loop(&mut self, request: &RunRequest, retired_in_request: u64) {
+        const IDLE_BRANCH: u32 = 0x1000_ffff; // beq $zero, $zero, .
+        let pc = self.cpu.pc;
+        let now = self.cpu.time;
+        // Recomputed after the latest full tick; zero means not yet known.
+        if self.device_deadline == 0
+            || self.devices.is_some()
+            || self.cpu.delay_slot.is_some()
+            || self.rdp_output_pending()
+            || request
+                .stop_at
+                .is_some_and(|stop| stop == pc || stop == VirtualAddress(pc.0.wrapping_add(4)))
+            || self
+                .rsp
+                .as_ref()
+                .is_some_and(|rsp| !rsp.cpu_clock_idle() || rsp.dma_active())
+        {
+            return;
+        }
+        let Some(cop0) = self.cop0.as_ref() else {
+            return;
+        };
+        // Both words must come from valid instruction-cache lines in
+        // cached kernel KSEG0, so fetching them changes no state.
+        if cop0.address_mode().0 != OperatingMode::Kernel
+            || !pc.is_kseg0()
+            || !VirtualAddress(pc.0.wrapping_add(4)).is_kseg0()
+            || !cop0.cached_kseg0()
+            || !pc.0.is_multiple_of(4)
+        {
+            return;
+        }
+        let Some(icache) = self.icache.as_ref() else {
+            return;
+        };
+        let word = |address: VirtualAddress| {
+            let physical = address.direct_physical(true)?;
+            icache.read(address, physical)
+        };
+        if word(pc) != Some(IDLE_BRANCH) || word(VirtualAddress(pc.0.wrapping_add(4))) != Some(0) {
+            return;
+        }
+        // The first tick at which something other than time can change.
+        let mut limit = self.device_deadline.min(cop0.next_timer_tick(now));
+        if let Some(at) = request.event_at {
+            limit = limit.min(at.retired());
+        }
+        // Leave the budget room for the step that follows.
+        let budget_left = request
+            .instruction_budget
+            .saturating_sub(retired_in_request)
+            .saturating_sub(1);
+        let ticks = (limit.saturating_sub(now.retired() + 1)).min(budget_left) & !1;
+        if ticks < 4 {
+            return;
+        }
+        self.cop0
+            .as_mut()
+            .expect("checked")
+            .advance_without_timer(now, ticks);
+        self.cpu.time = crate::GuestTime::from_retired(now.retired() + ticks);
+        self.idle_ticks_skipped += ticks;
+        // `due` is monotonic, so the window's last tick covers all of it.
+        debug_assert!(
+            !self.any_device_due(self.cpu.time),
+            "a device became due inside a skipped idle loop"
+        );
     }
 
     /// Any device access that can reprogram SI, AI, VI or PI calls this, so

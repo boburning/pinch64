@@ -29,6 +29,7 @@ mod reference;
 mod ri;
 mod rsp;
 mod rsp_divider;
+mod rsp_pipeline;
 mod rsp_vector;
 mod save_boards;
 mod sp_dma;

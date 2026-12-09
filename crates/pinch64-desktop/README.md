@@ -107,7 +107,7 @@ field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 
 | Concern | Behaviour |
 | --- | --- |
-| Save | `--save FILE` is the cartridge's save file, and this adapter is its only writer. An existing file is the committed save at boot; its size must match the image's save board, or boot is refused and the file kept. The file is replaced, through the same `.partial` write and rename as state files, at the end of every field whose committed EEPROM, SRAM or FlashRAM bytes differ from the file, and at exit. A save the guest never changes is not written. If a field's write fails, the file keeps its last committed save, the failure is reported once until a write succeeds, the session continues and the write is retried at the end of each later field (and reported when the file is up to date again). At exit, including an error exit, the save and every Controller Pak file are written if they changed; a write that still fails then fails the session. After a normal end, the trace, audio dump and `--record` file of the fields that ran are still written, with any of their errors reported, before the session fails; after an error exit the `--record` file is not written, and the trace and audio dump are flushed without reporting errors. Retrying a write that blocks (a stalled disk or mount) can slow pacing. A killed process leaves the previous or the new whole save (checked on Linux only); power loss and OS crashes, which also depend on the storage stack, are not qualified. Without `--save`, a changed save is reported once and lost at exit. For an image with no recognized save board, an existing file refuses boot and a missing one is reported as unused. |
+| Save | `--save FILE` is the cartridge's save file, and this adapter is its only writer. An existing file is the committed save at boot; its size must match the image's save board, or boot is refused and the file kept. The file is replaced, through the same `.partial` write and rename as state files, at the end of every field whose committed EEPROM, SRAM or FlashRAM bytes differ from the file, and at exit. A save the guest never changes is not written. If a field's write fails, the file keeps its last committed save, the failure is reported once until a write succeeds, the session continues and the write is retried at the end of each later field (and reported when the file is up to date again). At exit, including an error exit, the save and every Controller Pak file are written if they changed; a write that still fails then fails the session. After a normal end, the trace, audio dump and `--record` file of the fields that ran are still written, with any of their errors reported, before the session fails; after an error exit the `--record` file is not written, and the trace and audio dump are flushed without reporting errors. Retrying a write that blocks (a stalled disk or mount) can slow pacing. A write that fails partway through its data removes its temporary file and keeps the previous save (checked on Linux with a file size limit standing in for a full disk; ENOSPC itself, errors reported only at fsync, and removed media are not exercised). A killed process leaves the previous or the new whole save (checked on Linux only); power loss and OS crashes, which also depend on the storage stack, are not qualified. Without `--save`, a changed save is reported once and lost at exit. For an image with no recognized save board, an existing file refuses boot and a missing one is reported as unused. |
 | Video | Built with `--features rdp`, a paraLLEl-RDP renderer draws guest RDP work and scans out each field start, presented like the diagnostic's image. Without the feature, or when no Vulkan device is usable (reported at start), a guest that draws stops with the core's unsupported-access report. |
 | Pacing | Guest time: each request is paced to the nominal 93.75 MHz ticks it retired, so the field rate follows the guest's own VI timing (PAL or NTSC). A blank VI ends each request after `pinch64-host`'s field budget. A halted session retires nothing and waits one nominal 60 Hz period per request. `--frames` counts requests, including blank and halted ones. |
 | Controller Pak | `--controller-pak FILE` inserts a Controller Pak in controller 1, with the file as its 32 KiB memory, owned and written like the save file. An existing file must hold exactly 32,768 bytes, or boot is refused and the file kept. A missing file is a new Pak whose memory is all zeros. It holds no file system, so most games that use it report it as unformatted or damaged and offer to initialize it; this adapter does not invent one. `--port-controller-pak PORT=FILE` does the same for controller 2, 3 or 4, and can be repeated, one per controller. Every save and Pak option must name a different file, and a controller takes at most one Pak. Without an option, a controller has no Pak. A Pak answers the guest only while its controller is connected: a gamepad, an input script or a control client puts a controller in ports 2–4. |
@@ -139,29 +139,33 @@ images booted by libdragon's compatibility IPL3: the save file across three
 boots, a session killed eight times (SIGKILL, at spread delays after it is seen
 to commit a save, so kills can land during later writes) that always leaves a
 whole save the next boot continues from, a save write that fails at every field
-and keeps the previous save, one that recovers when the blocking path is removed
-and keeps the guest's progress, a blocked save and Pak that are both tried and
-reported at exit, an error exit that still tries the save, a refused save size,
-an unchanged save that is never written, a drawing guest that is rendered
-(`--features rdp`, checked on lavapipe) or stops with a report, and recordings
-that replay to the same trace from either dump byte order, from a blank board
-and from a save file, and are refused with another save. A guest that counts in
-its Controller Pak checks the Pak file across five boots, the `pak` and `save …
-pak …` identities, a Pak recording refused without its Pak, a refused Pak size,
-a Pak file that is also the save file, and `--controller-pak` without
-`--cartridge`. A guest that starts a Rumble Pak's motor checks that the motor
-reaches the adapter (reported once without a pad), the `rumble` identity and its
-refusal without a Rumble Pak or with a Controller Pak, and `--rumble-pak`
-without `--cartridge` or with `--controller-pak`. The same guests, addressed
-to controller 2 or 3 and with that controller connected by an input script,
-check controller 2's own Pak file across boots and its `port 2 pak` identity,
+and keeps the previous save, one cut short partway through its data by a file
+size limit (EFBIG, standing in for a full disk; Linux only) that keeps the
+previous save and leaves no temporary file, one that recovers when the blocking
+path is removed and keeps the guest's progress, a blocked save and Pak that are
+both tried and reported at exit, an error exit that still tries the save, a
+refused save size, an unchanged save that is never written, a drawing guest that
+is rendered (`--features rdp`, checked on lavapipe) or stops with a report, and
+recordings that replay to the same trace from either dump byte order, from a
+blank board and from a save file, and are refused with another save. A guest
+that counts in its Controller Pak checks the Pak file across five boots, the
+`pak` and `save … pak …` identities, a Pak recording refused without its Pak, a
+refused Pak size, a Pak file that is also the save file, and `--controller-pak`
+without `--cartridge`. A guest that starts a Rumble Pak's motor checks that the
+motor reaches the adapter (reported once without a pad), the `rumble` identity
+and its refusal without a Rumble Pak or with a Controller Pak, and
+`--rumble-pak` without `--cartridge` or with `--controller-pak`. The same
+guests, addressed to controller 2 or 3 and with that controller connected by an
+input script, check controller 2's own Pak file across boots and its `port 2
+pak` identity;
 that controller 1's Pak file and an unused controller 3 Pak file are never
-written, a blocked controller 2 Pak file that fails the session at exit, that
-the recording is refused without the Pak, refused shared files, duplicate controllers and bad ports,
-and controller 3's `port 3 rumble` identity and no-pad report, which neither
-controller 1's Rumble Pak nor an unconnected controller 3 gives. Unit tests drive the vibration
-requests and an SDL virtual pad, which has no motors. To check a real input path
-and its rumble without a physical pad,
+written; that a blocked controller 2 Pak file is reported during the fields
+and at exit and fails the session; that the recording is refused without
+the Pak; refused shared files, duplicate controllers and bad ports; and
+controller 3's `port 3 rumble` identity and no-pad report, which neither
+controller 1's Rumble Pak nor an unconnected controller 3 gives. Unit tests
+drive the vibration requests and an SDL virtual pad, which has no motors. To
+check a real input path and its rumble without a physical pad,
 [`tools/virtual-gamepad`](../../tools/virtual-gamepad/README.md) creates an
 OS-level pad through Linux uinput, plays every mapped input into this binary and
 records SDL's force-feedback requests.
