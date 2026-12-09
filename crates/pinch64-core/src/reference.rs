@@ -2564,7 +2564,7 @@ impl Machine {
                 _ => return Err(ExecutionExit::AddressError { address, access }),
             }
         }
-        match cop0.tlb.translate(address, access) {
+        match cop0.tlb.translate_cached(address, access) {
             Translation::Mapped(mapped) => Ok(mapped),
             Translation::UnsupportedPageMask => Err(unsupported),
             Translation::MultipleMatches => {

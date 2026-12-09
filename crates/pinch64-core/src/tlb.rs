@@ -46,6 +46,7 @@ pub(crate) enum Translation {
     UnsupportedPageMask,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LookupError {
     MultipleMatches,
     NoncontiguousMask,
@@ -91,7 +92,15 @@ pub(crate) struct Tlb {
     // Hardware reset entry contents are undefined. Track entries installed by
     // the guest in the direct profile without assigning artificial VPNs.
     entries: [Option<Entry>; 32],
+    // Derived host state, never encoded or hashed: recent `lookup` results
+    // by tag. A result depends only on the tag and `entries`, so every
+    // entry write clears it.
+    recent: [Option<(u64, Lookup)>; RECENT_LOOKUPS],
 }
+
+const RECENT_LOOKUPS: usize = 4;
+
+type Lookup = Result<Option<u8>, LookupError>;
 
 impl Default for Tlb {
     fn default() -> Self {
@@ -103,6 +112,7 @@ impl Default for Tlb {
             current_wired_write: None,
             staging: Entry::default(),
             entries: [None; 32],
+            recent: [None; RECENT_LOOKUPS],
         }
     }
 }
@@ -213,6 +223,7 @@ impl Tlb {
                     *lo = (*lo & INSTALLED_ENTRY_LO & !GLOBAL) | global;
                 }
                 self.entries[index] = Some(entry);
+                self.recent = [None; RECENT_LOOKUPS];
             }
             TlbOperation::Probe => {
                 let Ok(found) = self.lookup(self.staging.hi) else {
@@ -252,10 +263,50 @@ impl Tlb {
         Err(LookupError::MultipleMatches)
     }
 
+    fn translation_tag(&self, address: VirtualAddress) -> u64 {
+        (address.0 & ENTRY_HI_VPN) | (self.staging.hi & ASID)
+    }
+
+    /// [`Self::translate`], remembering the entry lookup for the next
+    /// translation with the same tag.
+    pub(crate) fn translate_cached(
+        &mut self,
+        address: VirtualAddress,
+        access: Access,
+    ) -> Translation {
+        let tag = self.translation_tag(address);
+        let slot = (tag >> 13) as usize % RECENT_LOOKUPS;
+        let found = match self.recent[slot] {
+            Some((recent, found)) if recent == tag => found,
+            _ => {
+                let found = self
+                    .lookup(tag)
+                    .map(|hit| hit.map(|(index, _)| index as u8));
+                self.recent[slot] = Some((tag, found));
+                found
+            }
+        };
+        debug_assert_eq!(
+            found,
+            self.lookup(tag)
+                .map(|hit| hit.map(|(index, _)| index as u8)),
+            "a remembered TLB lookup went stale"
+        );
+        self.translation(address, access, found)
+    }
+
     pub(crate) fn translate(&self, address: VirtualAddress, access: Access) -> Translation {
-        let tag = (address.0 & ENTRY_HI_VPN) | (self.staging.hi & ASID);
-        let entry = match self.lookup(tag) {
-            Ok(Some((_, entry))) => entry,
+        let found = self
+            .lookup(self.translation_tag(address))
+            .map(|hit| hit.map(|(index, _)| index as u8));
+        self.translation(address, access, found)
+    }
+
+    fn translation(&self, address: VirtualAddress, access: Access, found: Lookup) -> Translation {
+        let entry = match found {
+            Ok(Some(index)) => self.entries[usize::from(index)]
+                .as_ref()
+                .expect("a lookup hit names an installed entry"),
             Ok(None) => return Translation::Fault(TlbFault::Miss),
             Err(LookupError::MultipleMatches) => return Translation::MultipleMatches,
             Err(LookupError::NoncontiguousMask) => return Translation::UnsupportedPageMask,
@@ -334,5 +385,67 @@ mod advance_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod recent_lookup_tests {
+    use super::{Tlb, TlbOperation, Translation};
+    use crate::{Access, VirtualAddress};
+
+    fn summary(translation: Translation) -> (u8, u32, bool) {
+        match translation {
+            Translation::Mapped(mapped) => (0, mapped.physical.0, mapped.cached),
+            Translation::Fault(fault) => (1, fault as u32, false),
+            Translation::MultipleMatches => (2, 0, false),
+            Translation::UnsupportedPageMask => (3, 0, false),
+        }
+    }
+
+    #[test]
+    fn remembered_lookups_match_fresh_lookups_across_tlb_writes() {
+        // A small xorshift drives EntryHi (VPN and ASID), EntryLo (G, V, D,
+        // C), PageMask (including a noncontiguous mask), Index and indexed
+        // or random writes, so tags hit, miss, alias and match twice.
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut tlb = Tlb::default();
+        // One address per remembered slot, so results outlive a step and
+        // a stale one would be returned after the next write.
+        let addresses = [0x0024, 0x5008, 0x6ffc, 0xffff_ffff_c000_2004_u64].map(VirtualAddress);
+        let mut kinds = [0usize; 4];
+        for step in 0..20_000 {
+            let value = next();
+            let ok = match value % 8 {
+                0 => tlb.write_word(10, (value >> 8) & 0x7000 | (value >> 32) & 3),
+                1 | 2 => tlb.write_word(2 + (value % 2) as u32, (value >> 8) & 0x3f),
+                3 => tlb.write_word(
+                    5,
+                    [0, 0x6000, 0x1_e000, 0x6_6000][(value >> 8) as usize % 4],
+                ),
+                4 => tlb.write_word(0, (value >> 8) & 3),
+                5 => tlb.execute(TlbOperation::WriteIndexed),
+                6 => tlb.execute(TlbOperation::WriteRandom) || true,
+                _ => {
+                    tlb.advance();
+                    true
+                }
+            };
+            assert!(ok, "step {step}");
+            for &address in &addresses {
+                for access in [Access::Fetch, Access::Load, Access::Store] {
+                    let fresh = summary(tlb.translate(address, access));
+                    let remembered = summary(tlb.translate_cached(address, access));
+                    assert_eq!(remembered, fresh, "step {step} {address:?} {access:?}");
+                    kinds[usize::from(fresh.0)] += 1;
+                }
+            }
+        }
+        assert!(kinds.iter().all(|&count| count > 0), "{kinds:?}");
     }
 }

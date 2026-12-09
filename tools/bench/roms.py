@@ -6,11 +6,13 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 (Unlicense) followed by a small original guest:
 
 - compute.z64: a register and cached-RAM loop that touches no device.
+- mapped.z64: the same loop, fetching and accessing data at KUSEG
+  addresses through one cached TLB entry, as games such as GoldenEye do.
 - tone.z64: keeps the AI fed with a square wave by polling AI_STATUS.
 - idle.z64: enables VI and COP0 timer interrupts and idles in `b .`;
   the handler counts both kinds at 0x300000 (timer) and 0x300004 (VI).
 
-All three program the VI first (libdragon vi_ntsc_p, 640-wide 16-bit), so
+All four program the VI first (libdragon vi_ntsc_p, 640-wide 16-bit), so
 `pinch64 cartridge run --fields N` counts fields.
 
 Usage: roms.py OUT_DIR
@@ -45,6 +47,10 @@ def addu(rd, rs, rt): return r_type(rs, rt, rd, 0, 0x21)
 def xor(rd, rs, rt): return r_type(rs, rt, rd, 0, 0x26)
 def sll(rd, rt, sa): return r_type(0, rt, rd, sa, 0x00)
 def mfc0(rt, rd): return 0x40000000 | rt << 16 | rd << 11
+def bgezal(rs, off): return i_type(0x01, rs, 0x11, off)
+def and_(rd, rs, rt): return r_type(rs, rt, rd, 0, 0x24)
+def jr(rs): return r_type(rs, 0, 0, 0, 0x08)
+TLBWI = 0x42000002
 def mtc0(rt, rd): return 0x40800000 | rt << 16 | rd << 11
 
 
@@ -73,14 +79,29 @@ def program_vi(interrupt_line=None):
     return code
 
 
-def compute():
-    code = program_vi() + [lui(T2, 0x8020), addiu(T3, 0, 0)]  # cached KSEG0 work area
+def compute(work_area=(lui(T2, 0x8020),)):
+    code = program_vi() + [*work_area, addiu(T3, 0, 0)]
     loop = len(code)
     code += [lw(T4, 0, T2), addu(T4, T4, T3), sll(T5, T4, 1), xor(T6, T5, T4),
              sw(T6, 4, T2), lw(T7, 4, T2), addu(T7, T7, T3), sw(T7, 0, T2),
              addiu(T3, T3, 1)]
     code += branch_back(code, loop)
     return code + [0] * 16
+
+
+def mapped():
+    # One global, cached, dirty entry: 16 KiB pages map virtual 0..32 KiB
+    # onto physical 0..32 KiB. The payload loads at physical 0x400.
+    setup = [mtc0(0, 0), mtc0(0, 10),  # Index 0; EntryHi VPN2 0, ASID 0
+             ori(T1, 0, 0x6000), mtc0(T1, 5),  # PageMask: 16 KiB
+             ori(T1, 0, 0x1F), mtc0(T1, 2),  # EntryLo0: PFN 0, C=3, D, V, G
+             ori(T1, 0, 0x11F), mtc0(T1, 3),  # EntryLo1: PFN 4
+             TLBWI,
+             bgezal(0, 1), NOP,  # ra = the next word
+             lui(T2, 0x1FFF), ori(T2, T2, 0xFFFF), and_(31, 31, T2),  # its KUSEG alias
+             addiu(31, 31, 24), jr(31), NOP]  # continue there
+    # The work area at virtual 0x6000 is in the mapped odd page.
+    return compute(work_area=(*setup, lui(T2, 0), ori(T2, T2, 0x6000)))
 
 
 def tone():
@@ -138,7 +159,8 @@ def main():
         sys.exit(__doc__)
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    for name, build in [("compute", compute), ("tone", tone), ("idle", idle)]:
+    for name, build in [("compute", compute), ("mapped", mapped), ("tone", tone),
+                        ("idle", idle)]:
         path = out / f"{name}.z64"
         path.write_bytes(image(build()))
         print(f"wrote {path}")
