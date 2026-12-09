@@ -91,8 +91,8 @@ impl std::fmt::Display for GameBoyCartridgeError {
 
 impl std::error::Error for GameBoyCartridgeError {}
 
-/// Mapper registers. Each is kept as written, masked to the bits the MBC
-/// stores, and translated where it is used.
+/// Mapper registers, kept as written (masked to the bits the MBC stores,
+/// except MBC3's select) and translated where they are used.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct Registers {
     ram_enabled: bool,
@@ -296,8 +296,9 @@ impl GameBoyCartridge {
             } else {
                 0
             }),
-            // Values from 0x10 select neither RAM nor an RTC register, as in
-            // Mupen64Plus's `gb_cart.c`. Pan Docs lists 00–07 and 08–0C.
+            // Values from 0x0D select neither RAM nor an RTC register, as in
+            // Mupen64Plus's `gb_cart.c`; Pan Docs lists only 00–07 and 08–0C.
+            // Reading open bus there is Pinch64's choice.
             GameBoyMapper::Mbc3 => {
                 (registers.secondary < MBC3_RTC_SELECT).then_some(usize::from(registers.secondary))
             }

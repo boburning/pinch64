@@ -23,14 +23,18 @@
 //!   2 → 1 → 0 once it is off.
 //! - Cartridge reads return 0 and writes do nothing while access mode is off.
 //!
-//! Mupen64Plus (`device/controllers/paks/transferpak.c`, 2026) agrees only
-//! that powering on selects bank 3, that a bank above 3 selects 0 and that
-//! a status read steps reset state 3 to 2. It differs elsewhere: it decodes
-//! address bit 15, reads the reset state at 0xB000 while unpowered, gates
-//! cartridge access on power alone, never turns access mode off or resets
-//! the cartridge on entry, never sets status bit 6, and sets bit 0 only with
-//! a cartridge. Powering the Pak down when its controller is plugged in or
-//! out follows Mupen64Plus's `plug_transferpak`; ares keeps its state then.
+//! Mupen64Plus (`device/controllers/paks/transferpak.c`, 2026) agrees that
+//! powering on selects bank 3 and clears access mode and the reset state,
+//! that an unpowered Pak ignores bank writes and reads 0 at 0x8000, that a
+//! bank above 3 selects 0 and that a status read steps reset state 3 to 2.
+//! It differs elsewhere: it decodes address bit 15, has no bank-register
+//! read, reads the reset state at 0xB000 while unpowered, leaves the buffer
+//! unchanged for unpowered cartridge reads, gates cartridge access on power
+//! alone, never turns access mode off or resets the cartridge on entry,
+//! never sets status bit 6, and sets bit 0 only with a cartridge. Powering
+//! the Pak down when its controller is plugged in or out follows
+//! Mupen64Plus's `plug_transferpak` (which also resets the cartridge, a
+//! difference the guest cannot see); ares keeps its state then.
 //!
 //! Pinch64 makes two choices of its own. A register write applies its last
 //! byte, as Mupen64Plus does. A status read steps the reset state once per
