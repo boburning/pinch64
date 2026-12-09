@@ -15,7 +15,9 @@ pub struct AudioBatch {
     pub clock_hz: u32,
     pub clocks_per_sample: u16,
     pub samples: Vec<[i16; 2]>,
-    /// Delivery lost samples due to an undrained capture or a change in rate.
+    /// Delivery lost samples: the capture reached its 65,534-frame bound, or
+    /// (M1 direct-load profile only) the rate changed. A cartridge capture
+    /// starts a new batch at a rate change instead.
     pub incomplete: bool,
 }
 
