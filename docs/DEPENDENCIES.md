@@ -557,17 +557,24 @@ standalone subset Pinch64 compiles.
   a copy of what its RDRAM holds and sends only what changed. It reads back
   only the color and depth images that the submission's drawing commands can
   write, as upstream bounds them (#428). Hidden RDRAM is machine state: hosts load it
-  into the renderer with RDRAM (`Rdp::set_hidden_rdram`) and return its changes
+  into the renderer with RDRAM (`Rdp::set_hidden_rdram`, or by range with
+  `Rdp::write_hidden_rdram`) and return its changes
   with `Machine::complete_rdp_with_hidden`, so coverage survives across
   submissions, renderers and restores. CPU, cache and DMA writes update it as
   ARCHITECTURE.md describes, so the renderer sees ninth bits that the guest
-  set without the RDP. The session renderer keeps only the two ninth bits of each
-  returned value. Upstream's I4 color store writes a whole alpha byte there and
-  its I4/I8 loads read it back as memory alpha, so that path can differ from
-  upstream; no test renders an I4 color image yet. Each submission and field
-  now also uploads, reads back and diffs all hidden RDRAM; the cost is
-  unmeasured. The shim writes only the unscaled hidden buffer, so enabling
-  upscaling would also need the upscaled one refreshed.
+  set without the RDP. The session renderer returns only the two ninth bits of
+  each value. Upstream's I4 color store writes back the alpha it loaded from
+  hidden RDRAM, so a renderer that starts from the machine's values holds no
+  wider values; the session renderer still resends any it finds. The shim
+  writes only the unscaled hidden buffer, so enabling upscaling would also need
+  the upscaled one refreshed.
+- *Write bound on updates.* The session renderer reads back only the targets
+  `WriteTargets` (`pinch64-host/src/render.rs`) derives from upstream's render
+  pass writeback. Release builds cannot detect a wrong bound. A paraLLEl-RDP
+  update must re-derive it from the new source (every writer of RDRAM and
+  hidden RDRAM, deduced height, address indexing and wrap) and run the
+  rendered debug tests, where every submission checks it, both with imported
+  RDRAM and with `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`.
   The machine's RAM is in guest byte order, while upstream addresses RDRAM as
   little-endian 32-bit words (guest byte `a` at host byte `a ^ 3`; the crate
   builds only for little-endian hosts). Zero-copy import needs a canonical word

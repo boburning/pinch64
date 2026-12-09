@@ -236,10 +236,11 @@ impl Renderer {
             self.rdp
                 .read_hidden_rdram(values.start, &mut self.hidden_scratch[values.clone()])
                 .map_err(RenderError::Renderer)?;
-            // A halfword has two ninth bits, so only those are returned.
-            // paraLLEl-RDP's I4 color store writes its pixel's alpha byte into
-            // the hidden buffer. Any wider value stays in the renderer and its
-            // mirror, so the next sync replaces it with the machine's.
+            // A halfword has two ninth bits, so only those are returned. Any
+            // wider value stays in the renderer and its mirror, so the next
+            // sync replaces it with the machine's. This is a safeguard:
+            // paraLLEl-RDP's I4 store writes back the alpha it loaded from
+            // hidden RDRAM, so no wider value is expected.
             for (masked, &raw) in self.hidden_masked[values.clone()]
                 .iter_mut()
                 .zip(&self.hidden_scratch[values])
@@ -533,6 +534,24 @@ mod tests {
         let i8_color = [0x3f08_0003, 0x0030_0003];
         let all = targets(&[&one_line, &i8_color, &FILL]);
         assert_eq!(all[1], 0x30_0003..0x30_0007);
+    }
+
+    #[test]
+    fn every_drawing_opcode_has_targets() {
+        let setup: [&[u32]; 3] = [&COLOR_16, &SCISSOR_240, &DEPTH];
+        for opcode in (0x08..=0x0f).chain([0x24, 0x25, 0x36]) {
+            let draw = [opcode << 24, 0];
+            let mut commands = setup.to_vec();
+            commands.push(&draw);
+            assert_eq!(targets(&commands).len(), 2, "opcode {opcode:#x}");
+        }
+        for opcode in (0..0x40).filter(|opcode| !matches!(opcode, 0x08..=0x0f | 0x24 | 0x25 | 0x36))
+        {
+            let other = [opcode << 24, 0, 0, 0];
+            let mut commands = setup.to_vec();
+            commands.push(&other);
+            assert_eq!(targets(&commands), [], "opcode {opcode:#x}");
+        }
     }
 
     #[test]
