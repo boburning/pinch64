@@ -23,7 +23,7 @@
 //! the protocol.
 
 use crate::gamepad::{self, Gamepads};
-use pinch64_core::{ControllerState, PhysicalAddress};
+use pinch64_core::{AudioBatch, ControllerState, PhysicalAddress};
 use pinch64_host::CartridgeSession;
 use sdl3::JoystickSubsystem;
 use sdl3::gamepad::{Axis, Button};
@@ -275,8 +275,107 @@ pub struct View<'a> {
     /// input unless background events are allowed.
     pub focus: bool,
     pub halted: Option<String>,
+    pub audio: AudioView<'a>,
     /// Save the presented image as BMP.
     pub screenshot: &'a mut dyn FnMut(&Path) -> Result<(), String>,
+}
+
+/// Audio as `observe` reports it, by stage.
+pub struct AudioView<'a> {
+    /// The last request that ran and the guest PCM it produced.
+    pub last: Option<(u64, &'a GuestAudio)>,
+    /// Guest PCM frames produced since the adapter started.
+    pub total_frames: u64,
+    /// Host delivery, measured only when a request reports it.
+    pub host: &'a dyn Fn() -> HostAudio,
+}
+
+/// One request's guest PCM, as the AI captured it, before any host
+/// processing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GuestAudio {
+    /// `(frames, clock_hz, clocks_per_sample)` for each rate the guest used,
+    /// in order.
+    pub segments: Vec<(usize, u32, u16)>,
+    /// The capture lost frames (see [`AudioBatch::incomplete`]).
+    pub incomplete: bool,
+}
+
+impl GuestAudio {
+    pub fn new(batches: &[AudioBatch]) -> Self {
+        Self {
+            segments: batches
+                .iter()
+                .filter(|batch| !batch.samples.is_empty())
+                .map(|batch| (batch.samples.len(), batch.clock_hz, batch.clocks_per_sample))
+                .collect(),
+            incomplete: batches.iter().any(|batch| batch.incomplete),
+        }
+    }
+
+    pub fn frames(&self) -> usize {
+        self.segments.iter().map(|&(frames, ..)| frames).sum()
+    }
+
+    fn to_json(&self) -> Value {
+        let segments: Vec<Value> = self
+            .segments
+            .iter()
+            .map(|&(frames, clock_hz, clocks_per_sample)| {
+                json!({
+                    "frames": frames,
+                    "clock_hz": clock_hz,
+                    "clocks_per_sample": clocks_per_sample,
+                })
+            })
+            .collect();
+        json!({
+            "frames": self.frames(),
+            "segments": segments,
+            "incomplete": self.incomplete,
+        })
+    }
+}
+
+/// Host audio delivery: the output stream the desktop resamples guest PCM
+/// into, and the counters it reports on exit.
+#[derive(Clone, Copy, Debug)]
+pub struct HostAudio {
+    /// `unopened` until the guest first produces PCM, then `open`, or
+    /// `unavailable` when the host could not open an output.
+    pub output: &'static str,
+    /// Output frames per second.
+    pub rate: u32,
+    /// Output frames SDL holds that the device has not taken, or `None` when
+    /// there is no stream or SDL cannot say.
+    pub queued_frames: Option<u32>,
+    pub target_frames: u32,
+    pub max_frames: u32,
+    /// Output frames queued, including `silence_frames`.
+    pub written_frames: u64,
+    /// Silence queued to bring a starting or restarting queue to its target.
+    pub silence_frames: u64,
+    pub underruns: u64,
+    pub dropped_frames: u64,
+    /// Writes that SDL refused; their output was lost.
+    pub failed_writes: u64,
+}
+
+impl HostAudio {
+    fn to_json(self) -> Value {
+        json!({
+            "output": self.output,
+            "rate": self.rate,
+            "queued_frames": self.queued_frames,
+            "target_frames": self.target_frames,
+            "max_frames": self.max_frames,
+            "written_frames": self.written_frames,
+            "silence_frames": self.silence_frames,
+            "underruns": self.underruns,
+            "dropped_frames": self.dropped_frames,
+            "failed_writes": self.failed_writes,
+        })
+    }
 }
 
 /// One field a step ran.
@@ -292,6 +391,8 @@ pub struct FieldRun {
     ),
     /// A new image this field's request presented.
     pub image: Option<u64>,
+    /// The guest PCM this field's request produced.
+    pub audio: GuestAudio,
 }
 
 struct Pad {
@@ -728,6 +829,7 @@ impl Control {
             "outcome": run.outcome,
             "halt": run.halt,
             "image": run.image,
+            "audio": run.audio.to_json(),
             "pads": readings,
             "ports": ports,
             "rumble": rumble,
@@ -864,6 +966,14 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
         "image_field": view.image.map(|image| image.field),
         "ports": ports_json(gamepads, pads),
         "pads": owned,
+        "audio": {
+            "guest": {
+                "field": view.audio.last.map(|(field, _)| field),
+                "last": view.audio.last.map(|(_, audio)| audio.to_json()),
+                "total_frames": view.audio.total_frames,
+            },
+            "host": (view.audio.host)().to_json(),
+        },
     })
 }
 
