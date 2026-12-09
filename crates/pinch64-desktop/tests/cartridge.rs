@@ -387,8 +387,9 @@ fn a_failed_save_write_is_reported_once_and_keeps_the_previous_save() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     // Every field's write fails, the first is reported, the session runs
-    // its fields, and the write at exit fails the session. The trace and
-    // recording of the fields that ran are still written.
+    // its fields, and the write at exit fails the session. The recording of
+    // the fields that ran is still written (the trace check only guards
+    // against a regression: its buffer is flushed when dropped anyway).
     let read =
         |path: &Path| std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{e}\n{stderr}"));
     assert_eq!(read(&trace).lines().count(), 3, "{stderr}");
