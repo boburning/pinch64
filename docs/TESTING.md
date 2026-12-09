@@ -1004,6 +1004,10 @@ loading, host waiting, and instrumentation costs. Report frame-time tails,
 deadlines, audio health, latency, memory, and transition costs where relevant;
 average FPS alone is insufficient.
 
+Measure headless guest throughput with the original benchmark cartridges and
+comparison runner in [tools/bench](../tools/bench/README.md). A candidate must
+print the same output as its base on every image.
+
 Distinguish intended guest speed, VI cadence, available game-frame observations,
 and presentation rate. Naturally slower games must not be forced to produce a
 different guest frame rate to satisfy a host target.
