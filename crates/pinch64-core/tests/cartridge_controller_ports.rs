@@ -421,15 +421,29 @@ fn the_digest_tells_extra_controller_state_apart() {
     frame[1..6].copy_from_slice(&[35, 1, 3, 0, 0]);
     frame[41] = 0xfe;
     frame[63] = 1;
-    let mut good = machine(2);
-    let mut bad = machine(2);
+    let mut good = machine(4);
+    let mut bad = machine(4);
     for candidate in [&mut good, &mut bad] {
         assert!(candidate.set_extra_controller(1, Some(held)));
     }
     transfer(&mut good, frame);
     frame[5] = 1;
     transfer(&mut bad, frame);
+    // The same port-1 exchange leaves PIF RAM and RDRAM alike, so only the
+    // pending port-2 address error tells the states apart.
+    let mut frame = [0; 64];
+    frame[..3].copy_from_slice(&IDENTIFY);
+    frame[6] = 0xfe;
+    frame[63] = 1;
+    assert_eq!(transfer(&mut good, frame), transfer(&mut bad, frame));
     assert_ne!(good.state_digest(), bad.state_digest());
+    // Port 2 reports it on the next Info.
+    let mut frame = [0; 64];
+    frame[1..4].copy_from_slice(&IDENTIFY);
+    frame[7] = 0xfe;
+    frame[63] = 1;
+    assert_eq!(transfer(&mut good, frame)[6], 2);
+    assert_eq!(transfer(&mut bad, frame)[6], 6);
 }
 
 /// A frame that an empty port 2 accepts and a controller refuses.
@@ -521,6 +535,85 @@ fn connecting_during_a_pif_word_configure_refuses_the_next_read() {
             run(&mut machine, 2);
             let reply = machine.observe_bytes(PhysicalAddress(REPLY), 8).unwrap();
             assert_eq!(reply, &[0, 2, 0x82, 0x42, 0x42, 0, 0, 0xfe]);
+        }
+    }
+}
+
+#[test]
+fn a_refused_configure_has_its_own_digest() {
+    let held = Some(ControllerState::default());
+    let mut refused = machine(1);
+    install(&mut refused, foreign_command());
+    // The same bytes written without the configure bit leave no layout and
+    // would round-trip raw, so only the refusal tells the states apart.
+    let mut plain = machine(1);
+    let mut unconfigured = foreign_command();
+    unconfigured[63] = 0;
+    install(&mut plain, unconfigured);
+    for candidate in [&mut refused, &mut plain] {
+        run(candidate, 6);
+        assert!(candidate.set_extra_controller(1, held));
+        run(candidate, READ_ISSUE - 6);
+    }
+    plain
+        .record_test_write(PhysicalAddress(FRAME + 63), 1)
+        .unwrap();
+    assert_eq!(
+        refused.observe_bytes(PhysicalAddress(FRAME), 64),
+        plain.observe_bytes(PhysicalAddress(FRAME), 64)
+    );
+    assert_ne!(refused.state_digest(), plain.state_digest());
+    assert_read_refused(&mut refused);
+    run(&mut plain, 1);
+}
+
+#[test]
+fn only_a_later_configure_clears_a_refused_one() {
+    const SECOND: u32 = 0x240;
+    let program = [
+        &TRANSFER[..8],
+        &[
+            0x3409_0000 | SECOND, // ori t1, zero, second request
+            0xad09_0000,          // sw t1, SI_DRAM_ADDR
+            0xad0a_0010,          // sw t2, WR64B
+            0,
+            0xad00_0018, // acknowledge the completed WR64B
+        ],
+        &TRANSFER[8..],
+    ]
+    .concat();
+    let mut rom = vec![0; 0x1000 + program.len() * 4];
+    rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    for (chunk, word) in rom[0x1000..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(&program)
+    {
+        *chunk = word.to_be_bytes();
+    }
+    for configure in [0, 1] {
+        let image = CartridgeImage::from_bytes(rom.clone()).unwrap();
+        let mut machine = Machine::load_cartridge_test_program(image, ENTRY).unwrap();
+        install(&mut machine, foreign_command());
+        let mut identify = [0; 64];
+        identify[..3].copy_from_slice(&IDENTIFY);
+        identify[6] = 0xfe;
+        identify[63] = configure;
+        for (offset, byte) in identify.into_iter().enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(SECOND + offset as u32), byte)
+                .unwrap();
+        }
+        run(&mut machine, 6);
+        assert!(machine.set_extra_controller(1, Some(ControllerState::default())));
+        run(&mut machine, READ_ISSUE + 5 - 6);
+        if configure == 0 {
+            assert_read_refused(&mut machine);
+        } else {
+            run(&mut machine, 3);
+            let reply = machine.observe_bytes(PhysicalAddress(REPLY), 7).unwrap();
+            assert_eq!(reply, &[1, 3, 0, 5, 0, 2, 0xfe]);
         }
     }
 }

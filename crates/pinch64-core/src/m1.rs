@@ -151,6 +151,9 @@ impl Machine {
     /// centered origin. `None` removes it, and the port then answers no
     /// device. Returns `false`, changing nothing, for another port, without
     /// cartridge SI, or inside an unfinished tick, as `set_controller` does.
+    /// Connecting one while a configuring SI write is in flight makes the
+    /// next read take an unsupported exit if the configured frame sends that
+    /// port a command a controller does not accept.
     pub fn set_extra_controller(&mut self, port: usize, input: Option<ControllerState>) -> bool {
         if self
             .dp

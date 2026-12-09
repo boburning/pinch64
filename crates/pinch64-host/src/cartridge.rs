@@ -328,7 +328,10 @@ impl CartridgeSession {
     /// Hold `input` on controller port 1 and `others` on ports 2–4, where
     /// `None` is an empty port, and run to the next VI field start as
     /// [`Self::run_field`] does. A controller plugged into an empty port
-    /// starts with a centered origin; one that stays keeps its origin.
+    /// starts with a centered origin; one that stays keeps its origin. A
+    /// controller plugged in under a guest frame that sends its port a
+    /// command a controller does not accept can halt the session, as
+    /// `Machine::set_extra_controller` describes.
     pub fn run_field_with_controllers(
         &mut self,
         input: ControllerState,

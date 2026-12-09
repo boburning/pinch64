@@ -2098,14 +2098,15 @@ polled port before any channel runs, and a poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
 zero origin, as port 1 does at power-on; hardware latches the stick
 position when a controller powers up. Each connected port appends `JPRT`,
-a zero byte, its API index (1–3 for ports 2–4), its four-byte wire input, its origin and its address-error
-flag to the fingerprint, so states with only port 1 keep their digest.
-A configure that parsed when its write issued can stop parsing at commit
-if a controller was connected in between. The next RD64B then takes a
-precise unsupported exit, and the state appends `JCFR` and a zero byte
-until the next configure. The
-empty controller channels and a cartridge with no modeled serial peripheral
-set RX bit 7 and retain the prepared response bytes for any well-formed
+a zero byte, its API index (1–3 for ports 2–4), its four-byte wire input,
+its origin and its address-error flag to the fingerprint, so states with
+only port 1 keep their digest. A configure that parsed when its write
+issued can stop parsing at commit if a controller was connected in
+between. The next RD64B then takes a precise unsupported exit, and the
+state appends `JCFR` and a zero byte until the next configure.
+
+The empty controller channels and a cartridge with no modeled serial
+peripheral set RX bit 7 and retain the prepared response bytes for any well-formed
 handshake that requests a reply. Its command byte does not require a
 modeled device. The controller sample, wire response and DMA progress are
 represented in the cartridge SI state.
