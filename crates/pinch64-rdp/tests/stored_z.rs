@@ -28,13 +28,15 @@
 //!   `z_correct`, line 167).
 //!
 //! The fixtures read the hidden bits through [`pinch64_rdp::Rdp::hidden_rdram`],
-//! one byte per halfword. DeltaZ is a power of two, as libdragon
-//! `39d0d6096130836a65710da6730290701d060272` `rdpq_set_prim_depth_raw`
-//! requires (`include/rdpq.h` lines 509–510): angrylion-rdp-plus and the
-//! manual's "priority encoding" disagree for other values, and paraLLEl-RDP
-//! follows angrylion there. Z from triangles, partially covered pixels, DeltaZ
-//! of zero, other than a power of two or with bit 15 set, and Z compare against
-//! stored values are not covered here.
+//! one byte per halfword. DeltaZ is a positive power of two, which libdragon
+//! `39d0d6096130836a65710da6730290701d060272` `rdpq_set_prim_depth_raw` accepts
+//! (`include/rdpq.h` lines 509–510 allow a signed power of two or zero):
+//! angrylion-rdp-plus ORs the positions of all set bits, so it and the manual's
+//! "priority encoding" can disagree for other values (6 gives 3 rather than 2),
+//! and paraLLEl-RDP's `dz_compress` in `rdp_renderer.cpp` does the same as
+//! angrylion; no fixture asserts that. Z from triangles, partially covered
+//! pixels, DeltaZ of zero, other than a power of two or with bit 15 set, and Z
+//! compare against stored values are not covered here.
 
 mod common;
 
@@ -75,9 +77,13 @@ fn encode_dz(dz: u16) -> u16 {
 /// Eight primitive-depth rectangles, one 15.3 Z in each exponent's range and
 /// power-of-two DeltaZ values whose encodings (0, 1, 2, 3, 4, 8, 11 and 14)
 /// use all four values of both halves, write Z
-/// without comparing; every pixel at least one pixel inside each rectangle
-/// must hold the encoded Z and DeltaZ, and pixels two outside keep the
-/// cleared value.
+/// without comparing; every pixel of each rectangle must hold the encoded Z
+/// and DeltaZ, and the pixels just outside it keep the cleared value and
+/// their hidden bits. The lower-right corner is exclusive, as libdragon
+/// `include/rdpq_rect.h` line 206 defines Fill Rectangle's API ("exclusive
+/// bottom-right bounds"); that the upper-left edge pixels are fully covered
+/// and written is what paraLLEl-RDP does here, not a documented hardware
+/// rule.
 #[test]
 fn primitive_depth_stores_floating_point_z_and_delta_z() {
     const CASES: [(u16, u16); 8] = [
@@ -108,18 +114,20 @@ fn primitive_depth_stores_floating_point_z_and_delta_z() {
         commands.push(fill_rectangle(px(x), px(y), px(x + 8), px(y + 8)));
     }
     commands.push(sync_full());
+    let hidden_before = rdp.hidden_rdram().unwrap();
     submit(&mut rdp, &commands);
 
     let hidden = rdp.hidden_rdram().unwrap();
+    let hidden_index = |px: u32, py: u32| ((ZB + (py * WIDTH + px) * 2) / 2) as usize;
     let mut mismatches = Vec::new();
     for (i, &(z, dz)) in CASES.iter().enumerate() {
         let (x, y) = origin(i);
         let dz = encode_dz(dz);
         let word = encode_z(u32::from(z) << 3) | dz >> 2;
-        for py in y + 1..y + 7 {
-            for px in x + 1..x + 7 {
+        for py in y..y + 8 {
+            for px in x..x + 8 {
                 let actual = pixel16(&mut rdp, ZB, WIDTH, px, py);
-                let low = hidden[((ZB + (py * WIDTH + px) * 2) / 2) as usize];
+                let low = hidden[hidden_index(px, py)];
                 if (actual, u16::from(low)) != (word, dz & 3) {
                     mismatches.push(format!(
                         "z {z:#06x} ({px}, {py}): {actual:#06x} hidden {low}, \
@@ -130,14 +138,18 @@ fn primitive_depth_stores_floating_point_z_and_delta_z() {
             }
         }
         for (px, py) in [
-            (x - 2, y + 4),
-            (x + 10, y + 4),
-            (x + 4, y - 2),
-            (x + 4, y + 10),
+            (x - 1, y + 4),
+            (x + 8, y + 4),
+            (x + 4, y - 1),
+            (x + 4, y + 8),
         ] {
             let actual = pixel16(&mut rdp, ZB, WIDTH, px, py);
-            if actual != CLEARED {
-                mismatches.push(format!("outside ({px}, {py}): {actual:#06x}"));
+            let index = hidden_index(px, py);
+            if actual != CLEARED || hidden[index] != hidden_before[index] {
+                mismatches.push(format!(
+                    "outside ({px}, {py}): {actual:#06x} hidden {}",
+                    hidden[index]
+                ));
             }
         }
     }
@@ -150,8 +162,8 @@ fn primitive_depth_stores_floating_point_z_and_delta_z() {
 }
 
 /// The encoder follows the manual's table: each exponent's smallest Z
-/// encodes as mantissa 0, and decoding an encoded Z returns it with the
-/// shifted-out bits cleared.
+/// encodes as mantissa 0, and decoding an encoded Z with the manual's formula,
+/// `(mantissa << shift) + add`, returns it with the shifted-out bits cleared.
 #[test]
 fn the_z_encoder_inverts_the_manuals_decoding_table() {
     for (exponent, add) in [
@@ -163,5 +175,16 @@ fn the_z_encoder_inverts_the_manuals_decoding_table() {
         assert_eq!(encode_z(add), (exponent as u16) << 13);
     }
     assert_eq!(encode_z(0x3ffff), 7 << 13 | 0x7ff << 2);
-    assert_eq!(encode_z(0x22b38), 1 << 13 | (0x2b38 >> 5) << 2);
+    const SHIFT: [u32; 8] = [6, 5, 4, 3, 2, 1, 0, 0];
+    const ADD: [u32; 8] = [
+        0x00000, 0x20000, 0x30000, 0x38000, 0x3c000, 0x3e000, 0x3f000, 0x3f800,
+    ];
+    for z in [
+        0x918, 0x22b38, 0x30918, 0x38918, 0x3c918, 0x3e118, 0x3f118, 0x3f918,
+    ] {
+        let stored = u32::from(encode_z(z));
+        let exponent = (stored >> 13) as usize;
+        let decoded = ((stored >> 2 & 0x7ff) << SHIFT[exponent]) + ADD[exponent];
+        assert_eq!(decoded, z & !((1 << SHIFT[exponent]) - 1), "{z:#x}");
+    }
 }
