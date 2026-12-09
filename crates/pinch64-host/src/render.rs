@@ -159,6 +159,8 @@ impl Renderer {
                 .map_err(RenderError::Renderer)?;
             self.hidden.copy_from_slice(&self.hidden_scratch);
             self.synced = true;
+            #[cfg(debug_assertions)]
+            self.check_synced()?;
             return Ok(());
         }
         if let Some(span) = changed_span(&self.rdram, &self.scratch) {
@@ -182,6 +184,26 @@ impl Renderer {
             self.hidden[span.clone()].copy_from_slice(&self.hidden_scratch[span]);
         }
         self.synced = true;
+        #[cfg(debug_assertions)]
+        self.check_synced()?;
+        Ok(())
+    }
+
+    /// Debug builds confirm that a sync leaves the renderer holding exactly
+    /// the machine's RDRAM and hidden RDRAM, which `scratch` holds.
+    #[cfg(debug_assertions)]
+    fn check_synced(&mut self) -> Result<(), RenderError> {
+        let mut rdram = vec![0; self.rdram.len()];
+        self.rdp
+            .rdram()
+            .map_err(RenderError::Renderer)?
+            .read(0, &mut rdram)
+            .expect("renderer RDRAM has the machine's size");
+        let hidden = self.rdp.hidden_rdram().map_err(RenderError::Renderer)?;
+        assert!(
+            rdram == self.scratch && hidden == self.hidden_scratch,
+            "the renderer does not hold the machine's RDRAM after a sync"
+        );
         Ok(())
     }
 
@@ -194,13 +216,13 @@ impl Renderer {
             return Err(RenderError::IncompleteCapture);
         }
         self.sync(machine)?;
+        // From here until the mirrors take the readback, they may not match.
+        self.synced = false;
         for command in &capture.commands {
             self.targets.observe(command);
             self.rdp.command(command).map_err(RenderError::Command)?;
         }
         let targets = self.targets.take(self.rdram.len());
-        // From here until the mirrors take the readback, they may not match.
-        self.synced = false;
         {
             let access = self.rdp.rdram().map_err(RenderError::Renderer)?;
             for range in &targets {
@@ -215,8 +237,9 @@ impl Renderer {
                 .read_hidden_rdram(values.start, &mut self.hidden_scratch[values.clone()])
                 .map_err(RenderError::Renderer)?;
             // A halfword has two ninth bits, so only those are returned.
-            // paraLLEl-RDP's I4 color store writes a whole byte value into the
-            // hidden buffer, which stays in the renderer and its mirror.
+            // paraLLEl-RDP's I4 color store writes its pixel's alpha byte into
+            // the hidden buffer. Any wider value stays in the renderer and its
+            // mirror, so the next sync replaces it with the machine's.
             for (masked, &raw) in self.hidden_masked[values.clone()]
                 .iter_mut()
                 .zip(&self.hidden_scratch[values])
@@ -308,7 +331,8 @@ fn hidden_range(range: &Range<usize>) -> Range<usize> {
 /// The RDRAM that RDP commands can write, tracked from the command stream.
 ///
 /// paraLLEl-RDP writes RDRAM only when it ends a render pass. It writes back
-/// the bound color image and the depth image from their start addresses,
+/// the bound color image and the depth image from their start addresses
+/// (rounded down to a whole pixel: `push.addr_index = fb.addr >> 1` and so on),
 /// `width` pixels per line for a deduced number of lines that never passes the
 /// scissor's lower bound (`Renderer::update_deduced_height`,
 /// `get_byte_size_for_bound_color_framebuffer` and
@@ -335,9 +359,12 @@ impl WriteTargets {
             0x3f => {
                 let bytes_per_pixel = [1, 1, 2, 4][(words[0] >> 19 & 3) as usize];
                 let width = (words[0] & 1023) as usize + 1;
-                self.color = Some(((words[1] & 0xff_ffff) as usize, width, bytes_per_pixel));
+                // Upstream indexes 16- and 32-bit images by pixel, so an
+                // unaligned address starts at the pixel containing it.
+                let address = (words[1] & 0xff_ffff) as usize & !(bytes_per_pixel - 1);
+                self.color = Some((address, width, bytes_per_pixel));
             }
-            0x3e => self.depth = (words[1] & 0xff_ffff) as usize,
+            0x3e => self.depth = (words[1] & 0xff_fffe) as usize,
             0x2d => self.scissor_yhi = (words[1] & 0xfff) as usize,
             // Triangles, texture rectangles and fill rectangles.
             0x08..=0x0f | 0x24 | 0x25 | 0x36 => {
@@ -483,6 +510,29 @@ mod tests {
             // Two lines of 100 pixels.
             assert_eq!(all[1], 0x30_0000..0x30_0000 + 200 * bytes, "size {size}");
         }
+    }
+
+    #[test]
+    fn unaligned_images_start_at_the_pixel_containing_their_address() {
+        let one_line = [0x2d00_0000, 0];
+        let color_16 = [0x3f10_0003, 0x0010_0001]; // RGBA16, width 4
+        let depth = [0x3e00_0000, 0x0020_0003];
+        assert_eq!(
+            targets(&[&one_line, &color_16, &depth, &FILL]),
+            [0x10_0000..0x10_0008, 0x20_0002..0x20_000a]
+        );
+        for (address, start) in [(0x0030_0002, 0x30_0000), (0x0030_0007, 0x30_0004)] {
+            let color_32 = [0x3f18_0003, address]; // RGBA32, width 4
+            assert_eq!(
+                targets(&[&one_line, &color_32, &FILL])[1],
+                start..start + 16,
+                "32-bit image at {address:#x}"
+            );
+        }
+        // Byte-per-pixel images start at their exact address.
+        let i8_color = [0x3f08_0003, 0x0030_0003];
+        let all = targets(&[&one_line, &i8_color, &FILL]);
+        assert_eq!(all[1], 0x30_0003..0x30_0007);
     }
 
     #[test]

@@ -884,7 +884,9 @@ mod rendered {
         guest.code.extend(store(0, 0xf801_f801));
         submit(&mut guest.code, RDP_LIST, first.len());
         guest.code.push(0x3c08_a020);
-        guest.code.extend(store(0, 0x07c1_07c1));
+        // Alpha 0 also clears the texel's ninth bits in the machine, which
+        // the renderer must then receive too (checked in debug builds).
+        guest.code.extend(store(0, 0x07c0_07c0));
         submit(&mut guest.code, LIST_2, second.len());
         guest.data.push((RDP_LIST, first));
         guest.data.push((LIST_2, second));
@@ -901,7 +903,57 @@ mod rendered {
                 .map(<[u8]>::to_vec)
         };
         assert_eq!(pixel(0), Some(vec![0xf8, 0x01]), "the first texel");
-        assert_eq!(pixel(10), Some(vec![0x07, 0xc1]), "the CPU's new texel");
+        assert_eq!(pixel(10), Some(vec![0x07, 0xc0]), "the CPU's new texel");
+        let mut hidden = [9; 2];
+        assert!(
+            session
+                .machine()
+                .read_hidden_rdram_for_rdp(TEX, &mut hidden)
+        );
+        assert_eq!(hidden, [0, 0]);
+    }
+
+    /// Boot a guest that submits `list` once, then idles.
+    fn submit_once(list: Vec<u32>) -> CartridgeSession {
+        let mut guest = Guest::default().video();
+        guest.code.push(0x3c08_a410); // lui t0, DPC
+        guest.code.extend(store(0x00, RDP_LIST));
+        guest
+            .code
+            .extend(store(0x04, RDP_LIST + 4 * list.len() as u32));
+        guest.data.push((RDP_LIST, list));
+        let mut session = guest.idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        session
+    }
+
+    #[test]
+    fn a_16_bit_image_at_an_odd_address_starts_at_its_pixel() {
+        // paraLLEl-RDP indexes a 16-bit color image by halfword
+        // (`push.addr_index = fb.addr >> 1` in rdp_renderer.cpp), so the
+        // image at FB + 1 is drawn from FB.
+        let session = submit_once(vec![
+            0x3f10_027f, // SET_COLOR_IMAGE RGBA 16-bit, width 640, at FB + 1
+            FB + 1,
+            0x2d00_0000, // SET_SCISSOR (0, 0) to (8.0, 1.0)
+            0x0002_0004,
+            0x2f30_0000, // SET_OTHER_MODES, FILL cycle
+            0,
+            0x3700_0000, // SET_FILL_COLOR
+            0xf801_f801,
+            0x3601_c000, // FILL_RECTANGLE (0, 0) to (7, 0)
+            0,
+            0x2900_0000, // SYNC_FULL
+            0,
+        ]);
+        assert_eq!(
+            session.machine().observe_bytes(PhysicalAddress(FB), 6),
+            Some([0xf8, 0x01, 0xf8, 0x01, 0xf8, 0x01].as_slice())
+        );
     }
 
     #[test]

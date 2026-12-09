@@ -2403,7 +2403,8 @@ must be created with that size) but does not copy all of it each time (#428).
 It keeps a mirror of its own RDRAM and hidden RDRAM and sends only the bytes
 that differ from the machine. After the commands run, it reads back only the
 images that drawing commands can write. These are the bound color image and
-depth image, from their start addresses down to the scissor's lower bound,
+depth image, from the pixel holding their start address down to the
+scissor's lower bound,
 wrapping at the RDRAM size, as paraLLEl-RDP writes back a render pass. Debug
 builds also compare all of RDRAM to check that bound. Renderer-held state (hidden
 RDRAM bits, TMEM, pipeline) is outside machine snapshots, so a session with a
