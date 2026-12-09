@@ -19,7 +19,9 @@
 
 use std::ops::Range;
 
-use pinch64_core::{Machine, RdpCompletionError, RdpHiddenWrite, RdpWrite};
+use pinch64_core::{
+    Machine, RDP_TMEM_BYTES, RdpCompletion, RdpCompletionError, RdpHiddenWrite, RdpWrite,
+};
 use pinch64_rdp::{
     CommandError, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp, RdpError, Scanout, ViRegister,
 };
@@ -338,8 +340,21 @@ impl Renderer {
                     .map_err(RenderError::Renderer)?;
             }
         }
+        // Only loads change TMEM and each reads RDRAM, so every change ends a
+        // submission here: returning it keeps the machine's record current.
+        let tmem: Box<[u8; RDP_TMEM_BYTES]> = self
+            .rdp
+            .tmem()
+            .map_err(RenderError::Renderer)?
+            .into_boxed_slice()
+            .try_into()
+            .expect("TMEM has its fixed size");
         machine
-            .complete_rdp_with_hidden(&writes, &hidden_writes)
+            .finish_rdp_submission(RdpCompletion {
+                writes: &writes,
+                hidden: &hidden_writes,
+                tmem: Some(&tmem),
+            })
             .map_err(RenderError::Completion)?;
         for range in &targets {
             self.rdram[range.clone()].copy_from_slice(&self.scratch[range.clone()]);
