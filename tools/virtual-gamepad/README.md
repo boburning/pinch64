@@ -20,8 +20,9 @@ one.
 
 The run sets `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x045e/0x028e`, so pads
 with other identities stay out. A physical Xbox 360 pad would still be opened
-and could take controller 1, so `check` warns when one is connected. It uses SDL's offscreen video unless you pass `--window`, and
-the dummy audio driver unless `SDL_AUDIO_DRIVER` is already set.
+and could take controller 1, so `check` warns when one is connected. It uses
+SDL's offscreen video unless you pass `--window`, and the dummy audio driver
+unless `SDL_AUDIO_DRIVER` is already set.
 
 **Input.** This phase runs the direct-load diagnostic
 [`cases/m1-input-video-audio`](../../cases/m1-input-video-audio/README.md) with
@@ -38,15 +39,16 @@ cover these inputs:
 
 The checks:
 - The recording's controller states, with consecutive repeats collapsed, equal
-  the expected sequence. The tool derives that sequence from the
-  [desktop gamepad table](../../crates/pinch64-desktop/README.md#gamepads)
-  ("the high byte of SDL's value, with Y negated first"), not from the
-  adapter's code, so a negative byte is the floor of the value divided by 256. Each stick value lies in the middle of its
-  byte, so SDL's axis rescaling cannot move it into the next byte.
-- The guest reacts. The diagnostic fills its top-left quadrant with
-  `buttons | 1`. For every recorded button state, the trace shows the scanout
-  digest that the M1 README's region table predicts for it. The scanout must
-  appear while the state is held or within two fields after it.
+  the expected sequence. The tool derives that sequence from the [desktop
+  gamepad table](../../crates/pinch64-desktop/README.md#gamepads) ("the high
+  byte of SDL's value, with Y negated first"), not from the adapter's code, so a
+  negative byte is the floor of the value divided by 256. Each stick value lies
+  in the middle of its byte, so SDL's axis rescaling cannot move it into the
+  next byte.
+- The guest reacts. The diagnostic fills its top-left quadrant with `buttons |
+  1`. For every recorded button state, the trace shows the scanout digest that
+  the M1 README's region table predicts for it. The scanout must appear while
+  the state is held or within two fields after it.
 
 **Rumble.** This phase boots a cartridge image whose guest starts a Rumble Pak
 motor, with `--cartridge --rumble-pak` for `--rumble-frames` fields (120 by
@@ -55,10 +57,12 @@ default). The checks:
   "cannot vibrate" nor "has no gamepad to vibrate";
 - SDL uploads a `FF_RUMBLE` effect with both magnitudes at `0xffff`, plays it,
   and the pad vibrates while the guest runs;
-- the desktop stops the pad itself: SDL uploads zero magnitudes after the last
-  non-zero play and before the effect is erased. When a process closes the
-  event node, the kernel stops and erases every effect, so a still pad after
-  exit proves nothing by itself;
+- the pad is stopped through SDL before its event node closes: SDL uploads
+  zero magnitudes after the last non-zero play and before the effect is
+  erased. This rules out a pad left to the kernel, which stops and erases
+  every effect when a process closes the node, as after a crash or a kill. It
+  does not separate the desktop's own stop from SDL's close, which also stops
+  a pad with a pending rumble request;
 - no non-zero effect plays after the desktop exits, and the tool's
   force-feedback thread did not fail. A failed thread would leave SDL's next
   upload waiting for the kernel's timeout.
@@ -85,17 +89,16 @@ sudo modprobe uinput && sudo modprobe evdev
 sudo usermod -aG input "$USER"
 ```
 
-Then log in again, or run the tool under `sg input -c '...'`. Members of
-`input` can read every input device on the machine, including keyboards.
-Write access to `/dev/uinput` also lets any process of that user create a
-keyboard or mouse and inject input into the session. On a shared desktop,
-prefer a narrower rule, such as a dedicated group that only owns
-`/dev/uinput` and the virtual pad's event node. In the WSL 2 kernel, `uinput` and
-`evdev` are modules that do not load by default. Until `uinput` loads,
-`/dev/uinput` is only a placeholder node and udev does not apply the rule.
-That is why the setup loads both modules at boot. On WSL 2, the udev rule and
-`modules-load.d` take effect only with systemd enabled (`systemd=true` under
-`[boot]` in `/etc/wsl.conf`). SDL's build packages are the
+Then log in again, or run the tool under `sg input -c '...'`. Members of `input`
+can read every input device on the machine, including keyboards. Write access to
+`/dev/uinput` also lets any process of that user create a keyboard or mouse and
+inject input into the session. On a shared desktop, prefer a narrower rule, such
+as a dedicated group that only owns `/dev/uinput` and the virtual pad's event
+node. In the WSL 2 kernel, `uinput` and `evdev` are modules that do not load by
+default. Until `uinput` loads, `/dev/uinput` is only a placeholder node and udev
+does not apply the rule. That is why the setup loads both modules at boot. On
+WSL 2, the udev rule and `modules-load.d` take effect only with systemd enabled
+(`systemd=true` under `[boot]` in `/etc/wsl.conf`). SDL's build packages are the
 `Required` list in [`ci.yml`](../../.github/workflows/ci.yml).
 
 ## Run
@@ -110,11 +113,12 @@ python3 -I tools/virtual-gamepad/vpad.py verify \
 ```
 
 Run it from the repository root: the `--program` and `--out` defaults are
-relative paths. Debug builds run the guest too slowly for the default `--hold`. The rumble
-probe is the hand-assembled guest from `tests/cartridge.rs` (libdragon's
-compatibility IPL3, then a controller status and a motor-start write). The
-same test also writes `still.z64`, which leaves the motor off. Passing it as
-`--rumble-image` is a negative control: the four vibration checks must fail.
+relative paths. Debug builds run the guest too slowly for the default `--hold`.
+The rumble probe is the hand-assembled guest from `tests/cartridge.rs`
+(libdragon's compatibility IPL3, then a controller status and a motor-start
+write). The same test also writes `still.z64`, which leaves the motor off.
+Passing it as `--rumble-image` is a negative control: the four vibration checks
+must fail.
 
 `vpad.py serve` keeps a pad connected and prints each rumble request until
 Ctrl+C. Use it for manual sessions, for example a game with `--rumble-pak` in a

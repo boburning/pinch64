@@ -432,9 +432,11 @@ def rumble_phase(args, pad, report):
             and d["strong"] == 0xFFFF and d["weak"] == 0xFFFF]
     plays = [d for _, kind, d in log if kind == "play" and (d["strong"], d["weak"]) != (0, 0)]
     # Closing the event node makes the kernel stop and erase every effect,
-    # so the pad going still proves nothing by itself. The desktop's own stop
-    # is SDL's zero-magnitude rumble: an upload of zeros after the last
-    # non-zero play and before the first erase.
+    # so the pad going still proves nothing by itself. A stop through SDL is
+    # a zero-magnitude rumble: an upload of zeros after the last non-zero
+    # play and before the first erase. It comes from the desktop's own stop
+    # or from SDL_CloseJoystick, which also stops a pad with a pending rumble
+    # request; the two cannot be told apart from outside the process.
     erase = next((i for i, (_, kind, _) in enumerate(log) if kind == "erase"), len(log))
     last_on = max((i for i, (_, kind, d) in enumerate(log[:erase]) if kind == "play"
                    and (d["strong"], d["weak"]) != (0, 0)), default=None)
@@ -447,7 +449,7 @@ def rumble_phase(args, pad, report):
     checks["full-strength rumble uploaded"] = bool(full)
     checks["rumble played"] = bool(plays)
     checks["pad vibrated while the guest ran"] = seen_vibrating
-    checks["desktop stopped the pad before closing it"] = stopped
+    checks["pad stopped through SDL before its node closed"] = stopped
     checks["pad still after exit"] = not pad.vibrating()
     checks["no vibration refusal"] = not any("cannot vibrate" in line for line in desktop.lines)
     checks["motor never ran without the pad"] = not any(
