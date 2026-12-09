@@ -469,6 +469,51 @@ impl Ai {
 mod tests {
     use super::{Ai, MAX_DMA_BYTES, RdramMap};
 
+    /// The memoized deadline agrees with a fresh derivation, and `due` is
+    /// true exactly at the ticks where `advance` changes the encoded state,
+    /// across buffer changes, a rate change, a pause and a re-enable.
+    #[test]
+    fn due_matches_state_changes_and_a_fresh_deadline() {
+        let ram = vec![0x11; 0x4000];
+        let layout = RdramMap::Linear(ram.len());
+        let mut ai = Ai::cartridge(false);
+        let encoded = |ai: &Ai| {
+            let mut bytes = Vec::new();
+            ai.encode_cartridge(&mut bytes);
+            ai.encode_output(&mut bytes);
+            bytes
+        };
+        assert!(ai.write(0x10, 99, 0, layout));
+        assert!(ai.write(0, 0x1000, 0, layout));
+        assert!(ai.write(4, 64, 0, layout));
+        assert!(ai.write(4, 32, 0, layout));
+        assert!(ai.write(8, 1, 0, layout));
+        let mut changes = 0;
+        for tick in 1..40_000 {
+            // A store retires at the tick before the one the devices advance to.
+            let store = tick - 1;
+            match tick {
+                5_000 => assert!(ai.write(8, 0, store, layout)),
+                9_000 => assert!(ai.write(8, 1, store, layout)),
+                20_000 => {
+                    assert!(ai.write(0, 0x2000, store, layout));
+                    assert!(ai.write(4, 48, store, layout));
+                }
+                _ => {}
+            }
+            let mut fresh = ai.clone();
+            fresh.deadline = None;
+            let due = ai.due(tick);
+            assert_eq!(due, fresh.due(tick), "memo disagrees at tick {tick}");
+            let before = encoded(&ai);
+            ai.advance(tick, &ram, layout);
+            let changed = encoded(&ai) != before;
+            assert_eq!(due, changed, "due disagrees with advance at tick {tick}");
+            changes += usize::from(changed);
+        }
+        assert!(changes > 20, "the schedule exercised {changes} changes");
+    }
+
     #[test]
     fn empty_cartridge_entry_completes_with_dma_gated() {
         let layout = RdramMap::Linear(0);

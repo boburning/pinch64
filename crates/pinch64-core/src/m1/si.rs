@@ -621,6 +621,10 @@ impl Si {
         mut hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
         layout: RdramMap,
     ) {
+        // Callers may skip a tick that is not due, so `due` owns the guard.
+        if !self.due(time) {
+            return;
+        }
         if let Joybus::Cartridge(cartridge) = &mut self.joybus {
             if let Some(eeprom) = &mut cartridge.eeprom {
                 eeprom.advance(time);

@@ -604,6 +604,10 @@ impl Pi {
         is_viewer: Option<&mut IsViewer>,
         layout: RdramMap,
     ) {
+        // Callers may skip a tick that is not due, so `due` owns the guard.
+        if !self.due(time, save.as_deref()) {
+            return;
+        }
         if let Some(ParallelSave::Flash(flash)) = save.as_deref_mut() {
             flash.advance(time);
         }
