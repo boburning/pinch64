@@ -12,7 +12,7 @@ use pinch64_core::{
 };
 use pinch64_host::{
     Accessory, CARTRIDGE_FIELD_BUDGET, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeLoadError,
-    CartridgeSession, Halt, LaunchHardware, RestoreError,
+    CartridgeSession, GameBoyCartridge, Halt, LaunchHardware, RestoreError,
 };
 
 const COMPAT_IPL3: &[u8; 4096] =
@@ -1741,6 +1741,103 @@ fn ports_2_to_4_keep_their_accessories_across_resets() {
         CartridgeField::Field
     );
     assert_eq!(session.extra_rumble(1), Some(false));
+}
+
+/// An MBC5 Game Boy cartridge with 32 KiB of ROM and 8 KiB of
+/// battery-backed RAM holding `fill`.
+fn game_boy(fill: u8) -> GameBoyCartridge {
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = 0x1b; // MBC5+RAM+BATTERY
+    rom[0x149] = 0x02; // 8 KiB
+    GameBoyCartridge::new(rom.into(), Some(vec![fill; 0x2000].into())).unwrap()
+}
+
+fn game_boy_fill(cartridge: Option<Option<&GameBoyCartridge>>) -> Option<Option<u8>> {
+    cartridge.map(|cartridge| cartridge.map(|cartridge| cartridge.save().unwrap()[0]))
+}
+
+#[test]
+fn transfer_paks_and_their_cartridges_stay_across_resets() {
+    let guest = Guest::default().video().idle();
+    let mut session = CartridgeSession::boot_with_accessory(
+        guest.image(),
+        None,
+        LaunchHardware::default(),
+        Some(Accessory::TransferPak(Some(game_boy(0x11)))),
+    )
+    .unwrap();
+    assert!(session.set_extra_accessory(2, Some(Accessory::TransferPak(None))));
+    assert!(session.set_extra_accessory(3, Some(Accessory::TransferPak(Some(game_boy(0x44))))));
+    assert_eq!(game_boy_fill(session.transfer_pak()), Some(Some(0x11)));
+    assert_eq!(game_boy_fill(session.extra_transfer_pak(1)), None);
+    assert_eq!(game_boy_fill(session.extra_transfer_pak(2)), Some(None));
+    assert_eq!(
+        game_boy_fill(session.extra_transfer_pak(3)),
+        Some(Some(0x44))
+    );
+    assert_eq!((session.rumble(), session.controller_pak()), (None, None));
+    assert_eq!(
+        session.run_field(ControllerState::default()),
+        CartridgeField::Field
+    );
+    let digest = |session: &CartridgeSession| session.machine().state_digest();
+    let snapshot = session.snapshot().unwrap();
+    let before = digest(&session);
+
+    // A reset keeps every Transfer Pak and Game Boy cartridge.
+    session.reset();
+    assert_eq!(game_boy_fill(session.transfer_pak()), Some(Some(0x11)));
+    assert_eq!(game_boy_fill(session.extra_transfer_pak(2)), Some(None));
+    assert_eq!(
+        game_boy_fill(session.extra_transfer_pak(3)),
+        Some(Some(0x44))
+    );
+    session.restore(&snapshot).unwrap();
+    assert_eq!(digest(&session), before);
+
+    // Port 1 can change to another cartridge or to no accessory.
+    session.reset_with_accessory(Some(Accessory::TransferPak(Some(game_boy(0x22)))));
+    assert_eq!(game_boy_fill(session.transfer_pak()), Some(Some(0x22)));
+    session.reset_with_accessory(None);
+    assert_eq!(session.transfer_pak(), None);
+    assert_eq!(
+        game_boy_fill(session.extra_transfer_pak(3)),
+        Some(Some(0x44))
+    );
+}
+
+#[test]
+fn a_reset_keeps_the_time_a_game_boy_timer_counted() {
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = 0x0f; // MBC3+TIMER+BATTERY
+    let timer = GameBoyCartridge::new(rom.into(), None).unwrap();
+    let guest = Guest::default().video().idle();
+    let mut session = CartridgeSession::boot_with_accessory(
+        guest.image(),
+        None,
+        LaunchHardware::default(),
+        Some(Accessory::TransferPak(Some(timer))),
+    )
+    .unwrap();
+    for _ in 0..3 {
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+    }
+    let now = |session: &CartridgeSession| session.machine().observe_cpu().time;
+    let clock = |session: &CartridgeSession| {
+        session
+            .transfer_pak()
+            .unwrap()
+            .unwrap()
+            .clock_at(now(session))
+            .unwrap()
+    };
+    let counted = clock(&session);
+    assert!(counted.subsecond_ticks > 0);
+    session.reset();
+    assert_eq!(clock(&session), counted);
 }
 
 /// Timer and VI interrupt counts the idle-loop handler keeps.

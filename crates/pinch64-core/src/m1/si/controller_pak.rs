@@ -16,6 +16,7 @@ const RUMBLE_IDENTIFIER: u8 = 0x80;
 const RUMBLE_MOTOR: usize = 0xc000;
 
 use super::{game_boy::GameBoyCartridge, transfer_pak::TransferPak};
+use crate::GuestTime;
 
 /// What an accessory in the controller's Pak slot holds.
 #[derive(Clone)]
@@ -49,10 +50,11 @@ impl ControllerPak {
         }
     }
 
-    /// A Transfer Pak, unpowered, holding this Game Boy cartridge if any.
-    pub(super) fn transfer(cartridge: Option<GameBoyCartridge>) -> Self {
+    /// A Transfer Pak inserted at guest `time`, unpowered, holding this
+    /// Game Boy cartridge if any.
+    pub(super) fn transfer(cartridge: Option<GameBoyCartridge>, time: GuestTime) -> Self {
         Self {
-            kind: Kind::Transfer(Box::new(TransferPak::new(cartridge))),
+            kind: Kind::Transfer(Box::new(TransferPak::new(cartridge, time))),
             inserted: true,
         }
     }
@@ -105,8 +107,9 @@ impl ControllerPak {
         }
     }
 
-    /// Return whether the controller received a bad address checksum.
-    pub(super) fn exchange(pak: Option<&mut Self>, packet: &mut [u8]) -> bool {
+    /// Run a read or write at guest `time`. Return whether the controller
+    /// received a bad address checksum.
+    pub(super) fn exchange(pak: Option<&mut Self>, packet: &mut [u8], time: GuestTime) -> bool {
         let read = packet[2] == 2;
         let address = u16::from_be_bytes([packet[3], packet[4]]);
         let bad_address_crc = !valid_address_crc(address);
@@ -151,7 +154,7 @@ impl ControllerPak {
                 if read {
                     pak.read(address, data);
                 } else {
-                    pak.write(address, data);
+                    pak.write(address, data, time);
                 }
             }
             None => {

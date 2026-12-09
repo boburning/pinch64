@@ -4,6 +4,7 @@ mod cic;
 mod controller_pak;
 mod eeprom;
 mod game_boy;
+mod game_boy_clock;
 mod joybus;
 mod transfer_pak;
 
@@ -12,6 +13,7 @@ pub use controller_pak::CONTROLLER_PAK_BYTES;
 use controller_pak::ControllerPak;
 use eeprom::Eeprom;
 pub use game_boy::{GameBoyCartridge, GameBoyCartridgeError, GameBoyMapper};
+pub use game_boy_clock::{GUEST_TICKS_PER_SECOND, GameBoyClock};
 
 const PIF_ROM_ADDRESS: u32 = 0x1fc0_0000;
 const PIF_RAM_ADDRESS: u32 = PIF_ROM_ADDRESS + crate::machine::PIF_ROM_BYTES as u32;
@@ -50,7 +52,9 @@ pub enum Accessory {
     ControllerPak(Box<[u8; CONTROLLER_PAK_BYTES]>),
     /// A Rumble Pak, its motor stopped.
     RumblePak,
-    /// A Transfer Pak, unpowered, with this Game Boy cartridge or none.
+    /// A Transfer Pak, unpowered, with this Game Boy cartridge or none. An
+    /// MBC3 clock counts on from the insertion; settle a copy taken out of a
+    /// machine with [`GameBoyCartridge::settle_clock`] first.
     TransferPak(Option<GameBoyCartridge>),
 }
 
@@ -132,6 +136,7 @@ impl CartridgeJoybus {
 
 /// One connected controller port during a Joybus exchange.
 struct Port<'a> {
+    time: GuestTime,
     input: ControllerState,
     origin: &'a mut [i8; 2],
     address_error: &'a mut bool,
@@ -149,7 +154,7 @@ impl Port<'_> {
                 *self.address_error = false;
                 return true;
             }
-            2 | 3 => *self.address_error = ControllerPak::exchange(self.pak, packet),
+            2 | 3 => *self.address_error = ControllerPak::exchange(self.pak, packet, self.time),
             command => {
                 if command == joybus::RESET_INFO {
                     *self.origin = [self.input.x, self.input.y];
@@ -241,6 +246,27 @@ impl Si {
         cartridge.controller_pak = Some(ControllerPak::rumble());
     }
 
+    pub(crate) fn attach_transfer_pak(
+        &mut self,
+        game_boy: Option<GameBoyCartridge>,
+        time: GuestTime,
+    ) {
+        let Joybus::Cartridge(cartridge) = &mut self.joybus else {
+            unreachable!("Transfer Pak is attached only to cartridge SI")
+        };
+        cartridge.controller_pak = Some(ControllerPak::transfer(game_boy, time));
+    }
+
+    /// Whether port 1 holds a Transfer Pak, and its Game Boy cartridge if
+    /// it has one.
+    pub(crate) fn transfer_pak(&self) -> Option<Option<&GameBoyCartridge>> {
+        let Joybus::Cartridge(cartridge) = &self.joybus else {
+            return None;
+        };
+        let pak = cartridge.controller_pak.as_ref()?;
+        pak.is_transfer_pak().then(|| pak.game_boy_cartridge())
+    }
+
     /// Connect, update or disconnect the controller in port 2, 3 or 4
     /// (`port` 1–3). A newly connected controller starts with a centered
     /// origin and no address error.
@@ -280,8 +306,14 @@ impl Si {
 
     /// Insert, replace or remove the accessory in port 2, 3 or 4 (`port`
     /// 1–3). An inserted accessory reports its insertion on the next status
-    /// request its controller answers.
-    pub(crate) fn set_extra_pak(&mut self, port: usize, accessory: Option<Accessory>) -> bool {
+    /// request its controller answers. A Game Boy cartridge's timer counts
+    /// from guest `time`.
+    pub(crate) fn set_extra_pak(
+        &mut self,
+        port: usize,
+        accessory: Option<Accessory>,
+        time: GuestTime,
+    ) -> bool {
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             return false;
         };
@@ -294,7 +326,7 @@ impl Si {
         *slot = accessory.map(|accessory| match accessory {
             Accessory::ControllerPak(contents) => ControllerPak::new(contents),
             Accessory::RumblePak => ControllerPak::rumble(),
-            Accessory::TransferPak(cartridge) => ControllerPak::transfer(cartridge),
+            Accessory::TransferPak(cartridge) => ControllerPak::transfer(cartridge, time),
         });
         true
     }
@@ -800,6 +832,7 @@ impl Si {
             match channel {
                 0 => {
                     let port = Port {
+                        time,
                         input: self.controller,
                         origin: &mut cartridge.controller_origin,
                         address_error: &mut cartridge.controller_address_error,
@@ -815,6 +848,7 @@ impl Si {
                         continue;
                     };
                     let port = Port {
+                        time,
                         input: controller.input,
                         origin: &mut controller.origin,
                         address_error: &mut controller.address_error,

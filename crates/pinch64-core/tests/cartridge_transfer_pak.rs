@@ -23,10 +23,12 @@
 use std::sync::Arc;
 
 use pinch64_core::{
-    Accessory, CartridgeImage, ControllerState, ExecutionExit, GameBoyCartridge, GameBoyMapper,
-    Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
+    Accessory, CartridgeImage, ControllerState, ExecutionExit, GUEST_TICKS_PER_SECOND,
+    GameBoyCartridge, GameBoyClock, GameBoyMapper, GuestTime, Machine, PhysicalAddress, RunReport,
+    RunRequest, VirtualAddress,
 };
 
+const PORT_1: usize = 0;
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
 const FRAME: u32 = 0x200;
 const REPLY: u32 = 0x280;
@@ -135,8 +137,12 @@ fn data_crc(data: &[u8; 32]) -> u8 {
 const PORT_2: usize = 1;
 
 fn read_block(machine: &mut Machine, address: u16) -> [u8; 32] {
+    read_port_block(machine, PORT_2, address)
+}
+
+fn read_port_block(machine: &mut Machine, port: usize, address: u16) -> [u8; 32] {
     let [high, low] = checksummed(address).to_be_bytes();
-    let (flags, reply) = exchange(machine, PORT_2, &[3, 33, 2, high, low], 33);
+    let (flags, reply) = exchange(machine, port, &[3, 33, 2, high, low], 33);
     assert_eq!(flags, 33);
     let data: [u8; 32] = reply[..32].try_into().unwrap();
     assert_eq!(reply[32], data_crc(&data), "read CRC at {address:#06x}");
@@ -144,10 +150,14 @@ fn read_block(machine: &mut Machine, address: u16) -> [u8; 32] {
 }
 
 fn write_block(machine: &mut Machine, address: u16, data: [u8; 32]) {
+    write_port_block(machine, PORT_2, address, data);
+}
+
+fn write_port_block(machine: &mut Machine, port: usize, address: u16, data: [u8; 32]) {
     let mut packet = vec![35, 1, 3];
     packet.extend(checksummed(address).to_be_bytes());
     packet.extend(data);
-    let (_, reply) = exchange(machine, PORT_2, &packet, 1);
+    let (_, reply) = exchange(machine, port, &packet, 1);
     assert_eq!(reply, [data_crc(&data)], "write CRC at {address:#06x}");
 }
 
@@ -381,4 +391,153 @@ fn transfer_pak_media_changes_the_digest() {
             assert_ne!(a, b);
         }
     }
+}
+
+#[test]
+fn port_1_holds_a_transfer_pak_from_launch() {
+    let mut rom = vec![0; 0x1000 + 12 * TRANSFER.len() * 4];
+    rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+    for (bytes, word) in rom[0x1000..]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(TRANSFER.repeat(12))
+    {
+        *bytes = word.to_be_bytes();
+    }
+    let image = CartridgeImage::from_bytes(rom).unwrap();
+    let mut machine =
+        Machine::load_cartridge_test_program_with_transfer_pak(image, ENTRY, Some(mounted()))
+            .unwrap();
+    assert_eq!(machine.extra_transfer_pak(PORT_2), None);
+    assert_eq!(machine.cartridge_controller_pak(), None);
+    assert_eq!(machine.cartridge_rumble_motor(), None);
+    let (_, reply) = exchange(&mut machine, PORT_1, &[1, 3, 0], 3);
+    assert_eq!(reply, [5, 0, 3]);
+    let set = |machine: &mut Machine, address, value| {
+        write_port_block(machine, PORT_1, address, [value; 32]);
+    };
+    set(&mut machine, 0x8000, 0x84);
+    set(&mut machine, 0xb000, 1);
+    assert_eq!(read_port_block(&mut machine, PORT_1, 0xb000)[0], 0x8d);
+    set(&mut machine, 0xa000, 0);
+    let header = read_port_block(&mut machine, PORT_1, 0xc140);
+    assert_eq!(header[7..10], [0x03, 0x02, 0x02]);
+    set(&mut machine, 0xc000, 0x0a);
+    set(&mut machine, 0xa000, 2);
+    set(&mut machine, 0xe040, 0x5c);
+    let cartridge = machine.cartridge_transfer_pak().unwrap().unwrap();
+    assert_eq!(cartridge.save().unwrap()[0x40..0x60], [0x5c; 32]);
+
+    let mut replay = Machine::new(VirtualAddress(0));
+    replay.restore(&machine.snapshot());
+    assert_eq!(replay.state_digest(), machine.state_digest());
+    assert_eq!(
+        replay.cartridge_transfer_pak(),
+        machine.cartridge_transfer_pak()
+    );
+}
+
+#[test]
+fn inserting_a_used_cartridge_starts_its_mapper_at_power_on() {
+    let mut machine = with_transfer_pak(12, Some(mounted()));
+    set(&mut machine, 0x8000, 0x84);
+    set(&mut machine, 0xb000, 1);
+    set(&mut machine, 0xa000, 0);
+    set(&mut machine, 0xe000, 6);
+    let used = machine.extra_transfer_pak(PORT_2).unwrap().unwrap().clone();
+    // The same cartridge moved to port 3 carries its RAM but not its bank.
+    let port_3 = 2;
+    assert!(machine.set_extra_controller(port_3, Some(ControllerState::default())));
+    assert!(machine.set_extra_pak(port_3, Some(Accessory::TransferPak(Some(used)))));
+    let fresh = with_transfer_pak(1, Some(mounted()));
+    assert_eq!(
+        machine.extra_transfer_pak(port_3),
+        fresh.extra_transfer_pak(PORT_2)
+    );
+}
+
+#[test]
+fn an_mbc3_timer_latches_and_takes_writes_through_the_pak() {
+    // MBC3+TIMER+RAM+BATTERY, 128 KiB ROM, 32 KiB RAM.
+    let mut rom = game_boy_rom().to_vec();
+    rom[0x147] = 0x10;
+    rom[0x149] = 0x03;
+    let start = GameBoyClock {
+        seconds: 30,
+        minutes: 59,
+        hours: 23,
+        days: 0x1ff,
+        ..GameBoyClock::default()
+    };
+    let cartridge = GameBoyCartridge::new(rom.into(), None)
+        .unwrap()
+        .with_clock(start)
+        .unwrap();
+    let mut machine = with_transfer_pak(20, Some(cartridge));
+    set(&mut machine, 0x8000, 0x84);
+    set(&mut machine, 0xb000, 1);
+    // Pan Docs MBC3: 0x0A at 0000 enables RAM and the RTC, 08–0C at 4000
+    // select a register at A000, and writing 0 then 1 at 6000 latches.
+    set(&mut machine, 0xa000, 0);
+    set(&mut machine, 0xc000, 0x0a);
+    set(&mut machine, 0xa000, 1);
+    set(&mut machine, 0xc000, 0x0c); // GB 4000: select DH
+    set(&mut machine, 0xa000, 2);
+    // Day bit 8 set, not halted, no carry.
+    assert_eq!(read_block(&mut machine, 0xe000), [0x01; 32]);
+    set(&mut machine, 0xa000, 1);
+    set(&mut machine, 0xc000, 0x08); // GB 4000: select seconds
+    set(&mut machine, 0xa000, 2);
+    assert_eq!(read_block(&mut machine, 0xe000), [30; 32]);
+    // A write changes the running seconds; reads keep the latched copy
+    // until a 0-then-1 latch.
+    set(&mut machine, 0xe000, 45);
+    assert_eq!(read_block(&mut machine, 0xe000), [30; 32]);
+    set(&mut machine, 0xa000, 1);
+    set(&mut machine, 0xe000, 0); // GB 6000
+    set(&mut machine, 0xe000, 1);
+    set(&mut machine, 0xa000, 2);
+    assert_eq!(read_block(&mut machine, 0xe000), [45; 32]);
+    // The running clock counts guest time: one second per nominal tick
+    // second, carrying past day 511 into the day-carry flag.
+    let cartridge = machine.extra_transfer_pak(PORT_2).unwrap().unwrap();
+    let now = machine.observe_cpu().time.ticks();
+    let later = cartridge
+        .clock_at(GuestTime::from_ticks(now + 15 * GUEST_TICKS_PER_SECOND))
+        .unwrap();
+    assert_eq!(
+        (later.seconds, later.minutes, later.hours, later.days),
+        (0, 0, 0, 0)
+    );
+    assert!(later.day_carry);
+}
+
+#[test]
+fn the_mbc3_timer_counts_the_guest_time_of_each_pak_access() {
+    let mut rom = game_boy_rom().to_vec();
+    rom[0x147] = 0x0f; // MBC3+TIMER+BATTERY
+    rom[0x149] = 0x00;
+    // One tick short of the next second when the Pak is inserted.
+    let start = GameBoyClock {
+        seconds: 30,
+        subsecond_ticks: GUEST_TICKS_PER_SECOND - 1,
+        ..GameBoyClock::default()
+    };
+    let cartridge = GameBoyCartridge::new(rom.into(), None)
+        .unwrap()
+        .with_clock(start)
+        .unwrap();
+    let mut machine = with_transfer_pak(16, Some(cartridge));
+    set(&mut machine, 0x8000, 0x84);
+    set(&mut machine, 0xb000, 1);
+    set(&mut machine, 0xa000, 0);
+    set(&mut machine, 0xc000, 0x0a);
+    set(&mut machine, 0xa000, 1);
+    set(&mut machine, 0xc000, 0x08); // select seconds
+    set(&mut machine, 0xe000, 0); // latch at guest time after insertion
+    set(&mut machine, 0xe000, 1);
+    set(&mut machine, 0xa000, 2);
+    // The latch ran ticks after the insertion, past the second boundary.
+    assert_eq!(read_block(&mut machine, 0xe000), [31; 32]);
 }

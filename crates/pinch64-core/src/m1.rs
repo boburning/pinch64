@@ -11,7 +11,8 @@ pub use codec::SnapshotError;
 pub use si::ControllerState;
 pub(crate) use si::Si;
 pub use si::{
-    Accessory, CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyMapper,
+    Accessory, CONTROLLER_PAK_BYTES, GUEST_TICKS_PER_SECOND, GameBoyCartridge,
+    GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
 };
 pub use vi::{VideoError, VideoFrame};
 
@@ -178,7 +179,7 @@ impl Machine {
         }
         self.cartridge_si
             .as_mut()
-            .is_some_and(|si| si.set_extra_pak(port, accessory))
+            .is_some_and(|si| si.set_extra_pak(port, accessory, self.cpu.time))
     }
 
     /// Committed contents of the Controller Pak in port 2, 3 or 4 (`port`
@@ -193,6 +194,9 @@ impl Machine {
     /// is empty, `Some(Some(cartridge))` with the Game Boy cartridge in it,
     /// and `None` without a Transfer Pak there. The cartridge's
     /// [`GameBoyCartridge::save`] holds its committed battery-backed RAM.
+    /// Its clock, if any, has counted up to its last update; call
+    /// [`GameBoyCartridge::clock_at`] with the machine's time to read it, and
+    /// [`GameBoyCartridge::settle_clock`] on a copy before inserting it.
     pub fn extra_transfer_pak(&self, port: usize) -> Option<Option<&GameBoyCartridge>> {
         self.cartridge_si.as_ref()?.extra_transfer_pak(port)
     }

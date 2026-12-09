@@ -33,8 +33,10 @@
 //! alone, never turns access mode off or resets the cartridge on entry,
 //! never sets status bit 6, and sets bit 0 only with a cartridge. Powering
 //! the Pak down when its controller is plugged in or out follows
-//! Mupen64Plus's `plug_transferpak` (which also resets the cartridge, a
-//! difference the guest cannot see); ares keeps its state then.
+//! Mupen64Plus's `plug_transferpak`; ares keeps its state then. Mupen64Plus
+//! also powers the cartridge on there, which resets its mapper (invisible:
+//! entering access mode resets it anyway) and zeroes an MBC3 clock, which
+//! Pinch64 keeps counting.
 //!
 //! Pinch64 makes two choices of its own. A register write applies its last
 //! byte, as Mupen64Plus does. A status read steps the reset state once per
@@ -43,6 +45,7 @@
 //! blocks read and write their 32 bytes in address order.
 
 use super::game_boy::GameBoyCartridge;
+use crate::GuestTime;
 
 const POWER_ON: u8 = 0x84;
 const POWER_OFF: u8 = 0xfe;
@@ -58,7 +61,13 @@ pub(super) struct TransferPak {
 }
 
 impl TransferPak {
-    pub(super) fn new(cartridge: Option<GameBoyCartridge>) -> Self {
+    /// An unpowered Transfer Pak inserted at guest `time`. An inserted
+    /// cartridge's mapper starts from its power-on registers; its RAM keeps
+    /// its contents and its timer counts on from `time`.
+    pub(super) fn new(mut cartridge: Option<GameBoyCartridge>, time: GuestTime) -> Self {
+        if let Some(cartridge) = &mut cartridge {
+            cartridge.insert(time);
+        }
         Self {
             cartridge,
             ..Self::default()
@@ -71,7 +80,11 @@ impl TransferPak {
 
     /// The controller lost or gained power, and with it the Pak.
     pub(super) fn power_cycle(&mut self) {
-        *self = Self::new(self.cartridge.take());
+        let cartridge = self.cartridge.take();
+        *self = Self {
+            cartridge,
+            ..Self::default()
+        };
     }
 
     fn status(&mut self) -> u8 {
@@ -118,7 +131,7 @@ impl TransferPak {
     }
 
     /// Apply a write of the 32-byte block at `address`.
-    pub(super) fn write(&mut self, address: u16, data: &[u8]) {
+    pub(super) fn write(&mut self, address: u16, data: &[u8], time: GuestTime) {
         let offset = address & 0x7fff;
         let Some(&value) = data.last() else {
             return;
@@ -156,7 +169,7 @@ impl TransferPak {
                 let start = self.cartridge_address(offset);
                 if let Some(cartridge) = self.cartridge.as_mut().filter(|_| self.access) {
                     for (&byte, address) in data.iter().zip(addresses(start)) {
-                        cartridge.write(address, byte);
+                        cartridge.write(address, byte, time);
                     }
                 }
             }

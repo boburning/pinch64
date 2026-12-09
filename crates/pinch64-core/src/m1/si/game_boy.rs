@@ -12,6 +12,9 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
+use super::game_boy_clock::{GameBoyClock, Rtc};
+use crate::GuestTime;
+
 const HEADER_END: usize = 0x150;
 const CARTRIDGE_TYPE: usize = 0x147;
 const ROM_SIZE: usize = 0x148;
@@ -35,7 +38,7 @@ pub enum GameBoyMapper {
     Mbc1,
     /// MBC2 with its built-in 512 × 4-bit RAM.
     Mbc2,
-    /// MBC3 without the real-time clock.
+    /// MBC3, with or without the real-time clock.
     Mbc3,
     Mbc5,
 }
@@ -47,7 +50,7 @@ pub enum GameBoyCartridgeError {
     /// The image ends before the cartridge header does.
     TooShort { bytes: usize },
     /// The header's cartridge type byte (0x147) names hardware that is not
-    /// modeled, such as the MBC3 timer, the Pocket Camera, HuC or MBC7.
+    /// modeled, such as the Pocket Camera, HuC or MBC7.
     UnsupportedType { code: u8 },
     /// The header's ROM size byte (0x148) is not a supported size.
     UnsupportedRomSize { code: u8 },
@@ -59,6 +62,11 @@ pub enum GameBoyCartridgeError {
     UnexpectedSave,
     /// The save is not as long as the cartridge's battery-backed RAM.
     SaveSizeMismatch { expected: usize, actual: usize },
+    /// A clock was given for a cartridge without the MBC3 timer.
+    NoClock,
+    /// A clock field does not fit its register, or the subsecond is a
+    /// second or more.
+    InvalidClock,
 }
 
 impl std::fmt::Display for GameBoyCartridgeError {
@@ -84,6 +92,11 @@ impl std::fmt::Display for GameBoyCartridgeError {
             Self::SaveSizeMismatch { expected, actual } => write!(
                 formatter,
                 "the cartridge saves {expected} bytes but the save has {actual}"
+            ),
+            Self::NoClock => write!(formatter, "the cartridge has no clock"),
+            Self::InvalidClock => write!(
+                formatter,
+                "a clock field does not fit its register, or the subsecond is a second or more"
             ),
         }
     }
@@ -128,6 +141,8 @@ pub struct GameBoyCartridge {
     battery: bool,
     /// MBC5 rumble cartridges wire RAM bank bit 3 to the motor.
     rumble: bool,
+    /// The MBC3 timer.
+    clock: Option<Rtc>,
     /// External RAM, or MBC2's cells one per byte in the low four bits.
     ram: Box<[u8]>,
     registers: Registers,
@@ -142,6 +157,7 @@ impl PartialEq for GameBoyCartridge {
             && self.mapper == other.mapper
             && self.battery == other.battery
             && self.rumble == other.rumble
+            && self.clock == other.clock
             && self.ram == other.ram
             && self.registers == other.registers
     }
@@ -155,6 +171,8 @@ impl std::fmt::Debug for GameBoyCartridge {
             .field("mapper", &self.mapper)
             .field("battery", &self.battery)
             .field("ram_bytes", &self.ram.len())
+            .field("rumble", &self.rumble)
+            .field("clock", &self.clock)
             .field("registers", &self.registers)
             .finish_non_exhaustive()
     }
@@ -163,7 +181,8 @@ impl std::fmt::Debug for GameBoyCartridge {
 impl GameBoyCartridge {
     /// Mount a cartridge from its ROM image and, for a cartridge with
     /// battery-backed RAM, its save. Without a save the RAM starts at zero.
-    /// The mapper starts in its power-on state.
+    /// The mapper starts in its power-on state, and an MBC3 timer at day 0,
+    /// 00:00:00; [`Self::with_clock`] sets it.
     pub fn new(rom: Arc<[u8]>, save: Option<Box<[u8]>>) -> Result<Self, GameBoyCartridgeError> {
         if rom.len() < HEADER_END {
             return Err(GameBoyCartridgeError::TooShort { bytes: rom.len() });
@@ -179,6 +198,8 @@ impl GameBoyCartridge {
             0x03 => (GameBoyMapper::Mbc1, true, true),
             0x05 => (GameBoyMapper::Mbc2, true, false),
             0x06 => (GameBoyMapper::Mbc2, true, true),
+            0x0f => (GameBoyMapper::Mbc3, false, true),
+            0x10 => (GameBoyMapper::Mbc3, true, true),
             0x11 => (GameBoyMapper::Mbc3, false, false),
             0x12 => (GameBoyMapper::Mbc3, true, false),
             0x13 => (GameBoyMapper::Mbc3, true, true),
@@ -188,6 +209,7 @@ impl GameBoyCartridge {
             code => return Err(GameBoyCartridgeError::UnsupportedType { code }),
         };
         let rumble = (0x1c..=0x1e).contains(&code);
+        let clock = matches!(code, 0x0f | 0x10).then(|| Rtc::new(GameBoyClock::default()));
         let rom_code = rom[ROM_SIZE];
         if rom_code > 8 {
             return Err(GameBoyCartridgeError::UnsupportedRomSize { code: rom_code });
@@ -239,9 +261,53 @@ impl GameBoyCartridge {
             mapper,
             battery,
             rumble,
+            clock,
             ram,
             registers: Registers::power_on(mapper),
         })
+    }
+
+    /// Set the MBC3 timer's running counters. Its latched copy takes them
+    /// too, and it counts from the guest time at which the cartridge is
+    /// inserted.
+    pub fn with_clock(mut self, clock: GameBoyClock) -> Result<Self, GameBoyCartridgeError> {
+        if self.clock.is_none() {
+            return Err(GameBoyCartridgeError::NoClock);
+        }
+        if !clock.is_representable() {
+            return Err(GameBoyCartridgeError::InvalidClock);
+        }
+        self.clock = Some(Rtc::new(clock));
+        Ok(self)
+    }
+
+    /// The MBC3 timer's running counters at guest `time`, or `None` without
+    /// a timer. For a cartridge in a machine, `time` is the machine's. A new
+    /// cartridge counts from tick 0 and a copy from its last update; for an
+    /// earlier `time` this returns the counters as of that update. An adapter persists the
+    /// clock through this, since [`Self::save`] holds only RAM (a type 0x0F
+    /// cartridge has a timer and no RAM).
+    pub fn clock_at(&self, time: GuestTime) -> Option<GameBoyClock> {
+        Some(self.clock.as_ref()?.at(time))
+    }
+
+    /// Count the timer up to `time`, the machine's guest time, before the
+    /// cartridge leaves that machine, so that it keeps the time it counted.
+    /// Inserting a cartridge counts on from the insertion without counting
+    /// the gap, so a copy taken from a machine and inserted again needs
+    /// this first. The anchor is part of equality and the state digest.
+    pub fn settle_clock(&mut self, time: GuestTime) {
+        if let Some(clock) = &mut self.clock {
+            clock.advance(time);
+        }
+    }
+
+    /// The cartridge entered a machine at `time`: its timer counts from there.
+    pub(super) fn insert(&mut self, time: GuestTime) {
+        self.reset();
+        if let Some(clock) = &mut self.clock {
+            clock.rebase(time);
+        }
     }
 
     pub fn mapper(&self) -> GameBoyMapper {
@@ -263,6 +329,19 @@ impl GameBoyCartridge {
     /// registers return to their power-on values. RAM keeps its contents.
     pub(super) fn reset(&mut self) {
         self.registers = Registers::power_on(self.mapper);
+        if let Some(clock) = &mut self.clock {
+            clock.reset();
+        }
+    }
+
+    /// The RTC register at A000–BFFF, when RAM and timer access is enabled
+    /// and the MBC3 select names one.
+    fn rtc_select(&self) -> Option<u8> {
+        let select = self.registers.secondary;
+        (self.clock.is_some()
+            && self.registers.ram_enabled
+            && (MBC3_RTC_SELECT..=0x0c).contains(&select))
+        .then_some(select)
     }
 
     fn rom_byte(&self, bank: usize, address: u16) -> u8 {
@@ -344,6 +423,9 @@ impl GameBoyCartridge {
         match address {
             0x0000..0x8000 => self.rom_byte(self.rom_bank(address), address),
             0xa000..0xc000 => {
+                if let Some(select) = self.rtc_select() {
+                    return self.clock.as_ref().expect("a timer").read(select);
+                }
                 let Some(offset) = self
                     .ram_bank()
                     .and_then(|bank| self.ram_offset(bank, address))
@@ -365,11 +447,16 @@ impl GameBoyCartridge {
         }
     }
 
-    /// Write one byte at a Game Boy cartridge-bus address.
-    pub(super) fn write(&mut self, address: u16, value: u8) {
+    /// Write one byte at a Game Boy cartridge-bus address at guest `time`.
+    pub(super) fn write(&mut self, address: u16, value: u8, time: GuestTime) {
         match address {
-            0x0000..0x8000 => self.write_register(address, value),
+            0x0000..0x8000 => self.write_register(address, value, time),
             0xa000..0xc000 => {
+                if let Some(select) = self.rtc_select() {
+                    let clock = self.clock.as_mut().expect("a timer");
+                    clock.write(select, value, time);
+                    return;
+                }
                 let Some(offset) = self
                     .ram_bank()
                     .and_then(|bank| self.ram_offset(bank, address))
@@ -386,7 +473,7 @@ impl GameBoyCartridge {
         }
     }
 
-    fn write_register(&mut self, address: u16, value: u8) {
+    fn write_register(&mut self, address: u16, value: u8, time: GuestTime) {
         let registers = &mut self.registers;
         // Every MBC enables RAM for a value whose low four bits are A.
         let ram_enable = value & 0x0f == 0x0a;
@@ -408,7 +495,11 @@ impl GameBoyCartridge {
             (GameBoyMapper::Mbc3, 1) => registers.rom_bank = u16::from(value & 0x7f),
             (GameBoyMapper::Mbc3, 2) => registers.secondary = value,
             // Latching the clock has no effect without the timer.
-            (GameBoyMapper::Mbc3, _) => {}
+            (GameBoyMapper::Mbc3, _) => {
+                if let Some(clock) = &mut self.clock {
+                    clock.latch(value, time);
+                }
+            }
             (GameBoyMapper::Mbc5, 1) => {
                 registers.rom_bank = if address < 0x3000 {
                     registers.rom_bank & 0x100 | u16::from(value)
@@ -440,12 +531,19 @@ impl GameBoyCartridge {
         output.push(u8::from(registers.advanced));
         output.extend((self.ram.len() as u32).to_be_bytes());
         output.extend(&self.ram);
+        output.push(u8::from(self.clock.is_some()));
+        if let Some(clock) = &self.clock {
+            clock.encode(output);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{GameBoyCartridge, GameBoyCartridgeError, GameBoyMapper};
+    use crate::GuestTime;
+
+    const T: GuestTime = GuestTime::from_ticks(0);
 
     /// A ROM whose every byte names its 16 KiB bank, with a header.
     fn rom(cartridge_type: u8, rom_code: u8, ram_code: u8) -> std::sync::Arc<[u8]> {
@@ -480,10 +578,10 @@ mod tests {
             GameBoyCartridge::new(vec![0; 0x100].into(), None),
             Err(GameBoyCartridgeError::TooShort { bytes: 0x100 })
         );
-        // MBC3 with the timer waits for the RTC model.
+        // The Pocket Camera waits for its own model.
         assert_eq!(
-            GameBoyCartridge::new(rom(0x10, 6, 3), None),
-            Err(GameBoyCartridgeError::UnsupportedType { code: 0x10 })
+            GameBoyCartridge::new(rom(0xfc, 6, 3), None),
+            Err(GameBoyCartridgeError::UnsupportedType { code: 0xfc })
         );
         let mut short = rom(0x01, 2, 0).to_vec();
         short.truncate(0x8000);
@@ -512,46 +610,46 @@ mod tests {
         // 2 MiB: 128 banks, so the second register extends the ROM bank.
         let mut cartridge = GameBoyCartridge::new(rom(0x01, 6, 0), None).unwrap();
         assert_eq!(cartridge.read(0x4000), 1);
-        cartridge.write(0x2000, 0xe0); // the five low bits are 0
+        cartridge.write(0x2000, 0xe0, T); // the five low bits are 0
         assert_eq!(cartridge.read(0x4000), 1);
-        cartridge.write(0x4000, 1);
+        cartridge.write(0x4000, 1, T);
         // Pan Docs: bank $20 reads as $21 in 4000–7FFF.
         assert_eq!(cartridge.read(0x4000), 0x21);
         assert_eq!(cartridge.read(0x0000), 0, "mode 0 keeps bank 0 low");
-        cartridge.write(0x6000, 1);
+        cartridge.write(0x6000, 1, T);
         assert_eq!(cartridge.read(0x0000), 0x20);
         // A 256 KiB cart masks the register, so bank $10 maps bank 0.
         let mut small = GameBoyCartridge::new(rom(0x01, 3, 0), None).unwrap();
-        small.write(0x2000, 0x10);
+        small.write(0x2000, 0x10, T);
         assert_eq!(small.read(0x4000), 0);
     }
 
     #[test]
     fn mbc1_ram_needs_enable_and_banks_only_in_mode_1() {
         let mut cartridge = GameBoyCartridge::new(rom(0x03, 2, 3), None).unwrap();
-        cartridge.write(0xa000, 0x55);
+        cartridge.write(0xa000, 0x55, T);
         assert_eq!(cartridge.read(0xa000), 0xff);
-        cartridge.write(0x0000, 0x1a); // only the low nibble counts
-        cartridge.write(0x4000, 2);
-        cartridge.write(0xa000, 0x55);
+        cartridge.write(0x0000, 0x1a, T); // only the low nibble counts
+        cartridge.write(0x4000, 2, T);
+        cartridge.write(0xa000, 0x55, T);
         assert_eq!(cartridge.save().unwrap()[0], 0x55, "mode 0 maps bank 0");
-        cartridge.write(0x6000, 1);
-        cartridge.write(0xa001, 0x66);
+        cartridge.write(0x6000, 1, T);
+        cartridge.write(0xa001, 0x66, T);
         assert_eq!(cartridge.save().unwrap()[0x4001], 0x66);
-        cartridge.write(0x0000, 0x00);
+        cartridge.write(0x0000, 0x00, T);
         assert_eq!(cartridge.read(0xa001), 0xff);
     }
 
     #[test]
     fn mbc2_decodes_address_bit_8_and_stores_nibbles() {
         let mut cartridge = GameBoyCartridge::new(rom(0x06, 3, 0), None).unwrap();
-        cartridge.write(0x2000, 0x0a); // bit 8 clear: RAM enable
+        cartridge.write(0x2000, 0x0a, T); // bit 8 clear: RAM enable
         assert_eq!(cartridge.read(0x4000), 1);
-        cartridge.write(0x2100, 0x05);
+        cartridge.write(0x2100, 0x05, T);
         assert_eq!(cartridge.read(0x4000), 5);
-        cartridge.write(0x0100, 0x00);
+        cartridge.write(0x0100, 0x00, T);
         assert_eq!(cartridge.read(0x4000), 1, "bank 0 reads as bank 1");
-        cartridge.write(0xa003, 0xab);
+        cartridge.write(0xa003, 0xab, T);
         // Cells repeat every 512 bytes; the upper nibble is undefined.
         assert_eq!(cartridge.read(0xa203), 0xfb);
         assert_eq!(cartridge.save().unwrap()[3], 0x0b);
@@ -560,19 +658,19 @@ mod tests {
     #[test]
     fn mbc3_maps_seven_bit_rom_banks_and_four_ram_banks() {
         let mut cartridge = GameBoyCartridge::new(rom(0x13, 6, 3), None).unwrap();
-        cartridge.write(0x2000, 0x20);
+        cartridge.write(0x2000, 0x20, T);
         assert_eq!(cartridge.read(0x7fff), 0x20, "MBC3 reaches bank $20");
-        cartridge.write(0x2000, 0);
+        cartridge.write(0x2000, 0, T);
         assert_eq!(cartridge.read(0x4000), 1);
-        cartridge.write(0x0000, 0x0a);
-        cartridge.write(0x4000, 3);
-        cartridge.write(0xbfff, 0x77);
+        cartridge.write(0x0000, 0x0a, T);
+        cartridge.write(0x4000, 3, T);
+        cartridge.write(0xbfff, 0x77, T);
         assert_eq!(cartridge.save().unwrap()[0x7fff], 0x77);
         // RTC select without the timer, or a value from 0x10, reads open
         // bus and keeps RAM intact.
         for select in [0x08, 0x13] {
-            cartridge.write(0x4000, select);
-            cartridge.write(0xbfff, 0x11);
+            cartridge.write(0x4000, select, T);
+            cartridge.write(0xbfff, 0x11, T);
             assert_eq!(cartridge.read(0xbfff), 0xff);
         }
         assert_eq!(cartridge.save().unwrap()[0x7fff], 0x77);
@@ -582,34 +680,99 @@ mod tests {
     fn mbc5_has_a_nine_bit_rom_bank_and_a_real_bank_zero() {
         let mut cartridge = GameBoyCartridge::new(rom(0x1b, 8, 4), None).unwrap();
         assert_eq!(cartridge.read(0x4000), 1);
-        cartridge.write(0x2000, 0);
+        cartridge.write(0x2000, 0, T);
         assert_eq!(cartridge.read(0x4000), 0);
-        cartridge.write(0x2000, 0x34);
-        cartridge.write(0x3000, 0xff); // only bit 0 counts
+        cartridge.write(0x2000, 0x34, T);
+        cartridge.write(0x3000, 0xff, T); // only bit 0 counts
         assert_eq!(cartridge.read(0x4000), 0x34, "bank $134 holds byte $34");
-        cartridge.write(0x0000, 0x0a);
-        cartridge.write(0x4000, 0x0f);
-        cartridge.write(0xa000, 0x99);
+        cartridge.write(0x0000, 0x0a, T);
+        cartridge.write(0x4000, 0x0f, T);
+        cartridge.write(0xa000, 0x99, T);
         assert_eq!(cartridge.save().unwrap()[0xf * 0x2000], 0x99);
     }
 
     #[test]
     fn mbc5_rumble_cartridges_drop_ram_bank_bit_3() {
         let mut cartridge = GameBoyCartridge::new(rom(0x1e, 1, 4), None).unwrap();
-        cartridge.write(0x0000, 0x0a);
-        cartridge.write(0x4000, 0x0b); // motor on, RAM bank 3
-        cartridge.write(0xa000, 0x42);
+        cartridge.write(0x0000, 0x0a, T);
+        cartridge.write(0x4000, 0x0b, T); // motor on, RAM bank 3
+        cartridge.write(0xa000, 0x42, T);
         assert_eq!(cartridge.save().unwrap()[3 * 0x2000], 0x42);
         assert_eq!(cartridge.save().unwrap()[0xb * 0x2000], 0);
+    }
+
+    #[test]
+    fn mbc3_timer_types_mount_with_a_clock_hidden_while_ram_is_disabled() {
+        use super::super::game_boy_clock::GameBoyClock;
+        let timer = GameBoyCartridge::new(rom(0x0f, 6, 0), None).unwrap();
+        assert_eq!(timer.mapper(), GameBoyMapper::Mbc3);
+        assert_eq!(timer.save(), None, "0x0F has a timer and no RAM");
+        assert!(timer.clock_at(T).is_some());
+        let with_ram = GameBoyCartridge::new(rom(0x10, 6, 3), None).unwrap();
+        assert_eq!(with_ram.save().map(<[u8]>::len), Some(0x8000));
+        assert_eq!(
+            GameBoyCartridge::new(rom(0x13, 6, 3), None)
+                .unwrap()
+                .with_clock(GameBoyClock::default()),
+            Err(GameBoyCartridgeError::NoClock)
+        );
+        let late = GameBoyClock {
+            subsecond_ticks: super::super::game_boy_clock::GUEST_TICKS_PER_SECOND,
+            ..GameBoyClock::default()
+        };
+        assert_eq!(
+            timer.clone().with_clock(late),
+            Err(GameBoyCartridgeError::InvalidClock)
+        );
+        let hours = GameBoyClock {
+            hours: 32,
+            ..GameBoyClock::default()
+        };
+        assert_eq!(
+            timer.clone().with_clock(hours),
+            Err(GameBoyCartridgeError::InvalidClock)
+        );
+        let mut cartridge = timer
+            .with_clock(GameBoyClock {
+                seconds: 12,
+                ..GameBoyClock::default()
+            })
+            .unwrap();
+        cartridge.write(0x4000, 0x08, T);
+        // Pan Docs: 0x0A enables RAM "and the RTC Registers".
+        assert_eq!(cartridge.read(0xa000), 0xff);
+        cartridge.write(0xa000, 40, T);
+        assert_eq!(cartridge.clock_at(T).unwrap().seconds, 12);
+        cartridge.write(0x0000, 0x0a, T);
+        assert_eq!(cartridge.read(0xa000), 12);
+    }
+
+    #[test]
+    fn the_digest_tells_clocks_apart() {
+        use super::super::game_boy_clock::GameBoyClock;
+        let encode = |cartridge: &GameBoyCartridge| {
+            let mut bytes = Vec::new();
+            cartridge.encode(&mut bytes);
+            bytes
+        };
+        let timer = GameBoyCartridge::new(rom(0x0f, 6, 0), None).unwrap();
+        let later = timer
+            .clone()
+            .with_clock(GameBoyClock {
+                subsecond_ticks: 1,
+                ..GameBoyClock::default()
+            })
+            .unwrap();
+        assert_ne!(encode(&timer), encode(&later));
     }
 
     #[test]
     fn reset_restores_power_on_registers_and_keeps_ram() {
         let mut cartridge =
             GameBoyCartridge::new(rom(0x03, 2, 2), Some(vec![7; 0x2000].into())).unwrap();
-        cartridge.write(0x0000, 0x0a);
-        cartridge.write(0x2000, 3);
-        cartridge.write(0xa000, 9);
+        cartridge.write(0x0000, 0x0a, T);
+        cartridge.write(0x2000, 3, T);
+        cartridge.write(0xa000, 9, T);
         cartridge.reset();
         assert_eq!(cartridge.read(0x4000), 1);
         assert_eq!(cartridge.read(0xa000), 0xff);
