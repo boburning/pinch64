@@ -120,6 +120,45 @@ write). The same test also writes `still.z64`, which leaves the motor off.
 Passing it as `--rumble-image` is a negative control: the four vibration checks
 must fail.
 
+## Four pads: `ports`
+
+`vpad.py ports` checks controllers 1–4 through the OS device path. It needs no
+timing assumptions: it drives a paused
+[`--control`](../../crates/pinch64-desktop/README.md#agent-control) session and
+waits, with a bounded `--timeout` (30 s by default), for the session's own
+observations before each step. It imports the control client from
+[`tools/desktop-control`](../desktop-control/pinch64_control.py).
+
+```bash
+python3 -I tools/virtual-gamepad/vpad.py ports \
+    --desktop target/release/pinch64-desktop \
+    --image target/tmp/desktop-cartridge-rumble/rumble.z64
+```
+
+It refuses to run while another device with the pad's identity is connected,
+because the desktop would open that one too (`--allow-other-pads` overrides).
+Each pad gets a name with the tool's process id. The checks:
+- the kernel publishes each of four pads as a `/dev/input/event*` node before
+  any input is sent, and the session reports each node (`path`) on its own
+  port;
+- a button pressed on one pad reads on that pad's port only;
+- in four rounds, every pad takes a different player's state (buttons, Z, a
+  C button, D-pad, stick positions). SDL must report each state on its port
+  before the tool steps one field. Then each N64 port must receive the state
+  that the [desktop gamepad table](../../crates/pinch64-desktop/README.md#gamepads)
+  gives, so every player's state passes through every port;
+- with a Rumble Pak in controller 1, only the pad on port 1 gets force-feedback
+  requests and plays a non-zero effect;
+- unplugging port 2's pad while its A button is held empties port 2, and a new
+  pad takes port 2 as a connected, neutral controller;
+- the run exits cleanly, and SDL stops port 1's pad (a zero-magnitude upload
+  after its last play) before the node closes.
+
+`ports-report.json` in `--out` holds the checks, each pad's node and port,
+every round's received and expected states, the desktop's stderr and any
+error. The tool writes it whatever stops the run. On the owner's PC (WSL 2,
+kernel 6.18.58.1, Ubuntu 24.04) every check passed in two runs at d0ab068.
+
 `vpad.py serve` keeps a pad connected and prints each rumble request until
 Ctrl+C. Use it for manual sessions, for example a game with `--rumble-pak` in a
 window.
@@ -131,5 +170,7 @@ xpad-style pad, on the host where it runs. It does not show that a particular
 physical pad or a Windows or macOS input stack works. On Windows the
 equivalent would be a virtual XInput pad through the ViGEmBus driver, for
 example with the `vgamepad` package. That needs an administrator driver
-install and is not part of this tool. Per-port rumble and ports 2–4 are not
-exercised. Paks are port 1 only.
+install and is not part of this tool. `ports` exercises ports 2–4 and shows
+that rumble reaches only port 1's pad; Paks are port 1 only, so rumble on ports
+2–4 is not exercised. Neither command drives another frontend such as
+RetroArch yet.
