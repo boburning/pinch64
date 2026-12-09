@@ -359,6 +359,15 @@ pub struct HostAudio {
     pub dropped_frames: u64,
     /// Writes that SDL refused; their output was lost.
     pub failed_writes: u64,
+    /// Playback devices SDL lists, counted from its device events as of the
+    /// last event pump; a driver without enumeration lists one default.
+    pub playback_devices: u32,
+    /// Playback devices SDL reported removed. SDL moves an open output to
+    /// the new default device itself.
+    pub devices_removed: u64,
+    /// Times SDL removed the output's own device instead of moving it to the
+    /// new default, so the desktop reopened it at the next guest PCM.
+    pub outputs_lost: u64,
 }
 
 impl HostAudio {
@@ -374,6 +383,9 @@ impl HostAudio {
             "underruns": self.underruns,
             "dropped_frames": self.dropped_frames,
             "failed_writes": self.failed_writes,
+            "playback_devices": self.playback_devices,
+            "devices_removed": self.devices_removed,
+            "outputs_lost": self.outputs_lost,
         })
     }
 }

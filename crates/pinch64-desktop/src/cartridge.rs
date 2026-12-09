@@ -299,6 +299,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                 if let Some(gamepads) = gamepads.as_mut() {
                     gamepads.event(&event);
                 }
+                sound.event(&event);
                 match event {
                     Event::Quit { .. }
                     | Event::KeyDown {
