@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! 1-cycle triangles (Fill Triangle 0x08 and Shade Triangle 0x0C) rasterized
-//! by paraLLEl-RDP on a real Vulkan device.
+//! 1-cycle triangles (Fill Triangle 0x08, with Z 0x09, and Shade Triangle
+//! 0x0C) rasterized by paraLLEl-RDP on a real Vulkan device.
 //!
 //! The command layout comes from N64brew "Reality Display Processor/Commands"
 //! revision 5947 (see `common`): bit 55 `lft` (set when the major edge H is on
@@ -18,14 +18,17 @@
 //! Which pixels along an edge a triangle writes depends on subpixel coverage,
 //! which these fixtures do not model. So they assert only pixels whose square,
 //! grown by one pixel on every side, lies wholly inside or wholly outside the
-//! triangle's geometry: inside pixels take the primitive color or follow the
-//! shade plane, and outside pixels keep the background.
+//! triangle's geometry: inside pixels take the primitive color, follow the
+//! shade plane or the depth order, and outside pixels keep the background.
 
 mod common;
 
 use common::*;
 
 const FB: u32 = 0x0010_0000;
+/// The Z buffer, cleared to libultra's farthest value (`G_MAXFBZ` with zero
+/// dz, as in `blend_depth.rs`) before each fixture.
+const ZB: u32 = 0x0012_0000;
 const WIDTH: u32 = 32;
 const HEIGHT: u32 = 32;
 
@@ -151,7 +154,7 @@ impl Triangle {
 fn check_triangle(
     triangle: &Triangle,
     setup: &[[u32; 2]],
-    command: &[u32],
+    commands: &[&[u32]],
     mut inside: impl FnMut(u32, u32, u16),
 ) {
     let mut rdp = renderer();
@@ -169,7 +172,11 @@ fn check_triangle(
         ],
     );
     submit(&mut rdp, setup);
-    submit_words(&mut rdp, &[command]);
+    let z_bytes: Vec<u8> = std::iter::repeat_n(0xfffc_u16.to_be_bytes(), (WIDTH * HEIGHT) as usize)
+        .flatten()
+        .collect();
+    rdp.rdram().unwrap().write(ZB as usize, &z_bytes).unwrap();
+    submit_words(&mut rdp, commands);
     submit(&mut rdp, &[sync_full()]);
 
     let (mut inner, mut outer) = (0, 0);
@@ -202,7 +209,7 @@ fn assert_triangle(triangle: &Triangle, rgba: u32, inside: u16) {
     check_triangle(
         triangle,
         &[combine_primitive(), set_primitive_color(rgba)],
-        &triangle.command(0x08),
+        &[&triangle.command(0x08)],
         |x, y, pixel| assert_eq!(pixel, inside, "inside ({x}, {y})"),
     );
 }
@@ -324,22 +331,21 @@ impl Shade {
 /// Where in a pixel the rasterizer samples shade is not documented, so each
 /// channel may differ from the plane at the pixel's center by what the plane
 /// changes over one pixel in X and one scanline in Y, plus one for rounding,
-/// before RGBA 5/5/5/1 truncation. Within that slack the fixtures do not
-/// tell DxDy from DxDe: angrylion-rdp-plus walks color down the major edge
-/// with DxDe and uses DxDy only for subscanline and partial-coverage
-/// corrections.
+/// before RGBA 5/5/5/1 truncation. Within that slack the DxDy words are not
+/// checked: angrylion-rdp-plus walks color down the major edge with DxDe and
+/// uses DxDy only for subscanline and partial-coverage corrections.
 fn assert_shaded_triangle(triangle: &Triangle, shade: &Shade) {
     let mut command = triangle.command(0x0c).to_vec();
     command.extend(shade.coefficients(triangle));
     let mut sampled = 0;
-    check_triangle(triangle, &[combine_d(4)], &command, |x, y, pixel| {
+    check_triangle(triangle, &[combine_d(4)], &[&command], |x, y, pixel| {
         let center = shade.at(triangle, f64::from(x) + 0.5, f64::from(y) + 0.5);
         let channels = [pixel >> 11, pixel >> 6 & 31, pixel >> 1 & 31];
         for c in 0..3 {
             let slack = shade.per_x[c].abs() + shade.per_y[c].abs() + 1.0;
             let low = ((center[c] - slack).max(0.0) / 8.0).floor() as u16;
             let high = ((center[c] + slack).min(255.0) / 8.0).floor() as u16;
-            assert!(
+    assert!(
                 (low..=high).contains(&channels[c]),
                 "({x}, {y}) channel {c}: {} not in {low}..={high} (plane {:.1})",
                 channels[c],
@@ -369,9 +375,9 @@ fn a_shaded_triangle_follows_its_shade_plane_in_x_and_y() {
 }
 
 /// A slanted major edge, so DxDe differs from DxDy, and a gradient that
-/// falls in X: blue drops by 6 per pixel and 2.5 per scanline (a negative
-/// fraction), while red and
-/// green rise along Y.
+/// falls in X: blue drops by 6 per pixel and 2.5 per scanline, so blue's
+/// DxDe (about -0.57) has a negative fraction, while red and green rise along
+/// Y.
 #[test]
 fn a_shaded_triangle_walks_its_slanted_major_edge_with_dxde() {
     let triangle = Triangle {
@@ -385,4 +391,140 @@ fn a_shaded_triangle_walks_its_slanted_major_edge_with_dxde() {
         per_y: [6.0, 5.0, -2.5, 0.0],
     };
     assert_shaded_triangle(&triangle, &shade);
+}
+
+/// A depth plane for Z triangles: Z at the triangle's top vertex and its change
+/// per pixel in X and per scanline in Y, in the units of the 16-bit integer
+/// half of the command's signed 15.16 Z.
+struct Depth {
+    top: f64,
+    per_x: f64,
+    per_y: f64,
+}
+
+impl Depth {
+    fn at(&self, triangle: &Triangle, x: f64, y: f64) -> f64 {
+        self.top
+            + self.per_x * (x - f64::from(triangle.top.x))
+            + self.per_y * (y - f64::from(triangle.top.y))
+    }
+
+    /// The Z coefficients that end a Z triangle command: Z, DzDx, DzDe and
+    /// DzDy, each signed 15.16, with DzDe = DzDy + DzDx times the major
+    /// edge's step.
+    fn coefficients(&self, triangle: &Triangle) -> [u32; 4] {
+        let step = f64::from(triangle.bottom.x - triangle.top.x)
+            / f64::from(triangle.bottom.y - triangle.top.y);
+        [
+            self.top,
+            self.per_x,
+            self.per_y + self.per_x * step,
+            self.per_y,
+        ]
+        .map(|value| (value * 65536.0) as i32 as u32)
+    }
+}
+
+const Z_UPDATE: u32 = 1 << 5;
+const Z_COMPARE: u32 = 1 << 4;
+
+/// Draws `triangle` twice as Fill Triangle with Z (0x09), with Z compare and
+/// update from pixel Z: red at constant depth `RED_Z`, then green at `green`.
+/// Green must cover every inside pixel where its plane lies clearly nearer
+/// than red's, and red must remain where it lies clearly farther.
+///
+/// Nearer passes (`InFront = PixZ < MemZ`, Programming Manual 15.5). Where in
+/// a pixel Z is sampled, how stored Z is compressed and how dz widens the
+/// compare are not modeled: pixels whose plane at the center lies within
+/// twice the plane's change over one pixel in X and one scanline in Y of
+/// `RED_Z` are skipped.
+fn assert_depth_triangle(triangle: &Triangle, green: &Depth) {
+    const RED_Z: f64 = 24576.0;
+    let red = Depth {
+        top: RED_Z,
+        per_x: 0.0,
+        per_y: 0.0,
+    };
+    let draw = |depth: &Depth| {
+        let mut command = triangle.command(0x09).to_vec();
+        command.extend(depth.coefficients(triangle));
+        command
+    };
+    let (red_command, green_command) = (draw(&red), draw(green));
+    let mut sampled = [0; 2];
+    let slack = 2.0 * (green.per_x.abs() + green.per_y.abs());
+    check_triangle(
+        triangle,
+        &[
+            set_z_image(ZB),
+            one_cycle(Z_COMPARE | Z_UPDATE),
+            combine_primitive(),
+            set_primitive_color(0xf800_00ff),
+        ],
+        &[
+            &red_command,
+            &sync_pipe(),
+            &set_primitive_color(0x00f8_00ff),
+            &green_command,
+        ],
+        |x, y, pixel| {
+            let z = green.at(triangle, f64::from(x) + 0.5, f64::from(y) + 0.5);
+            if (z - RED_Z).abs() < slack {
+                return;
+            }
+            let nearer = z < RED_Z;
+            let expected = if nearer {
+                rgb5(0, 31, 0)
+            } else {
+                rgb5(31, 0, 0)
+            };
+            assert_eq!(pixel, expected, "({x}, {y}) green Z {z:.0}");
+            sampled[usize::from(nearer)] += 1;
+        },
+    );
+    assert!(
+        sampled.iter().all(|&count| count >= 20),
+        "{} red, {} green",
+        sampled[0],
+        sampled[1]
+    );
+}
+
+/// Set Mask (Z) Image: address 23:0.
+fn set_z_image(address: u32) -> [u32; 2] {
+    [0x3e00_0000, address & 0x00ff_ffff]
+}
+
+/// Green's depth rises left to right through red's: green wins on the left
+/// half, red keeps the right. The major edge is vertical, so DzDe is DzDy.
+#[test]
+fn a_z_triangle_passes_only_where_its_plane_is_nearer() {
+    let triangle = Triangle {
+        top: Vertex { x: 8, y: 4 },
+        middle: Vertex { x: 24, y: 12 },
+        bottom: Vertex { x: 8, y: 28 },
+    };
+    let green = Depth {
+        top: 24576.0 - 768.0 * 5.0,
+        per_x: 768.0,
+        per_y: 0.0,
+    };
+    assert_depth_triangle(&triangle, &green);
+}
+
+/// A slanted major edge and depth that changes in both X and Y, so the line
+/// where green meets red's depth is slanted and DzDe differs from DzDy.
+#[test]
+fn a_z_triangle_walks_its_slanted_major_edge_with_dzde() {
+    let triangle = Triangle {
+        top: Vertex { x: 12, y: 2 },
+        middle: Vertex { x: 29, y: 22 },
+        bottom: Vertex { x: 3, y: 30 },
+    };
+    let green = Depth {
+        top: 24576.0 - 512.0 * 4.0 - 384.0 * 14.0,
+        per_x: 512.0,
+        per_y: 384.0,
+    };
+    assert_depth_triangle(&triangle, &green);
 }

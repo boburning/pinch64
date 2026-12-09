@@ -648,11 +648,17 @@ standalone subset Pinch64 compiles.
   combiner follows a shade plane given at the top vertex, with a vertical and
   a slanted major edge, so DxDe is checked. Each channel may differ from the
   plane at the pixel center by one pixel's change in X and Y plus one, since
-  the sampling point is undocumented; within that slack DxDy is not told from
-  DxDe. Textured and Z triangles, edge inclusion, coverage values and shade
-  alpha are not asserted.
+  the sampling point is undocumented; within that slack the DxDy words are
+  not checked. Fill Triangle with Z (0x09) draws a constant-depth red
+  triangle, then a green one whose depth plane crosses it, with pixel-Z
+  compare and update: green must win where its plane at the pixel center is
+  clearly nearer (`PixZ < MemZ`), red must stay where it is clearly farther,
+  and pixels within twice one pixel's depth change of the crossing are
+  skipped. A slanted major edge checks DzDe. Stored Z values and their
+  compression, dz, the DzDy words, textured triangles, edge inclusion,
+  coverage values and shade alpha are not asserted.
 - *Not yet covered.* Load TLUT, other texel formats and sizes, 1/2-cycle
-  texturing and filtering, partial blends, triangle edges, texture and Z
+  texturing and filtering, partial blends, triangle edges, texture
   attributes, coverage, stored Z values, hidden-RDRAM contents, VI filters,
   interlace, upscaling and per-scanline registers. Load Block has one fixture:
   a 16-bit load with `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
