@@ -213,23 +213,14 @@ impl Gamepads {
 
 /// One field's controller input: port 1's state and ports 2–4.
 ///
-/// Port 1 is the script's state if one plays, or else the keyboard combined
-/// with port 1's pad. Ports 2–4 are their pads, unless `port_1_only` (an
-/// input script, recording or trace runs), which empties them. The flag says
-/// whether that emptied a connected pad.
+/// A playing script supplies all four ports. Otherwise port 1 is the
+/// keyboard combined with port 1's pad, and ports 2–4 are their pads.
 pub fn field_input(
-    script: Option<ControllerState>,
+    script: Option<(ControllerState, [Option<ControllerState>; PORTS - 1])>,
     keyboard: ControllerState,
     pads: [Option<ControllerState>; PORTS],
-    port_1_only: bool,
-) -> (ControllerState, [Option<ControllerState>; PORTS - 1], bool) {
-    let first = script.unwrap_or_else(|| combine(keyboard, pads[0]));
-    let others = [pads[1], pads[2], pads[3]];
-    if port_1_only {
-        (first, [None; PORTS - 1], others.iter().any(Option::is_some))
-    } else {
-        (first, others, false)
-    }
+) -> (ControllerState, [Option<ControllerState>; PORTS - 1]) {
+    script.unwrap_or_else(|| (combine(keyboard, pads[0]), [pads[1], pads[2], pads[3]]))
 }
 
 #[cfg(test)]
@@ -308,7 +299,7 @@ mod tests {
     }
 
     #[test]
-    fn field_input_routes_ports_and_empties_2_to_4_for_port_1_only_runs() {
+    fn a_script_supplies_all_four_ports() {
         let state = |buttons| ControllerState {
             buttons,
             x: 0,
@@ -322,27 +313,15 @@ mod tests {
             Some(state(0x1000)),
         ];
         assert_eq!(
-            field_input(None, keyboard, pads, false),
+            field_input(None, keyboard, pads),
             (
                 state(0x8010),
-                [Some(state(0x0020)), None, Some(state(0x1000))],
-                false
+                [Some(state(0x0020)), None, Some(state(0x1000))]
             )
         );
-        // A script replaces port 1, keyboard and pad alike.
-        assert_eq!(
-            field_input(Some(state(0x0001)), keyboard, pads, false).0,
-            state(0x0001)
-        );
-        assert_eq!(
-            field_input(None, keyboard, pads, true),
-            (state(0x8010), [None; 3], true)
-        );
-        let alone = [Some(state(0x0010)), None, None, None];
-        assert_eq!(
-            field_input(None, keyboard, alone, true),
-            (state(0x8010), [None; 3], false)
-        );
+        // A script replaces every port, keyboard and pads alike.
+        let scripted = (state(0x0001), [None, Some(state(0x0002)), None]);
+        assert_eq!(field_input(Some(scripted), keyboard, pads), scripted);
     }
 
     #[test]

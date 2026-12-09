@@ -156,6 +156,11 @@ fn run(options: &Options) -> Result<(), String> {
         .as_deref()
         .map(|path| load_script(path, &program_id, &start))
         .transpose()?;
+    if script.as_ref().is_some_and(script::Script::has_ports) {
+        eprintln!(
+            "the diagnostic reads controller 1 only: the script's lines for controllers 2-4 are ignored"
+        );
+    }
     let mut recorder = script::Recorder::new(&program_id, &start);
     let mut trace = match &options.trace {
         Some(path) => Some(std::io::BufWriter::new(
@@ -260,15 +265,16 @@ fn run(options: &Options) -> Result<(), String> {
         let pads = gamepads
             .as_ref()
             .map_or([None; gamepad::PORTS], gamepad::Gamepads::states);
-        // The diagnostic program reads port 1 only.
-        let (state, _, _) = gamepad::field_input(
-            script.as_ref().map(|script| script.state_at(fields)),
+        // The diagnostic program reads port 1 only, and records only it.
+        let (state, _) = gamepad::field_input(
+            script
+                .as_ref()
+                .map(|script| (script.state_at(fields), [None; gamepad::PORTS - 1])),
             input::controller(|key| held.is_scancode_pressed(key)),
             pads,
-            true,
         );
         if replayable {
-            recorder.record(fields, state);
+            recorder.record(fields, state, [None; gamepad::PORTS - 1]);
         }
         if let FieldOutcome::Halted(exit) = session.run_field(state)
             && !reported.halt
