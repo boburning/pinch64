@@ -1021,7 +1021,7 @@ and [PIF-NUS checksum information](https://n64brew.dev/wiki/PIF-NUS?oldid=5759#C
 IPL2 runs from SP IMEM and enters IPL3 through `t3`, so the handoff
 leaves `t3` at the IPL3 entry `0xffffffffa4000040` and `ra` at
 `0xffffffffa4001550`, as the
-[mupen64plus boot ROM HLE](https://github.com/mupen64plus/mupen64plus-core/blob/master/src/device/pif/bootrom_hle.c)
+[mupen64plus boot ROM HLE](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/bootrom_hle.c)
 does. The X105 IPL3 reads its own words through `t3` before setting it.
 The rest of each family's boot differences are guest IPL3 code. The
 television type still comes from the cartridge header, as below. The
