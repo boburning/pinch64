@@ -1261,8 +1261,31 @@ An enabled chip exposes the modeled NEC 2 MiB DeviceType as
 Both words are read-only. Software can program RasInterval per chip or
 through the broadcast window. Each of its four fields retains five bits
 in the documented order. DeviceType and RasInterval occupy even words.
-DeviceId, Mode, RefRow and DeviceManufacturer occupy odd words. See the
-[pinned Nemu register readback](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rdram/rdram_regs.rs)
+DeviceId, Mode, RefRow and DeviceManufacturer occupy odd words. A
+directed read of Delay returns the shared broadcast value with the low
+bits of its AckWinDelay, ReadDelay, AckDelay and WriteDelay fields fixed
+at 3, 3, 2 and 3, as in pinned ares: 0x2b3b1a0b after the IPL3
+broadcast, which the pinned Nemu probe records on hardware. RefInterval,
+MinInterval, AddressSelect and the six reserved words read zero. The
+model accepts no store to them or to a directed Delay, so they keep the
+reset value; those stores stop as unsupported.
+
+Without MI Upper or Repeat, CPU loads of any width see the same bus
+words: LB, LH and LWL take lanes of the addressed word, and LD reads
+the even word followed by its odd word, which reads zero without
+Upper. With Upper, an uncached word load reads the addressed register,
+so odd words also become visible; MinInterval and the odd reserved words
+read zero. No probe covers even words under Upper, so their value
+follows ares, which does not model Upper. A cached load fills its
+data-cache line from four such words. The probes observe only the first
+doubleword of a cached line; filling the rest as four directed word
+reads is a model choice. Uncached narrow and doubleword loads with
+Upper, and a cached miss in the aperture with Upper, stop as
+unsupported; a resident line still hits. Any cached store to the aperture
+stops by address, whatever Upper or the RI bus state decodes, so a
+register line is never dirtied or written back. See the
+[pinned Nemu register readback](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rdram/rdram_regs.rs),
+[pinned ares register reads](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdram/rdram.cpp)
 and [RDRAM RasInterval fields](https://n64brew.dev/wiki/RDRAM?oldid=5944#0x06_-_RasInterval).
 
 MI_MODE command bits 12

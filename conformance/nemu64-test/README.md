@@ -79,18 +79,17 @@ the next refresh.
 
 ## Current result
 
-The walk used the upper PI read code at `99c9acb46430ad13ad3c174b3e6a781200467c6f`
-on `main` `a066c80`.
+The walk used the RDRAM register load change for #387 at `e6ee62b019ae041e3183393818ad769435703229`,
+which merges `main` `e815958`.
 
-- 1,036 tests pass, none fail, and 4 are blocked. That is 1,040 entries, in which seven names appear twice.
-- The ROM reports `Failed 0 of 4632 tests`. Every test that runs passes, so the gaps are all in the blocked list.
+- 1,038 tests pass, none fail, and 2 are blocked. That is 1,040 entries, in which seven names appear twice.
+- The ROM reports `Failed 0 of 4635 tests`. Every test that runs passes, so the gaps are all in the blocked list.
 
 The blocked tests, grouped by the stop:
 
 | Stop | Tests | Issue |
 | --- | --- | --- |
 | Not-taken conditional branch in a J delay slot | `BEQ: Within delay slot of J, but not taken`, `BGEZAL: Within delay slot of J, but not taken` | #391 |
-| RDRAM register aperture loads at 0x03F00000 | `rdram-regs: Read 0x00`, `Read more` | #387 |
 
 `baseline.json` gives each stop's exact detail and PC.
 

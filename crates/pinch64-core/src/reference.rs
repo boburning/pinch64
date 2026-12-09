@@ -16,6 +16,7 @@ use crate::integer_ir::{
 use crate::m1::{Ai, Si};
 use crate::mi::MipsInterface;
 use crate::pi::Pi;
+use crate::ri;
 use crate::tlb::{TlbOperation, TranslatedAddress, Translation};
 use crate::{
     Access, DelaySlot, ExecutionExit, IntegerIrReport, Machine, PhysicalAddress, RunReport,
@@ -1885,6 +1886,14 @@ impl Machine {
             bytes.copy_from_slice(line.read_bytes(physical, bytes.len()));
             return Ok(());
         }
+        // Loads other than LW with MI Upper or Repeat stay outside the model.
+        if !self.mi_repeat_active()
+            && !self.mi_upper_active()
+            && let Some(ri) = &self.ri
+            && ri.read_chip_bytes(physical, bytes, false)
+        {
+            return Ok(());
+        }
         if self.mi_repeat_active() || self.mi_upper_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
@@ -2103,6 +2112,20 @@ impl Machine {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
         let layout = self.rdram_map();
+        let line_start = PhysicalAddress(physical.0 & !(dcache::LINE_BYTES as u32 - 1));
+        let in_aperture = ri::in_register_aperture(line_start);
+        if in_aperture && access == Access::Store {
+            // A dirty register line would write back to registers that the
+            // model only programs through uncached words. Refuse by address,
+            // so a line filled earlier cannot be dirtied after MI Upper or
+            // the RI bus state changes.
+            return Err(ExecutionExit::UnsupportedAddress { address, access });
+        }
+        let register_fill = if in_aperture {
+            self.chip_register_bytes::<{ dcache::LINE_BYTES }>(line_start)
+        } else {
+            None
+        };
         let cache = self.dcache.get_or_insert_with(Box::default);
         let (line, unanswered) = cache
             .line(
@@ -2113,6 +2136,7 @@ impl Machine {
                     hidden: self.hidden_rdram.as_deref_mut(),
                 },
                 layout,
+                register_fill,
             )
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })?;
         if unanswered {
@@ -2125,6 +2149,19 @@ impl Machine {
                 .record_unacknowledged();
         }
         Ok(line)
+    }
+
+    /// A block read of the RDRAM chip registers, as a data-cache line fill
+    /// performs it. Upper and Repeat are outside the modeled block reads.
+    fn chip_register_bytes<const N: usize>(&self, physical: PhysicalAddress) -> Option<[u8; N]> {
+        if self.mi_repeat_active() || self.mi_upper_active() {
+            return None;
+        }
+        let mut bytes = [0; N];
+        self.ri
+            .as_ref()?
+            .read_chip_bytes(physical, &mut bytes, false)
+            .then_some(bytes)
     }
 
     fn data_line_range(

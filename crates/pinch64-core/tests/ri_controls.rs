@@ -549,3 +549,156 @@ fn device_description_and_per_chip_ras_register_follow_address_and_lane_selectio
         assert_eq!(machine.state_digest(), before);
     }
 }
+
+/// Claims chips 0 and 2 and enables both, as in the description test above.
+const TWO_CHIP_SETUP: [u32; 25] = [
+    0xad4c_0008, // qualify physical chip-register communication with Delay
+    0x3c0e_a3f0,
+    0x3c0f_a3f7,
+    0x35ef_fc00, // highest device select (511)
+    0x8dd0_0000,
+    0x3c0d_fc80,
+    0x35ad_0300,
+    0xad4d_0004, // assign 511 to both chips
+    0xade0_0004, // claim first chip as device 0
+    0x3c0d_4600,
+    0xadcd_000c, // enable first chip
+    0x3c0d_0800,
+    0xaded_0004, // claim next chip as device 2
+    0x3c0d_4600,
+    0xadcd_080c, // enable second chip
+    0x240d_0102,
+    0xad4d_0018, // broadcast a distinct RAS value to both devices
+    0x3c0d_f0fc,
+    0x35ad_aac4,
+    0xadcd_0018, // device 0 keeps 0x101c0a04
+    0x3c03_83f0, // lui v1, $83f0: the cached register aperture
+    0x3c08_7006, // lui t0, $7006
+    0x3508_e463, // ori t0, $e463: Config with K0 cacheable
+    0x4088_8000, // mtc0 t0, Config
+    0,
+];
+
+#[test]
+fn cpu_loads_of_any_width_read_the_chip_register_file() {
+    // The pinned nemu64-test rdram-regs probes record hardware values for
+    // device 0 after IPL3: Delay 0x2b3b1a0b, zero at RefInterval,
+    // AddressSelect and the reserved words, and DeviceType 0xb4190010 in
+    // the high word of LD with a zero odd word. Pinned ares reads Delay as
+    // the programmed fields with the low bits of each field fixed at 3, 3,
+    // 2 and 3; this program's broadcast samples 0x28381808.
+    let readback = [
+        0x8dd1_0008, // lw s1, 8(t6): Delay
+        0x8dd2_0010, // lw s2, $10(t6): RefInterval
+        0x8dd3_0020, // lw s3, $20(t6): AddressSelect
+        0x8dd4_0038, // lw s4, $38(t6): reserved
+        0xddd5_0000, // ld s5, 0(t6)
+        0x85d6_0000, // lh s6, 0(t6)
+        0x81d7_0001, // lb s7, 1(t6)
+        0x3c09_7654, // lui t1, $7654
+        0x3529_3210, // ori t1, $3210
+        0x89c9_0001, // lwl t1, 1(t6)
+        0xdc78_0000, // ld t8, 0(v1): cached line fill
+        0x8c79_0008, // lw t9, 8(v1): same line (model choice, see ARCHITECTURE)
+        0x8c7a_0018, // lw k0, $18(v1): next line, RasInterval (model choice)
+    ];
+    let mut machine = load(&[DELAY_SETUP.as_slice(), &TWO_CHIP_SETUP, &readback].concat());
+    let initial = (DELAY_SETUP.len() + TWO_CHIP_SETUP.len()) as u64;
+    assert_eq!(
+        run(&mut machine, initial).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let snapshot = machine.snapshot();
+    let before = machine.state_digest();
+    let mut terminal = None;
+    for _ in 0..2 {
+        assert_eq!(
+            run(&mut machine, readback.len() as u64),
+            RunReport {
+                exit: ExecutionExit::BudgetExhausted,
+                retired: readback.len() as u64
+            }
+        );
+        let cpu = machine.observe_cpu();
+        for (reg, value) in [
+            (17, 0x2b3b_1a0b),
+            (18, 0),
+            (19, 0),
+            (20, 0),
+            (21, 0xb419_0010_0000_0000),
+            (22, 0xffff_ffff_ffff_b419),
+            (23, 0x19),
+            (9, 0x1900_1010),
+            (24, 0xb419_0010_0000_0000),
+            (25, 0x2b3b_1a0b),
+            (26, 0x101c_0a04),
+        ] {
+            assert_eq!(cpu.register(reg), Some(value), "r{reg}");
+        }
+        let end = machine.state_digest();
+        assert_eq!(*terminal.get_or_insert(end), end);
+        machine = Machine::new(VirtualAddress(0));
+        machine.restore(&snapshot);
+        assert_eq!(machine.state_digest(), before);
+    }
+}
+
+#[test]
+fn chip_register_stores_outside_the_programmed_words_stop_before_effects() {
+    const LOAD_LINE: u32 = 0x8c79_0000; // lw t9, 0(v1): cached register line
+    const SET_UPPER: [u32; 2] = [0x240d_2000, 0xad2d_0000]; // MI Upper on
+    for (prefix, store, address) in [
+        (&[][..], 0xac60_0000, 0xffff_ffff_83f0_0000), // cached sw: no register write-back
+        (&[][..], 0xadc0_0010, 0xffff_ffff_a3f0_0010), // RefInterval is unmodeled
+        (&[][..], 0xadc0_0008, 0xffff_ffff_a3f0_0008), // Delay changes only by broadcast
+        // A resident register line cannot be dirtied once Upper changes
+        // the decoded block read.
+        (
+            &[LOAD_LINE, SET_UPPER[0], SET_UPPER[1]][..],
+            0xac60_0004,
+            0xffff_ffff_83f0_0004,
+        ),
+    ] {
+        let mut machine =
+            load(&[DELAY_SETUP.as_slice(), &TWO_CHIP_SETUP, prefix, &[store]].concat());
+        let initial = (DELAY_SETUP.len() + TWO_CHIP_SETUP.len() + prefix.len()) as u64;
+        assert_eq!(
+            run(&mut machine, initial).exit,
+            ExecutionExit::BudgetExhausted
+        );
+        let before = machine.state_digest();
+        assert_eq!(
+            run(&mut machine, 1).exit,
+            ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(address),
+                access: Access::Store,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
+    }
+}
+
+#[test]
+fn uncached_word_loads_with_upper_read_delay_and_zero_registers() {
+    // With Upper, a word load reads the addressed register, so odd words
+    // become visible. Delay at an even word follows pinned ares, which does
+    // not model Upper; MinInterval and the odd reserved words hold the zero
+    // that ares powers them at, since the model accepts no store to them.
+    let readback = [
+        0x240d_2000,
+        0xad2d_0000, // MI Upper on
+        0x8dd1_0008, // lw s1, 8(t6): Delay
+        0x8dd2_001c, // lw s2, $1c(t6): MinInterval
+        0x8dd3_002c, // lw s3, $2c(t6): reserved odd word
+    ];
+    let mut machine = load(&[DELAY_SETUP.as_slice(), &TWO_CHIP_SETUP, &readback].concat());
+    let total = (DELAY_SETUP.len() + TWO_CHIP_SETUP.len() + readback.len()) as u64;
+    assert_eq!(
+        run(&mut machine, total).exit,
+        ExecutionExit::BudgetExhausted
+    );
+    let cpu = machine.observe_cpu();
+    for (reg, value) in [(17, 0x2b3b_1a0b), (18, 0), (19, 0)] {
+        assert_eq!(cpu.register(reg), Some(value), "r{reg}");
+    }
+}
