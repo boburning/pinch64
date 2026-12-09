@@ -1028,8 +1028,18 @@ television type still comes from the cartridge header, as below. The
 explicit `start_ntsc_6102_ipl3` and `start_pal_7101_ipl3` entries accept
 only the 6102/7101 checksum. A mismatch returns the checksum computed
 with seed `0x3f` and starts no code. 64DD, Aleck64 and 5167 seeds are not
-cartridge boot variants here. The X105 IMEM residue and challenge
-command are not modeled.
+cartridge boot variants here. The X105 IMEM residue is not modeled.
+
+A 6105/7105 boot also answers the PIF challenge. After boot terminates,
+an RD64B with control bit 1 set clears the bit and replaces the 15
+challenge bytes at PIF RAM `0x30` through `0x3e` with the X105 response,
+instead of running Joybus. Before termination the read returns PIF RAM
+unchanged, as in the
+[pinned SM5 PIF model](https://github.com/GenericHeroGuy/pif-sm5-rom/blob/69dfe40baeb806271e55a3bb69733ce08b1390c3/cmodel.c).
+The response follows X-Scale's algorithm in the pinned ares
+`CIC::challenge` and mupen64plus `n64_cic_nus_6105.c`. The response is
+immediate and leaves the CIC timeout nibbles out of PIF RAM. Other CIC
+families refuse the request as an unsupported access.
 
 `start_cartridge_ipl3` selects PAL for the normalized ROM destination
 codes `D`, `F`, `H`, `I`, `L`, `P`, `S`, `U`, `W`, `X`, `Y` and `Z`.
