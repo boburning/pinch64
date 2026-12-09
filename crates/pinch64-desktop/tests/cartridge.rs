@@ -324,7 +324,8 @@ impl Drop for Killed {
 /// #36's process-interruption boundary: the adapter is killed at several
 /// delays after it was seen to commit a field's save, so some kills land
 /// during later writes; where is a matter of chance, so this guards against a
-/// writer that replaces the file in place without proving every point. Each
+/// writer that replaces the file in place; it does not prove every kill
+/// point. Each
 /// time the file holds a whole committed save, and the next boot continues
 /// from it. Qualified on Linux (SIGKILL) only. Power loss and OS crashes,
 /// which also depend on the storage stack, are not covered.
@@ -354,7 +355,7 @@ fn a_killed_session_leaves_a_whole_save_that_the_next_boot_continues() {
             .env("SDL_AUDIO_DISK_OUTPUT_FILE", dir.join("disk.raw"))
             // Far more fields than a round needs, but bounded so that a
             // session outliving a killed test run ends on its own.
-            .args(["--scale", "1", "--frames", "100000", "--no-pacing"])
+            .args(["--scale", "1", "--frames", "10000", "--no-pacing"])
             .args(["--cartridge".as_ref(), "--save".as_ref(), save.as_os_str()])
             .arg(&rom)
             .stdout(std::process::Stdio::null())
@@ -381,7 +382,8 @@ fn a_killed_session_leaves_a_whole_save_that_the_next_boot_continues() {
             );
             assert!(
                 start.elapsed() < std::time::Duration::from_secs(120),
-                "no field committed a save"
+                "no field committed a save: {}",
+                std::fs::read_to_string(&log).unwrap_or_default()
             );
             std::thread::sleep(std::time::Duration::from_millis(2));
         };
