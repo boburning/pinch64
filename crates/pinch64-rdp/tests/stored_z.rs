@@ -82,8 +82,8 @@ fn encode_dz(dz: u16) -> u16 {
 /// their hidden bits. The lower-right corner is exclusive, as libdragon
 /// `include/rdpq_rect.h` line 206 defines Fill Rectangle's API ("exclusive
 /// bottom-right bounds"); that the upper-left edge pixels are fully covered
-/// and written is what angrylion-rdp-plus and paraLLEl-RDP do, not a
-/// documented hardware rule.
+/// and written is what paraLLEl-RDP does here, not a documented hardware
+/// rule.
 #[test]
 fn primitive_depth_stores_floating_point_z_and_delta_z() {
     const CASES: [(u16, u16); 8] = [

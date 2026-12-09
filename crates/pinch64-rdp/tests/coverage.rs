@@ -57,9 +57,10 @@ const SAVE: u32 = 3;
 /// Memory coverage under the left rectangles: 2, pixel bit 0 clear and
 /// hidden bits 2.
 const LEFT_COVERAGE: u16 = 2;
-/// Memory coverage from `SPLIT` on: 5, pixel bit 0 set and hidden bits 1,
-/// so bit 0 does not follow the hidden bits.
-const RIGHT_COVERAGE: u16 = 5;
+/// Memory coverage from `SPLIT` on: 6, pixel bit 0 set and hidden bits 2,
+/// the left side's hidden bits with the other bit 0, so no function of the
+/// hidden bits gives bit 0.
+const RIGHT_COVERAGE: u16 = 6;
 const SPLIT: u32 = 31;
 const BACKGROUND: u16 = rgb5(4, 8, 12);
 const PRIMITIVE: u16 = rgb5(31, 16, 2);
@@ -98,12 +99,13 @@ fn pixel(rdp: &mut Rdp, hidden: &[u8], x: u32, y: u32) -> (u16, u16) {
 /// Six rectangles differ only in coverage destination, image read and the
 /// memory coverage beneath them; each fully covered pixel must hold the
 /// primitive color and the coverage that mode computes from 8 covered samples
-/// and the memory coverage (2 or 5 with image read, 7 without), and the
+/// and the memory coverage (2 or 6 with image read, 7 without), and the
 /// pixels just outside each rectangle keep the background and its coverage.
 /// Fill Rectangle's lower-right corner is exclusive, as libdragon
 /// `39d0d6096130836a65710da6730290701d060272` `include/rdpq_rect.h` line 206
-/// defines its API ("exclusive bottom-right bounds"); that is libdragon's
-/// rule, not a hardware document, and pixels on the rectangle's own edges are
+/// defines its API ("exclusive bottom-right bounds"), which these 1-cycle
+/// commands match without libdragon's fill- and copy-mode fixups; that is
+/// libdragon's rule, not a hardware document, and pixels on the rectangle's own edges are
 /// not asserted.
 #[test]
 fn coverage_destination_modes_store_full_coverage() {

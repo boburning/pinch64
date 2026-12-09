@@ -699,7 +699,7 @@ standalone subset Pinch64 compiles.
   angrylion and paraLLEl-RDP OR the bit positions instead of encoding the
   priority) and Z compare against stored values are not asserted.
 - *Coverage* (`coverage.rs`). Fully covered pixels of primitive-color
-  rectangles over a 16-bit color image whose memory coverage is 2 or 5 store a
+  rectangles over a 16-bit color image whose memory coverage is 2 or 6 store a
   3-bit coverage value, its top bit in pixel bit 0 and its low two bits as the
   hidden bits (angrylion-rdp-plus `fbwrite_16`): 7 with clamp (no blending)
   and zap, the memory coverage with wrap and save under image read, and 7 with
