@@ -2526,6 +2526,19 @@ workflow identifies the effect of restoring an older state on later in-game
 saves or Pak commits. See [beta acceptance](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
 and the [measurement protocol](TESTING.md#player-experience-measurement-and-release-budgets).
 
+### Multiplayer boundaries
+
+Each replica uses the same authoritative machine. Its input is the
+guest-timed per-port timeline. Frontends bind physical devices to local
+players and guest ports. Online session code handles peer and port ownership,
+confirmation, prediction, pacing and recovery outside the machine.
+Checkpoint consumers preserve all modeled state, pending operations and
+guest-visible renderer effects. Keep normal persistence distinct from
+speculative state and publish durable effects only from the eligible branch.
+[D24](DECISIONS.md#d24-delivery-boundaries) and the
+[multiplayer contract](MULTIPLAYER.md#deterministic-session-contract) define
+the requirements and testable handoffs.
+
 ## Automatic quality outside the machine
 
 D22 orders its objectives: preserve guest behavior, sustain intended speed and healthy audio with stable presentation/bounded latency, then maximize permitted quality. Full speed is a qualification target, not a promise on every device.

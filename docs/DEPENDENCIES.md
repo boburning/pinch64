@@ -632,6 +632,11 @@ and keep untested host claims pending without blocking unrelated work.
 
 ## Candidates at their first use
 
+The [multiplayer candidate evaluation](MULTIPLAYER_RESEARCH.md#networking-and-rollback-candidates)
+covers GGRS/GGPO, Quinn, Matchbox/WebRTC and relay components. M6-03/04/05
+own bounded adoption decisions for their slices using this guide. Existing
+libretro frontends own networking for the M4-06 input-sync route.
+
 The December 7, 2026 audit identified these reuse opportunities. They are
 candidates, not a mandatory package list or fixed-version inventory. Recheck
 current releases, maintenance, features, and compatibility at adoption.
