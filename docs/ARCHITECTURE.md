@@ -2089,8 +2089,17 @@ It returns the requested prefix of the four-byte wire reply. A requested
 displacement outside the signed wire byte takes a precise unsupported
 exit before executing the frame. A nonzero origin adds `JORI`, a zero
 byte, and the signed X and Y bytes after the Controller Pak fields in
-the cartridge fingerprint. The remaining
-controller channels and a cartridge with no modeled serial peripheral
+the cartridge fingerprint. `Machine::set_extra_controller` connects,
+updates or removes a standard controller with no pak in ports 2–4
+(channels 1–3) at finished tick boundaries. Each one answers Info, Poll,
+Reset/Info and pak commands as port 1 does without a pak, with its own
+held input, origin and address-error status. The axis check covers every
+polled port before any channel runs, and a poll of any connected port sets
+the controller sample time. A newly connected controller starts with a
+zero origin. Each connected port appends `JPRT`, a zero byte, its port
+number (1–3), its four-byte wire input, its origin and its address-error
+flag to the fingerprint, so states with only port 1 keep their digest. The
+empty controller channels and a cartridge with no modeled serial peripheral
 set RX bit 7 and retain the prepared response bytes for any well-formed
 handshake that requests a reply. Its command byte does not require a
 modeled device. The controller sample, wire response and DMA progress are
@@ -2407,9 +2416,10 @@ which inserts a Controller Pak with the adapter's contents in port 1's
 controller; image and boot errors, including a save whose size does not match
 the declared board, are returned unchanged. Its identity is the core's
 normalized-image SHA-256, so byte-swapped dumps match. `run_field` holds one
-controller state on port 1 and runs to the next field start with
+controller state on port 1, leaves ports 2–4 empty, and runs to the next field start with
 `Machine::run_to_field` and at most `CARTRIDGE_FIELD_BUDGET` (2,000,000)
-retirements, longer than any standard field, so a blank VI ends the request with
+retirements, longer than any standard field; `run_field_with_controllers`
+also holds an optional controller state on each of ports 2–4, so a blank VI ends the request with
 `NoField`. Exceptions the guest's own handlers take (interrupts, TLB, address,
 software and coprocessor exceptions) continue inside the request. The core
 charges no time for exception entry, so the session charges each machine stop at

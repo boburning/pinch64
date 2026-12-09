@@ -6,6 +6,8 @@ use super::PIF_BYTES;
 
 const CHANNELS: usize = 5;
 pub(super) const EEPROM_CHANNEL: usize = CHANNELS - 1;
+/// Controller ports 1–4 use Joybus channels 0–3.
+pub(super) const PORTS: usize = EEPROM_CHANNEL;
 pub(super) const TX_SKIP: u8 = 0x80;
 pub(super) const RX_TIMEOUT: u8 = 0x40;
 pub(super) const RESET_INFO: u8 = 0xff;
@@ -21,7 +23,13 @@ pub(super) enum Channel {
 pub(super) type PacketLayout = [Channel; CHANNELS];
 
 /// Parse PIF handshakes using the low six bits of both packet lengths.
-pub(super) fn packets(frame: &[u8; PIF_BYTES], has_eeprom: bool) -> Option<PacketLayout> {
+///
+/// `controllers` says which ports have a standard controller.
+pub(super) fn packets(
+    frame: &[u8; PIF_BYTES],
+    controllers: [bool; PORTS],
+    has_eeprom: bool,
+) -> Option<PacketLayout> {
     let bytes = &frame[..PIF_BYTES - 1];
     let mut channels = [const { Channel::Skip }; CHANNELS];
     let mut start = 0;
@@ -63,7 +71,7 @@ pub(super) fn packets(frame: &[u8; PIF_BYTES], has_eeprom: bool) -> Option<Packe
             }
             let command = *bytes.get(start + 2)?;
             let supported = match channel {
-                0 => matches!(
+                port if port < PORTS && controllers[port] => matches!(
                     (tx, rx, command),
                     (1, 3, 0 | RESET_INFO) | (1, 1..=4, 1) | (3, 1..=33, 2) | (35, 1, 3)
                 ),

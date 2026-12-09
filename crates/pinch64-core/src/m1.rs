@@ -142,6 +142,28 @@ impl Machine {
         true
     }
 
+    /// Connect, update or disconnect a standard controller in port 2, 3 or 4.
+    ///
+    /// `port` counts from 0, so 1–3 name ports 2–4; port 1 always has a
+    /// controller and takes its input from [`Self::set_controller`]. `Some`
+    /// sets the held input, which a Joybus read request samples like port 1.
+    /// A controller connected while its port was empty starts with a
+    /// centered origin. `None` removes it, and the port then answers no
+    /// device. Returns `false`, changing nothing, for another port, without
+    /// cartridge SI, or inside an unfinished tick, as `set_controller` does.
+    pub fn set_extra_controller(&mut self, port: usize, input: Option<ControllerState>) -> bool {
+        if self
+            .dp
+            .as_ref()
+            .is_some_and(crate::dp::Dpc::tick_unfinished)
+        {
+            return false;
+        }
+        self.cartridge_si
+            .as_mut()
+            .is_some_and(|si| si.set_extra_controller(port, input))
+    }
+
     /// Pre-instruction time of the latest controller read request, suitable for replay.
     pub fn last_controller_sample(&self) -> Option<GuestTime> {
         self.devices

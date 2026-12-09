@@ -203,6 +203,28 @@ impl Guest {
         self
     }
 
+    /// Poll all four controller ports each loop, leaving the reply at `REPLY`.
+    fn poll_four_controllers(mut self) -> Self {
+        let jal = 0x0c00_0000 | kseg0(EXCHANGE) >> 2 & 0x03ff_ffff;
+        let top = self.code.len();
+        self.code.extend([jal, 0x3404_0000 | POLL_FRAME]); // a0 = frame
+        let back = top as i32 - self.code.len() as i32 - 1;
+        self.code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+        self.data.push((EXCHANGE, exchange_routine()));
+        // Ports 1–4: send one byte, receive four, command 0x01 (read
+        // buttons); then the end marker and the PIF configure bit.
+        let mut bytes = [0u8; 64];
+        for packet in bytes[..28].as_chunks_mut::<7>().0 {
+            packet[..3].copy_from_slice(&[1, 4, 1]);
+        }
+        bytes[28] = 0xfe;
+        bytes[63] = 1;
+        let frame = bytes.as_chunks::<4>().0.iter().copied();
+        self.data
+            .push((POLL_FRAME, frame.map(u32::from_be_bytes).collect()));
+        self
+    }
+
     /// Ask controller 1 for its status, read the Controller Pak block at
     /// `PAK_COUNTER`, and write it back with its first byte plus one and the
     /// rest zero.
@@ -448,6 +470,47 @@ fn guest_reads_the_input_held_for_each_field() {
             Some([high, low, input.x as u8, input.y as u8].as_slice())
         );
     }
+}
+
+#[test]
+fn each_port_reads_the_input_held_for_it_and_empty_ports_answer_no_device() {
+    let mut session = Guest::default().video().poll_four_controllers().boot();
+    let port_1 = ControllerState {
+        buttons: 0x8000,
+        x: 3,
+        y: -3,
+    };
+    let port_3 = ControllerState {
+        buttons: 0x0020,
+        x: -64,
+        y: 100,
+    };
+    assert_eq!(
+        session.run_field_with_controllers(port_1, [None, Some(port_3), None]),
+        CartridgeField::Field
+    );
+    let reply = session
+        .machine()
+        .observe_bytes(PhysicalAddress(REPLY), 28)
+        .unwrap()
+        .to_vec();
+    assert_eq!(
+        reply,
+        [
+            1, 4, 1, 0x80, 0, 3, 0xfd, // port 1
+            1, 0x84, 1, 0, 0, 0, 0, // port 2: No Device, buffer untouched
+            1, 4, 1, 0, 0x20, 0xc0, 100, // port 3
+            1, 0x84, 1, 0, 0, 0, 0, // port 4
+        ]
+    );
+
+    // `run_field` leaves ports 2–4 empty again.
+    assert_eq!(session.run_field(port_1), CartridgeField::Field);
+    let reply = session
+        .machine()
+        .observe_bytes(PhysicalAddress(REPLY), 28)
+        .unwrap();
+    assert_eq!(reply[15], 0x84);
 }
 
 #[test]

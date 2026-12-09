@@ -316,16 +316,32 @@ impl CartridgeSession {
         self.cartridge_sha256
     }
 
-    /// Hold `input` on controller port 1 and run to the next VI field start.
+    /// Hold `input` on controller port 1, leave ports 2–4 empty, and run to
+    /// the next VI field start.
     ///
     /// Exceptions the guest handles and RDP submissions are serviced inside the
     /// request; any other stop halts the session.
     pub fn run_field(&mut self, input: ControllerState) -> CartridgeField {
+        self.run_field_with_controllers(input, [None; 3])
+    }
+
+    /// Hold `input` on controller port 1 and `others` on ports 2–4, where
+    /// `None` is an empty port, and run to the next VI field start as
+    /// [`Self::run_field`] does. A controller plugged into an empty port
+    /// starts with a centered origin; one that stays keeps its origin.
+    pub fn run_field_with_controllers(
+        &mut self,
+        input: ControllerState,
+        others: [Option<ControllerState>; 3],
+    ) -> CartridgeField {
         if let Some(halt) = &self.halted {
             return CartridgeField::Halted(halt.clone());
         }
         // Every request ends at a finished tick, where input is accepted.
         assert!(self.machine.set_controller(input));
+        for (port, other) in (1..).zip(others) {
+            assert!(self.machine.set_extra_controller(port, other));
+        }
         let mut remaining = CARTRIDGE_FIELD_BUDGET;
         // Consecutive deliveries that retired nothing, and the state the
         // latest of them left once there were two.
