@@ -232,9 +232,7 @@ pub fn classify_exit(exit: ExecutionExit) -> Outcome {
 
 pub(crate) fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
     match exit {
-        ExecutionExit::EventDue { at } => {
-            ("event_due", Some(format!("at retired {}", at.retired())))
-        }
+        ExecutionExit::EventDue { at } => ("event_due", Some(format!("at retired {}", at.ticks()))),
         ExecutionExit::ReachedPc => ("reached_pc", None),
         ExecutionExit::BudgetExhausted => ("budget_exhausted", None),
         ExecutionExit::RetirementExhausted => ("retirement_exhausted", None),
@@ -526,7 +524,7 @@ fn execute(
     let mut inputs = inputs.iter().peekable();
     let mut trace = (budgets.trace_entries > 0).then(Vec::new);
     let untraced_prefix = budgets.trace_from_retired.map_or(0, |start| {
-        start.saturating_sub(machine.observe_cpu().time.retired())
+        start.saturating_sub(machine.observe_cpu().time.ticks())
     });
     let mut used = 0;
     let exit = loop {
@@ -555,7 +553,7 @@ fn execute(
             && report.retired == 1
         {
             entries.push(TraceEntry {
-                retired: before.time.retired(),
+                retired: before.time.ticks(),
                 pc: hex64(before.pc.0),
             });
         }
@@ -593,7 +591,7 @@ fn conclude(case: &Case, machine: &Machine, execution: Execution, result: &mut C
     result.completion.stop_reason = Some(reason);
     result.completion.stop_detail = detail;
     result.completion.pc = Some(hex64(cpu.pc.0));
-    result.completion.retired = Some(cpu.time.retired());
+    result.completion.retired = Some(cpu.time.ticks());
     result.completion.reached = exit == ExecutionExit::ReachedPc;
     if let Some(budget) = result.budgets.instructions.as_mut() {
         budget.used = execution.used;
@@ -609,7 +607,7 @@ fn conclude(case: &Case, machine: &Machine, execution: Execution, result: &mut C
         result.reason = Some(format!(
             "declared completion not reached: stopped with {reason} at {} after {} retired; no comparisons performed",
             hex64(cpu.pc.0),
-            cpu.time.retired()
+            cpu.time.ticks()
         ));
         return;
     }
@@ -666,7 +664,7 @@ fn conclude(case: &Case, machine: &Machine, execution: Execution, result: &mut C
 fn compare(case: &Case, machine: &Machine, out: &mut Comparisons) {
     let cpu = machine.observe_cpu();
     let pc = hex64(cpu.pc.0);
-    let retired = cpu.time.retired();
+    let retired = cpu.time.ticks();
     let mut check = |field: String, expected: String, actual: Option<String>| match actual {
         None => out.unavailable.push(field),
         Some(actual) => {
@@ -776,7 +774,7 @@ fn compare(case: &Case, machine: &Machine, out: &mut Comparisons) {
             expected.to_string(),
             machine
                 .last_controller_sample()
-                .map(|time| time.retired().to_string()),
+                .map(|time| time.ticks().to_string()),
         );
     }
     out.first_mismatch = out.mismatches.first().cloned();
@@ -972,7 +970,7 @@ mod tests {
             (ExecutionExit::RejectedAssumption, Outcome::Unsupported),
             (
                 ExecutionExit::EventDue {
-                    at: GuestTime::from_retired(1),
+                    at: GuestTime::from_ticks(1),
                 },
                 Outcome::Error,
             ),
@@ -1033,7 +1031,7 @@ mod tests {
         let snapshot = machine.snapshot();
         let continued = finish(&mut machine);
         machine.restore(&snapshot);
-        assert_eq!(machine.observe_cpu().time.retired(), 8);
+        assert_eq!(machine.observe_cpu().time.ticks(), 8);
         let restored = finish(&mut machine);
 
         assert_eq!(continued, expected);

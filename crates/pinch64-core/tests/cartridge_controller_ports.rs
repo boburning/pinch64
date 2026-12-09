@@ -170,7 +170,7 @@ fn each_port_polls_its_own_input_and_restores_with_it() {
     run(&mut machine, READ_ISSUE + 1);
     assert_eq!(
         machine.last_controller_sample(),
-        Some(GuestTime::from_retired(READ_ISSUE))
+        Some(GuestTime::from_ticks(READ_ISSUE))
     );
     let mut replay = Machine::new(VirtualAddress(0));
     replay.restore(&machine.snapshot());
@@ -383,7 +383,7 @@ fn polling_only_port_2_sets_the_sample_time() {
     assert_eq!(&reply[4..6], &[0x02, 0]);
     assert_eq!(
         machine.last_controller_sample(),
-        Some(GuestTime::from_retired(READ_ISSUE))
+        Some(GuestTime::from_ticks(READ_ISSUE))
     );
 }
 
@@ -858,7 +858,7 @@ fn an_all_zero_rewrite_after_a_configure_reads_back_unchanged() {
     assert!(machine.set_extra_controller(1, Some(ControllerState::default())));
     rewrite_after_configure(&mut machine, every_port(&POLL, 4), [0; 64]);
     let sampled = machine.last_controller_sample();
-    assert_eq!(sampled, Some(GuestTime::from_retired(READ_ISSUE)));
+    assert_eq!(sampled, Some(GuestTime::from_ticks(READ_ISSUE)));
     run(&mut machine, 3);
     assert_eq!(
         machine.observe_bytes(PhysicalAddress(REPLY), 64),
@@ -874,7 +874,7 @@ fn an_all_zero_rewrite_after_a_configure_reads_back_unchanged() {
     assert_eq!(&reply[rx(0, 3, 4)..rx(0, 3, 4) + 4], &[0; 4]);
     assert_eq!(
         machine.last_controller_sample(),
-        Some(GuestTime::from_retired(
+        Some(GuestTime::from_ticks(
             2 * TRANSFER.len() as u64 + READ_ISSUE
         ))
     );

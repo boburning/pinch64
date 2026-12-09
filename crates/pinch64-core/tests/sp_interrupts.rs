@@ -129,7 +129,7 @@ fn break_enable_and_latched_interrupt_survive_independent_runners_and_restore() 
     for _ in 0..2 {
         assert_eq!(machine.run_rsp(1), broke);
         assert_eq!(
-            machine.observe_cpu().time.retired(),
+            machine.observe_cpu().time.ticks(),
             (upload.len() + arm.len()) as u64
         );
         retire(&mut machine, observe.len());

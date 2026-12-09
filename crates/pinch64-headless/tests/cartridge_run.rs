@@ -208,7 +208,7 @@ fn cpu_drawn_fields_report_the_declared_framebuffer() {
     let (output, json) = run_json(&rom, &["--fields", "3", "--memory", FRAMEBUFFER]);
     assert!(output.status.success(), "{json}");
     assert_eq!(json["format"], "pinch64-cartridge-run");
-    assert_eq!(json["version"], 1);
+    assert_eq!(json["version"], 2);
     assert_eq!(json["scanout_written"], false);
     assert_eq!(json["requested_fields"], 3);
     assert_eq!(json["renderer"], Value::Null);
@@ -225,9 +225,9 @@ fn cpu_drawn_fields_report_the_declared_framebuffer() {
         // The VI is programmed and running, so every request reaches a field.
         assert_eq!(field["outcome"], "field");
         assert_eq!(field["scanout"], Value::Null);
-        let retired = field["retired"].as_u64().unwrap();
-        assert!(retired > previous);
-        previous = retired;
+        let ticks = field["ticks"].as_u64().unwrap();
+        assert!(ticks > previous);
+        previous = ticks;
     }
     let memory = &json["memory"][0];
     assert_eq!(memory["physical"], "0x00100000");
@@ -254,7 +254,7 @@ fn rdp_work_without_a_renderer_halts_and_fails() {
     // nine-word fill and is seven words; its last, the DPC_END `sw`, is
     // payload word 9 + 6 = 15, at 0x8000_0400 + 15 x 4 = 0x8000_043C.
     assert_eq!(json["halt"]["pc"], "0xFFFFFFFF8000043C");
-    assert_eq!(json["halt"]["retired"], fields[0]["retired"]);
+    assert_eq!(json["halt"]["ticks"], fields[0]["ticks"]);
 }
 
 #[test]
@@ -279,8 +279,8 @@ fn a_blank_vi_reports_no_field_in_text() {
         format!("Cartridge SHA-256 {}", sha256_hex(&image(&IDLE, &[])))
     );
     assert_eq!(lines[1], "Renderer none");
-    assert!(lines[2].starts_with("Field 1 no_field retired "), "{text}");
-    assert!(lines[3].starts_with("Field 2 no_field retired "), "{text}");
+    assert!(lines[2].starts_with("Field 1 no_field ticks "), "{text}");
+    assert!(lines[3].starts_with("Field 2 no_field ticks "), "{text}");
     // The IPL3 copied the payload, the idle loop, to physical 0x400.
     let idle: Vec<u8> = IDLE.iter().flat_map(|word| word.to_be_bytes()).collect();
     // No AI DMA ran, so the whole-run digest covers zero bytes.
