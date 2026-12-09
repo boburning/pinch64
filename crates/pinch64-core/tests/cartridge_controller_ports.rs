@@ -238,10 +238,15 @@ fn reset_latches_each_ports_origin_separately() {
 }
 
 #[test]
-fn an_unqualified_displacement_in_port_4_stops_before_port_1_samples() {
+fn an_unqualified_displacement_in_port_2_stops_before_any_port_samples() {
+    // Channels run from 4 down to 0, so ports 3 and 4 would sample first
+    // if the check ran per channel.
     let mut machine = machine(2);
+    for port in [2, 3] {
+        assert!(machine.set_extra_controller(port, Some(ControllerState::default())));
+    }
     assert!(machine.set_extra_controller(
-        3,
+        1,
         Some(ControllerState {
             buttons: 0,
             x: -120,
@@ -250,7 +255,7 @@ fn an_unqualified_displacement_in_port_4_stops_before_port_1_samples() {
     ));
     transfer(&mut machine, every_port(&RESET, 3));
     assert!(machine.set_extra_controller(
-        3,
+        1,
         Some(ControllerState {
             buttons: 0,
             x: 120,
@@ -327,10 +332,7 @@ fn only_ports_2_to_4_of_a_cartridge_machine_connect() {
 #[test]
 fn a_connected_port_refuses_commands_a_controller_does_not_take() {
     let mut machine = machine(1);
-    let mut frame = [0; 64];
-    frame[1..5].copy_from_slice(&[2, 2, 0x42, 0x42]);
-    frame[7] = 0xfe;
-    frame[63] = 1;
+    let frame = foreign_command();
     // Empty, the port answers No Device to any command.
     let reply = transfer(&mut machine, frame);
     assert_eq!(reply[2], 0x82);
@@ -360,4 +362,165 @@ fn connected_port_2() -> Machine {
     let mut machine = machine(1);
     assert!(machine.set_extra_controller(1, Some(ControllerState::default())));
     machine
+}
+
+#[test]
+fn polling_only_port_2_sets_the_sample_time() {
+    let mut machine = machine(1);
+    assert!(machine.set_extra_controller(
+        1,
+        Some(ControllerState {
+            buttons: 0x0200,
+            x: 0,
+            y: 0
+        })
+    ));
+    let mut frame = [0; 64];
+    frame[1..4].copy_from_slice(&POLL); // The leading 00 skips port 1.
+    frame[8] = 0xfe;
+    frame[63] = 1;
+    let reply = transfer(&mut machine, frame);
+    assert_eq!(&reply[4..6], &[0x02, 0]);
+    assert_eq!(
+        machine.last_controller_sample(),
+        Some(GuestTime::from_retired(READ_ISSUE))
+    );
+}
+
+#[test]
+fn the_digest_tells_extra_controller_state_apart() {
+    let held = ControllerState::default();
+    let tilted = ControllerState {
+        buttons: 0,
+        x: 12,
+        y: -12,
+    };
+    // Port number: the same controller in port 2 or port 3.
+    let mut second = machine(2);
+    let mut third = machine(2);
+    assert!(second.set_extra_controller(1, Some(held)));
+    assert!(third.set_extra_controller(2, Some(held)));
+    assert_ne!(second.state_digest(), third.state_digest());
+
+    // Origin: Reset/Info with the stick in two places, then the same input.
+    let mut frame = [0; 64];
+    frame[1..4].copy_from_slice(&RESET);
+    frame[7] = 0xfe;
+    frame[63] = 1;
+    let mut centered = machine(2);
+    let mut offset = machine(2);
+    assert!(centered.set_extra_controller(1, Some(held)));
+    assert!(offset.set_extra_controller(1, Some(tilted)));
+    transfer(&mut centered, frame);
+    transfer(&mut offset, frame);
+    assert!(offset.set_extra_controller(1, Some(held)));
+    assert_ne!(centered.state_digest(), offset.state_digest());
+
+    // Address error: pak writes with a good and a bad address checksum.
+    let mut frame = [0; 64];
+    frame[1..6].copy_from_slice(&[35, 1, 3, 0, 0]);
+    frame[41] = 0xfe;
+    frame[63] = 1;
+    let mut good = machine(2);
+    let mut bad = machine(2);
+    for candidate in [&mut good, &mut bad] {
+        assert!(candidate.set_extra_controller(1, Some(held)));
+    }
+    transfer(&mut good, frame);
+    frame[5] = 1;
+    transfer(&mut bad, frame);
+    assert_ne!(good.state_digest(), bad.state_digest());
+}
+
+/// A frame that an empty port 2 accepts and a controller refuses.
+fn foreign_command() -> [u8; 64] {
+    let mut frame = [0; 64];
+    frame[1..5].copy_from_slice(&[2, 2, 0x42, 0x42]);
+    frame[7] = 0xfe;
+    frame[63] = 1;
+    frame
+}
+
+fn assert_read_refused(machine: &mut Machine) {
+    let before = machine.state_digest();
+    assert_eq!(
+        machine.run(RunRequest {
+            instruction_budget: 1,
+            stop_at: None,
+            event_at: None,
+        }),
+        RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a480_0004),
+                access: Access::Store,
+            },
+            retired: 0,
+        }
+    );
+    assert_eq!(machine.state_digest(), before);
+}
+
+#[test]
+fn connecting_during_a_dma_configure_refuses_the_next_read() {
+    let mut machine = machine(1);
+    install(&mut machine, foreign_command());
+    run(&mut machine, 6); // WR64B has issued and not committed.
+    assert!(machine.set_extra_controller(1, Some(ControllerState::default())));
+    run(&mut machine, READ_ISSUE - 6);
+    assert_read_refused(&mut machine);
+}
+
+#[test]
+fn connecting_during_a_pif_word_configure_refuses_the_next_read() {
+    const PIF_WORDS: u64 = 4 + 16 * 4;
+    for connect in [false, true] {
+        let mut program = vec![
+            0x3c0b_bfc0, // lui t3, $bfc0 (PIF)
+            0x3c08_a480, // lui t0, $a480 (SI)
+            0x3c0a_1fc0, // lui t2, $1fc0
+            0x354a_07c0, // ori t2, t2, $07c0 (SI PIF RAM address)
+        ];
+        for (index, bytes) in foreign_command().as_chunks::<4>().0.iter().enumerate() {
+            let value = u32::from_be_bytes(*bytes);
+            program.extend([
+                0x3c09_0000 | (value >> 16),    // lui t1, upper
+                0x3529_0000 | (value & 0xffff), // ori t1, t1, lower
+                0xad69_07c0 + index as u32 * 4, // sw t1, word(t3)
+                0,                              // WR4B completes
+            ]);
+        }
+        program.extend([
+            0xad00_0018, // acknowledge WR4B
+            0x3409_0280, // ori t1, zero, $280
+            0xad09_0000, // sw t1, SI_DRAM_ADDR
+            0xad0a_0004, // sw t2, SI_PIF_ADDR_RD64B
+            0,
+            0,
+        ]);
+        let mut rom = vec![0; 0x1000 + program.len() * 4];
+        rom[..4].copy_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        for (chunk, word) in rom[0x1000..]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(&program)
+        {
+            *chunk = word.to_be_bytes();
+        }
+        let image = CartridgeImage::from_bytes(rom).unwrap();
+        let mut machine = Machine::load_cartridge_test_program(image, ENTRY).unwrap();
+        // The last word, with the configure bit, has issued.
+        run(&mut machine, PIF_WORDS - 1);
+        if connect {
+            assert!(machine.set_extra_controller(1, Some(ControllerState::default())));
+        }
+        run(&mut machine, 4);
+        if connect {
+            assert_read_refused(&mut machine);
+        } else {
+            run(&mut machine, 2);
+            let reply = machine.observe_bytes(PhysicalAddress(REPLY), 8).unwrap();
+            assert_eq!(reply, &[0, 2, 0x82, 0x42, 0x42, 0, 0, 0xfe]);
+        }
+    }
 }

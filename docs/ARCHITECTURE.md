@@ -2096,9 +2096,14 @@ Reset/Info and pak commands as port 1 does without a pak, with its own
 held input, origin and address-error status. The axis check covers every
 polled port before any channel runs, and a poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
-zero origin. Each connected port appends `JPRT`, a zero byte, its port
-number (1–3), its four-byte wire input, its origin and its address-error
-flag to the fingerprint, so states with only port 1 keep their digest. The
+zero origin, as port 1 does at power-on; hardware latches the stick
+position when a controller powers up. Each connected port appends `JPRT`,
+a zero byte, its API index (1–3 for ports 2–4), its four-byte wire input, its origin and its address-error
+flag to the fingerprint, so states with only port 1 keep their digest.
+A configure that parsed when its write issued can stop parsing at commit
+if a controller was connected in between. The next RD64B then takes a
+precise unsupported exit, and the state appends `JCFR` and a zero byte
+until the next configure. The
 empty controller channels and a cartridge with no modeled serial peripheral
 set RX bit 7 and retain the prepared response bytes for any well-formed
 handshake that requests a reply. Its command byte does not require a
@@ -2418,9 +2423,9 @@ the declared board, are returned unchanged. Its identity is the core's
 normalized-image SHA-256, so byte-swapped dumps match. `run_field` holds one
 controller state on port 1, leaves ports 2–4 empty, and runs to the next field start with
 `Machine::run_to_field` and at most `CARTRIDGE_FIELD_BUDGET` (2,000,000)
-retirements, longer than any standard field; `run_field_with_controllers`
-also holds an optional controller state on each of ports 2–4, so a blank VI ends the request with
-`NoField`. Exceptions the guest's own handlers take (interrupts, TLB, address,
+retirements, longer than any standard field, so a blank VI ends the request with
+`NoField`. `run_field_with_controllers` also holds an optional controller state
+on each of ports 2–4. Exceptions the guest's own handlers take (interrupts, TLB, address,
 software and coprocessor exceptions) continue inside the request. The core
 charges no time for exception entry, so the session charges each machine stop at
 least one retirement against the request, and consecutive deliveries that retire

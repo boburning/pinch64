@@ -1089,11 +1089,13 @@ fn the_dp_interrupt_of_a_pending_submission_waits_for_its_completion() {
         y: 0,
     };
     assert!(!machine.set_controller(held), "SI progress is still to run");
+    assert!(!machine.set_extra_controller(1, Some(held)));
     let pending = machine.state_digest();
     machine.complete_rdp(&[]).unwrap();
     let applied = machine.state_digest();
     assert_ne!(applied, pending, "the applied stage is fingerprinted");
     assert!(!machine.set_controller(held));
+    assert!(!machine.set_extra_controller(1, Some(held)));
     assert_eq!(
         run_once(&mut machine, p.words.len()),
         RunReport {

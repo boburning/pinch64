@@ -54,6 +54,8 @@ struct CartridgeJoybus {
     controller_origin: [i8; 2],
     // Ports 2–4. Port 1 always has a controller.
     controllers: [Option<Controller>; joybus::PORTS - 1],
+    // The last configure no longer parsed when it committed.
+    configure_refused: bool,
     written_words: u16,
     layout: Option<joybus::PacketLayout>,
     word_write: Option<WordWrite>,
@@ -77,6 +79,9 @@ impl CartridgeJoybus {
         let command = frame[PIF_BYTES - 1];
         if command & CONFIGURE_JOYBUS != 0 {
             self.layout = self.packet_layout(frame);
+            // The write's issue parsed these bytes. Only a controller
+            // connected while it was in flight can make them unsupported.
+            self.configure_refused = self.layout.is_none();
         }
         frame[PIF_BYTES - 1] = self.completed_command(command);
         if command & TERMINATE_BOOT != 0 {
@@ -312,6 +317,9 @@ impl Si {
             output.extend(controller.input.reply());
             output.extend(controller.origin.map(|axis| axis as u8));
             output.push(u8::from(controller.address_error));
+        }
+        if cartridge.configure_refused {
+            output.extend(b"JCFR\0");
         }
     }
 
@@ -561,6 +569,9 @@ impl Si {
             return true;
         };
 
+        if cartridge.configure_refused {
+            return false;
+        }
         let Some(layout) = &cartridge.layout else {
             return cartridge.written_words == u16::MAX;
         };
