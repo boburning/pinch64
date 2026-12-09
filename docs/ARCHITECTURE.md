@@ -2123,6 +2123,27 @@ using status bit 2. A skipped PIF handshake leaves that status alone.
 Writes update the Pak at RD64B issue. `cartridge_controller_pak` exposes
 committed bytes for a subsequent launch. Formatting, hotplug, other accessory
 types and adapter persistence are outside this profile.
+
+`load_cartridge_test_program_with_rumble_pak` and
+`start_cartridge_ipl3_with_rumble_pak` put a Rumble Pak in port 1 instead. It
+has the same insertion latch, address CRC and data CRC replies, but no memory.
+Reads of blocks 0x8000 through 0xbfe0 return 0x80, its identifier, and other
+reads return zero. A write at 0xc000 or above sets the motor from bit 0 of
+the first data byte; other writes are ignored. Guests write 32 equal bytes:
+libultra `osMotorInit` writes 0xfe and then 0x80 to 0x8000, requiring byte 31
+to read back as other than 0xfe and then as 0x80, and `osMotorStart` and
+`osMotorStop` write 1 or 0 to 0xc000. libdragon also fails its Controller Pak
+label check first, since label writes are ignored. Emulators such as ares,
+Mupen64Plus and gopher64 decode different windows, so this model claims only
+the addresses those libraries use.
+`cartridge_rumble_motor` reports the motor. The cartridge fingerprint encodes
+no Controller Pak for a Rumble Pak and appends `JRMB`, a zero byte, the
+insertion latch and the motor after any `JORI` fields, so states without a
+Rumble Pak keep their encoding. A restore brings back the motor state; a reset
+starts it stopped. Adapters own the host vibration and stop it at pause,
+reset and unload.
+See [libreultra motor.c](https://github.com/n64decomp/libreultra/blob/1aca5c13ca041cef86f8dc194b727361dad9c09b/src/io/motor.c)
+and libdragon `src/joybus/joypad_accessory.c`.
 See [N64brew Joybus rev. 5942](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942),
 [pinned libdragon CRC tables](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/src/joybus/joybus_accessory.c),
 and the [pinned ares controller](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/controller/gamepad/gamepad.cpp).

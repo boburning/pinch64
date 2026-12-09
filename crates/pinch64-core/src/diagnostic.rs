@@ -209,6 +209,26 @@ impl Machine {
         self.cartridge_si.as_ref()?.controller_pak_contents()
     }
 
+    /// Start a cartridge test with a Rumble Pak in port 1, its motor stopped.
+    pub fn load_cartridge_test_program_with_rumble_pak(
+        cartridge: CartridgeImage,
+        entry: VirtualAddress,
+    ) -> Result<Self, TestLoadError> {
+        let mut machine = Self::load_cartridge_test_program(cartridge, entry)?;
+        machine
+            .cartridge_si
+            .as_mut()
+            .expect("cartridge SI")
+            .attach_rumble_pak();
+        Ok(machine)
+    }
+
+    /// Whether the port-1 Rumble Pak's motor runs, or `None` without a Rumble
+    /// Pak. The guest sets it with each motor write.
+    pub fn cartridge_rumble_motor(&self) -> Option<bool> {
+        self.cartridge_si.as_ref()?.rumble_motor()
+    }
+
     /// Start a cartridge test with a 4-Kibit EEPROM restored from caller-owned bytes.
     pub fn load_cartridge_test_program_with_eeprom(
         cartridge: CartridgeImage,

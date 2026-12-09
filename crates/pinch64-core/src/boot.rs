@@ -82,6 +82,24 @@ impl Machine {
         Ok(machine)
     }
 
+    /// Authenticate a cold IPL3 launch with a Rumble Pak in port 1.
+    ///
+    /// The optional cartridge save follows the normal cold-import rules. The
+    /// motor starts stopped, and the Pak reports its insertion on the first
+    /// Info request.
+    pub fn start_cartridge_ipl3_with_rumble_pak(
+        cartridge: CartridgeImage,
+        save_contents: Option<Box<[u8]>>,
+    ) -> Result<Self, Ipl3BootError> {
+        let mut machine = Self::start_configured_ipl3(cartridge, save_contents)?;
+        machine
+            .cartridge_si
+            .as_mut()
+            .expect("cartridge SI")
+            .attach_rumble_pak();
+        Ok(machine)
+    }
+
     fn start_configured_ipl3(
         cartridge: CartridgeImage,
         save_contents: Option<Box<[u8]>>,
