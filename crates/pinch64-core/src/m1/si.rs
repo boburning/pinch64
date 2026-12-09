@@ -395,7 +395,7 @@ impl Si {
         &mut self,
         time: GuestTime,
         ram: &mut [u8],
-        mut hidden: Option<&mut [u8]>,
+        mut hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
         layout: RdramMap,
     ) {
         if let Joybus::Cartridge(cartridge) = &mut self.joybus {

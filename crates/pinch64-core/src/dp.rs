@@ -642,6 +642,28 @@ impl crate::Machine {
         true
     }
 
+    /// Physical RDRAM ranges whose bytes or hidden values, as the RDP sees them,
+    /// may have changed since the previous call, other than by RDP completions.
+    /// `None` means any byte may have: on the first call, after a restore or
+    /// Expansion Pak installation, in a profile without hidden RDRAM, and while
+    /// or just after the RDP sees RAM other than unchanged at its own address
+    /// (other RI decoding, or low device current). Ranges are whole 4 KiB
+    /// pages, in order. The record is host bookkeeping: it is not guest state
+    /// and snapshots and digests leave it out.
+    ///
+    /// An RDP host that keeps its own copy of RDRAM calls this at each
+    /// synchronization and refreshes only these ranges.
+    pub fn take_rdram_writes_for_rdp(&mut self) -> Option<Vec<std::ops::Range<u32>>> {
+        let identity = self.rdp_rdram_map().is_identity(self.ram.len());
+        let written = self.hidden_rdram.as_mut()?.take_written(identity)?;
+        Some(
+            written
+                .into_iter()
+                .map(|range| range.start as u32..range.end.min(self.ram.len()) as u32)
+                .collect(),
+        )
+    }
+
     /// Reads hidden RDRAM as the RDP sees it, one value per halfword from the
     /// halfword at even physical byte `physical` (see [`RdpHiddenWrite`]).
     /// Returns `false`, leaving `output` unspecified, for an odd address, when any
@@ -649,7 +671,7 @@ impl crate::Machine {
     /// guest effect. Unlike data bytes, hidden bits read as stored at any RDRAM
     /// current setting: how low current corrupts them is not modeled.
     pub fn read_hidden_rdram_for_rdp(&self, physical: u32, output: &mut [u8]) -> bool {
-        let Some(hidden) = self.hidden_rdram.as_deref() else {
+        let Some(hidden) = self.hidden_rdram.as_ref().map(|hidden| hidden.values()) else {
             return false;
         };
         if !physical.is_multiple_of(2) {
@@ -721,8 +743,9 @@ impl crate::Machine {
         if !hidden.is_empty() {
             let stored = self
                 .hidden_rdram
-                .as_deref_mut()
-                .expect("every profile with a DPC has hidden RDRAM");
+                .as_mut()
+                .expect("every profile with a DPC has hidden RDRAM")
+                .values_unrecorded();
             for (write, range) in hidden.iter().zip(hidden_ranges) {
                 stored[range].copy_from_slice(write.values);
             }

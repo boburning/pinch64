@@ -554,7 +554,8 @@ standalone subset Pinch64 compiles.
   RDRAM ([proposal](https://github.com/boburning/pinch64/issues/30#issuecomment-7522159511)).
   The `pinch64-host` session renderer and the fixtures act as that host. The
   fixtures mirror all of RDRAM at each completion. The session renderer keeps
-  a copy of what its RDRAM holds and sends only what changed. It reads back
+  a copy of what its RDRAM holds and sends only what changed, comparing only
+  the pages the machine reports as written (`Machine::take_rdram_writes_for_rdp`). It reads back
   only the color and depth images that the submission's drawing commands can
   write, as upstream bounds them (#428). Hidden RDRAM is machine state: hosts load it
   into the renderer with RDRAM (`Rdp::set_hidden_rdram`, or by range with

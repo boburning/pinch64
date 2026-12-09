@@ -73,6 +73,20 @@ impl RdramMap {
         Some(chip * CHIP_BYTES + offset..chip * CHIP_BYTES + end)
     }
 
+    /// Whether every RAM byte reads unchanged at its own physical address:
+    /// linear decoding, or chips mapped in order at stable current.
+    pub(crate) fn is_identity(self, ram_bytes: usize) -> bool {
+        match self {
+            Self::Linear(bytes) => bytes == ram_bytes,
+            Self::Chips { current, .. } => {
+                self.range(PhysicalAddress(0), ram_bytes) == Some(0..ram_bytes)
+                    && current[..ram_bytes.div_ceil(CHIP_BYTES)]
+                        .iter()
+                        .all(|&level| level >= CURRENT_STABLE)
+            }
+        }
+    }
+
     pub(crate) fn copy_read(self, ram: &[u8], range: Range<usize>, output: &mut [u8]) {
         let start = range.start;
         let last = range.end.saturating_sub(1);
@@ -571,8 +585,8 @@ impl crate::Machine {
         self.ram = ram;
         if let Some(hidden) = self.hidden_rdram.as_mut() {
             let mut grown = crate::dp::power_on_hidden_rdram(bytes);
-            grown[..hidden.len()].copy_from_slice(hidden);
-            *hidden = grown;
+            grown[..hidden.values().len()].copy_from_slice(hidden.values());
+            *hidden = crate::hidden_rdram::HiddenRdram::new(grown);
         }
         Ok(())
     }
