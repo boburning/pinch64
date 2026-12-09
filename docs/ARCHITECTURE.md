@@ -2146,7 +2146,7 @@ no Controller Pak for a Rumble Pak and appends `JRMB`, a zero byte, the
 insertion latch and the motor after any `JORI` fields, so states without a
 Rumble Pak keep their encoding. A restore brings back the motor state; a reset
 starts it stopped. Host vibration belongs to the adapters, which stop it at
-reset and unload. The libretro core drives it (its README); the desktop does
+reset, unload, deinit and a guest halt. The libretro core drives it (its README); the desktop does
 not yet.
 See [libreultra motor.c](https://github.com/n64decomp/libreultra/blob/1aca5c13ca041cef86f8dc194b727361dad9c09b/src/io/motor.c)
 and libdragon `src/joybus/joypad_accessory.c`.

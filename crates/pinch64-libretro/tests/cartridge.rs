@@ -136,6 +136,15 @@ fn build(parts: Parts) -> Vec<u8> {
     if parts.rumble {
         code.extend(pif_exchange(PAK_FRAMES));
         code.extend(pif_exchange(PAK_FRAMES + 0x40));
+        if parts.fill {
+            // Spin past a field start, so the motor runs before the halt.
+            code.extend([
+                0x3c0b_0010, // lui t3, 0x10
+                0x256b_ffff, // addiu t3, t3, -1
+                0x1560_fffe, // bnez t3, back one
+                0,
+            ]);
+        }
     }
     if parts.fill {
         code.push(0x3c08_a410); // lui t0, DPC
@@ -332,8 +341,8 @@ fn rumble_calls() -> Vec<(c_uint, c_uint, u16)> {
 }
 
 /// Run `entry` on another thread and fail if it does not return: a lock held
-/// across a frontend callback that re-enters the core deadlocks. On failure
-/// the core is leaked, since unloading it would deadlock too.
+/// across a frontend callback that re-enters the core deadlocks. Every later
+/// test would then block on that lock, so failure exits the test process.
 fn returns(core: PakCore, entry: unsafe extern "C" fn()) -> PakCore {
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -345,8 +354,13 @@ fn returns(core: PakCore, entry: unsafe extern "C" fn()) -> PakCore {
         .recv_timeout(std::time::Duration::from_secs(60))
         .is_err()
     {
-        std::mem::forget(core);
-        panic!("the entry point did not return: a lock is held across a callback");
+        use std::io::Write;
+        // libtest captures `eprintln!`; write to the process's stderr itself.
+        let _ = writeln!(
+            std::io::stderr(),
+            "the entry point did not return: a lock is held across a callback"
+        );
+        std::process::exit(101);
     }
     core
 }
@@ -902,8 +916,7 @@ fn a_rumble_pak_vibrates_controller_1_while_the_guest_runs_its_motor() {
     core.0.run(RUNS);
     assert_eq!(rumble_calls(), [ON, OFF, ON, OFF, ON]);
     // Unloading stops it.
-    // Unloading stops it. Dropping the core unloads again, which is allowed
-    // with nothing loaded.
+    // Dropping the core unloads again, which is allowed with nothing loaded.
     let _core = returns(core, retro_unload_game);
     assert_eq!(rumble_calls(), [ON, OFF, ON, OFF, ON, OFF]);
 }
@@ -935,8 +948,8 @@ fn an_empty_pak_slot_keeps_the_pak_region_for_a_later_controller_pak() {
 #[cfg(not(feature = "rdp"))]
 #[test]
 fn a_halted_guest_does_not_keep_controller_1_vibrating() {
-    // The guest starts the motor, then submits RDP work, which halts a core
-    // without a renderer.
+    // The guest starts the motor, runs past a field start, then submits RDP
+    // work, which halts a core without a renderer.
     let core = load_with_pak(
         Some(c"rumble"),
         &build(Parts {
@@ -946,8 +959,11 @@ fn a_halted_guest_does_not_keep_controller_1_vibrating() {
             rumble: true,
         }),
     );
-    core.0.run(RUNS);
-    let calls = rumble_calls();
-    assert!(calls.is_empty() || calls == [ON, OFF], "{calls:?}");
-    assert_ne!(calls.last(), Some(&ON));
+    core.0.run(2 * RUNS);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    // A reset clears the halt with the motor already stopped.
+    core.0.reset();
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    core.0.run(2 * RUNS);
+    assert_eq!(rumble_calls(), [ON, OFF, ON, OFF]);
 }
