@@ -3,8 +3,10 @@
 Thin SDL3 desktop adapter for the M1 direct-load diagnostic
 ([M1-03](https://github.com/boburning/pinch64/issues/23)). It runs one program,
 such as [`cases/m1-input-video-audio`](../../cases/m1-input-video-audio/README.md),
-in a window. With `--cartridge` it boots a cartridge image instead; see
-[Cartridges](#cartridges).
+in a window. With `--cartridge` it boots a cartridge image instead. See
+[Cartridges](#cartridges) for the current diagnostic invocation and the
+[product roadmap](../../docs/PRODUCT_ROADMAP.md#delivery-sequence) for the
+planned standalone launcher and accessibility scope.
 
 The guest machine, guest time and snapshot contents belong to `pinch64-core`.
 The session around them (load, reset, one field per request, snapshot and

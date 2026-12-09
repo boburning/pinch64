@@ -74,7 +74,10 @@ writes it back at the core's size. So that a save made by another N64 core is
 neither misread nor destroyed, save memory uses Mupen64Plus-Next's combined
 `save_memory_data` (`libretro/libretro_memory.h` at
 [`8623e490`](https://github.com/libretro/mupen64plus-libretro-nx/blob/8623e490a8773fcb6c10f424cebbdb0ac44e88ea/libretro/libretro_memory.h)),
-which ParaLLEl-N64 is understood to share (not checked):
+which [ParaLLEl-N64's source](https://github.com/libretro/parallel-n64/blob/9c419e3bd0437bdc73430b3fca19a6a8aaf07081/libretro/libretro.c#L4636-L4650)
+also exposes for cartridges without a mounted 64DD disk. Its 64DD layout
+includes a disk suffix outside this scope. Source agreement leaves an actual
+frontend round trip to be qualified:
 
 | Offset | Bytes | Contents |
 | --- | --- | --- |
@@ -97,8 +100,10 @@ The banked 96 KiB and linear 128 KiB SRAM boards do not fit this layout. Their
 bytes follow it, at `0x48800` in cartridge byte order. Mupen64Plus-Next treats
 those header types as 32 KiB SRAM, so a file it made loads into its own place
 and is kept: Pinch64 starts such a board erased instead of misreading that
-data, and the file only grows. A core that saves only the combined layout
-drops these bytes.
+data, and Pinch64 retains its extended regions. A core that rewrites only the
+combined layout drops these bytes. Use a separate core save directory or
+preserve a copy before switching cores for these boards or for 64DD media.
+This advice does not change frontend save ownership.
 
 ## Pinned libretro interface
 
