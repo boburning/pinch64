@@ -906,21 +906,33 @@ fn the_machine_records_rdp_state_and_the_tmem_a_renderer_returns() {
         0x1000,
         &[
             [0x3c11_2233, 0x4455_6677], // Set Combine, replaced below
+            [0x2a00_0123, 0x0456_0789], // Set Key GB
+            [0x2b00_0abc, 0x0000_0def], // Set Key R
+            [0x2c01_2345, 0x0678_9abc], // Set Convert
+            [0x2d00_1002, 0x0028_0030], // Set Scissor
+            [0x2e00_0000, 0x1234_0056], // Set Prim Depth
             [0x2f00_00ff, 0x0000_0001], // Set Other Modes
+            SET_FILL_COLOR,
+            [0x3800_0000, 0x1111_1111], // Set Fog Color
+            [0x3900_0000, 0x2222_2222], // Set Blend Color
+            [0x3a00_0102, 0x3333_3333], // Set Prim Color
+            [0x3b00_0000, 0x4444_4444], // Set Env Color
+            [0x3d10_0000, 0x0000_3000], // Set Texture Image
+            [0x3e00_0000, 0x0000_4000], // Set Mask (Z) Image
+            [0x3f10_027f, 0x0000_5000], // Set Color Image
             [0x3510_0000, 0x0200_0000], // Set Tile 2
             [0x3500_0100, 0x0500_0000], // Set Tile 5
             [0x3200_4008, 0x0500_8010], // Set Tile Size 5, replaced by the load below
-            [0x3d10_0000, 0x0000_3000], // Set Texture Image
             [0x2700_0000, 0x0000_0000], // Sync Pipe: no state
             [0x3400_0000, 0x0207_c07c], // Load Tile 2
             [0x3300_0000, 0x0507_ff80], // Load Block 5
+            [0x3000_0000, 0x0703_c000], // Load TLUT 7
             [0x3c00_0001, 0x0000_0002], // Set Combine
-            SET_FILL_COLOR,
             SYNC_FULL,
         ],
     );
     p.store(T1, 0x00, 0x1000);
-    p.store(T1, 0x04, 0x1060);
+    p.store(T1, 0x04, 0x10c0);
     let mut machine = p.machine();
     assert!(Machine::new(VirtualAddress(0)).rdp_state().is_none());
     let power_on = machine.rdp_state().unwrap();
@@ -934,17 +946,30 @@ fn the_machine_records_rdp_state_and_the_tmem_a_renderer_returns() {
         run_once(&mut machine, p.words.len()).exit,
         ExecutionExit::RdpOutputPending
     );
+    // While pending, the record holds this submission's state but not its TMEM.
+    assert!(machine.rdp_state().is_none());
     let expected = [
+        [0x2a00_0123, 0x0456_0789],
+        [0x2b00_0abc, 0x0000_0def],
+        [0x2c01_2345, 0x0678_9abc],
+        [0x2d00_1002, 0x0028_0030],
+        [0x2e00_0000, 0x1234_0056],
         [0x2f00_00ff, 0x0000_0001],
         [0x3700_0000, 0x1234_5678],
+        [0x3800_0000, 0x1111_1111],
+        [0x3900_0000, 0x2222_2222],
+        [0x3a00_0102, 0x3333_3333],
+        [0x3b00_0000, 0x4444_4444],
         [0x3c00_0001, 0x0000_0002],
         [0x3d10_0000, 0x0000_3000],
+        [0x3e00_0000, 0x0000_4000],
+        [0x3f10_027f, 0x0000_5000],
         [0x3510_0000, 0x0200_0000],
         [0x3500_0100, 0x0500_0000],
         [0x3200_0000, 0x0207_c07c],
         [0x3200_0000, 0x0507_ff80],
+        [0x3200_0000, 0x0703_c000],
     ];
-    assert_eq!(machine.rdp_state().unwrap().commands, expected);
     let pending = machine.snapshot();
     let digest = machine.state_digest();
 
@@ -966,7 +991,7 @@ fn the_machine_records_rdp_state_and_the_tmem_a_renderer_returns() {
         })
     );
     assert_eq!(machine.state_digest(), digest, "nothing applied");
-    assert_eq!(machine.rdp_state().unwrap().tmem, &[0; RDP_TMEM_BYTES]);
+    assert!(machine.rdp_output_pending());
     assert_eq!(
         machine.finish_rdp_submission(RdpCompletion {
             tmem: Some(&tmem),
@@ -975,13 +1000,16 @@ fn the_machine_records_rdp_state_and_the_tmem_a_renderer_returns() {
         Ok(())
     );
     assert!(!machine.rdp_output_pending());
-    assert_eq!(machine.rdp_state().unwrap().tmem, &tmem);
+    let state = machine.rdp_state().unwrap();
+    assert_eq!(state.commands, expected);
+    assert_eq!(state.tmem, &tmem);
 
     // The record alone distinguishes two states, and restore brings it back.
     let mut other = Machine::new(VirtualAddress(0));
     other.restore(&pending);
-    assert_eq!(other.rdp_state().unwrap().commands, expected);
+    assert!(other.rdp_state().is_none());
     other.complete_rdp(&[]).unwrap();
+    assert_eq!(other.rdp_state().unwrap().commands, expected);
     assert_eq!(
         other.rdp_state().unwrap().tmem,
         &[0; RDP_TMEM_BYTES],

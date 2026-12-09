@@ -14,8 +14,8 @@
 //! from the machine, comparing only the pages the machine reports as written
 //! since the previous update. After a submission it reads back only the images its commands can
 //! write ([`WriteTargets`]), and debug builds check that nothing else changed.
-//! TMEM and pipeline state stay inside the renderer and are not part of machine
-//! snapshots yet.
+//! Each completion returns TMEM to the machine, which also records the register
+//! state; no renderer is rebuilt from that record after a restore yet.
 
 use std::ops::Range;
 

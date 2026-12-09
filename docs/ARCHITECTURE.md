@@ -1947,7 +1947,9 @@ ends a host-rendered submission: the host returns TMEM with
 `Machine::finish_rdp_submission`, and the machine stores it. `complete_rdp`
 and `complete_rdp_with_hidden` leave the TMEM record unchanged. Both are in
 snapshots and the fingerprint, and `Machine::rdp_state` returns them in
-replay order. Restoring a snapshot still restores no renderer, and until a
+replay order. It returns nothing while a submission awaits the host, because
+the record then holds that submission's state commands but TMEM from before
+it. Restoring a snapshot still restores no renderer, and until a
 host rebuilds one from that record, a session that adopts `RdpOutput::Host`
 must report any restore as unsupported. Texture reads at their modeled time
 beyond what the mirror provides are not connected yet. See [RDP interface rev.

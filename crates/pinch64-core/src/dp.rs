@@ -219,8 +219,8 @@ pub struct RdpCompletion<'a> {
     pub writes: &'a [RdpWrite<'a>],
     /// Hidden RDRAM writes, applied in order after the data writes.
     pub hidden: &'a [RdpHiddenWrite<'a>],
-    /// TMEM after every submitted command, in hardware byte order (each 64-bit
-    /// TMEM word big-endian, as paraLLEl-RDP's `get_tmem` returns it). `None`
+    /// TMEM after every submitted command, in hardware byte order: byte `b` is
+    /// TMEM byte address `b`, as `pinch64_rdp::Rdp::tmem` returns it. `None`
     /// leaves the machine's TMEM record unchanged.
     pub tmem: Option<&'a [u8; RDP_TMEM_BYTES]>,
 }
@@ -249,6 +249,7 @@ const STATE_OPCODES: [u32; 15] = [
 const SET_TILE: u32 = 0x35;
 const SET_TILE_SIZE: u32 = 0x32;
 const STATE_SLOTS: usize = STATE_OPCODES.len() + 16;
+const _: () = assert!(STATE_SLOTS <= 32, "RdpState::framed has one bit per slot");
 
 /// RDP state that a fresh renderer lacks: the latest value of every state
 /// command the DPC framed, and TMEM as the host last returned it.
@@ -257,7 +258,8 @@ const STATE_SLOTS: usize = STATE_OPCODES.len() + 16;
 /// fields of Set Tile Size: angrylion-rdp-plus `rdp_load_tile`, `rdp_load_block`
 /// and `rdp_load_tlut` store them unconditionally, and Load Block's `dxt` takes
 /// the place of `th`. paraLLEl-RDP skips that when a load does nothing
-/// (`Renderer::load_tile`'s early returns); the record follows angrylion.
+/// (`Renderer::load_tile` returns early for an empty or invalid load and for
+/// one over 2 KiB in a line); the record follows angrylion.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct RdpState {
     /// One command doubleword per slot: [`STATE_OPCODES`], then Set Tile for
@@ -905,9 +907,17 @@ impl crate::Machine {
         Ok(())
     }
 
-    /// RDP state a renderer created now would lack, or `None` for a profile
-    /// without the RDP command interface. Reading has no guest effect.
+    /// RDP state a renderer created now would lack. `None` for a profile
+    /// without the RDP command interface, and while a submission awaits the
+    /// host: the record then already holds that submission's state commands
+    /// but TMEM from before it, so a renderer rebuilt from it would draw the
+    /// submission's earlier commands with later state. Between submissions,
+    /// the undrained capture holds no loads or draws that read RDRAM, so
+    /// replaying it after the record changes nothing. Reading has no guest effect.
     pub fn rdp_state(&self) -> Option<RdpStateRecord<'_>> {
+        if self.rdp_output_pending() {
+            return None;
+        }
         let state = &self.dp.as_ref()?.state;
         Some(RdpStateRecord {
             commands: (0..STATE_SLOTS)
@@ -1022,9 +1032,15 @@ mod tests {
             digest(&with([0x3200_0004, 0x0400_0008])),
             "tiles are separate"
         );
-        let mut dpc = Dpc::default();
-        dpc.state.tmem[4095] = 1;
-        assert_ne!(digest(&dpc), reset);
+        let tmem = |address: usize| {
+            let mut dpc = Dpc::default();
+            dpc.state.tmem[4095] = 1;
+            dpc.state.tmem[address] ^= 2;
+            digest(&dpc)
+        };
+        assert_ne!(tmem(0), reset);
+        assert_ne!(tmem(0), tmem(1), "every TMEM byte counts");
+        assert_ne!(tmem(1), tmem(4095));
     }
 
     #[test]
