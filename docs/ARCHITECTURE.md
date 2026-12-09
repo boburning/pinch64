@@ -2510,7 +2510,8 @@ without reading RDRAM, emitting PCM or consuming an address carry.
 An empty queue after completion raises no new IRQ.
 
 AI samples physical RDRAM at the modeled frame boundary and presents signed
-big-endian 16-bit stereo PCM through the existing capture API. The field clock
+big-endian 16-bit stereo PCM through the existing capture API, one batch per
+contiguous rate. The field clock
 is 48,681,818 Hz for direct test programs and authenticated NTSC entry, and
 49,656,530 Hz for authenticated PAL entry. Each stereo frame uses
 `AI_DACRATE + 1` video clocks. The ceiling conversion to nominal CPU ticks
