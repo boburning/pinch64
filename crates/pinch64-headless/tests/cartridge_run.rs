@@ -773,6 +773,7 @@ fn save_files_need_a_matching_save_board() {
 
     // The output may not overwrite the input.
     let kept = scratch.file("kept.sav", &sram_with(7));
+    let respelled = scratch.0.join(".").join("kept.sav");
     let output = pinch64(&[
         "cartridge",
         "run",
@@ -781,11 +782,12 @@ fn save_files_need_a_matching_save_board() {
         "--save",
         kept.to_str().unwrap(),
         "--save-out",
-        kept.to_str().unwrap(),
+        respelled.to_str().unwrap(),
         counter.to_str().unwrap(),
     ]);
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--save and --save-out both name"));
     assert_eq!(std::fs::read(&kept).unwrap(), sram_with(7));
 
     // A failed write is reported with the rest of the run.
@@ -796,6 +798,7 @@ fn save_files_need_a_matching_save_board() {
         &["--fields", "1", "--save-out", directory.to_str().unwrap()],
     );
     assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--save-out "));
     assert_eq!(json["save_written"], false);
     assert_eq!(json["save"]["kind"], "sram");
 }
