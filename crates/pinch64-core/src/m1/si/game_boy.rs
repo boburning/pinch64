@@ -64,7 +64,8 @@ pub enum GameBoyCartridgeError {
     SaveSizeMismatch { expected: usize, actual: usize },
     /// A clock was given for a cartridge without the MBC3 timer.
     NoClock,
-    /// A clock field does not fit its register.
+    /// A clock field does not fit its register, or the subsecond is a
+    /// second or more.
     InvalidClock,
 }
 
@@ -281,8 +282,9 @@ impl GameBoyCartridge {
     }
 
     /// The MBC3 timer's running counters at guest `time`, or `None` without
-    /// a timer. For a cartridge in a machine, `time` is the machine's; a
-    /// cartridge outside one counts from tick 0. An adapter persists the
+    /// a timer. For a cartridge in a machine, `time` is the machine's. A new
+    /// cartridge counts from tick 0 and a copy from its last update; for an
+    /// earlier `time` this returns the counters as of that update. An adapter persists the
     /// clock through this, since [`Self::save`] holds only RAM (a type 0x0F
     /// cartridge has a timer and no RAM).
     pub fn clock_at(&self, time: GuestTime) -> Option<GameBoyClock> {

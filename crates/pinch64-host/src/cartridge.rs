@@ -357,10 +357,10 @@ impl CartridgeSession {
     }
 
     /// The Transfer Pak in port 2, 3 or 4 (`port` 1–3): `Some(None)` when
-    /// empty, `Some(Some(cartridge))` with its Game Boy cartridge, whose
-    /// [`GameBoyCartridge::save`] and, for an MBC3 timer,
-    /// [`GameBoyCartridge::clock_at`] the machine's current time the adapter
-    /// stores; `None` without one. Settle a copy's clock before inserting it
+    /// empty, `Some(Some(cartridge))` with its Game Boy cartridge, and `None`
+    /// without one. The adapter stores the cartridge's
+    /// [`GameBoyCartridge::save`] and, for an MBC3 timer, its
+    /// [`GameBoyCartridge::clock_at`] the machine's current time. Settle a copy's clock before inserting it
     /// again (see [`Accessory::TransferPak`]).
     pub fn extra_transfer_pak(&self, port: usize) -> Option<Option<&GameBoyCartridge>> {
         self.machine.extra_transfer_pak(port)

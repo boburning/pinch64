@@ -52,7 +52,9 @@ pub enum Accessory {
     ControllerPak(Box<[u8; CONTROLLER_PAK_BYTES]>),
     /// A Rumble Pak, its motor stopped.
     RumblePak,
-    /// A Transfer Pak, unpowered, with this Game Boy cartridge or none.
+    /// A Transfer Pak, unpowered, with this Game Boy cartridge or none. An
+    /// MBC3 clock counts on from the insertion; settle a copy taken out of a
+    /// machine with [`GameBoyCartridge::settle_clock`] first.
     TransferPak(Option<GameBoyCartridge>),
 }
 

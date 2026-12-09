@@ -2,8 +2,8 @@
 
 //! The MBC3 real-time clock, counted in guest time.
 //!
-//! Pan Docs (MBC3 page, gbdev/pandocs master, 2026) gives the registers: seconds 0–59, minutes 0–59, hours
-//! 0–23, the day counter's low eight bits, and a register holding day bit 8
+//! Pan Docs (MBC3 page, gbdev/pandocs master, 2026) gives the registers:
+//! seconds 0–59, minutes 0–59, hours 0–23, the day counter's low eight bits, and a register holding day bit 8
 //! (bit 0), the halt flag (bit 6) and the day-carry flag (bit 7). Writing 0
 //! and then 1 to 6000–7FFF latches the counters; register reads return the
 //! latched copy. The day counter wraps after 511 and sets the carry, which
@@ -17,15 +17,14 @@
 //! and minutes, five for hours) and other bits read as 0; a counter outside
 //! its range counts up to the top of its bits and wraps to 0 without a
 //! carry; writing the seconds restarts the current second; a write changes
-//! the running counters, not the latched copy (unverified against other
-//! emulators, some of which also write the latched copy); a new cartridge's
+//! the running counters, not the latched copy (as in Mupen64Plus); a new cartridge's
 //! latched copy holds its starting counters; only a write of exactly 0 arms
 //! the latch and only a following write of exactly 1 fires it; and a
 //! mapper reset disarms it.
 //!
 //! Mupen64Plus (`device/gb/mbc3_rtc.c`, 2026) differs: it counts host wall
-//! time, has no halt, returns the running counters while the last latch
-//! write was 0, arms on bit 0 alone and starts armed, and zeroes the
+//! time, has no halt, returns the running counters until a latch write
+//! with bit 0 set and while the last one had bit 0 clear, arms on bit 0 alone and starts armed, and zeroes the
 //! counters at power-on, plug-in and cartridge change. Pinch64 keeps the
 //! battery-backed clock counting through those.
 
