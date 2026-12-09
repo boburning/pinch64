@@ -108,6 +108,31 @@ The existing diagnostic shell need not be rewritten before useful core work.
 Qualify actual Android behavior under its release scope; do not infer it from
 desktop success or remove a working path before its replacement is verified.
 
+## Enhancement ownership
+
+D28 and the [enhancement roadmap](ENHANCEMENTS.md) stage optional capabilities
+through the existing renderer, session, input and progress owners. Describe
+internal resolution, output geometry/filtering and replacement assets as
+separate capabilities with actual supported values, application boundaries,
+effective state and unavailable reasons. The UI requests shared operations;
+it cannot infer renderer support or create another configuration authority.
+
+Host-only presentation stays outside canonical guest state and does not create
+a different ordinary-save owner. Keep native guest-visible graphics results
+authoritative and qualify enhanced image history through resource/scale changes.
+If an enhancement affects guest-visible data, treat it as guest-affecting even
+when its purpose is visual. D22 only adjusts qualified host controls within user
+intent; guest clocks, game patches and cheats remain outside Auto.
+
+M6-19 owns file-based patch preparation; M6-25 owns revision-qualified game
+modifications and runtime cheats. Keep content, active guest-affecting recipes,
+visual assets and host preferences distinct. Reuse existing mutation,
+instruction-visibility, snapshot, replay and multiplayer contracts, with
+explicit progress compatibility and restart/removal behavior. Qualify the
+particular mechanism before adding it; no universal enhancement/plugin framework
+or alternate production renderer is required in advance. Libretro retains
+frontend ownership of presentation, speed, shaders and persistence.
+
 ## Limits and change boundaries
 
 Keep implementation choices local enough to change without rewriting the machine
