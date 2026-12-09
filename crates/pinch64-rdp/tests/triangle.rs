@@ -148,9 +148,10 @@ impl Triangle {
     }
 }
 
-/// Fills the color image with a background, sends `setup`, draws `command`,
-/// and checks every pixel `triangle` can classify: outside pixels keep the
-/// background, and `inside` checks each inside pixel.
+/// Fills the color image with a background and the Z buffer with its
+/// farthest value, sends `setup`, draws `commands` in order, and checks every
+/// pixel `triangle` can classify: outside pixels keep the background, and
+/// `inside` checks each inside pixel.
 fn check_triangle(
     triangle: &Triangle,
     setup: &[[u32; 2]],
@@ -395,7 +396,9 @@ fn a_shaded_triangle_walks_its_slanted_major_edge_with_dxde() {
 
 /// A depth plane for Z triangles: Z at the triangle's top vertex and its change
 /// per pixel in X and per scanline in Y, in the units of the 16-bit integer
-/// half of the command's signed 15.16 Z.
+/// half of the command's signed 15.16 Z. libdragon scales depth 0 to 1 onto
+/// 0 to 0x7fff; the fixtures keep every plane inside that range. They check
+/// depth order, not the absolute scale.
 struct Depth {
     top: f64,
     per_x: f64,
@@ -439,7 +442,7 @@ const Z_COMPARE: u32 = 1 << 4;
 /// twice the plane's change over one pixel in X and one scanline in Y of
 /// `RED_Z` are skipped.
 fn assert_depth_triangle(triangle: &Triangle, green: &Depth) {
-    const RED_Z: f64 = 24576.0;
+    const RED_Z: f64 = 16384.0;
     let red = Depth {
         top: RED_Z,
         per_x: 0.0,
@@ -505,7 +508,7 @@ fn a_z_triangle_passes_only_where_its_plane_is_nearer() {
         bottom: Vertex { x: 8, y: 28 },
     };
     let green = Depth {
-        top: 24576.0 - 768.0 * 5.0,
+        top: 16384.0 - 768.0 * 5.0,
         per_x: 768.0,
         per_y: 0.0,
     };
@@ -522,7 +525,7 @@ fn a_z_triangle_walks_its_slanted_major_edge_with_dzde() {
         bottom: Vertex { x: 3, y: 30 },
     };
     let green = Depth {
-        top: 24576.0 - 512.0 * 4.0 - 384.0 * 14.0,
+        top: 16384.0 - 512.0 * 4.0 - 384.0 * 14.0,
         per_x: 512.0,
         per_y: 384.0,
     };
