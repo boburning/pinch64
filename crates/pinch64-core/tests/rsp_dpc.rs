@@ -209,6 +209,31 @@ fn unsupported_rsp_dpc_moves_stop_before_effects() {
         [set(11, 1 << 5), set(8, 0x100)].concat(),
         // A transfer ending before its start is undocumented.
         [set(8, 0x108), set(9, 0x100)].concat(),
+        // An END waiting behind a frozen transfer may already be promoted.
+        [
+            [
+                set(11, 1 << 3),
+                set(8, 0x100),
+                set(9, 0x108),
+                set(8, 0x108),
+                set(9, 0x110),
+            ]
+            .concat(),
+            vec![mfc0(3, 10)],
+        ]
+        .concat(),
+        [
+            [
+                set(11, 1 << 3),
+                set(8, 0x100),
+                set(9, 0x108),
+                set(8, 0x108),
+                set(9, 0x110),
+            ]
+            .concat(),
+            vec![mfc0(3, 11)],
+        ]
+        .concat(),
     ];
     for code in cases {
         let mut machine = load(&code);

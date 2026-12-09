@@ -308,10 +308,11 @@ impl Dpc {
 
     pub(crate) fn read(&self, register: u32, time: GuestTime) -> Option<u32> {
         let cursor = &self.cursor;
-        // FREEZE holds a transfer whose fetch-ahead is not qualified. Reads
-        // report the model, which fetches nothing while frozen, as ares does.
-        // With an END waiting behind the hold, a fetch-ahead could already
-        // have promoted it, so CURRENT and the pending bits are unknown.
+        // FREEZE holds a transfer whose fetch-ahead is not qualified. Without
+        // a waiting END, hardware CURRENT stays inside the held transfer and
+        // the model reports its lowest value, fetching nothing as ares does.
+        // With an END waiting, a fetch-ahead may already have promoted it, so
+        // CURRENT may be in the next transfer and the pending bits may differ.
         let unknown = self.freeze && cursor.current < cursor.run_end && cursor.end_pending;
         match register {
             0x00 => Some(cursor.start),
