@@ -139,7 +139,7 @@ impl Ai {
                     if self.cartridge.is_none() {
                         return false;
                     }
-                    if rate != self.dac_rate && !self.rate_change() {
+                    if rate != self.dac_rate && !self.try_keep_phase_for_rate_change() {
                         return false;
                     }
                 }
@@ -151,15 +151,15 @@ impl Ai {
         true
     }
 
-    /// Whether a cartridge buffer takes a new rate now; if so, keep its
-    /// phase. A zero-length entry already has a deadline, and a paused
+    /// Whether a cartridge buffer takes a new rate now; if so, this keeps
+    /// its phase, so call it only for a rate that differs. A zero-length entry already has a deadline, and a paused
     /// buffer's phase is still running. An unstarted buffer takes its phase
     /// from the initial enable. A running buffer accepts a new rate only
     /// before its first sample: the deadline in progress stays where the old
     /// rate put it, and the new period applies after it, as in the pinned
     /// ares comparator's already scheduled event. Later in a buffer no
     /// published evidence yet decides the phase (#377).
-    fn rate_change(&mut self) -> bool {
+    fn try_keep_phase_for_rate_change(&mut self) -> bool {
         let (Some(dma), Some(fifo)) = (&self.transfer, &self.cartridge) else {
             return false;
         };
@@ -173,6 +173,8 @@ impl Ai {
             return false;
         }
         let first = self.next_sample_ticks();
+        // A deadline beyond u64 ticks cannot arise from 14-bit rates and
+        // 32-bit sample counts; refusing keeps the state unchanged if it did.
         let Ok(first) = u64::try_from(first) else {
             return false;
         };
