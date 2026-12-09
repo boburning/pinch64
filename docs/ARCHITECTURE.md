@@ -1077,8 +1077,26 @@ space. A ROM-to-RDRAM DMA starting beyond the complete mounted image
 uses the same unpopulated Domain 1 span and the existing external
 page latch. Its rounded halfword span must stay within one open region
 outside the IS-Viewer window. A transfer starting with ROM data and
-crossing its decoded end requires separate evidence. Physical cartridge
-mirroring remains unqualified. The upper
+crossing its decoded end requires separate evidence.
+
+The mounted image keeps its exact size. Pinch64 neither mirrors it nor
+pads it, so every byte past the image is unpopulated space. Retail
+boards hold mask ROMs that are not a power of two in size, such as the
+12 MiB carts that the
+[dumping guide](https://dumping.guide/carts/nintendo/n64) lists, so
+rounding an image up would invent data. A trimmed image is mounted as
+given, since nothing records what its missing bytes held. Pinned
+[ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cartridge/cartridge.hpp#L7-L18)
+also selects its ROM only below the loaded size and leaves the rest to
+the PI page latch. So does
+[Project64](https://github.com/project64/project64/blob/develop/Source/Project64-core/N64System/MemoryHandler/RomMemoryHandler.cpp),
+whose PIO reads past the image return the address open-bus pattern.
+mupen64plus and gopher64 return zero bytes there, which matches no
+documented bus behavior. No public hardware probe shows a retail board
+mirroring its ROM past the chip. If one does, mirroring belongs in a
+per-board decode, not in image normalization.
+
+The upper
 PI aperture `0x1fd00000–0x7fffffff` also uses the same data-port open
 bus. XKPHYS or a TLB mapping can reach the part above `0x1fffffff`.
 An uncached word LL in this aperture uses the PI word read, then records
