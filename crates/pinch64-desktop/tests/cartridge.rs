@@ -389,12 +389,13 @@ fn a_failed_save_write_is_reported_once_and_keeps_the_previous_save() {
     // Every field's write fails, the first is reported, the session runs
     // its fields, and the write at exit fails the session. The trace and
     // recording of the fields that ran are still written.
-    assert_eq!(std::fs::read_to_string(&trace).unwrap().lines().count(), 3);
+    let read =
+        |path: &Path| std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{e}\n{stderr}"));
+    assert_eq!(read(&trace).lines().count(), 3, "{stderr}");
+    let recording = read(&record);
     assert!(
-        std::fs::read_to_string(&record)
-            .unwrap()
-            .contains("\nstart boot save "),
-        "{stderr}"
+        recording.contains("\nstart boot save ") && recording.ends_with("end 3\n"),
+        "{recording}\n{stderr}"
     );
     assert!(!output.status.success(), "{stderr}");
     assert_eq!(

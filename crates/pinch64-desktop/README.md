@@ -107,7 +107,7 @@ field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 
 | Concern | Behaviour |
 | --- | --- |
-| Save | `--save FILE` is the cartridge's save file, and this adapter is its only writer. An existing file is the committed save at boot; its size must match the image's save board, or boot is refused and the file kept. The file is replaced, through the same `.partial` write and rename as state files, at the end of every field whose committed EEPROM, SRAM or FlashRAM bytes differ from the file, and at exit. A save the guest never changes is not written. If a field's write fails, the file keeps its last committed save, the failure is reported once until a write succeeds, the session continues and the write is retried at the end of each later field (and reported when the file is up to date again). At exit, including an error exit, both the save and the Controller Pak are written if they changed; a write that still fails then fails the session, after the trace and `--record` file of the fields that ran are written. Retrying a write that blocks (a stalled disk or mount) can slow pacing. A killed process leaves the previous or the new whole save (checked on Linux only); power loss and OS crashes, which also depend on the storage stack, are not qualified. Without `--save`, a changed save is reported once and lost at exit. For an image with no recognized save board, an existing file refuses boot and a missing one is reported as unused. |
+| Save | `--save FILE` is the cartridge's save file, and this adapter is its only writer. An existing file is the committed save at boot; its size must match the image's save board, or boot is refused and the file kept. The file is replaced, through the same `.partial` write and rename as state files, at the end of every field whose committed EEPROM, SRAM or FlashRAM bytes differ from the file, and at exit. A save the guest never changes is not written. If a field's write fails, the file keeps its last committed save, the failure is reported once until a write succeeds, the session continues and the write is retried at the end of each later field (and reported when the file is up to date again). At exit, including an error exit, both the save and the Controller Pak are written if they changed; a write that still fails then fails the session. After a normal end, the trace, audio dump and `--record` file of the fields that ran are written first; after an error exit they are not. Retrying a write that blocks (a stalled disk or mount) can slow pacing. A killed process leaves the previous or the new whole save (checked on Linux only); power loss and OS crashes, which also depend on the storage stack, are not qualified. Without `--save`, a changed save is reported once and lost at exit. For an image with no recognized save board, an existing file refuses boot and a missing one is reported as unused. |
 | Video | Built with `--features rdp`, a paraLLEl-RDP renderer draws guest RDP work and scans out each field start, presented like the diagnostic's image. Without the feature, or when no Vulkan device is usable (reported at start), a guest that draws stops with the core's unsupported-access report. |
 | Pacing | Guest time: each request is paced to the nominal 93.75 MHz ticks it retired, so the field rate follows the guest's own VI timing (PAL or NTSC). A blank VI ends each request after `pinch64-host`'s field budget. A halted session retires nothing and waits one nominal 60 Hz period per request. `--frames` counts requests, including blank and halted ones. |
 | Controller Pak | `--controller-pak FILE` inserts a Controller Pak in controller 1, with the file as its 32 KiB memory, owned and written like the save file. An existing file must hold exactly 32,768 bytes, or boot is refused and the file kept. A missing file is a new Pak whose memory is all zeros. It holds no file system, so most games that use it report it as unformatted or damaged and offer to initialize it; this adapter does not invent one. `--save` and `--controller-pak` must name different files. Without the option, controller 1 has no Pak. |
@@ -240,18 +240,18 @@ without a pad. A connected neutral pad (`0x0000 0 0`) and an empty port
 
 When the client disconnects, sends `quit`, or the run ends, its pads are
 released, their vibration is stopped and their virtual devices are detached.
-When the run ends normally, a step in progress is answered with its `stop`
-after the save and Controller Pak are written; a failed write does not change
-that answer but fails the session afterwards. When the run ends with an error,
-it is not answered. Otherwise a step in progress, or an attach or detach
-waiting for SDL, is cancelled and answered with an error. Closing the connection is how a client cancels, so a
-client keeps its sending side open until its last reply: requests not yet
-answered when it closes, or half-closes, may not run. Another client can then
-connect. The session never touches pads that
-it did not attach. SDL virtual pads exist only inside the process that made
-them, so concurrent sessions cannot see each other's pads. Each session needs
-its own `--control` file. Give each its own `--save` and `--controller-pak`
-files too.
+When the run ends normally, a step in progress is answered with its `stop` after
+the save and Controller Pak are written (a failed write does not change that
+answer but fails the session afterwards), and an attach or detach waiting for
+SDL is cancelled and answered with an error. When the run ends with an error,
+nothing is answered. When the client disconnects, a step in progress or a
+waiting attach or detach is cancelled. Closing the connection is how a client
+cancels, so a client keeps its sending side open until its last reply: requests
+not yet answered when it closes, or half-closes, may not run. Another client can
+then connect. The session never touches pads that it did not attach. SDL virtual
+pads exist only inside the process that made them, so concurrent sessions cannot
+see each other's pads. Each session needs its own `--control` file. Give each
+its own `--save` and `--controller-pak` files too.
 
 SDL ignores gamepad input while the window lacks keyboard focus, for physical
 and virtual pads alike. This policy is unchanged. Steps and `observe` report

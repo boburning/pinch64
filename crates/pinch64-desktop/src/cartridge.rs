@@ -544,8 +544,10 @@ pub fn run(options: &Options) -> Result<(), String> {
     {
         failures.push(format!("cannot write the trace: {e}"));
     }
-    if failures.is_empty() {
-        sound.drain_if(options.frames.is_some() || ended)?;
+    // After a failure the dump is still finished, without the play-out wait.
+    let play_out = (options.frames.is_some() || ended) && failures.is_empty();
+    if let Err(e) = sound.drain_if(play_out) {
+        failures.push(e);
     }
     if let Some(path) = &options.record
         && let Err(e) = std::fs::write(path, recorder.finish(recorded_until.unwrap_or(run)))
