@@ -613,6 +613,26 @@ impl Pi {
                 .is_some_and(|dma| elapsed(dma.start, dma.half_ticks))
     }
 
+    /// The earliest tick at which [`Self::due`] becomes true while no
+    /// register access intervenes, if any.
+    pub(crate) fn next_due(&self, save: Option<&ParallelSave>) -> Option<u64> {
+        let finish = |start: GuestTime, half_ticks: u64| {
+            start.retired().saturating_add(half_ticks.div_ceil(2))
+        };
+        [
+            match save {
+                Some(ParallelSave::Flash(flash)) => flash.next_due(),
+                _ => None,
+            },
+            self.pio_write
+                .map(|write| finish(write.start, write.half_ticks)),
+            self.pending.map(|dma| finish(dma.start, dma.half_ticks)),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
     pub(crate) fn advance(
         &mut self,
         time: GuestTime,

@@ -49,6 +49,8 @@ impl Machine {
     fn run_engine<const INTEGER_IR: bool>(&mut self, request: RunRequest) -> IntegerIrReport {
         let start = self.cpu.time.retired();
         let mut ir_retired = 0;
+        // The host may have changed devices between requests.
+        self.reschedule_devices();
         let exit = loop {
             if self.rdp_output_pending() {
                 break ExecutionExit::RdpOutputPending;
@@ -336,6 +338,22 @@ impl Machine {
         if let Some(devices) = self.devices.as_mut() {
             devices.advance(time, &mut self.ram);
         }
+        if time.retired() < self.device_deadline {
+            debug_assert!(
+                !self.any_device_due(time),
+                "a device became due before its scheduled deadline at {time:?}"
+            );
+            if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
+                let layout = self
+                    .ri
+                    .as_ref()
+                    .map_or(crate::ri::RdramMap::Linear(self.ram.len()), |ri| {
+                        ri.memory_map(self.ram.len(), self.cpu.time)
+                    });
+                rsp.advance_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout);
+            }
+            return;
+        }
         // Most ticks change no device. Each `due` check is exact, so skipping
         // an advance that is not due, and the RI decode only those need,
         // leaves guest behavior unchanged.
@@ -378,6 +396,52 @@ impl Machine {
         if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
             rsp.advance_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout());
         }
+        self.device_deadline = self.next_device_deadline();
+    }
+
+    /// The earliest tick at which SI, AI, VI or PI can be due while no CPU
+    /// access reprograms them. M1 direct-load devices are always advanced.
+    fn next_device_deadline(&mut self) -> u64 {
+        if self.devices.is_some() {
+            return 0;
+        }
+        [
+            self.cartridge_si.as_ref().and_then(Si::next_due),
+            self.cartridge_ai.as_mut().and_then(Ai::next_due),
+            self.vi.as_ref().map(crate::vi::Vi::next_line_tick),
+            self.pi
+                .as_ref()
+                .filter(|_| self.cartridge.is_some())
+                .and_then(|pi| pi.next_due(self.cartridge_save.as_ref())),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(u64::MAX)
+    }
+
+    /// Any device access that can reprogram SI, AI, VI or PI calls this, so
+    /// the next tick recomputes the device deadline.
+    fn reschedule_devices(&mut self) {
+        self.device_deadline = 0;
+    }
+
+    /// Debug check of the device deadline: whether any skipped advance is due.
+    fn any_device_due(&mut self, time: crate::GuestTime) -> bool {
+        self.cartridge_si.as_ref().is_some_and(|si| si.due(time))
+            || self
+                .cartridge_ai
+                .as_mut()
+                .is_some_and(|ai| ai.due(time.retired()))
+            || self
+                .vi
+                .as_ref()
+                .is_some_and(|vi| vi.next_line_tick() <= time.retired())
+            || self.cartridge.is_some()
+                && self
+                    .pi
+                    .as_ref()
+                    .is_some_and(|pi| pi.due(time, self.cartridge_save.as_ref()))
     }
 
     // MIPS IV Instruction Set, rev. 3.2, Appendix A. Evaluate any fallible
@@ -1404,6 +1468,7 @@ impl Machine {
         address.is_kseg0() && self.cop0.as_ref().is_some_and(Cop0::cached_kseg0)
     }
 
+    #[inline(always)]
     fn fetch_instruction(
         &mut self,
         address: VirtualAddress,
@@ -1481,6 +1546,7 @@ impl Machine {
             layout.copy_read(&self.ram, range, &mut bytes);
             return Ok(u32::from_be_bytes(bytes));
         }
+        self.reschedule_devices();
         if access == Access::Load
             && layout.unanswered(physical, 4)
             && !self.mi_repeat_active()
@@ -1618,6 +1684,7 @@ impl Machine {
         value: u32,
     ) -> Result<(), ExecutionExit> {
         let access = Access::Store;
+        self.reschedule_devices();
         if let (Some(mi), Some(ri)) = (self.mi.as_mut(), self.ri.as_mut()) {
             if ri.write_broadcast_delay(physical, value, mi.repeat_length()) {
                 mi.consume_repeat();
@@ -1785,6 +1852,7 @@ impl Machine {
     }
 
     fn read_pi_open_bus(&mut self, physical: PhysicalAddress) -> Option<u32> {
+        self.reschedule_devices();
         let pi = self.pi.as_mut().filter(|pi| pi.dma_idle())?;
         let existing_window = Pi::open_bus_window_end(physical.0, self.cartridge_save.is_some());
         if existing_window.is_none()
@@ -1811,6 +1879,7 @@ impl Machine {
     }
 
     fn read_cartridge_data_word(&mut self, address: PhysicalAddress) -> Option<u32> {
+        self.reschedule_devices();
         if let Some(word) = self.pi.as_mut().and_then(|pi| {
             pi.take_pio_write_latch(
                 address,
@@ -2115,6 +2184,7 @@ impl Machine {
         Ok(())
     }
 
+    #[inline(always)]
     fn cached_data_line(
         &mut self,
         address: VirtualAddress,
@@ -2188,6 +2258,7 @@ impl Machine {
             .ok_or(ExecutionExit::UnsupportedAddress { address, access })
     }
 
+    #[inline(always)]
     fn data_address(
         &mut self,
         address: VirtualAddress,
@@ -2199,6 +2270,7 @@ impl Machine {
         self.memory_lane(address, mapped, width, access)
     }
 
+    #[inline(always)]
     fn memory_lane(
         &self,
         address: VirtualAddress,
@@ -2246,6 +2318,7 @@ impl Machine {
         Err(ExecutionExit::WatchpointDelivered { address, access })
     }
 
+    #[inline(always)]
     fn access_address(
         &mut self,
         address: VirtualAddress,
