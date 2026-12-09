@@ -199,7 +199,7 @@ step wait until it ends, so all of a step's fields see the same pad states.
 | `{"op":"set","pads":{NAME:STATE,…}}` | Replaces each named pad's complete state. Other pads keep theirs. All or nothing. |
 | `{"op":"release"}` | Sets every pad of this client to neutral. |
 | `{"op":"step","fields":N}` | Runs up to N (1–600) fields. See below. |
-| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad (all `null` for an empty port), and each of the client's pads' `requested` and `sdl` state. |
+| `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until F1 or F7), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad (all `null` for an empty port), each of the client's pads' `requested` and `sdl` state, and `audio` (see below). |
 | `{"op":"read_memory","address":A,"length":L}` | `L` (1–4096) bytes of guest physical memory at `A`, as hex, through the core's observation interface. |
 | `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports its `image` serial and `image_field`. Refused before any image was presented. |
 | `{"op":"quit"}` | Ends the run, as Esc does. |
@@ -230,7 +230,29 @@ A `step` reply has `stop`, `ran`, `next_field` and one entry per field run:
 - `ports`: the controller state that each N64 port received, as
   `{"buttons":"0x8000","x":0,"y":0}`, or `null` for an empty port;
 - `rumble`: for each port with a pad, `on` (the adapter asked SDL to vibrate
-  it) and `refused` (SDL refused the last request).
+  it) and `refused` (SDL refused the last request);
+- `audio`: the guest PCM that the field's request produced, before any host
+  processing: `frames`, `incomplete` (the capture lost frames), and one
+  `segments` entry per AI rate the guest used, in order, with its `frames`,
+  `clock_hz` and `clocks_per_sample`. A silent request has no segments.
+
+`observe` reports `audio` by stage, so a silent guest and a starved host
+output are told apart:
+
+- `guest`: the last request run (`field`), its PCM (`last`, as in a step), and
+  `total_frames` since the adapter started;
+- `host`: the 48 kHz output stream that guest PCM is resampled into. `output`
+  is `unopened` until the guest first produces PCM, then `open`, or
+  `unavailable` when no output could be opened. `queued_frames` is what SDL
+  holds that the device has not taken yet (`null` without a stream or when SDL
+  cannot say); `target_frames` and `max_frames` are the queue target and
+  bound. Counters since the adapter started: `written_frames` queued,
+  `silence_frames` of them silence that brought a starting or restarting queue
+  to the target, `underruns` and `dropped_frames` as the Audio row above defines them.
+
+These are the desktop's own counters, read without waiting on the device.
+They show delivery to SDL, not what reached the speakers: under SDL's `dummy`
+or `disk` drivers, or without pacing, they do not qualify real-time audio.
 
 `stop` is `fields` when all N fields ran, `halted` when the guest stopped,
 `frames` when `--frames` ended the run, and `quit` when the window was closed.
@@ -263,6 +285,7 @@ What each kind of evidence shows:
 | Control replies (`pads.*.sdl`, `ports`) with the client's SDL virtual pads | Host-controller input through SDL: discovery, port assignment, mapping and polling | The OS device path and physical pads |
 | `--record` under `--control` | The mapped N64 input per field, which `--input` replays to the same `--trace` | Host input: a replay bypasses SDL pads |
 | `read_memory`, `--trace`, `screenshot` | What the guest read and did | — |
+| Step and `observe` `audio` | Guest PCM per request, and delivery into the SDL output stream | What the device played; real-time audio health under SDL's `dummy` or `disk` drivers or without pacing |
 | [`tools/virtual-gamepad`](../../tools/virtual-gamepad/README.md) (Linux uinput) | The OS-visible device path: `verify` for controller 1 and rumble, `ports` for four pads through a `--control` session | Other frontends such as RetroArch, other OSes |
 
 Rumble: with `--rumble-pak`, steps report whether the adapter asked SDL to

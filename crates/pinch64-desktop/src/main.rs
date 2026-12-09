@@ -666,7 +666,8 @@ impl QueuePlan {
     }
 }
 
-/// Host output health over the run, reported on exit when not clean.
+/// Host output health over the run, reported on exit when not clean and to
+/// control clients.
 #[derive(Default)]
 struct SoundStats {
     /// Fields at which the queue had run dry although the guest had produced
@@ -674,6 +675,10 @@ struct SoundStats {
     underruns: u64,
     /// Output frames discarded because the queue was already at its bound.
     dropped_frames: u64,
+    /// Output frames queued, including `silence_frames`.
+    written_frames: u64,
+    /// Silence queued to bring a starting or restarting queue to its target.
+    silence_frames: u64,
 }
 
 impl Default for Sound {
@@ -781,7 +786,11 @@ impl Sound {
         // Like a device that does not open, a failed write costs only sound; the
         // requested audio dump above stays a hard error.
         match stream.put_data_i16(self.output.as_flattened()) {
-            Ok(()) => self.started = true,
+            Ok(()) => {
+                self.started = true;
+                self.stats.written_frames += self.output.len() as u64;
+                self.stats.silence_frames += self.output.len().min(plan.silence as usize) as u64;
+            }
             Err(e) => {
                 if !std::mem::replace(&mut self.reported, true) {
                     eprintln!("audio output failed ({e}); continuing without sound");
@@ -800,6 +809,32 @@ impl Sound {
         self.started = false;
     }
 
+    /// Host delivery so far, for a control client. Only queries SDL.
+    fn host_audio(&self) -> control::HostAudio {
+        let (output, queued_frames) = match &self.stream {
+            None => ("unopened", None),
+            Some(None) => ("unavailable", None),
+            Some(Some(stream)) => (
+                "open",
+                stream
+                    .queued_bytes()
+                    .ok()
+                    .map(|bytes| u32::try_from(bytes / 4).unwrap_or(u32::MAX)),
+            ),
+        };
+        control::HostAudio {
+            output,
+            rate: host::OUTPUT_RATE,
+            queued_frames,
+            target_frames: self.steering.target_frames,
+            max_frames: Self::MAX_QUEUE,
+            written_frames: self.stats.written_frames,
+            silence_frames: self.stats.silence_frames,
+            underruns: self.stats.underruns,
+            dropped_frames: self.stats.dropped_frames,
+        }
+    }
+
     /// Finish the dump, and with `play_out` let queued output play for at
     /// most two seconds before exit.
     fn drain_if(&mut self, play_out: bool) -> Result<(), String> {
@@ -810,6 +845,7 @@ impl Sound {
         let SoundStats {
             underruns,
             dropped_frames,
+            ..
         } = self.stats;
         if underruns > 0 || dropped_frames > 0 {
             eprintln!(
