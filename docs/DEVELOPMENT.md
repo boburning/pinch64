@@ -772,14 +772,26 @@ checks on the repaired head. Investigate repeated failures instead of retrying
 until green. Use existing step timings before adding caches, sharding, or services.
 
 Verify the active `main` protections and PR results. They require a PR, resolved
-review threads, the stable `Required` check from GitHub Actions, and protection
-from deletion and force pushes, with no bypass actors or general approval count.
+review threads, the stable `Required` check from GitHub Actions, a head that is up
+to date with `main`, and protection from deletion and force pushes, with no bypass
+actors or general approval count. The up-to-date rule makes `Required` pass on the
+result that `main` will hold, so two PRs that are green alone cannot combine into
+a broken `main`. GitHub's merge queue would do this without the extra update, but
+it is unavailable for repositories owned by a personal account.
+
 Once review and verification pass and material findings and applicable threads
 are resolved, the implementation owner can merge autonomously. Refresh the target
-and reassess conflicts or relevant interactions. Reuse applicable review and
-verification across unrelated base advances. Keep the candidate steady through
-`Required` and squash-merge against its exact head (for example,
-`gh pr merge <number> --squash --match-head-commit <sha>`).
+and reassess conflicts or relevant interactions. If the head is behind `main`,
+update it with a merge from `main` (the PR's **Update branch** button, or
+`gh api -X PUT repos/boburning/pinch64/pulls/<number>/update-branch -f expected_head_sha=<sha>`),
+never with a rebase or force-push of a branch others may use. Then wait for
+`Required` on the new head. Reuse applicable review and verification across
+unrelated base advances: a clean update merge needs fresh review only when
+`main`'s new changes interact with the candidate or the merge had conflicts.
+Record the reviewed head and the merged head when they differ. Keep the candidate
+steady through `Required` and squash-merge against its exact head (for example,
+`gh pr merge <number> --squash --match-head-commit <sha>`). If another PR merges
+first, update and repeat; do not ask an owner to waive the rule.
 The PR title and description become the default squash message. Confirm the actual
 merge and apply the [post-merge checks and cleanup](#complete-a-merged-pr).
 Merged head branches are deleted automatically. Merge readiness, feature acceptance,
