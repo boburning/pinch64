@@ -79,8 +79,8 @@ the next refresh.
 
 ## Current result
 
-The walk used the RDRAM register load change for #387 at `60829dc66a56a670e9eb6a39cbacd678d3204629`,
-which merges `main` `0214be1`.
+The walk used the RDRAM register load change for #387 at `e6ee62b019ae041e3183393818ad769435703229`,
+which merges `main` `e815958`.
 
 - 1,038 tests pass, none fail, and 2 are blocked. That is 1,040 entries, in which seven names appear twice.
 - The ROM reports `Failed 0 of 4635 tests`. Every test that runs passes, so the gaps are all in the blocked list.
