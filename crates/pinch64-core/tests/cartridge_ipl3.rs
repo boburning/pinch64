@@ -1887,3 +1887,40 @@ fn expansion_pak_needs_a_cold_cartridge_machine() {
         Err(pinch64_core::ExpansionPakError::NoCartridge)
     );
 }
+
+#[test]
+fn an_rdp_host_resyncs_everything_until_the_ipl3_maps_rdram_in_order() {
+    // Until IPL3 has mapped every chip in order at stable current, the RDP's
+    // view of RAM is not RAM itself, so an RDP host must take all of it.
+    let mut machine =
+        Machine::start_ntsc_6102_ipl3(CartridgeImage::from_bytes(LIBDRAGON.to_vec()).unwrap())
+            .unwrap();
+    assert_eq!(machine.take_rdram_writes_for_rdp(), None, "new contents");
+    for stop in [SP_CLEAR_REQUESTED, FIRST_CHIP_CURRENT_ENTRY] {
+        assert_eq!(
+            machine
+                .run(RunRequest {
+                    stop_at: Some(stop),
+                    instruction_budget: 4000,
+                    event_at: None,
+                })
+                .exit,
+            ExecutionExit::ReachedPc
+        );
+        assert_eq!(machine.take_rdram_writes_for_rdp(), None, "{stop:?}");
+    }
+    let mut identity_after = None;
+    for chunk in 0..200 {
+        machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: 1000,
+            event_at: None,
+        });
+        if machine.take_rdram_writes_for_rdp().is_some() {
+            identity_after = Some(chunk);
+            break;
+        }
+    }
+    assert!(identity_after.is_some(), "IPL3 maps RDRAM in order");
+    assert!(machine.take_rdram_writes_for_rdp().is_some());
+}

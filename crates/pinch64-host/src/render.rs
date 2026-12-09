@@ -82,14 +82,16 @@ pub struct Renderer {
     hidden: Vec<u8>,
     /// The machine's RDRAM at the latest sync, then the readback.
     scratch: Vec<u8>,
-    /// The machine's hidden RDRAM at the latest sync, then the raw readback.
+    /// The machine's hidden RDRAM at the latest sync, then the raw readback,
+    /// then the masked readback once the machine has it.
     hidden_scratch: Vec<u8>,
     /// The readback with only the two ninth bits of each halfword.
     hidden_masked: Vec<u8>,
-    /// Whether `rdram` and `hidden` match the renderer, and `scratch` and
-    /// `hidden_scratch` match them outside the pages the machine has not yet
-    /// reported as written. The incremental sync relies on both. Cleared by a
-    /// reset and while an exchange that can fail midway is in progress.
+    /// Whether `rdram` and `hidden` match the renderer, `scratch` and
+    /// `hidden_scratch` match them, and the machine matches them outside the
+    /// pages it has not yet reported as written. The incremental sync relies
+    /// on all three. Cleared by a reset and while an exchange that can fail
+    /// midway is in progress.
     synced: bool,
     targets: WriteTargets,
     frame: Option<Scanout>,
@@ -324,22 +326,26 @@ impl Renderer {
                 ),
             );
         }
+        for range in &targets {
+            let values = hidden_range(range);
+            let masked = &self.hidden_masked[values.clone()];
+            if self.hidden_scratch[values] != *masked {
+                // Completions are not reported as written, so the next sync
+                // would not replace a wider value: replace it now, before the
+                // machine completes, so a failure leaves the submission pending.
+                self.rdp
+                    .write_hidden_rdram(hidden_range(range).start, masked)
+                    .map_err(RenderError::Renderer)?;
+            }
+        }
         machine
             .complete_rdp_with_hidden(&writes, &hidden_writes)
             .map_err(RenderError::Completion)?;
         for range in &targets {
             self.rdram[range.clone()].copy_from_slice(&self.scratch[range.clone()]);
             let values = hidden_range(range);
-            let masked = &self.hidden_masked[values.clone()];
-            if self.hidden_scratch[values.clone()] != *masked {
-                // Completions are not reported as written, so the next sync
-                // would not replace a wider value: replace it now.
-                self.rdp
-                    .write_hidden_rdram(values.start, masked)
-                    .map_err(RenderError::Renderer)?;
-            }
-            self.hidden[values.clone()].copy_from_slice(masked);
-            self.hidden_scratch[values.clone()].copy_from_slice(masked);
+            self.hidden[values.clone()].copy_from_slice(&self.hidden_masked[values.clone()]);
+            self.hidden_scratch[values.clone()].copy_from_slice(&self.hidden_masked[values]);
         }
         self.synced = true;
         Ok(())

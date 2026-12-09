@@ -1936,10 +1936,10 @@ RDP host, and so does a replayed test write.
 `None` when any byte may have changed: at the first call, after a restore or
 Expansion Pak installation, without hidden RDRAM, and whenever RI's mapping
 is not the identity at this call or the previous one (other chip decoding, or
-a device below stable current, whose reads change over time). RDP completions are not recorded, since their
-host made them. The record is host bookkeeping, not guest state: snapshots and
-digests leave it out, and it never changes guest behavior. Taking the record
-clears it, so one host owns it. The core writer tests
+a device below stable current, whose reads change over time). RDP completions
+are not recorded, since their host made them. The record is host
+bookkeeping, not guest state: snapshots and digests leave it out, and it never
+changes guest behavior. Taking the record clears it, so one host owns it. The core writer tests
 (`tests/hidden_rdram_writes.rs`) check each writer's record, and debug builds
 of the session renderer check after each update that the renderer holds
 exactly the machine's RDRAM and hidden RDRAM.
