@@ -43,7 +43,7 @@ fn executes_repeats_and_restores_a_live_delay_slot_with_ordered_input() {
     let program = encode(&INPUT_PROGRAM);
     let mut machine = Machine::load_test_program(LOAD, ENTRY, &program).unwrap();
     let initial = machine.snapshot();
-    let at = GuestTime::from_retired(4);
+    let at = GuestTime::from_ticks(4);
     let request_event = RunRequest {
         event_at: Some(at),
         ..request(Some(DONE), 4)
@@ -92,7 +92,7 @@ fn executes_repeats_and_restores_a_live_delay_slot_with_ordered_input() {
         .unwrap()
         .to_vec();
     assert_eq!(final_cpu.pc, DONE);
-    assert_eq!(final_cpu.time.retired(), 6);
+    assert_eq!(final_cpu.time.ticks(), 6);
     assert_eq!(final_cpu.delay_slot, None);
     assert_eq!(final_cpu.register(1), Some(1));
     assert_eq!(final_cpu.register(2), Some(0x80));
@@ -242,7 +242,7 @@ fn branch_likely_retirement_exposes_only_executed_slots() {
             0,
         ]);
         let mut machine = Machine::load_test_program(LOAD, ENTRY, &program).unwrap();
-        let at = GuestTime::from_retired(2);
+        let at = GuestTime::from_ticks(2);
         assert_eq!(
             machine.run(RunRequest {
                 event_at: Some(at),

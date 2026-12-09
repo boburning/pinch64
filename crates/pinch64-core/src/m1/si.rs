@@ -368,7 +368,7 @@ impl Si {
         }
         output.push(u8::from(cartridge.word_write.is_some()));
         if let Some(write) = &cartridge.word_write {
-            output.extend(write.due.retired().to_be_bytes());
+            output.extend(write.due.ticks().to_be_bytes());
             if let Some((offset, bytes)) = write.ram {
                 output.push(offset as u8);
                 output.extend(bytes);
@@ -635,14 +635,11 @@ impl Si {
     /// The earliest tick at which [`Self::due`] becomes true while no
     /// register access intervenes, if any.
     pub(crate) fn next_due(&self) -> Option<u64> {
-        let mut next = self.pending.as_ref().map(|transfer| transfer.due.retired());
+        let mut next = self.pending.as_ref().map(|transfer| transfer.due.ticks());
         if let Joybus::Cartridge(cartridge) = &self.joybus {
             for due in [
                 cartridge.eeprom.as_ref().and_then(Eeprom::next_due),
-                cartridge
-                    .word_write
-                    .as_ref()
-                    .map(|write| write.due.retired()),
+                cartridge.word_write.as_ref().map(|write| write.due.ticks()),
             ]
             .into_iter()
             .flatten()
@@ -853,7 +850,7 @@ impl Si {
         output.extend([self.controller.x as u8, self.controller.y as u8]);
         output.push(u8::from(self.sampled_at.is_some()));
         if let Some(time) = self.sampled_at {
-            output.extend(time.retired().to_be_bytes());
+            output.extend(time.ticks().to_be_bytes());
         }
         output.push(u8::from(self.pif.is_some()));
         if let Some(pif) = self.pif {
@@ -867,7 +864,7 @@ impl Si {
                 } else {
                     1
                 });
-                output.extend(transfer.due.retired().to_be_bytes());
+                output.extend(transfer.due.ticks().to_be_bytes());
                 output.extend(transfer.bytes);
                 if let Some(address) = transfer.rdram_destination {
                     output.extend((address as u32).to_be_bytes());
@@ -888,7 +885,7 @@ impl Si {
             y: reader.byte()? as i8,
         };
         let sampled_at = if reader.flag()? {
-            let sample = GuestTime::from_retired(reader.u64()?);
+            let sample = GuestTime::from_ticks(reader.u64()?);
             if sample >= time {
                 return None;
             }
@@ -909,7 +906,7 @@ impl Si {
         let pending = match tag {
             0 => None,
             1 | 2 => {
-                let due = GuestTime::from_retired(reader.u64()?);
+                let due = GuestTime::from_ticks(reader.u64()?);
                 let bytes: [u8; PIF_BYTES] = reader.bytes()?;
                 if Some(due) != time.checked_next()
                     || bytes[..3] != [1, 4, 1]
@@ -970,11 +967,11 @@ mod tests {
         ram[7] = 0xfe;
         ram[63] = 1;
         let mut si = Si::default();
-        assert!(si.write(0x10, 0x7c0, GuestTime::from_retired(0), &ram, layout));
-        si.advance(GuestTime::from_retired(2), &mut ram, None, layout);
-        assert!(si.write(0, 64, GuestTime::from_retired(3), &ram, layout));
-        assert!(si.write(0x04, 0x7c0, GuestTime::from_retired(4), &ram, layout));
-        let time = GuestTime::from_retired(5);
+        assert!(si.write(0x10, 0x7c0, GuestTime::from_ticks(0), &ram, layout));
+        si.advance(GuestTime::from_ticks(2), &mut ram, None, layout);
+        assert!(si.write(0, 64, GuestTime::from_ticks(3), &ram, layout));
+        assert!(si.write(0x04, 0x7c0, GuestTime::from_ticks(4), &ram, layout));
+        let time = GuestTime::from_ticks(5);
         let can_decode = |state: &Si| {
             let mut bytes = Vec::new();
             state.encode(&mut bytes);
