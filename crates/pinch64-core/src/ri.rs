@@ -157,10 +157,15 @@ impl RdramMap {
 enum ChipRegister {
     DeviceType,
     DeviceId,
+    /// Shared by every chip: the RI programs it only through the broadcast.
+    Delay,
     Mode,
     RefreshRow,
     RasInterval,
     DeviceManufacturer,
+    /// RefInterval, MinInterval, AddressSelect and the six reserved words.
+    /// The model accepts no store to them, so they hold their reset zero.
+    Unwritten,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -198,14 +203,18 @@ impl Chip {
         raw ^ 0x3f
     }
 
-    fn read(self, register: ChipRegister) -> u32 {
+    fn read(self, register: ChipRegister, delay: u32) -> u32 {
         match register {
             ChipRegister::DeviceType => 0xb419_0010, // 2 MiB with the ninth bit
             ChipRegister::DeviceId => self.device_id,
+            // The low bits of AckWinDelay, ReadDelay, AckDelay and WriteDelay
+            // are fixed at 3, 3, 2 and 3.
+            ChipRegister::Delay => delay | 0x0303_0203,
             ChipRegister::Mode => self.mode ^ 0xc0c0_c0c0,
             ChipRegister::RefreshRow => self.refresh_row,
             ChipRegister::RasInterval => self.ras_interval,
             ChipRegister::DeviceManufacturer => 0x0000_0500, // NEC in bus byte order
+            ChipRegister::Unwritten => 0,
         }
     }
 
@@ -216,7 +225,10 @@ impl Chip {
             ChipRegister::Mode => self.mode = value & (0x6f08_0000 | AUTO_CURRENT_AND_VALUE),
             ChipRegister::RefreshRow => self.refresh_row = value & 0xfe08_0300,
             ChipRegister::RasInterval => self.ras_interval = value & 0x1f1f_1f1f,
-            ChipRegister::DeviceType | ChipRegister::DeviceManufacturer => {}
+            ChipRegister::DeviceType
+            | ChipRegister::DeviceManufacturer
+            | ChipRegister::Delay
+            | ChipRegister::Unwritten => {}
         }
     }
 }
@@ -385,15 +397,16 @@ impl RdramInterface {
         {
             return None;
         }
-        match address & 0x3f {
-            0x00 => Some(ChipRegister::DeviceType),
-            0x04 => Some(ChipRegister::DeviceId),
-            0x0c => Some(ChipRegister::Mode),
-            0x14 => Some(ChipRegister::RefreshRow),
-            0x18 => Some(ChipRegister::RasInterval),
-            0x24 => Some(ChipRegister::DeviceManufacturer),
-            _ => None,
-        }
+        Some(match address & 0x3f {
+            0x00 => ChipRegister::DeviceType,
+            0x04 => ChipRegister::DeviceId,
+            0x08 => ChipRegister::Delay,
+            0x0c => ChipRegister::Mode,
+            0x14 => ChipRegister::RefreshRow,
+            0x18 => ChipRegister::RasInterval,
+            0x24 => ChipRegister::DeviceManufacturer,
+            _ => ChipRegister::Unwritten,
+        })
     }
 
     fn selected_chip(&self, physical: PhysicalAddress) -> Option<usize> {
@@ -417,14 +430,48 @@ impl RdramInterface {
             self.selected_chip(physical)
                 .map(|index| self.chips[index])
                 .filter(|chip| chip.enabled())
-                .map_or(0, |chip| chip.read(register)),
+                .map_or(0, |chip| {
+                    chip.read(register, self.broadcast_delay.unwrap_or_default())
+                }),
         )
+    }
+
+    /// Bytes of the chip register aperture as CPU loads and data-cache line
+    /// fills see them: each bus word is a [`Self::read_chip_word`].
+    pub(crate) fn read_chip_bytes(
+        &self,
+        physical: PhysicalAddress,
+        bytes: &mut [u8],
+        upper: bool,
+    ) -> bool {
+        let start = physical.0 & !3;
+        let Some(end) = physical.0.checked_add(bytes.len() as u32) else {
+            return false;
+        };
+        let mut word_address = start;
+        while word_address < end {
+            let Some(word) = self.read_chip_word(PhysicalAddress(word_address), upper) else {
+                return false;
+            };
+            for (lane, byte) in word.to_be_bytes().into_iter().enumerate() {
+                let at = word_address + lane as u32;
+                if (physical.0..end).contains(&at) {
+                    bytes[(at - physical.0) as usize] = byte;
+                }
+            }
+            word_address += 4;
+        }
+        true
     }
 
     pub(crate) fn write_chip_word(&mut self, physical: PhysicalAddress, value: u32) -> bool {
         let Some(register) = self.chip_register(physical) else {
             return false;
         };
+        if matches!(register, ChipRegister::Delay | ChipRegister::Unwritten) {
+            // Delay changes only through the broadcast; the rest are unmodeled.
+            return false;
+        }
         if !self.route_chip_data
             && matches!(register, ChipRegister::Mode)
             && value & AUTO_CURRENT_AND_VALUE != 0

@@ -76,12 +76,15 @@ impl DataCache {
         (address.0 as usize / LINE_BYTES) & (LINE_COUNT - 1)
     }
 
+    /// `register_fill` supplies a miss's bytes outside RDRAM memory space,
+    /// such as the RDRAM chip registers.
     pub(crate) fn line(
         &mut self,
         address: VirtualAddress,
         physical: PhysicalAddress,
         ram: &mut [u8],
         layout: RdramMap,
+        register_fill: Option<[u8; LINE_BYTES]>,
     ) -> Option<(&mut DataLine, bool)> {
         let index = Self::index(address);
         let line = &mut self.lines[index];
@@ -90,11 +93,12 @@ impl DataCache {
             let physical_line = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
             let fill_range = layout.range(physical_line, LINE_BYTES);
             // A line that no chip answers fills with zeros, like an uncached read.
-            if fill_range.is_none() && !layout.unanswered(physical_line, LINE_BYTES) {
+            let answered = fill_range.is_some() || register_fill.is_some();
+            if !answered && !layout.unanswered(physical_line, LINE_BYTES) {
                 return None;
             }
-            unanswered = line.write_back(index, ram, layout)? | fill_range.is_none();
-            let mut data = [0; LINE_BYTES];
+            unanswered = line.write_back(index, ram, layout)? | !answered;
+            let mut data = register_fill.unwrap_or([0; LINE_BYTES]);
             if let Some(fill_range) = fill_range {
                 layout.copy_read(ram, fill_range, &mut data);
             }
@@ -207,7 +211,13 @@ mod tests {
         let mut cache = DataCache::default();
         let mut ram = [0; LINE_BYTES];
         let (line, _) = cache
-            .line(address, physical, &mut ram, RdramMap::Linear(LINE_BYTES))
+            .line(
+                address,
+                physical,
+                &mut ram,
+                RdramMap::Linear(LINE_BYTES),
+                None,
+            )
             .unwrap();
         line.write(physical, &[0x12, 0x34]);
 
