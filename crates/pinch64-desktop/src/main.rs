@@ -236,6 +236,7 @@ fn run(options: &Options) -> Result<(), String> {
             if let Some(gamepads) = gamepads.as_mut() {
                 gamepads.event(&event);
             }
+            sound.event(&event);
             match event {
                 Event::Quit { .. }
                 | Event::KeyDown {
@@ -604,6 +605,13 @@ fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// ratio is steered by the measured queue (at most 0.5%) to hold about
 /// [`Sound::TARGET_QUEUE`] of output, which absorbs drift between guest-time
 /// pacing and the device clock without accumulating latency.
+///
+/// The stream is opened on SDL's default playback device. When that device
+/// is removed or the default changes, SDL itself moves the stream to the new
+/// default, or to a silent stand-in that keeps consuming output in real time
+/// until a device returns; the queue measurement and underrun count cover
+/// the transition. Only an output that could not open at all is retried here,
+/// when a playback device appears.
 struct Sound {
     /// The output stream, or `None` inside if the host could not open one.
     stream: Option<Option<AudioStreamOwner>>,
@@ -680,6 +688,11 @@ struct SoundStats {
     silence_frames: u64,
     /// Writes to the stream that SDL refused; their output was lost.
     failed_writes: u64,
+    /// Playback devices present, from SDL's added and removed events. SDL
+    /// reports each device present at startup as added.
+    playback_devices: u32,
+    /// Playback devices SDL reported removed, such as an unplugged headset.
+    devices_removed: u64,
 }
 
 /// The SDL queue in output frames, or `None` if SDL cannot say. A queue too
@@ -808,6 +821,29 @@ impl Sound {
         Ok(())
     }
 
+    /// Note a playback device appearing or disappearing. An output that could
+    /// not open is retried at the next PCM once a device appears; an open one
+    /// follows the default device inside SDL.
+    fn event(&mut self, event: &Event) {
+        match *event {
+            Event::AudioDeviceAdded {
+                iscapture: false, ..
+            } => {
+                self.stats.playback_devices = self.stats.playback_devices.saturating_add(1);
+                if matches!(self.stream, Some(None)) {
+                    self.stream = None;
+                }
+            }
+            Event::AudioDeviceRemoved {
+                iscapture: false, ..
+            } => {
+                self.stats.playback_devices = self.stats.playback_devices.saturating_sub(1);
+                self.stats.devices_removed += 1;
+            }
+            _ => {}
+        }
+    }
+
     /// Drop queued output, so a reset or restore does not play the old timeline.
     fn clear(&mut self) {
         if let Some(Some(stream)) = &self.stream {
@@ -835,6 +871,8 @@ impl Sound {
             underruns: self.stats.underruns,
             dropped_frames: self.stats.dropped_frames,
             failed_writes: self.stats.failed_writes,
+            playback_devices: self.stats.playback_devices,
+            devices_removed: self.stats.devices_removed,
         }
     }
 
@@ -958,6 +996,60 @@ mod tests {
                 room: None,
             }
         );
+    }
+
+    fn device(added: bool, iscapture: bool) -> Event {
+        if added {
+            Event::AudioDeviceAdded {
+                timestamp: 0,
+                which: 1,
+                iscapture,
+            }
+        } else {
+            Event::AudioDeviceRemoved {
+                timestamp: 0,
+                which: 1,
+                iscapture,
+            }
+        }
+    }
+
+    #[test]
+    fn playback_device_events_are_counted_and_capture_ignored() {
+        let mut sound = Sound::default();
+        sound.event(&device(true, false));
+        sound.event(&device(true, false));
+        sound.event(&device(true, true));
+        sound.event(&device(false, true));
+        sound.event(&device(false, false));
+        assert_eq!(sound.stats.playback_devices, 1);
+        assert_eq!(sound.stats.devices_removed, 1);
+        // A removal SDL reports before its addition never wraps the count.
+        let mut early = Sound::default();
+        early.event(&device(false, false));
+        assert_eq!(early.stats.playback_devices, 0);
+        assert_eq!(early.stats.devices_removed, 1);
+    }
+
+    #[test]
+    fn an_unavailable_output_is_retried_when_a_playback_device_appears() {
+        let mut sound = Sound {
+            stream: Some(None),
+            ..Sound::default()
+        };
+        sound.event(&device(true, true));
+        assert!(
+            matches!(sound.stream, Some(None)),
+            "a capture device is no output"
+        );
+        sound.event(&device(false, false));
+        assert!(matches!(sound.stream, Some(None)));
+        sound.event(&device(true, false));
+        assert!(
+            sound.stream.is_none(),
+            "the next PCM opens the output again"
+        );
+        assert_eq!(sound.host_audio().output, "unopened");
     }
 
     #[test]
