@@ -205,6 +205,10 @@ impl Rsp {
         true
     }
 
+    pub(crate) fn dma_active(&self) -> bool {
+        self.dma.active()
+    }
+
     pub(crate) fn advance_dma(
         &mut self,
         dram: &mut [u8],
