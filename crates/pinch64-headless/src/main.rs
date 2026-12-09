@@ -8,8 +8,8 @@ mod run;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use pinch64_core::{
-    CARTRIDGE_ROM_MAX_BYTES, CartridgeImage, ExecutionExit, IsViewerOutput, Machine, RunReport,
-    RunRequest, VirtualAddress,
+    CARTRIDGE_ROM_MAX_BYTES, CartridgeCic, CartridgeImage, ExecutionExit, IsViewerOutput, Machine,
+    RunReport, RunRequest, VirtualAddress,
 };
 use result::Budgets;
 use std::path::{Path, PathBuf};
@@ -294,8 +294,8 @@ fn inspect_cartridge(path: &Path) -> Result<(), String> {
     println!("Header entry {}", result::hex32(header.entry_word));
     println!("Game code {}", result::lower_hex(&header.game_code));
     println!("Version {}", header.version);
-    let checksum = image.ipl2_checksum(0x3f);
-    let check = if checksum == [0xa5, 0x36, 0xc0, 0xf1, 0xd8, 0x59] {
+    let checksum = image.ipl2_checksum(CartridgeCic::Nus6102.seed());
+    let check = if checksum == CartridgeCic::Nus6102.checksum() {
         "match"
     } else {
         "mismatch"
@@ -304,6 +304,10 @@ fn inspect_cartridge(path: &Path) -> Result<(), String> {
         "IPL2 checksum (CIC 6102/7101) {} ({check})",
         result::lower_hex(&checksum)
     );
+    match CartridgeCic::identify(&image) {
+        Some(cic) => println!("CIC {}", cic.name()),
+        None => println!("CIC unrecognized"),
+    }
     Ok(())
 }
 

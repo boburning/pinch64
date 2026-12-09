@@ -10,19 +10,117 @@ const IPL3_DMEM_START: u32 = 0x0400_0040;
 const IPL3_ROM_START: usize = 0x40;
 const IPL3_ROM_END: usize = 0x1000;
 
+/// Retail cartridge CIC families that the cold IPL2 handoff authenticates.
+///
+/// IPL2 hashes the cartridge IPL3 with the CIC's seed and compares the
+/// six-byte result with the checksum the CIC reports. NTSC and PAL chips
+/// of one family share both values, except 6101 and 7102. Region still
+/// comes from the cartridge header.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CartridgeCic {
+    /// CIC-NUS-6101.
+    Nus6101,
+    /// CIC-NUS-6102 and CIC-NUS-7101.
+    Nus6102,
+    /// CIC-NUS-7102.
+    Nus7102,
+    /// CIC-NUS-6103 and CIC-NUS-7103.
+    Nus6103,
+    /// CIC-NUS-6105 and CIC-NUS-7105.
+    Nus6105,
+    /// CIC-NUS-6106 and CIC-NUS-7106.
+    Nus6106,
+}
+
+impl CartridgeCic {
+    /// Every supported family, in identification order.
+    pub const ALL: [Self; 6] = [
+        Self::Nus6102,
+        Self::Nus6101,
+        Self::Nus7102,
+        Self::Nus6103,
+        Self::Nus6105,
+        Self::Nus6106,
+    ];
+
+    /// The seed IPL2 receives from the CIC and passes to IPL3 in `s6`.
+    pub const fn seed(self) -> u8 {
+        match self {
+            Self::Nus6101 | Self::Nus6102 | Self::Nus7102 => CIC_6102_7101_SEED,
+            Self::Nus6103 => 0x78,
+            Self::Nus6105 => 0x91,
+            Self::Nus6106 => 0x85,
+        }
+    }
+
+    /// The IPL2 checksum the CIC reports for its genuine IPL3.
+    pub const fn checksum(self) -> [u8; 6] {
+        match self {
+            Self::Nus6101 => [0x45, 0xcc, 0x73, 0xee, 0x31, 0x7a],
+            Self::Nus6102 => CIC_6102_7101_CHECKSUM,
+            Self::Nus7102 => [0x44, 0x16, 0x0e, 0xc5, 0xd9, 0xaf],
+            Self::Nus6103 => [0x58, 0x6f, 0xd4, 0x70, 0x98, 0x67],
+            Self::Nus6105 => [0x86, 0x18, 0xa4, 0x5b, 0xc2, 0xd3],
+            Self::Nus6106 => [0x2b, 0xba, 0xd4, 0xe6, 0xeb, 0x74],
+        }
+    }
+
+    /// The family name used in reports.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Nus6101 => "6101",
+            Self::Nus6102 => "6102/7101",
+            Self::Nus7102 => "7102",
+            Self::Nus6103 => "6103/7103",
+            Self::Nus6105 => "6105/7105",
+            Self::Nus6106 => "6106/7106",
+        }
+    }
+
+    /// The family whose seed and checksum authenticate this IPL3, if any.
+    pub fn identify(cartridge: &CartridgeImage) -> Option<Self> {
+        Self::identify_with(|seed| cartridge.ipl2_checksum(seed))
+    }
+
+    fn identify_with(mut checksum: impl FnMut(u8) -> [u8; 6]) -> Option<Self> {
+        let mut computed: Vec<(u8, [u8; 6])> = Vec::with_capacity(4);
+        Self::ALL.into_iter().find(|cic| {
+            let seed = cic.seed();
+            let value = match computed.iter().find(|(known, _)| *known == seed) {
+                Some(&(_, value)) => value,
+                None => {
+                    let value = checksum(seed);
+                    computed.push((seed, value));
+                    value
+                }
+            };
+            value == cic.checksum()
+        })
+    }
+}
+
 /// Rejection before the cartridge's boot code can run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Ipl3BootError {
-    ChecksumMismatch { actual: [u8; 6] },
+    /// No CIC the entry accepts authenticates the IPL3. `actual` is the
+    /// checksum with the 6102/7101 seed.
+    ChecksumMismatch {
+        actual: [u8; 6],
+    },
     SaveNotDeclared,
-    SaveSizeMismatch { expected: usize, actual: usize },
+    SaveSizeMismatch {
+        expected: usize,
+        actual: usize,
+    },
 }
 
 impl fmt::Display for Ipl3BootError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ChecksumMismatch { actual } => {
-                formatter.write_str("CIC 6102/7101 IPL2 checksum mismatch (calculated ")?;
+                formatter.write_str(
+                    "IPL2 checksum matches no accepted CIC; CIC 6102/7101 IPL2 checksum mismatch (calculated ",
+                )?;
                 for byte in actual {
                     write!(formatter, "{byte:02x}")?;
                 }
@@ -44,7 +142,8 @@ impl fmt::Display for Ipl3BootError {
 impl std::error::Error for Ipl3BootError {}
 
 impl Machine {
-    /// Authenticate and enter the 6102/7101 IPL3 using the cartridge destination.
+    /// Authenticate the IPL3 against each supported CIC and enter it using the
+    /// cartridge destination.
     ///
     /// Recognized PAL destinations select the PAL handoff. The default is NTSC,
     /// including homebrew images that explicitly permit any region.
@@ -111,7 +210,10 @@ impl Machine {
             b'D' | b'F' | b'H' | b'I' | b'L' | b'P' | b'S' | b'U' | b'W' | b'X' | b'Y' | b'Z'
         );
         let television_type = u64::from(region_free || !pal_destination);
-        Self::start_6102_7101_ipl3(cartridge, television_type, save_contents)
+        let cic = CartridgeCic::identify(&cartridge).ok_or(Ipl3BootError::ChecksumMismatch {
+            actual: cartridge.ipl2_checksum(CIC_6102_7101_SEED),
+        })?;
+        Self::start_authenticated_ipl3(cartridge, cic, television_type, save_contents)
     }
 
     /// Authenticate and enter the cartridge's IPL3 for a cold NTSC CIC-6102 boot.
@@ -139,6 +241,21 @@ impl Machine {
         if actual != CIC_6102_7101_CHECKSUM {
             return Err(Ipl3BootError::ChecksumMismatch { actual });
         }
+        Self::start_authenticated_ipl3(
+            cartridge,
+            CartridgeCic::Nus6102,
+            television_type,
+            save_contents,
+        )
+    }
+
+    /// Hand off to an IPL3 that `cic` has already authenticated.
+    fn start_authenticated_ipl3(
+        cartridge: CartridgeImage,
+        cic: CartridgeCic,
+        television_type: u64,
+        save_contents: Option<Box<[u8]>>,
+    ) -> Result<Self, Ipl3BootError> {
         if let Some(contents) = &save_contents {
             let save = cartridge
                 .configured_save()
@@ -187,14 +304,13 @@ impl Machine {
         cop0.config = (cop0.config & !7) | 3;
         // s3..s7 are cartridge, television type, reset type, CIC seed
         // and PIF version. The IPL1 stack points into SP IMEM.
-        machine.cpu.gpr[19..24].copy_from_slice(&[
-            0,
-            television_type,
-            0,
-            u64::from(CIC_6102_7101_SEED),
-            1,
-        ]);
+        machine.cpu.gpr[19..24].copy_from_slice(&[0, television_type, 0, u64::from(cic.seed()), 1]);
         machine.cpu.gpr[29] = 0xffff_ffff_a400_1ff0;
+        // IPL2 runs from SP IMEM and enters IPL3 through t3, leaving its
+        // return address in ra. The X105 IPL3 reads its own words through
+        // t3 before anything sets it.
+        machine.cpu.gpr[11] = IPL3_ENTRY.0;
+        machine.cpu.gpr[31] = 0xffff_ffff_a400_1550;
         Ok(machine)
     }
 }
@@ -1432,5 +1548,110 @@ mod tests {
         // libdragon's cold path sets AutoCC before the RAC load command.
         assert_eq!(ri.read_word(PhysicalAddress(0x0470_0004)), Some(0x40));
         assert_eq!(ri.read_word(PhysicalAddress(0x0470_000c)), Some(0));
+    }
+
+    // Seeds and IPL2 checksums from the pinned ares CIC table
+    // (ares/n64/cic/cic.cpp at 99a40a48677075c4b6b120ef69c656fe48fbed98)
+    // and N64brew PIF-NUS checksum information, rev. 5759.
+    const PUBLISHED_CICS: [(CartridgeCic, u8, u64); 6] = [
+        (CartridgeCic::Nus6101, 0x3f, 0x45cc_73ee_317a),
+        (CartridgeCic::Nus6102, 0x3f, 0xa536_c0f1_d859),
+        (CartridgeCic::Nus7102, 0x3f, 0x4416_0ec5_d9af),
+        (CartridgeCic::Nus6103, 0x78, 0x586f_d470_9867),
+        (CartridgeCic::Nus6105, 0x91, 0x8618_a45b_c2d3),
+        (CartridgeCic::Nus6106, 0x85, 0x2bba_d4e6_eb74),
+    ];
+
+    fn checksum_bytes(value: u64) -> [u8; 6] {
+        value.to_be_bytes()[2..].try_into().unwrap()
+    }
+
+    #[test]
+    fn each_published_cic_checksum_identifies_its_family() {
+        for (expected, seed, value) in PUBLISHED_CICS {
+            assert_eq!(expected.seed(), seed, "{expected:?}");
+            assert_eq!(expected.checksum(), checksum_bytes(value), "{expected:?}");
+            let mut seeds = Vec::new();
+            let identified = CartridgeCic::identify_with(|requested| {
+                seeds.push(requested);
+                if requested == seed {
+                    checksum_bytes(value)
+                } else {
+                    // A different seed never reproduces another family's value.
+                    [requested; 6]
+                }
+            });
+            assert_eq!(identified, Some(expected));
+            // Families sharing a seed reuse one checksum computation.
+            let mut unique = seeds.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(unique.len(), seeds.len(), "{expected:?}");
+        }
+    }
+
+    #[test]
+    fn an_unpublished_checksum_matches_no_cic() {
+        let mut seeds = Vec::new();
+        let identified = CartridgeCic::identify_with(|seed| {
+            seeds.push(seed);
+            [0; 6]
+        });
+        assert_eq!(identified, None);
+        seeds.sort_unstable();
+        assert_eq!(seeds, [0x3f, 0x78, 0x85, 0x91]);
+        // The 64DD and Aleck64 seeds stay outside cartridge boot.
+        for seed in [0xac, 0xdd, 0xde] {
+            assert!(CartridgeCic::ALL.iter().all(|cic| cic.seed() != seed));
+        }
+    }
+
+    #[test]
+    fn the_libdragon_ipl3_identifies_as_6102_7101() {
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        let cartridge = CartridgeImage::from_bytes(image.to_vec()).unwrap();
+        assert_eq!(
+            CartridgeCic::identify(&cartridge),
+            Some(CartridgeCic::Nus6102)
+        );
+    }
+
+    #[test]
+    fn each_cic_family_hands_its_seed_to_ipl3() {
+        let image = include_bytes!("../tests/fixtures/libdragon-ipl3-compat.z64");
+        for (cic, seed, _) in PUBLISHED_CICS {
+            for television in [0, 1] {
+                let machine = Machine::start_authenticated_ipl3(
+                    CartridgeImage::from_bytes(image.to_vec()).unwrap(),
+                    cic,
+                    television,
+                    None,
+                )
+                .unwrap();
+                let cpu = machine.observe_cpu();
+                assert_eq!(cpu.pc, IPL3_ENTRY);
+                assert_eq!(cpu.time.retired(), 0);
+                for (register, expected) in [
+                    (19, 0),
+                    (20, television),
+                    (21, 0),
+                    (22, u64::from(seed)),
+                    (23, 1),
+                    (29, 0xffff_ffff_a400_1ff0),
+                    // mupen64plus bootrom_hle.c at eb40331: t3 and ra after IPL2.
+                    (11, 0xffff_ffff_a400_0040),
+                    (31, 0xffff_ffff_a400_1550),
+                ] {
+                    assert_eq!(
+                        cpu.register(register),
+                        Some(expected),
+                        "{cic:?} r{register}"
+                    );
+                }
+                let mut restored = Machine::new(VirtualAddress(0));
+                restored.restore(&machine.snapshot());
+                assert_eq!(restored.state_digest(), machine.state_digest());
+            }
+        }
     }
 }
