@@ -1,9 +1,11 @@
-# actionlint configuration, read by the workflow lint step in ci.yml.
+# actionlint configuration. actionlint reads it from the repository root,
+# including the workflow lint step in ci.yml.
 self-hosted-runner:
   # Not self-hosted: these are GitHub-hosted runner labels that the pinned
   # actionlint (v1.7.12) does not know yet. Ubuntu 26.04 is generally available
   # (https://github.com/actions/runner-images#available-images), so declaring it
   # lets Renovate move `runs-on` to it (#340). Remove each label once the pinned
-  # actionlint lists it among its GitHub-hosted runner labels.
+  # actionlint lists it among its GitHub-hosted runner labels. Never list a real
+  # self-hosted runner here: none may run this repository's workflows.
   labels:
     - ubuntu-26.04
