@@ -486,10 +486,12 @@ fn pi_dma_past_image_respects_the_rom_and_is_viewer_responder_boundaries() {
 
 #[test]
 fn pi_dma_straddling_the_image_end_keeps_the_last_rom_halfword_until_the_next_page() {
-    // Pinned ares PI bus: the ROM selected at the transfer's first strobe
-    // answers nothing past the image, so the bus keeps the last halfword the
-    // ROM drove; the next page strobe (PGS 6: 256-byte pages) selects no
-    // device and latches its address. The image ends at 0x1000_187e.
+    // The pinned ares PI bus applied at the image's exact end (ares itself
+    // truncates its ROM to a multiple of eight bytes): the ROM selected at
+    // the transfer's first strobe answers nothing past the image, so the bus
+    // keeps the last halfword the ROM drove; the next page strobe (PGS 6:
+    // 256-byte pages) selects no device and latches its address. The image
+    // ends at 0x1000_187e.
     let payload: Vec<u8> = (0..126).collect();
     let start = start_rom_open_bus(0x1000_1870, 152);
     let program = [start.as_slice(), &WAIT_AND_READ].concat();
@@ -505,6 +507,13 @@ fn pi_dma_straddling_the_image_end_keeps_the_last_rom_halfword_until_the_next_pa
     let mut machine = fixture_with_payload(&program, &payload);
     // Through the first buffer's commit, then restored mid-transfer.
     complete(&mut machine, start.len() as u64 + 220);
+    let first = machine.observe_bytes(DESTINATION, 152).unwrap();
+    assert_eq!(first[..128], expected[..128]);
+    assert_ne!(
+        first[128..],
+        expected[128..],
+        "the snapshot is mid-transfer"
+    );
     let mut replay = Machine::new(VirtualAddress(0));
     replay.restore(&machine.snapshot());
     for machine in [&mut machine, &mut replay] {
@@ -530,6 +539,41 @@ fn pi_dma_straddling_the_image_end_keeps_the_last_rom_halfword_until_the_next_pa
         machine.observe_bytes(DESTINATION, 16),
         Some(expected.as_slice())
     );
+}
+
+#[test]
+fn pi_dma_past_the_image_end_stops_where_an_is_viewer_board_answers() {
+    // An even image ending 0x100 bytes below the IS-Viewer window: a
+    // transfer from 16 bytes before its end that reaches the window stops
+    // with the board attached and runs without it. An image ending exactly
+    // at the window has no unpopulated span to run into.
+    for (image_end, source, length, viewer, runs) in [
+        (0x13fe_ff00u32, 0x13fe_fef0u32, 0x120u32, true, false),
+        (0x13fe_ff00, 0x13fe_fef0, 0x120, false, true),
+        (0x13fe_ff00, 0x13fe_fef0, 0x110, true, true),
+        (0x13ff_0000, 0x13fe_fff8, 16, true, false),
+    ] {
+        let start = start_rom_open_bus(source, length);
+        let payload = vec![0xa5; (image_end - 0x1000_0000) as usize - PAYLOAD_START];
+        let mut machine = fixture_with_payload(&start, &payload);
+        if viewer {
+            machine.attach_is_viewer().unwrap();
+        }
+        complete(&mut machine, start.len() as u64 - 1);
+        let report = run(&mut machine, 1);
+        let refused = RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: VirtualAddress(0xffff_ffff_a460_000c),
+                access: Access::Store,
+            },
+            retired: 0,
+        };
+        assert_eq!(
+            report != refused,
+            runs,
+            "{source:#x} + {length:#x}, viewer {viewer}"
+        );
+    }
 }
 
 #[test]
@@ -931,10 +975,16 @@ fn rdram_row_boundary_splits_the_first_block_and_reset_discards_the_tail() {
 fn unsupported_dma_requests_exit_before_arming_or_publishing() {
     // A ROM request past the image runs on into unpopulated space (see
     // pi_dma_straddling_the_image_end_keeps_the_last_rom_halfword_until_the_next_page).
-    {
-        let (index, word) = (9, 0x3c09_0040); // destination 0x00400000 is beyond installed RDRAM
+    for edits in [
+        // Destination 0x00400000 is beyond installed RDRAM.
+        &[(9, 0x3c09_0040)][..],
+        // Source 0xffffff00 for 512 bytes: no ROM, and its end overflows.
+        &[(11, 0x3c09_ffff), (12, 0x3529_ff00), (14, 0x3409_01ff)][..],
+    ] {
         let mut program = START;
-        program[index] = word;
+        for &(index, word) in edits {
+            program[index] = word;
+        }
         let mut machine = fixture(&program);
         complete(&mut machine, 15);
         let before = machine.state_digest();

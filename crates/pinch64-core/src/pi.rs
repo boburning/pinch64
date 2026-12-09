@@ -131,10 +131,12 @@ fn rom_end(cartridge: &CartridgeImage) -> Option<u32> {
 }
 
 /// The `length` bytes a ROM DMA fetches from `cart` when they run past the
-/// image end, following the pinned ares PI bus: the ROM stays selected
-/// until the next page strobe (PGS `pgs`) and answers nothing past its
-/// end, so the bus keeps its last halfword; a strobe past the end selects
-/// no device and latches the strobed address. The transfer must have
+/// image end, applying the pinned ares PI bus at the image's exact end: the
+/// ROM selected by the most recent strobe (the transfer start or a page
+/// start, PGS `pgs`) answers nothing past its end, so the bus keeps its
+/// last halfword; a strobe past the end selects no device and latches the
+/// strobed address. ares itself truncates its ROM to a multiple of eight
+/// bytes; Pinch64 keeps the exact size (#410). The transfer must have
 /// started in the image (checked when it was issued); `None` for an
 /// odd-sized image. Hardware is unprobed (see docs/ARCHITECTURE.md).
 fn rom_straddle(cartridge: &CartridgeImage, cart: u32, length: usize, pgs: u8) -> Option<Vec<u8>> {
@@ -565,11 +567,12 @@ impl Pi {
                 };
                 let valid_cartridge_range = match (kind, save) {
                     (DmaKind::RomToRdram, _) => {
-                        let end = self.cart + length.next_multiple_of(2);
+                        let span = length.next_multiple_of(2);
                         cartridge
-                            .read_bytes(PhysicalAddress(self.cart), (end - self.cart) as usize)
+                            .read_bytes(PhysicalAddress(self.cart), span as usize)
                             .is_some()
                             || rom_end(cartridge).is_some_and(|rom_end| {
+                                let end = self.cart.checked_add(span);
                                 // Starting in the image and running past it
                                 // into one unpopulated region.
                                 cartridge
@@ -580,7 +583,9 @@ impl Pi {
                                         cartridge,
                                         has_is_viewer,
                                     )
-                                    .is_some_and(|window_end| end <= window_end)
+                                    .is_some_and(
+                                        |window_end| end.is_some_and(|end| end <= window_end),
+                                    )
                             })
                     }
                     (

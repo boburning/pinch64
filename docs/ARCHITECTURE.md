@@ -1217,13 +1217,17 @@ uses the same unpopulated Domain 1 span and the existing external
 page latch. Its rounded halfword span must stay within one open
 region. That region ends at the ROM aperture end, or at the window of
 an attached IS-Viewer board. A transfer that starts in an even-sized
-image and runs past its end into one such region follows the pinned
+image and runs past its end into one such region applies the pinned
 ares PI bus ([memory device](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/device.hpp),
-[bus latch](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/bus.hpp)):
-the ROM selected at the strobe that began the current page answers
-nothing past its last byte, so the bus keeps the last halfword the ROM
-drove until the next page strobe, which selects no device and latches
-its own address. No hardware capture covers this, so it is ares's
+[bus latch](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/bus.hpp),
+[page strobes](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pi/dma.cpp))
+at the image's exact end: the ROM selected by the most recent strobe
+(the transfer start or a page start) answers nothing past its last
+byte, so the bus keeps the last halfword the ROM drove until the next
+page strobe, which selects no device and latches its own address.
+ares itself truncates a loaded ROM to a multiple of eight bytes, so for
+other sizes its output differs; Pinch64 keeps the exact size. No
+hardware capture covers this, so it is an extrapolation of ares's
 model, not a measurement. An odd-sized image has no qualified end, and
 such a transfer still stops.
 
