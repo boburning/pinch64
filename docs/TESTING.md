@@ -1004,6 +1004,10 @@ loading, host waiting, and instrumentation costs. Report frame-time tails,
 deadlines, audio health, latency, memory, and transition costs where relevant;
 average FPS alone is insufficient.
 
+Measure headless guest throughput with the benchmark cartridges and
+comparison runner in [tools/bench](../tools/bench/README.md). A change meant
+only for speed must print the same output as its base on every image.
+
 Distinguish intended guest speed, VI cadence, available game-frame observations,
 and presentation rate. Naturally slower games must not be forced to produce a
 different guest frame rate to satisfy a host target.
@@ -1097,6 +1101,30 @@ affected integration checks when their contracts or dependencies change, and
 release checks for the declared artifact scope. This plan adds no broad CI
 matrix, paid testing service, screenshot-golden suite or new per-PR report.
 
+## Enhancement qualification
+
+Apply D28's [feature scope and delivery map](ENHANCEMENTS.md) to the actual
+standalone or libretro path. Record content/revision, active recipes/assets,
+build/backend, host/display, effective settings and declared observations.
+Separate native baseline, enhanced output and deliberately changed game behavior.
+
+| Claimed family | Focused acceptance evidence |
+| --- | --- |
+| Scaling, filters and display geometry | Compare guest-visible memory/events with native operation; inspect enhanced output, active aspect, HUD/text, 2D seams, interlace and relevant history across mode/scale/restore changes. Check supported values, reset and live versus launch-only limits. |
+| Packs, presets and capture | Exercise the adopted format, invalid/partial input, cancellation, bounded decoded resources, cache invalidation, disable/removal and original-output fallback. Measure cold/warm/streaming cost; identify raw/composed capture and overhead. |
+| Game modifications and cheats | Derive intended effects independently, then verify revision matching, conflicts, application/removal, restart and code-write visibility. Cover game speed/physics/timers/audio where affected, safe progress identity, and refusal of incompatible restore/replay/peer settings. |
+| Speed, input and progress conveniences | Check effective speed, hold/toggle/focus loss, return to 1× and audio/deadline recovery without altered guest event ordering. Reuse actual input, persistence and renderer-backed restore evidence; verify confirmed effects under rewind/speculation where claimed. |
+| Interpolation, HDR and VRR | Qualify actual scene/history and display/compositor behavior, latency and costs; screenshots, present-mode selection or repeated output alone do not prove smoother game updates, HDR or VRR support. |
+
+Use representative behavior/scene cohorts and meaningful unsupported controls,
+then only the combinations a release claims. Exercise applicable frontend
+ownership, save/replay/netplay and achievement/service eligibility explicitly;
+unverified combinations remain unavailable with a reason. Keep tests at the
+smallest useful boundary and reuse existing diagnostics. This adds no exhaustive
+matrix, per-game CI job, new mandatory device lab or blanket suite requirement.
+Record each optional family's adopt/narrow/defer/reject or delivered outcome and
+outstanding work in its issue; an early pilot is not universal compatibility.
+
 ## Automatic behavior qualification
 
 Use the normal entry paths and existing [player journey measurements](#player-experience-measurement-and-release-budgets).
@@ -1138,6 +1166,39 @@ executed backend, adapter, device, gameplay, and release claims. A feature remai
 in Verification while explicit acceptance is incomplete. Passing tests do not
 establish universal compatibility, and a merge does not establish release readiness.
 
+## Artwork and catalog qualification
+
+Apply these cases to the claimed [M6-19 artwork slice](ARTWORK.md#delivery-sequence-and-ownership),
+using authored or cleared images and deterministic provider responses. They
+qualify optional artwork delivery, not an additional beta or all-provider gate.
+
+- Match a known release and distinguish another region/revision, ambiguous
+  names, renamed paths/display labels and unknown/homebrew content. Exercise
+  correction and per-role selection. None may change content/save identity,
+  hardware resolution, compatibility claims or the ability to Open directly.
+- Exercise offline first use with local art/fallback, successful acquisition
+  followed by offline restart, and timeout/quota/stale-reference failures.
+  Entries and launch remain usable; cached permitted art survives failure.
+  Observe the actual UI's missing/loading/result behavior, not only a service
+  response. Bound prefetch and background work against usable navigation/play.
+- Refresh and clear evictable caches while explicit local and downloaded
+  selections remain intact. Check corrupt/oversized data, cancellation,
+  interrupted writes and stale asynchronous completion after a selection change.
+  Verify no partial replacement, escaped path or deletion of originals/saves.
+- When catalog distribution is introduced, verify reproducible imports and
+  reviewable diffs with source/notices. Exercise stale asset repair, invalid or
+  incompatible data, interrupted replacement and last-usable-catalog recovery.
+  Local corrections/selections and running sessions remain unchanged; packaged
+  catalogs need no online freshness check. Independently delivered corrections
+  qualify their own origin/integrity and compatibility path.
+
+Record the real provider access, cache/distribution terms, credential handling
+and request limits before enabling that integration. A successful mocked request
+does not qualify external access or asset rights. Keep live-provider checks out
+of ordinary required CI; recheck external conditions at adoption and when the
+integration or relevant terms change. No recurring provider matrix or copyrighted
+game-art fixture collection is needed.
+
 ## Product boundary qualification
 
 Apply these checks to the affected path in the existing package. Use authored
@@ -1147,6 +1208,7 @@ the result. Optional features add checks when claimed.
 | Boundary | Evidence |
 | --- | --- |
 | Local content and write authority | Use the normal launch path for a known image, a same-image alternate byte order and an unsupported/truncated input. Verify bounded reads before allocation and that failed input retains the running session where supported. An archive or patch adds corrupt entries, cumulative expansion/work limits, cancellation and exact source/result checks. Test that read-only input and optional/unavailable library metadata cannot change saves or block a valid direct open. |
+| Optional library artwork | Apply the [artwork cases](#artwork-and-catalog-qualification) when that slice is claimed. Qualify identity/region selection, offline availability, failure/cancellation, protected user art and catalog updates without giving metadata authority over play or progress. |
 | Ordinary saves and recovery | Test asymmetric authored values for each claimed medium and foreign profile, so byte reversal, padding, Pak slot and truncation are observable. Exercise a successful cold reload, rejection, external replacement/concurrent writer protection, disk-full or interrupted commit and recovery. Verify source and previous destination retention and exact round-trip only for claimed lossless formats. Qualify frontend-owned storage on a real frontend when applicable. |
 | Checkpoints, movies and tools | Start from a declared boot/media set or checkpoint. Cover unfinished modeled work and compare uninterrupted with restored continuation. For a supported movie, vary an input intentionally and report the first divergent observation. Exercise relevant ports and actual input polls separately from VI and displayed frames. Verify idle/unavailable renderer paths honestly, and enforce the playback effect and persistence scope. Decoder-only success does not qualify a foreign movie or hardware playback. |
 | Host lifecycle and accessibility | Run normal Open/Play/Pause/Return plus a recoverable failure through the packaged controls. Observe focus/modal navigation with keyboard and a representative controller, including reconnect and ambiguity. Test a real assistive technology for each claimed accessibility path. For claimed display/audio modes, exercise mode/default-device changes and restore with measured pacing and clear status. A support claim requires the actual host and device capability. |
