@@ -274,14 +274,18 @@ or `disk` drivers, or without pacing, they do not qualify real-time audio.
 
 `files` lists each file this session writes, in order: the `--save` file
 (`"file": "save"`), then each Controller Pak file by its controller
-(`controller_pak_1` to `controller_pak_4`), with its `path` and `error`. `error`
-is the message of the file's last failed write, or `null` once the file holds
-the guest's committed bytes. A failed write is retried at the end of each
-later field, so `error` clears when one succeeds. A file the session does not
-write, such as the save without `--save`, is not listed. The step reply's own
-`files` is the state when it was answered: after its last field, or, when the
-run ends inside the step, after the exit writes, so a client learns there that
-the session will fail.
+(`controller_pak_1` to `controller_pak_4`), with its `path` (as displayed, since
+a path need not be UTF-8) and `error`. `error` is the message of the file's last
+failed write, or `null` when no write is pending: the file holds the guest's
+committed bytes, or the guest has not changed them since boot (a new file is
+written only at the first change). A failed write is retried at the end of each
+later field, so `error` clears when one succeeds or when the guest puts back the
+bytes the file holds. A file the session does not write, such as the save
+without `--save` or for an image with no save board, is not listed. The step
+reply's own `files` is the state when it was answered: after its last field, or,
+when the run ends inside the step, after the exit writes. A non-null `error`
+there means the session may fail at exit; a session that fails at exit because
+of a write had one.
 
 `stop` is `fields` when all N fields ran, `halted` when the guest stopped,
 `frames` when `--frames` ended the run, and `quit` when the window was closed.
@@ -292,17 +296,18 @@ without a pad. A connected neutral pad (`0x0000 0 0`) and an empty port
 When the client disconnects, sends `quit`, or the run ends, its pads are
 released, their vibration is stopped and their virtual devices are detached.
 When the run ends normally, a step in progress is answered with its `stop` after
-the save and Controller Pak are written (a failed write does not change its
-`stop`, is reported in its `files`, and fails the session afterwards), and an attach or detach waiting for
-SDL is cancelled and answered with an error. When the run ends with an error,
-nothing is answered. When the client disconnects, a step in progress or a
-waiting attach or detach is cancelled. Closing the connection is how a client
-cancels, so a client keeps its sending side open until its last reply: requests
-not yet answered when it closes, or half-closes, may not run. Another client can
-then connect. The session never touches pads that it did not attach. SDL virtual
-pads exist only inside the process that made them, so concurrent sessions cannot
-see each other's pads. Each session needs its own `--control` file. Give each
-its own `--save`, `--controller-pak` and `--port-controller-pak` files too.
+the save and Controller Paks are written (a failed write does not change its
+`stop`, is reported in its `files`, and fails the session afterwards), and an
+attach or detach waiting for SDL is cancelled and answered with an error. When
+the run ends with an error, nothing is answered. When the client disconnects, a
+step in progress or a waiting attach or detach is cancelled. Closing the
+connection is how a client cancels, so a client keeps its sending side open
+until its last reply: requests not yet answered when it closes, or half-closes,
+may not run. Another client can then connect. The session never touches pads
+that it did not attach. SDL virtual pads exist only inside the process that made
+them, so concurrent sessions cannot see each other's pads. Each session needs
+its own `--control` file. Give each its own `--save`, `--controller-pak` and
+`--port-controller-pak` files too.
 
 SDL ignores gamepad input while the window lacks keyboard focus, for physical
 and virtual pads alike. This policy is unchanged. Steps and `observe` report

@@ -103,12 +103,14 @@ impl SaveFile<'_> {
         }
     }
 
-    /// The file's state for a control client, if the session writes one.
+    /// The file's state for a control client, if the session writes one: a
+    /// save without a board has no bytes and is never written.
     fn status(&self) -> Option<serde_json::Value> {
-        let path = self.path?;
+        let path = self.path.filter(|_| self.persisted.is_some())?;
         Some(serde_json::json!({
             "file": self.key,
-            "path": path,
+            // As displayed: a path need not be UTF-8.
+            "path": path.display().to_string(),
             "error": self.error,
         }))
     }
@@ -499,7 +501,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                         total_frames: guest_frames,
                         host: &|| sound.host_audio(),
                     },
-                    files: files_json(&save, &pak_file, &port_files),
+                    files: &|| files_json(&save, &pak_file, &port_files),
                     screenshot: &mut screenshot,
                 });
                 match next {

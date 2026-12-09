@@ -276,8 +276,9 @@ pub struct View<'a> {
     pub focus: bool,
     pub halted: Option<String>,
     pub audio: AudioView<'a>,
-    /// Each file the session writes, with its last write's error.
-    pub files: Value,
+    /// Each file the session writes, with its last write's error, built
+    /// only when a request reports it.
+    pub files: &'a dyn Fn() -> Value,
     /// Save the presented image as BMP.
     pub screenshot: &'a mut dyn FnMut(&Path) -> Result<(), String>,
 }
@@ -990,7 +991,7 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
             },
             "host": (view.audio.host)().to_json(),
         },
-        "files": view.files,
+        "files": (view.files)(),
     })
 }
 
