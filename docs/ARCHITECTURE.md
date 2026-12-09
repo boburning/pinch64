@@ -1793,8 +1793,10 @@ above. Transfers need even lengths. PI_WR_LEN (SRAM to RDRAM) may target
 unaligned RDRAM: the PI's RDRAM buffer handling does not depend on the
 domain in the pinned ares `PI::dmaWrite`, so it fills and masks each buffer
 as for a Domain 1 ROM read, whose unaligned shapes the hardware transfer
-captures above qualify, dropping the same trailing bytes. PI_RD_LEN (RDRAM
-to SRAM) still requires eight-byte-aligned RDRAM.
+captures above qualify, dropping the same trailing bytes. Those captures
+are Domain 1 only: no hardware capture covers an unaligned SRAM read, so this
+follows the ares model and the shared PI buffer, not an SRAM measurement.
+PI_RD_LEN (RDRAM to SRAM) still requires eight-byte-aligned RDRAM.
 Following the pinned ares RAM device, the board answers throughout Domain 2
 Address 2 (`0x08000000–0x0FFFFFFF`) and an address beyond its 32 KiB
 selects the aliased byte (offset modulo 32 KiB). A DMA that crosses the

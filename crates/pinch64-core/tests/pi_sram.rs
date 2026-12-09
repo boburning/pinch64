@@ -973,6 +973,17 @@ fn sram_reads_to_unaligned_rdram_mask_bytes_like_rom_reads() {
             0x7f,
             &[(0, 0x100, 120), (0x7c, 0x17c, 132)][..],
         ),
+        // Across the chip's end (PGS 13): 12 of the 16 bytes from 0x7ff8
+        // land, continuing at the chip's start.
+        (
+            0x0800_7ff8,
+            0x0010_0004,
+            16,
+            0x0010_0010,
+            0x0800_8008,
+            0x7f,
+            &[(0, 0x7ff8, 8), (8, 0, 4)][..],
+        ),
     ] {
         let mut program = sram_to_rdram(13, cart, dram, length);
         program.truncate(program.len() - 2);

@@ -548,8 +548,9 @@ impl Pi {
                 // The PI's RDRAM buffer handling does not depend on the
                 // domain (pinned ares `PI::dmaWrite`), so an SRAM read to
                 // unaligned RDRAM drops the same trailing bytes as a ROM
-                // read. Other save transfers stay limited to the qualified
-                // shapes: even lengths and eight-byte-aligned RDRAM.
+                // read. No hardware capture covers this for SRAM. Other
+                // save and open-bus write transfers stay limited to even
+                // lengths and eight-byte-aligned RDRAM.
                 let qualified_shape = match kind {
                     DmaKind::RomToRdram | DmaKind::OpenBusToRdram => true,
                     DmaKind::SramToRdram => length.is_multiple_of(2),
