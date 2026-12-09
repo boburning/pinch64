@@ -397,6 +397,55 @@ fn a_failed_save_write_is_reported_once_and_keeps_the_previous_save() {
 }
 
 #[test]
+fn both_files_are_tried_at_exit_when_both_writes_fail() {
+    // A guest that counts in its save and its Controller Pak, with both
+    // temporary paths blocked: each file's failure is reported once during
+    // the fields and again at exit, and neither file changes.
+    let dir = out_dir("desktop-cartridge-blocked-both");
+    let rom = dir.join("both.z64");
+    std::fs::write(
+        &rom,
+        build(Parts {
+            count: true,
+            fill: false,
+            pak: true,
+            rumble: false,
+            repeat: false,
+        }),
+    )
+    .unwrap();
+    let save = blocked_save(&dir, "both.sav", 5);
+    let pak = dir.join("both.mpk");
+    std::fs::write(&pak, vec![0; PAK_BYTES]).unwrap();
+    std::fs::create_dir(pak.with_added_extension("partial")).unwrap();
+    let output = desktop(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--save".as_ref(),
+            save.as_os_str(),
+            "--controller-pak".as_ref(),
+            pak.as_os_str(),
+            rom.as_os_str(),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr.matches("cannot write the save").count(),
+        2,
+        "{stderr}"
+    );
+    assert_eq!(
+        stderr.matches("cannot write the Controller Pak").count(),
+        2,
+        "{stderr}"
+    );
+    assert_eq!(first_word(&save).0, 5);
+    assert_eq!(std::fs::read(&pak).unwrap(), vec![0; PAK_BYTES]);
+}
+
+#[test]
 fn a_save_write_that_fails_then_recovers_keeps_the_guest_progress() {
     let dir = out_dir("desktop-cartridge-recovers");
     let rom = dir.join("loop.z64");
@@ -450,8 +499,9 @@ fn a_save_write_that_fails_then_recovers_keeps_the_guest_progress() {
     let written = || first_word(&save).0 > 6;
     wait_for(&written, "the save was not written again", &mut child);
     // The recovery is reported just after the rename.
-    let recovered =
-        || std::fs::read_to_string(&log).is_ok_and(|log| log.contains("the save is written again"));
+    let recovered = || {
+        std::fs::read_to_string(&log).is_ok_and(|log| log.contains("the save is up to date again"))
+    };
     wait_for(&recovered, "the recovery was not reported", &mut child);
     let stderr = std::fs::read_to_string(&log).unwrap();
     assert_eq!(
