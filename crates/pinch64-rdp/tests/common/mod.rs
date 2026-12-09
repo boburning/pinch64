@@ -112,13 +112,19 @@ pub fn one_cycle(low: u32) -> [u32; 2] {
     [op(0x2f) | 3 << 6 | 3 << 4, low]
 }
 
-/// Set Combine Mode (0x3C): RGB and alpha are D = PRIMITIVE (3) in both
-/// cycles, with A, B and C fixed zero.
-pub fn combine_primitive() -> [u32; 2] {
+/// Set Combine Mode (0x3C): RGB and alpha are input `d` in both cycles, with
+/// A, B and C fixed zero. The D inputs share their numbers: 3 PRIMITIVE,
+/// 4 SHADE.
+pub fn combine_d(d: u32) -> [u32; 2] {
     let high = op(0x3c) | 15 << 20 | 31 << 15 | 7 << 12 | 7 << 9 | 15 << 5 | 31;
     let low =
-        15 << 28 | 15 << 24 | 7 << 21 | 7 << 18 | 3 << 15 | 7 << 12 | 3 << 9 | 3 << 6 | 7 << 3 | 3;
+        15 << 28 | 15 << 24 | 7 << 21 | 7 << 18 | d << 15 | 7 << 12 | d << 9 | d << 6 | 7 << 3 | d;
     [high, low]
+}
+
+/// Set Combine Mode: RGB and alpha are D = PRIMITIVE in both cycles.
+pub fn combine_primitive() -> [u32; 2] {
+    combine_d(3)
 }
 
 /// Set Primitive Color (0x3A): RGBA 31:0.
