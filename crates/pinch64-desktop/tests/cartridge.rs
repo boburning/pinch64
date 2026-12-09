@@ -283,8 +283,20 @@ fn the_save_file_carries_the_guest_save_across_boots() {
     // The next boot reads the file and the guest counts on from it.
     run();
     assert_eq!(first_word(&save).0, 1);
+    // A replaced file keeps the permissions the user gave it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&save, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     run();
     assert_eq!(first_word(&save).0, 2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&save).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     assert!(!dir.join("counter.sav.partial").exists());
 }
 

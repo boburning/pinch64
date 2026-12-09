@@ -515,8 +515,9 @@ struct Reported {
 /// write leaves the previous state in place and no temporary file it created
 /// behind. The data is flushed to disk before the rename, and on Unix the
 /// rename itself after it; a failure of that last step is reported but does
-/// not fail the save, which has already replaced the file. A symlinked path
-/// keeps its link: the file it names is replaced.
+/// not fail the save, which has already replaced the file. The new file keeps
+/// the permissions of the one it replaces. A symlinked path keeps its link:
+/// the file it names is replaced.
 fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let shown = path;
@@ -534,10 +535,20 @@ fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     } else {
         path
     };
+    // The replacement keeps the permissions of the file it replaces.
+    let permissions = match std::fs::metadata(path) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
     let partial = path.with_added_extension("partial");
     let mut file = std::fs::File::create(&partial)?;
     let written = file
         .write_all(bytes)
+        .and_then(|()| match permissions {
+            Some(permissions) => file.set_permissions(permissions),
+            None => Ok(()),
+        })
         .and_then(|()| file.sync_all())
         .and_then(|()| {
             drop(file);
