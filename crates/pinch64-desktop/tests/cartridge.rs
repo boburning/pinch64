@@ -46,6 +46,9 @@ struct Parts {
     pak: bool,
     /// Start a Rumble Pak's motor.
     rumble: bool,
+    /// Branch back to the start instead of idling, so the guest keeps
+    /// counting.
+    repeat: bool,
 }
 
 const FB: u32 = 0x0010_0000;
@@ -67,6 +70,7 @@ fn image() -> Vec<u8> {
         fill: false,
         pak: false,
         rumble: false,
+        repeat: false,
     })
 }
 
@@ -120,7 +124,13 @@ fn build(parts: Parts) -> Vec<u8> {
         code.extend(store(0x00, RDP_LIST));
         code.extend(store(0x04, RDP_LIST + 4 * list.len() as u32));
     }
-    code.extend([0x1000_ffff, 0]); // idle
+    if parts.repeat {
+        // b to the first instruction: the offset counts from the delay slot.
+        let back = -(code.len() as i32 + 1);
+        code.extend([0x1000_0000 | (back as u32 & 0xffff), 0]);
+    } else {
+        code.extend([0x1000_ffff, 0]); // idle
+    }
     assert!(0x400 + 4 * code.len() as u32 <= BUFFER);
     code.resize(((RDP_LIST - 0x400) / 4) as usize, 0);
     code.extend(list);
@@ -300,6 +310,113 @@ fn the_save_file_carries_the_guest_save_across_boots() {
     assert!(!dir.join("counter.sav.partial").exists());
 }
 
+/// A session that is killed when dropped, so a failed assertion leaves no
+/// writer behind.
+struct Killed(std::process::Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// #36's process-interruption boundary: the adapter is killed (SIGKILL on
+/// Unix, TerminateProcess on Windows) at several delays after it was seen to
+/// commit a field's save, so the kill lands at different points of the next
+/// writes. Each time the file holds a whole committed save, and the next boot
+/// continues from it. This does not cover power loss, which also depends on
+/// the storage stack.
+#[test]
+fn a_killed_session_leaves_a_whole_save_that_the_next_boot_continues() {
+    let dir = out_dir("desktop-cartridge-killed");
+    let rom = dir.join("loop.z64");
+    std::fs::write(
+        &rom,
+        build(Parts {
+            count: true,
+            fill: false,
+            pak: false,
+            rumble: false,
+            repeat: true,
+        }),
+    )
+    .unwrap();
+    let save = dir.join("loop.sav");
+    let mut committed: Option<u32> = None;
+    for delay in [0, 10, 20, 40, 80, 160, 320, 640] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pinch64-desktop"))
+            .env("SDL_VIDEO_DRIVER", "offscreen")
+            .env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x0000/0x0000")
+            .env("SDL_AUDIO_DRIVER", "disk")
+            .env("SDL_AUDIO_DISK_OUTPUT_FILE", dir.join("disk.raw"))
+            .args(["--scale", "1", "--frames", "1000000", "--no-pacing"])
+            .args(["--cartridge".as_ref(), "--save".as_ref(), save.as_os_str()])
+            .arg(&rom)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut child = Killed(child);
+        let child = &mut child.0;
+        // The final path only ever receives whole files by rename, so a read
+        // here sees one committed save or the one before it.
+        let start = std::time::Instant::now();
+        let word = loop {
+            if let Ok(bytes) = std::fs::read(&save) {
+                assert_eq!(bytes.len(), SRAM_BYTES, "a partial save at its path");
+                let word = u32::from_be_bytes(bytes[..4].try_into().unwrap());
+                if committed != Some(word) {
+                    break word;
+                }
+            }
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "the session ended before it was killed"
+            );
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(120),
+                "no field committed a save"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let (after, bytes) = first_word(&save);
+        assert!(
+            bytes[4..].iter().all(|&b| b == 0xff),
+            "only the counter changes"
+        );
+        // The counter only grows: from a blank board 0xffff_ffff + 1 = 0,
+        // then from each committed save.
+        assert!(after >= word, "{after} after {word}: progress lost");
+        if let Some(previous) = committed {
+            assert!(word > previous, "the boot did not continue from {previous}");
+        }
+        committed = Some(after);
+    }
+    let committed = committed.unwrap();
+    // A normal run boots from the last committed save, whatever temporary
+    // file a kill left, and replaces it.
+    let output = desktop(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--save".as_ref(),
+            save.as_os_str(),
+            rom.as_os_str(),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(first_word(&save).0 > committed);
+    assert!(!dir.join("loop.sav.partial").exists());
+}
+
 #[test]
 fn a_save_the_guest_never_changes_is_not_written() {
     let dir = out_dir("desktop-cartridge-untouched");
@@ -311,6 +428,7 @@ fn a_save_the_guest_never_changes_is_not_written() {
             fill: false,
             pak: false,
             rumble: false,
+            repeat: false,
         }),
     )
     .unwrap();
@@ -352,6 +470,7 @@ fn a_drawing_guest_is_rendered_or_stops_with_a_report() {
             fill: true,
             pak: false,
             rumble: false,
+            repeat: false,
         }),
     )
     .unwrap();
@@ -676,6 +795,7 @@ fn a_halted_session_is_traced_and_recorded_per_request() {
             fill: true,
             pak: false,
             rumble: false,
+            repeat: false,
         }),
     )
     .unwrap();
@@ -718,6 +838,7 @@ fn the_controller_pak_file_carries_the_pak_across_boots() {
             fill: false,
             pak: true,
             rumble: false,
+            repeat: false,
         }),
     )
     .unwrap();
@@ -852,6 +973,7 @@ fn a_rumble_pak_runs_its_motor_and_is_named_in_recordings() {
             fill: false,
             pak: false,
             rumble: true,
+            repeat: false,
         }),
     )
     .unwrap();
