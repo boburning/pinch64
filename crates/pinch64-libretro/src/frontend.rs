@@ -155,6 +155,8 @@ static CALLBACKS: Mutex<Callbacks> = Mutex::new(NO_CALLBACKS);
 
 /// Controller ports the core offers. Port 1 always has a controller.
 const PORTS: usize = 4;
+// Each port's Controller Pak has a region in save memory.
+const _: () = assert!(PORTS == save::PAKS);
 
 /// Apply each port's vibration change: `Some(on)` where it changed. Called
 /// with no lock held.
@@ -290,12 +292,14 @@ impl Cartridge {
         }
     }
 
-    /// Put `choice` in the Pak slot of controller `port + 1` (2–4).
+    /// Put `choice` in the Pak slot of controller `port + 1` (2–4). Only
+    /// before anything runs or right after a cold boot: a halted session can
+    /// stop inside an unfinished tick, where the host refuses the change.
     fn insert_extra(&mut self, port: usize, choice: PakChoice) {
         let accessory = self.accessory(port, choice);
         assert!(
             self.session.set_extra_accessory(port, accessory),
-            "requests end at finished ticks"
+            "a booted machine that has not run is at a finished tick"
         );
         self.pak[port] = choice;
     }
@@ -304,17 +308,21 @@ impl Cartridge {
     /// `choices` in the controllers' Pak slots. A slot whose choice is
     /// unchanged keeps its accessory and contents.
     fn reset(&mut self, choices: [PakChoice; PORTS]) {
-        for port in 1..PORTS {
-            if choices[port] != self.pak[port] {
-                self.insert_extra(port, choices[port]);
-            }
-        }
+        // Cold-boot first: a halted session may have stopped inside an
+        // unfinished tick, and the new machine has not run. The boot keeps
+        // the old extras; a changed choice then replaces them before anything
+        // runs, as at power-on.
         if choices[0] == self.pak[0] {
             self.session.reset();
         } else {
             let accessory = self.accessory(0, choices[0]);
             self.session.reset_with_accessory(accessory);
             self.pak[0] = choices[0];
+        }
+        for port in 1..PORTS {
+            if choices[port] != self.pak[port] {
+                self.insert_extra(port, choices[port]);
+            }
         }
     }
 
@@ -652,16 +660,19 @@ pub unsafe extern "C" fn retro_set_environment(callback: sys::retro_environment_
     let Some(environment) = callback else {
         return;
     };
-    let mut variables = [None; PORTS + 1].map(|_: Option<()>| sys::retro_variable {
-        key: core::ptr::null(),
-        value: core::ptr::null(),
+    // The options, then the null terminator.
+    let mut variables: [sys::retro_variable; PORTS + 1] = std::array::from_fn(|i| {
+        PAK_OPTIONS.get(i).map_or(
+            sys::retro_variable {
+                key: core::ptr::null(),
+                value: core::ptr::null(),
+            },
+            |(key, value)| sys::retro_variable {
+                key: key.as_ptr(),
+                value: value.as_ptr(),
+            },
+        )
     });
-    for (variable, (key, value)) in variables.iter_mut().zip(PAK_OPTIONS) {
-        *variable = sys::retro_variable {
-            key: key.as_ptr(),
-            value: value.as_ptr(),
-        };
-    }
     // SAFETY: frontend callback with a null-terminated `retro_variable` array
     // of static strings, then a terminated `retro_controller_info` array of
     // static data, which the frontend only reads. No lock is held, as the

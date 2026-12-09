@@ -59,8 +59,9 @@ authored images booted by libdragon's compatibility IPL3:
 - the address stays fixed;
 - all three dump byte orders load;
 - each board type gets its size and round-trips a loaded file;
-- controller 2's Controller Pak counts in the second Pak region, and its
-  Rumble Pak vibrates libretro port 1 until reset, unload or deinit;
+- controllers 2–4's Controller Paks count in their own Pak regions, and their
+  Rumble Paks vibrate libretro port *n* − 1 until reset, unload, deinit or a
+  halt; an unknown option value is that port's default;
 - a damaged image, or a dump extension with an unknown first word, is refused;
 - a drawing guest stops until reset without `rdp`; with `--features rdp` on a
   Vulkan device it is drawn red into the software frame, the frame passed after
@@ -100,7 +101,8 @@ EEPROM bytewise. Pinch64 retains loaded data in inactive regions of the
 combined layout. A new file holds four all-zero Paks and
 all ones elsewhere outside the board, where Mupen64Plus-Next would have
 formatted every Controller Pak. A file written by a Pinch64 build before the
-Controller Pak was inserted holds an all-ones Pak 1, which games also treat as
+Controller Pak was inserted holds an all-ones Pak 1, and one written before
+controllers 2–4 had Paks holds all-ones Paks 2–4; games also treat those as
 unformatted.
 
 The banked 96 KiB and linear 128 KiB SRAM boards do not fit this layout. Their

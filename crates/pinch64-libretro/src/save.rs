@@ -20,13 +20,13 @@
 //! bytes reversed; EEPROM is copied bytewise. Regions the cartridge does not
 //! use are kept as the frontend loaded them, so another core's data survives.
 //!
-//! Controller 1 always holds a Controller Pak, as in Mupen64Plus-Next by
-//! default, kept bytewise in the first Pak region; Paks 2–4 are kept as
-//! loaded. Every cartridge therefore has save memory, with or without a save
-//! board. A new Pak (no file loaded) is all zeros: unformatted, where
+//! Controller *n*'s Controller Pak is kept bytewise in the *n*th Pak region.
+//! By default only controller 1 holds one, as in Mupen64Plus-Next; a region
+//! whose controller holds no Controller Pak is kept as loaded. Every cartridge
+//! therefore has save memory, with or without a save board. A new Pak (no file loaded) is all zeros: unformatted, where
 //! Mupen64Plus-Next writes a formatted file system. Pinch64 does not invent
 //! file-system contents; most games offer to initialize such a Pak, and a
-//! file another core formatted keeps its formatted Pak.
+//! file another core formatted keeps its formatted Paks.
 //!
 //! The banked 96 KiB and linear 128 KiB SRAM boards do not fit that layout.
 //! Their bytes follow it, at `0x48800` in cartridge byte order, so a file of
@@ -43,7 +43,7 @@ const EEPROM: Range<usize> = 0x0_0000..0x0_0800;
 /// Controller Pak 1, the one in controller 1; Paks 2–4 follow it.
 const PAK: Range<usize> = 0x0_0800..0x0_8800;
 /// Controller Paks in save memory, one per controller port.
-pub const PAKS: usize = 4;
+pub(crate) const PAKS: usize = 4;
 const SRAM: Range<usize> = 0x2_0800..0x2_8800;
 const FLASHRAM: Range<usize> = 0x2_8800..0x4_8800;
 /// Size of the combined layout.

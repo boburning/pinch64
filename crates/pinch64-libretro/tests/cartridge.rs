@@ -1259,6 +1259,94 @@ fn controller_2s_controller_pak_lives_in_the_second_pak_region() {
     assert_eq!(core.0.save_ram()[PAK_2_COUNTER], 43);
 }
 
+#[test]
+fn rumble_paks_in_controllers_3_and_4_vibrate_their_own_ports() {
+    for port in [2, 3] {
+        let rumble = build_on(
+            Parts {
+                count: false,
+                fill: false,
+                pak: false,
+                rumble: true,
+                ports: false,
+            },
+            port,
+        );
+        let mut paks = [None; 4];
+        paks[port] = Some(c"rumble");
+        let core = load_with_paks(paks, &rumble);
+        core.0.run(RUNS);
+        let (on, off) = (
+            (port as c_uint, RUMBLE_STRONG, u16::MAX),
+            (port as c_uint, RUMBLE_STRONG, 0),
+        );
+        assert_eq!(rumble_calls(), [on]);
+        let _core = returns(core, retro_unload_game);
+        assert_eq!(rumble_calls(), [on, off]);
+    }
+}
+
+#[test]
+fn controller_pak_regions_3_and_4_belong_to_controllers_3_and_4() {
+    for port in [2, 3] {
+        let counter = build_on(
+            Parts {
+                count: false,
+                fill: false,
+                pak: true,
+                rumble: false,
+                ports: false,
+            },
+            port,
+        );
+        let mut paks = [None; 4];
+        paks[port] = Some(c"memory");
+        let mut core = load_with_paks(paks, &counter);
+        core.0.run(RUNS);
+        let at = PAK.start + port * PAK.len() + 0x7fe0;
+        assert_eq!(core.0.save_ram()[at], 1);
+        assert!(fresh_except(core.0.save_ram(), at..at + 1));
+    }
+}
+
+#[cfg(not(feature = "rdp"))]
+#[test]
+fn a_halted_guest_does_not_keep_controller_2_vibrating() {
+    let core = load_with_paks(
+        [None, Some(c"rumble"), None, None],
+        &build_on(
+            Parts {
+                count: false,
+                fill: true,
+                pak: false,
+                rumble: true,
+                ports: false,
+            },
+            1,
+        ),
+    );
+    core.0.run(2 * RUNS);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2]);
+    // A changed choice at the reset after a halt applies.
+    PAK_OPTION.lock().unwrap()[1] = Some(c"none");
+    core.0.reset();
+    core.0.run(2 * RUNS);
+    assert_eq!(rumble_calls(), [ON_2, OFF_2]);
+}
+
+#[test]
+fn an_unknown_pak_option_value_is_that_controllers_default() {
+    // Controller 1's default is a Controller Pak, which the guest counts in.
+    let mut core = load_with_paks([Some(c"transfer"), None, None, None], &pak_counter());
+    core.0.run(RUNS);
+    assert_eq!(core.0.save_ram()[PAK_COUNTER], 1);
+    drop(core);
+    // Controller 2's is none, so its region is untouched.
+    let mut core = load_with_paks([None, Some(c"transfer"), None, None], &pak_counter_2());
+    core.0.run(RUNS);
+    assert!(fresh_except(core.0.save_ram(), 0..0));
+}
+
 fn port_poller() -> Vec<u8> {
     build(Parts {
         count: false,
