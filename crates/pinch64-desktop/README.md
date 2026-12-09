@@ -138,24 +138,24 @@ images booted by libdragon's compatibility IPL3: the save file across three
 boots, a session killed eight times (SIGKILL, at spread delays after it is seen
 to commit a save, so kills can land during later writes) that always leaves a
 whole save the next boot continues from, a save write that fails at every field
-and keeps the previous save, one cut short partway through its data by a
-file size limit (EFBIG, standing in for a full disk; Linux only) that keeps
-the previous save and leaves no temporary file, one that recovers when the
-blocking path is removed and keeps the guest's progress, a blocked save and Pak that are both tried and
-reported at exit, an error exit that still tries the save, a refused save size,
-an unchanged save that is never written, a drawing guest that is rendered
-(`--features rdp`, checked on lavapipe) or stops with a report, and recordings
-that replay to the same trace from either dump byte order, from a blank board
-and from a save file, and are refused with another save. A guest that counts in
-its Controller Pak checks the Pak file across five boots, the `pak` and `save …
-pak …` identities, a Pak recording refused without its Pak, a refused Pak size,
-a Pak file that is also the save file, and `--controller-pak` without
-`--cartridge`. A guest that starts a Rumble Pak's motor checks that the motor
-reaches the adapter (reported once without a pad), the `rumble` identity and its
-refusal without a Rumble Pak or with a Controller Pak, and `--rumble-pak`
-without `--cartridge` or with `--controller-pak`. Unit tests drive the vibration
-requests and an SDL virtual pad, which has no motors. To check a real input path
-and its rumble without a physical pad,
+and keeps the previous save, one cut short partway through its data by a file
+size limit (EFBIG, standing in for a full disk; Linux only) that keeps the
+previous save and leaves no temporary file, one that recovers when the blocking
+path is removed and keeps the guest's progress, a blocked save and Pak that are
+both tried and reported at exit, an error exit that still tries the save, a
+refused save size, an unchanged save that is never written, a drawing guest that
+is rendered (`--features rdp`, checked on lavapipe) or stops with a report, and
+recordings that replay to the same trace from either dump byte order, from a
+blank board and from a save file, and are refused with another save. A guest
+that counts in its Controller Pak checks the Pak file across five boots, the
+`pak` and `save … pak …` identities, a Pak recording refused without its Pak, a
+refused Pak size, a Pak file that is also the save file, and `--controller-pak`
+without `--cartridge`. A guest that starts a Rumble Pak's motor checks that the
+motor reaches the adapter (reported once without a pad), the `rumble` identity
+and its refusal without a Rumble Pak or with a Controller Pak, and
+`--rumble-pak` without `--cartridge` or with `--controller-pak`. Unit tests
+drive the vibration requests and an SDL virtual pad, which has no motors. To
+check a real input path and its rumble without a physical pad,
 [`tools/virtual-gamepad`](../../tools/virtual-gamepad/README.md) creates an
 OS-level pad through Linux uinput, plays every mapped input into this binary and
 records SDL's force-feedback requests.
