@@ -196,8 +196,8 @@ mod tests {
             assert_eq!(frame[1], -frame[0]);
         }
         // Catmull-Rom's own error on a sine sampled 32 times per cycle is
-        // about 1.2 at this amplitude, plus at most 1 from truncating the input
-        // and 0.5 from rounding the output. Linear interpolation errs by about
+        // about 1.2 at this amplitude, plus about 1.2 from truncating the input
+        // (through the interpolation weights) and 0.5 from rounding the output. Linear interpolation errs by about
         // 43 here, so this bound also checks the cubic terms.
         assert!(worst < 4.0, "worst error {worst}");
     }

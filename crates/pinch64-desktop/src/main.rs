@@ -580,8 +580,9 @@ struct Sound {
     steering: host::QueueSteering,
     /// Reused resampler output.
     output: Vec<[i16; 2]>,
-    /// Whether output has been queued since the stream opened or was cleared,
-    /// so an empty queue afterwards is an underrun.
+    /// Whether output has been queued since the stream opened, was cleared or
+    /// the guest went silent, so a queue below [`Sound::DRY_QUEUE`] afterwards
+    /// is an underrun.
     started: bool,
     stats: SoundStats,
 }
