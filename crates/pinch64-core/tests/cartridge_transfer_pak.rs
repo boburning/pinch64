@@ -13,9 +13,12 @@
 //!   power and bits 2–3 the reset state.
 //! - Bank `n` at 0xA000 maps Game Boy addresses `n * 0x4000` onward at
 //!   0xC000–0xFFFF; cartridge RAM (A000–BFFF) is in bank 2 at 0xE000.
-//! - The reset-state sequence after access mode turns on (3, then 2) and
-//!   its decay after it turns off (2, 1, 0) follow ares and Mupen64Plus,
-//!   the only sources that describe it.
+//! - The reset-state step from 3 to 2 after access mode turns on is ares's
+//!   and Mupen64Plus's. Its decay after access mode turns off (2, 1, 0),
+//!   access-mode gating and the cartridge reset on access entry are ares's
+//!   alone. Stepping once per read packet with every status byte equal is
+//!   Pinch64's own choice (ares steps per byte; libdragon reads byte 0);
+//!   the test that depends on it says so.
 
 use std::sync::Arc;
 
@@ -152,10 +155,9 @@ fn set(machine: &mut Machine, address: u16, value: u8) {
     write_block(machine, address, [value; 32]);
 }
 
+/// Status byte 0, the one libdragon's `tpak_get_status` reads.
 fn status(machine: &mut Machine) -> u8 {
-    let block = read_block(machine, 0xb000);
-    assert!(block.iter().all(|&byte| byte == block[0]));
-    block[0]
+    read_block(machine, 0xb000)[0]
 }
 
 /// An MBC1 cartridge with 128 KiB of ROM, whose bytes name their 16 KiB
@@ -217,7 +219,10 @@ fn tpak_init_finds_a_ready_cartridge_and_the_reset_state_decays() {
     assert_eq!(status(&mut machine), 0x89);
     set(&mut machine, 0xb000, 0);
     assert_eq!(status(&mut machine), 0x88);
-    assert_eq!(status(&mut machine), 0x84);
+    // Pinch64's choice: one step per read packet, the same in every byte.
+    // ares would answer 0x80 here, having stepped through 1 within the
+    // previous packet.
+    assert_eq!(read_block(&mut machine, 0xb000), [0x84; 32]);
     assert_eq!(status(&mut machine), 0x80);
 }
 
@@ -252,8 +257,8 @@ fn the_cartridge_window_reads_rom_and_switches_mbc_banks() {
     set(&mut machine, 0xe000, 5);
     set(&mut machine, 0xa000, 1);
     assert_eq!(read_block(&mut machine, 0xc000), [5; 32]);
-    // A bank above 3 selects bank 0.
-    set(&mut machine, 0xa000, 4);
+    // A bank above 3 selects bank 0 (not bank 1, as `5 & 3` would).
+    set(&mut machine, 0xa000, 5);
     assert_eq!(read_block(&mut machine, 0xc000), [0; 32]);
 }
 
@@ -282,21 +287,45 @@ fn cartridge_ram_needs_the_mbc_enable_and_commits_to_the_save() {
 
 #[test]
 fn access_mode_off_hides_the_cartridge_and_re_entry_resets_the_mbc() {
-    let mut machine = with_transfer_pak(12, Some(mounted()));
+    let mut machine = with_transfer_pak(20, Some(mounted()));
     set(&mut machine, 0x8000, 0x84);
     set(&mut machine, 0xb000, 1);
     set(&mut machine, 0xa000, 0);
     set(&mut machine, 0xe000, 6); // ROM bank 6
-    set(&mut machine, 0xb000, 0);
-    assert_eq!(read_block(&mut machine, 0xc000), [0; 32]);
-    set(&mut machine, 0xe000, 3); // ignored while access mode is off
-    set(&mut machine, 0xb000, 1);
+    set(&mut machine, 0xc000, 0x0a); // RAM enabled
     set(&mut machine, 0xa000, 1);
-    assert_eq!(
-        read_block(&mut machine, 0xc000),
-        [1; 32],
-        "the MBC was reset"
-    );
+    assert_eq!(read_block(&mut machine, 0xc000), [6; 32]);
+    set(&mut machine, 0xb000, 0);
+    // Access mode off: reads 0 and ignores writes, here to the RAM.
+    assert_eq!(read_block(&mut machine, 0xc000), [0; 32]);
+    set(&mut machine, 0xa000, 2);
+    set(&mut machine, 0xe000, 0x3c);
+    let cartridge = machine.extra_transfer_pak(PORT_2).unwrap().unwrap();
+    assert_eq!(cartridge.save().unwrap()[0], 0xa5);
+    // Re-entry resets the MBC: ROM bank 1 and RAM disabled again.
+    set(&mut machine, 0xb000, 1);
+    assert_eq!(read_block(&mut machine, 0xe000), [0xff; 32]);
+    set(&mut machine, 0xa000, 1);
+    assert_eq!(read_block(&mut machine, 0xc000), [1; 32]);
+}
+
+#[test]
+fn the_last_block_of_each_bank_ends_at_its_window_edge() {
+    let mut machine = with_transfer_pak(12, Some(mounted()));
+    set(&mut machine, 0x8000, 0x84);
+    set(&mut machine, 0xb000, 1);
+    set(&mut machine, 0xa000, 0);
+    set(&mut machine, 0xc000, 0x0a);
+    // Bank 2's last block is the end of cartridge RAM (Game Boy BFE0).
+    set(&mut machine, 0xa000, 2);
+    let data: [u8; 32] = std::array::from_fn(|index| 0x80 | index as u8);
+    write_block(&mut machine, 0xffe0, data);
+    assert_eq!(read_block(&mut machine, 0xffe0), data);
+    let cartridge = machine.extra_transfer_pak(PORT_2).unwrap().unwrap();
+    assert_eq!(cartridge.save().unwrap()[0x1fe0..], data);
+    // Bank 3's last block ends at Game Boy FFFF, which no cartridge drives.
+    set(&mut machine, 0xa000, 3);
+    assert_eq!(read_block(&mut machine, 0xffe0), [0xff; 32]);
 }
 
 #[test]

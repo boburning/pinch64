@@ -10,8 +10,7 @@
 //! state, bit 6 no cartridge, bit 7 power.
 //!
 //! The finer behavior has no hardware capture here and follows ares
-//! (`n64/controller/gamepad/transfer-pak.cpp`, 2026), which agrees with
-//! Mupen64Plus's `transferpak.c` on the register effects:
+//! (`n64/controller/gamepad/transfer-pak.cpp`, 2026):
 //!
 //! - Address bit 15 is not decoded, so 0x0000–0x7FFF repeat 0x8000–0xFFFF,
 //!   and 0x8000–0x9FFF all reach the power register.
@@ -24,10 +23,20 @@
 //!   2 → 1 → 0 once it is off.
 //! - Cartridge reads return 0 and writes do nothing while access mode is off.
 //!
-//! Pinch64 applies a register write's last byte, as Mupen64Plus does, and
-//! steps the status once per read packet rather than once per byte as ares
-//! does; libdragon reads only the first status byte. Cartridge blocks
-//! read and write their 32 bytes in address order.
+//! Mupen64Plus (`device/controllers/paks/transferpak.c`, 2026) agrees only
+//! that powering on selects bank 3, that a bank above 3 selects 0 and that
+//! a status read steps reset state 3 to 2. It differs elsewhere: it decodes
+//! address bit 15, reads the reset state at 0xB000 while unpowered, gates
+//! cartridge access on power alone, never turns access mode off or resets
+//! the cartridge on entry, never sets status bit 6, and sets bit 0 only with
+//! a cartridge. Powering the Pak down when its controller is plugged in or
+//! out follows Mupen64Plus's `plug_transferpak`; ares keeps its state then.
+//!
+//! Pinch64 makes two choices of its own. A register write applies its last
+//! byte, as Mupen64Plus does. A status read steps the reset state once per
+//! read packet and fills every byte with the same status, where ares steps
+//! it once per byte; libdragon reads only the first status byte. Cartridge
+//! blocks read and write their 32 bytes in address order.
 
 use super::game_boy::GameBoyCartridge;
 
@@ -164,8 +173,9 @@ impl TransferPak {
     }
 }
 
-/// Successive cartridge addresses from `start`. A block in bank 3 ends at
-/// 0xFFFF, so the sequence must not step past it.
+/// Successive cartridge addresses from `start`. Blocks are 32-byte aligned,
+/// so a block that starts at 0xFFE0 ends at 0xFFFF; a `u16` range would
+/// step past it after yielding its last address.
 fn addresses(start: u16) -> impl Iterator<Item = u16> {
     (0..).map(move |index| start.wrapping_add(index))
 }

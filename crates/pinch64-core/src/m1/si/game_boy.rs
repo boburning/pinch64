@@ -28,6 +28,7 @@ const OPEN_BUS: u8 = 0xff;
 
 /// The memory bank controller that a cartridge header declares.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum GameBoyMapper {
     /// No MBC: 32 KiB of ROM and up to 8 KiB of RAM.
     RomOnly,
@@ -41,6 +42,7 @@ pub enum GameBoyMapper {
 
 /// Why a Game Boy cartridge image cannot be mounted.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum GameBoyCartridgeError {
     /// The image ends before the cartridge header does.
     TooShort { bytes: usize },
@@ -96,8 +98,8 @@ struct Registers {
     ram_enabled: bool,
     /// The ROM bank register for 4000–7FFF.
     rom_bank: u16,
-    /// MBC1's second bank register, MBC3's RAM bank or RTC select, or
-    /// MBC5's RAM bank register.
+    /// MBC1's second bank register, MBC3's RAM bank or RTC select as
+    /// written, or MBC5's RAM bank register.
     secondary: u8,
     /// MBC1 banking mode 1.
     advanced: bool,
@@ -107,8 +109,9 @@ impl Registers {
     fn power_on(mapper: GameBoyMapper) -> Self {
         Self {
             // MBC1, MBC2 and MBC3 store 0 and read bank 1 through their
-            // 00→01 translation. MBC5 has no translation; it powers up
-            // mapping bank 1, as the other MBCs appear to.
+            // 00→01 translation. Pan Docs gives no MBC5 power-on bank; MBC5
+            // starts at bank 1 here so that every MBC maps bank 1 at power
+            // on, as Mupen64Plus's `gb_cart.c` also does. Unqualified.
             rom_bank: u16::from(mapper == GameBoyMapper::Mbc5),
             ..Self::default()
         }
@@ -117,15 +120,31 @@ impl Registers {
 
 /// A Game Boy or Game Boy Color cartridge: its read-only ROM, its external
 /// RAM and its mapper's register state.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Eq)]
 pub struct GameBoyCartridge {
     rom: Arc<[u8]>,
     rom_sha256: [u8; 32],
     mapper: GameBoyMapper,
     battery: bool,
+    /// MBC5 rumble cartridges wire RAM bank bit 3 to the motor.
+    rumble: bool,
     /// External RAM, or MBC2's cells one per byte in the low four bits.
     ram: Box<[u8]>,
     registers: Registers,
+}
+
+impl PartialEq for GameBoyCartridge {
+    /// Cartridges are equal when their ROM digests and all other state are:
+    /// comparing whole ROMs would read up to 8 MiB.
+    fn eq(&self, other: &Self) -> bool {
+        self.rom_sha256 == other.rom_sha256
+            && self.rom.len() == other.rom.len()
+            && self.mapper == other.mapper
+            && self.battery == other.battery
+            && self.rumble == other.rumble
+            && self.ram == other.ram
+            && self.registers == other.registers
+    }
 }
 
 impl std::fmt::Debug for GameBoyCartridge {
@@ -168,6 +187,7 @@ impl GameBoyCartridge {
             0x1b | 0x1e => (GameBoyMapper::Mbc5, true, true),
             code => return Err(GameBoyCartridgeError::UnsupportedType { code }),
         };
+        let rumble = (0x1c..=0x1e).contains(&code);
         let rom_code = rom[ROM_SIZE];
         if rom_code > 8 {
             return Err(GameBoyCartridgeError::UnsupportedRomSize { code: rom_code });
@@ -184,6 +204,8 @@ impl GameBoyCartridge {
         } else if has_ram {
             match rom[RAM_SIZE] {
                 0 => 0,
+                // Pan Docs lists $01 as unused; other references give it
+                // 2 KiB, which this follows.
                 1 => 0x800,
                 2 => 0x2000,
                 3 => 0x8000,
@@ -216,6 +238,7 @@ impl GameBoyCartridge {
             rom,
             mapper,
             battery,
+            rumble,
             ram,
             registers: Registers::power_on(mapper),
         })
@@ -273,11 +296,13 @@ impl GameBoyCartridge {
             } else {
                 0
             }),
+            // Values from 0x10 select neither RAM nor an RTC register, as in
+            // Mupen64Plus's `gb_cart.c`. Pan Docs lists 00–07 and 08–0C.
             GameBoyMapper::Mbc3 => {
                 (registers.secondary < MBC3_RTC_SELECT).then_some(usize::from(registers.secondary))
             }
-            // Rumble cartridges wire bit 3 to the motor instead; RAM sizes
-            // never reach that bit, so masking drops it either way.
+            // Pan Docs: a rumble cartridge wires bit 3 to the motor instead.
+            GameBoyMapper::Mbc5 if self.rumble => Some(usize::from(registers.secondary & 7)),
             GameBoyMapper::Mbc5 => Some(usize::from(registers.secondary)),
         }
     }
@@ -328,7 +353,7 @@ impl GameBoyCartridge {
                 };
                 if self.mapper == GameBoyMapper::Mbc2 {
                     // Pan Docs leaves the upper four bits undefined.
-                    OPEN_BUS & 0xf0 | self.ram[offset & (MBC2_RAM_CELLS - 1)]
+                    OPEN_BUS & 0xf0 | self.ram[offset]
                 } else {
                     self.ram[offset]
                 }
@@ -380,7 +405,7 @@ impl GameBoyCartridge {
             (GameBoyMapper::Mbc1, 2) => registers.secondary = value & 3,
             (GameBoyMapper::Mbc1, _) => registers.advanced = value & 1 != 0,
             (GameBoyMapper::Mbc3, 1) => registers.rom_bank = u16::from(value & 0x7f),
-            (GameBoyMapper::Mbc3, 2) => registers.secondary = value & 0x0f,
+            (GameBoyMapper::Mbc3, 2) => registers.secondary = value,
             // Latching the clock has no effect without the timer.
             (GameBoyMapper::Mbc3, _) => {}
             (GameBoyMapper::Mbc5, 1) => {
@@ -406,6 +431,7 @@ impl GameBoyCartridge {
             GameBoyMapper::Mbc5 => 5,
         });
         output.push(u8::from(self.battery));
+        output.push(u8::from(self.rumble));
         let registers = self.registers;
         output.push(u8::from(registers.ram_enabled));
         output.extend(registers.rom_bank.to_be_bytes());
@@ -541,10 +567,13 @@ mod tests {
         cartridge.write(0x4000, 3);
         cartridge.write(0xbfff, 0x77);
         assert_eq!(cartridge.save().unwrap()[0x7fff], 0x77);
-        // RTC select without the timer reads open bus and keeps RAM intact.
-        cartridge.write(0x4000, 0x08);
-        cartridge.write(0xbfff, 0x11);
-        assert_eq!(cartridge.read(0xbfff), 0xff);
+        // RTC select without the timer, or a value from 0x10, reads open
+        // bus and keeps RAM intact.
+        for select in [0x08, 0x13] {
+            cartridge.write(0x4000, select);
+            cartridge.write(0xbfff, 0x11);
+            assert_eq!(cartridge.read(0xbfff), 0xff);
+        }
         assert_eq!(cartridge.save().unwrap()[0x7fff], 0x77);
     }
 
@@ -561,6 +590,16 @@ mod tests {
         cartridge.write(0x4000, 0x0f);
         cartridge.write(0xa000, 0x99);
         assert_eq!(cartridge.save().unwrap()[0xf * 0x2000], 0x99);
+    }
+
+    #[test]
+    fn mbc5_rumble_cartridges_drop_ram_bank_bit_3() {
+        let mut cartridge = GameBoyCartridge::new(rom(0x1e, 1, 4), None).unwrap();
+        cartridge.write(0x0000, 0x0a);
+        cartridge.write(0x4000, 0x0b); // motor on, RAM bank 3
+        cartridge.write(0xa000, 0x42);
+        assert_eq!(cartridge.save().unwrap()[3 * 0x2000], 0x42);
+        assert_eq!(cartridge.save().unwrap()[0xb * 0x2000], 0);
     }
 
     #[test]
