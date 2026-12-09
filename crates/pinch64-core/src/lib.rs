@@ -36,7 +36,7 @@ mod sp_memory;
 mod tlb;
 mod vi;
 
-pub use boot::Ipl3BootError;
+pub use boot::{CartridgeCic, Ipl3BootError};
 pub use cartridge::{
     CARTRIDGE_ROM_MAX_BYTES, CartridgeHeader, CartridgeImage, CartridgeImageError,
 };
