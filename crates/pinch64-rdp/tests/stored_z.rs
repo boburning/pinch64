@@ -29,14 +29,14 @@
 //!
 //! The fixtures read the hidden bits through [`pinch64_rdp::Rdp::hidden_rdram`],
 //! one byte per halfword. DeltaZ is a positive power of two, which libdragon
-//! `39d0d6096130836a65710da6730290701d060272` `rdpq_set_prim_depth_raw`
-//! accepts (`include/rdpq.h` lines 509–510 allow a signed power of two or
-//! zero): angrylion-rdp-plus ORs the positions of all set bits, so it and the
-//! manual's "priority encoding" can disagree for other values (6 gives 3
-//! rather than 2), and paraLLEl-RDP's `dz_compress` in `rdp_renderer.cpp`
-//! does the same as angrylion; no fixture asserts that. Z from triangles, partially covered pixels, DeltaZ
-//! of zero, other than a power of two or with bit 15 set, and Z compare against
-//! stored values are not covered here.
+//! `39d0d6096130836a65710da6730290701d060272` `rdpq_set_prim_depth_raw` accepts
+//! (`include/rdpq.h` lines 509–510 allow a signed power of two or zero):
+//! angrylion-rdp-plus ORs the positions of all set bits, so it and the manual's
+//! "priority encoding" can disagree for other values (6 gives 3 rather than 2),
+//! and paraLLEl-RDP's `dz_compress` in `rdp_renderer.cpp` does the same as
+//! angrylion; no fixture asserts that. Z from triangles, partially covered
+//! pixels, DeltaZ of zero, other than a power of two or with bit 15 set, and Z
+//! compare against stored values are not covered here.
 
 mod common;
 
@@ -77,9 +77,13 @@ fn encode_dz(dz: u16) -> u16 {
 /// Eight primitive-depth rectangles, one 15.3 Z in each exponent's range and
 /// power-of-two DeltaZ values whose encodings (0, 1, 2, 3, 4, 8, 11 and 14)
 /// use all four values of both halves, write Z
-/// without comparing; every pixel of each rectangle (its lower-right edge
-/// exclusive) must hold the encoded Z and DeltaZ, and the pixels just
-/// outside it keep the cleared value and their hidden bits.
+/// without comparing; every pixel of each rectangle must hold the encoded Z
+/// and DeltaZ, and the pixels just outside it keep the cleared value and
+/// their hidden bits. The lower-right corner is exclusive, as libdragon
+/// `include/rdpq_rect.h` line 206 defines Fill Rectangle's API ("exclusive
+/// bottom-right bounds"); that the upper-left edge pixels are fully covered
+/// and written is what angrylion-rdp-plus and paraLLEl-RDP do, not a
+/// documented hardware rule.
 #[test]
 fn primitive_depth_stores_floating_point_z_and_delta_z() {
     const CASES: [(u16, u16); 8] = [

@@ -4,11 +4,16 @@
 //! paraLLEl-RDP on a real Vulkan device.
 //!
 //! Sources:
-//! - Nintendo 64 Programming Manual, 15.7.9, Table 15-1
+//! - Nintendo 64 Programming Manual, 15.7.9, the untitled RenderMode
+//!   arguments table
 //!   (<https://ultra64.ca/files/documentation/online-manuals/man-v5-1/pro-man/pro15/15-07.htm>):
-//!   `CVG_DST` is "clamp if blend_en, new if !blend_en", "always wrap", "zap
-//!   (force to full cvg)" or "save (do not overwrite memory cvg)"; `IM_RD`
-//!   enables the "color/cvg read/modify/write memory access".
+//!   `CVG_DST` is "clamp if blend_en, new if blend_en" (sic: angrylion below
+//!   writes the new coverage when blending is off, and the fixtures follow
+//!   it), "always wrap", "zap (force to full cvg)" or "save (do not
+//!   overwrite memory cvg)"; `IM_RD` enables the "color/cvg
+//!   read/modify/write memory access"; `FORCE_BL` is "force blend enable"
+//!   and `AA_EN` "if no FORCE_BL set, allow blend enable", so with neither
+//!   set, as here, blending is off.
 //! - libdragon `39d0d6096130836a65710da6730290701d060272` (Unlicense),
 //!   `include/rdpq_macros.h` lines 655 and 658–661: image read is Set Other
 //!   Modes bit 6 and the coverage destination bits 9:8 (0 clamp, 1 wrap, 2 zap,
@@ -29,8 +34,10 @@
 //! which are fully covered; how many samples an edge pixel covers is not
 //! documented. Coverage is the only difference between the cases: every
 //! rectangle draws the primitive color with the blender passing it through
-//! unblended. Wrap and save agree at full coverage (8 plus the memory
-//! coverage, modulo 8, is the memory coverage); partial coverage, coverage
+//! unblended. At full coverage clamp and zap both store 7, and wrap and save
+//! both store the memory coverage (8 plus it, modulo 8), so those pairs are
+//! not told apart; clamp with blending would also store 7, so the blending-off
+//! premise is not checked either. Partial coverage, coverage
 //! times alpha, alpha from coverage, color on coverage overflow, blended
 //! clamping and 32-bit color images are not covered.
 
@@ -47,21 +54,37 @@ const CLAMP: u32 = 0;
 const WRAP: u32 = 1;
 const ZAP: u32 = 2;
 const SAVE: u32 = 3;
-/// Memory coverage 2: pixel bit 0 clear, hidden bits 2.
-const MEMORY_COVERAGE: u16 = 2;
+/// Memory coverage under the left rectangles: 2, pixel bit 0 clear and
+/// hidden bits 2.
+const LEFT_COVERAGE: u16 = 2;
+/// Memory coverage from `SPLIT` on: 5, pixel bit 0 set and hidden bits 1,
+/// so bit 0 does not follow the hidden bits.
+const RIGHT_COVERAGE: u16 = 5;
+const SPLIT: u32 = 31;
 const BACKGROUND: u16 = rgb5(4, 8, 12);
 const PRIMITIVE: u16 = rgb5(31, 16, 2);
 
-/// Fills the color image with `BACKGROUND` holding `MEMORY_COVERAGE`.
+/// The memory coverage the background holds at column `x`.
+fn memory_coverage(x: u32) -> u16 {
+    if x < SPLIT {
+        LEFT_COVERAGE
+    } else {
+        RIGHT_COVERAGE
+    }
+}
+
+/// Fills the color image with `BACKGROUND` holding `memory_coverage`.
 fn fill_background(rdp: &mut Rdp) {
-    let pixel = BACKGROUND | MEMORY_COVERAGE >> 2;
-    let bytes: Vec<u8> = std::iter::repeat_n(pixel.to_be_bytes(), (WIDTH * HEIGHT) as usize)
-        .flatten()
-        .collect();
-    rdp.rdram().unwrap().write(FB as usize, &bytes).unwrap();
+    let mut bytes = Vec::new();
     let mut hidden = rdp.hidden_rdram().unwrap();
-    let first = (FB / 2) as usize;
-    hidden[first..first + (WIDTH * HEIGHT) as usize].fill((MEMORY_COVERAGE & 3) as u8);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let coverage = memory_coverage(x);
+            bytes.extend((BACKGROUND | coverage >> 2).to_be_bytes());
+            hidden[((FB + (y * WIDTH + x) * 2) / 2) as usize] = (coverage & 3) as u8;
+        }
+    }
+    rdp.rdram().unwrap().write(FB as usize, &bytes).unwrap();
     rdp.set_hidden_rdram(&hidden).unwrap();
 }
 
@@ -72,22 +95,28 @@ fn pixel(rdp: &mut Rdp, hidden: &[u8], x: u32, y: u32) -> (u16, u16) {
     (value & !1, (value & 1) << 2 | u16::from(low))
 }
 
-/// Five rectangles differ only in coverage destination and image read; each
-/// fully covered pixel must hold the primitive color and the coverage that
-/// mode computes from 8 covered samples and the memory coverage (2 with image
-/// read, 7 without), and pixels two outside keep the background and its
-/// coverage.
+/// Six rectangles differ only in coverage destination, image read and the
+/// memory coverage beneath them; each fully covered pixel must hold the
+/// primitive color and the coverage that mode computes from 8 covered samples
+/// and the memory coverage (2 or 5 with image read, 7 without), and the
+/// pixels just outside each rectangle keep the background and its coverage.
+/// Fill Rectangle's lower-right corner is exclusive, as libdragon
+/// `39d0d6096130836a65710da6730290701d060272` `include/rdpq_rect.h` line 206
+/// defines its API ("exclusive bottom-right bounds"); that is libdragon's
+/// rule, not a hardware document, and pixels on the rectangle's own edges are
+/// not asserted.
 #[test]
 fn coverage_destination_modes_store_full_coverage() {
     // (modes, expected coverage)
     let cases = [
         (CLAMP << 8 | IMAGE_READ, 7),
-        (WRAP << 8 | IMAGE_READ, MEMORY_COVERAGE),
-        (ZAP << 8 | IMAGE_READ, 7),
-        (SAVE << 8 | IMAGE_READ, MEMORY_COVERAGE),
+        (WRAP << 8 | IMAGE_READ, LEFT_COVERAGE),
         (WRAP << 8, 7),
+        (ZAP << 8 | IMAGE_READ, 7),
+        (SAVE << 8 | IMAGE_READ, RIGHT_COVERAGE),
+        (WRAP << 8 | IMAGE_READ, RIGHT_COVERAGE),
     ];
-    let x = |i: usize| 2 + 12 * i as u32;
+    let x = |i: usize| 2 + 10 * i as u32;
     const Y: u32 = 4;
 
     let mut rdp = renderer();
@@ -122,13 +151,13 @@ fn coverage_destination_modes_store_full_coverage() {
             }
         }
         for (px, py) in [
-            (x - 2, Y + 4),
-            (x + 10, Y + 4),
-            (x + 4, Y - 2),
-            (x + 4, Y + 10),
+            (x - 1, Y + 4),
+            (x + 8, Y + 4),
+            (x + 4, Y - 1),
+            (x + 4, Y + 8),
         ] {
             let actual = pixel(&mut rdp, &hidden, px, py);
-            if actual != (BACKGROUND, MEMORY_COVERAGE) {
+            if actual != (BACKGROUND, memory_coverage(px)) {
                 mismatches.push(format!("outside ({px}, {py}): {actual:x?}"));
             }
         }
