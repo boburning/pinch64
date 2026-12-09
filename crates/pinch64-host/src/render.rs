@@ -7,9 +7,16 @@
 //! returns every changed byte before the guest continues. At each field start it
 //! receives RDRAM and the VI registers and produces paraLLEl-RDP's scanout.
 //! Hidden RDRAM travels with it: the renderer receives the machine's ninth bits
-//! with RDRAM and returns every changed value. Both directions copy all of
-//! RDRAM: slow but simple to verify. TMEM and pipeline state stay inside the
-//! renderer and are not part of machine snapshots yet.
+//! with RDRAM and returns every changed value.
+//!
+//! Neither direction copies all of RDRAM each time. The renderer keeps a mirror
+//! of what its RDRAM and hidden RDRAM hold and sends only what differs from the
+//! machine. After a submission it reads back only the images its commands can
+//! write ([`WriteTargets`]), and debug builds check that nothing else changed.
+//! TMEM and pipeline state stay inside the renderer and are not part of machine
+//! snapshots yet.
+
+use std::ops::Range;
 
 use pinch64_core::{Machine, RdpCompletionError, RdpHiddenWrite, RdpWrite};
 use pinch64_rdp::{
@@ -67,9 +74,20 @@ impl std::error::Error for RenderError {}
 /// A paraLLEl-RDP renderer serving one cartridge session.
 pub struct Renderer {
     rdp: Rdp,
-    before: Vec<u8>,
-    after: Vec<u8>,
+    /// What the renderer's RDRAM holds, in guest byte order, while `synced`.
+    rdram: Vec<u8>,
+    /// What the renderer's hidden RDRAM holds, unmasked, while `synced`.
     hidden: Vec<u8>,
+    /// The machine's RDRAM at the latest sync, then the readback.
+    scratch: Vec<u8>,
+    /// The machine's hidden RDRAM at the latest sync, then the raw readback.
+    hidden_scratch: Vec<u8>,
+    /// The readback with only the two ninth bits of each halfword.
+    hidden_masked: Vec<u8>,
+    /// Whether `rdram` and `hidden` match the renderer. Cleared by a reset and
+    /// while an exchange that can fail midway is in progress.
+    synced: bool,
+    targets: WriteTargets,
     frame: Option<Scanout>,
 }
 
@@ -87,21 +105,27 @@ impl Renderer {
     fn with_rdram_bytes(bytes: usize) -> Result<Self, RdpError> {
         Ok(Self {
             rdp: Rdp::new(bytes)?,
-            before: vec![0; bytes],
-            after: vec![0; bytes],
+            rdram: vec![0; bytes],
             hidden: vec![0; bytes / 2],
+            scratch: vec![0; bytes],
+            hidden_scratch: vec![0; bytes / 2],
+            hidden_masked: vec![0; bytes / 2],
+            synced: false,
+            targets: WriteTargets::default(),
             frame: None,
         })
     }
 
     pub(crate) fn rdram_bytes(&self) -> usize {
-        self.before.len()
+        self.rdram.len()
     }
 
     /// Replace the RDP state with a fresh instance and forget the frame, for a
     /// cold boot of the machine it serves.
     pub(crate) fn reset(&mut self) -> Result<(), RenderError> {
         self.frame = None;
+        self.synced = false;
+        self.targets = WriteTargets::default();
         self.rdp = Rdp::new(self.rdram_bytes()).map_err(RenderError::Renderer)?;
         Ok(())
     }
@@ -114,21 +138,50 @@ impl Renderer {
         self.frame.as_ref()
     }
 
-    fn load_rdram(&mut self, machine: &Machine) -> Result<(), RenderError> {
-        if !machine.read_rdram_for_rdp(0, &mut self.before) {
+    /// Make the renderer's RDRAM and hidden RDRAM equal to the machine's,
+    /// sending only what changed since the renderer last matched it.
+    fn sync(&mut self, machine: &Machine) -> Result<(), RenderError> {
+        if !machine.read_rdram_for_rdp(0, &mut self.scratch)
+            || !machine.read_hidden_rdram_for_rdp(0, &mut self.hidden_scratch)
+        {
             return Err(RenderError::UnmappedRdram);
         }
-        self.rdp
-            .rdram()
-            .map_err(RenderError::Renderer)?
-            .write(0, &self.before)
-            .expect("renderer RDRAM has the machine's size");
-        if !machine.read_hidden_rdram_for_rdp(0, &mut self.hidden) {
-            return Err(RenderError::UnmappedRdram);
+        if !std::mem::take(&mut self.synced) {
+            // The renderer's contents are unknown: send everything.
+            self.rdp
+                .rdram()
+                .map_err(RenderError::Renderer)?
+                .write(0, &self.scratch)
+                .expect("renderer RDRAM has the machine's size");
+            self.rdram.copy_from_slice(&self.scratch);
+            self.rdp
+                .set_hidden_rdram(&self.hidden_scratch)
+                .map_err(RenderError::Renderer)?;
+            self.hidden.copy_from_slice(&self.hidden_scratch);
+            self.synced = true;
+            return Ok(());
         }
-        self.rdp
-            .set_hidden_rdram(&self.hidden)
-            .map_err(RenderError::Renderer)?;
+        if let Some(span) = changed_span(&self.rdram, &self.scratch) {
+            let mut access = self.rdp.rdram().map_err(RenderError::Renderer)?;
+            for run in changed_runs(&self.rdram[span.clone()], &self.scratch[span.clone()]) {
+                access
+                    .write(
+                        span.start + run.start,
+                        &self.scratch[span.start + run.start..span.start + run.end],
+                    )
+                    .expect("renderer RDRAM has the machine's size");
+            }
+            drop(access);
+            self.rdram[span.clone()].copy_from_slice(&self.scratch[span]);
+        }
+        let hidden_span = changed_span(&self.hidden, &self.hidden_scratch);
+        if let Some(span) = hidden_span {
+            self.rdp
+                .write_hidden_rdram(span.start, &self.hidden_scratch[span.clone()])
+                .map_err(RenderError::Renderer)?;
+            self.hidden[span.clone()].copy_from_slice(&self.hidden_scratch[span]);
+        }
+        self.synced = true;
         Ok(())
     }
 
@@ -140,41 +193,100 @@ impl Renderer {
         if capture.incomplete {
             return Err(RenderError::IncompleteCapture);
         }
-        self.load_rdram(machine)?;
+        self.sync(machine)?;
         for command in &capture.commands {
+            self.targets.observe(command);
             self.rdp.command(command).map_err(RenderError::Command)?;
         }
+        let targets = self.targets.take(self.rdram.len());
+        // From here until the mirrors take the readback, they may not match.
+        self.synced = false;
+        {
+            let access = self.rdp.rdram().map_err(RenderError::Renderer)?;
+            for range in &targets {
+                access
+                    .read(range.start, &mut self.scratch[range.clone()])
+                    .expect("targets lie within RDRAM");
+            }
+        }
+        for range in &targets {
+            let values = hidden_range(range);
+            self.rdp
+                .read_hidden_rdram(values.start, &mut self.hidden_scratch[values.clone()])
+                .map_err(RenderError::Renderer)?;
+            // A halfword has two ninth bits, so only those are returned.
+            // paraLLEl-RDP's I4 color store writes a whole byte value into the
+            // hidden buffer, which stays in the renderer and its mirror.
+            for (masked, &raw) in self.hidden_masked[values.clone()]
+                .iter_mut()
+                .zip(&self.hidden_scratch[values])
+            {
+                *masked = raw & 0b11;
+            }
+        }
+        #[cfg(debug_assertions)]
+        self.check_targets(&targets)?;
+        let mut writes = Vec::new();
+        let mut hidden_writes = Vec::new();
+        for range in &targets {
+            let start = range.start;
+            writes.extend(
+                changed_runs(&self.rdram[range.clone()], &self.scratch[range.clone()]).map(|run| {
+                    RdpWrite {
+                        address: (start + run.start) as u32,
+                        bytes: &self.scratch[start + run.start..start + run.end],
+                    }
+                }),
+            );
+            let values = hidden_range(range);
+            let first = values.start;
+            hidden_writes.extend(
+                changed_runs(&self.hidden[values.clone()], &self.hidden_masked[values]).map(
+                    |run| RdpHiddenWrite {
+                        address: 2 * (first + run.start) as u32,
+                        values: &self.hidden_masked[first + run.start..first + run.end],
+                    },
+                ),
+            );
+        }
+        machine
+            .complete_rdp_with_hidden(&writes, &hidden_writes)
+            .map_err(RenderError::Completion)?;
+        for range in &targets {
+            self.rdram[range.clone()].copy_from_slice(&self.scratch[range.clone()]);
+            let values = hidden_range(range);
+            self.hidden[values.clone()].copy_from_slice(&self.hidden_scratch[values]);
+        }
+        self.synced = true;
+        Ok(())
+    }
+
+    /// Debug builds confirm that the renderer changed nothing outside the
+    /// submission's write targets, which the readback alone relies on.
+    #[cfg(debug_assertions)]
+    fn check_targets(&mut self, targets: &[Range<usize>]) -> Result<(), RenderError> {
+        let mut rdram = vec![0; self.rdram.len()];
         self.rdp
             .rdram()
             .map_err(RenderError::Renderer)?
-            .read(0, &mut self.after)
+            .read(0, &mut rdram)
             .expect("renderer RDRAM has the machine's size");
         let mut hidden = self.rdp.hidden_rdram().map_err(RenderError::Renderer)?;
-        // A halfword has two ninth bits, so only those are returned. paraLLEl-RDP's
-        // I4 color store writes a whole byte value into the hidden buffer.
-        for value in &mut hidden {
-            *value &= 0b11;
+        for range in targets {
+            rdram[range.clone()].copy_from_slice(&self.rdram[range.clone()]);
+            let values = hidden_range(range);
+            hidden[values.clone()].copy_from_slice(&self.hidden[values]);
         }
-        let writes = changed_runs(&self.before, &self.after)
-            .map(|range| RdpWrite {
-                address: range.start as u32,
-                bytes: &self.after[range],
-            })
-            .collect::<Vec<_>>();
-        let hidden_writes = changed_runs(&self.hidden, &hidden)
-            .map(|range| RdpHiddenWrite {
-                address: 2 * range.start as u32,
-                values: &hidden[range],
-            })
-            .collect::<Vec<_>>();
-        machine
-            .complete_rdp_with_hidden(&writes, &hidden_writes)
-            .map_err(RenderError::Completion)
+        assert!(
+            rdram == self.rdram && hidden == self.hidden,
+            "the renderer wrote RDRAM outside the submission's write targets {targets:x?}"
+        );
+        Ok(())
     }
 
     /// Scan out the field that just started.
     pub(crate) fn scan_out(&mut self, machine: &Machine) -> Result<(), RenderError> {
-        self.load_rdram(machine)?;
+        self.sync(machine)?;
         let registers = machine
             .video_registers()
             .expect("a cartridge machine has a VI");
@@ -188,20 +300,254 @@ impl Renderer {
     }
 }
 
+/// The hidden RDRAM values (one per halfword) that cover the bytes of `range`.
+fn hidden_range(range: &Range<usize>) -> Range<usize> {
+    range.start / 2..range.end.div_ceil(2)
+}
+
+/// The RDRAM that RDP commands can write, tracked from the command stream.
+///
+/// paraLLEl-RDP writes RDRAM only when it ends a render pass. It writes back
+/// the bound color image and the depth image from their start addresses,
+/// `width` pixels per line for a deduced number of lines that never passes the
+/// scissor's lower bound (`Renderer::update_deduced_height`,
+/// `get_byte_size_for_bound_color_framebuffer` and
+/// `get_byte_size_for_bound_depth_framebuffer` in `rdp_renderer.cpp`), with
+/// addresses wrapping at the RDRAM size. Hidden RDRAM is written for the same
+/// halfwords. Only drawing commands start a render pass.
+#[derive(Default)]
+struct WriteTargets {
+    /// Color image address, width in pixels and bytes per pixel.
+    color: Option<(usize, usize, usize)>,
+    /// Depth image address. Upstream starts it at 0.
+    depth: usize,
+    /// The scissor's lower bound, in quarter lines. Upstream starts it at 0.
+    scissor_yhi: usize,
+    pending: Vec<Range<usize>>,
+}
+
+impl WriteTargets {
+    fn observe(&mut self, words: &[u32]) {
+        let opcode = (words[0] >> 24) & 0x3f;
+        match opcode {
+            // Set Color Image: size 0 (4-bit) and 1 store a byte per pixel in
+            // upstream; 2 is 16-bit and 3 is 32-bit.
+            0x3f => {
+                let bytes_per_pixel = [1, 1, 2, 4][(words[0] >> 19 & 3) as usize];
+                let width = (words[0] & 1023) as usize + 1;
+                self.color = Some(((words[1] & 0xff_ffff) as usize, width, bytes_per_pixel));
+            }
+            0x3e => self.depth = (words[1] & 0xff_ffff) as usize,
+            0x2d => self.scissor_yhi = (words[1] & 0xfff) as usize,
+            // Triangles, texture rectangles and fill rectangles.
+            0x08..=0x0f | 0x24 | 0x25 | 0x36 => {
+                if let Some((address, width, bytes_per_pixel)) = self.color {
+                    // One more line than the scissor's last partial line.
+                    let lines = (self.scissor_yhi >> 2) + 1;
+                    let pixels = width * lines;
+                    self.pending
+                        .push(address..address + pixels * bytes_per_pixel);
+                    self.pending.push(self.depth..self.depth + pixels * 2);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The submission's targets, wrapped to `rdram` bytes, sorted and merged.
+    fn take(&mut self, rdram: usize) -> Vec<Range<usize>> {
+        let mut ranges = Vec::new();
+        for range in self.pending.drain(..) {
+            if range.len() >= rdram {
+                return std::iter::once(0..rdram).collect();
+            }
+            let start = range.start % rdram;
+            let end = start + range.len();
+            if end > rdram {
+                ranges.push(start..rdram);
+                ranges.push(0..end - rdram);
+            } else {
+                ranges.push(start..end);
+            }
+        }
+        ranges.sort_by_key(|range| range.start);
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            match merged.last_mut() {
+                // Disjoint byte ranges never share a hidden value: a value
+                // covers a halfword, and the gap is at least one byte.
+                Some(last) if range.start <= last.end => {
+                    last.end = last.end.max(range.end);
+                }
+                _ => merged.push(range),
+            }
+        }
+        merged
+    }
+}
+
+/// The smallest range holding every difference between `before` and `after`.
+fn changed_span(before: &[u8], after: &[u8]) -> Option<Range<usize>> {
+    let start = first_difference(before, after)?;
+    let end = after.len()
+        - before
+            .iter()
+            .rev()
+            .zip(after.iter().rev())
+            .position(|(a, b)| a != b)
+            .expect("a difference exists");
+    Some(start..end)
+}
+
+/// The index of the first difference, comparing whole blocks first.
+fn first_difference(before: &[u8], after: &[u8]) -> Option<usize> {
+    const BLOCK: usize = 64;
+    let mut index = 0;
+    for (a, b) in before.chunks(BLOCK).zip(after.chunks(BLOCK)) {
+        if a != b {
+            return Some(
+                index
+                    + a.iter()
+                        .zip(b)
+                        .position(|(a, b)| a != b)
+                        .expect("blocks differ"),
+            );
+        }
+        index += a.len();
+    }
+    None
+}
+
 /// The index ranges where `after` differs from `before`, in order.
-fn changed_runs<'a>(
-    before: &'a [u8],
-    after: &'a [u8],
-) -> impl Iterator<Item = std::ops::Range<usize>> + 'a {
+fn changed_runs<'a>(before: &'a [u8], after: &'a [u8]) -> impl Iterator<Item = Range<usize>> + 'a {
     let mut index = 0;
     std::iter::from_fn(move || {
-        while index < after.len() && before[index] == after[index] {
-            index += 1;
-        }
-        let start = index;
+        let start = index + first_difference(&before[index..], &after[index..])?;
+        index = start;
         while index < after.len() && before[index] != after[index] {
             index += 1;
         }
-        (start < index).then_some(start..index)
+        Some(start..index)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RDRAM: usize = RDRAM_BASE_BYTES;
+
+    fn targets(commands: &[&[u32]]) -> Vec<Range<usize>> {
+        let mut targets = WriteTargets::default();
+        for command in commands {
+            targets.observe(command);
+        }
+        targets.take(RDRAM)
+    }
+
+    // Command words follow N64brew "Reality Display Processor/Commands" rev. 5947.
+    const COLOR_16: [u32; 2] = [0x3f10_013f, 0x0010_0000]; // RGBA16, width 320
+    const SCISSOR_240: [u32; 2] = [0x2d00_0000, 0x0050_03c0]; // lower bound 240.0
+    const DEPTH: [u32; 2] = [0x3e00_0000, 0x0020_0000];
+    const FILL: [u32; 2] = [0x3600_0000, 0];
+    const SYNC_FULL: [u32; 2] = [0x2900_0000, 0];
+
+    #[test]
+    fn only_drawing_commands_have_targets() {
+        assert_eq!(targets(&[&COLOR_16, &SCISSOR_240, &DEPTH, &SYNC_FULL]), []);
+    }
+
+    #[test]
+    fn a_draw_targets_the_color_and_depth_images_down_to_the_scissor() {
+        // 241 lines: one past the scissor's last partial line.
+        let pixels = 320 * 241;
+        assert_eq!(
+            targets(&[&COLOR_16, &SCISSOR_240, &DEPTH, &FILL]),
+            [
+                0x10_0000..0x10_0000 + 2 * pixels,
+                0x20_0000..0x20_0000 + 2 * pixels
+            ]
+        );
+        // Upstream's depth image starts at address 0.
+        assert_eq!(
+            targets(&[&COLOR_16, &SCISSOR_240, &FILL]),
+            [0..2 * pixels, 0x10_0000..0x10_0000 + 2 * pixels]
+        );
+    }
+
+    #[test]
+    fn color_sizes_set_the_bytes_per_pixel() {
+        for (size, bytes) in [(0, 1), (1, 1), (2, 2), (3, 4)] {
+            let color = [0x3f00_0000 | size << 19 | 99, 0x0030_0000];
+            let all = targets(&[&color, &[0x2d00_0000, 4], &DEPTH, &FILL]);
+            // Two lines of 100 pixels.
+            assert_eq!(all[1], 0x30_0000..0x30_0000 + 200 * bytes, "size {size}");
+        }
+    }
+
+    #[test]
+    fn state_persists_across_submissions() {
+        let mut tracker = WriteTargets::default();
+        for command in [&COLOR_16[..], &SCISSOR_240, &DEPTH] {
+            tracker.observe(command);
+        }
+        assert_eq!(tracker.take(RDRAM), []);
+        // A texture rectangle and a triangle in the next submission.
+        tracker.observe(&[0x2400_0000, 0, 0, 0]);
+        tracker.observe(&[0x0800_0000; 8]);
+        assert_eq!(tracker.take(RDRAM).len(), 2);
+        assert_eq!(tracker.take(RDRAM), []);
+    }
+
+    #[test]
+    fn targets_wrap_at_the_rdram_size_and_merge() {
+        // The address field holds 24 bits; upstream masks with the RDRAM size.
+        let color = [0x3f10_013f, 0x007f_fff0];
+        let pixels = 320 * 241;
+        let depth_at_color = [0x3e00_0000, 0x003f_fff0];
+        assert_eq!(
+            targets(&[&color, &SCISSOR_240, &depth_at_color, &FILL]),
+            [0..2 * pixels - 0x10, 0x3f_fff0..RDRAM]
+        );
+        // Adjacent and overlapping ranges merge; others stay apart.
+        let one_line = [0x2d00_0000, 0];
+        let i8_at = |address: u32| [0x3f08_0000, address];
+        assert_eq!(
+            targets(&[
+                &one_line,
+                &i8_at(0x10_0001),
+                &FILL,
+                &i8_at(0x10_0002),
+                &FILL,
+                &i8_at(0x10_0004),
+                &FILL,
+            ]),
+            [0..2, 0x10_0001..0x10_0003, 0x10_0004..0x10_0005]
+        );
+    }
+
+    #[test]
+    fn a_target_as_large_as_rdram_is_all_of_it() {
+        let wide = [0x3f18_03ff, 0x0010_0000]; // 32-bit, width 1024
+        let scissor = [0x2d00_0000, 0x0000_0fff];
+        let all = targets(&[&wide, &scissor, &FILL]);
+        assert_eq!(all.as_slice(), std::slice::from_ref(&(0..RDRAM)));
+    }
+
+    #[test]
+    fn changed_runs_cross_block_boundaries() {
+        let before = vec![0u8; 300];
+        let mut after = before.clone();
+        for index in [0, 63, 64, 65, 200, 299] {
+            after[index] = 1;
+        }
+        let runs: Vec<_> = changed_runs(&before, &after).collect();
+        assert_eq!(runs, [0..1, 63..66, 200..201, 299..300]);
+        assert_eq!(changed_span(&before, &after), Some(0..300));
+        assert_eq!(changed_span(&before, &before), None);
+        assert_eq!(changed_runs(&before, &before).count(), 0);
+        after.fill(0);
+        after[130] = 7;
+        assert_eq!(changed_span(&before, &after), Some(130..131));
+    }
 }

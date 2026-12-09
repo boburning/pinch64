@@ -552,9 +552,11 @@ standalone subset Pinch64 compiles.
   registers, raises the MI DP interrupt at SYNC_FULL (#269), and holds the
   guest until a host completes the RDRAM writes of a submission that accesses
   RDRAM ([proposal](https://github.com/boburning/pinch64/issues/30#issuecomment-7522159511)).
-  The `pinch64-host` session renderer and the fixtures act as that host. Each
-  completion mirrors all of RDRAM, which is a simple, unmeasured choice, not a
-  final session design. Hidden RDRAM is machine state: hosts load it
+  The `pinch64-host` session renderer and the fixtures act as that host. The
+  fixtures mirror all of RDRAM at each completion. The session renderer keeps
+  a copy of what its RDRAM holds and sends only what changed. It reads back
+  only the color and depth images that the submission's drawing commands can
+  write, as upstream bounds them (#428). Hidden RDRAM is machine state: hosts load it
   into the renderer with RDRAM (`Rdp::set_hidden_rdram`) and return its changes
   with `Machine::complete_rdp_with_hidden`, so coverage survives across
   submissions, renderers and restores. CPU, cache and DMA writes update it as

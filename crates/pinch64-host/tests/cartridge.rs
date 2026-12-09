@@ -838,6 +838,73 @@ mod rendered {
     }
 
     #[test]
+    fn each_submission_reads_what_the_cpu_wrote_since_the_last() {
+        // The renderer keeps its own copy of RDRAM between submissions and is
+        // sent only what changed. Two COPY-mode texture rectangles copy the same
+        // texel, which the CPU changes between the submissions. Command fields
+        // follow N64brew "Reality Display Processor/Commands" rev. 5947, as in
+        // pinch64-rdp's texture.rs.
+        const TEX: u32 = 0x0020_0000;
+        const LIST_2: u32 = RDP_LIST + 0x60;
+        let copy_texel_to_line = |line: u32| {
+            vec![
+                0x3d10_0001, // SET_TEXTURE_IMAGE RGBA 16-bit, width 2
+                TEX,
+                0x3510_0200, // SET_TILE RGBA 16-bit, line 1, TMEM 0, tile 0
+                0,
+                0x3400_0000, // LOAD_TILE tile 0, (0, 0) to (1, 0)
+                0x0000_4000,
+                0x2600_0000, // SYNC_LOAD
+                0,
+                0x2400_0000 | (line * 4 + 4), // TEXTURE_RECTANGLE to (0, line + 1)
+                line * 4,                     // tile 0 from (0, line)
+                0,                            // s = t = 0
+                0x1000_0400,                  // dsdx 4.0 (COPY), dtdy 1.0
+                0x2900_0000,                  // SYNC_FULL
+                0,
+            ]
+        };
+        let mut first = vec![
+            0x3f10_027f, // SET_COLOR_IMAGE RGBA 16-bit, width 640
+            FB,
+            0x2d00_0000, // SET_SCISSOR (0, 0) to (639.0, 240.0)
+            0x009f_c3c0,
+            0x2f20_0000, // SET_OTHER_MODES, COPY cycle
+            0,
+        ];
+        first.extend(copy_texel_to_line(0));
+        let second = copy_texel_to_line(10);
+        let submit = |code: &mut Vec<u32>, list: u32, words: usize| {
+            code.push(0x3c08_a410); // lui t0, DPC
+            code.extend(store(0x00, list));
+            code.extend(store(0x04, list + 4 * words as u32));
+        };
+        let mut guest = Guest::default().video();
+        guest.code.push(0x3c08_a020); // lui t0, uncached TEX
+        guest.code.extend(store(0, 0xf801_f801));
+        submit(&mut guest.code, RDP_LIST, first.len());
+        guest.code.push(0x3c08_a020);
+        guest.code.extend(store(0, 0x07c1_07c1));
+        submit(&mut guest.code, LIST_2, second.len());
+        guest.data.push((RDP_LIST, first));
+        guest.data.push((LIST_2, second));
+        let mut session = guest.idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let pixel = |line: u32| {
+            session
+                .machine()
+                .observe_bytes(PhysicalAddress(FB + 2 * 640 * line), 2)
+                .map(<[u8]>::to_vec)
+        };
+        assert_eq!(pixel(0), Some(vec![0xf8, 0x01]), "the first texel");
+        assert_eq!(pixel(10), Some(vec![0x07, 0xc1]), "the CPU's new texel");
+    }
+
+    #[test]
     fn the_renderer_rdram_size_follows_the_expansion_pak() {
         let image = Guest::default().video().idle().image();
         let expanded = LaunchHardware {

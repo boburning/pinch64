@@ -62,11 +62,13 @@ int p64_rdp_begin_host_access(p64_rdp *rdp);
 // Publishes host RDRAM writes before further commands.
 int p64_rdp_end_host_access(p64_rdp *rdp);
 
-// Copies hidden RDRAM (one byte of coverage/"9th bit" data per RDRAM halfword
-// in upstream's representation) after a full wait.
-int p64_rdp_read_hidden_rdram(p64_rdp *rdp, uint8_t *out, size_t size);
-// Replaces hidden RDRAM, in the same representation, after a full wait.
-int p64_rdp_write_hidden_rdram(p64_rdp *rdp, const uint8_t *in, size_t size);
+// Copies `size` values of hidden RDRAM from value `offset` (one byte of
+// coverage/"9th bit" data per RDRAM halfword in upstream's representation)
+// after a full wait. The range must lie within hidden RDRAM.
+int p64_rdp_read_hidden_rdram(p64_rdp *rdp, size_t offset, uint8_t *out, size_t size);
+// Replaces `size` values of hidden RDRAM from value `offset`, in the same
+// representation, after a full wait. The range must lie within hidden RDRAM.
+int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uint8_t *in, size_t size);
 
 // Copies the 4 KiB TMEM in upstream's representation after a full wait.
 int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size);

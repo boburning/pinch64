@@ -183,9 +183,10 @@ extern "C" int p64_rdp_end_host_access(p64_rdp *rdp)
 	}
 }
 
-extern "C" int p64_rdp_read_hidden_rdram(p64_rdp *rdp, uint8_t *out, size_t size)
+extern "C" int p64_rdp_read_hidden_rdram(p64_rdp *rdp, size_t offset, uint8_t *out, size_t size)
 {
-	if (!rdp || !out || size != rdp->hidden_rdram_size || rdp->host_access)
+	if (!rdp || (!out && size) || offset > rdp->hidden_rdram_size || size > rdp->hidden_rdram_size - offset ||
+	    rdp->host_access)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
@@ -193,7 +194,8 @@ extern "C" int p64_rdp_read_hidden_rdram(p64_rdp *rdp, uint8_t *out, size_t size
 		auto *hidden = static_cast<const uint8_t *>(rdp->processor->begin_read_hidden_rdram());
 		if (!hidden)
 			return P64_RDP_INTERNAL_ERROR;
-		std::memcpy(out, hidden, size);
+		if (size)
+			std::memcpy(out, hidden + offset, size);
 		return P64_RDP_OK;
 	}
 	catch (...)
@@ -202,9 +204,10 @@ extern "C" int p64_rdp_read_hidden_rdram(p64_rdp *rdp, uint8_t *out, size_t size
 	}
 }
 
-extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, const uint8_t *in, size_t size)
+extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uint8_t *in, size_t size)
 {
-	if (!rdp || !in || size != rdp->hidden_rdram_size || rdp->host_access)
+	if (!rdp || (!in && size) || offset > rdp->hidden_rdram_size || size > rdp->hidden_rdram_size - offset ||
+	    rdp->host_access)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
@@ -215,7 +218,8 @@ extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, const uint8_t *in, size_
 		auto *hidden = static_cast<uint8_t *>(rdp->processor->begin_read_hidden_rdram());
 		if (!hidden)
 			return P64_RDP_INTERNAL_ERROR;
-		std::memcpy(hidden, in, size);
+		if (size)
+			std::memcpy(hidden + offset, in, size);
 		rdp->processor->end_write_hidden_rdram();
 		return P64_RDP_OK;
 	}

@@ -2397,9 +2397,15 @@ the guest first uses the RDP. At each `RdpOutputPending` it copies the session's
 into paraLLEl-RDP, draws the captured commands and completes the submission
 with every changed byte before the guest continues; an incomplete capture or
 renderer error halts. At each field start it copies RDRAM and the 14 VI
-registers and keeps paraLLEl-RDP's scanout as the session frame. Both copies
-move all of RDRAM (4 MiB, or 8 MiB with the Expansion Pak, whose renderer
-must be created with that size): simple to verify, not yet measured. Renderer-held state (hidden
+registers and keeps paraLLEl-RDP's scanout as the session frame. The renderer
+holds all of RDRAM (4 MiB, or 8 MiB with the Expansion Pak, whose renderer
+must be created with that size) but does not copy all of it each time (#428).
+It keeps a mirror of its own RDRAM and hidden RDRAM and sends only the bytes
+that differ from the machine. After the commands run, it reads back only the
+images that drawing commands can write. These are the bound color image and
+depth image, from their start addresses down to the scissor's lower bound,
+wrapping at the RDRAM size, as paraLLEl-RDP writes back a render pass. Debug
+builds also compare all of RDRAM to check that bound. Renderer-held state (hidden
 RDRAM bits, TMEM, pipeline) is outside machine snapshots, so a session with a
 renderer offers none. Without a renderer, a guest submission that reaches RDRAM
 halts with the core's unsupported-access exit. `cargo test -p pinch64-host
