@@ -1768,7 +1768,7 @@ impl Machine {
         if existing_window.is_none()
             && !Pi::upper_cartridge_pio_word(physical)
             && !self.cartridge.as_ref().is_some_and(|rom| {
-                Pi::unpopulated_rom_window_end(physical, rom)
+                Pi::unpopulated_rom_window_end(physical, rom, self.is_viewer.is_some())
                     .is_some_and(|end| physical.0 <= end - 4)
             })
         {
