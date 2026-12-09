@@ -38,7 +38,7 @@ use crate::retro::{self, RetroPad};
 use crate::save::{self, SaveMemory};
 use crate::sys;
 use pinch64_host::{
-    self as host, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession, FieldOutcome,
+    self as host, Accessory, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession, FieldOutcome,
     LaunchHardware, Session,
 };
 
@@ -51,6 +51,8 @@ struct Callbacks {
     input_state: sys::retro_input_state_t,
     /// From `RETRO_ENVIRONMENT_GET_LOG_INTERFACE`, when the frontend offers one.
     log: sys::retro_log_printf_t,
+    /// From `RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE`, when the frontend offers one.
+    rumble: sys::retro_set_rumble_state_t,
 }
 
 const NO_CALLBACKS: Callbacks = Callbacks {
@@ -60,7 +62,69 @@ const NO_CALLBACKS: Callbacks = Callbacks {
     input_poll: None,
     input_state: None,
     log: None,
+    rumble: None,
 };
+
+/// The core option choosing what controller 1's Pak slot holds.
+const PAK_OPTION: &CStr = c"pinch64_pak1";
+/// Its description and values, the first being the default, in the
+/// `RETRO_ENVIRONMENT_SET_VARIABLES` format.
+const PAK_OPTION_VALUES: &CStr = c"Controller 1 Pak (applies at reset); memory|rumble|none";
+
+/// What controller 1's Pak slot holds, as the core option chooses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PakChoice {
+    Memory,
+    Rumble,
+    Empty,
+}
+
+impl PakChoice {
+    /// The frontend's current choice; the default when it offers no value.
+    fn current(environment: sys::retro_environment_t) -> Self {
+        let Some(environment) = environment else {
+            return Self::Memory;
+        };
+        let mut variable = sys::retro_variable {
+            key: PAK_OPTION.as_ptr(),
+            value: core::ptr::null(),
+        };
+        // SAFETY: frontend callback with a valid `retro_variable` whose key
+        // outlives the call. A non-null value is a NUL-terminated string the
+        // frontend keeps until its next environment call; it is read here only.
+        unsafe {
+            if !environment(
+                sys::RETRO_ENVIRONMENT_GET_VARIABLE,
+                (&raw mut variable).cast(),
+            ) || variable.value.is_null()
+            {
+                return Self::Memory;
+            }
+            match CStr::from_ptr(variable.value).to_bytes() {
+                b"rumble" => Self::Rumble,
+                b"none" => Self::Empty,
+                _ => Self::Memory,
+            }
+        }
+    }
+}
+
+/// Start or stop controller 1's vibration, if the frontend offers rumble.
+/// Called with no lock held.
+fn set_rumble(rumble: sys::retro_set_rumble_state_t, on: bool) {
+    if let Some(set_rumble_state) = rumble {
+        // SAFETY: frontend callback from `RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE`,
+        // valid until replaced or until `retro_deinit` returns; `retro_deinit`
+        // calls it before returning.
+        unsafe {
+            set_rumble_state(
+                0,
+                sys::retro_rumble_effect::RETRO_RUMBLE_STRONG,
+                if on { u16::MAX } else { 0 },
+            );
+        }
+    }
+}
 
 static CALLBACKS: Mutex<Callbacks> = Mutex::new(NO_CALLBACKS);
 
@@ -80,6 +144,10 @@ struct Cartridge {
     save_memory: SaveMemory,
     /// The first run has applied what the frontend loaded into save memory.
     started: bool,
+    /// What controller 1's Pak slot holds since the latest cold boot.
+    pak: PakChoice,
+    /// Whether the frontend was last told to vibrate controller 1.
+    vibrating: bool,
 }
 
 // SAFETY: with `pinch64-host`'s `rdp` feature, `CartridgeSession` can hold a
@@ -98,18 +166,45 @@ struct Cartridge {
 unsafe impl Send for Cartridge {}
 
 impl Cartridge {
-    fn new(session: CartridgeSession) -> Self {
+    fn new(session: CartridgeSession, pak: PakChoice) -> Self {
         let mut save_memory = SaveMemory::new(save::Layout::of(session.machine()));
         // Erased boards read all ones, as `SaveMemory::new` starts; publishing
         // keeps save memory equal to the core's blank board whatever it holds.
         if let Some(blank) = session.save() {
             save_memory.publish(blank);
         }
-        save_memory.publish_pak(session.controller_pak().expect("controller 1 holds a Pak"));
+        // The Pak region holds a new Pak whatever the slot holds now, so a
+        // later choice of a Controller Pak starts from one.
+        let blank = Box::new([0; CONTROLLER_PAK_BYTES]);
+        save_memory.publish_pak(session.controller_pak().unwrap_or(&blank));
         Self {
             session,
             save_memory,
             started: false,
+            pak,
+            vibrating: false,
+        }
+    }
+
+    /// The accessory for `choice`; a Controller Pak holds what save memory
+    /// holds for it.
+    fn accessory(&self, choice: PakChoice) -> Option<Accessory> {
+        match choice {
+            PakChoice::Memory => Some(Accessory::ControllerPak(self.save_memory.pak())),
+            PakChoice::Rumble => Some(Accessory::RumblePak),
+            PakChoice::Empty => None,
+        }
+    }
+
+    /// Cold-boot again with the committed save, as `retro_reset` does, with
+    /// `choice` in controller 1's Pak slot.
+    fn reset(&mut self, choice: PakChoice) {
+        if choice == self.pak {
+            self.session.reset();
+        } else {
+            let accessory = self.accessory(choice);
+            self.session.reset_with_accessory(accessory);
+            self.pak = choice;
         }
     }
 
@@ -127,9 +222,11 @@ impl Cartridge {
                 .reset_with_save(loaded.into_boxed_slice())
                 .expect("save memory holds the declared board's size");
         }
-        let pak = self.save_memory.pak();
-        if self.session.controller_pak() != Some(&*pak) {
-            self.session.reset_with_controller_pak(pak);
+        if self.pak == PakChoice::Memory {
+            let pak = self.save_memory.pak();
+            if self.session.controller_pak() != Some(&*pak) {
+                self.session.reset_with_controller_pak(pak);
+            }
         }
     }
 
@@ -139,11 +236,18 @@ impl Cartridge {
         if let Some(save) = self.session.save() {
             self.save_memory.publish(save);
         }
-        let pak = self
-            .session
-            .controller_pak()
-            .expect("controller 1 holds a Pak");
-        self.save_memory.publish_pak(pak);
+        // Without a Controller Pak, its region stays as the frontend loaded it.
+        if let Some(pak) = self.session.controller_pak() {
+            self.save_memory.publish_pak(pak);
+        }
+    }
+
+    /// Whether the frontend must be told to start or stop vibrating: the
+    /// motor's state, when it differs from what the frontend was last told.
+    /// A halted guest is stopped like a paused console, so it stops vibrating.
+    fn rumble_change(&mut self, halted: bool) -> Option<bool> {
+        let motor = !halted && self.session.rumble().unwrap_or(false);
+        (motor != std::mem::replace(&mut self.vibrating, motor)).then_some(motor)
     }
 }
 
@@ -414,6 +518,27 @@ const _: () = {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_set_environment(callback: sys::retro_environment_t) {
     callbacks().environment = callback;
+    let Some(environment) = callback else {
+        return;
+    };
+    let mut variables = [
+        sys::retro_variable {
+            key: PAK_OPTION.as_ptr(),
+            value: PAK_OPTION_VALUES.as_ptr(),
+        },
+        sys::retro_variable {
+            key: core::ptr::null(),
+            value: core::ptr::null(),
+        },
+    ];
+    // SAFETY: frontend callback with a null-terminated `retro_variable` array
+    // of static strings. No lock is held, as the frontend may re-enter.
+    unsafe {
+        environment(
+            sys::RETRO_ENVIRONMENT_SET_VARIABLES,
+            variables.as_mut_ptr().cast(),
+        );
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -445,10 +570,23 @@ pub unsafe extern "C" fn retro_init() {}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_deinit() {
-    *callbacks() = NO_CALLBACKS;
-    let mut state = frontend();
-    state.content = None;
-    state.release_frames();
+    let rumble = std::mem::replace(&mut *callbacks(), NO_CALLBACKS).rumble;
+    let vibrating = {
+        let mut state = frontend();
+        state.release_frames();
+        unload(&mut state)
+    };
+    if vibrating {
+        set_rumble(rumble, false);
+    }
+}
+
+/// Drop the content; whether controller 1 was left vibrating.
+fn unload(state: &mut Frontend) -> bool {
+    matches!(
+        state.content.take(),
+        Some(Content::Cartridge(cartridge)) if cartridge.vibrating
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -506,31 +644,46 @@ pub unsafe extern "C" fn retro_set_controller_port_device(_port: c_uint, _device
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_reset() {
-    let mut state = frontend();
-    match state.content.as_mut() {
-        Some(Content::Program(session)) => session.reset(),
-        Some(Content::Cartridge(cartridge)) => {
-            // A console reset keeps the cartridge's committed save.
-            // Save memory already holds the committed save that reset keeps,
-            // so it is not written: a frontend's autosave may read it now.
-            cartridge.start();
-            cartridge.session.reset();
-        }
-        None => return,
+    let callbacks = *callbacks();
+    // Read before taking the lock: the frontend may re-enter.
+    let choice = PakChoice::current(callbacks.environment);
+    let rumble = {
+        let mut state = frontend();
+        let rumble = match state.content.as_mut() {
+            Some(Content::Program(session)) => {
+                session.reset();
+                None
+            }
+            Some(Content::Cartridge(cartridge)) => {
+                // A console reset keeps the cartridge's committed save.
+                // Save memory already holds the committed save that reset keeps,
+                // so it is not written: a frontend's autosave may read it now.
+                // A new Pak choice applies here, as with the console off.
+                cartridge.start();
+                cartridge.reset(choice);
+                cartridge.rumble_change(false)
+            }
+            None => return,
+        };
+        state.reported_halt = false;
+        rumble
+    };
+    if let Some(on) = rumble {
+        set_rumble(callbacks.rumble, on);
     }
-    state.reported_halt = false;
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_run() {
     let callbacks = *callbacks();
     let pad = read_pad(callbacks.input_poll, callbacks.input_state);
-    let (audio, audio_gap, halted, fresh) = {
+    let (audio, audio_gap, halted, fresh, rumble) = {
         let mut guard = frontend();
         let state = &mut *guard;
         let input = retro::controller(pad);
         // A halted guest keeps presenting its last frame until reset (or, for
         // a program, a state load) resumes it.
+        let mut rumble = None;
         let (halt, audio, fresh) = match state.content.as_mut() {
             None => return,
             Some(Content::Program(session)) => {
@@ -558,6 +711,7 @@ pub unsafe extern "C" fn retro_run() {
                 let outcome = cartridge.session.run_field(input);
                 let started = matches!(outcome, CartridgeField::Field);
                 cartridge.publish_save();
+                rumble = cartridge.rumble_change(matches!(outcome, CartridgeField::Halted(_)));
                 let halt = match outcome {
                     CartridgeField::Halted(halt) => Some(format!(
                         "Pinch64: the guest stopped ({halt:?}); reset resumes it\n"
@@ -576,9 +730,12 @@ pub unsafe extern "C" fn retro_run() {
         let halted = halt.filter(|_| !std::mem::replace(&mut state.reported_halt, true));
         let audio_gap = audio.as_ref().is_some_and(|batch| batch.incomplete)
             && !std::mem::replace(&mut state.reported_audio_gap, true);
-        (audio, audio_gap, halted, fresh)
+        (audio, audio_gap, halted, fresh, rumble)
     };
 
+    if let Some(on) = rumble {
+        set_rumble(callbacks.rumble, on);
+    }
     if let Some(message) = halted {
         warn_text(&message);
     }
@@ -923,23 +1080,42 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     } {
         callbacks().log = log.log;
     }
+    let mut rumble = sys::retro_rumble_interface {
+        set_rumble_state: None,
+    };
+    // SAFETY: frontend callback with a writable `retro_rumble_interface`.
+    let offered = unsafe {
+        environment(
+            sys::RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE,
+            (&raw mut rumble).cast(),
+        )
+    };
+    callbacks().rumble = rumble.set_rumble_state.filter(|_| offered);
+    let choice = PakChoice::current(Some(environment));
     // SAFETY: a non-null path is a NUL-terminated string readable during this
     // call (module contract).
     let path = (!game.path.is_null()).then(|| unsafe { CStr::from_ptr(game.path) });
     let content = if is_cartridge(path, program) {
-        // Controller 1 holds a new, unformatted Pak until the frontend loads
+        // A Controller Pak is new and unformatted until the frontend loads
         // a save file (`save` module).
-        CartridgeSession::boot_with_controller_pak(
+        let accessory = match choice {
+            PakChoice::Memory => Some(Accessory::ControllerPak(Box::new(
+                [0; CONTROLLER_PAK_BYTES],
+            ))),
+            PakChoice::Rumble => Some(Accessory::RumblePak),
+            PakChoice::Empty => None,
+        };
+        CartridgeSession::boot_with_accessory(
             program.to_vec(),
             None,
             LaunchHardware::default(),
-            Box::new([0; CONTROLLER_PAK_BYTES]),
+            accessory,
         )
         .map(|mut session| {
             if let Some(report) = attach_renderer(&mut session) {
                 warn_text(&report);
             }
-            Content::Cartridge(Box::new(Cartridge::new(session)))
+            Content::Cartridge(Box::new(Cartridge::new(session, choice)))
         })
         .map_err(|error| format!("the cartridge was not loaded: {error}"))
     } else {
@@ -1048,11 +1224,19 @@ pub unsafe extern "C" fn retro_load_game_special(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_unload_game() {
-    let mut state = frontend();
-    state.content = None;
-    announce_rate(None);
-    announce_max(None);
-    state.release_frames();
+    let vibrating = {
+        let mut state = frontend();
+        let vibrating = unload(&mut state);
+        announce_rate(None);
+        announce_max(None);
+        state.release_frames();
+        vibrating
+    };
+    // Copied out first: the guard must not live across the callback.
+    let rumble = callbacks().rumble;
+    if vibrating {
+        set_rumble(rumble, false);
+    }
 }
 
 #[unsafe(no_mangle)]

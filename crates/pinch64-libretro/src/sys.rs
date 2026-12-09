@@ -28,6 +28,9 @@ pub const RETRO_REGION_NTSC: u32 = 0;
 pub const RETRO_MEMORY_SAVE_RAM: u32 = 0;
 pub const RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: u32 = 10;
 pub const RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: u32 = 11;
+pub const RETRO_ENVIRONMENT_GET_VARIABLE: u32 = 15;
+pub const RETRO_ENVIRONMENT_SET_VARIABLES: u32 = 16;
+pub const RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE: u32 = 23;
 pub const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: u32 = 27;
 pub const RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: u32 = 32;
 #[repr(u32)]
@@ -53,6 +56,33 @@ const _: () = {
     ["Alignment of retro_log_callback"][::core::mem::align_of::<retro_log_callback>() - 8usize];
     ["Offset of field: retro_log_callback::log"]
         [::core::mem::offset_of!(retro_log_callback, log) - 0usize];
+};
+#[repr(u32)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum retro_rumble_effect {
+    RETRO_RUMBLE_STRONG = 0,
+    RETRO_RUMBLE_WEAK = 1,
+    RETRO_RUMBLE_DUMMY = 2147483647,
+}
+pub type retro_set_rumble_state_t = ::core::option::Option<
+    unsafe extern "C" fn(
+        port: core::ffi::c_uint,
+        effect: retro_rumble_effect,
+        strength: u16,
+    ) -> bool,
+>;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_rumble_interface {
+    pub set_rumble_state: retro_set_rumble_state_t,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_rumble_interface"][::core::mem::size_of::<retro_rumble_interface>() - 8usize];
+    ["Alignment of retro_rumble_interface"]
+        [::core::mem::align_of::<retro_rumble_interface>() - 8usize];
+    ["Offset of field: retro_rumble_interface::set_rumble_state"]
+        [::core::mem::offset_of!(retro_rumble_interface, set_rumble_state) - 0usize];
 };
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
@@ -167,6 +197,20 @@ const _: () = {
         [::core::mem::offset_of!(retro_system_av_info, geometry) - 0usize];
     ["Offset of field: retro_system_av_info::timing"]
         [::core::mem::offset_of!(retro_system_av_info, timing) - 24usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct retro_variable {
+    pub key: *const core::ffi::c_char,
+    pub value: *const core::ffi::c_char,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of retro_variable"][::core::mem::size_of::<retro_variable>() - 16usize];
+    ["Alignment of retro_variable"][::core::mem::align_of::<retro_variable>() - 8usize];
+    ["Offset of field: retro_variable::key"][::core::mem::offset_of!(retro_variable, key) - 0usize];
+    ["Offset of field: retro_variable::value"]
+        [::core::mem::offset_of!(retro_variable, value) - 8usize];
 };
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

@@ -71,6 +71,8 @@ struct Parts {
     fill: bool,
     /// Add one to the first byte of the Controller Pak's last block.
     pak: bool,
+    /// Start a Rumble Pak's motor as libultra `osMotorStart` does.
+    rumble: bool,
 }
 
 fn build(parts: Parts) -> Vec<u8> {
@@ -130,6 +132,20 @@ fn build(parts: Parts) -> Vec<u8> {
         0x2900_0000, // SYNC_FULL
         0,
     ];
+    // Before any RDP work, which halts a core without a renderer.
+    if parts.rumble {
+        code.extend(pif_exchange(PAK_FRAMES));
+        code.extend(pif_exchange(PAK_FRAMES + 0x40));
+        if parts.fill {
+            // Spin past a field start, so the motor runs before the halt.
+            code.extend([
+                0x3c0b_0010, // lui t3, 0x10
+                0x256b_ffff, // addiu t3, t3, -1
+                0x1560_fffe, // bnez t3, back one
+                0,
+            ]);
+        }
+    }
     if parts.fill {
         code.push(0x3c08_a410); // lui t0, DPC
         code.extend(store(0x00, RDP_LIST));
@@ -149,6 +165,15 @@ fn build(parts: Parts) -> Vec<u8> {
         let mut write = [0; 37];
         write[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
         code.extend(pif_frame(&write, 1)); // write it back
+        code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
+    }
+    if parts.rumble {
+        code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
+        code.extend(pif_frame(&[1, 3, 0], 3)); // controller status
+        // 32 bytes of 1 to 0xc000, whose CRC5 is 0x1b (libdragon's table).
+        let mut motor = [1; 37];
+        motor[..5].copy_from_slice(&[35, 1, 3, 0xc0, 0x1b]);
+        code.extend(pif_frame(&motor, 1));
         code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
     }
     let mut rom = COMPAT_IPL3.to_vec();
@@ -233,6 +258,7 @@ fn counter() -> Vec<u8> {
         count: true,
         fill: false,
         pak: false,
+        rumble: false,
     })
 }
 
@@ -277,19 +303,126 @@ const MEMORY_SAVE_RAM: c_uint = 0;
 const ENVIRONMENT_SET_PIXEL_FORMAT: c_uint = 10;
 const ENVIRONMENT_SET_INPUT_DESCRIPTORS: c_uint = 11;
 const ENVIRONMENT_SET_SYSTEM_AV_INFO: c_uint = 32;
+const ENVIRONMENT_GET_VARIABLE: c_uint = 15;
+const ENVIRONMENT_SET_VARIABLES: c_uint = 16;
+const ENVIRONMENT_GET_RUMBLE_INTERFACE: c_uint = 23;
+const RUMBLE_STRONG: c_uint = 0;
+
+/// `struct retro_variable` from libretro.h.
+#[repr(C)]
+struct Variable {
+    key: *const c_char,
+    value: *const c_char,
+}
+
+/// The value this frontend gives the core's Pak option, if any.
+static PAK_OPTION: Mutex<Option<&'static std::ffi::CStr>> = Mutex::new(None);
+/// The core options the core declared, as key and description pairs.
+static DECLARED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// Whether this frontend offers rumble, and the calls the core made.
+static OFFER_RUMBLE: Mutex<bool> = Mutex::new(false);
+static RUMBLE: Mutex<Vec<(c_uint, c_uint, u16)>> = Mutex::new(Vec::new());
+
+unsafe extern "C" fn set_rumble_state(port: c_uint, effect: c_uint, strength: u16) -> bool {
+    RUMBLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((port, effect, strength));
+    // Re-enter the core as RetroArch does from other callbacks: the core must
+    // hold no lock across this call.
+    // SAFETY: a frontend may call this entry point from inside a callback.
+    unsafe { retro_set_environment(Some(environment)) };
+    true
+}
+
+/// The rumble calls so far.
+fn rumble_calls() -> Vec<(c_uint, c_uint, u16)> {
+    RUMBLE.lock().unwrap().clone()
+}
+
+/// Run `entry` on another thread and fail if it does not return: a lock held
+/// across a frontend callback that re-enters the core deadlocks. Every later
+/// test would then block on that lock, so failure exits the test process.
+fn returns(core: PakCore, entry: unsafe extern "C" fn()) -> PakCore {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: the test calls entry points in libretro's order, one at a time.
+        unsafe { entry() };
+        done.send(()).unwrap();
+    });
+    if finished
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .is_err()
+    {
+        use std::io::Write;
+        // libtest captures `eprintln!`; write to the process's stderr itself.
+        let _ = writeln!(
+            std::io::stderr(),
+            "the entry point did not return: a lock is held across a callback"
+        );
+        std::process::exit(101);
+    }
+    core
+}
 
 static INSTANCE: Mutex<()> = Mutex::new(());
 /// Per video call: its width and height, whether every pixel was black, and
 /// the centre pixel (XRGB8888).
 static FRAMES: Mutex<Vec<(c_uint, c_uint, bool, u32)>> = Mutex::new(Vec::new());
 
-unsafe extern "C" fn environment(command: c_uint, _data: *mut c_void) -> bool {
-    matches!(
-        command,
-        ENVIRONMENT_SET_PIXEL_FORMAT
-            | ENVIRONMENT_SET_INPUT_DESCRIPTORS
-            | ENVIRONMENT_SET_SYSTEM_AV_INFO
-    )
+unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
+    match command {
+        ENVIRONMENT_SET_VARIABLES => {
+            let mut variable = data.cast::<Variable>();
+            // SAFETY: the core passes an array of `retro_variable` ending in a
+            // null key, with NUL-terminated strings, alive for the call.
+            unsafe {
+                while !(*variable).key.is_null() {
+                    let text = |pointer| {
+                        std::ffi::CStr::from_ptr(pointer)
+                            .to_string_lossy()
+                            .into_owned()
+                    };
+                    DECLARED
+                        .lock()
+                        .unwrap()
+                        .push((text((*variable).key), text((*variable).value)));
+                    variable = variable.add(1);
+                }
+            }
+            true
+        }
+        ENVIRONMENT_GET_VARIABLE => {
+            let Some(value) = *PAK_OPTION.lock().unwrap() else {
+                return false;
+            };
+            // SAFETY: the core passes a writable `retro_variable` with a key.
+            unsafe {
+                let variable = &mut *data.cast::<Variable>();
+                assert_eq!(std::ffi::CStr::from_ptr(variable.key), c"pinch64_pak1");
+                variable.value = value.as_ptr();
+            }
+            true
+        }
+        ENVIRONMENT_GET_RUMBLE_INTERFACE => {
+            if !*OFFER_RUMBLE.lock().unwrap() {
+                return false;
+            }
+            // SAFETY: the core passes a writable `retro_rumble_interface`, one
+            // function pointer.
+            unsafe {
+                *data.cast::<Option<unsafe extern "C" fn(c_uint, c_uint, u16) -> bool>>() =
+                    Some(set_rumble_state);
+            }
+            true
+        }
+        _ => matches!(
+            command,
+            ENVIRONMENT_SET_PIXEL_FORMAT
+                | ENVIRONMENT_SET_INPUT_DESCRIPTORS
+                | ENVIRONMENT_SET_SYSTEM_AV_INFO
+        ),
+    }
 }
 
 unsafe extern "C" fn video(data: *const c_void, width: c_uint, height: c_uint, pitch: usize) {
@@ -324,10 +457,26 @@ impl Core {
     }
 
     fn load_from(path: Option<&std::ffi::CStr>, content: &[u8]) -> Option<Self> {
+        Self::load_configured(path, content, || {})
+    }
+
+    /// Load after `configure` sets this frontend up, holding the turn.
+    fn load_with(content: &[u8], configure: impl FnOnce()) -> Option<Self> {
+        Self::load_configured(None, content, configure)
+    }
+
+    fn load_configured(
+        path: Option<&std::ffi::CStr>,
+        content: &[u8],
+        configure: impl FnOnce(),
+    ) -> Option<Self> {
         let turn = INSTANCE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        configure();
         FRAMES.lock().unwrap().clear();
+        RUMBLE.lock().unwrap().clear();
+        DECLARED.lock().unwrap().clear();
         let game = GameInfo {
             path: path.map_or(std::ptr::null(), std::ffi::CStr::as_ptr),
             data: content.as_ptr().cast(),
@@ -478,6 +627,7 @@ fn an_image_without_a_save_board_still_keeps_the_controller_pak() {
         count: false,
         fill: false,
         pak: false,
+        rumble: false,
     }))
     .unwrap();
     assert_eq!(core.save_ram().len(), SAVE_MEMORY_BYTES);
@@ -492,6 +642,7 @@ fn pak_counter() -> Vec<u8> {
         count: false,
         fill: false,
         pak: true,
+        rumble: false,
     })
 }
 
@@ -537,6 +688,7 @@ fn declaring(code: u8) -> Vec<u8> {
         count: false,
         fill: false,
         pak: false,
+        rumble: false,
     });
     image[0x3c..0x40].copy_from_slice(&[b'E', b'D', b'E', code << 4]);
     image
@@ -607,6 +759,7 @@ fn filling_counter() -> Vec<u8> {
         count: true,
         fill: true,
         pak: false,
+        rumble: false,
     })
 }
 
@@ -689,4 +842,128 @@ fn a_direct_load_program_still_offers_states_and_no_save_memory() {
     assert!(unsafe { retro_serialize_size() } > 0);
     // Keeps the rlib, and so the core's entry points, linked.
     let _ = retro::RetroPad::default();
+}
+
+/// The rumble guest, on an image that declares no save board.
+fn rumbler() -> Vec<u8> {
+    build(Parts {
+        count: false,
+        fill: false,
+        pak: false,
+        rumble: true,
+    })
+}
+
+/// Load `content` with the Pak option set to `pak` and rumble offered; the
+/// settings are put back when the returned core drops.
+fn load_with_pak(pak: Option<&'static std::ffi::CStr>, content: &[u8]) -> PakCore {
+    let core = Core::load_with(content, || {
+        *PAK_OPTION.lock().unwrap() = pak;
+        *OFFER_RUMBLE.lock().unwrap() = true;
+    })
+    .unwrap();
+    PakCore(core)
+}
+
+/// A core loaded with frontend settings that are restored on drop.
+struct PakCore(Core);
+
+impl Drop for PakCore {
+    fn drop(&mut self) {
+        *PAK_OPTION.lock().unwrap() = None;
+        *OFFER_RUMBLE.lock().unwrap() = false;
+    }
+}
+
+const ON: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, u16::MAX);
+const OFF: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, 0);
+
+#[test]
+fn the_pak_option_is_declared_with_memory_first() {
+    let _core = Core::load(&pak_counter()).unwrap();
+    let declared = DECLARED.lock().unwrap().clone();
+    assert_eq!(
+        declared,
+        [(
+            "pinch64_pak1".to_owned(),
+            "Controller 1 Pak (applies at reset); memory|rumble|none".to_owned()
+        )]
+    );
+}
+
+#[test]
+fn a_rumble_pak_vibrates_controller_1_while_the_guest_runs_its_motor() {
+    let mut core = load_with_pak(Some(c"rumble"), &rumbler());
+    core.0.run(RUNS);
+    // Told once, not every run.
+    assert_eq!(rumble_calls(), [ON]);
+    // The Pak region stays as the frontend left it.
+    assert!(fresh_except(core.0.save_ram(), 0..0));
+    // A reset stops the motor, and the guest starts it again.
+    core.0.reset();
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON, OFF, ON]);
+    // A Pak choice changed during play applies at the next reset.
+    *PAK_OPTION.lock().unwrap() = Some(c"none");
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls().len(), 3);
+    core.0.reset();
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON, OFF, ON, OFF]);
+    *PAK_OPTION.lock().unwrap() = Some(c"rumble");
+    core.0.reset();
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON, OFF, ON, OFF, ON]);
+    // Unloading stops it.
+    // Dropping the core unloads again, which is allowed with nothing loaded.
+    let _core = returns(core, retro_unload_game);
+    assert_eq!(rumble_calls(), [ON, OFF, ON, OFF, ON, OFF]);
+}
+
+#[test]
+fn deinit_stops_a_running_motor() {
+    let core = load_with_pak(Some(c"rumble"), &rumbler());
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON]);
+    // A frontend may deinit without unloading first.
+    let _core = returns(core, retro_deinit);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+}
+
+#[test]
+fn an_empty_pak_slot_keeps_the_pak_region_for_a_later_controller_pak() {
+    let mut core = load_with_pak(Some(c"none"), &pak_counter());
+    core.0.save_ram()[PAK_COUNTER] = 5;
+    core.0.run(RUNS);
+    // No Pak: the guest's write goes nowhere, and the region is kept.
+    assert_eq!(core.0.save_ram()[PAK_COUNTER], 5);
+    *PAK_OPTION.lock().unwrap() = Some(c"memory");
+    core.0.reset();
+    core.0.run(RUNS);
+    assert_eq!(core.0.save_ram()[PAK_COUNTER], 6);
+    assert!(rumble_calls().is_empty());
+}
+
+#[cfg(not(feature = "rdp"))]
+#[test]
+fn a_halted_guest_does_not_keep_controller_1_vibrating() {
+    // The guest starts the motor, runs past a field start, then submits RDP
+    // work, which halts a core without a renderer.
+    let core = load_with_pak(
+        Some(c"rumble"),
+        &build(Parts {
+            count: false,
+            fill: true,
+            pak: false,
+            rumble: true,
+        }),
+    );
+    core.0.run(2 * RUNS);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    // A reset clears the halt with the motor already stopped.
+    core.0.reset();
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    core.0.run(2 * RUNS);
+    assert_eq!(rumble_calls(), [ON, OFF, ON, OFF]);
 }

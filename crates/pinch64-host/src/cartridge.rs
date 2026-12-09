@@ -197,13 +197,13 @@ impl CartridgeSession {
         image: Vec<u8>,
         save: Option<Box<[u8]>>,
         hardware: LaunchHardware,
-        pak: Option<Accessory>,
+        accessory: Option<Accessory>,
     ) -> Result<Self, CartridgeLoadError> {
         let cartridge =
             CartridgeImage::from_bytes(image.clone()).map_err(CartridgeLoadError::Image)?;
         // The identity covers the normalized bytes, so byte-swapped dumps match.
         let cartridge_sha256 = cartridge.sha256();
-        let machine = Self::start(cartridge, save, hardware, pak)?;
+        let machine = Self::start(cartridge, save, hardware, accessory)?;
         Ok(Self {
             image,
             cartridge_sha256,
@@ -219,9 +219,9 @@ impl CartridgeSession {
         cartridge: CartridgeImage,
         save: Option<Box<[u8]>>,
         hardware: LaunchHardware,
-        pak: Option<Accessory>,
+        accessory: Option<Accessory>,
     ) -> Result<Machine, CartridgeLoadError> {
-        let mut machine = match (save, pak) {
+        let mut machine = match (save, accessory) {
             (save, Some(Accessory::ControllerPak(pak))) => {
                 Machine::start_cartridge_ipl3_with_controller_pak(cartridge, save, pak)
             }
@@ -296,10 +296,10 @@ impl CartridgeSession {
     fn cold_boot(
         &mut self,
         save: Option<Box<[u8]>>,
-        pak: Option<Accessory>,
+        accessory: Option<Accessory>,
     ) -> Result<(), CartridgeLoadError> {
         let cartridge = CartridgeImage::from_bytes(self.image.clone()).expect("a loaded image");
-        self.machine = Self::start(cartridge, save, self.hardware, pak)?;
+        self.machine = Self::start(cartridge, save, self.hardware, accessory)?;
         self.halted = None;
         #[cfg(feature = "rdp")]
         if let Some(renderer) = self.renderer.as_mut() {
