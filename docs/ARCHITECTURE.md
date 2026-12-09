@@ -145,6 +145,59 @@ Use exact integer/rational clock conversions and documented event ordering. Dist
 
 Host pacing may wait for results while guest order stays fixed. Host elapsed time, thermal pressure and GPU completion must not choose guest event order. VI fields and region behavior determine output progression; there is no universal fixed 60 Hz machine loop.
 
+## Peripheral state and host boundaries
+
+[D25](DECISIONS.md#d25-delivery-boundaries) applies the shared-machine contract
+to [documented peripheral families](PERIPHERALS.md). Add concrete device state
+at the bus that owns its guest behavior. Four independent controller ports
+can each have a device, no device, or a pad with a separate accessory state.
+Retain the distinction between console reset, PIF line reset, device
+Reset/Info and changes in host attachment. A controller with an empty
+accessory slot and an absent controller have different communication outcomes.
+A host reconnect changes the input source. It changes guest presence only
+when the selected emulated configuration calls for that transition.
+
+SI owns the transfer of PIF RAM and its completion/interrupt. PIF parses and
+executes prepared Joybus frames and publishes receive flags. The Rust model
+can keep these closely coupled without conflating the guest boundaries. Joybus
+devices own response bytes, device-specific reset and status transitions, CRC
+behavior and media progress. A cartridge serial device on channel 4, a PI-mapped
+cartridge board and a DD expansion have different attachment and address
+contracts. Preserve request, guest access and completion/interrupt ordering
+across interpreters and accelerated paths, including fast-path exits before
+effects when required. Model progress at the evidenced guest boundary. Scope
+precise wire timing, unsupported commands and open/no-response behavior to
+the affected device and transaction.
+
+Keep per-port identity, attached media identity and state, timing origins,
+input samples and pending transfers in the canonical machine or its recorded
+event stream as their observation boundary requires. A restore validates
+device and media identity, schema and complete pending state before replacing
+the session. Prefer concrete Rust device types and existing bus/session
+interfaces. Add shared code when multiple observed device behaviors warrant
+it. Host paths, USB handles, microphones, recognition engines, webcams,
+printers and sockets are owned by the applicable adapter or frontend.
+
+The adapter negotiates available host resources. The device model defines
+the guest response to an absent resource or an observed event. Bind configurable input and insertion/removal events to a guest
+observation point, and retain the consumed data or explicit outcome required
+for deterministic continuation. Media mounted for write access have one
+persistence owner, with validation, commit and recovery independent of
+snapshots. Keep verified originals recoverable through invalid media,
+interrupted conversion, write failure and adapter disconnection. Prefer
+read-only source media and overlays for large writable or unfamiliar formats.
+
+Separate virtual device effects from delivery to the host. Commit durable
+writes, physical bus effects, print jobs, external exports and network sends
+only for accepted execution. On restore or cancellation retire stale host work,
+discard speculative output and reconcile reversible output such as rumble
+to the committed port state. Historical replay suppresses external delivery.
+Input captured from a live source can be recorded
+for replay. A raw transaction that consumes hardware state or writes physical
+media can be irreversible. Use an independently qualified virtual/recorded
+path or restrict rewind, runahead, replay and rollback for that session.
+Publish a clear reason in the host workflow when capabilities conflict.
+
 ## Modeled machine profiles
 
 - [M0 reference diagnostic](#m0-diagnostic-contract) and [M1 direct load](#m1-direct-load-diagnostic)
@@ -2525,6 +2578,15 @@ snapshot restoration distinct from external persistence. The user-facing
 workflow identifies the effect of restoring an older state on later in-game
 saves or Pak commits. See [beta acceptance](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
 and the [measurement protocol](TESTING.md#player-experience-measurement-and-release-budgets).
+
+Verified image revisions can select required boot hardware through M4-01.
+Present optional peripherals as recommendations with the affected mode and a
+way to configure it. Preserve ordinary play with useful defaults and allow
+manual selection for unknown images, mods and homebrew. If hardware is
+unavailable, explain whether base gameplay or a named mode is affected and
+show the available next action. Automatic changes to guest configuration
+require evidence and a defined boundary. Keep frontend-owned selection,
+persistence and pacing inside each frontend's contract.
 
 ### Multiplayer boundaries
 

@@ -7,6 +7,11 @@ owns provenance. The [implementation plan](IMPLEMENTATION_PLAN.md#7-milestone-ro
 and GitHub own delivery. The demonstrations below are scoped to their cited
 inputs. Pinch64 performance and compatibility hypotheses remain open until measured.
 
+The [peripheral audit](PERIPHERALS.md#sources-and-reuse) extends this research
+to hardware and adapter interfaces. It records pinned software comparators,
+hardware observations and prospective reuse by family. Peripheral acceptance
+uses the [device and mode qualification policy](TESTING.md#peripheral-qualification).
+
 ## Pinch64 baseline and opportunity
 
 | Boundary | Evidence at the investigation base | Next useful result |

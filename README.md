@@ -63,9 +63,14 @@ are not implemented yet.
 See the [architecture](docs/ARCHITECTURE.md), [decision register](docs/DECISIONS.md),
 and [full implementation plan](docs/IMPLEMENTATION_PLAN.md) for their boundaries.
 
+Pinch64 aims to support documented software-visible N64 hardware over time,
+including regional and third-party peripherals and modern homebrew devices.
+The [hardware inventory](docs/PERIPHERALS.md) records current capabilities,
+research gaps and which devices can share a protocol or host mapping.
+
 ## Roadmap
 
-The approved plan contains 45 work packages. GitHub Issues and the linked Project
+The approved plan contains 56 work packages. GitHub Issues and the linked Project
 own assignment, dependencies, evidence, and current status.
 
 | Milestone | Intended outcome | Packages |
@@ -76,7 +81,7 @@ own assignment, dependencies, evidence, and current status.
 | M3 | Qualified accelerated execution and rendering | 9 |
 | M4 | Complete desktop/libretro workflows, followed by Android | 9 |
 | M5 | Compatibility evidence, performance qualification, and packages | 5 |
-| M6 | Optional standalone netplay, enhancements and hardware expansion | 6 |
+| M6 | Optional standalone netplay, enhancements and hardware expansion | 17 |
 
 M3 includes two optional cache/preparation evaluations. Optional rewind/runahead
 and M6 work do not block beta. Four-port local play belongs to the beta path. [Multiplayer delivery](docs/MULTIPLAYER.md) also defines when frontend-owned online play can qualify. Full Android product qualification applies to

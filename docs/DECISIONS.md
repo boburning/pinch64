@@ -32,6 +32,7 @@ This is a navigation summary of the accepted [Implementation Plan v1.5 decision 
 | D22 | Automatic performance and quality outside the guest machine | Approved architecture and staged roadmap | Adapt only qualified host quality; preserve guest timing, correctness and user intent. |
 | D23 | Engineering tradeoffs, default experience, and development targets | Approved policy | One fidelity contract; sustained native-resolution 1× target before optional quality. Applicable local/cloud execution evidence supports routine work without owner-PC access; the PC remains the hardware-specific product/performance reference and other-device claims remain separately scoped. |
 | D24 | First-class multiplayer on one deterministic machine | Approved for staged delivery | Qualify local play on the existing release path. Use frontend-owned libretro input synchronization as the early online route when qualified. Stage standalone rollback, connectivity and recovery in M6. Keep original console networking under hardware expansion. [Multiplayer contract](MULTIPLAYER.md) |
+| D25 | Documented N64 peripherals in the shared guest machine | Approved objective and staged roadmap | Use observed bus/device behavior, explicit media/state and host commit boundaries. Qualify by game mode and preserve beta scope. |
 
 ## D21 delivery boundaries
 
@@ -106,8 +107,8 @@ new support promises or perpetual pre-release snapshot compatibility.
 
 M3-07 applies tradeoffs to integrated PC costs; M4-04 chooses sustainable buffering
 and latency margins; M4-08 applies conservative qualified Auto defaults; M5-04
-qualifies sustained results for the actual release scope. All 40 work-package IDs
-and D21/D22 mechanism ordering are retained. Later Android product qualification
+qualifies sustained results for the actual release scope. The 40 work-package IDs present when D23 was accepted
+and D21/D22 mechanism ordering were retained. Later Android product qualification
 stays separate. Policy acceptance does not imply implemented capability.
 
 ## D24 delivery boundaries
@@ -119,6 +120,24 @@ workstream. Treat authentic communications under M6-06 hardware expansion.
 Keep all session and networking policies outside the single guest machine.
 [Multiplayer delivery contract](MULTIPLAYER.md) ·
 [Evidence and candidate dispositions](MULTIPLAYER_RESEARCH.md)
+
+## D25 delivery boundaries
+
+The [peripheral architecture](ARCHITECTURE.md#peripheral-state-and-host-boundaries)
+applies D01, D05, D14 and D23 to independent ports and devices, recorded
+observations, removable media and committed output. Reuse an existing
+controller or accessory model when guest-observable operations agree. Retain
+specialized inputs and capabilities at host boundaries. Introduce a distinct
+guest device for distinct observed behavior.
+
+Staged support separates virtual devices, host controls, media interchange,
+physical device access and historical service research. This keeps original
+media recoverable, ordinary play offline and state portable where qualified.
+A proven unsafe speculative or non-rewindable path restricts that feature on
+the affected session. [M6](IMPLEMENTATION_PLAN.md#m6--enhancement-and-hardware-expansion)
+stages expanded device families, with native 64DD reference and product work
+having different acceptance. The [inventory](PERIPHERALS.md) records source
+confidence, and [testing](TESTING.md#peripheral-qualification) owns support claims.
 
 ## Reconsidering a choice
 

@@ -593,6 +593,35 @@ private game assets. Publish cleared metadata and aggregate observations,
 without distributing ROMs, firmware, save files or proprietary captures. Use
 the inventory to explain compatibility. Unknown images retain generic launch.
 
+### Peripheral qualification
+
+Apply the existing evidence levels to a concrete device, mode and host path.
+A report identifies hardware model/revision, software identity and region,
+guest configuration including port and mounted media, host/adapter/frontend,
+build and backend, expected observations, outcomes and unavailable capabilities.
+Record whether the mode requires hardware, uses it optionally, or ran
+successfully with the ordinary fallback. Keep protocol probes, game-mode
+coverage and host integration evidence independently identifiable.
+
+| Boundary | Representative qualification |
+| --- | --- |
+| Device ID, command and absence | Compare captures or independent expected bytes for Info, reset, valid and invalid packet lengths/CRC, busy/timeout and controller-present/no-accessory behavior. Exercise explicit insertion/removal and another port or channel to expose stale state and cross-talk. |
+| Timing, execution and restore | Locate the guest observation and effect boundaries. Compare clean and restored runs across a selected pending command, input sample, media transfer or reset. Compare canonical data, flags, events and outputs across reference and applicable accelerated paths. Emulator agreement is complementary evidence. |
+| Media and format safety | Compare committed contents through orderly restart, a rejected import or state, interrupted writes and replacement of a mounted medium. Check formatting, full/corrupt Pak handling and note interoperability for the declared workflows. For GB RTC, disk overlays and SmartMedia, test only the format, ownership and clock/write boundaries each slice introduces. |
+| Host and output | Try the actual device or frontend and a representative capability refusal, reassignment or disconnect. Observe per-port input and rumble, and whether a printer, physical write, save export or network job occurs exactly at its committed boundary. Exercise repeated restore or speculative replay for the affected path and verify stale work cannot deliver there. |
+| Retail and homebrew modes | Pair an authored, redistributable probe with a named game objective when it adds independent coverage. Example pairs include Stadium 2 rentals versus GB cartridge trade and GB Tower, Mario Artist base editing versus stored camera import or capture, Tetris 64 normal versus Bio mode, and ordinary Pokémon Snap photography versus kiosk printing. Verify the exact media/region and use case. |
+
+Select one or a few discriminating observations for each change with
+[M5-01](https://github.com/boburning/pinch64/issues/38). Keep private or long
+retail/device experiments out of ordinary PR CI and track their actual result
+in [M5-02](https://github.com/boburning/pinch64/issues/39). Use
+[hardware and SDK evidence](PERIPHERALS.md#sources-and-reuse) for expectations
+and the [architecture boundary](ARCHITECTURE.md#peripheral-state-and-host-boundaries)
+for state and side effects. Qualify expanded peripherals when the owning
+package explicitly adopts the affected path. The existing
+[beta criteria](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria) define the
+PC release envelope.
+
 ### Validation cohorts
 
 Choose a small default cohort and add a title, revision or mode when it exercises

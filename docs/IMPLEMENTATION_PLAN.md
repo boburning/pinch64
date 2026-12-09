@@ -1,7 +1,8 @@
 # Pinch64 Implementation Plan
 
 > Repository edition of the approved v1.5 plan, with the December 8, 2026
-> [player-focused qualification update](#11-beta-acceptance-criteria).
+> [player-focused qualification update](#11-beta-acceptance-criteria) and
+> [peripheral expansion](#m6--enhancement-and-hardware-expansion).
 > Historical setup observations below describe the planning snapshot. The
 > [repository README](../README.md) states implementation status; the
 > [GitHub Project](https://github.com/users/boburning/projects/3) owns live work
@@ -63,6 +64,10 @@ The intended improvement over existing products is the combination of accurate b
 - Compilation, rendering, and host scheduling do not change guest-visible results or event ordering.
 - Ordinary open/play/save/suspend/resume workflows preserve user data.
 - New fixes address reusable hardware behavior wherever possible.
+- Over time, qualified support covers documented software-visible N64
+  peripherals, unusual cartridge hardware and modern interfaces. Adopt shared
+  guest models for proven equivalents and distinguish input mapping, media
+  interchange, raw passthrough and preservation.
 - Advanced optimization remains replaceable without rewriting the machine model.
 
 ### Delivery strategy
@@ -102,8 +107,9 @@ Windows is the primary desktop integration target and Linux remains a desktop ta
 
 Retain these as explicit later work:
 
-- 64DD and its storage/state requirements.
-- Less common peripherals, including VRU and Transfer Pak.
+- Documented regional, licensed, unlicensed and modern N64 peripherals and
+  cartridge interfaces, staged in M6. See the [hardware inventory](PERIPHERALS.md).
+- Native 64DD, including its storage, timing, boot and state requirements.
 - macOS qualification and its graphics backend requirements.
 - A complete netplay product, beyond the deterministic state infrastructure.
 - Generalized higher-frame-rate conversion and widescreen modifications.
@@ -144,8 +150,14 @@ Games requiring unsupported peripherals must be labeled accordingly. The first r
 | D22 | Automatic performance and quality control outside the guest machine | Approved architecture and staged roadmap | Preserve canonical state and intended guest timing; prioritize full-speed execution, healthy audio, presentation deadlines, and bounded latency before maximizing permitted quality. Use measured pressure, qualified backend-advertised controls, reversible trials, and slower recovery. No automatic guest clock/timing/accuracy changes or execution-runtime switching. Live resolution requires state/history and transition-cost qualification; otherwise select it at startup. Local hints, session adjustments, and manual preferences remain distinct. |
 | D23 | Engineering tradeoffs, default experience, and development targets | Approved policy | Preserve data/safety and one guest-fidelity contract; target sustained native-resolution 1× play, stable audio/delivery and low added latency before optional quality. Choose measured, maintainable implementations and bounded resource costs. Applicable local/cloud execution evidence supports routine work without owner-PC access; the PC remains the hardware-specific product/performance reference and other-device claims stay separately scoped. Apply the [accepted defaults](ARCHITECTURE.md#engineering-tradeoffs), [host evidence boundaries](TESTING.md#current-host-verification-scope), and [decision authority](DEVELOPMENT.md#resolving-tradeoffs). |
 | D24 | First-class multiplayer on one deterministic machine | Approved for staged delivery | Qualify local play on the existing release path. Use frontend-owned libretro input synchronization as the early online route when qualified. Stage standalone rollback, connectivity and recovery in M6. Keep original console networking under hardware expansion. [Multiplayer contract](MULTIPLAYER.md) |
+| D25 | Documented N64 peripherals through the shared machine | Approved objective and staged roadmap | Qualify guest behavior at its bus and observation boundary. Keep host capabilities and external effects separate. Preserve the initial release scope. |
 
 The project does not commit to shipping Cranelift, LLVM, a custom optimizing emitter, and copy-and-patch simultaneously. A small direct-emission kernel can be a useful comparison without becoming a permanent full backend.
+
+Peripheral support follows [D25's shared-machine and host contract](ARCHITECTURE.md#peripheral-state-and-host-boundaries).
+The existing beta hardware remains with M2–M5. Later modes and interfaces
+advance under their own evidence, with research and scoped support claims
+recorded in the [hardware inventory](PERIPHERALS.md).
 
 ### Modern baseline
 
@@ -468,6 +480,11 @@ Make all four C-buttons usable, preserve distinct player assignments on
 disconnect/reconnect, and demonstrate simultaneous local play through the
 supported ports. Keyboard and modern gamepads support ordinary desktop play.
 Keep ordinary mapping choices in the UI and technical timing choices internal.
+Use the [hardware inventory](PERIPHERALS.md) to identify protocol-equivalent
+controllers, planned modes and evidence gaps. M4 owns ordinary virtual Pak
+selection, user-initiated swaps and recoverable media management. M6 owns
+additional protocols, banked and combination accessories, and original
+hardware access when supported by the selected adapter.
 
 ### Persistent data and snapshots
 
@@ -483,7 +500,10 @@ Rebuild host-only resources after restore. Invalidate or revalidate compiled-cod
 
 Test restoring while graphics work is pending, then allowing the old host work to finish. Canonical memory and delivered output must remain unaffected by that obsolete work.
 
-When adding rewind/runahead, prevent speculative execution from permanently writing cartridge saves, sending duplicate rumble, or emitting irreversible host effects.
+The [peripheral persistence contract](ARCHITECTURE.md#peripheral-state-and-host-boundaries)
+applies to each introduced medium. When evaluating rewind or runahead,
+verify commit-only external effects and restrict time travel on any
+non-rewindable path that cannot provide the required observations.
 
 ### Desktop, Android, and libretro
 
@@ -514,7 +534,8 @@ satisfies progression and downstream PC dependencies. Apply the
 [host policy](TESTING.md#current-host-verification-scope) to local/cloud evidence
 and track unfinished device qualification on its owning issue. Existing IDs are
 preserved. The December 8 update adds M4-09 for the standalone workflow, bringing
-the plan to 41 packages. D21/D22 mechanism ordering, E16's optional live-transition
+the baseline to 41 packages before multiplayer and hardware expansion.
+D21/D22 mechanism ordering, E16's optional live-transition
 evaluation and D23's host scope continue to apply.
 
 ### M0 — Contracts, workspace, and measurement
@@ -558,11 +579,11 @@ D21 adds no compiler or cache requirement to M1. Thin adapters use the same core
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
 | M2-01 | Complete instruction-family coverage, translation, floating point, and cache semantics required by selected workloads | M1-01 | Directed and generated tests compare values, exception state, and relevant effects. |
-| M2-02 | Implement normal reset/boot, required PIF/CIC behavior, cartridge configuration, and save hardware | M1-01 | Supported boot variants reach executable programs; persistent data survives restart. |
+| M2-02 | Implement normal reset/boot, required PIF/CIC behavior, cartridge configuration, and save hardware | M1-01 | Supported boot variants reach executable programs. Qualify supported SI/PIF preparation and reset rules, absent ports, inserted/absent accessories, cartridge save hardware and base/expansion memory. Use [#343](https://github.com/boburning/pinch64/issues/343) as scoped probe evidence. Persistent data survives restart. |
 | M2-03 | Implement RSP reference execution, DMA/status behavior, and command delivery; evaluate paraLLEl-RSP integration fit | M1-01 | Arbitrary covered microcode runs without task-name or game-specific substitutes; a reuse decision identifies execution, state, scheduling, and debugging fit or concrete gaps. |
 | M2-04 | Expand device timing and resumable transfers at observed N64 boundaries | M2-01, M2-03 | Selected DMA/cache/interrupt interactions and interrupted operations resume correctly. |
 | M2-05 | Integrate paraLLEl-RDP and VI output with existing comparison facilities | M1-02 | Command fixtures compare relevant memory, auxiliary state, and output; integration/state gaps are explicit. No complete new software RDP is required. |
-| M2-06 | Integrate real audio, controller accessories, persistence, and complete modeled-state snapshots | M2-02 through M2-05 | A recorded gameplay scenario can execute, save, stop, restart, and restore deterministically for covered behavior, even below real-time speed. Preserve unfinished modeled operations; snapshots exclude host compiled artifacts. Cross-backend continuation is qualified when M3 supplies those backends. Preserve covered per-port Joybus state, guest input/sample ordering and pending save/accessory effects for future checkpoint consumers. |
+| M2-06 | Integrate real audio, controller accessories, persistence, and complete modeled-state snapshots | M2-02 through M2-05 | A recorded gameplay scenario can execute, save, stop, restart, and restore deterministically for covered behavior, even below real-time speed. Preserve unfinished modeled operations and independent port, accessory and media state for the declared scope. Compare guest input and ordering around pending SI and Pak operations for later checkpoint consumers. Snapshots exclude host compiled artifacts. Cross-backend continuation is qualified when M3 supplies those backends. |
 
 **Exit:** a coherent machine with reference CPU/RSP execution and the integrated renderer runs selected real workloads and targeted hardware tests with documented limitations. Use source evidence to investigate mismatches instead of immediately adding title-specific patches.
 
@@ -608,15 +629,15 @@ If Cranelift exposes a material limitation, preserve the machine and IR contract
 
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
-| M4-01 | Complete image identity, automatic hardware configuration, and narrow exception records | M2, M3 | Known images receive appropriate hardware settings; unknown images retain generic execution. |
-| M4-02 | Deliver input defaults, remapping, hotplug, local multiplayer and accessory persistence | M2 | Default controls pass the stick and C-button checks. Verify two-, three- and four-player assignments, identical devices, keyboard/controller mixes, title-specific dual-controller layouts and reconnects. Preserve per-port Pak ownership and route independent rumble. |
-| M4-03 | Complete durable save writes, snapshot compatibility behavior, and recovery | M2, M3 | Interrupted writes preserve recoverable data; incompatible states fail clearly. State each introduced format's identity and supported conversion/import/rejection policy; failed decoding or conversion preserves active state and recoverable originals. Protect separate cartridge/Pak owners and provide a confirmed-progress export and recovery policy for any online integration that consumes these APIs. |
+| M4-01 | Complete image identity, automatic hardware configuration, and narrow exception records | M2, M3 | Known images receive verified required hardware settings. Explain optional accessories by mode and retain manual configuration and generic execution for unknown images. |
+| M4-02 | Deliver input defaults, remapping, hotplug, local multiplayer and accessory persistence | M2 | Default controls pass the stick and C-button checks. Verify two-, three- and four-player assignments, identical devices, keyboard/controller mixes, title-specific dual-controller layouts and reconnects. Preserve per-port Pak ownership and verify standard virtual Pak selection, note/format and safe interchange for the declared scope. Progress survives restart. Route independent rumble and stop it on pause or detach. |
+| M4-03 | Complete durable save writes, snapshot compatibility behavior, and recovery | M2, M3 | Interrupted writes preserve recoverable data; incompatible states fail clearly. State each introduced format's identity and supported conversion/import/rejection policy; failed decoding, conversion or media replacement preserves active state and recoverable originals. Keep one writer per medium, verify the effect of older snapshot loads on later commits, and protect separate cartridge/Pak owners and provide a confirmed-progress export and recovery policy for any online integration that consumes these APIs. |
 | M4-04 | Implement host pacing, audio resampling/buffering, and latency instrumentation | M3 | No accumulating drift; field timing remains correct; latency and stalls are measured. Choose the smallest reliably sustainable buffering/queue margins with measured stability margin, minimizing avoidable host delay while respecting frontend ownership. Supply D22 with valid deadline, queue, audio-health, and mode signals; separate clock synchronization from quality control and exclude pause/speculation from normal measurements. |
-| M4-05 | Complete Android surface/audio/lifecycle, process-death recovery, and adaptive-policy integration | M3, M4-03, M4-08 shared policy; follows initial desktop/libretro qualification | Ordinary background/return workflows recover without resetting unrelated guest state or losing saves. Qualify per-device multiport input and reassignment after removal or suspend for Android. Integrate available thermal/power signals and qualified controls, cancel obsolete changes on resource recreation, and restrict adaptation when signals are absent. Required for the Android release, not for the first desktop/libretro beta. |
-| M4-06 | Complete libretro options, serialization, memory/device interfaces, and adaptive-policy integration | M3, M4-03; M4-08 shared policy for adaptive integration | Frontend execution and standalone execution preserve equivalent guest behavior. Apply only qualified core-owned controls; respect frontend pacing/audio/shaders/geometry and available metrics, with no competing limiter. Verify startup-only or restricted operation where live controls/measurements are unavailable and freeze unqualified speculative adaptation. Honor actual frontend serialization size/buffer/lifetime constraints in the adapter without freezing the internal Rust layout or standalone format. Qualify real frontend multiplayer with four ports, persistence ownership, repeated state restore and the tested rendering context. Record actual rollback or lockstep; online remains optional for the first beta. |
-| M4-07 | Conditionally add opt-in rewind/runahead integration after restore correctness and measured benefit are demonstrated | M4-03, M4-06, E10 | Nonblocking for M4 and beta: repeated restoration is stable, speculative side effects are controlled, and resource costs justify adoption. Reuse qualified checkpoint and output-isolation behavior without making rewind/runahead a netplay dependency. |
+| M4-05 | Complete Android surface/audio/lifecycle, process-death recovery, and adaptive-policy integration | M3, M4-03, M4-08 shared policy; follows initial desktop/libretro qualification | Ordinary background/return workflows recover without resetting unrelated guest state or losing saves. Qualify per-device multiport input and reassignment and continued or recoverable storage access after removal or suspend for Android. Integrate available thermal/power signals and qualified controls, cancel obsolete changes on resource recreation, and restrict adaptation when signals are absent. Required for the Android release, not for the first desktop/libretro beta. |
+| M4-06 | Complete libretro options, serialization, memory/device interfaces, and adaptive-policy integration | M3, M4-03; M4-08 shared policy for adaptive integration | Frontend execution and standalone execution preserve equivalent guest behavior. Verify negotiated input/device and save ownership with real frontend support or refusal. Apply only qualified core-owned controls; respect frontend pacing/audio/shaders/geometry and available metrics, with no competing limiter. Verify startup-only or restricted operation where live controls/measurements are unavailable and freeze unqualified speculative adaptation. Honor actual frontend serialization size/buffer/lifetime constraints in the adapter without freezing the internal Rust layout or standalone format. Qualify real frontend multiplayer with four ports, persistence ownership, repeated state restore and the tested rendering context. Record actual rollback or lockstep; online remains optional for the first beta. |
+| M4-07 | Conditionally add opt-in rewind/runahead integration after restore correctness and measured benefit are demonstrated | M4-03, M4-06, E10 | Nonblocking for M4 and beta: repeated restoration is stable, speculative side effects are controlled, and resource costs justify adoption. Enable only for paths whose writes, output and external reads can be safely contained. Reuse qualified checkpoint and output-isolation behavior without making rewind/runahead a netplay dependency. |
 | M4-08 | Deliver the shared automatic performance/quality policy and its standalone controls | M3-07, M4-04; qualified-control findings from M3-04/M3-05 and E16 | Use a pure Rust host/session policy, acknowledged changes, comparable-window trials, bounded emergency requests, hysteresis, and slower quality recovery. Keep local startup hints, session changes, and user intent separate; show effective settings/reasons and reset learning. Default Auto over one fidelity contract, conservatively starting new devices at qualified native settings and adapting only within qualified controls; startup-only scale selection remains valid when live transition is unqualified. Preserve guest state/timing and manual bounds; verify real paced benefit, rollback/lifecycle behavior, and honest resource limits. No universal enhancement ceiling or dependency on M3-08/M3-09 or completed Android/libretro product integration. Freeze unqualified controls during multiplayer and take any future adaptive networking inputs outside the guest and the frontend-owned pacing loop. |
-| M4-09 | Complete and verify the standalone player journey | Usable slices of M4-01/02/03/04 and M4-08 | From clean settings, open and play a supported image with a default controller or keyboard, pause and return, and manage progress and accessories. A player can finish the journey using documented accessible controls and recover from representative failures using the explanation shown. Exercise accessible seat assignment, reconnect, accessories and progress ownership for local play. Record interventions and the affected host/backend. |
+| M4-09 | Complete and verify the standalone player journey | Usable slices of M4-01/02/03/04 and M4-08 | From clean settings, open and play a supported image with a default controller or keyboard, pause and return, and manage progress and accessories. Explain required hardware and optional mode enhancements with practical next actions. A player can finish the journey using documented accessible controls and recover from representative failures using the explanation shown. Exercise accessible seat assignment, reconnect, accessories and progress ownership for local play. Record interventions and the affected host/backend. |
 
 **Exit:** demonstrate the default journey through M4-09 and equivalent guest
 behavior plus frontend-owned workflows through M4-06 on the qualified PC paths.
@@ -631,11 +652,11 @@ or startup-only resolution remains valid. M4-07 is optional.
 
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
-| M5-01 | Expand regression coverage by hardware behavior and failure mechanism | M2 onward | Fixes improve shared behavior; new regressions have reusable reproductions. |
-| M5-02 | Maintain a compatibility inventory with exact image revisions and evidence levels | M2 onward | Record the [evidence level](TESTING.md#compatibility-evidence-levels), defaults and interventions, requirements/limitations, and changes since comparable evidence. |
+| M5-01 | Expand regression coverage by hardware behavior and failure mechanism | M2 onward | Fixes improve shared behavior; new regressions have reusable reproductions. Peripheral cases cover their distinct protocol, persistence, timing or host failure mechanisms. |
+| M5-02 | Maintain a compatibility inventory with exact image revisions and evidence levels | M2 onward | Record the [evidence level](TESTING.md#compatibility-evidence-levels), defaults and interventions, requirements and limitations by mode, and changes since comparable evidence. |
 | M5-03 | Compare against appropriate existing emulators and subsystem implementations | Relevant workloads from M2/M3 | Use hardware evidence for guest expectations where available. Compare current alternatives at equivalent accuracy/settings, and test the default player workflow separately. |
 | M5-04 | Qualify sustained performance, automatic quality, and workflow reliability for the declared release scope | Applicable PC M4 workflows including M4-08; M4-05 only for a later Android release | Demonstrate that the declared PC host/workload scope meets measured product budgets and disclose unsupported capabilities. Compare Auto with fixed qualified settings under actual pacing using guest speed, deadline/tail behavior, audio health, latency, transition cost/frequency, quality recovery, memory, and relevant sustained conditions. Preserve canonical state and visual continuation; report restricted controls honestly. Steam Deck and other-device runs are optional for now, with no mandatory handheld floor or implied support. |
-| M5-05 | Produce reproducible packages, diagnostics, release notes, and recovery instructions | Applicable M4 host workflows, including M4-09 for desktop; M4-05 only for Android | Repeat the qualified journey from the delivered package. Where existing data is applicable, verify the supported upgrade or explicit incompatibility and recovery path. Preserve progress and manual preferences across disposable cache or hint rebuilds. Verify recovery guidance and deliberate diagnostic export. |
+| M5-05 | Produce reproducible packages, diagnostics, release notes, and recovery instructions | Applicable M4 host workflows, including M4-09 for desktop; M4-05 only for Android | Repeat the qualified journey from the delivered package. Where existing data is applicable, verify the supported upgrade or explicit incompatibility and recovery path. Preserve progress and manual preferences across disposable cache or hint rebuilds. Verify recovery guidance and deliberate diagnostic export for shipped behavior. Disclose unsupported modes and accepted media interchange paths. |
 
 **Exit:** the beta criteria in Section 11 are met. Claims follow observed coverage. A finite test list does not establish universal perfection.
 
@@ -654,7 +675,8 @@ merit a work package.
 | Cheats and debugging | Keep existing diagnostic work available to contributors. Player-facing cheats alter guest behavior and need an explicit compatibility policy and state/replay identity. Inspect guest state through side-effect-free views. |
 | RetroAchievements | Consider a supported libretro frontend first once memory exposure, content identity and safe inspection qualify. Validate supported-game and hardcore behavior with the service. Ordinary play remains offline and account-free. |
 | Standalone netplay | M6-03 through M6-05 stage deterministic simulation, LAN/direct play and optional online connectivity and recovery. [Multiplayer contract](MULTIPLAYER.md) |
-| Transfer Pak, VRU, 64DD, macOS and more devices | Qualify additional device, storage, driver or host behaviors. M6-06 owns communications preservation research within hardware expansion, including the Randnet dependency on 64DD. Keep accessory-dependent modes visible in compatibility results. |
+| macOS | Qualify the additional host, graphics, input and storage paths for the declared product scope. |
+| Peripheral hardware | Advance the packages below independently when their machine and host dependencies are ready. Qualify game modes, media and hosts actually exercised. |
 | Broader AOT, native exports, parallel guest execution and GPU RSP | Continue only for a measured correctness-preserving gain and a maintainable fallback. Keep native exports separate as specified below. |
 
 The tracked expansion packages are:
@@ -669,6 +691,34 @@ The tracked expansion packages are:
 | M6-06 | Evaluate original N64 communications preservation | Evidence and relevant cartridge/64DD/peripheral behavior | Inventory devices and service evidence, identify lawful fixtures and establish a scoped preservation decision on test endpoints, hardware and any later service work. Independent of modern netplay. |
 
 Delivery: [M6-03](https://github.com/boburning/pinch64/issues/411) · [M6-04](https://github.com/boburning/pinch64/issues/412) · [M6-05](https://github.com/boburning/pinch64/issues/413) · [M6-06](https://github.com/boburning/pinch64/issues/414).
+
+The peripheral packages can stage evidence collection separately from product
+qualification. Dependencies
+below refer to the demonstrated behavior of the named packages unless the
+entire package is a prerequisite. No M6 package gates the initial PC beta.
+
+| ID | Work package | Depends on | Acceptance |
+| --- | --- | --- | --- |
+| [M6-07](https://github.com/boburning/pinch64/issues/398) | Virtual Transfer Pak and Game Boy cartridge integration | M2-06, M4-02/03 | Qualify independent ports, bank/power/reset/error behavior, mapper and RTC semantics, ROM/save identity and safe writeback. Demonstrate Stadium 2 base play separately from trading and GB Tower; scope golf/tennis, Perfect Dark and camera reads by actual mode. |
+| [M6-08](https://github.com/boburning/pinch64/issues/399) | Voice Recognition Unit and local vocabulary input | M2-06, applicable M4-02/06 paths | Qualify VRU vocabulary/status/error/timing with English and Japanese game revisions. Compare local recognition and an accessible vocabulary selector. Replay recognized events deterministically; keep recordings, accounts and network services out of the required path. |
+| [M6-09](https://github.com/boburning/pinch64/issues/400) | Native N64 Mouse and specialized controller profiles | M2-06, M4-02, applicable M4-06 paths | Qualify native relative mouse identity, deltas and reset in representative software. Probe specialized devices and implement distinct behavior only for observed differences. Use shared mapping for equivalent devices and verify safe fallbacks when host input is unavailable. |
+| [M6-10](https://github.com/boburning/pinch64/issues/401) | Additional Joybus accessories and banked memory | M2-06, M4-02/03 | Record verified bank and mode selection per revision, save isolation and continuation for representative banked/combination Paks. Qualify deterministic Bio Sensor pulses with a hardware-derived probe and Tetris 64 Bio mode; leave unverified tilt/combination variants unclaimed. |
+| [M6-11](https://github.com/boburning/pinch64/issues/402) | Pokémon Snap Station and virtual printing | Observed kiosk topology, M2-06, M4-03 | Identify kiosk revision, controller board, printer messages and game-visible handshakes. Use documented traces or a lawful probe to demonstrate virtual sticker output. Qualify job completion and export with zero duplicate prints after restore/speculation; physical printing is optional. |
+| [M6-12](https://github.com/boburning/pinch64/issues/403) | Original hardware adapters and safe save interchange | M4-02/03 and each applicable qualified device protocol | Compare standard HID, offline save interchange and raw Joybus on exact adapter firmware/host combinations. Verify exclusive ownership, reconnect, read-first recovery and denied writes on speculative paths. Cap claims to verified devices and disable time travel where transactions cannot be rewound. |
+| [M6-13](https://github.com/boburning/pinch64/issues/404) | Modern flashcart and homebrew device interfaces | M2-02/04/06, M4-03 | Qualify one documented SC64 interface with redistributable software, mounted SD data and reproducible USB/RTC behavior where adopted. Stage the cartridge-channel Joybus RTC as an independent outcome with clock persistence and an Animal Forest mode or authored probe. Scope additional flashcart interfaces by model and firmware. Preserve opt-in diagnostics and file boundaries. |
+| [M6-14](https://github.com/boburning/pinch64/issues/405) | 64DD reference controller, IPL and disk execution | M2-02/04/06 | Demonstrate authenticated user-supplied IPL and compatible disk boot, native register/IRQ/DMA/reset and disk-domain RTC behavior, resumable transfers, media errors and compatible cartridge-plus-disk operation. State retail, development and regional evidence separately. |
+| [M6-15](https://github.com/boburning/pinch64/issues/406) | 64DD media workflows and host qualification | M6-14, applicable M3 and M4-03/06 | Qualify disk image formats, writable regions, overlays and atomic/recoverable writes, eject/swap, combined media, and snapshot/replay continuation on declared hosts/backends. Demonstrate a disk-only title and an applicable cartridge/disk combination. Retain user-supplied media ownership. |
+| [M6-16](https://github.com/boburning/pinch64/issues/407) | Multimedia capture, camera, keyboard and SmartMedia | M4-03, M6-07 for Transfer Pak camera, M6-14/15 for disk workflows | Verify distinct keyboard and cartridge interfaces; qualify Japanese key events, virtual fixtures for supported captures, controlled removable-media import/export, and separate Mario Artist base, capture and camera evidence. Scope Mario no Photopi to the observed SmartMedia controller and filesystem. |
+| [M6-17](https://github.com/boburning/pinch64/issues/409) | Preserve development, backup and unusual hardware evidence | Independent research, relevant M6-12/13 behavior if reused | Identify commercial, development and prototype revisions and primary evidence. Determine where import/export, an ordinary guest cartridge, a separate machine or further research is appropriate; publish a disposition with evidence and qualify any format conversion on recoverable copies. |
+
+[M5-01 and M5-02](#m5--compatibility-expansion-and-beta-qualification) supply
+the regression and mode-level compatibility conventions. Apply them as each
+package becomes runnable. [M6-06](https://github.com/boburning/pinch64/issues/414)
+owns original communications research, including the relevant 64DD and
+cartridge interfaces. Use the [hardware inventory](PERIPHERALS.md) for
+device names, variants, sources and strategy, and [qualification](TESTING.md#peripheral-qualification)
+for the evidence required to claim a mode. Keep discontinued services and
+undocumented hardware research separate from ordinary offline play.
 
 ## 8. Parallel work and sequencing
 
