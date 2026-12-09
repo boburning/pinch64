@@ -1531,7 +1531,7 @@ impl Machine {
             && let Some(si) = self.cartridge_si.as_ref()
             && let Some(value) = Si::register(physical)
                 .and_then(|register| si.read(register))
-                .or_else(|| si.read_pif_word(physical))
+                .or_else(|| si.read_pif_word(physical, self.cpu.time))
         {
             return Ok(value);
         }

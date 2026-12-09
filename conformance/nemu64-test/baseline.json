@@ -21,7 +21,7 @@
   "json",
   "--render"
  ],
- "summary": "Finished in 3.39s. Base: Failed 0 of 4627 tests (100% success rate)",
+ "summary": "Finished in 3.38s. Base: Failed 0 of 4631 tests (100% success rate)",
  "tests": [
   {
    "name": "StartupTest",
@@ -1875,8 +1875,7 @@
   },
   {
    "name": "cart-writing: Write32 (outside of ROM), Read32",
-   "status": "blocked",
-   "stop": "unsupported_address: Store at 0xFFFFFFFFBFC00000 (PC 0xFFFFFFFF8005A9C0)"
+   "status": "pass"
   },
   {
    "name": "cart-writing: Temp value  decay",
@@ -2646,7 +2645,7 @@
   {
    "name": "BEQ: Within delay slot of J, but not taken",
    "status": "blocked",
-   "stop": "unsupported_instruction: word 0x10800008 (PC 0xFFFFFFFF801B5A3C)"
+   "stop": "unsupported_instruction: word 0x10800008 (PC 0xFFFFFFFF801B574C)"
   },
   {
    "name": "BGEZAL: Not taken",
@@ -2671,7 +2670,7 @@
   {
    "name": "BGEZAL: Within delay slot of J, but not taken",
    "status": "blocked",
-   "stop": "unsupported_instruction: word 0x04910008 (PC 0xFFFFFFFF801B12A8)"
+   "stop": "unsupported_instruction: word 0x04910008 (PC 0xFFFFFFFF801B2CD8)"
   },
   {
    "name": "J: Within delay slot of another J",
@@ -2803,8 +2802,7 @@
   },
   {
    "name": "pifram: SW",
-   "status": "blocked",
-   "stop": "unsupported_address: Load at 0xFFFFFFFFBFC007C0 (PC 0xFFFFFFFF801034B4)"
+   "status": "pass"
   },
   {
    "name": "pifram: SH (offset 0)",
@@ -2832,13 +2830,11 @@
   },
   {
    "name": "pifram: LB",
-   "status": "blocked",
-   "stop": "unsupported_address: Load at 0xFFFFFFFFBFC007C0 (PC 0xFFFFFFFF80111DE8)"
+   "status": "pass"
   },
   {
    "name": "pifram: LH",
-   "status": "blocked",
-   "stop": "unsupported_address: Load at 0xFFFFFFFFBFC007C0 (PC 0xFFFFFFFF80112F80)"
+   "status": "pass"
   },
   {
    "name": "RDP START & END REG (masking)",

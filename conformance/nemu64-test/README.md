@@ -70,8 +70,8 @@ interrupted walk can continue, and a finished one can be parsed again in one
 round. Resume only with the same Pinch64 binary: a newer one may no longer
 stop at a recorded test, so a refresh is always a full walk.
 
-`baseline.json` is a dated record: it describes the `main` commit named under
-[Current result](#current-result), and `main` can be ahead of it. When a change
+`baseline.json` is a dated record for the Pinch64 source commit named under
+[Current result](#current-result). When a change
 moves a test out of `blocked` or `fail`, refresh `baseline.json` in the same
 PR and say why in the PR description. A test moving the other way is a
 regression. Changes that merged before this baseline existed are picked up by
@@ -79,19 +79,17 @@ the next refresh.
 
 ## Current result
 
-The walk ran on `main` at `e83988d`:
+The walk ran on the SI code commit `e673f48e27f3b8f0f191cf28be85a930f6ca9100` from #385, built on `main` `e83988d`.
 
-- 1,031 tests pass, none fail, and 9 are blocked. That is 1,040 entries, in which seven names appear twice.
-- The ROM reports `Failed 0 of 4627 tests`. Every test that runs passes, so the gaps are all in the blocked list.
+- 1,035 tests pass, none fail, and 5 are blocked. That is 1,040 entries, in which seven names appear twice.
+- The ROM reports `Failed 0 of 4631 tests`. Every test that runs passes, so the gaps are all in the blocked list.
 
 The blocked tests, grouped by the stop:
 
 | Stop | Tests | Issue |
 | --- | --- | --- |
 | Not-taken conditional branch in a J delay slot | `BEQ: Within delay slot of J, but not taken`, `BGEZAL: Within delay slot of J, but not taken` | #391 |
-| PIF RAM CPU loads at 0x1FC007C0 | `pifram: SW`, `LB`, `LH` | #386 |
 | RDRAM register aperture loads at 0x03F00000 | `rdram-regs: Read 0x00`, `Read more` | #387 |
-| CPU store to the PIF boot ROM at 0x1FC00000 | `cart-writing: Write32 (outside of ROM), Read32` | #388 |
 | XKPHYS load at the top of the 32-bit physical range (0x900000007FFFFFF8) | `Loads from 64 bit address (0x90xxxxxx_xxxxxxxx) (limits)` | #389 |
 
 `baseline.json` gives each stop's exact detail and PC.

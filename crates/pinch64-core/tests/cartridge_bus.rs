@@ -78,6 +78,53 @@ fn pio_program(program: &[u32]) -> Machine {
 }
 
 #[test]
+fn word_stores_in_the_pif_rom_window_leave_the_cartridge_latch_independent() {
+    // Pinned Nemu WriteAndReadback5 stores to PIF ROM before writing the
+    // cartridge latch. Also probe the last ROM word in the highest SI mirror.
+    let mut reference = pio_program(&[
+        0x3c08_bfc0, // lui t0, PIF ROM
+        0x3c09_b000, // lui t1, cartridge ROM
+        0x3c0a_badc, // lui t2, $badc
+        0x354a_0ffe, // ori t2, t2, $0ffe
+        0x3c0b_000d, // lui t3, $000d
+        0x356b_ecaf, // ori t3, t3, $ecaf
+        0x3c0c_a480, // lui t4, SI
+        0x3c0d_bfcf, // lui t5, highest PIF mirror
+        0x35ad_f800, // ori t5, t5, $f800
+        0xad0a_0000, // sw t2, PIF ROM base
+        0x8d90_0018, // lw s0, SI_STATUS while the ROM write is pending
+        0xad80_0018, // sw zero, SI_STATUS, acknowledge completion
+        0xad2b_0000, // sw t3, cartridge ROM
+        0xadaa_07bc, // sw t2, final ROM word in the mirror
+        0x8d91_0018, // lw s1, SI_STATUS while the second write is pending
+        0x9d24_0000, // lwu a0, cartridge PI latch
+        0x9d25_0000, // lwu a1, cartridge header after consuming the latch
+        0x8d92_0018, // lw s2, SI_STATUS after completion
+    ]);
+    assert_eq!(run(&mut reference, 10).retired, 10);
+    let mut mixed = Machine::new(VirtualAddress(0));
+    mixed.restore(&reference.snapshot());
+    let expected = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 8,
+    };
+    assert_eq!(run(&mut reference, 8), expected);
+    let report = mixed.run_integer_ir(RunRequest {
+        instruction_budget: 8,
+        stop_at: None,
+        event_at: None,
+    });
+    assert_eq!(report.run, expected);
+    assert_eq!(report.ir_retired, 8);
+    assert_eq!(mixed.observe_cpu().register(4), Some(0x000d_ecaf));
+    assert_eq!(mixed.observe_cpu().register(5), Some(0x8037_1240));
+    assert_eq!(mixed.observe_cpu().register(16), Some(3));
+    assert_eq!(mixed.observe_cpu().register(17), Some(3));
+    assert_eq!(mixed.observe_cpu().register(18), Some(0x1000));
+    assert_eq!(mixed.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn rom_pio_write_latches_the_first_bus_word_until_the_next_rom_read() {
     // Pinned Nemu ROM write probes. The ROM-side read completes the write
     // and returns the latched word even if the addresses differ.

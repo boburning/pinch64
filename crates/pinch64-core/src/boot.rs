@@ -1116,8 +1116,8 @@ mod tests {
             0x8d04_07fc, // lw a0, PIF control cleared on completion
             0x8d25_0018, // lw a1, SI_STATUS with the completed interrupt
             0xad0a_07fc, // sw t2, bit 3 again in running mode
-            0x8d25_0018, // lw a1, SI_STATUS while the flag write is pending
-            0x8d06_07fc, // lw a2, PIF control keeps the running-mode flag
+            0x8d06_07fc, // lw a2, waits for WR4B and sees the running flag
+            0x8d25_0018, // lw a1, SI_STATUS after the flag write completes
         ]);
         assert_eq!(
             run_probe(&mut machine, 5),
@@ -1138,9 +1138,9 @@ mod tests {
             // In running mode bit 3 is a Joybus flag, not a command. The PIF
             // stores it and clears nothing (pinned PIF-SM5 cmodel and ares).
             assert_eq!(run_probe(candidate, 3).retired, 3);
-            // The flag write is busy like any other PIF word write; the
-            // earlier completion interrupt is still unacknowledged.
-            assert_eq!(candidate.observe_cpu().register(5), Some(0x1003));
+            // The immediate RD4B sees the completed flag, and SI still
+            // reports the unacknowledged completion on the following read.
+            assert_eq!(candidate.observe_cpu().register(5), Some(0x1000));
             assert_eq!(candidate.observe_cpu().register(6), Some(8));
         }
         assert_eq!(machine.state_digest(), replay.state_digest());
