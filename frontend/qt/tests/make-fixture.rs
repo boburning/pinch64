@@ -58,9 +58,24 @@ fn main() {
     let redraw = code.len();
     code.push(0xad89_0000 | (LIST + 28)); // sw t1, RDP SET_FILL_COLOR data
     kick(&mut code);
+    let audio = code.len();
+    code.extend([
+        0x3c08_a450, // lui t0, AI
+        0x8d0a_000c, // lw t2, AI_STATUS
+    ]);
+    let fifo_full = code.len();
+    code.extend([0x0540_0000, 0]); // bltz t2, next, when bit 31 (FIFO full) is set
+    code.extend(store(0x00, PCM));
+    code.extend(store(0x04, 4 * PCM_FRAMES));
     let next = code.len();
-    code.extend([0x1000_0000, 0]);
-    for (from, to) in [(same, read), (held, green), (red, redraw), (next, read)] {
+    code.extend([0x1000_0000, 0]); // b read
+    for (from, to) in [
+        (same, audio),
+        (held, green),
+        (red, redraw),
+        (fifo_full, next),
+        (next, read),
+    ] {
         branch(&mut code, from, to);
     }
     code.resize(((POLL - 0x400) / 4) as usize, 0);

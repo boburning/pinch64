@@ -35,8 +35,10 @@ To run the focused native workflow test, configure with
 libdragon IPL3 fixture with Pinch64-authored guest code, the real renderer and
 normal QML controls. It checks the rendered response to a guest button,
 focus and accessible actions, fullscreen and hide/show, save failure and
-retry, and non-silent PCM delivery during a blocked Qt thread. It uses SDL's
-disk sink and an isolated save profile. On Linux a developer can use
+retry, and non-silent PCM delivery into SDL's disk sink. Linux also checks
+for continued PCM while the Qt thread is blocked. On Windows the disk sink
+holds an exclusive write handle, so the test reads the samples after close.
+The test uses an isolated save profile. On Linux a developer can use
 `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software` for Qt-side software
 presentation while the guest renderer still requires Vulkan. The software
 scene graph retains resources on hide, so that run checks the restored view
