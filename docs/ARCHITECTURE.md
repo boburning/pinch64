@@ -2222,6 +2222,24 @@ configuration, but it decides whether a later store completes or stops. It
 is therefore carried in the snapshot and fingerprint with the submission's
 progress.
 
+For CPU-clocked RSP draw submissions, the rendered reference session can
+publish two ordered passes together. It first queues a pass flush. The machine
+can then advance cached CPU work and RSP ticks within a bounded window while
+the first output is pending. It stops before a device deadline or a possible
+observer of the pending rendering writes. The same rule checks each mapped
+SP DMA beat and each RDP command fetch against the first pass's output.
+The DPC frames the next transfer before committing it. A load, SyncFull,
+unsupported effect or a second backing effect in that transfer closes the
+window before the transfer writes the DPC. The RSP tick remains owed so
+ordinary execution can retry it after publication.
+
+When SP DMA has written in the interval, both outputs and the second draw's
+color, depth and hidden-memory input footprint must avoid the dirty pages.
+The renderer supplies the input bound from its pinned shader behavior.
+A joined pair keeps both ordered render passes and publishes their output
+union at one completion. Unrelated DMA pages stay dirty for the next ordinary
+upload. Field output and session checkpoints occur after publication.
+
 The machine also keeps the RDP state that a fresh renderer would lack.
 Command framing records the latest value of each state command: the keys,
 convert, scissor, primitive depth, other modes, the fill, fog, blend,

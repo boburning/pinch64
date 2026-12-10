@@ -1237,6 +1237,151 @@ mod rendered {
         );
     }
 
+    #[test]
+    fn rsp_draws_preserve_framebuffer_and_dma_feedback() {
+        const STRIDE: u32 = 32 * 2;
+        const DMA_ROW: u32 = 68 * STRIDE;
+        const DMA_PIXELS: u32 = 0x003e_f801; // Blue (LSB 0) and red (LSB 1).
+        const BLEND_LIST: u32 = RDP_LIST + 0x40;
+        const LOAD_LIST: u32 = RDP_LIST + 0x80;
+        let fill = [
+            0x3f10_001f,
+            FB, // RGBA16 color image, width 32.
+            0x3e00_0000,
+            FB + 0x2000, // Disjoint depth plane.
+            0x2d00_0000,
+            0x0007_c030, // Scissor (0, 0) to (31, 12).
+            0x2f30_0000,
+            0, // FILL cycle.
+            0x3700_0000,
+            0xf801_f801, // Red.
+            0x3600_c01c,
+            0, // Fill (0, 0) through (3, 7).
+        ];
+        let blend = [
+            0x2700_0000,
+            0, // SyncPipe.
+            0x2d00_0000,
+            0x0007_c124, // Extend the scissor to row 73.
+            0x2f00_00f0,
+            0xf550_4040, // 1-cycle, no dither, force blend fog with memory color.
+            0x3cff_ffff,
+            0xfffd_f6fb, // Combiner returns primitive color and alpha.
+            0x3a00_0000,
+            0x0000_00ff,
+            0x3800_0000,
+            0x00f8_0080, // Green fog at half alpha, B = 1 - A.
+            0x3601_c120,
+            0x0000_0004, // Rectangle from (0, 1) to (7, 72).
+        ];
+        for (dma, expected_dma_row) in [
+            (FB + 0x4000, [0x03c0, 0x03c0]),      // Outside both draw footprints.
+            (FB + DMA_ROW + 8, [0x03de, 0x7bc0]), // Read by the blend only.
+        ] {
+            let load = [
+                0x2700_0000,
+                0, // SyncPipe.
+                0x3d10_0003,
+                dma + 8, // RGBA16, width 4. Source is the second DMA beat.
+                0x3510_0200,
+                0, // RGBA16 tile 0 at TMEM 0, one word per line.
+                0x3400_0000,
+                0x0000_c000, // Load tile 0, (0, 0) through (3, 0).
+            ];
+            let mut rsp = vec![
+                0x2403_0020, // Give the CPU time to warm its cached loop.
+                0x2463_ffff,
+                0x1460_fffe,
+                0,
+            ];
+            let move_to_cop0 = |rsp: &mut Vec<u32>, register: u32, value: u32| {
+                rsp.extend([
+                    0x3c01_0000 | value >> 16,
+                    0x3421_0000 | value & 0xffff,
+                    0x4081_0000 | register << 11,
+                ]);
+            };
+            let submit = |rsp: &mut Vec<u32>, address, words: usize| {
+                move_to_cop0(rsp, 8, address); // DPC_START.
+                move_to_cop0(rsp, 9, address + 4 * words as u32); // DPC_END.
+            };
+            submit(&mut rsp, RDP_LIST, fill.len());
+            rsp.extend([
+                0x3c05_0000 | DMA_PIXELS >> 16,
+                0x34a5_0000 | DMA_PIXELS & 0xffff,
+            ]);
+            for offset in [0x20, 0x24, 0x28, 0x2c] {
+                rsp.push(0xac05_0000 | offset); // Put two RDRAM beats in SP DMEM.
+            }
+            move_to_cop0(&mut rsp, 0, 0x20); // SP_MEM_ADDR.
+            move_to_cop0(&mut rsp, 1, dma); // SP_DRAM_ADDR.
+            move_to_cop0(&mut rsp, 3, 15); // SP_WR_LEN, two eight-byte beats.
+            submit(&mut rsp, BLEND_LIST, blend.len());
+            submit(&mut rsp, LOAD_LIST, load.len());
+            rsp.push(0x0000_000d); // BREAK.
+
+            let mut guest = Guest::default().video();
+            guest.code.push(0x3c08_a010); // Uncached framebuffer.
+            for offset in [4 * STRIDE + 4, 4 * STRIDE + 12, DMA_ROW + 8] {
+                guest.code.extend(store(offset, 0x0001_0001)); // Black inputs.
+            }
+            guest.code.extend(store(4 * STRIDE + 20, 0x003f_003f)); // Blue guard.
+            guest.code.push(0x3c08_a400); // SP IMEM at offset 0x1000.
+            for (index, word) in rsp.into_iter().enumerate() {
+                guest.code.extend(store(0x1000 + 4 * index as u32, word));
+            }
+            guest.code.extend([
+                0x3c08_a408, // Set SP_PC to 0.
+                0xad00_0000,
+                0x3c08_a404,
+                0x3409_0005, // CLR_HALT | CLR_BROKE.
+                0xad09_0010,
+                0x240a_0080, // The CPU runs a register loop while SP runs.
+                0x254a_ffff,
+                0x1540_fffe,
+                0,
+            ]);
+            guest.data.push((RDP_LIST, fill.to_vec()));
+            guest.data.push((BLEND_LIST, blend.to_vec()));
+            guest.data.push((LOAD_LIST, load.to_vec()));
+
+            let mut session = guest.idle().boot();
+            let renderer = Renderer::new().unwrap();
+            eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+            assert!(session.attach_renderer(renderer));
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::Field
+            );
+            let machine = session.machine();
+            let pixel = |row: u32, x: u32| {
+                let bytes = machine
+                    .observe_bytes(PhysicalAddress(FB + row * STRIDE + 2 * x), 2)
+                    .unwrap();
+                u16::from_be_bytes(bytes.try_into().unwrap()) & !1
+            };
+            // Both the manual blend formula and the 5-bit weights produce 15
+            // for a half-weight full channel (see pinch64-rdp's blend_depth.rs).
+            assert_eq!(pixel(4, 2), 0x7bc0, "red fill under green fog");
+            assert_eq!(pixel(4, 6), 0x03c0, "black beside the fill under green fog");
+            assert_eq!(pixel(4, 10), 0x003e, "blue guard outside both rectangles");
+            assert_eq!(
+                [pixel(68, 4), pixel(68, 5)],
+                expected_dma_row,
+                "memory color at the second draw's DMA-sensitive pixels"
+            );
+            let untouched_dma = [0x00, 0x3e, 0xf8, 0x01, 0x00, 0x3e, 0xf8, 0x01];
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(dma + 8), 8),
+                Some(untouched_dma.as_slice())
+            );
+            let mut hidden = [9; 4];
+            assert!(machine.read_hidden_rdram_for_rdp(dma + 8, &mut hidden));
+            assert_eq!(hidden, [0, 3, 0, 3], "DMA halfword LSBs");
+            assert_eq!(machine.rdp_state().unwrap().tmem[..8], untouched_dma);
+        }
+    }
+
     /// Boot a guest that submits `list` once, then idles.
     fn submit_once(list: Vec<u32>) -> CartridgeSession {
         let mut guest = Guest::default().video();

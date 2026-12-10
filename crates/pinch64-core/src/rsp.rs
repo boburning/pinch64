@@ -101,7 +101,7 @@ impl Rsp {
     const PC_MASK: u16 = 0x0ffc;
     const STEP_COMMANDS: u32 = 0x60;
     const SP_REGISTER_BASE: u32 = 0x0404_0000;
-    const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
+    pub(crate) const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
     const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
     const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
 
@@ -221,6 +221,11 @@ impl Rsp {
 
     pub(crate) fn dma_active(&self) -> bool {
         self.dma.active()
+    }
+
+    #[cfg(feature = "rdp-output-window")]
+    pub(crate) fn due_dma_beat(&self) -> Option<(PhysicalAddress, bool)> {
+        self.dma.due_beat()
     }
 
     pub(crate) fn advance_dma(

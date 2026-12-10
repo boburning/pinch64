@@ -116,29 +116,49 @@ fn command_doublewords(opcode: u32) -> usize {
 /// Whether a command reads or writes RDRAM (Commands rev. 5947): the triangles,
 /// the texture and fill rectangles, and the TLUT, block and tile loads.
 fn accesses_rdram(opcode: u32) -> bool {
+    draws(opcode) || matches!(opcode, 0x30 | 0x33 | 0x34)
+}
+
+fn draws(opcode: u32) -> bool {
+    matches!(opcode, 0x08..=0x0f | 0x24 | 0x25 | 0x36)
+}
+
+#[cfg(feature = "rdp-output-window")]
+fn state_only(opcode: u32) -> bool {
     matches!(
         opcode,
-        0x08..=0x0f | 0x24 | 0x25 | 0x30 | 0x33 | 0x34 | 0x36
+        0x00 | 0x26..=0x28 | 0x2a..=0x2f | 0x32 | 0x35 | 0x37..=0x3f
     )
+}
+
+/// The first doubleword of each complete command formed by a DPC write.
+/// An already-started command takes its header from the partial capture.
+fn framed_headers<'a>(
+    partial: &[u32],
+    data: &'a [[u8; 8]],
+) -> impl Iterator<Item = [u32; 2]> + use<'a> {
+    let mut partial_words = partial.len() / 2;
+    let mut partial_header = partial.first_chunk::<2>().copied();
+    let mut offset = 0;
+    std::iter::from_fn(move || {
+        let header = match partial_header.take() {
+            Some(header) => header,
+            None => {
+                let bytes = data.get(offset)?;
+                [
+                    u32::from_be_bytes(bytes[..4].try_into().unwrap()),
+                    u32::from_be_bytes(bytes[4..].try_into().unwrap()),
+                ]
+            }
+        };
+        offset += command_doublewords(header[0] >> 24 & 63) - std::mem::take(&mut partial_words);
+        (offset <= data.len()).then_some(header)
+    })
 }
 
 /// Whether framing `data` after `partial` completes a command that accesses RDRAM.
 fn completes_rdram_access(partial: &[u32], data: &[[u8; 8]]) -> bool {
-    let mut words = partial.len();
-    let mut opcode = partial.first().map_or(0, |word| word >> 24 & 0x3f);
-    for bytes in data {
-        if words == 0 {
-            opcode = u32::from(bytes[0]) & 0x3f;
-        }
-        words += 2;
-        if words == command_doublewords(opcode) * 2 {
-            if accesses_rdram(opcode) {
-                return true;
-            }
-            words = 0;
-        }
-    }
-    false
+    framed_headers(partial, data).any(|[high, _]| accesses_rdram(high >> 24 & 63))
 }
 
 /// Who applies the RDRAM effects of submitted commands.
@@ -345,6 +365,70 @@ pub struct RdpCapture {
     pub incomplete: bool,
 }
 
+#[cfg(feature = "rdp-output-window")]
+impl RdpCapture {
+    /// The capture contains at least one draw and only drawing, state or pipe commands.
+    pub fn draws_only(&self) -> bool {
+        let mut found_draw = false;
+        for command in &self.commands {
+            let Some(&high) = command.first() else {
+                return false;
+            };
+            let opcode = high >> 24 & 63;
+            if draws(opcode) {
+                found_draw = true;
+            } else if !state_only(opcode) {
+                return false;
+            }
+        }
+        !self.incomplete && found_draw
+    }
+}
+
+/// Raw RDP image and scissor commands in force when a prospective draw starts.
+/// The renderer interprets these to determine its actual backing accesses.
+#[cfg(feature = "rdp-output-window")]
+#[derive(Clone, Copy)]
+pub struct RdpDrawRegisters {
+    pub color_image: Option<[u32; 2]>,
+    pub depth_image: Option<[u32; 2]>,
+    pub scissor: Option<[u32; 2]>,
+}
+
+#[cfg(feature = "rdp-output-window")]
+impl RdpDrawRegisters {
+    fn new(state: &RdpState) -> Self {
+        let register = |opcode| {
+            let slot = STATE_OPCODES
+                .iter()
+                .position(|&code| code == opcode)
+                .unwrap();
+            (state.framed & (1 << slot) != 0).then(|| {
+                let word = state.words[slot];
+                [(word >> 32) as u32, word as u32]
+            })
+        };
+        Self {
+            color_image: register(0x3f),
+            depth_image: register(0x3e),
+            scissor: register(0x2d),
+        }
+    }
+}
+
+#[cfg(feature = "rdp-output-window")]
+pub(crate) struct DrawWindow<'a> {
+    pub(crate) targets: &'a [std::ops::Range<usize>],
+    pub(crate) dirty: Option<std::ops::Range<usize>>,
+    pub(crate) admit_draw: &'a mut dyn FnMut(RdpDrawRegisters, &std::ops::Range<usize>) -> bool,
+    pub(crate) joined: bool,
+}
+
+#[cfg(feature = "rdp-output-window")]
+pub(crate) fn overlaps(first: &std::ops::Range<usize>, second: &std::ops::Range<usize>) -> bool {
+    first.start < second.end && second.start < first.end
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Cursor {
     start: u32,
@@ -472,8 +556,28 @@ impl Dpc {
         register: u32,
         value: u32,
         time: GuestTime,
+        fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
+        submitter: Submitter,
+    ) -> bool {
+        self.write_with_window(
+            register,
+            value,
+            time,
+            fetch,
+            submitter,
+            #[cfg(feature = "rdp-output-window")]
+            None,
+        )
+    }
+
+    fn write_with_window(
+        &mut self,
+        register: u32,
+        value: u32,
+        time: GuestTime,
         mut fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
         submitter: Submitter,
+        #[cfg(feature = "rdp-output-window")] window: Option<&mut DrawWindow<'_>>,
     ) -> bool {
         let mut cursor = self.cursor;
         let (mut xbus, mut freeze, mut flush) = (self.xbus, self.freeze, self.flush);
@@ -565,11 +669,16 @@ impl Dpc {
         if rdram_access && self.output == RdpOutput::Unavailable {
             return false;
         }
-        debug_assert_eq!(
-            self.stage,
-            OutputStage::Idle,
-            "the run loop finishes a submission's tick before another store"
-        );
+        #[cfg(feature = "rdp-output-window")]
+        if let Some(window) = window {
+            if !self.accept_during_draw(&data, window) {
+                return false;
+            }
+        } else {
+            debug_assert_eq!(self.stage, OutputStage::Idle);
+        }
+        #[cfg(not(feature = "rdp-output-window"))]
+        debug_assert_eq!(self.stage, OutputStage::Idle);
         if rdram_access {
             self.stage = OutputStage::Pending {
                 tail_owed: submitter == Submitter::Cpu,
@@ -597,6 +706,48 @@ impl Dpc {
             self.pipe_accumulated = if clear_pipe_counter { 0 } else { pipe_total };
             self.pipe_origin = if self.pipe_busy { now } else { 0 };
         }
+        true
+    }
+
+    #[cfg(feature = "rdp-output-window")]
+    fn accept_during_draw(&self, data: &[[u8; 8]], window: &mut DrawWindow<'_>) -> bool {
+        if self.stage != (OutputStage::Pending { tail_owed: false })
+            || self.capture.incomplete
+            || self.captured_doublewords + self.partial.len() / 2 + data.len() > CAPTURE_DOUBLEWORDS
+        {
+            return false;
+        }
+        let mut joined = false;
+        let mut registers = window
+            .dirty
+            .as_ref()
+            .map(|_| RdpDrawRegisters::new(&self.state));
+        for header in framed_headers(&self.partial, data) {
+            let opcode = header[0] >> 24 & 63;
+            if draws(opcode) {
+                if joined
+                    || registers
+                        .zip(window.dirty.as_ref())
+                        .is_some_and(|(registers, dirty)| {
+                            window.targets.iter().any(|target| overlaps(target, dirty))
+                                || !(window.admit_draw)(registers, dirty)
+                        })
+                {
+                    return false;
+                }
+                joined = true;
+            } else if !state_only(opcode) {
+                return false;
+            } else if let Some(registers) = registers.as_mut() {
+                match opcode {
+                    0x3f => registers.color_image = Some(header),
+                    0x3e => registers.depth_image = Some(header),
+                    0x2d => registers.scissor = Some(header),
+                    _ => {}
+                }
+            }
+        }
+        window.joined = joined;
         true
     }
 
@@ -744,6 +895,17 @@ impl crate::Machine {
     /// Whether a submission's RDRAM effects await [`Self::complete_rdp`].
     pub fn rdp_output_pending(&self) -> bool {
         self.dp.as_ref().is_some_and(Dpc::output_pending)
+    }
+
+    /// Whether an RSP submission's output can stay pending during a guarded
+    /// continuation. CPU submissions first publish before paying their tick tail.
+    #[cfg(feature = "rdp-output-window")]
+    pub fn can_extend_pending_draw(&self) -> bool {
+        self.dp.as_ref().is_some_and(|dp| {
+            dp.stage == (OutputStage::Pending { tail_owed: false }) && !dp.freeze && !dp.flush
+        }) && self.rsp.as_ref().is_some_and(|rsp| {
+            !rsp.manually_clocked() && !rsp.dma_active() && !rsp.cpu_clock_tick_pending()
+        }) && self.rdp_rdram_map().is_identity(self.ram.len())
     }
 
     /// The RDRAM map the RDP uses: the one its submitting store saw when it
@@ -994,6 +1156,57 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
 
     fn output_pending(&self) -> bool {
         self.dp.as_ref().is_some_and(|dp| dp.output_pending())
+    }
+}
+
+/// A DPC access during an unpublished draw. The canonical DPC transaction
+/// still commits only after fetching and qualifying the entire transfer.
+#[cfg(feature = "rdp-output-window")]
+pub(crate) struct DrawDpc<'machine, 'window, 'policy> {
+    pub(crate) bus: DpcBus<'machine>,
+    pub(crate) window: &'window mut DrawWindow<'policy>,
+}
+
+#[cfg(feature = "rdp-output-window")]
+impl crate::rsp::DpcPort for DrawDpc<'_, '_, '_> {
+    fn read(&mut self, register: u32) -> Option<u32> {
+        if matches!(register, 0x08 | 0x0c) {
+            self.bus.read(register)
+        } else {
+            None
+        }
+    }
+
+    fn write(&mut self, register: u32, value: u32, dmem: &crate::sp_memory::SpLocalMemory) -> bool {
+        let (ram, layout) = (self.bus.ram, self.bus.layout);
+        if !matches!(register, 0x00 | 0x04) || !layout.is_identity(ram.len()) {
+            return false;
+        }
+        let Some(dp) = self.bus.dp.as_mut() else {
+            return false;
+        };
+        let targets = self.window.targets;
+        let fetch = |address: u32, xbus: bool| {
+            if !xbus {
+                let range = layout.range(crate::PhysicalAddress(address), 8)?;
+                if targets.iter().any(|target| overlaps(target, &range)) {
+                    return None;
+                }
+            }
+            fetch_doubleword(address, xbus, Some(dmem), ram, layout)
+        };
+        dp.write_with_window(
+            register,
+            value,
+            self.bus.time,
+            fetch,
+            Submitter::Rsp,
+            Some(self.window),
+        )
+    }
+
+    fn output_pending(&self) -> bool {
+        self.bus.output_pending()
     }
 }
 

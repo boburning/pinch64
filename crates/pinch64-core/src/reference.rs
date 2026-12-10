@@ -27,6 +27,10 @@ use std::ops::Range;
 
 #[cfg(feature = "native-cpu")]
 pub(crate) mod native;
+#[cfg(feature = "rdp-output-window")]
+mod rdp_window;
+#[cfg(feature = "rdp-output-window")]
+pub use rdp_window::RdpDrawProgress;
 
 enum InstructionFlow {
     Sequential,
@@ -114,17 +118,7 @@ impl Machine {
                     continue;
                 }
             }
-            if let Some(stall) = self.cpu_stall.as_mut().filter(|stall| stall.pending > 0) {
-                // A stall tick: no instruction issues and no interrupt is
-                // taken, but timers, devices and the RSP advance.
-                stall.pending -= 1;
-                let time = self
-                    .cpu
-                    .time
-                    .checked_next()
-                    .expect("the request boundary checked the next tick");
-                self.cpu.time = time;
-                self.advance_tick(time, false);
+            if self.advance_cpu_stall() {
                 if let Err(exit) = self.advance_rsp_clock() {
                     break exit;
                 }
@@ -168,7 +162,7 @@ impl Machine {
             }
             #[cfg(feature = "native-cpu")]
             let prior_slot = if NATIVE { self.cpu.delay_slot } else { None };
-            match self.step::<INTEGER_IR>() {
+            match self.step::<INTEGER_IR, false>() {
                 Ok(used_ir) => {
                     retired += 1;
                     ir_retired += u64::from(used_ir);
@@ -207,7 +201,9 @@ impl Machine {
         }
     }
 
-    fn step<const INTEGER_IR: bool>(&mut self) -> Result<bool, ExecutionExit> {
+    fn step<const INTEGER_IR: bool, const DRAW_PENDING: bool>(
+        &mut self,
+    ) -> Result<bool, ExecutionExit> {
         self.stall_accrued = 0;
         let time = self
             .cpu
@@ -387,10 +383,23 @@ impl Machine {
         if let Some(stall) = self.cpu_stall.as_mut() {
             stall.pending = self.stall_accrued;
         }
-        if !self.rdp_output_pending() {
+        if DRAW_PENDING || !self.rdp_output_pending() {
             self.advance_tick(time, true);
         }
         Ok(used_ir)
+    }
+
+    /// A stall tick issues no instruction or interrupt and still clocks the
+    /// timers and DMA. The caller checks the boundary and clocks the RSP.
+    fn advance_cpu_stall(&mut self) -> bool {
+        let Some(stall) = self.cpu_stall.as_mut().filter(|stall| stall.pending > 0) else {
+            return false;
+        };
+        stall.pending -= 1;
+        let time = self.cpu.time.checked_next().expect("checked the next tick");
+        self.cpu.time = time;
+        self.advance_tick(time, false);
+        true
     }
 
     /// Clocks a CPU-clocked RSP for the tick at the current time. Its DPC moves

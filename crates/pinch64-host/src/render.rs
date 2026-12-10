@@ -4,8 +4,9 @@
 //!
 //! The machine stays canonical. At each RDP submission the renderer receives
 //! RDRAM as the submitting store left it, draws the captured commands and
-//! returns every changed byte before the guest continues. At each field start it
-//! receives RDRAM and the VI registers and produces paraLLEl-RDP's scanout.
+//! returns every changed byte before an operation can observe the output.
+//! At each field start it receives RDRAM and the VI registers and produces
+//! paraLLEl-RDP's scanout.
 //! Hidden RDRAM travels with it: the renderer receives the machine's ninth bits
 //! with RDRAM and returns every changed value.
 //!
@@ -21,7 +22,8 @@
 use std::ops::Range;
 
 use pinch64_core::{
-    Machine, RDP_TMEM_BYTES, RdpCompletion, RdpCompletionError, RdpHiddenWrite, RdpWrite,
+    Machine, RDP_TMEM_BYTES, RdpCapture, RdpCompletion, RdpCompletionError, RdpDrawProgress,
+    RdpDrawRegisters, RdpHiddenWrite, RdpWrite,
 };
 use pinch64_rdp::{
     CommandError, Continuation, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp, RdpError, Scanout,
@@ -322,22 +324,64 @@ impl Renderer {
         Ok(())
     }
 
-    /// Render the pending submission and complete it with every changed byte.
-    pub(crate) fn complete(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
+    /// Publish the pending submission and a second draw if it can share the
+    /// same readback while preserving the machine's memory dependencies.
+    pub(crate) fn complete(
+        &mut self,
+        machine: &mut Machine,
+        draw_budget: Option<u64>,
+    ) -> Result<RdpDrawProgress, RenderError> {
+        let capture = Self::take_capture(machine)?;
+        let budget = draw_budget.filter(|&budget| {
+            budget > 1 && capture.draws_only() && machine.can_extend_pending_draw()
+        });
+        self.sync(machine)?;
+        let mut targets = self.enqueue_capture(&capture)?;
+        let mut progress = RdpDrawProgress::default();
+        if let Some(budget) = budget.filter(|_| !targets.is_empty()) {
+            // Close this pass even if a second draw uses the same color or
+            // depth image. Both passes then complete behind the same host wait.
+            self.rdp.flush_commands().map_err(RenderError::Renderer)?;
+            let rdram = self.rdram.len();
+            progress = machine.advance_pending_draw(budget, &targets, |registers, dirty| {
+                draw_avoids_dirty_pages(registers, dirty, rdram)
+            });
+            if progress.joined {
+                let next = Self::take_capture(machine)?;
+                self.targets.pending.extend(targets);
+                targets = self.enqueue_capture(&next)?;
+            }
+        }
+        // Unrelated DMA pages stay recorded for the next ordinary sync.
+        self.publish(machine, targets)?;
+        Ok(progress)
+    }
+
+    fn take_capture(machine: &mut Machine) -> Result<RdpCapture, RenderError> {
         let capture = machine
             .take_rdp_commands()
             .expect("a cartridge machine has the RDP command interface");
         if capture.incomplete {
             return Err(RenderError::IncompleteCapture);
         }
-        self.sync(machine)?;
+        Ok(capture)
+    }
+
+    fn enqueue_capture(&mut self, capture: &RdpCapture) -> Result<Vec<Range<usize>>, RenderError> {
         // From here until the mirrors take the readback, they may not match.
         self.synced = false;
         for command in &capture.commands {
             self.targets.observe(command);
             self.rdp.command(command).map_err(RenderError::Command)?;
         }
-        let targets = self.targets.take(self.rdram.len());
+        Ok(self.targets.take(self.rdram.len()))
+    }
+
+    fn publish(
+        &mut self,
+        machine: &mut Machine,
+        targets: Vec<Range<usize>>,
+    ) -> Result<(), RenderError> {
         {
             let access = self.rdp.rdram().map_err(RenderError::Renderer)?;
             for range in &targets {
@@ -468,6 +512,42 @@ impl Renderer {
 /// The hidden RDRAM values (one per halfword) that cover the bytes of `range`.
 fn hidden_range(range: &Range<usize>) -> Range<usize> {
     range.start / 2..range.end.div_ceil(2)
+}
+
+/// The pinned renderer's tile initialization reads both bound planes through
+/// the deduced image height, including pixels outside the primitive's write
+/// bounds. Upper-bound the height by the scissor and include depth and hidden
+/// coverage even when the mode would use fewer inputs.
+fn draw_avoids_dirty_pages(
+    registers: RdpDrawRegisters,
+    dirty: &Range<usize>,
+    rdram: usize,
+) -> bool {
+    let (Some([format, color]), Some([_, depth]), Some([_, scissor])) = (
+        registers.color_image,
+        registers.depth_image,
+        registers.scissor,
+    ) else {
+        return false;
+    };
+    let color_bpp = match format >> 19 & 31 {
+        2 => 2,
+        3 => 4,
+        _ => return false,
+    };
+    let pixels = ((format & 1023) as usize + 1) * (((scissor & 0xfff) >> 2) as usize + 1);
+    let color = (color & 0xff_ffff) as usize;
+    let depth = (depth & 0xff_ffff) as usize;
+    let disjoint = |a: &Range<usize>, b: &Range<usize>| a.end <= b.start || b.end <= a.start;
+    let color_plane = color..color + pixels * color_bpp;
+    let depth_plane = depth..depth + pixels * 2;
+    color.is_multiple_of(8)
+        && depth.is_multiple_of(8)
+        && color_plane.end <= rdram
+        && depth_plane.end <= rdram
+        && disjoint(&color_plane, &depth_plane)
+        && disjoint(&color_plane, dirty)
+        && disjoint(&depth_plane, dirty)
 }
 
 /// The RDRAM that RDP commands can write, tracked from the command stream.

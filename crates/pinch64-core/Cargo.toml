@@ -7,6 +7,7 @@ publish.workspace = true
 
 [features]
 native-cpu = ["dep:pinch64-native"]
+rdp-output-window = []
 
 [dependencies]
 pinch64-native = { path = "../pinch64-native", optional = true }
