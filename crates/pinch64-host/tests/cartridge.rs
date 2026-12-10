@@ -1168,6 +1168,75 @@ mod rendered {
         );
     }
 
+    #[test]
+    fn offset_texture_load_reads_the_preceding_framebuffer_fill() {
+        // Command fields and the 16-bit fill pattern follow N64brew RDP
+        // Commands rev. 5947, as in pinch64-rdp's fill and texture fixtures.
+        // The texture image starts four texels before FB. Load Tile's s=4..7
+        // reads FB..FB+8 into the first TMEM word. Both submissions run in
+        // one field, with no SyncFull between them to publish the fill.
+        let fill = [
+            0x3f10_027f, // SET_COLOR_IMAGE RGBA16, width 640
+            FB,
+            0x2d00_0000, // SET_SCISSOR (0, 0) to (639.0, 240.0)
+            0x009f_c3c0,
+            0x2f30_0000, // SET_OTHER_MODES, FILL cycle
+            0,
+            0x3700_0000, // SET_FILL_COLOR, even red and odd green
+            0xf801_07c0,
+            0x3600_c000, // FILL_RECTANGLE (0, 0) to (3, 0)
+            0,
+        ];
+        let load = [
+            0x2700_0000, // SYNC_PIPE
+            0,
+            0x3d10_027f, // SET_TEXTURE_IMAGE RGBA16, width 640
+            FB - 8,
+            0x3510_0200, // SET_TILE RGBA16, line 1, TMEM word 0, tile 0
+            0,
+            0x3401_0000, // LOAD_TILE tile 0, (4, 0) to (7, 0)
+            0x0001_c000,
+        ];
+
+        let mut guest = Guest::default().video();
+        guest.code.push(0x3c08_a010); // lui t0, uncached FB
+        for offset in [0xfff8, 0xfffc, 0, 4, 8, 12] {
+            guest.code.extend(store(offset, 0x5a5a_5a5a));
+        }
+        guest.code.push(0x3c08_a410); // lui t0, DPC
+        let second_list = RDP_LIST + 4 * fill.len() as u32;
+        for (address, words) in [(RDP_LIST, fill.as_slice()), (second_list, load.as_slice())] {
+            guest.code.extend(store(0, address)); // DPC_START
+            guest
+                .code
+                .extend(store(4, address + 4 * words.len() as u32)); // DPC_END
+            guest.data.push((address, words.to_vec()));
+        }
+
+        let mut session = guest.idle().boot();
+        let renderer = Renderer::new().unwrap();
+        eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+        assert!(session.attach_renderer(renderer));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let pixels = [0xf8, 0x01, 0x07, 0xc0, 0xf8, 0x01, 0x07, 0xc0];
+        let mut guarded_color = [0x5a; 24];
+        guarded_color[8..16].copy_from_slice(&pixels);
+        let machine = session.machine();
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(FB - 8), guarded_color.len()),
+            Some(guarded_color.as_slice()),
+            "fill and the surrounding guard pixels"
+        );
+        assert_eq!(
+            machine.rdp_state().unwrap().tmem[..8],
+            pixels,
+            "the texture load sees the fill at its source coordinates"
+        );
+    }
+
     /// Boot a guest that submits `list` once, then idles.
     fn submit_once(list: Vec<u32>) -> CartridgeSession {
         let mut guest = Guest::default().video();
