@@ -732,10 +732,13 @@ instructions, active SP DMA, CPU-clocked RSP effects and continuation after
 restore with ordinary execution.
 
 The native diagnostic discovers short loops that already took a backward edge
-and have ordinary aligned word accesses to one cached KSEG0 data line. It uses
+and have ordinary aligned word accesses to one cached data line. Cached KSEG0
+and cached 32-bit kernel TLB mappings are eligible, subject to rechecking the
+live mapping, store permission and guest instruction view at every entry. It uses
 reference execution for every instruction outside those guarded windows, including
 cache misses and due device ticks. A supported fixture must show native entry.
-The mapped and audio-poll benchmark cartridges exercise reference fallback.
+The mapped benchmark exercises cached TLB translation. The audio-poll
+benchmark exercises reference fallback.
 The opt-in diagnostic provides evidence for this subset on exercised hosts. The
 headless field runner and product sessions continue to use their reference engine.
 

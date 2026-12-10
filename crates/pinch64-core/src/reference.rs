@@ -172,8 +172,7 @@ impl Machine {
                     #[cfg(feature = "native-cpu")]
                     if NATIVE {
                         observed_edge = prior_slot.filter(|slot| {
-                            slot.resume_pc.is_kseg0()
-                                && self.cpu.delay_slot.is_none()
+                            self.cpu.delay_slot.is_none()
                                 && self.cpu.pc == slot.resume_pc
                                 && slot.resume_pc.0 < slot.branch_pc.0
                         });
@@ -538,7 +537,7 @@ impl Machine {
             return 0;
         };
         let word = |address: VirtualAddress| {
-            let physical = Self::idle_fetch_physical(cop0, address)?;
+            let physical = Self::cached_kernel_physical(cop0, address, Access::Fetch)?;
             icache.read(address, physical)
         };
         if word(pc) != Some(IDLE_BRANCH) || word(VirtualAddress(pc.0.wrapping_add(4))) != Some(0) {
@@ -572,12 +571,15 @@ impl Machine {
         ticks
     }
 
-    /// The physical address a kernel-mode fetch at `address` reads through
-    /// the instruction cache, when `access_address` would return it without
-    /// side effects: cached KSEG0, or, with 32-bit addressing and ERL clear,
-    /// a valid cached TLB mapping in KUSEG, KSSEG or KSEG3. Anything else is
-    /// `None`.
-    fn idle_fetch_physical(cop0: &Cop0, address: VirtualAddress) -> Option<PhysicalAddress> {
+    /// Resolve a cached address in kernel mode without guest side effects.
+    /// Supports cached KSEG0 and, with 32-bit addressing and ERL clear,
+    /// valid cached mappings in KUSEG, KSSEG and KSEG3. The caller checks
+    /// alignment and access conditions other than translation.
+    fn cached_kernel_physical(
+        cop0: &Cop0,
+        address: VirtualAddress,
+        access: Access,
+    ) -> Option<PhysicalAddress> {
         // `access_address` translates compatibility KSEG0 and KSEG1 first.
         if address.is_kseg0() {
             return cop0
@@ -592,7 +594,7 @@ impl Machine {
         {
             return None;
         }
-        match cop0.tlb.translate(address, Access::Fetch) {
+        match cop0.tlb.translate(address, access) {
             Translation::Mapped(TranslatedAddress {
                 physical,
                 cached: true,
