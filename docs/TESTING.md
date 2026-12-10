@@ -739,8 +739,26 @@ reference execution for every instruction outside those guarded windows, includi
 cache misses and due device ticks. A supported fixture must show native entry.
 The mapped benchmark exercises cached TLB translation. The audio-poll
 benchmark exercises reference fallback.
-The opt-in diagnostic provides evidence for this subset on exercised hosts. The
-headless field runner and product sessions continue to use their reference engine.
+The headless field runner also accepts `--engine native` in a `native-cpu`
+build. It uses the ordinary cartridge session, including VI line scheduling,
+input, precise exception handling, PCM, and renderer completion. Compare the
+field, memory, audio and machine reports and check the native attribution.
+The adapter owns the engine across field requests and snapshots remain guest
+state. The desktop and libretro paths still use the reference engine.
+
+To exercise real renderer output and generated CPU work in the same session,
+initialize the pinned renderer and run the directed headless fixture on a
+Vulkan device:
+
+```sh
+git submodule update --init third_party/parallel-rdp-standalone
+cargo test --locked -p pinch64-headless --features rdp,native-cpu \
+  --test cartridge_run native_cartridge_fields_preserve_rendered_output_and_guest_memory -- --nocapture
+```
+
+The fixture checks the rendered framebuffer and a separately calculated CPU
+memory result. It requires actual generated retirements and matching field
+reports.
 
 ### Native specialization and services
 

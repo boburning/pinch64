@@ -24,6 +24,7 @@ pub struct NativeCpuStats {
     pub entries: u64,
     pub iterations: u64,
     pub retired: u64,
+    pub reference_retired: u64,
     pub reads: u64,
     pub writes: u64,
     pub compiled_regions: u64,
@@ -40,6 +41,10 @@ pub struct NativeCpuStats {
 impl NativeCpu {
     pub fn stats(&self) -> NativeCpuStats {
         self.stats
+    }
+
+    pub(super) fn record_reference(&mut self, retired: u64) {
+        self.stats.reference_retired += retired;
     }
 }
 

@@ -15,4 +15,5 @@ sha2 = { version = "0.11.3", default-features = false }
 pinch64-rdp = { path = "../pinch64-rdp", optional = true }
 
 [features]
+native-cpu = ["pinch64-core/native-cpu"]
 rdp = ["dep:pinch64-rdp"]
