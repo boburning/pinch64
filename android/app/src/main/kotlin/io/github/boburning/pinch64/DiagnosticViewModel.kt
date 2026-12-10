@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 
 /** What the screen shows: the last frame and a status line. */
-data class Screen(val frame: Frame? = null, val status: String = "Open a program")
+data class Screen(val frame: Frame? = null, val status: DiagnosticStatus = DiagnosticStatus.OpenProgram)
 
 /** One presented frame: ARGB_8888 pixels, row-major. */
 class Frame(val width: Int, val height: Int, val pixels: IntArray)
@@ -47,7 +47,7 @@ class DiagnosticViewModel(
     private val screenState = MutableStateFlow(Screen())
     val screen: StateFlow<Screen> = screenState.asStateFlow()
 
-    private fun status(text: String) = screenState.update { it.copy(status = text) }
+    private fun status(value: DiagnosticStatus) = screenState.update { it.copy(status = value) }
 
     /** The document read in progress; a newer choice replaces it. */
     private var reading: Job? = null
@@ -73,11 +73,11 @@ class DiagnosticViewModel(
                 // A blocked read cannot be interrupted: one abandoned for a
                 // newer choice can still end with its own failure. Say nothing.
                 ensureActive()
-                status("The program was not read: ${e.message ?: e.javaClass.simpleName}")
+                status(DiagnosticStatus.ProgramReadFailed(e.message ?: e.javaClass.simpleName))
                 return@launch
             }
             if (program == null) {
-                status("The program is larger than ${MAX_PROGRAM_BYTES / 1024} KiB")
+                status(DiagnosticStatus.ProgramTooLarge)
             } else {
                 open(program)
             }
@@ -85,7 +85,7 @@ class DiagnosticViewModel(
     }
 
     /** Nothing on the device can choose a document; the current program keeps running. */
-    fun noDocumentPicker() = status("No app on this device can choose a document")
+    fun noDocumentPicker() = status(DiagnosticStatus.NoDocumentPicker)
 
     /** Replaces the loaded program; a program that does not load keeps the current one. */
     fun open(program: ByteArray) {
@@ -93,23 +93,23 @@ class DiagnosticViewModel(
             val loaded = try {
                 loader.load(program)
             } catch (e: IllegalArgumentException) {
-                status(e.message ?: "The program does not load")
+                status(DiagnosticStatus.ProgramLoadFailed(e.message))
                 return@launch
             }
             session?.release()
             session = loaded
-            screenState.value = Screen(status = "Running")
+            screenState.value = Screen(status = DiagnosticStatus.Running)
         }
     }
 
-    fun reset() = withSession { it.reset(); status("Reset") }
+    fun reset() = withSession { it.reset(); status(DiagnosticStatus.Reset) }
 
     fun saveState() = withSession {
         try {
             store.write(it.saveState())
-            status("State saved")
+            status(DiagnosticStatus.StateSaved)
         } catch (e: IOException) {
-            status("The state was not saved: ${e.message}")
+            status(DiagnosticStatus.StateSaveFailed(e.message))
         }
     }
 
@@ -117,23 +117,25 @@ class DiagnosticViewModel(
         val state = try {
             store.read()
         } catch (e: IOException) {
-            status("The state was not read: ${e.message}")
+            status(DiagnosticStatus.StateReadFailed(e.message))
             return@withSession
         }
         if (state == null) {
-            status("No saved state")
+            status(DiagnosticStatus.NoSavedState)
             return@withSession
         }
         try {
             it.restoreState(state)
-            status("State loaded")
+            status(DiagnosticStatus.StateLoaded)
         } catch (e: IllegalArgumentException) {
-            status(e.message ?: "The state was not loaded")
+            status(DiagnosticStatus.StateLoadFailed(e.message))
         }
     }
 
     private fun withSession(action: (DiagnosticSession) -> Unit) {
-        viewModelScope.launch(native) { session?.let(action) ?: status("Open a program first") }
+        viewModelScope.launch(native) {
+            session?.let(action) ?: status(DiagnosticStatus.ProgramRequired)
+        }
     }
 
     /**
@@ -155,7 +157,9 @@ class DiagnosticViewModel(
     private fun runOne(session: DiagnosticSession, input: Controller) {
         when (val result = session.runField(input)) {
             is FieldResult.Frame -> {
-                if (screenState.value.status.startsWith(NOT_SHOWN)) status("Running")
+                if (screenState.value.status is DiagnosticStatus.ScanoutNotShown) {
+                    status(DiagnosticStatus.Running)
+                }
                 // A new array per frame: the surface draws the previous one on the
                 // main thread while this one is filled.
                 val pixels = IntArray(result.width * result.height)
@@ -169,19 +173,15 @@ class DiagnosticViewModel(
                 val error = session.videoError()
                 if (error.isNotEmpty()) {
                     // The previous frame stays on screen; say why it is not replaced.
-                    val text = "$NOT_SHOWN$error"
-                    if (screenState.value.status != text) status(text)
+                    val notice = DiagnosticStatus.ScanoutNotShown(error)
+                    if (screenState.value.status != notice) status(notice)
                 }
             }
             FieldResult.Halted -> {
-                val text = "The guest stopped: ${session.haltReason()}. Reset or load a state."
-                if (screenState.value.status != text) status(text)
+                val notice = DiagnosticStatus.GuestHalted(session.haltReason())
+                if (screenState.value.status != notice) status(notice)
             }
         }
-    }
-
-    private companion object {
-        const val NOT_SHOWN = "The scanout is outside the diagnostic subset and is not shown: "
     }
 
     override fun onCleared() {

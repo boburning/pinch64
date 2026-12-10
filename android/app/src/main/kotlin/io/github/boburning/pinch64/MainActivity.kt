@@ -112,7 +112,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { viewModel.runFields(input) }
                 viewModel.screen.collect { screen ->
-                    status.text = screen.status
+                    status.text = screen.status.text
                     screen.frame?.let(::draw)
                 }
             }
