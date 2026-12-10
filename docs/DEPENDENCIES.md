@@ -256,8 +256,8 @@ the boundary expands enough that generated bindings would remove manual code.
   RTC and 64DD flags are dropped, the FlashRAM model names map to the one
   modeled device, and an `ED` declaration is checked first, with the same
   result as ares applying it afterwards.
-  The only third-party native source in the repository is the unpatched
-  paraLLEl-RDP submodule described below; cargo-deny does not scan it.
+  The paraLLEl-RDP submodule and its build-time patch are outside cargo-deny's
+  scan. See [paraLLEl-RDP integration](#parallel-rdp-integration).
 
 ### Policy check
 
@@ -384,7 +384,7 @@ M2-05 ([#30](https://github.com/boburning/pinch64/issues/30)) owns this record.
 at `388d70f`, whose `COMMIT` file names upstream
 [parallel-rdp](https://github.com/Themaister/parallel-rdp/tree/1cecd042b2619bc505c12bfdc713808386f2b54d)
 `1cecd042b2619bc505c12bfdc713808386f2b54d` (2024-11-09, the latest upstream
-commit when pinned). The submodule is unpatched.
+commit when pinned). The submodule checkout stays at the export's pinned tree.
 
 - **Incorporated files.** The build compiles the sources named by the export's
   `config.mk`: `parallel-rdp/*.cpp`, the listed Granite `vulkan/` and `util/`
@@ -393,6 +393,14 @@ commit when pinned). The submodule is unpatched.
   from recorded inputs (see *Shader bank* below), not the export's own
   `parallel-rdp/shaders/slangmosh.hpp`. No `PARALLEL_RDP_SHADER_DIR` is
   defined, so no shader is compiled or loaded at run time.
+- **Continuation patch.** The Pinch64 renderer owner applies
+  [`continuation.patch`](../crates/pinch64-rdp/native/continuation.patch) with
+  Git to the staged export at build time. The pinned API has no way to carry
+  the RDP primitive index, VI frame index and previous blank flag across a
+  rebuild. The patch exposes those values through the command processor after
+  draining the ring and excluding its idle callback. It changes no shader or
+  command semantics. Reassess it on each renderer pin update and remove it
+  when the selected upstream export can restore equivalent continuation.
 - **Shader bank.** The export's bank (SHA-256
   `105b29237da8510e1ac41760111030733ca679575e295b65d4bbb799fe811493`) came from
   an unrecorded `slangmosh`: the export history alternates between two header

@@ -264,6 +264,38 @@ extern "C" int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size)
 	}
 }
 
+extern "C" int p64_rdp_read_continuation(p64_rdp *rdp, p64_rdp_continuation *out)
+{
+	if (!rdp || !out || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		auto state = rdp->processor->read_continuation();
+		*out = {state.primitive_index, state.vi_frame_count, uint32_t(state.vi_previous_frame_blank)};
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
+extern "C" int p64_rdp_set_continuation(p64_rdp *rdp, const p64_rdp_continuation *state)
+{
+	if (!rdp || !state || state->vi_previous_frame_blank > 1 || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		rdp->processor->set_continuation({state->primitive_index, state->vi_frame_count,
+		                                   state->vi_previous_frame_blank != 0});
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
 extern "C" int p64_rdp_set_vi_register(p64_rdp *rdp, unsigned reg, uint32_t value)
 {
 	if (!rdp || reg >= unsigned(RDP::VIRegister::Count) || rdp->host_access)

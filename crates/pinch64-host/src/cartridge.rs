@@ -125,10 +125,22 @@ pub enum Halt {
 pub struct CartridgeSnapshot {
     cartridge_sha256: [u8; 32],
     hardware: LaunchHardware,
-    /// Whether a renderer served the session: the machine's RDP output mode
-    /// in the snapshot follows it.
-    rendered: bool,
+    #[cfg(feature = "rdp")]
+    renderer: Option<pinch64_rdp::Continuation>,
     machine: Snapshot,
+}
+
+impl CartridgeSnapshot {
+    fn rendered(&self) -> bool {
+        #[cfg(feature = "rdp")]
+        {
+            self.renderer.is_some()
+        }
+        #[cfg(not(feature = "rdp"))]
+        {
+            false
+        }
+    }
 }
 
 /// Why a snapshot was not restored. The session is unchanged.
@@ -150,7 +162,7 @@ impl std::fmt::Debug for CartridgeSnapshot {
             .debug_struct("CartridgeSnapshot")
             .field("cartridge_sha256", &self.cartridge_sha256)
             .field("hardware", &self.hardware)
-            .field("rendered", &self.rendered)
+            .field("rendered", &self.rendered())
             .finish_non_exhaustive()
     }
 }
@@ -624,23 +636,33 @@ impl CartridgeSession {
         }
     }
 
-    /// In-memory state for this session. `None` while an RDP submission awaits
-    /// the renderer, which only a session halted by a render error leaves:
-    /// the machine's RDP state record is then ahead of its TMEM.
+    /// In-memory state for this session. `None` while RDP output is pending or
+    /// the renderer cannot supply its continuation state.
     pub fn snapshot(&self) -> Option<CartridgeSnapshot> {
-        (!self.machine.rdp_output_pending()).then(|| CartridgeSnapshot {
+        if self.machine.rdp_output_pending() {
+            return None;
+        }
+        #[cfg(feature = "rdp")]
+        let renderer = self
+            .renderer
+            .as_ref()
+            .map(|renderer| renderer.rdp().continuation())
+            .transpose()
+            .ok()?;
+        Some(CartridgeSnapshot {
             cartridge_sha256: self.cartridge_sha256,
             hardware: self.hardware,
-            rendered: self.renderer_attached(),
+            #[cfg(feature = "rdp")]
+            renderer,
             machine: self.machine.snapshot(),
         })
     }
 
     /// Restore a [`Self::snapshot`] of a session of the same cartridge and
     /// launch hardware, clearing a halt. An attached renderer is rebuilt from
-    /// the machine's RDP state and forgets its frame until the next field
-    /// start; if that fails, the session halts with the error until the next
-    /// restore or reset.
+    /// the machine's RDP state and the saved continuation. The rebuilt
+    /// renderer produces its next frame at the next field start. A rebuild
+    /// failure halts the session until a restore or reset.
     pub fn restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
         if snapshot.cartridge_sha256 != self.cartridge_sha256 {
             return Err(RestoreError::OtherCartridge);
@@ -648,14 +670,14 @@ impl CartridgeSession {
         if snapshot.hardware != self.hardware {
             return Err(RestoreError::OtherHardware);
         }
-        if snapshot.rendered != self.renderer_attached() {
+        if snapshot.rendered() != self.renderer_attached() {
             return Err(RestoreError::OtherRenderer);
         }
         self.machine.restore(&snapshot.machine);
         self.halted = None;
         #[cfg(feature = "rdp")]
-        if let Some(renderer) = self.renderer.as_mut()
-            && let Err(error) = renderer.restore(&self.machine)
+        if let (Some(renderer), Some(continuation)) = (self.renderer.as_mut(), snapshot.renderer)
+            && let Err(error) = renderer.restore(&self.machine, continuation)
         {
             self.halted = Some(Halt::Render(error));
         }

@@ -73,6 +73,18 @@ int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uint8_t *in, s
 // Copies the 4 KiB TMEM in upstream's representation after a full wait.
 int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size);
 
+// Scalar continuation for the current scanout options. No Vulkan resources.
+struct p64_rdp_continuation
+{
+	uint32_t primitive_index;
+	uint32_t vi_frame_count;
+	uint32_t vi_previous_frame_blank;
+};
+// Drain the command processor before transferring continuation. Read only at a
+// published guest boundary; set only on a rebuilt processor before new drawing.
+int p64_rdp_read_continuation(p64_rdp *rdp, struct p64_rdp_continuation *out);
+int p64_rdp_set_continuation(p64_rdp *rdp, const struct p64_rdp_continuation *state);
+
 // VI register indices follow RDP::VIRegister.
 int p64_rdp_set_vi_register(p64_rdp *rdp, unsigned reg, uint32_t value);
 

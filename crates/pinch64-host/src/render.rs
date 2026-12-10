@@ -24,7 +24,8 @@ use pinch64_core::{
     Machine, RDP_TMEM_BYTES, RdpCompletion, RdpCompletionError, RdpHiddenWrite, RdpWrite,
 };
 use pinch64_rdp::{
-    CommandError, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp, RdpError, Scanout, ViRegister,
+    CommandError, Continuation, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp, RdpError, Scanout,
+    ViRegister,
 };
 
 /// VI registers in address order, as `Machine::video_registers` reports them.
@@ -161,7 +162,11 @@ impl Renderer {
     /// that power-on tile.
     ///
     /// Debug builds compare the rebuilt TMEM with the record.
-    pub(crate) fn restore(&mut self, machine: &Machine) -> Result<(), RenderError> {
+    pub(crate) fn restore(
+        &mut self,
+        machine: &Machine,
+        continuation: Continuation,
+    ) -> Result<(), RenderError> {
         let state = machine
             .rdp_state()
             .expect("session snapshots are never taken while a submission is pending");
@@ -187,6 +192,9 @@ impl Renderer {
             self.targets.observe(command);
             self.rdp.command(command).map_err(RenderError::Command)?;
         }
+        self.rdp
+            .set_continuation(continuation)
+            .map_err(RenderError::Renderer)?;
         #[cfg(debug_assertions)]
         assert!(
             self.rdp.tmem().map_err(RenderError::Renderer)?[..] == state.tmem[..],

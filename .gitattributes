@@ -2,6 +2,7 @@
 *.md whitespace=-blank-at-eol
 *.bin binary
 crates/pinch64-rdp/generated/slangmosh.hpp linguist-generated=true -diff
+crates/pinch64-rdp/native/continuation.patch whitespace=-blank-at-eol,-space-before-tab
 android/gradlew.bat text eol=crlf
 *.jar binary
 conformance/**/*.patch whitespace=-blank-at-eol

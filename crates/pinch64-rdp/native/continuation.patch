@@ -1,0 +1,59 @@
+--- a/rdp_renderer.hpp
++++ b/rdp_renderer.hpp
+@@ -157,6 +157,8 @@
+ 	void unlock_command_processing();
+ 
+ private:
++	friend class CommandProcessor;
++
+ 	CommandProcessor &processor;
+ 	Vulkan::Device *device = nullptr;
+ 	Vulkan::Buffer *rdram = nullptr;
+--- a/video_interface.hpp
++++ b/video_interface.hpp
+@@ -120,6 +120,8 @@
+ 	void end_vi_register_per_scanline();
+ 
+ private:
++	friend class CommandProcessor;
++
+ 	Vulkan::Device *device = nullptr;
+ 	Renderer *renderer = nullptr;
+ 	uint32_t vi_registers[unsigned(VIRegister::Count)] = {};
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -131,6 +131,34 @@
+ 	void idle();
+ 	void begin_frame_context();
+ 
++	// Positions used by the RDP and VI noise shaders and VI blank transitions.
++	// Read after effect publication or replace on a newly rebuilt processor.
++	struct Continuation
++	{
++		uint32_t primitive_index;
++		uint32_t vi_frame_count;
++		bool vi_previous_frame_blank;
++	};
++
++	Continuation read_continuation()
++	{
++		drain_command_ring();
++		renderer.lock_command_processing();
++		Continuation state{renderer.base_primitive_index, vi.frame_count, vi.previous_frame_blank};
++		renderer.unlock_command_processing();
++		return state;
++	}
++
++	void set_continuation(const Continuation &state)
++	{
++		drain_command_ring();
++		renderer.lock_command_processing();
++		renderer.base_primitive_index = state.primitive_index;
++		vi.frame_count = state.vi_frame_count;
++		vi.previous_frame_blank = state.vi_previous_frame_blank;
++		renderer.unlock_command_processing();
++	}
++
+ 	// Queues up state and drawing commands.
+ 	void enqueue_command(unsigned num_words, const uint32_t *words);
+ 	void enqueue_command_direct(unsigned num_words, const uint32_t *words);
