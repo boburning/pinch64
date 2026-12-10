@@ -19,6 +19,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(Pending pending READ pending NOTIFY pendingChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY statusChanged)
     Q_PROPERTY(QString gameName READ gameName NOTIFY statusChanged)
+    Q_PROPERTY(bool returnFailed READ returnFailed NOTIFY statusChanged)
     Q_PROPERTY(bool saveBlocked READ saveBlocked NOTIFY statusChanged)
     Q_PROPERTY(bool audioUnavailable READ audioUnavailable NOTIFY statusChanged)
     Q_PROPERTY(qulonglong fields READ fields NOTIFY progressChanged)
@@ -39,6 +40,7 @@ public:
     Pending pending() const { return static_cast<Pending>(m_view.pending); }
     QString problem() const;
     QString gameName() const { return m_gameName; }
+    bool returnFailed() const;
     bool saveBlocked() const { return m_view.saveBlocked; }
     bool audioUnavailable() const { return m_view.audioUnavailable; }
     qulonglong fields() const { return m_view.fields; }

@@ -77,17 +77,17 @@ pub struct Sound {
     stats: SoundStats,
 }
 
-/// How [`Sound::play`] treats one batch, from the measured queue alone.
+/// Delivery policy for one batch, derived from the host PCM queue depth.
 #[derive(Debug, PartialEq)]
-struct QueuePlan {
+pub struct QueuePlan {
     /// The queue ran dry although output had started: an underrun.
-    underrun: bool,
+    pub underrun: bool,
     /// Silence to queue first, so a start or restart begins at the target.
-    silence: u32,
+    pub silence: u32,
     /// The resampling ratio.
-    ratio: f64,
+    pub ratio: f64,
     /// Frames the queue can still take, or `None` when it cannot be measured.
-    room: Option<usize>,
+    pub room: Option<usize>,
 }
 
 impl QueuePlan {
@@ -95,7 +95,7 @@ impl QueuePlan {
     /// failed: an unmeasurable queue is neither steered, bounded nor counted.
     /// `started` says output has been queued since the stream opened, was
     /// cleared or the guest went silent.
-    fn new(queued: Option<u32>, started: bool, steering: host::QueueSteering) -> Self {
+    pub fn new(queued: Option<u32>, started: bool, steering: host::QueueSteering) -> Self {
         let Some(queued) = queued else {
             return Self {
                 underrun: false,
@@ -200,11 +200,11 @@ impl Sound {
     }
 
     /// Queue depth to hold, in output frames: 50 ms, three NTSC fields.
-    const TARGET_QUEUE: u32 = host::OUTPUT_RATE / 20;
+    pub const TARGET_QUEUE: u32 = host::OUTPUT_RATE / 20;
     /// Bound on queued output, in output frames: 250 ms. A host running
     /// ahead of the device (such as `--no-pacing`) drops new output here
     /// instead of growing the queue and its latency without limit.
-    const MAX_QUEUE: u32 = host::OUTPUT_RATE / 4;
+    pub const MAX_QUEUE: u32 = host::OUTPUT_RATE / 4;
     /// A queue below this many frames has run dry: SDL's resampler holds up
     /// to 7 padding frames that never play until the stream is flushed.
     const DRY_QUEUE: u32 = 16;

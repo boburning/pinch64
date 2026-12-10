@@ -3,6 +3,7 @@
 #![cfg(feature = "player")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod audio;
 mod player;
 mod progress;
 

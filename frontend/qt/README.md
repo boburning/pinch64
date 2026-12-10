@@ -33,16 +33,23 @@ To run the focused native workflow test, configure with
 `-DPINCH64_QT_TESTS=ON`, build, and run
 `ctest --test-dir target/qt -C Release --output-on-failure`. It uses a generated
 libdragon IPL3 fixture with Pinch64-authored guest code, the real renderer and
-normal QML controls. It tests conditional progress and the color change from a
-real guest input, with Qt's accessible button interface and no physical pad.
-On Linux a developer can use `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software`
-for Qt-side software presentation while the guest renderer still requires Vulkan.
+normal QML controls. It checks the rendered response to a guest button,
+focus and accessible actions, fullscreen and hide/show, save failure and
+retry, and non-silent PCM delivery during a blocked Qt thread. It uses SDL's
+disk sink and an isolated save profile. On Linux a developer can use
+`QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software` for Qt-side software
+presentation while the guest renderer still requires Vulkan. The software
+scene graph retains resources on hide, so that run checks the restored view
+and leaves destruction/recreation evidence to the native scene graph.
 
 ## Boundaries and qualification
 
 Qt owns the window, native dialogs, keyboard focus and its scene graph. The
-desktop Rust adapter reuses SDL for gamepads and audio. The worker owns the
-shared cartridge session, host pacing, renderer and ordinary cartridge save.
+desktop Rust adapter reuses SDL for gamepads and audio. Qt's thread owns SDL
+event pumping and the audio stream lifetime. The session worker owns PCM rate
+conversion and a bounded queue, and SDL's device callback consumes it without
+a Qt timer. The worker also owns the shared cartridge session, host pacing,
+renderer and ordinary cartridge save.
 It accepts a single pending operation and publishes completion at a session
 boundary. A save failure keeps the session open for retry. The first profile
 layout stores ordinary save bytes under `saves/<canonical-image-sha256>.sav`.

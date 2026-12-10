@@ -11,5 +11,5 @@ mod sound;
 mod storage;
 
 pub use pacing::{Pacer, pace_for};
-pub use sound::{HostAudio, Sound};
+pub use sound::{HostAudio, QueuePlan, Sound};
 pub use storage::write_state;

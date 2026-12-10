@@ -22,7 +22,7 @@ ApplicationWindow {
     palette.base: Theme.background
     palette.text: Theme.text
     palette.highlight: Theme.action
-    palette.highlightedText: Theme.onAction
+    palette.highlightedText: Theme.actionText
 
     readonly property bool home: player.phase === PlayerModel.Home
     readonly property bool busy: player.pending !== PlayerModel.None
@@ -46,16 +46,16 @@ ApplicationWindow {
         if (paused) {
             pauseDialog.open()
             if (resumeButton.enabled)
-                resumeButton.forceActiveFocus(Qt.OtherFocusReason)
+                resumeButton.forceActiveFocus(Qt.ShortcutFocusReason)
             else if (returnButton.enabled)
-                returnButton.forceActiveFocus(Qt.OtherFocusReason)
+                returnButton.forceActiveFocus(Qt.ShortcutFocusReason)
         } else {
             pauseDialog.close()
             if (home) {
                 if (fullscreen)
                     toggleFullscreen()
                 if (!busy)
-                    openButton.forceActiveFocus(Qt.OtherFocusReason)
+                    openButton.forceActiveFocus(Qt.ShortcutFocusReason)
             } else if (!busy) {
                 gameView.forceActiveFocus(Qt.OtherFocusReason)
             }
@@ -72,31 +72,44 @@ ApplicationWindow {
     onActiveChanged: restoreAfterPicker()
     Component.onCompleted: restoreFocus()
 
+    function completeClose() {
+        if (!closeAfterReturn || busy)
+            return
+        if (home) {
+            closeAfterReturn = false
+            close()
+        } else if (player.returnFailed) {
+            closeAfterReturn = false
+        } else {
+            player.endSession()
+        }
+    }
+
     onClosing: function(event) {
         if (home && !busy)
             return
         event.accepted = false
+        closeAfterReturn = true
         if (!busy) {
-            closeAfterReturn = true
             player.endSession()
+            Qt.callLater(window.completeClose)
         }
     }
 
     Connections {
         target: player
         function onPhaseChanged() {
-            window.restoreFocus()
-            if (window.home && window.closeAfterReturn) {
-                window.closeAfterReturn = false
-                Qt.callLater(window.close)
-            }
+            Qt.callLater(window.restoreFocus)
+            Qt.callLater(window.completeClose)
         }
         function onPendingChanged() {
             if (!window.busy) {
-                if (!window.home && player.saveBlocked)
-                    window.closeAfterReturn = false
-                window.restoreFocus()
+                Qt.callLater(window.restoreFocus)
+                Qt.callLater(window.completeClose)
             }
+        }
+        function onStatusChanged() {
+            Qt.callLater(window.completeClose)
         }
     }
 
@@ -212,7 +225,7 @@ ApplicationWindow {
 
             Rectangle {
                 id: welcome
-                width: Math.min(parent.width - 2 * window.inset, 880)
+                width: Math.min(parent.width - 2 * window.inset, mascot.visible ? 880 : 700)
                 height: implicitHeight
                 implicitHeight: welcomeContent.implicitHeight + 2 * welcomeContent.anchors.margins
                 anchors.centerIn: parent
@@ -246,7 +259,7 @@ ApplicationWindow {
                         Label {
                             Layout.fillWidth: true
                             Layout.maximumWidth: 470
-                            text: qsTr("Open an N64 cartridge image from your device. Pinch64 handles the setup.")
+                            text: qsTr("Choose an N64 cartridge image. Pinch64 handles the setup.")
                             color: Theme.secondary
                             font.pointSize: window.font.pointSize * 1.08
                             lineHeight: 1.18
@@ -259,8 +272,7 @@ ApplicationWindow {
                             primary: true
                             text: player.pending === PlayerModel.Opening ? qsTr("Opening game…") : qsTr("Open game")
                             enabled: !window.busy
-                            focus: true
-                            onClicked: gamePicker.open()
+                                onClicked: gamePicker.open()
                         }
                         Label {
                             visible: !openError.visible
@@ -281,6 +293,7 @@ ApplicationWindow {
                         }
                     }
                     Image {
+                        id: mascot
                         source: player.mascot
                         visible: window.width >= 750 && status === Image.Ready
                         Layout.preferredWidth: Math.min(210, window.width / 4)

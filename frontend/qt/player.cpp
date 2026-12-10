@@ -43,6 +43,11 @@ PlayerModel::PlayerModel(QString profile, QString brand)
     connect(&m_poll, &QTimer::timeout, this, &PlayerModel::poll);
 }
 
+bool PlayerModel::returnFailed() const
+{
+    return m_view.problem == WriteSave;
+}
+
 QString PlayerModel::problem() const
 {
     switch (m_view.problem) {

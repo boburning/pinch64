@@ -15,7 +15,7 @@ QtObject {
     readonly property color text: dark ? "#f7ecdf" : "#28172f"
     readonly property color secondary: dark ? "#c4b9c7" : "#635269"
     readonly property color action: dark ? "#ff9179" : "#9e2729"
-    readonly property color onAction: dark ? "#24182d" : "#ffffff"
+    readonly property color actionText: dark ? "#24182d" : "#ffffff"
     readonly property color focusRing: dark ? "#ffd06a" : "#63246d"
     readonly property color selection: dark ? "#403344" : "#efe0ed"
     readonly property color error: dark ? "#ffae9a" : "#9e2729"

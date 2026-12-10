@@ -18,7 +18,7 @@ Button {
     contentItem: Text {
         text: control.text
         font: control.font
-        color: !control.enabled ? Theme.secondary : control.primary ? Theme.onAction : Theme.text
+        color: !control.enabled ? Theme.secondary : control.primary ? Theme.actionText : Theme.text
         verticalAlignment: Text.AlignVCenter
         horizontalAlignment: Text.AlignHCenter
     }
@@ -35,13 +35,14 @@ Button {
         border.color: control.primary && control.enabled ? color : control.enabled ? Theme.controlLine : Theme.divider
 
         Rectangle {
+            objectName: "focusRing"
             anchors.fill: parent
             anchors.margins: -4
             color: "transparent"
             radius: parent.radius + 4
             border.width: 2
             border.color: Theme.focusRing
-            visible: control.visualFocus
+            visible: control.activeFocus
         }
     }
 }

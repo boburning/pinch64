@@ -5,12 +5,14 @@
 #[path = "../../../crates/pinch64-desktop/tests/support/mod.rs"]
 mod support;
 
-use support::{fill_list, pif_exchange, rom, store, vi_ntsc};
+use support::{count_sram, fill_list, pif_exchange, rom, store, vi_ntsc};
 
 const FRAMEBUFFER: u32 = 0x0010_0000;
 const POLL: u32 = 0xa00;
 const REPLY: u32 = 0xa40;
 const LIST: u32 = 0xd00;
+const PCM: u32 = 0x2000;
+const PCM_FRAMES: u32 = 32_768;
 
 fn kick(code: &mut Vec<u32>) {
     code.push(0x3c08_a410); // lui t0, DPC
@@ -24,8 +26,19 @@ fn branch(code: &mut [u32], index: usize, target: usize) {
 }
 
 fn main() {
-    let mut code = vi_ntsc(FRAMEBUFFER);
+    let mut code = count_sram(0xc00);
+    code.extend(vi_ntsc(FRAMEBUFFER));
     kick(&mut code);
+    code.push(0x3c08_a450); // lui t0, AI
+    for (offset, value) in [
+        (0x10, 1522), // NTSC DAC rate, approximately 32 kHz
+        (0x14, 15),
+        (0x08, 1),
+        (0x00, PCM),
+        (0x04, 4 * PCM_FRAMES),
+    ] {
+        code.extend(store(offset, value));
+    }
     code.push(0x0000_8025); // or s0, zero, zero. Red was already submitted.
     let read = code.len();
     code.extend(pif_exchange(POLL, REPLY));
@@ -58,8 +71,9 @@ fn main() {
     code.push(1);
     code.resize(((LIST - 0x400) / 4) as usize, 0);
     code.extend(fill_list(FRAMEBUFFER));
-    let mut image = rom(code);
-    image[0x3c..0x40].fill(0);
+    code.resize(((PCM - 0x400) / 4) as usize, 0);
+    code.extend(std::iter::repeat_n(0x1000_2000, PCM_FRAMES as usize));
+    let image = rom(code);
     std::fs::write(
         std::env::args_os().nth(1).expect("output image path"),
         image,

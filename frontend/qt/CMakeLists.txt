@@ -79,7 +79,7 @@ if(PINCH64_QT_TESTS)
     target_link_libraries(pinch64-workflow PRIVATE Qt6::Test)
     add_test(NAME pinch64-workflow COMMAND pinch64-workflow)
     set_tests_properties(pinch64-workflow PROPERTIES
-        ENVIRONMENT "PINCH64_QT_FIXTURE=${fixture};SDL_AUDIO_DRIVER=dummy"
+        ENVIRONMENT "PINCH64_QT_FIXTURE=${fixture}"
         TIMEOUT 90
     )
 endif()

@@ -3,6 +3,8 @@
 #include "player.h"
 
 #include <QAccessible>
+#include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
@@ -10,11 +12,28 @@
 #include <QSGRendererInterface>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
+#include <algorithm>
 
 namespace {
 QQuickItem *item(QQuickWindow *window, const char *name)
 {
     return window->findChild<QQuickItem *>(QString::fromLatin1(name));
+}
+
+bool visibleFocus(QQuickItem *control)
+{
+    const auto *ring = control->findChild<QQuickItem *>(QStringLiteral("focusRing"));
+    return control->hasActiveFocus() && ring && ring->isVisible();
+}
+
+qsizetype nonzeroAudioBytes(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return 0;
+    const QByteArray bytes = file.readAll();
+    return std::count_if(bytes.cbegin(), bytes.cend(), [](char byte) { return byte != 0; });
 }
 
 void press(QQuickItem *button)
@@ -54,6 +73,9 @@ void Workflow::playPauseAndReturn()
     QQuickStyle::setStyle(QStringLiteral("Basic"));
     QTemporaryDir profile;
     QVERIFY(profile.isValid());
+    const auto pcm = profile.filePath(QStringLiteral("playback.raw"));
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(pcm));
     PlayerModel player(profile.path(), {});
     QVERIFY(player.ready());
     QQmlApplicationEngine engine;
@@ -66,8 +88,18 @@ void Workflow::playPauseAndReturn()
     window->requestActivate();
     QVERIFY(QTest::qWaitForWindowActive(window));
 
-    const auto *open = item(window, "openGameButton");
-    QVERIFY(open && open->hasActiveFocus());
+    auto *open = item(window, "openGameButton");
+    QVERIFY(open);
+    QTRY_VERIFY(visibleFocus(open));
+    const auto *label = qvariant_cast<QQuickItem *>(open->property("contentItem"));
+    QVERIFY(label);
+    const QColor initial = label->property("color").value<QColor>();
+    const QColor lightText(QStringLiteral("#ffffff"));
+    const QColor darkText(QStringLiteral("#24182d"));
+    QVERIFY(initial == lightText || initial == darkText);
+    press(item(window, "themeButton"));
+    QTRY_COMPARE(label->property("color").value<QColor>(), initial == lightText ? darkText : lightText);
+    open->forceActiveFocus(Qt::ShortcutFocusReason);
     QTest::keyClick(window, Qt::Key_Space);
     auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
     QVERIFY(picker);
@@ -78,11 +110,23 @@ void Workflow::playPauseAndReturn()
     // dialog on QPA plugins without a window manager.
     window->requestActivate();
     QVERIFY(QTest::qWaitForWindowActive(window));
-    QTRY_VERIFY(open->hasActiveFocus());
+    QTRY_VERIFY(visibleFocus(open));
     QCOMPARE(player.phase(), PlayerModel::Home);
 
     const auto fixture = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
-    QVERIFY(QFile::exists(fixture.toLocalFile()));
+    QFile cartridge(fixture.toLocalFile());
+    QVERIFY(cartridge.open(QIODevice::ReadOnly));
+    const auto digest = QCryptographicHash::hash(cartridge.readAll(), QCryptographicHash::Sha256).toHex();
+    cartridge.close();
+    const QString saves = profile.filePath(QStringLiteral("saves"));
+    const QString savePath = QDir(saves).filePath(QString::fromLatin1(digest) + QStringLiteral(".sav"));
+    const QString blocked = savePath + QStringLiteral(".partial");
+    const QByteArray original(32 * 1024, char(0xff));
+    QVERIFY(QDir().mkpath(blocked));
+    QFile save(savePath);
+    QVERIFY(save.open(QIODevice::WriteOnly));
+    QCOMPARE(save.write(original), original.size());
+    save.close();
     // With the native picker closed, set up this half of the test at the same
     // normal open command used by the picker. Gameplay actions are UI events.
     player.openGame(fixture);
@@ -91,13 +135,20 @@ void Workflow::playPauseAndReturn()
     QVERIFY(view);
     QTRY_VERIFY(view->hasActiveFocus());
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+    QTRY_VERIFY(nonzeroAudioBytes(pcm) > 0);
+    // Deliberately block Qt beyond the host's maximum queued PCM, then check
+    // that the actual SDL sink still receives non-silent guest audio.
+    QThread::msleep(300);
+    const auto queuedBefore = nonzeroAudioBytes(pcm);
+    QThread::msleep(100);
+    QVERIFY(nonzeroAudioBytes(pcm) > queuedBefore);
     QTest::keyPress(window, Qt::Key_X);
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     const auto pausedAt = player.guestTicks();
     auto *resume = item(window, "resumeButton");
-    QTRY_VERIFY(resume && resume->hasActiveFocus());
+    QTRY_VERIFY(resume && visibleFocus(resume));
     QTest::keyRelease(window, Qt::Key_X);
     window->resize(640, 440);
     QTRY_COMPARE(view->width(), 640);
@@ -129,9 +180,30 @@ void Workflow::playPauseAndReturn()
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     auto *returnButton = item(window, "returnButton");
+    QVERIFY(player.saveBlocked());
+    press(returnButton);
+    QTRY_VERIFY(player.returnFailed());
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(save.open(QIODevice::ReadOnly));
+    QCOMPARE(save.readAll(), original);
+    save.close();
+    QVERIFY(QDir().rmdir(blocked));
     press(returnButton);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
-    QTRY_VERIFY(open->hasActiveFocus());
+    QVERIFY(save.open(QIODevice::ReadOnly));
+    auto committed = original;
+    committed.replace(0, 4, QByteArray(4, '\0')); // erased 0xffffffff + 1 on boot
+    QCOMPARE(save.readAll(), committed);
+    save.close();
+    QTRY_VERIFY(visibleFocus(open));
+    QCOMPARE(player.pending(), PlayerModel::None);
+
+    player.openGame(fixture);
+    // Close immediately after requesting a real open. The normal close
+    // handler must wait for open and any necessary save-aware return.
+    window->close();
+    QTRY_VERIFY_WITH_TIMEOUT(!window->isVisible(), 15000);
+    QCOMPARE(player.phase(), PlayerModel::Home);
     QCOMPARE(player.pending(), PlayerModel::None);
 }
 

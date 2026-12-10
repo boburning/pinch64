@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use pinch64_core::{AudioBatch, ControllerState};
-use pinch64_desktop::{Pacer, Sound, gamepad, input, pace_for};
+use pinch64_core::ControllerState;
+use pinch64_desktop::{Pacer, gamepad, input, pace_for};
 use pinch64_host::{CartridgeField, CartridgeSession, Renderer};
 use sdl3::keyboard::Scancode;
-use sdl3::{AudioSubsystem, EventPump, Sdl};
+use sdl3::{EventPump, Sdl};
 
+use crate::audio::{AudioBuffer, DeviceOutput, Mixer};
 use crate::progress::Progress;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -74,6 +75,13 @@ pub(crate) enum Action {
 
 type Ports = [Option<ControllerState>; gamepad::PORTS];
 
+fn release_controls(ports: &mut Ports) {
+    // A focus change releases controls without unplugging their guest ports.
+    for controller in ports.iter_mut().flatten() {
+        *controller = ControllerState::default();
+    }
+}
+
 struct Frame {
     width: u32,
     height: u32,
@@ -96,6 +104,7 @@ struct Output {
 struct Exchange {
     output: Mutex<Output>,
     ports: Mutex<Ports>,
+    audio: Arc<AudioBuffer>,
 }
 
 /// The handle stays on the Qt GUI thread. The emulated machine, renderer and
@@ -105,32 +114,25 @@ pub(crate) struct Player {
     requests: Option<Sender<Action>>,
     worker: Option<JoinHandle<()>>,
     sdl: Option<DesktopIo>,
-    audio: Receiver<Vec<AudioBatch>>,
     keys: u32,
     input_active: bool,
-    was_playing: bool,
 }
 
 impl Player {
     pub(crate) fn new() -> std::io::Result<Self> {
         let exchange = Arc::new(Exchange::default());
         let (send, requests) = mpsc::channel();
-        // At most four fields of unconsumed PCM can wait for the GUI thread.
-        // The host audio sink independently bounds its device queue.
-        let (pcm, audio) = mpsc::sync_channel(4);
         let worker_exchange = Arc::clone(&exchange);
         let worker = thread::Builder::new()
             .name("pinch64-session".into())
-            .spawn(move || run(&worker_exchange, &requests, &pcm))?;
+            .spawn(move || run(&worker_exchange, &requests))?;
         Ok(Self {
             exchange,
             requests: Some(send),
             worker: Some(worker),
             sdl: None,
-            audio,
             keys: 0,
             input_active: false,
-            was_playing: false,
         })
     }
 
@@ -155,14 +157,11 @@ impl Player {
         output.pending = pending;
         drop(output);
         if pending == Pending::Opening && self.sdl.is_none() {
-            self.sdl = DesktopIo::new()
+            self.sdl = DesktopIo::new(Arc::clone(&self.exchange.audio))
                 .inspect_err(|error| eprintln!("desktop input/audio: {error}"))
                 .ok();
         }
         self.set_keys(0, false);
-        if let Some(sdl) = &mut self.sdl {
-            sdl.sound.clear();
-        }
         true
     }
 
@@ -170,7 +169,7 @@ impl Player {
         self.keys = keys;
         self.input_active = active;
         if !active {
-            *self.exchange.ports.lock().unwrap() = Ports::default();
+            release_controls(&mut self.exchange.ports.lock().unwrap());
         }
     }
 
@@ -205,11 +204,7 @@ impl Player {
         };
         let playing = view.phase == Phase::Playing as u32 && view.pending == Pending::None as u32;
         let active = playing && self.input_active;
-        let mut ports = self
-            .sdl
-            .as_mut()
-            .map(|sdl| sdl.pump(active))
-            .unwrap_or_default();
+        let mut ports = self.sdl.as_mut().map(DesktopIo::pump).unwrap_or_default();
         if active {
             let keyboard = input::controller(|key| {
                 KEY_ORDER
@@ -218,31 +213,12 @@ impl Player {
                     .is_some_and(|index| self.keys & (1 << index) != 0)
             });
             ports[0] = Some(gamepad::combine(keyboard, ports[0]));
+        } else {
+            release_controls(&mut ports);
         }
         *self.exchange.ports.lock().unwrap() = ports;
 
-        if let Some(sdl) = &mut self.sdl {
-            if self.was_playing && !playing {
-                sdl.sound.clear();
-            }
-            for field in self.audio.try_iter() {
-                if playing {
-                    if field.is_empty() {
-                        sdl.sound.guest_silent();
-                    }
-                    for batch in field {
-                        // No audio dump is attached in the Qt player.
-                        let _ = sdl.sound.play(sdl.audio.as_ref(), &batch);
-                    }
-                }
-            }
-            view.audio_unavailable =
-                sdl.audio.is_none() || sdl.sound.host_audio().output == "unavailable";
-        } else {
-            for _ in self.audio.try_iter() {}
-            view.audio_unavailable = playing;
-        }
-        self.was_playing = playing;
+        view.audio_unavailable = playing && !self.exchange.audio.available();
         receive(&view);
         drop(frame);
     }
@@ -282,15 +258,14 @@ const KEY_ORDER: [Scancode; 19] = [
 ];
 
 struct DesktopIo {
-    sound: Sound,
-    audio: Option<AudioSubsystem>,
+    audio: Option<DeviceOutput>,
     gamepads: Option<gamepad::Gamepads>,
     events: EventPump,
     _sdl: Sdl,
 }
 
 impl DesktopIo {
-    fn new() -> Result<Self, String> {
+    fn new(buffer: Arc<AudioBuffer>) -> Result<Self, String> {
         let sdl = sdl3::init().map_err(|error| error.to_string())?;
         let events = sdl.event_pump().map_err(|error| error.to_string())?;
         let audio = sdl
@@ -302,25 +277,26 @@ impl DesktopIo {
             .inspect_err(|error| eprintln!("gamepads: {error}"))
             .ok();
         Ok(Self {
-            sound: Sound::default(),
-            audio,
+            audio: audio.map(|subsystem| DeviceOutput::new(subsystem, buffer)),
             gamepads: gamepads.map(gamepad::Gamepads::new),
             events,
             _sdl: sdl,
         })
     }
 
-    fn pump(&mut self, active: bool) -> Ports {
+    fn pump(&mut self) -> Ports {
         for event in self.events.poll_iter() {
-            self.sound.event(&event);
+            if let Some(audio) = &mut self.audio {
+                audio.event(&event);
+            }
             if let Some(gamepads) = &mut self.gamepads {
                 gamepads.event(&event);
             }
         }
-        if active && let Some(gamepads) = &self.gamepads {
-            return gamepads.states();
-        }
-        Ports::default()
+        self.gamepads
+            .as_ref()
+            .map(gamepad::Gamepads::states)
+            .unwrap_or_default()
     }
 }
 
@@ -329,6 +305,7 @@ struct Active {
     progress: Option<Progress>,
     pacer: Pacer,
     save_blocked: bool,
+    mixer: Mixer,
 }
 
 impl Active {
@@ -346,6 +323,7 @@ impl Active {
             progress,
             pacer: Pacer::new(60.0),
             save_blocked: false,
+            mixer: Mixer::default(),
         })
     }
 
@@ -363,7 +341,7 @@ impl Active {
         !self.save_blocked
     }
 
-    fn step(&mut self, exchange: &Exchange, audio: &SyncSender<Vec<AudioBatch>>) -> Duration {
+    fn step(&mut self, exchange: &Exchange) -> Duration {
         let [first, a, b, c] = *exchange.ports.lock().unwrap();
         let before = self.session.machine().observe_cpu().time.ticks();
         let outcome = self
@@ -372,6 +350,11 @@ impl Active {
         let ticks = self.session.machine().observe_cpu().time.ticks();
         self.sync_save();
         let batches = self.session.take_audio();
+        if matches!(outcome, CartridgeField::Halted(_)) {
+            self.mixer.clear(&exchange.audio);
+        } else {
+            self.mixer.deliver(&exchange.audio, &batches);
+        }
         let frame = if outcome == CartridgeField::Field {
             self.session
                 .frame()
@@ -397,18 +380,15 @@ impl Active {
                 output.fields += 1;
                 output.frame = frame;
                 output.frame_changed = true;
-                let _ = audio.try_send(batches);
             }
-            CartridgeField::NoField => {
-                let _ = audio.try_send(batches);
-            }
+            CartridgeField::NoField => {}
         }
         drop(output);
         self.pacer.next_delay(pace_for(ticks - before))
     }
 }
 
-fn run(exchange: &Exchange, requests: &Receiver<Action>, audio: &SyncSender<Vec<AudioBatch>>) {
+fn run(exchange: &Exchange, requests: &Receiver<Action>) {
     let mut active: Option<Active> = None;
     let mut deadline = Instant::now();
     loop {
@@ -428,7 +408,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, audio: &SyncSender<Vec<
         };
         let Some(action) = action else {
             if let Some(active) = &mut active {
-                let delay = active.step(exchange, audio);
+                let delay = active.step(exchange);
                 deadline = Instant::now() + delay;
             }
             continue;
@@ -448,6 +428,9 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, audio: &SyncSender<Vec<
                 }
             }
             Action::Pause => {
+                if let Some(active) = &mut active {
+                    active.mixer.clear(&exchange.audio);
+                }
                 let mut output = exchange.output.lock().unwrap();
                 if output.phase == Phase::Playing {
                     output.phase = Phase::Paused;
@@ -466,7 +449,10 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, audio: &SyncSender<Vec<
             }
             Action::Return => {
                 // Stop at a guest boundary and keep the session if saving fails.
-                let saved = active.as_mut().is_none_or(Active::sync_save);
+                let saved = active.as_mut().is_none_or(|active| {
+                    active.mixer.clear(&exchange.audio);
+                    active.sync_save()
+                });
                 if saved {
                     drop(active.take());
                     *exchange.output.lock().unwrap() = Output::default();
@@ -486,5 +472,25 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, audio: &SyncSender<Vec<
         && !active.sync_save()
     {
         eprintln!("game progress was not written before shutdown");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn releasing_controls_preserves_connected_ports() {
+        let held = ControllerState {
+            buttons: 0x8000,
+            x: 20,
+            y: -10,
+        };
+        let neutral = Some(ControllerState::default());
+        let mut ports = [Some(held), None, Some(held), None];
+
+        release_controls(&mut ports);
+
+        assert_eq!(ports, [neutral, None, neutral, None]);
     }
 }

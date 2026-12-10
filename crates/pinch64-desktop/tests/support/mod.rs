@@ -59,6 +59,42 @@ pub fn fill_list(fb: u32) -> [u32; 12] {
     ]
 }
 
+fn pi_wait() -> [u32; 6] {
+    [
+        0x8d0c_0010, // poll PI_STATUS.DMA_BUSY
+        0x318c_0001,
+        0x1580_fffd,
+        0,
+        0x340c_0002,
+        0xad0c_0010, // clear the PI interrupt
+    ]
+}
+
+/// Increment the guest's first SRAM word using PI DMA through `buffer`.
+pub fn count_sram(buffer: u32) -> Vec<u32> {
+    let mut code = vec![
+        0x3c08_a460,          // lui t0, PI
+        0x3c09_0800,          // t1 = SRAM, PI address 0x0800_0000
+        0x340a_0000 | buffer, // t2 = RDRAM buffer
+        0x340b_0003,          // t3 = four bytes minus one
+        0xad0a_0000,          // PI_DRAM_ADDR
+        0xad09_0004,          // PI_CART_ADDR
+        0xad0b_000c,          // PI_WR_LEN copies SRAM to RDRAM
+    ];
+    code.extend(pi_wait());
+    code.extend([
+        0x3c0d_a000,          // t5 = uncached RDRAM
+        0x8dae_0000 | buffer, // lw t6, buffer
+        0x25ce_0001,          // addiu t6, t6, 1
+        0xadae_0000 | buffer, // sw t6, buffer
+        0xad0a_0000,          // PI_DRAM_ADDR
+        0xad09_0004,          // PI_CART_ADDR
+        0xad0b_0008,          // PI_RD_LEN copies RDRAM to SRAM
+    ]);
+    code.extend(pi_wait());
+    code
+}
+
 /// Exchange the PIF frame at RDRAM `frame` and store the PIF's reply at
 /// RDRAM `reply`.
 pub fn pif_exchange(frame: u32, reply: u32) -> Vec<u32> {
