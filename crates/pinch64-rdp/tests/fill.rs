@@ -121,6 +121,25 @@ fn scissor_upper_left_bound_clips_fill() {
 }
 
 #[test]
+fn a_new_fill_after_host_access_is_visible_without_sync_full() {
+    let mut rdp = renderer();
+    paint_sentinel(&mut rdp);
+    let mut first = framebuffer_setup(set_scissor(0, 0, px(WIDTH - 1), px(HEIGHT)));
+    first.push(fill_rectangle(px(8), px(4), px(11), px(4)));
+    submit(&mut rdp, &first);
+    assert_eq!(pixel16(&mut rdp, FB, WIDTH, 8, 4), EVEN);
+    assert_eq!(pixel16(&mut rdp, FB, WIDTH, 12, 4), SENTINEL);
+
+    // The first host access synchronized the processor. Only the second
+    // fill produces new work, and it is still batched until the next access.
+    submit(&mut rdp, &[fill_rectangle(px(12), px(4), px(15), px(4))]);
+    assert_eq!(pixel16(&mut rdp, FB, WIDTH, 12, 4), EVEN);
+    assert_eq!(pixel16(&mut rdp, FB, WIDTH, 13, 4), ODD);
+    assert_eq!(pixel16(&mut rdp, FB, WIDTH, 8, 4), EVEN);
+    assert_eq!(pixel16(&mut rdp, FB, WIDTH, 16, 4), SENTINEL);
+}
+
+#[test]
 fn host_writes_between_commands_are_ordered_with_rendering() {
     let mut rdp = renderer();
     paint_sentinel(&mut rdp);

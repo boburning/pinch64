@@ -24,6 +24,18 @@ struct p64_rdp
 	std::unique_ptr<RDP::CommandProcessor> processor;
 	size_t hidden_rdram_size = 0;
 	bool host_access = false;
+	bool processor_work_pending = false;
+
+	// Each mapping still performs its own host cache maintenance. Reuse only
+	// the completed processor wait while no operation can enqueue more work.
+	void synchronize_processor()
+	{
+		if (processor_work_pending)
+		{
+			processor->idle();
+			processor_work_pending = false;
+		}
+	}
 };
 
 namespace
@@ -138,6 +150,8 @@ extern "C" int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
+		// Enqueue can fail after handing off work to the processor.
+		rdp->processor_work_pending = true;
 		rdp->processor->enqueue_command(num_words, words);
 		return P64_RDP_OK;
 	}
@@ -153,7 +167,7 @@ extern "C" int p64_rdp_begin_host_access(p64_rdp *rdp)
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		rdp->processor->idle();
+		rdp->synchronize_processor();
 		// For imported memory this maps the same pages and invalidates host caches when the
 		// memory type requires it. In upstream's copy fallback the caller's pointer is already
 		// authoritative after the timeline wait, and the device mirror is not host-mapped.
@@ -190,7 +204,7 @@ extern "C" int p64_rdp_read_hidden_rdram(p64_rdp *rdp, size_t offset, uint8_t *o
 		return P64_RDP_INVALID_ARGUMENT;
 	try
 	{
-		rdp->processor->idle();
+		rdp->synchronize_processor();
 		auto *hidden = static_cast<const uint8_t *>(rdp->processor->begin_read_hidden_rdram());
 		if (!hidden)
 			return P64_RDP_INTERNAL_ERROR;
@@ -214,7 +228,7 @@ extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uin
 		// The buffer is host-visible (COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT).
 		// After the timeline wait no command reads or writes it; unmapping with write
 		// access flushes the host writes for the next command.
-		rdp->processor->idle();
+		rdp->synchronize_processor();
 		auto *hidden = static_cast<uint8_t *>(rdp->processor->begin_read_hidden_rdram());
 		if (!hidden)
 			return P64_RDP_INTERNAL_ERROR;
@@ -237,7 +251,7 @@ extern "C" int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size)
 	{
 		// After the timeline wait, upstream's TMEM update pass has written the final
 		// contents back to this buffer.
-		rdp->processor->idle();
+		rdp->synchronize_processor();
 		auto *tmem = static_cast<const uint8_t *>(rdp->processor->get_tmem());
 		if (!tmem)
 			return P64_RDP_INTERNAL_ERROR;
@@ -273,6 +287,8 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 	{
 		std::vector<RDP::RGBA> colors;
 		unsigned w = 0, h = 0;
+		// Scanout and frame rotation can submit work, including on an error path.
+		rdp->processor_work_pending = true;
 		rdp->processor->scanout_sync(colors, w, h);
 		// Each scanout ends a Granite frame context. Apart from Device::wait_idle, which
 		// runs only at destruction, Granite recycles command pools and staging memory and
