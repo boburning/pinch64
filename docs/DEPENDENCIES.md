@@ -88,6 +88,7 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 | --- | --- | --- | --- | --- | --- |
 | `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
+| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.138.1 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/af889753ac9218cb98eb0ed3ffd5e26ee8650c3e/cranelift) |
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-headless`, `pinch64-desktop` | Typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_json` | `pinch64-headless`, `pinch64-desktop` | `pinch64-case`, `pinch64-result` and `pinch64-cartridge-run` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
@@ -108,6 +109,16 @@ This section adds what they do not record. It was assessed on the M0-04 graph
   architecture-specific Rust intrinsics and inline assembly (for example
   `src/sha256/loongarch64_asm.rs`), compiled by `rustc` for the matching target.
   Command, encoding and UI crates stay in the adapter.
+- **Opt-in CPU compilation.** `pinch64-native` uses Cranelift's module for
+  allocation, linking, finalization and executable-memory release. Pinch64
+  owns the generated function's signature and borrowed register/cache inputs.
+  The direct Cranelift family uses published commit
+  `af889753ac9218cb98eb0ed3ffd5e26ee8650c3e`; native build and runtime inputs
+  include the selected ISA code generator, `regalloc2`, `region`, `memmap2`,
+  platform allocation APIs and the Wasmtime instruction-cache coherence helper.
+  Keep the notices in each published package when redistributing the diagnostic.
+  The reference headless build uses neither the optional native crate nor the
+  Cranelift graph. No Wasmtime runtime or persistent cache is included.
 - **SDL3 native build (desktop only).** `sdl3-sys` (`links = "SDL3"`) builds
   the SDL 3.4.22 sources vendored in `sdl3-src` with CMake through the `cmake`
   and `cc` crates. The binary links SDL's static library; CMake also produces
@@ -238,7 +249,8 @@ as the single advisory, license, source and ban check. It covers:
   keeping path dependencies inside the workspace is contributor policy.
 
 Duplicate versions warn for investigation rather than being banned by count.
-The only license exception is the scoped APFloat expression above.
+The APFloat and Cranelift graphs use package-and-version exceptions for
+`Apache-2.0 WITH LLVM-exception` without a global allowance.
 Install the tool with
 `cargo install --locked cargo-deny@0.22.3` (MIT OR Apache-2.0) and run:
 

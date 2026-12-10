@@ -734,7 +734,8 @@ commands, inputs and check selection. `Required` runs on a standard hosted runne
 for PRs, `main` pushes, weekly advisory rechecks, and manual dispatch. It checks
 repository and workflow hygiene, Rust formatting, workspace and renderer-enabled
 lint (including headless with only `pinch64-host/rdp`, since Cargo unifies
-features), headless build, workspace tests, Vulkan RDP fixtures with default
+features), headless build, workspace tests, focused opt-in native CPU execution,
+Vulkan RDP fixtures with default
 selection and forced mirroring, renderer-enabled host, desktop and headless
 cartridge execution, SDL configuration, and Cargo dependency policy. Use the reported RDRAM mode to
 substantiate imported-memory coverage, since default selection can use mirroring.

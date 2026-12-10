@@ -1,0 +1,491 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Compiles a validated, bounded integer loop on a borrowed register file and
+//! data-cache line. There are no callbacks, guest pointers or persistent entry points.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+
+use std::num::NonZeroU32;
+
+use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlagsData, Value, condcodes::IntCC, types};
+use cranelift_codegen::settings::{self, Configurable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_jit::{JITBuilder, JITModule};
+use cranelift_module::{Module, default_libcall_names};
+
+const LINE_BYTES: usize = 16;
+const REGISTER_COUNT: usize = 32;
+
+#[derive(Clone, Copy)]
+pub enum Operand {
+    Immediate(u64),
+    Register(usize),
+}
+
+#[derive(Clone, Copy)]
+pub enum Binary {
+    Equal,
+    SignedLessThan,
+    UnsignedLessThan,
+    And,
+    Or,
+    Xor,
+    Nor,
+    WordAdd,
+    WordSubtract,
+    DoublewordAdd,
+    DoublewordSubtract,
+    WordShiftLeft,
+    WordShiftRightLogical,
+    WordShiftRightArithmetic,
+    DoublewordShiftLeft,
+    DoublewordShiftRightLogical,
+    DoublewordShiftRightArithmetic,
+}
+
+#[derive(Clone, Copy)]
+pub enum Expression {
+    Value(Operand),
+    Binary(Binary, Operand, Operand),
+}
+
+#[derive(Clone, Copy)]
+pub enum Operation {
+    Write {
+        output: usize,
+        expression: Expression,
+    },
+    LoadWord {
+        output: usize,
+        offset: u8,
+    },
+    StoreWord {
+        source: Operand,
+        offset: u8,
+    },
+}
+
+pub struct Loop<'a> {
+    pub body: &'a [Operation],
+    pub condition: Expression,
+    pub take_when_true: bool,
+    pub delay_slot: Operation,
+}
+
+struct Allocation(Option<JITModule>);
+
+impl Drop for Allocation {
+    fn drop(&mut self) {
+        if let Some(module) = self.0.take() {
+            // SAFETY: Entry points never leave CompiledLoop. Its synchronous
+            // call borrows that owner, so no code can be executing during Drop.
+            unsafe { module.free_memory() };
+        }
+    }
+}
+
+type Entry = unsafe extern "C" fn(*mut u64, *mut u8, usize, u32) -> u64;
+
+pub struct CompiledLoop {
+    _allocation: Allocation,
+    entry: Entry,
+    data_span: usize,
+    code_bytes: usize,
+}
+
+impl CompiledLoop {
+    pub fn compile(spec: Loop<'_>) -> Result<Self, String> {
+        let mut writes = [false; REGISTER_COUNT];
+        let mut data_span = 0;
+        for operation in spec.body.iter().copied().chain([spec.delay_slot]) {
+            let output = match operation {
+                Operation::Write { output, expression } => {
+                    validate_expression(expression)?;
+                    output
+                }
+                Operation::LoadWord { output, offset } => {
+                    data_span = data_span.max(validate_offset(offset)?);
+                    output
+                }
+                Operation::StoreWord { source, offset } => {
+                    data_span = data_span.max(validate_offset(offset)?);
+                    validate_operand(source)?;
+                    continue;
+                }
+            };
+            *writes.get_mut(output).ok_or("invalid output register")? = output != 0;
+        }
+        validate_expression(spec.condition)?;
+
+        // Match the released JIT defaults for relocation. Build the host ISA
+        // explicitly so an unsupported host can return to ordinary execution.
+        let mut flags = settings::builder();
+        flags.set("opt_level", "speed").expect("Cranelift setting");
+        flags
+            .set("use_colocated_libcalls", "false")
+            .expect("Cranelift setting");
+        flags
+            .set(
+                "is_pic",
+                if cfg!(target_arch = "x86_64") {
+                    "true"
+                } else {
+                    "false"
+                },
+            )
+            .expect("Cranelift setting");
+        let isa = cranelift_native::builder()?
+            .finish(settings::Flags::new(flags))
+            .map_err(|error| error.to_string())?;
+        let builder = JITBuilder::with_isa(isa, default_libcall_names());
+        let mut allocation = Allocation(Some(JITModule::new(builder)));
+        let module = allocation.0.as_mut().expect("new module");
+        let target = module.target_config();
+        let pointer_type = target.pointer_type();
+        let mut context = module.make_context();
+        let mut signature = module.make_signature();
+        signature
+            .params
+            .extend([pointer_type, pointer_type, pointer_type, types::I32].map(AbiParam::new));
+        signature.returns.push(AbiParam::new(types::I64));
+        let id = module
+            .declare_anonymous_function(&signature)
+            .map_err(|error| error.to_string())?;
+        context.func.signature = signature;
+        let mut frontend = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
+        let entry_block = builder.create_block();
+        let body_block = builder.create_block();
+        let exit_block = builder.create_block();
+        builder.append_block_params_for_function_params(entry_block);
+        builder.switch_to_block(entry_block);
+        let [registers, data, offset, limit]: [Value; 4] = builder
+            .block_params(entry_block)
+            .try_into()
+            .expect("signature");
+        let data = builder.ins().iadd(data, offset);
+        let variables: [Variable; REGISTER_COUNT] = std::array::from_fn(|index| {
+            let variable = builder.declare_var(types::I64);
+            let value = if index == 0 {
+                builder.ins().iconst(types::I64, 0)
+            } else {
+                builder.ins().load(
+                    types::I64,
+                    MemFlagsData::trusted(),
+                    registers,
+                    (index * 8) as i32,
+                )
+            };
+            builder.def_var(variable, value);
+            variable
+        });
+        let count = builder.declare_var(types::I32);
+        let zero = builder.ins().iconst(types::I32, 0);
+        builder.def_var(count, zero);
+        builder.ins().jump(body_block, &[]);
+
+        builder.switch_to_block(body_block);
+        for &operation in spec.body {
+            emit_operation(&mut builder, &variables, data, operation);
+        }
+        // Capture the branch decision before the slot can change its inputs.
+        let condition = emit_expression(&mut builder, &variables, spec.condition);
+        let compare = if spec.take_when_true {
+            IntCC::NotEqual
+        } else {
+            IntCC::Equal
+        };
+        let taken = builder.ins().icmp_imm_u(compare, condition, 0);
+        emit_operation(&mut builder, &variables, data, spec.delay_slot);
+        let iterations = builder.use_var(count);
+        let iterations = builder.ins().iadd_imm_u(iterations, 1);
+        builder.def_var(count, iterations);
+        let has_room = builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, iterations, limit);
+        let continue_loop = builder.ins().band(taken, has_room);
+        builder
+            .ins()
+            .brif(continue_loop, body_block, &[], exit_block, &[]);
+
+        builder.switch_to_block(exit_block);
+        for (index, variable) in variables
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| writes[*index])
+        {
+            let value = builder.use_var(variable);
+            builder.ins().store(
+                MemFlagsData::trusted(),
+                value,
+                registers,
+                (index * 8) as i32,
+            );
+        }
+        let iterations = builder.ins().uextend(types::I64, iterations);
+        let taken = builder.ins().uextend(types::I64, taken);
+        let iterations = builder.ins().ishl_imm_u(iterations, 1);
+        let result = builder.ins().bor(iterations, taken);
+        builder.ins().return_(&[result]);
+        builder.seal_all_blocks();
+        builder.finalize(target);
+        module
+            .define_function(id, &mut context)
+            .map_err(|error| error.to_string())?;
+        module
+            .finalize_definitions()
+            .map_err(|error| error.to_string())?;
+        let code_bytes = context
+            .compiled_code()
+            .expect("defined function")
+            .code_buffer()
+            .len();
+        let address = module.get_finalized_function(id);
+        // SAFETY: This finalized function has exactly the Entry signature
+        // using the native platform ABI. Allocation owns it for all calls.
+        let entry = unsafe { std::mem::transmute::<*const u8, Entry>(address) };
+        Ok(Self {
+            _allocation: allocation,
+            entry,
+            data_span,
+            code_bytes,
+        })
+    }
+
+    pub fn code_bytes(&self) -> usize {
+        self.code_bytes
+    }
+
+    pub fn run(
+        &self,
+        registers: &mut [u64; REGISTER_COUNT],
+        data: &mut [u8; LINE_BYTES],
+        offset: u8,
+        limit: NonZeroU32,
+    ) -> (u32, bool) {
+        assert!(usize::from(offset) + self.data_span <= data.len());
+        // SAFETY: The two disjoint mutable arrays remain live during this
+        // borrow. Code can address only validated constant offsets within the
+        // arrays, runs a finite loop, and cannot retain the pointers or call out.
+        let result = unsafe {
+            (self.entry)(
+                registers.as_mut_ptr(),
+                data.as_mut_ptr(),
+                usize::from(offset),
+                limit.get(),
+            )
+        };
+        ((result >> 1) as u32, result & 1 != 0)
+    }
+}
+
+fn validate_offset(offset: u8) -> Result<usize, &'static str> {
+    let end = usize::from(offset) + 4;
+    (end <= LINE_BYTES)
+        .then_some(end)
+        .ok_or("invalid word offset")
+}
+
+fn validate_operand(operand: Operand) -> Result<(), &'static str> {
+    match operand {
+        Operand::Register(index) if index >= REGISTER_COUNT => Err("invalid input register"),
+        _ => Ok(()),
+    }
+}
+
+fn validate_expression(expression: Expression) -> Result<(), &'static str> {
+    match expression {
+        Expression::Value(value) => validate_operand(value),
+        Expression::Binary(_, left, right) => {
+            validate_operand(left)?;
+            validate_operand(right)
+        }
+    }
+}
+
+fn emit_operand(
+    builder: &mut FunctionBuilder<'_>,
+    registers: &[Variable; 32],
+    operand: Operand,
+) -> Value {
+    match operand {
+        Operand::Immediate(value) => builder.ins().iconst(types::I64, value as i64),
+        Operand::Register(index) => builder.use_var(registers[index]),
+    }
+}
+
+fn emit_expression(
+    builder: &mut FunctionBuilder<'_>,
+    registers: &[Variable; 32],
+    expression: Expression,
+) -> Value {
+    use Binary::*;
+    let (operation, left, right) = match expression {
+        Expression::Value(value) => return emit_operand(builder, registers, value),
+        Expression::Binary(operation, left, right) => (operation, left, right),
+    };
+    let left = emit_operand(builder, registers, left);
+    let right = emit_operand(builder, registers, right);
+    match operation {
+        Equal | SignedLessThan | UnsignedLessThan => {
+            let condition = match operation {
+                Equal => IntCC::Equal,
+                SignedLessThan => IntCC::SignedLessThan,
+                UnsignedLessThan => IntCC::UnsignedLessThan,
+                _ => unreachable!(),
+            };
+            let result = builder.ins().icmp(condition, left, right);
+            builder.ins().uextend(types::I64, result)
+        }
+        And => builder.ins().band(left, right),
+        Or => builder.ins().bor(left, right),
+        Xor => builder.ins().bxor(left, right),
+        Nor => {
+            let either = builder.ins().bor(left, right);
+            builder.ins().bnot(either)
+        }
+        DoublewordAdd => builder.ins().iadd(left, right),
+        DoublewordSubtract => builder.ins().isub(left, right),
+        DoublewordShiftLeft => builder.ins().ishl(left, right),
+        DoublewordShiftRightLogical => builder.ins().ushr(left, right),
+        DoublewordShiftRightArithmetic => builder.ins().sshr(left, right),
+        WordShiftRightArithmetic => {
+            // The VR4300 shifts the full input with a five-bit count, then
+            // sign-extends the low word. Reducing the input first differs.
+            let count = builder.ins().band_imm_u(right, 31);
+            let result = builder.ins().sshr(left, count);
+            let word = builder.ins().ireduce(types::I32, result);
+            builder.ins().sextend(types::I64, word)
+        }
+        WordAdd | WordSubtract | WordShiftLeft | WordShiftRightLogical => {
+            let left = builder.ins().ireduce(types::I32, left);
+            let right = builder.ins().ireduce(types::I32, right);
+            let result = match operation {
+                WordAdd => builder.ins().iadd(left, right),
+                WordSubtract => builder.ins().isub(left, right),
+                WordShiftLeft => builder.ins().ishl(left, right),
+                WordShiftRightLogical => builder.ins().ushr(left, right),
+                _ => unreachable!(),
+            };
+            builder.ins().sextend(types::I64, result)
+        }
+    }
+}
+
+fn emit_operation(
+    builder: &mut FunctionBuilder<'_>,
+    registers: &[Variable; 32],
+    data: Value,
+    operation: Operation,
+) {
+    let memory = MemFlagsData::new();
+    let (output, value) = match operation {
+        Operation::Write { output, expression } => {
+            (output, emit_expression(builder, registers, expression))
+        }
+        Operation::LoadWord { output, offset } => {
+            let word = builder
+                .ins()
+                .load(types::I32, memory, data, i32::from(offset));
+            let word = big_endian(builder, word);
+            (output, builder.ins().sextend(types::I64, word))
+        }
+        Operation::StoreWord { source, offset } => {
+            let value = emit_operand(builder, registers, source);
+            let word = builder.ins().ireduce(types::I32, value);
+            let word = big_endian(builder, word);
+            builder.ins().store(memory, word, data, i32::from(offset));
+            return;
+        }
+    };
+    if output != 0 {
+        builder.def_var(registers[output], value);
+    }
+}
+
+// Use native-endian memory operations and swap explicitly. Cranelift 0.138.1
+// cannot lower big-endian flags on I32 loads/stores for all x64 hosts.
+fn big_endian(builder: &mut FunctionBuilder<'_>, word: Value) -> Value {
+    if cfg!(target_endian = "little") {
+        builder.ins().bswap(word)
+    } else {
+        word
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compiled_integer_values_match_word_and_doubleword_vectors() {
+        use Binary::*;
+        let cases = [
+            (Equal, 0x100000000, 0, 0),
+            (SignedLessThan, u64::MAX, 0, 1),
+            (UnsignedLessThan, u64::MAX, 0, 0),
+            (And, 0xf0f0, 0xff, 0xf0),
+            (Or, 0xf0f0, 0xff, 0xf0ff),
+            (Xor, 0xf0f0, 0xff, 0xf00f),
+            (Nor, 0xf0f0, 0xff, 0xffff_ffff_ffff_0f00),
+            (WordAdd, 0x1234_5678_7fff_ffff, 1, 0xffff_ffff_8000_0000),
+            (WordSubtract, 0x8000_0000, 1, 0x7fff_ffff),
+            (DoublewordAdd, u64::MAX, 1, 0),
+            (DoublewordSubtract, 0, 1, u64::MAX),
+            (
+                WordShiftLeft,
+                0xcafe_babe_4000_0000,
+                33,
+                0xffff_ffff_8000_0000,
+            ),
+            (WordShiftRightLogical, 0x8000_0000, 33, 0x4000_0000),
+            (
+                WordShiftRightArithmetic,
+                0x1_8000_0000,
+                33,
+                0xffff_ffff_c000_0000,
+            ),
+            (DoublewordShiftLeft, 1, 127, 0x8000_0000_0000_0000),
+            (
+                DoublewordShiftRightLogical,
+                1 << 63,
+                65,
+                0x4000_0000_0000_0000,
+            ),
+            (
+                DoublewordShiftRightArithmetic,
+                1 << 63,
+                65,
+                0xc000_0000_0000_0000,
+            ),
+        ];
+        for (operation, left, right, expected) in cases {
+            let block = CompiledLoop::compile(Loop {
+                body: &[Operation::Write {
+                    output: 3,
+                    expression: Expression::Binary(
+                        operation,
+                        Operand::Register(1),
+                        Operand::Register(2),
+                    ),
+                }],
+                condition: Expression::Value(Operand::Immediate(0)),
+                take_when_true: true,
+                delay_slot: Operation::Write {
+                    output: 0,
+                    expression: Expression::Value(Operand::Immediate(1)),
+                },
+            })
+            .expect("native loop must compile on the test host");
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = left;
+            registers[2] = right;
+            assert_eq!(
+                block.run(&mut registers, &mut [0; LINE_BYTES], 0, NonZeroU32::MIN),
+                (1, false)
+            );
+            assert_eq!(registers[0], 0);
+            assert_eq!(registers[3], expected);
+        }
+    }
+}

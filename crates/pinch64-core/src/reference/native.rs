@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::{num::NonZeroU32, time::Instant};
+
+use pinch64_native::{CompiledLoop, Loop, Operation};
+
+use super::OperatingMode;
+use crate::integer_ir::{Action, Binary, DataWidth, Expression, IntegerOp, Operand};
+use crate::{DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, dcache};
+
+const MAX_INSTRUCTIONS: usize = 24;
+const REGION_SLOTS: usize = 32;
+
+/// Process-local generated code for the opt-in CPU diagnostic. No entry points
+/// are serialized, and every call revalidates the live guest view.
+#[derive(Default)]
+pub struct NativeCpu {
+    regions: [Option<CachedRegion>; REGION_SLOTS],
+    stats: NativeCpuStats,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeCpuStats {
+    pub entries: u64,
+    pub iterations: u64,
+    pub retired: u64,
+    pub reads: u64,
+    pub writes: u64,
+    pub compiled_regions: u64,
+    pub compiled_bytes: u64,
+    pub compilation_ns: u128,
+    pub changed_code: u64,
+    pub unsupported_region: u64,
+    pub instruction_view: u64,
+    pub data_guard: u64,
+    pub observation_boundary: u64,
+    pub compile_failure: u64,
+}
+
+impl NativeCpu {
+    pub fn stats(&self) -> NativeCpuStats {
+        self.stats
+    }
+}
+
+struct CachedRegion {
+    start: VirtualAddress,
+    end: VirtualAddress,
+    words: Box<[u32]>,
+    plan: Plan,
+}
+
+enum Plan {
+    Ready(Box<Region>),
+    Unsupported,
+    CompileFailed,
+}
+
+struct Region {
+    base: usize,
+    displacement: i16,
+    span: u8,
+    reads: u8,
+    writes: u8,
+    code: CompiledLoop,
+}
+
+impl Machine {
+    pub(super) fn try_native_loop(
+        &mut self,
+        request: &RunRequest,
+        retired: u64,
+        edge: DelaySlot,
+        engine: &mut NativeCpu,
+    ) -> Option<u64> {
+        let start = edge.resume_pc;
+        let end = VirtualAddress(edge.branch_pc.0.checked_add(8)?);
+        let elapsed = end.0.checked_sub(start.0)? / 4;
+        let cop0 = self.cop0.as_ref()?;
+        if !start.0.is_multiple_of(4)
+            || !self.cached_kseg0(start)
+            || !self.cached_kseg0(VirtualAddress(end.0 - 4))
+            || cop0.address_mode().0 != OperatingMode::Kernel
+        {
+            engine.stats.instruction_view += 1;
+            return None;
+        }
+        let now = self.cpu.time;
+        let deadline = self.device_deadline.min(cop0.next_timer_tick(now));
+        let deadline = request
+            .event_at
+            .map_or(deadline, |at| deadline.min(at.ticks()));
+        let available = deadline
+            .saturating_sub(now.ticks().saturating_add(1))
+            .min(request.instruction_budget - retired);
+        let limit = NonZeroU32::new((available / elapsed).min(u64::from(u32::MAX)) as u32);
+        if limit.is_none()
+            || self.devices.is_some()
+            || self
+                .rsp
+                .as_ref()
+                .is_some_and(|rsp| !rsp.cpu_clock_idle() || rsp.dma_active())
+            || request
+                .stop_at
+                .is_some_and(|pc| (start.0..end.0).contains(&pc.0))
+        {
+            engine.stats.observation_boundary += 1;
+            return None;
+        }
+        if elapsed > MAX_INSTRUCTIONS as u64 {
+            engine.stats.unsupported_region += 1;
+            return None;
+        }
+        let cache_slot = ((start.0 >> 2) as usize) % REGION_SLOTS;
+        let region_slot = &mut engine.regions[cache_slot];
+        let mut words = [0; MAX_INSTRUCTIONS];
+        let words = &mut words[..elapsed as usize];
+        for (index, word) in words.iter_mut().enumerate() {
+            let address = VirtualAddress(start.0 + (index as u64) * 4);
+            let physical = address.direct_physical(true).expect("cached KSEG0 range");
+            let Some(value) = self
+                .icache
+                .as_ref()
+                .and_then(|cache| cache.read(address, physical))
+            else {
+                engine.stats.instruction_view += 1;
+                return None;
+            };
+            *word = value;
+        }
+        if let Some(cached) = region_slot.as_ref()
+            && cached.start == start
+            && cached.end == end
+            && *cached.words != *words
+        {
+            engine.stats.changed_code += 1;
+            *region_slot = None;
+        }
+        if region_slot
+            .as_ref()
+            .is_none_or(|cached| cached.start != start || cached.end != end)
+        {
+            let plan = decode_loop(words, start, end, cop0).map_or(Plan::Unsupported, |region| {
+                region.compile(&mut engine.stats)
+            });
+            *region_slot = Some(CachedRegion {
+                start,
+                end,
+                words: words.into(),
+                plan,
+            });
+        }
+        let region = match &region_slot.as_ref().expect("examined region").plan {
+            Plan::Ready(region) => region,
+            Plan::Unsupported => {
+                engine.stats.unsupported_region += 1;
+                return None;
+            }
+            Plan::CompileFailed => {
+                engine.stats.compile_failure += 1;
+                return None;
+            }
+        };
+        let address = VirtualAddress(
+            self.cpu.gpr[region.base].wrapping_add_signed(i64::from(region.displacement)),
+        );
+        let offset = (address.0 as u8) & (dcache::LINE_BYTES as u8 - 1);
+        let physical = address.direct_physical(true);
+        // Reject before the first instruction on possible faults or cache
+        // misses. The base is loop-invariant and the full range fits this line.
+        let physical = physical.filter(|physical| {
+            address.is_kseg0()
+                && offset.is_multiple_of(4)
+                && usize::from(offset + region.span) <= dcache::LINE_BYTES
+                && cop0.watch_lo & 3 == 0
+                && !self.mi_repeat_active()
+                && !self.mi_upper_active()
+                && self
+                    .rdram_map()
+                    .range(*physical, usize::from(region.span))
+                    .is_some()
+        });
+        let Some(line) = physical.and_then(|p| self.dcache.as_mut()?.hit_mut(address, p)) else {
+            engine.stats.data_guard += 1;
+            return None;
+        };
+        let (iterations, taken) = region.code.run(
+            &mut self.cpu.gpr,
+            line.native_bytes(region.writes != 0),
+            offset,
+            limit.expect("bounded loop"),
+        );
+        let iterations = u64::from(iterations);
+        let count = elapsed * iterations;
+        self.cpu.pc = if taken { start } else { end };
+        // Every retired fetch and access was a cache hit. No other behavior
+        // could observe this span, and the next due tick still uses step().
+        self.cop0
+            .as_mut()
+            .expect("kernel profile")
+            .advance_without_timer(now, count);
+        self.cpu.time = GuestTime::from_ticks(now.ticks() + count);
+        self.stall_accrued = 0;
+        engine.stats.entries += 1;
+        engine.stats.iterations += iterations;
+        engine.stats.retired += count;
+        engine.stats.reads += u64::from(region.reads) * iterations;
+        engine.stats.writes += u64::from(region.writes) * iterations;
+        Some(count)
+    }
+}
+
+struct DecodedLoop {
+    operations: Vec<Operation>,
+    condition: Expression,
+    take_when_true: bool,
+    base: usize,
+    displacement: i16,
+    span: u8,
+    reads: u8,
+    writes: u8,
+}
+
+impl DecodedLoop {
+    fn compile(self, stats: &mut NativeCpuStats) -> Plan {
+        let (delay_slot, body) = self.operations.split_last().expect("loop has a slot");
+        let begin = Instant::now();
+        let compiled = CompiledLoop::compile(Loop {
+            body,
+            condition: lower_expression(self.condition),
+            take_when_true: self.take_when_true,
+            delay_slot: *delay_slot,
+        });
+        stats.compilation_ns += begin.elapsed().as_nanos();
+        let Ok(code) = compiled else {
+            return Plan::CompileFailed;
+        };
+        stats.compiled_regions += 1;
+        stats.compiled_bytes += code.code_bytes() as u64;
+        Plan::Ready(Box::new(Region {
+            base: self.base,
+            displacement: self.displacement,
+            span: self.span,
+            reads: self.reads,
+            writes: self.writes,
+            code,
+        }))
+    }
+}
+
+fn decode_loop(
+    words: &[u32],
+    start: VirtualAddress,
+    end: VirtualAddress,
+    cop0: &super::Cop0,
+) -> Option<DecodedLoop> {
+    let [body @ .., branch, slot] = words else {
+        return None;
+    };
+    let Some(IntegerOp(Action::Branch {
+        condition,
+        take_when_true,
+        likely: false,
+        link: false,
+        displacement,
+    })) = IntegerOp::lower(*branch, Some(cop0))
+    else {
+        return None;
+    };
+    let target = end
+        .0
+        .wrapping_sub(4)
+        .wrapping_add_signed(i64::from(displacement) * 4);
+    if target != start.0 {
+        return None;
+    }
+
+    let operations = body
+        .iter()
+        .chain([slot])
+        .map(|word| IntegerOp::lower(*word, Some(cop0)))
+        .collect::<Option<Vec<_>>>()?;
+    let mut registers_written = 0u32;
+    let mut base_register = None;
+    let mut min_displacement = i16::MAX;
+    let mut max_displacement = i16::MIN;
+    let mut reads = 0;
+    let mut writes = 0;
+    let mut arithmetic = false;
+    for op in &operations {
+        let (base, displacement) = match op.0 {
+            Action::Write { output, .. } => {
+                arithmetic |= output != 0;
+                registers_written |= 1 << output;
+                continue;
+            }
+            Action::Load {
+                output,
+                base: Operand::Register(base),
+                displacement,
+                width: DataWidth::Word,
+                unsigned: false,
+            } => {
+                reads += 1;
+                registers_written |= 1 << output;
+                (base, displacement)
+            }
+            Action::Store {
+                base: Operand::Register(base),
+                displacement,
+                width: DataWidth::Word,
+                ..
+            } => {
+                writes += 1;
+                (base, displacement)
+            }
+            _ => return None,
+        };
+        if *base_register.get_or_insert(base) != base || displacement.rem_euclid(4) != 0 {
+            return None;
+        }
+        min_displacement = min_displacement.min(displacement);
+        max_displacement = max_displacement.max(displacement);
+    }
+    let base = base_register?;
+    let width = i32::from(max_displacement) - i32::from(min_displacement) + 4;
+    if !arithmetic || registers_written & (1 << base) != 0 || width > dcache::LINE_BYTES as i32 {
+        return None;
+    }
+    let operations = operations
+        .into_iter()
+        .map(|op| match op.0 {
+            Action::Write { output, expression } => Operation::Write {
+                output,
+                expression: lower_expression(expression),
+            },
+            Action::Load {
+                output,
+                displacement,
+                ..
+            } => Operation::LoadWord {
+                output,
+                offset: (displacement - min_displacement) as u8,
+            },
+            Action::Store {
+                source,
+                displacement,
+                ..
+            } => Operation::StoreWord {
+                source: lower_operand(source),
+                offset: (displacement - min_displacement) as u8,
+            },
+            _ => unreachable!("validated loop operations"),
+        })
+        .collect();
+    Some(DecodedLoop {
+        operations,
+        condition,
+        take_when_true,
+        base,
+        displacement: min_displacement,
+        span: width as u8,
+        reads,
+        writes,
+    })
+}
+
+fn lower_operand(operand: Operand) -> pinch64_native::Operand {
+    match operand {
+        Operand::Constant(value) => pinch64_native::Operand::Immediate(value),
+        Operand::Register(index) => pinch64_native::Operand::Register(index),
+    }
+}
+
+fn lower_expression(expression: Expression) -> pinch64_native::Expression {
+    use pinch64_native::{Binary as Native, Expression as NativeExpression};
+    let (binary, left, right) = match expression {
+        Expression::Value(value) => return NativeExpression::Value(lower_operand(value)),
+        Expression::Binary(binary, left, right) => (binary, left, right),
+    };
+    let binary = match binary {
+        Binary::Equal => Native::Equal,
+        Binary::SignedLessThan => Native::SignedLessThan,
+        Binary::UnsignedLessThan => Native::UnsignedLessThan,
+        Binary::And => Native::And,
+        Binary::Or => Native::Or,
+        Binary::Xor => Native::Xor,
+        Binary::Nor => Native::Nor,
+        Binary::WordAdd => Native::WordAdd,
+        Binary::WordSubtract => Native::WordSubtract,
+        Binary::DoublewordAdd => Native::DoublewordAdd,
+        Binary::DoublewordSubtract => Native::DoublewordSubtract,
+        Binary::WordShiftLeft => Native::WordShiftLeft,
+        Binary::WordShiftRightLogical => Native::WordShiftRightLogical,
+        Binary::WordShiftRightArithmetic => Native::WordShiftRightArithmetic,
+        Binary::DoublewordShiftLeft => Native::DoublewordShiftLeft,
+        Binary::DoublewordShiftRightLogical => Native::DoublewordShiftRightLogical,
+        Binary::DoublewordShiftRightArithmetic => Native::DoublewordShiftRightArithmetic,
+    };
+    NativeExpression::Binary(binary, lower_operand(left), lower_operand(right))
+}
+
+#[cfg(test)]
+#[path = "native_tests.rs"]
+mod tests;

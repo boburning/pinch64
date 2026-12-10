@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/pinch64-android", "crates/pinch64-core", "crates/pinch64-desktop", "crates/pinch64-headless", "crates/pinch64-host", "crates/pinch64-libretro", "crates/pinch64-rdp"]
+members = ["crates/pinch64-android", "crates/pinch64-core", "crates/pinch64-desktop", "crates/pinch64-headless", "crates/pinch64-host", "crates/pinch64-libretro", "crates/pinch64-native", "crates/pinch64-rdp"]
 # Plain `cargo build`/`cargo test` skip pinch64-rdp, which needs the pinned
 # upstream submodule and a C++ compiler; `--workspace` or `-p` includes it.
 default-members = ["crates/pinch64-android", "crates/pinch64-core", "crates/pinch64-desktop", "crates/pinch64-headless", "crates/pinch64-host", "crates/pinch64-libretro"]

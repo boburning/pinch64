@@ -8,9 +8,9 @@ use crate::{
 };
 
 /// A lowered VR4300 instruction. The machine applies any bus operation.
-pub(crate) struct IntegerOp(Action);
+pub(crate) struct IntegerOp(pub(crate) Action);
 
-enum Action {
+pub(crate) enum Action {
     Write {
         output: usize,
         expression: Expression,
@@ -344,7 +344,7 @@ impl MergeTransfer {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Operand {
+pub(crate) enum Operand {
     Constant(u64),
     Register(usize),
 }
@@ -367,7 +367,7 @@ impl Operand {
 }
 
 #[derive(Clone, Copy)]
-enum Binary {
+pub(crate) enum Binary {
     Equal,
     SignedLessThan,
     UnsignedLessThan,
@@ -442,7 +442,7 @@ impl DoublewordShift {
     }
 }
 
-enum Expression {
+pub(crate) enum Expression {
     Value(Operand),
     Binary(Binary, Operand, Operand),
 }
