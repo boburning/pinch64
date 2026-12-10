@@ -63,7 +63,7 @@ enum CartridgeAction {
         /// Output encoding.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
-        /// Select reference execution or integer IR with reference fallback.
+        /// Select the CPU diagnostic engine. Optimized engines fall back to reference.
         #[arg(long, value_enum, default_value_t = BootEngine::Reference)]
         engine: BootEngine,
         /// Attach an IS-Viewer 64 board and report the text the guest sends.
@@ -186,6 +186,8 @@ enum Format {
 enum BootEngine {
     Reference,
     IntegerIr,
+    #[cfg(feature = "native-cpu")]
+    Native,
 }
 
 fn main() -> ExitCode {
@@ -375,6 +377,8 @@ fn boot_cartridge(
         retired: 0,
     };
     let mut ir_retired = matches!(engine, BootEngine::IntegerIr).then_some(0);
+    #[cfg(feature = "native-cpu")]
+    let mut native = matches!(engine, BootEngine::Native).then(pinch64_core::NativeCpu::default);
     let mut output = IsViewerOutput::default();
     let mut found_output = false;
     // Always issue one request so that a zero budget still checks the stop PC.
@@ -390,6 +394,10 @@ fn boot_cartridge(
                 let execution = machine.run_integer_ir(request);
                 *ir_retired.as_mut().expect("integer IR count") += execution.ir_retired;
                 execution.run
+            }
+            #[cfg(feature = "native-cpu")]
+            BootEngine::Native => {
+                machine.run_native(request, native.as_mut().expect("native engine"))
             }
         };
         report.retired += step.retired;
@@ -433,6 +441,10 @@ fn boot_cartridge(
                 println!("IR retired {ir_retired}");
                 println!("Reference fallback retired {}", report.retired - ir_retired);
             }
+            #[cfg(feature = "native-cpu")]
+            if let Some(cpu) = &native {
+                println!("Engine native: {:?}", cpu.stats());
+            }
             if is_viewer {
                 println!("IS-Viewer bytes {}", output.bytes.len());
                 println!("IS-Viewer dropped {}", output.dropped);
@@ -457,6 +469,30 @@ fn boot_cartridge(
                     "engine": "integer-ir",
                     "ir_retired": ir_retired,
                     "reference_retired": report.retired - ir_retired,
+                });
+            }
+            #[cfg(feature = "native-cpu")]
+            if let Some(cpu) = &native {
+                let stats = cpu.stats();
+                json["execution"] = serde_json::json!({
+                    "engine": "native",
+                    "entries": stats.entries,
+                    "iterations": stats.iterations,
+                    "native_retired": stats.retired,
+                    "reference_retired": report.retired - stats.retired,
+                    "word_reads": stats.reads,
+                    "word_writes": stats.writes,
+                    "compiled_regions": stats.compiled_regions,
+                    "compiled_bytes": stats.compiled_bytes,
+                    "compilation_ns": stats.compilation_ns as u64,
+                    "changed_code": stats.changed_code,
+                    "fallback": {
+                        "unsupported_region": stats.unsupported_region,
+                        "instruction_view": stats.instruction_view,
+                        "data_guard": stats.data_guard,
+                        "observation_boundary": stats.observation_boundary,
+                        "compile_failure": stats.compile_failure,
+                    },
                 });
             }
             if is_viewer {

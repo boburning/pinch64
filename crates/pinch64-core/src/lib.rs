@@ -60,3 +60,6 @@ pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress
 
 pub use ri::ExpansionPakError;
 pub use rsp::{RspExit, RspRunReport};
+
+#[cfg(feature = "native-cpu")]
+pub use reference::native::{NativeCpu, NativeCpuStats};

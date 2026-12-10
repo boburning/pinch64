@@ -25,6 +25,9 @@ use crate::{
 };
 use std::ops::Range;
 
+#[cfg(feature = "native-cpu")]
+pub(crate) mod native;
+
 enum InstructionFlow {
     Sequential,
     Delayed(DelaySlot),
@@ -39,15 +42,35 @@ enum InstructionFlow {
 impl Machine {
     /// Execute covered instructions until the first requested stop or fault.
     pub fn run(&mut self, request: RunRequest) -> RunReport {
-        self.run_engine::<false>(request).run
+        self.run_engine::<false, false>(
+            request,
+            #[cfg(feature = "native-cpu")]
+            None,
+        )
+        .run
     }
 
     /// Run a request using integer IR where covered and reference execution otherwise.
     pub fn run_integer_ir(&mut self, request: RunRequest) -> IntegerIrReport {
-        self.run_engine::<true>(request)
+        self.run_engine::<true, false>(
+            request,
+            #[cfg(feature = "native-cpu")]
+            None,
+        )
     }
 
-    fn run_engine<const INTEGER_IR: bool>(&mut self, request: RunRequest) -> IntegerIrReport {
+    #[cfg(feature = "native-cpu")]
+    pub fn run_native(&mut self, request: RunRequest, engine: &mut native::NativeCpu) -> RunReport {
+        self.run_engine::<false, true>(request, Some(engine)).run
+    }
+
+    fn run_engine<const INTEGER_IR: bool, const NATIVE: bool>(
+        &mut self,
+        request: RunRequest,
+        #[cfg(feature = "native-cpu")] mut native: Option<&mut native::NativeCpu>,
+    ) -> IntegerIrReport {
+        #[cfg(feature = "native-cpu")]
+        let mut observed_edge = None;
         let mut retired = 0;
         let mut ir_retired = 0;
         // The host may have changed devices between requests, and a restore
@@ -127,10 +150,34 @@ impl Machine {
                 self.idle_hint = false;
                 retired += self.skip_idle_loop(&request, retired);
             }
+            #[cfg(feature = "native-cpu")]
+            if NATIVE
+                && let Some(edge) = observed_edge.take()
+                && let Some(count) = self.try_native_loop(
+                    &request,
+                    retired,
+                    edge,
+                    native.as_deref_mut().expect("native engine"),
+                )
+            {
+                retired += count;
+                continue;
+            }
+            #[cfg(feature = "native-cpu")]
+            let prior_slot = if NATIVE { self.cpu.delay_slot } else { None };
             match self.step::<INTEGER_IR>() {
                 Ok(used_ir) => {
                     retired += 1;
                     ir_retired += u64::from(used_ir);
+                    #[cfg(feature = "native-cpu")]
+                    if NATIVE {
+                        observed_edge = prior_slot.filter(|slot| {
+                            slot.resume_pc.is_kseg0()
+                                && self.cpu.delay_slot.is_none()
+                                && self.cpu.pc == slot.resume_pc
+                                && slot.resume_pc.0 < slot.branch_pc.0
+                        });
+                    }
                 }
                 Err(exit) => {
                     let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
