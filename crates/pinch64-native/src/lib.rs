@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Compiles a validated, bounded integer loop on a borrowed register file and
-//! data-cache line. There are no callbacks, guest pointers or persistent entry points.
+//! optional data-cache line. There are no callbacks, guest pointers or persistent
+//! entry points.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -70,6 +71,22 @@ pub struct Loop<'a> {
     pub condition: Expression,
     pub take_when_true: bool,
     pub delay_slot: Operation,
+    pub side_exit: Option<SideExit>,
+}
+
+#[derive(Clone, Copy)]
+pub struct SideExit {
+    /// Index of the forward branch's delay slot in the body.
+    pub slot: usize,
+    pub condition: Expression,
+    pub take_when_true: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopExit {
+    Fallthrough,
+    BackEdge,
+    ForwardBranch,
 }
 
 struct Allocation(Option<JITModule>);
@@ -116,6 +133,12 @@ impl CompiledLoop {
             *writes.get_mut(output).ok_or("invalid output register")? = output != 0;
         }
         validate_expression(spec.condition)?;
+        if let Some(exit) = spec.side_exit {
+            if exit.slot >= spec.body.len() || data_span != 0 {
+                return Err("invalid forward loop exit".into());
+            }
+            validate_expression(exit.condition)?;
+        }
 
         // Match the released JIT defaults for relocation. Build the host ISA
         // explicitly so an unsupported host can return to ordinary execution.
@@ -157,6 +180,8 @@ impl CompiledLoop {
         let entry_block = builder.create_block();
         let body_block = builder.create_block();
         let exit_block = builder.create_block();
+        let completed = builder.append_block_param(exit_block, types::I32);
+        let disposition = builder.append_block_param(exit_block, types::I32);
         builder.append_block_params_for_function_params(entry_block);
         builder.switch_to_block(entry_block);
         let [registers, data, offset, limit]: [Value; 4] = builder
@@ -185,17 +210,37 @@ impl CompiledLoop {
         builder.ins().jump(body_block, &[]);
 
         builder.switch_to_block(body_block);
-        for &operation in spec.body {
-            emit_operation(&mut builder, &variables, data, operation);
+        for (index, &operation) in spec.body.iter().enumerate() {
+            if let Some(exit) = spec.side_exit.filter(|exit| exit.slot == index) {
+                let taken = emit_branch(
+                    &mut builder,
+                    &variables,
+                    exit.condition,
+                    exit.take_when_true,
+                );
+                emit_operation(&mut builder, &variables, data, operation);
+                let resume = builder.create_block();
+                let iterations = builder.use_var(count);
+                let side = builder.ins().iconst(types::I32, 2);
+                builder.ins().brif(
+                    taken,
+                    exit_block,
+                    &[iterations.into(), side.into()],
+                    resume,
+                    &[],
+                );
+                builder.switch_to_block(resume);
+            } else {
+                emit_operation(&mut builder, &variables, data, operation);
+            }
         }
         // Capture the branch decision before the slot can change its inputs.
-        let condition = emit_expression(&mut builder, &variables, spec.condition);
-        let compare = if spec.take_when_true {
-            IntCC::NotEqual
-        } else {
-            IntCC::Equal
-        };
-        let taken = builder.ins().icmp_imm_u(compare, condition, 0);
+        let taken = emit_branch(
+            &mut builder,
+            &variables,
+            spec.condition,
+            spec.take_when_true,
+        );
         emit_operation(&mut builder, &variables, data, spec.delay_slot);
         let iterations = builder.use_var(count);
         let iterations = builder.ins().iadd_imm_u(iterations, 1);
@@ -204,9 +249,14 @@ impl CompiledLoop {
             .ins()
             .icmp(IntCC::UnsignedLessThan, iterations, limit);
         let continue_loop = builder.ins().band(taken, has_room);
-        builder
-            .ins()
-            .brif(continue_loop, body_block, &[], exit_block, &[]);
+        let taken = builder.ins().uextend(types::I32, taken);
+        builder.ins().brif(
+            continue_loop,
+            body_block,
+            &[],
+            exit_block,
+            &[iterations.into(), taken.into()],
+        );
 
         builder.switch_to_block(exit_block);
         for (index, variable) in variables
@@ -222,10 +272,10 @@ impl CompiledLoop {
                 (index * 8) as i32,
             );
         }
-        let iterations = builder.ins().uextend(types::I64, iterations);
-        let taken = builder.ins().uextend(types::I64, taken);
-        let iterations = builder.ins().ishl_imm_u(iterations, 1);
-        let result = builder.ins().bor(iterations, taken);
+        let completed = builder.ins().uextend(types::I64, completed);
+        let disposition = builder.ins().uextend(types::I64, disposition);
+        let completed = builder.ins().ishl_imm_u(completed, 2);
+        let result = builder.ins().bor(completed, disposition);
         builder.ins().return_(&[result]);
         builder.seal_all_blocks();
         builder.finalize(target);
@@ -262,7 +312,7 @@ impl CompiledLoop {
         data: &mut [u8; LINE_BYTES],
         offset: u8,
         limit: NonZeroU32,
-    ) -> (u32, bool) {
+    ) -> (u32, LoopExit) {
         assert!(usize::from(offset) + self.data_span <= data.len());
         // SAFETY: The two disjoint mutable arrays remain live during this
         // borrow. Code can address only validated constant offsets within the
@@ -275,7 +325,13 @@ impl CompiledLoop {
                 limit.get(),
             )
         };
-        ((result >> 1) as u32, result & 1 != 0)
+        let exit = match result & 3 {
+            0 => LoopExit::Fallthrough,
+            1 => LoopExit::BackEdge,
+            2 => LoopExit::ForwardBranch,
+            _ => unreachable!("generated loop exit"),
+        };
+        ((result >> 2) as u32, exit)
     }
 }
 
@@ -312,6 +368,21 @@ fn emit_operand(
         Operand::Immediate(value) => builder.ins().iconst(types::I64, value as i64),
         Operand::Register(index) => builder.use_var(registers[index]),
     }
+}
+
+fn emit_branch(
+    builder: &mut FunctionBuilder<'_>,
+    registers: &[Variable; REGISTER_COUNT],
+    condition: Expression,
+    take_when_true: bool,
+) -> Value {
+    let condition = emit_expression(builder, registers, condition);
+    let compare = if take_when_true {
+        IntCC::NotEqual
+    } else {
+        IntCC::Equal
+    };
+    builder.ins().icmp_imm_u(compare, condition, 0)
 }
 
 fn emit_expression(
@@ -475,6 +546,7 @@ mod tests {
                     output: 0,
                     expression: Expression::Value(Operand::Immediate(1)),
                 },
+                side_exit: None,
             })
             .expect("native loop must compile on the test host");
             let mut registers = [0; REGISTER_COUNT];
@@ -482,7 +554,7 @@ mod tests {
             registers[2] = right;
             assert_eq!(
                 block.run(&mut registers, &mut [0; LINE_BYTES], 0, NonZeroU32::MIN),
-                (1, false)
+                (1, LoopExit::Fallthrough)
             );
             assert_eq!(registers[0], 0);
             assert_eq!(registers[3], expected);

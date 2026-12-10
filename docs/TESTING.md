@@ -731,8 +731,10 @@ retirement counts, delayed branch continuation, timer exception state, changed
 instructions, active SP DMA, CPU-clocked RSP effects and continuation after
 restore with ordinary execution.
 
-The native diagnostic discovers short loops that already took a backward edge
-and have ordinary aligned word accesses to one cached data line. Cached KSEG0
+The native diagnostic discovers short loops that already took a backward edge.
+Register-only loops can leave through a forward, non-link, non-likely branch
+with its delay slot committed and its exact prefix retired. Loops that access
+data support aligned words in one cached line. Cached KSEG0
 and cached 32-bit kernel TLB mappings are eligible, subject to rechecking the
 live mapping, store permission and guest instruction view at every entry. It uses
 reference execution for every instruction outside those guarded windows, including
