@@ -2188,8 +2188,8 @@ never stalls the guest. Past 2^20 doublewords between drains it records
 `incomplete` and drops later commands. Draining changes neither guest state
 nor the fingerprint. In the zero-time model a command that reads or writes
 RDRAM (triangles, texture and fill rectangles, TLUT, block and tile loads)
-has its effect within the submitting store, so its output must exist before
-the next instruction. Without a renderer, the default, a store whose
+has its effect within the submitting store, so all later observers see that
+output. Without a renderer, the default, a store whose
 transfer would complete such a command stops as unsupported before any
 effect. A host that renders selects `RdpOutput::Host` with
 `Machine::set_rdp_output` while the DPC is at reset. The store then retires
@@ -2902,9 +2902,10 @@ points.
 
 With the `rdp` feature an attached `Renderer` selects `RdpOutput::Host` before
 the guest first uses the RDP. At each `RdpOutputPending` it brings
-paraLLEl-RDP's RDRAM up to date with the session's, draws the captured commands
-and completes the submission with every changed byte before the guest
-continues; an incomplete capture or renderer error halts. At each field start
+paraLLEl-RDP's RDRAM up to date with the submitting store's memory version.
+It draws the captured commands and publishes every changed byte before an
+operation can observe the output. An incomplete capture or renderer error
+halts. At each field start
 it brings RDRAM up to date again, sets the 14 VI registers and keeps
 paraLLEl-RDP's scanout as the session frame. The renderer holds all of RDRAM
 (4 MiB, or 8 MiB with the Expansion Pak, whose renderer must be created with

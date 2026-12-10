@@ -167,8 +167,8 @@ pub enum RdpOutput {
     /// No renderer: completing a command that accesses RDRAM stops as unsupported.
     #[default]
     Unavailable,
-    /// The host renders each submission and returns its RDRAM writes before the
-    /// guest continues.
+    /// The host renders each submission and returns its RDRAM writes before
+    /// a guest operation can observe them.
     Host,
 }
 
@@ -927,10 +927,12 @@ impl crate::Machine {
             })
     }
 
-    /// Reads physical RDRAM in guest byte order as the RDP sees it: while a
-    /// submission is pending, as its store left it. Returns `false`, leaving
-    /// `output` unspecified, when any byte is not backed by RDRAM. Reading has
-    /// no guest effect.
+    /// Reads physical RDRAM in guest byte order through the address map for
+    /// the submission. The host reads before advancing a pending draw so it
+    /// retains the submitting store's input version. Guarded continuation
+    /// can write unrelated pages while the draw remains pending.
+    /// Returns `false` with unspecified `output` if any byte is unbacked.
+    /// Reading has no guest effect.
     pub fn read_rdram_for_rdp(&self, physical: u32, output: &mut [u8]) -> bool {
         let layout = self.rdp_rdram_map();
         let Some(range) = layout.range(crate::PhysicalAddress(physical), output.len()) else {
@@ -1231,6 +1233,81 @@ pub(crate) fn fetch_doubleword(
 #[cfg(test)]
 mod tests {
     use super::{Dpc, GuestTime, counter_elapsed, rcp_counter_clock};
+
+    #[cfg(feature = "rdp-output-window")]
+    #[test]
+    fn a_split_triangle_joins_only_after_its_entire_transfer_qualifies() {
+        use super::{DrawWindow, OutputStage, RdpDrawRegisters, RdpOutput, Submitter};
+        use std::cell::Cell;
+
+        const COLOR: [u32; 2] = [0x3f10_001f, 0x0800];
+        // An image binding, a four-doubleword triangle, and a fill rectangle.
+        let commands = [
+            COLOR,
+            [0x0800_0000, 0],
+            [0; 2],
+            [0; 2],
+            [0; 2],
+            [0x3600_0000, 0],
+        ];
+        let fetch = |address: u32, _: bool| {
+            let words = commands.get(address as usize / 8)?;
+            Some(std::array::from_fn(|i| words[i / 4].to_be_bytes()[i % 4]))
+        };
+        let mut dpc = Dpc {
+            output: RdpOutput::Host,
+            stage: OutputStage::Pending { tail_owed: false },
+            ..Dpc::default()
+        };
+        let allow = Cell::new(false);
+        let tested = Cell::new(0);
+        let mut admit = |registers: RdpDrawRegisters, dirty: &std::ops::Range<usize>| {
+            assert_eq!(registers.color_image, Some(COLOR));
+            assert_eq!(dirty, &(0x4000..0x5000));
+            tested.set(tested.get() + 1);
+            allow.get()
+        };
+        let output = 0..0x1000;
+        let mut window = DrawWindow {
+            targets: std::slice::from_ref(&output),
+            dirty: Some(0x4000..0x5000),
+            admit_draw: &mut admit,
+            joined: false,
+        };
+        let end = |dpc: &mut Dpc, window: &mut DrawWindow<'_>, address| {
+            dpc.write_with_window(
+                0x04,
+                address,
+                GuestTime::from_ticks(9),
+                fetch,
+                Submitter::Rsp,
+                Some(window),
+            )
+        };
+
+        assert!(end(&mut dpc, &mut window, 24));
+        assert_eq!(dpc.partial, [0x0800_0000, 0, 0, 0]);
+        assert_eq!(tested.get(), 0);
+        assert!(!window.joined);
+        let before = digest(&dpc);
+        assert!(!end(&mut dpc, &mut window, 40));
+        assert_eq!(tested.get(), 1);
+        assert_eq!(digest(&dpc), before);
+        assert_eq!(dpc.capture.commands.len(), 1);
+
+        allow.set(true);
+        assert!(!end(&mut dpc, &mut window, 48), "two draws prevent joining");
+        assert_eq!(digest(&dpc), before);
+        assert_eq!(dpc.capture.commands.len(), 1);
+        assert!(end(&mut dpc, &mut window, 40));
+        assert!(window.joined);
+        assert!(dpc.partial.is_empty());
+        assert_eq!(
+            dpc.capture.commands[1].as_ref(),
+            [0x0800_0000, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(dpc.stage, OutputStage::Pending { tail_owed: false });
+    }
 
     fn digest(dpc: &Dpc) -> Vec<u8> {
         use sha2::Digest;
