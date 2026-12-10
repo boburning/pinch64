@@ -35,7 +35,7 @@ D23 establishes one high-fidelity guest contract and an ordinary Auto default. A
 
 Preserving user data, safe execution/code lifetime, accepted guest behavior, canonical state/time/memory visibility, honest evidence, and the existing offline/privacy/zero-spending limits are constraints. Within them, prioritize sustained intended speed and healthy audio with stable delivery, bounded added latency, and reasonable resource/power costs. Auto may spend measured headroom on permitted optional quality within those budgets and user bounds; minimizing every resource cost is not a prerequisite to quality improvement. Favor the least complex, diagnosable implementation that meets those outcomes. Extra unpaced throughput matters when it buys usable headroom, efficiency, support for more modest hosts, enhancements, or deliberate fast-forward; a small benchmark gain alone does not justify large maintenance costs.
 
-Classify a material choice as an equivalent implementation optimization, a host resource/presentation tradeoff, an optional enhancement, an explicit approximation/temporary exception, or a product-scope change. A known semantic regression for speed must be repaired, rejected, or confined by a valid guard before its effects occur. Never silently weaken an expectation or claim. Incomplete or uncertain behavior stays a scoped limitation; prioritize it by user impact and architectural risk while continuing independent work. Prefer a shared hardware fix to a game exception. Any exception needs a reliable narrow trigger, evidence, consequences, regression coverage, and a removal/reconsideration condition, as specified in [configuration policy](IMPLEMENTATION_PLAN.md#58-configuration-and-exceptions).
+Classify a material choice as an equivalent implementation optimization, a host resource/presentation tradeoff, an optional enhancement, an explicit approximation/temporary exception, or a product-scope change. A known semantic regression for speed must be repaired, rejected, or confined by a valid guard before its effects occur. Never silently weaken an expectation or claim. Incomplete or uncertain behavior stays a scoped limitation; prioritize it by user impact and architectural risk while continuing independent work. Prefer a shared hardware fix to a game exception. Any exception needs a reliable narrow trigger, evidence, consequences, regression coverage, and a removal/reconsideration condition, as specified in the [shared launch contract](#automatic-hardware-configuration).
 
 | Area | Accepted default and tradeoff rule |
 | --- | --- |
@@ -58,7 +58,7 @@ These are ownership boundaries, not a mandate for one crate per row. Start with 
 
 | Component | Owns | Boundary |
 | --- | --- | --- |
-| Machine | Canonical state, guest time, bus/device coordination, cartridge state, execution orchestration | No windows, host sleeps, swapchains, or compiler objects |
+| Machine | Canonical state, guest time, bus/device coordination, cartridge state, execution orchestration, timestamped guest output | No windows, host sleeps, swapchains, or compiler objects |
 | CPU execution | Decode, reference semantics, executable IR, compilation planning and selected native lowering | Demand and prepared translation use the machine's memory and observation contract |
 | RSP execution | Scalar/vector semantics, accumulators/flags, local memory, DMA/status and execution progress | Retains distinct semantics; no required per-game graphics/audio substitute |
 | Program information, planned | Verified code/mapping facts, observed candidates and research provenance | Optional input with explicit authority; no second execution or compatibility owner |
@@ -3239,8 +3239,8 @@ claim are separate facts. Keep hardware facts, host capability decisions,
 verified equivalent optimizations, compatibility exceptions, and optional
 enhancements distinct. A temporary compatibility exception records exact
 applicability, provenance, reason, evidence, affected mode and build, a focused
-regression, and a removal or reconsideration condition. Record whether it changes
-guest observations. Prefer a shared fix. An exception that changes guest
+regression, and a removal condition. Record whether the exception changes guest
+observations and when to reconsider it. Prefer a shared fix. An exception that changes guest
 behavior requires explicit scope and consent in the effective configuration and
 replay or session agreement.
 

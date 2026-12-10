@@ -4,7 +4,7 @@ This guide owns setup and delivery. Start at the step you need.
 
 | Task | Start here |
 | --- | --- |
-| Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallelrdp-fixtures) |
+| Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallel-rdp-fixtures) |
 | Select, claim or resume work | [Work tracking](#work-tracking-and-integration), [claim and handoff](#claim-and-hand-off-a-slice), [recover interruption](#recover-interruption) |
 | Evaluate a change | [Evidence-first work](#evidence-first-work), [tradeoffs and authority](#resolving-tradeoffs), [instruction trust](#instruction-trust-and-policy-changes) |
 | Deliver a PR | [Independent review](#independent-review), [CI and guarded merge](#ci-and-merge-contract), [post-merge checks and cleanup](#complete-a-merged-pr) |
@@ -21,6 +21,11 @@ platform's linker and C runtime development inputs. On Debian/Ubuntu,
 root, with Rustup's bin directory on `PATH`. See
 [network inputs](DEPENDENCIES.md#network-setup-versus-diagnostics) for initial
 downloads and later offline runs.
+
+On Linux without Rustup, [download the official installer](https://sh.rustup.rs)
+as `rustup-init.sh` and run
+`sh rustup-init.sh -y --profile minimal --default-toolchain none`. Add Rustup's
+bin directory to `PATH` (normally by sourcing `"$HOME/.cargo/env"`).
 
 ```sh
 rustup toolchain install --no-self-update
@@ -39,7 +44,7 @@ includes the negative control and defines its nonzero exit.
   [CI workflow](../.github/workflows/ci.yml) for the tested Ubuntu package set.
 - Commands with `--workspace` include the renderer crate,
   which needs the pinned submodule and a C++17 compiler. Renderer tests also
-  need a usable Vulkan implementation. Use the [renderer setup](#parallelrdp-fixtures)
+  need a usable Vulkan implementation. Use the [renderer setup](#parallel-rdp-fixtures)
   when that path is in scope.
 - For Android app packaging and device work, start at the
   [Android build guide](../android/README.md). The Cargo adapter can be checked

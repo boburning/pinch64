@@ -22,7 +22,7 @@ records accepted choices and open experiments.
 | Build and run a public diagnostic from a fresh checkout | [Headless smoke test](DEVELOPMENT.md#bootstrap-and-build-inputs), [case guide and negative control](../cases/README.md), [staged M0 cloud proof](DEVELOPMENT.md#m0-proof-from-a-fresh-cloud-checkout) |
 | Reproduce a CPU or cartridge failure | [Test selection](TESTING.md#choose-the-smallest-useful-boundary), [reference stepping and image inspection](REFERENCE_DIAGNOSTICS.md), [cold boot](TESTING.md#cold-cartridge-boot-diagnostic), [nemu64-test](../conformance/nemu64-test/README.md) |
 | Prove generated CPU code ran | [Public native CPU diagnostic](TESTING.md#opt-in-cranelift-cpu-diagnostic), [ordinary headless fields](TESTING.md#headless-cartridge-field-runs) |
-| Reproduce renderer or desktop behavior | [Vulkan fixtures](DEVELOPMENT.md#parallelrdp-fixtures), [desktop input scripts](../crates/pinch64-desktop/README.md#automation), [desktop control](../crates/pinch64-desktop/README.md#agent-control) |
+| Reproduce renderer or desktop behavior | [Vulkan fixtures](DEVELOPMENT.md#parallel-rdp-fixtures), [desktop input scripts](../crates/pinch64-desktop/README.md#automation), [desktop control](../crates/pinch64-desktop/README.md#agent-control) |
 | Compare speed or profile a bottleneck | [Public benchmark cartridges, comparison, and profiling](../tools/bench/README.md), [measurement evidence](TESTING.md#measurement-and-control-evidence) |
 | Qualify gameplay or a release | [Host scope](TESTING.md#current-host-verification-scope), [compatibility evidence](TESTING.md#compatibility-and-regressions), [player measures](TESTING.md#player-experience-measurement-and-release-budgets), [beta acceptance](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria) |
 
@@ -48,4 +48,5 @@ records accepted choices and open experiments.
 
 [AGENTS.md](../AGENTS.md) is the shared agent entry point.
 [CONTRIBUTING.md](../CONTRIBUTING.md) covers contribution and publication rules.
+
 The [generated renderer inputs](../crates/pinch64-rdp/generated/README.md) record shader provenance and regeneration.
