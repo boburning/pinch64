@@ -19,6 +19,6 @@ serde_json = "1.0.157"
 sha2 = { version = "0.11.3", default-features = false }
 
 [features]
-native-cpu = ["pinch64-core/native-cpu"]
+native-cpu = ["pinch64-host/native-cpu"]
 # Render and scan out cartridge fields with paraLLEl-RDP (Vulkan) in `cartridge run`.
 rdp = ["pinch64-host/rdp"]

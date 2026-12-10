@@ -150,7 +150,7 @@ jobs:
       - name: Run libretro cartridges with the interim paraLLEl-RDP renderer
         run: cargo test --locked -p pinch64-libretro --features rdp --test cartridge -- --nocapture
       - name: Run headless cartridge fields with paraLLEl-RDP
-        run: cargo test --locked -p pinch64-headless --features rdp --test cartridge_run -- --nocapture
+        run: cargo test --locked -p pinch64-headless --features rdp,native-cpu --test cartridge_run -- --nocapture
       - name: Show the effective SDL configuration
         shell: bash
         run: |

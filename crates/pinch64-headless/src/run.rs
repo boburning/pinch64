@@ -57,6 +57,8 @@ pub fn parse_memory_range(text: &str) -> Result<MemoryRange, String> {
 pub struct RunOptions<'a> {
     pub image: &'a Path,
     pub fields: u32,
+    #[cfg(feature = "native-cpu")]
+    pub native_cpu: bool,
     pub render: bool,
     pub memory: &'a [MemoryRange],
     pub scanout: Option<&'a PathBuf>,
@@ -171,6 +173,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         None
     };
 
+    #[cfg(feature = "native-cpu")]
+    let mut native = options.native_cpu.then(pinch64_core::NativeCpu::default);
     let mut fields = Vec::new();
     let mut halt = None;
     // Each field keeps only its digest; the latest image is kept for --scanout.
@@ -182,13 +186,18 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
     for index in 0..options.fields {
-        let outcome = match &script {
-            Some(script) => {
-                let field = u64::from(index);
-                session.run_field_with_controllers(script.state_at(field), script.ports_at(field))
-            }
-            None => session.run_field(ControllerState::default()),
+        let field = u64::from(index);
+        let (input, others) = script.as_ref().map_or_else(
+            || (ControllerState::default(), [None; 3]),
+            |script| (script.state_at(field), script.ports_at(field)),
+        );
+        #[cfg(feature = "native-cpu")]
+        let outcome = match &mut native {
+            Some(cpu) => session.run_native_field_with_controllers(input, others, cpu),
+            None => session.run_field_with_controllers(input, others),
         };
+        #[cfg(not(feature = "native-cpu"))]
+        let outcome = session.run_field_with_controllers(input, others);
         // Drain the capture every request so it never fills and drops frames.
         let batches = session.take_audio();
         let audio = batches.last().map(|last| {
@@ -387,6 +396,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 );
             }
             println!("State digest {state_digest}");
+            #[cfg(feature = "native-cpu")]
+            if let Some(cpu) = &native {
+                println!("Engine native: {:?}", cpu.stats());
+            }
             match &save {
                 Some(save) => println!(
                     "Save {} {} bytes initial {} final {}",
@@ -469,6 +482,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 "state_digest": state_digest,
                 "expansion_pak": options.hardware.expansion_pak,
             });
+            #[cfg(feature = "native-cpu")]
+            if let Some(cpu) = &native {
+                json["execution"] = crate::result::native_execution(cpu.stats());
+            }
             if options.hardware.is_viewer {
                 json["is_viewer"] = serde_json::json!({
                     "output": String::from_utf8_lossy(&output.bytes),

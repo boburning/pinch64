@@ -99,6 +99,10 @@ enum CartridgeAction {
         /// session's field budget and is reported as `no_field`.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         fields: u32,
+        /// Select the CPU engine used by the cartridge session.
+        #[cfg(feature = "native-cpu")]
+        #[arg(long, value_enum, default_value_t = FieldEngine::Reference)]
+        engine: FieldEngine,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
         #[arg(long)]
@@ -190,6 +194,13 @@ enum BootEngine {
     Native,
 }
 
+#[cfg(feature = "native-cpu")]
+#[derive(Clone, Copy, ValueEnum)]
+enum FieldEngine {
+    Reference,
+    Native,
+}
+
 fn main() -> ExitCode {
     match Cli::parse().command {
         Some(Command::Case {
@@ -249,6 +260,8 @@ fn main() -> ExitCode {
                 CartridgeAction::Run {
                     image,
                     fields,
+                    #[cfg(feature = "native-cpu")]
+                    engine,
                     render,
                     memory,
                     scanout,
@@ -262,6 +275,8 @@ fn main() -> ExitCode {
                 } => run::run(&run::RunOptions {
                     image: &image,
                     fields,
+                    #[cfg(feature = "native-cpu")]
+                    native_cpu: matches!(engine, FieldEngine::Native),
                     render,
                     memory: &memory,
                     scanout: scanout.as_ref(),
@@ -473,27 +488,7 @@ fn boot_cartridge(
             }
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
-                let stats = cpu.stats();
-                json["execution"] = serde_json::json!({
-                    "engine": "native",
-                    "entries": stats.entries,
-                    "iterations": stats.iterations,
-                    "native_retired": stats.retired,
-                    "reference_retired": report.retired - stats.retired,
-                    "word_reads": stats.reads,
-                    "word_writes": stats.writes,
-                    "compiled_regions": stats.compiled_regions,
-                    "compiled_bytes": stats.compiled_bytes,
-                    "compilation_ns": stats.compilation_ns as u64,
-                    "changed_code": stats.changed_code,
-                    "fallback": {
-                        "unsupported_region": stats.unsupported_region,
-                        "instruction_view": stats.instruction_view,
-                        "data_guard": stats.data_guard,
-                        "observation_boundary": stats.observation_boundary,
-                        "compile_failure": stats.compile_failure,
-                    },
-                });
+                json["execution"] = result::native_execution(cpu.stats());
             }
             if is_viewer {
                 json["is_viewer"] = serde_json::json!({

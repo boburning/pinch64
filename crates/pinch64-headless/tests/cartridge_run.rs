@@ -516,6 +516,74 @@ mod rendered {
         (width, height, &bytes[header_end..])
     }
 
+    #[cfg(feature = "native-cpu")]
+    #[test]
+    fn native_cartridge_fields_preserve_rendered_output_and_guest_memory() {
+        // Set up and increment a word in cached RDRAM before submitting RDP
+        // work. Cache writeback exposes all 500 updates to a device observer.
+        let compute = vec![
+            0x3c08_8030, // lui t0, $8030
+            0x2409_01f4, // addiu t1, zero, 500
+            0xad00_0000, // sw zero, 0(t0)
+            0x8d0a_0000, // loop: lw t2, 0(t0)
+            0x254a_0001, // addiu t2, t2, 1
+            0xad0a_0000, // sw t2, 0(t0)
+            0x2529_ffff, // addiu t1, t1, -1
+            0x1520_fffb, // bne t1, zero, loop
+            0,           // delay slot
+            0xbd15_0000, // cache Hit_Writeback_Invalidate_D, 0(t0)
+        ];
+        let code = [
+            compute,
+            cpu_fill_green(),
+            submit(RED_RECTANGLE.len() as u32),
+            video(),
+            IDLE.to_vec(),
+        ]
+        .concat();
+        let scratch = Scratch::new("native-render");
+        let rom = scratch.file("mixed-render.z64", &image(&code, &RED_RECTANGLE));
+        let args = [
+            "--fields",
+            "3",
+            "--render",
+            "--memory",
+            FRAMEBUFFER,
+            "--memory",
+            "0x300000:4",
+        ];
+        let (reference, expected) = run_json(&rom, &args);
+        let (native, mut actual) =
+            run_json(&rom, &[args.as_slice(), &["--engine", "native"]].concat());
+        assert!(reference.status.success(), "{expected}");
+        assert!(native.status.success(), "{actual}");
+        let execution = actual.as_object_mut().unwrap().remove("execution").unwrap();
+        assert!(execution["entries"].as_u64().unwrap() > 0, "{execution}");
+        assert!(
+            execution["native_retired"].as_u64().unwrap() > 0,
+            "{execution}"
+        );
+        assert!(
+            execution["reference_retired"].as_u64().unwrap() > 0,
+            "{execution}"
+        );
+        assert_eq!(
+            actual["memory"][0]["sha256"],
+            sha256_hex(&expected_framebuffer(true))
+        );
+        assert_eq!(
+            actual["memory"][1]["sha256"],
+            sha256_hex(&500u32.to_be_bytes())
+        );
+        assert_eq!(actual["fields"][0]["outcome"], "field");
+        assert!(actual["fields"][0]["scanout"]["rgb_sha256"].is_string());
+        eprintln!(
+            "renderer: {}; native coverage: {execution}",
+            actual["renderer"]
+        );
+        assert_eq!(actual, expected);
+    }
+
     #[test]
     fn rendered_fields_report_memory_and_scanout_digests() {
         let scratch = Scratch::new("render");

@@ -439,6 +439,28 @@ impl CartridgeSession {
         input: ControllerState,
         others: [Option<ControllerState>; 3],
     ) -> CartridgeField {
+        self.run_field_with_cpu(input, others, Machine::run_to_field)
+    }
+
+    /// Run the ordinary cartridge field with a caller-owned native CPU engine.
+    #[cfg(feature = "native-cpu")]
+    pub fn run_native_field_with_controllers(
+        &mut self,
+        input: ControllerState,
+        others: [Option<ControllerState>; 3],
+        engine: &mut pinch64_core::NativeCpu,
+    ) -> CartridgeField {
+        self.run_field_with_cpu(input, others, |machine, budget| {
+            machine.run_native_to_vi_field(budget, engine)
+        })
+    }
+
+    fn run_field_with_cpu(
+        &mut self,
+        input: ControllerState,
+        others: [Option<ControllerState>; 3],
+        mut run: impl FnMut(&mut Machine, u64) -> Option<pinch64_core::RunReport>,
+    ) -> CartridgeField {
         if let Some(halt) = &self.halted {
             return CartridgeField::Halted(halt.clone());
         }
@@ -453,10 +475,7 @@ impl CartridgeSession {
         let mut unretired = 0u32;
         let mut stalled_at = None;
         loop {
-            let report = self
-                .machine
-                .run_to_field(remaining)
-                .expect("the cartridge profile has a VI");
+            let report = run(&mut self.machine, remaining).expect("the cartridge profile has a VI");
             // A delivery that retires nothing still counts against the
             // request, so the request ends even if the guest never retires.
             remaining = remaining.saturating_sub(report.retired.max(1));
