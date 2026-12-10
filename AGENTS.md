@@ -1,7 +1,9 @@
 # Working on Pinch64
 
-Pinch64 is a Rust N64 emulator with one shared guest machine. Use the
-[task index](docs/README.md) to find the contracts and commands for your change.
+Pinch64 is a Rust N64 emulator with one shared guest machine. The repository and
+executable are `pinch64`, crate names start with `pinch64-`, the libretro binary
+stem is `pinch64_libretro`, and the app namespace is `io.github.boburning.pinch64`.
+Use the [task index](docs/README.md) to find the contracts and commands for your change.
 
 ## Start and track work
 
