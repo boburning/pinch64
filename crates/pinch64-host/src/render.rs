@@ -686,6 +686,19 @@ mod tests {
     }
 
     #[test]
+    fn triangle_targets_begin_with_the_row_containing_the_triangle_top() {
+        let triangle = [0x0800_0011, 9]; // Y from 2.25 to 4.25
+        let row = 320 * 2;
+        assert_eq!(
+            targets(&[&COLOR_16, &SCISSOR_240, &DEPTH, &triangle]),
+            [
+                0x10_0000 + 2 * row..0x10_0000 + 5 * row,
+                0x20_0000 + 2 * row..0x20_0000 + 5 * row,
+            ]
+        );
+    }
+
+    #[test]
     fn color_sizes_set_the_bytes_per_pixel() {
         for (size, bytes) in [(0, 1), (1, 1), (2, 2), (3, 4)] {
             let color = [0x3f00_0000 | size << 19 | 99, 0x0030_0000];
