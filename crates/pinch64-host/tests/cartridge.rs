@@ -1187,6 +1187,68 @@ mod rendered {
     }
 
     #[test]
+    fn a_triangle_publishes_its_last_partial_scanline() {
+        const WIDTH: u32 = 640;
+        const INSIDE: u32 = 2 * (26 * WIDTH + 16);
+        const BELOW: u32 = INSIDE + 2 * WIDTH;
+        let list = vec![
+            0x3f10_027f, // SET_COLOR_IMAGE RGBA16, width 640
+            FB,
+            0x2d00_0000, // SET_SCISSOR (0, 0) to (32, 32)
+            0x0008_0080,
+            0x2f00_00f0, // SET_OTHER_MODES, one cycle, no dither
+            0x0000_0200, // CVG_DST_ZAP, full coverage on written pixels
+            0x3cff_ffff, // SET_COMBINE, primitive color and alpha
+            0xfffd_f6fb,
+            0x3a00_0000, // SET_PRIM_COLOR, red
+            0xff00_00ff,
+            // FILL_TRIANGLE edges as in pinch64-rdp/tests/triangle.rs's flat
+            // bottom case, with vertices (16, 3), (4, 26.75), (28, 26.75).
+            // The major and upper minor slopes are +12/23.75 and -12/23.75.
+            0x0800_006b, // right major, YL = 26.75
+            0x006b_000c, // YM = 26.75, YH = 3
+            0x0004_0000, // XL = 4
+            0,
+            0x0010_0000, // XH = 16
+            0x0000_8158,
+            0x0010_0000, // XM = 16
+            0xffff_7ea8,
+            0x2900_0000, // SYNC_FULL
+            0,
+        ];
+        let mut guest = Guest::default().video();
+        guest.code.extend([0x3c08_a010, 0x3508_8000]); // t0 = uncached FB + 0x8000
+        guest.code.extend(store(INSIDE - 0x8000, 0x1234_1234));
+        guest.code.extend(store(BELOW - 0x8000, 0x1234_1234));
+        guest.code.push(0x3c08_a410); // lui t0, DPC
+        guest.code.extend(store(0x00, RDP_LIST));
+        guest
+            .code
+            .extend(store(0x04, RDP_LIST + 4 * list.len() as u32));
+        guest.data.push((RDP_LIST, list));
+
+        let mut session = guest.idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let machine = session.machine();
+        // At x = 16 the edges straddle all horizontal samples on the last
+        // partial scanline. Its covered samples write red. CVG_DST_ZAP stores
+        // the high coverage bit with the color and the other two in hidden RAM.
+        for (offset, color, coverage) in [(INSIDE, [0xf8, 0x01], 3), (BELOW, [0x12, 0x34], 0)] {
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(FB + offset), 2),
+                Some(color.as_slice())
+            );
+            let mut hidden = [9];
+            assert!(machine.read_hidden_rdram_for_rdp(FB + offset, &mut hidden));
+            assert_eq!(hidden, [coverage]);
+        }
+    }
+
+    #[test]
     fn a_16_bit_image_at_an_odd_address_starts_at_its_pixel() {
         // paraLLEl-RDP indexes a 16-bit color image by halfword
         // (`push.addr_index = fb.addr >> 1` in rdp_renderer.cpp), so the
