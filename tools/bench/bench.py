@@ -21,17 +21,25 @@ import time
 GUEST_TICKS_PER_SECOND = 93_750_000  # CPU PClock (pinch64-core/src/m1.rs).
 
 
-def observed_progress(stdout, requested_fields):
+def read_report(stdout):
     report = json.loads(stdout)
     if (not isinstance(report, dict) or report.get("format") != "pinch64-cartridge-run"
             or report.get("version") != 2):
         raise ValueError("expected a version 2 cartridge run report")
+    # The earlier text report did not compare executable or host metadata.
+    report.pop("pinch64_version", None)
+    report.pop("host", None)
+    return report
+
+
+def observed_progress(report, requested_fields):
     records = report.get("fields")
     viewer = report.get("is_viewer")
     reached_marker = isinstance(viewer, dict) and viewer.get("output_found") is True
-    if (report.get("requested_fields") != requested_fields or report.get("halt") is not None
+    halted = report.get("halt") is not None
+    if (report.get("requested_fields") != requested_fields
             or not isinstance(records, list) or not 0 < len(records) <= requested_fields
-            or (len(records) < requested_fields and not reached_marker)):
+            or ((len(records) < requested_fields or halted) and not reached_marker)):
         raise ValueError("cartridge run did not reach its requested boundary")
 
     fields = 0
@@ -41,13 +49,14 @@ def observed_progress(stdout, requested_fields):
             raise ValueError(f"missing or invalid field record {index}")
         outcome = record.get("outcome")
         next_ticks = record.get("ticks")
-        if outcome not in ("field", "no_field") or type(next_ticks) is not int or next_ticks < ticks:
+        outcomes = ("halted",) if halted and index == len(records) else ("field", "no_field")
+        if outcome not in outcomes or type(next_ticks) is not int or next_ticks < ticks:
             raise ValueError(f"invalid outcome or guest clock at field request {index}")
         fields += outcome == "field"
         ticks = next_ticks
     if ticks == 0:
         raise ValueError("cartridge run made no guest-time progress")
-    return fields, len(records), ticks
+    return fields, len(records), ticks, halted
 
 
 def main():
@@ -64,7 +73,6 @@ def main():
     count = len(args.builds)
     best = [float("inf")] * count
     reference = None
-    fields = requests = ticks = 0
     for round_index in range(args.runs):
         for offset in range(count):
             index = (round_index + offset) % count
@@ -72,20 +80,23 @@ def main():
                        "--fields", str(args.fields), *args.arg, args.rom]
             start = time.perf_counter()
             try:
-                result = subprocess.run(command, capture_output=True, text=True)
+                result = subprocess.run(command, capture_output=True)
             except OSError as error:
                 sys.exit(f"{args.builds[index]} could not start: {error}")
             elapsed = time.perf_counter() - start
             if result.returncode != 0:
-                detail = (result.stderr or result.stdout).strip() or "no output"
+                detail = (result.stderr or result.stdout).decode("utf-8", errors="replace").strip()
+                detail = detail or "no output"
                 sys.exit(f"{args.builds[index]} failed with status {result.returncode}: {detail}")
+            try:
+                report = read_report(result.stdout)
+                if reference is None:
+                    fields, requests, ticks, halted = observed_progress(report, args.fields)
+            except ValueError as error:
+                sys.exit(f"{args.builds[index]}: {error}")
             if reference is None:
-                try:
-                    fields, requests, ticks = observed_progress(result.stdout, args.fields)
-                except ValueError as error:
-                    sys.exit(f"{args.builds[index]}: {error}")
-                reference = result.stdout
-            elif result.stdout != reference:
+                reference = report
+            elif report != reference:
                 sys.exit(f"{args.builds[index]}: cartridge report differs from {args.builds[0]}")
             best[index] = min(best[index], elapsed)
 
@@ -95,7 +106,8 @@ def main():
               f"({fields}/{requests} requests produced a field); "
               f"{ticks_per_second / 1e6:.1f}M guest ticks/s "
               f"({ticks_per_second / GUEST_TICKS_PER_SECOND:.2f}x guest clock); "
-              f"best {seconds:.3f} s of {args.runs}; output same")
+              f"best {seconds:.3f} s of {args.runs}; output same"
+              + ("; halted on the marker request" if halted else ""))
 
 
 if __name__ == "__main__":

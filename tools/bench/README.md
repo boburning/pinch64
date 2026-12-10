@@ -40,8 +40,11 @@ idle advancement. A request that ends without a field counts only
 toward the request total. This measures unpaced execution from boot.
 Presentation cadence and sustained gameplay need separate measurements.
 
-Builds must emit matching version 2 JSON cartridge reports with positive
-guest-time progress. The runner reserves `--format` for that comparison.
+Builds must emit equivalent version 2 JSON cartridge reports with positive
+guest-time progress. The comparison excludes the executable version and host
+OS/architecture fields. The runner reserves `--format` for the report. A
+successful `--until-output` run can stop early, including on a request that
+found the marker and then halted. The benchmark reports that halt separately.
 Pass additional `cartridge run` options in the `--arg=` form, for example
 `--arg=--memory --arg=0x300000:8` on the idle image. The idle image finishes
 120 fields in well under a second, so give it `--fields 3000` or more.
