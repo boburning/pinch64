@@ -43,6 +43,8 @@ jobs:
       - name: Check repository whitespace
         shell: bash
         run: git diff-tree --check "$(git hash-object -t tree /dev/null)" HEAD
+      - name: Check the conformance result parser
+        run: python3 -I -B -m unittest discover -s conformance/nemu64-test
       - name: Lint the GitHub Actions workflows
         shell: bash
         env:
