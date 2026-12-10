@@ -66,7 +66,7 @@ class DiagnosticViewModelTest {
         override fun reset() { log += "$name reset" }
         override fun saveState() = state
         override fun restoreState(state: ByteArray) {
-            if (state.isEmpty()) throw IllegalArgumentException("the state was not restored: not a Pinch64 state file, or too long for this program")
+            if (state.isEmpty()) throw IllegalArgumentException("invalid state")
             log += "$name restore ${state.toList()}"
         }
         override fun release() { log += "$name released" }
@@ -80,8 +80,9 @@ class DiagnosticViewModelTest {
     private val log = mutableListOf<String>()
     private val sessions = mutableListOf<FakeSession>()
     private val loaded = mutableListOf<List<Byte>>()
+    private var loadFailure = "invalid program"
     private val loader = SessionLoader { program ->
-        if (program.isEmpty()) throw IllegalArgumentException("the program does not load: the program is empty, not whole aligned words, or the wrong size")
+        if (program.isEmpty()) throw IllegalArgumentException(loadFailure)
         loaded += program.toList()
         FakeSession("s${sessions.size}", log).also { sessions += it }
     }
@@ -113,7 +114,7 @@ class DiagnosticViewModelTest {
         val model = model()
         model.open(byteArrayOf(1))
         model.open(byteArrayOf())
-        assertEquals("the program does not load: the program is empty, not whole aligned words, or the wrong size", model.screen.value.status)
+        assertEquals(DiagnosticStatus.ProgramLoadFailed("invalid program"), model.screen.value.status)
         model.reset()
         assertEquals(listOf("s0 reset"), log)
     }
@@ -144,7 +145,7 @@ class DiagnosticViewModelTest {
         sessions[0].halted = true
         val running = launch { model.runFields(ControllerInput()) }
         advanceTimeBy(16 * 3 - 1)
-        assertEquals("The guest stopped: Break. Reset or load a state.", model.screen.value.status)
+        assertEquals(DiagnosticStatus.GuestHalted("Break"), model.screen.value.status)
         assertEquals(3, sessions[0].fields)
         running.cancel()
     }
@@ -158,14 +159,30 @@ class DiagnosticViewModelTest {
         sessions[0].videoError = "UnsupportedMode"
         advanceTimeBy(16 * 2)
         assertEquals(
-            "The scanout is outside the diagnostic subset and is not shown: UnsupportedMode",
+            DiagnosticStatus.ScanoutNotShown("UnsupportedMode"),
             model.screen.value.status,
         )
         // The previous frame stays on screen.
         assertEquals(listOf(2, 2), model.screen.value.frame!!.pixels.toList())
         sessions[0].videoError = ""
         advanceTimeBy(16)
-        assertEquals("Running", model.screen.value.status)
+        assertEquals(DiagnosticStatus.Running, model.screen.value.status)
+        running.cancel()
+    }
+
+    @Test
+    fun anUnrelatedErrorWithScanoutWordingSurvivesTheNextFrame() = runTest(dispatcher) {
+        val model = model()
+        model.open(byteArrayOf(1))
+        // The native error's words can match another notice; its outcome
+        // determines recovery. Rendering a frame only clears scanout failure.
+        loadFailure = DiagnosticStatus.ScanoutNotShown("from the loader").text
+        model.open(byteArrayOf())
+        val running = launch { model.runFields(ControllerInput()) }
+        advanceTimeBy(16 * 2 - 1)
+        assertEquals(DiagnosticStatus.ProgramLoadFailed(loadFailure), model.screen.value.status)
+        assertEquals(listOf(2, 2), model.screen.value.frame!!.pixels.toList())
+        assertEquals(1, sessions.size)
         running.cancel()
     }
 
@@ -178,7 +195,7 @@ class DiagnosticViewModelTest {
         model.noDocumentPicker()
         advanceTimeBy(16 * 2)
         // The message outlives the fields that follow it, and nothing reloads.
-        assertEquals("No app on this device can choose a document", model.screen.value.status)
+        assertEquals(DiagnosticStatus.NoDocumentPicker, model.screen.value.status)
         assertEquals(1, sessions.size)
         assertEquals(3, sessions[0].fields)
         assertEquals(emptyList<String>(), log.filter { it.endsWith("released") })
@@ -189,15 +206,15 @@ class DiagnosticViewModelTest {
     fun documentReadsReportTheirFailuresThroughTheScreen() = runTest(dispatcher) {
         val model = model()
         model.openDocument { throw IOException("gone") }
-        assertEquals("The program was not read: gone", model.screen.value.status)
+        assertEquals(DiagnosticStatus.ProgramReadFailed("gone"), model.screen.value.status)
         // A provider's runtime exception crosses into the app; it is reported too.
         model.openDocument { throw IllegalArgumentException("Unknown URI") }
-        assertEquals("The program was not read: Unknown URI", model.screen.value.status)
+        assertEquals(DiagnosticStatus.ProgramReadFailed("Unknown URI"), model.screen.value.status)
         model.openDocument { null }
-        assertEquals("The program is larger than 4096 KiB", model.screen.value.status)
+        assertEquals(DiagnosticStatus.ProgramTooLarge, model.screen.value.status)
         assertEquals(0, sessions.size)
         model.openDocument { byteArrayOf(1) }
-        assertEquals("Running", model.screen.value.status)
+        assertEquals(DiagnosticStatus.Running, model.screen.value.status)
         assertEquals(1, sessions.size)
     }
 
@@ -205,16 +222,16 @@ class DiagnosticViewModelTest {
     fun statesAreSavedToAndLoadedFromTheStore() = runTest(dispatcher) {
         val model = model()
         model.loadState()
-        assertEquals("Open a program first", model.screen.value.status)
+        assertEquals(DiagnosticStatus.ProgramRequired, model.screen.value.status)
         model.open(byteArrayOf(1))
         model.loadState()
-        assertEquals("No saved state", model.screen.value.status)
+        assertEquals(DiagnosticStatus.NoSavedState, model.screen.value.status)
         sessions[0].state = byteArrayOf(7, 8)
         model.saveState()
         assertEquals(listOf<Byte>(7, 8), store.saved!!.toList())
         model.loadState()
         assertEquals("s0 restore [7, 8]", log.last())
-        assertEquals("State loaded", model.screen.value.status)
+        assertEquals(DiagnosticStatus.StateLoaded, model.screen.value.status)
     }
 
     @Test
@@ -223,12 +240,12 @@ class DiagnosticViewModelTest {
         model.open(byteArrayOf(1))
         store.saved = byteArrayOf()
         model.loadState()
-        assertEquals("the state was not restored: not a Pinch64 state file, or too long for this program", model.screen.value.status)
+        assertEquals(DiagnosticStatus.StateLoadFailed("invalid state"), model.screen.value.status)
         store.fail = true
         model.saveState()
-        assertEquals("The state was not saved: full", model.screen.value.status)
+        assertEquals(DiagnosticStatus.StateSaveFailed("full"), model.screen.value.status)
         model.loadState()
-        assertEquals("The state was not read: unreadable", model.screen.value.status)
+        assertEquals(DiagnosticStatus.StateReadFailed("unreadable"), model.screen.value.status)
         assertNull(log.firstOrNull { "restore" in it })
     }
 
@@ -280,7 +297,7 @@ class DiagnosticViewModelTest {
                 firstStarted.await()
                 // Chosen while the first read is still blocked in its provider.
                 withContext(main) { model.openDocument { byteArrayOf(2) } }
-                withTimeout(10_000) { model.screen.first { it.status == "Running" } }
+                withTimeout(10_000) { model.screen.first { it.status == DiagnosticStatus.Running } }
                 release.countDown()
                 // Both reads have ended, so the first one's resumption is
                 // queued on main ahead of the block below.
@@ -288,7 +305,7 @@ class DiagnosticViewModelTest {
                 withContext(main) {}
             }
             assertEquals(listOf(listOf<Byte>(2)), loaded)
-            assertEquals("Running", model.screen.value.status)
+            assertEquals(DiagnosticStatus.Running, model.screen.value.status)
         } finally {
             // Never leave the first read blocked, even when the test fails early.
             release.countDown()
