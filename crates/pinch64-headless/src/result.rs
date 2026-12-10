@@ -927,6 +927,7 @@ pub(crate) fn native_execution(stats: pinch64_core::NativeCpuStats) -> serde_jso
         "engine": "native",
         "entries": stats.entries,
         "iterations": stats.iterations,
+        "side_exits": stats.side_exits,
         "native_retired": stats.retired,
         "reference_retired": stats.reference_retired,
         "word_reads": stats.reads,

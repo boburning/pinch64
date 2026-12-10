@@ -2,7 +2,7 @@
 
 use std::{num::NonZeroU32, time::Instant};
 
-use pinch64_native::{CompiledLoop, Loop, Operation};
+use pinch64_native::{CompiledLoop, Loop, LoopExit, Operation, SideExit};
 
 use super::OperatingMode;
 use crate::integer_ir::{Action, Binary, DataWidth, Expression, IntegerOp, Operand};
@@ -23,6 +23,7 @@ pub struct NativeCpu {
 pub struct NativeCpuStats {
     pub entries: u64,
     pub iterations: u64,
+    pub side_exits: u64,
     pub retired: u64,
     pub reference_retired: u64,
     pub reads: u64,
@@ -62,12 +63,17 @@ enum Plan {
 }
 
 struct Region {
+    data: Option<RegionData>,
+    side_exit: Option<(u8, VirtualAddress)>,
+    code: CompiledLoop,
+}
+
+struct RegionData {
     base: usize,
     displacement: i16,
     span: u8,
     reads: u8,
     writes: u8,
-    code: CompiledLoop,
 }
 
 impl Machine {
@@ -94,8 +100,7 @@ impl Machine {
         let available = deadline
             .saturating_sub(now.ticks().saturating_add(1))
             .min(request.instruction_budget - retired);
-        let limit = NonZeroU32::new((available / elapsed).min(u64::from(u32::MAX)) as u32);
-        if limit.is_none()
+        if available < elapsed
             || self.devices.is_some()
             || self
                 .rsp
@@ -159,43 +164,64 @@ impl Machine {
                 return None;
             }
         };
-        let address = VirtualAddress(
-            self.cpu.gpr[region.base].wrapping_add_signed(i64::from(region.displacement)),
-        );
-        let offset = (address.0 as u8) & (dcache::LINE_BYTES as u8 - 1);
-        let access = if region.writes == 0 {
-            Access::Load
+        let limit = NonZeroU32::new((available / elapsed).min(u64::from(u32::MAX)) as u32)
+            .expect("at least one iteration fits");
+        let (iterations, exit) = if let Some(data) = &region.data {
+            let address = VirtualAddress(
+                self.cpu.gpr[data.base].wrapping_add_signed(i64::from(data.displacement)),
+            );
+            let offset = (address.0 as u8) & (dcache::LINE_BYTES as u8 - 1);
+            let access = if data.writes == 0 {
+                Access::Load
+            } else {
+                Access::Store
+            };
+            let physical = Self::cached_kernel_physical(cop0, address, access);
+            // The invariant base and one-line span keep all words in one TLB
+            // page. Store translation checks Dirty as well as load permission.
+            // Refuse faults or misses before committing the first instruction.
+            let physical = physical.filter(|physical| {
+                offset.is_multiple_of(4)
+                    && usize::from(offset + data.span) <= dcache::LINE_BYTES
+                    && cop0.watch_lo & 3 == 0
+                    && !self.mi_repeat_active()
+                    && !self.mi_upper_active()
+                    && self
+                        .rdram_map()
+                        .range(*physical, usize::from(data.span))
+                        .is_some()
+            });
+            let Some(line) = physical.and_then(|p| self.dcache.as_mut()?.hit_mut(address, p))
+            else {
+                engine.stats.data_guard += 1;
+                return None;
+            };
+            let (iterations, exit) = region.code.run(
+                &mut self.cpu.gpr,
+                line.native_bytes(data.writes != 0),
+                offset,
+                limit,
+            );
+            engine.stats.reads += u64::from(data.reads) * u64::from(iterations);
+            engine.stats.writes += u64::from(data.writes) * u64::from(iterations);
+            (iterations, exit)
         } else {
-            Access::Store
+            region
+                .code
+                .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit)
         };
-        let physical = Self::cached_kernel_physical(cop0, address, access);
-        // The invariant base and one-line span keep all words in one TLB
-        // page. Store translation checks Dirty as well as load permission.
-        // Refuse faults or misses before committing the first instruction.
-        let physical = physical.filter(|physical| {
-            offset.is_multiple_of(4)
-                && usize::from(offset + region.span) <= dcache::LINE_BYTES
-                && cop0.watch_lo & 3 == 0
-                && !self.mi_repeat_active()
-                && !self.mi_upper_active()
-                && self
-                    .rdram_map()
-                    .range(*physical, usize::from(region.span))
-                    .is_some()
-        });
-        let Some(line) = physical.and_then(|p| self.dcache.as_mut()?.hit_mut(address, p)) else {
-            engine.stats.data_guard += 1;
-            return None;
-        };
-        let (iterations, taken) = region.code.run(
-            &mut self.cpu.gpr,
-            line.native_bytes(region.writes != 0),
-            offset,
-            limit.expect("bounded loop"),
-        );
         let iterations = u64::from(iterations);
-        let count = elapsed * iterations;
-        self.cpu.pc = if taken { start } else { end };
+        let mut count = elapsed * iterations;
+        self.cpu.pc = match exit {
+            LoopExit::BackEdge => start,
+            LoopExit::Fallthrough => end,
+            LoopExit::ForwardBranch => {
+                let (prefix, target) = region.side_exit.expect("compiled forward branch");
+                count += u64::from(prefix);
+                engine.stats.side_exits += 1;
+                target
+            }
+        };
         // Every retired fetch and access was a cache hit. No other behavior
         // could observe this span, and the next due tick still uses step().
         self.cop0
@@ -207,8 +233,6 @@ impl Machine {
         engine.stats.entries += 1;
         engine.stats.iterations += iterations;
         engine.stats.retired += count;
-        engine.stats.reads += u64::from(region.reads) * iterations;
-        engine.stats.writes += u64::from(region.writes) * iterations;
         Some(count)
     }
 }
@@ -217,11 +241,8 @@ struct DecodedLoop {
     operations: Vec<Operation>,
     condition: Expression,
     take_when_true: bool,
-    base: usize,
-    displacement: i16,
-    span: u8,
-    reads: u8,
-    writes: u8,
+    data: Option<RegionData>,
+    side_exit: Option<(SideExit, VirtualAddress)>,
 }
 
 impl DecodedLoop {
@@ -233,6 +254,7 @@ impl DecodedLoop {
             condition: lower_expression(self.condition),
             take_when_true: self.take_when_true,
             delay_slot: *delay_slot,
+            side_exit: self.side_exit.map(|(side, _)| side),
         });
         stats.compilation_ns += begin.elapsed().as_nanos();
         let Ok(code) = compiled else {
@@ -241,11 +263,11 @@ impl DecodedLoop {
         stats.compiled_regions += 1;
         stats.compiled_bytes += code.code_bytes() as u64;
         Plan::Ready(Box::new(Region {
-            base: self.base,
-            displacement: self.displacement,
-            span: self.span,
-            reads: self.reads,
-            writes: self.writes,
+            data: self.data,
+            // All preceding operations, the branch and its executed slot.
+            side_exit: self
+                .side_exit
+                .map(|(exit, target)| (exit.slot as u8 + 2, target)),
             code,
         }))
     }
@@ -278,11 +300,44 @@ fn decode_loop(
         return None;
     }
 
-    let operations = body
+    let mut operations = body
         .iter()
         .chain([slot])
         .map(|word| IntegerOp::lower(*word, Some(cop0)))
         .collect::<Option<Vec<_>>>()?;
+    let side_exit = if let Some(index) = operations
+        .iter()
+        .position(|op| matches!(op.0, Action::Branch { .. }))
+    {
+        // Leave a real body instruction for the slot. The terminal branch
+        // and its slot cannot serve as a nested branch's delay slot.
+        if index + 1 >= body.len() {
+            return None;
+        }
+        let IntegerOp(Action::Branch {
+            condition,
+            take_when_true,
+            likely: false,
+            link: false,
+            displacement,
+        }) = operations.remove(index)
+        else {
+            return None;
+        };
+        let target =
+            (start.0 + (index as u64 + 1) * 4).checked_add_signed(i64::from(displacement) * 4)?;
+        if target < end.0 {
+            return None;
+        }
+        let branch = SideExit {
+            slot: index,
+            condition: lower_expression(condition),
+            take_when_true,
+        };
+        Some((branch, VirtualAddress(target)))
+    } else {
+        None
+    };
     let mut registers_written = 0u32;
     let mut base_register = None;
     let mut min_displacement = i16::MAX;
@@ -325,11 +380,27 @@ fn decode_loop(
         min_displacement = min_displacement.min(displacement);
         max_displacement = max_displacement.max(displacement);
     }
-    let base = base_register?;
-    let width = i32::from(max_displacement) - i32::from(min_displacement) + 4;
-    if !arithmetic || registers_written & (1 << base) != 0 || width > dcache::LINE_BYTES as i32 {
+    if !arithmetic {
         return None;
     }
+    let data = if let Some(base) = base_register {
+        let width = i32::from(max_displacement) - i32::from(min_displacement) + 4;
+        if side_exit.is_some()
+            || registers_written & (1 << base) != 0
+            || width > dcache::LINE_BYTES as i32
+        {
+            return None;
+        }
+        Some(RegionData {
+            base,
+            displacement: min_displacement,
+            span: width as u8,
+            reads,
+            writes,
+        })
+    } else {
+        None
+    };
     let operations = operations
         .into_iter()
         .map(|op| match op.0 {
@@ -360,11 +431,8 @@ fn decode_loop(
         operations,
         condition,
         take_when_true,
-        base,
-        displacement: min_displacement,
-        span: width as u8,
-        reads,
-        writes,
+        data,
+        side_exit,
     })
 }
 

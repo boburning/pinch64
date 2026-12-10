@@ -32,9 +32,24 @@ fn boot_loop() -> Machine {
         0xbd15_0000, // cache Hit_Writeback_Invalidate_D, 0(t0)
         0,
     ];
+    let mut machine = boot_payload(&payload);
+    // Warm the instruction line, then stop exactly at the loop head with
+    // both cache lines warm. The first update has already taken effect.
+    assert_eq!(
+        machine.run(budget(6)),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 6,
+        }
+    );
+    check_prefix(&machine, LOOP_PC, 45, 0x7fff_fffb);
+    machine
+}
+
+fn boot_payload(payload: &[u32]) -> Machine {
     let mut rom = include_bytes!("../../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
     rom[0x10..0x14].copy_from_slice(&(4 * payload.len() as u32).to_be_bytes());
-    rom.extend(payload.into_iter().flat_map(u32::to_be_bytes));
+    rom.extend(payload.iter().copied().flat_map(u32::to_be_bytes));
     let mut machine = Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap())
         .expect("authentic libdragon compatibility IPL3");
     assert_eq!(
@@ -46,16 +61,6 @@ fn boot_loop() -> Machine {
             .exit,
         ExecutionExit::ReachedPc
     );
-    // Warm the instruction line, then stop exactly at the loop head with
-    // both cache lines warm. The first update has already taken effect.
-    assert_eq!(
-        machine.run(budget(6)),
-        RunReport {
-            exit: ExecutionExit::BudgetExhausted,
-            retired: 6,
-        }
-    );
-    check_prefix(&machine, LOOP_PC, 45, 0x7fff_fffb);
     machine
 }
 
@@ -84,6 +89,107 @@ fn check_finish(machine: &Machine, word: u32) {
     check_prefix(machine, FINISH_PC, u64::MAX, word);
     assert_eq!(machine.observe_cpu().delay_slot, None);
     assert_eq!(machine.observe_word(DATA), Some(word));
+}
+
+#[test]
+fn native_register_loop_commits_the_taken_forward_branch_slot_and_exact_prefix() {
+    let machine = boot_payload(&[
+        0x2409_0005, // addiu t1, zero, 5
+        0x240c_0014, // addiu t4, zero, 20
+        0x2408_0000, // addiu t0, zero, 0
+        0x240b_0000, // addiu t3, zero, 0
+        0x240d_0000, // addiu t5, zero, 0
+        0x240e_0000, // addiu t6, zero, 0
+        0,
+        0,
+        0x2508_0001, // loop: addiu t0, t0, 1
+        0x1109_0006, // beq t0, t1, exit
+        0x2508_0001, // addiu t0, t0, 1 (forward branch slot)
+        0x256b_0007, // addiu t3, t3, 7
+        0x150c_fffb, // bne t0, t4, loop
+        0x25ad_000b, // addiu t5, t5, 11 (back branch slot)
+        0x256b_0010, // addiu t3, t3, 16 (only on terminal fallthrough)
+        0,
+        0x8c0e_0001, // exit: lw t6, 1(zero) (address error)
+        0,
+    ]);
+    let side_slot = VirtualAddress(LOOP_PC.0 + 8);
+    let target = VirtualAddress(LOOP_PC.0 + 32);
+    let finish = RunRequest {
+        stop_at: Some(target),
+        ..budget(200)
+    };
+    let mut reference = copy(&machine);
+    let mut ir = copy(&machine);
+    let mut generated = copy(&machine);
+    let mut native = NativeCpu::default();
+    let expected = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 15, // two complete six-instruction iterations plus three at the exit
+    };
+    assert_eq!(generated.run_native(finish, &mut native), expected);
+    assert_eq!(reference.run(finish), expected);
+    assert_eq!(ir.run_integer_ir(finish).run, expected);
+    let stats = native.stats();
+    assert_eq!(stats.entries, 1);
+    assert_eq!(stats.iterations, 1);
+    assert_eq!(stats.side_exits, 1);
+    assert_eq!(stats.retired, 9);
+    let cpu = generated.observe_cpu();
+    assert_eq!(cpu.pc, target);
+    assert_eq!(cpu.delay_slot, None);
+    assert_eq!(cpu.register(8), Some(6)); // the exit observes 5 before the slot
+    assert_eq!(cpu.register(11), Some(14));
+    assert_eq!(cpu.register(13), Some(22));
+    assert_eq!(cpu.register(14), Some(0)); // target has not executed
+    assert_eq!(generated.state_digest(), reference.state_digest());
+    assert_eq!(generated.state_digest(), ir.state_digest());
+
+    let mut stopped = copy(&machine);
+    // Reuse the artifact. The full-loop budget permits the second iteration,
+    // then ordinary execution stops before the third iteration's branch slot.
+    assert_eq!(
+        stopped.run_native(budget(14), &mut native),
+        RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 14,
+        }
+    );
+    assert_eq!(native.stats().retired - stats.retired, 6);
+    assert_eq!(native.stats().side_exits, stats.side_exits);
+    let cpu = stopped.observe_cpu();
+    assert_eq!(cpu.pc, side_slot);
+    assert_eq!(cpu.register(8), Some(5));
+    assert_eq!(
+        cpu.delay_slot,
+        Some(DelaySlot {
+            branch_pc: VirtualAddress(LOOP_PC.0 + 4),
+            resume_pc: target,
+        })
+    );
+    let mut restored = copy(&stopped);
+    drop(native);
+    assert_eq!(
+        restored.run(finish),
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 1,
+        }
+    );
+    assert_eq!(restored.state_digest(), generated.state_digest());
+    let fault = RunReport {
+        exit: ExecutionExit::AddressErrorDelivered {
+            address: VirtualAddress(1),
+            access: Access::Load,
+        },
+        retired: 0,
+    };
+    assert_eq!(restored.run(budget(1)), fault);
+    assert_eq!(reference.run(budget(1)), fault);
+    let cop0 = restored.cop0.as_ref().unwrap();
+    assert_eq!(cop0.epc, target);
+    assert_eq!(cop0.cause & 0x8000_007c, 4 << 2);
+    assert_eq!(restored.state_digest(), reference.state_digest());
 }
 
 #[test]
