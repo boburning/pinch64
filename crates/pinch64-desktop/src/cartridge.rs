@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `--cartridge`: boot a cartridge image through `pinch64-host`'s cartridge
-//! session and own its save file and Controller Pak file.
+//! session and own its save and Controller Pak files.
 //!
 //! The session runs the guest's own IPL3 and one VI field per request. This
 //! module only supplies input, pacing by guest time, audio, the window and
-//! the single writer of the save file. With the `rdp` feature a paraLLEl-RDP
+//! the single writer of those files. With the `rdp` feature a paraLLEl-RDP
 //! renderer draws guest RDP work and each field's scanout; without it, or
 //! without a usable Vulkan device, a guest that draws stops with an explicit
 //! report.
@@ -116,30 +116,73 @@ impl SaveFile<'_> {
     }
 }
 
-/// The state of every file the session writes, for a control client: the
-/// save, then the Controller Paks by port.
-fn files_json(save: &SaveFile, pak: &SaveFile, ports: &[Option<SaveFile>]) -> serde_json::Value {
-    [save, pak]
-        .into_iter()
-        .chain(ports.iter().flatten())
-        .filter_map(SaveFile::status)
-        .collect()
+/// The session's persistent outputs. Every operation visits the save first,
+/// then Controller Paks in port order, including when an earlier write fails.
+struct SaveFiles<'a> {
+    save: SaveFile<'a>,
+    paks: [Option<SaveFile<'a>>; gamepad::PORTS],
 }
 
-/// What the command line puts in controllers 2–4's Pak slots.
-#[derive(Clone)]
-enum PortPak {
-    Controller(PathBuf),
+impl<'a> SaveFiles<'a> {
+    fn with_contents<'s>(
+        &mut self,
+        session: &'s CartridgeSession,
+    ) -> impl Iterator<Item = (&mut SaveFile<'a>, Option<&'s [u8]>)> {
+        std::iter::once((&mut self.save, session.save())).chain(
+            self.paks
+                .iter_mut()
+                .enumerate()
+                .filter_map(move |(port, file)| {
+                    let contents = match port {
+                        0 => session.controller_pak(),
+                        _ => session.extra_controller_pak(port),
+                    };
+                    file.as_mut()
+                        .map(|file| (file, contents.map(|pak| pak.as_slice())))
+                }),
+        )
+    }
+
+    fn sync_field(&mut self, session: &CartridgeSession) {
+        for (file, contents) in self.with_contents(session) {
+            file.sync_field(contents);
+        }
+    }
+
+    /// Attempt every remaining write at exit, retaining all failures.
+    fn finish(&mut self, session: &CartridgeSession) -> Vec<String> {
+        self.with_contents(session)
+            .filter_map(|(file, contents)| file.sync(contents).err())
+            .collect()
+    }
+
+    fn status(&self) -> serde_json::Value {
+        std::iter::once(&self.save)
+            .chain(self.paks.iter().flatten())
+            .filter_map(SaveFile::status)
+            .collect()
+    }
+}
+
+/// What the command line puts in one controller's Pak slot.
+#[derive(Clone, Copy)]
+enum PortPak<'a> {
+    Controller(&'a Path),
     Rumble,
 }
 
-/// The Paks the command line names for controllers 2–4, by port index 1–3.
-fn port_paks(options: &Options) -> Result<[Option<PortPak>; 3], String> {
-    let mut paks: [Option<PortPak>; 3] = Default::default();
+/// Normalize the port-1 flags and repeated port flags into controller order.
+fn port_paks(options: &Options) -> Result<[Option<PortPak<'_>>; gamepad::PORTS], String> {
+    let mut paks = [None; gamepad::PORTS];
+    paks[0] = match options.controller_pak.as_deref() {
+        Some(path) => Some(PortPak::Controller(path)),
+        None if options.rumble_pak => Some(PortPak::Rumble),
+        None => None,
+    };
     let named = options
         .port_controller_pak
         .iter()
-        .map(|(port, path)| (*port, PortPak::Controller(path.clone())))
+        .map(|(port, path)| (*port, PortPak::Controller(path.as_path())))
         .chain(
             options
                 .port_rumble_pak
@@ -147,7 +190,7 @@ fn port_paks(options: &Options) -> Result<[Option<PortPak>; 3], String> {
                 .map(|&port| (usize::from(port), PortPak::Rumble)),
         );
     for (port, pak) in named {
-        if paks[port - 2].replace(pak).is_some() {
+        if paks[port - 1].replace(pak).is_some() {
             return Err(format!("controller {port} is given more than one Pak"));
         }
     }
@@ -158,21 +201,20 @@ fn port_paks(options: &Options) -> Result<[Option<PortPak>; 3], String> {
 /// two options that name one file.
 fn written_files<'a>(
     options: &'a Options,
-    ports: &'a [Option<PortPak>; 3],
+    ports: &[Option<PortPak<'a>>; gamepad::PORTS],
 ) -> Vec<(String, &'a Path)> {
     let mut files = Vec::new();
     if let Some(save) = &options.save {
         files.push(("--save".to_owned(), save.as_path()));
     }
-    if let Some(pak) = &options.controller_pak {
-        files.push(("--controller-pak".to_owned(), pak.as_path()));
-    }
     for (index, pak) in ports.iter().enumerate() {
         if let Some(PortPak::Controller(path)) = pak {
-            files.push((
-                format!("--port-controller-pak {}", index + 2),
-                path.as_path(),
-            ));
+            let option = if index == 0 {
+                "--controller-pak".to_owned()
+            } else {
+                format!("--port-controller-pak {}", index + 1)
+            };
+            files.push((option, *path));
         }
     }
     files
@@ -200,100 +242,136 @@ fn read_pak(path: &Path) -> Result<PakFile, String> {
     Ok((existing, pak))
 }
 
-/// Controllers 2–4's Pak files in control replies.
-const PORT_PAK_KEYS: [&str; 3] = ["controller_pak_2", "controller_pak_3", "controller_pak_4"];
+/// Controller Pak files in control replies, in port order.
+const PORT_PAK_KEYS: [&str; gamepad::PORTS] = [
+    "controller_pak_1",
+    "controller_pak_2",
+    "controller_pak_3",
+    "controller_pak_4",
+];
 
-/// Names of controllers 2–4's Pak files in reports.
-const PORT_PAK_NAMES: [&str; 3] = [
+/// Names of Controller Pak files in reports, in port order.
+const PORT_PAK_NAMES: [&str; gamepad::PORTS] = [
+    "Controller Pak",
     "Controller Pak of controller 2",
     "Controller Pak of controller 3",
     "Controller Pak of controller 4",
 ];
 
-pub fn run(options: &Options) -> Result<(), String> {
-    let image = std::fs::read(&options.program)
-        .map_err(|e| format!("cannot read {}: {e}", options.program.display()))?;
-    let ports = port_paks(options)?;
-    let files = written_files(options, &ports);
-    for (index, (option, path)) in files.iter().enumerate() {
-        if let Some((other, _)) = files[..index]
-            .iter()
-            .find(|(_, earlier)| resolved(earlier) == resolved(path))
-        {
-            return Err(format!(
-                "{other} and {option} both name {}: each needs its own file",
-                path.display()
-            ));
-        }
-    }
-    let existing = options
-        .save
-        .as_deref()
-        .map(read_existing)
-        .transpose()?
-        .flatten();
-    // `--controller-pak` inserts a Pak; a missing file is a new, all-zero one.
-    let (pak_existing, pak) = match &options.controller_pak {
-        Some(path) => {
-            let (existing, pak) = read_pak(path)?;
-            (Some(existing), Some(pak))
-        }
-        None => (None, None),
-    };
-    // The same for controllers 2–4: what each file held, and the accessory.
-    let mut port_existing: [Option<Option<Vec<u8>>>; 3] = Default::default();
-    let mut port_accessories: [Option<Accessory>; 3] = Default::default();
-    let mut port_starts: [Option<script::Pak>; 3] = Default::default();
-    for (index, pak) in ports.iter().enumerate() {
-        (port_accessories[index], port_starts[index]) = match pak {
-            Some(PortPak::Controller(path)) => {
-                let (existing, pak) = read_pak(path)?;
-                port_existing[index] = Some(existing);
-                let start = script::Pak::Controller(host::sha256_hex(pak.as_slice()));
-                (Some(Accessory::ControllerPak(pak)), Some(start))
+/// A booted guest and the input-file identities used by replay. Preparation
+/// reads the supplied files but creates no output and runs no guest work.
+struct Launch<'a> {
+    session: CartridgeSession,
+    files: SaveFiles<'a>,
+    cartridge_id: String,
+    start: script::Start,
+}
+
+impl<'a> Launch<'a> {
+    fn prepare(options: &'a Options) -> Result<Self, String> {
+        let image = std::fs::read(&options.program)
+            .map_err(|e| format!("cannot read {}: {e}", options.program.display()))?;
+        let ports = port_paks(options)?;
+        let written = written_files(options, &ports);
+        for (index, (option, path)) in written.iter().enumerate() {
+            if let Some((other, _)) = written[..index]
+                .iter()
+                .find(|(_, earlier)| resolved(earlier) == resolved(path))
+            {
+                return Err(format!(
+                    "{other} and {option} both name {}: each needs its own file",
+                    path.display()
+                ));
             }
-            Some(PortPak::Rumble) => (Some(Accessory::RumblePak), Some(script::Pak::Rumble)),
-            None => (None, None),
-        };
-    }
-    let start_pak = match &pak {
-        Some(bytes) => Some(script::Pak::Controller(host::sha256_hex(bytes.as_slice()))),
-        None if options.rumble_pak => Some(script::Pak::Rumble),
-        None => None,
-    };
-    let accessory = match pak {
-        Some(pak) => Some(Accessory::ControllerPak(pak)),
-        None if options.rumble_pak => Some(Accessory::RumblePak),
-        None => None,
-    };
-    let save_bytes = existing.clone().map(Vec::into_boxed_slice);
-    let mut session = CartridgeSession::boot_with_accessory(
-        image,
-        save_bytes,
-        LaunchHardware::default(),
-        accessory,
-    )
-    .map_err(|e| format!("cannot boot {}: {e}", options.program.display()))?;
-    for (index, accessory) in port_accessories.into_iter().enumerate() {
-        if accessory.is_some() {
-            assert!(
-                session.set_extra_accessory(index + 1, accessory),
-                "a booted session that has not run is at a finished tick"
-            );
         }
+        let existing = options
+            .save
+            .as_deref()
+            .map(read_existing)
+            .transpose()?
+            .flatten();
+        let mut files: [Option<SaveFile<'a>>; gamepad::PORTS] = Default::default();
+        let mut accessories: [Option<Accessory>; gamepad::PORTS] = Default::default();
+        let mut starts: [Option<script::Pak>; gamepad::PORTS] = Default::default();
+        for (port, pak) in ports.into_iter().enumerate() {
+            (accessories[port], starts[port]) = match pak {
+                Some(PortPak::Controller(path)) => {
+                    let (existing, pak) = read_pak(path)?;
+                    let start = script::Pak::Controller(host::sha256_hex(pak.as_slice()));
+                    // A missing file begins with the Pak's all-zero bytes.
+                    // It is written only after the guest changes them.
+                    files[port] = Some(SaveFile {
+                        what: PORT_PAK_NAMES[port],
+                        key: PORT_PAK_KEYS[port],
+                        path: Some(path),
+                        persisted: Some(existing.unwrap_or_else(|| pak.to_vec())),
+                        unsaved_reported: false,
+                        error: None,
+                    });
+                    (Some(Accessory::ControllerPak(pak)), Some(start))
+                }
+                Some(PortPak::Rumble) => (Some(Accessory::RumblePak), Some(script::Pak::Rumble)),
+                None => (None, None),
+            };
+        }
+        // The host API still separates the always-connected first port from
+        // ports 2–4. Keep that distinction at launch, not in file ownership.
+        let [accessory, extras @ ..] = accessories;
+        let mut session = CartridgeSession::boot_with_accessory(
+            image,
+            existing.clone().map(Vec::into_boxed_slice),
+            LaunchHardware::default(),
+            accessory,
+        )
+        .map_err(|e| format!("cannot boot {}: {e}", options.program.display()))?;
+        for (index, accessory) in extras.into_iter().enumerate() {
+            if accessory.is_some() {
+                assert!(
+                    session.set_extra_accessory(index + 1, accessory),
+                    "a booted session that has not run is at a finished tick"
+                );
+            }
+        }
+        let cartridge_id = session
+            .cartridge_sha256()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let [pak, ports @ ..] = starts;
+        // An existing file is the board's starting contents; a new board
+        // does not add a save-file identity to a recording.
+        let start = script::Start::Boot {
+            save: existing.as_deref().map(host::sha256_hex),
+            pak,
+            ports,
+        };
+        let files = SaveFiles {
+            save: SaveFile {
+                what: "save",
+                key: "save",
+                path: options.save.as_deref(),
+                persisted: existing.or_else(|| session.save().map(<[u8]>::to_vec)),
+                unsaved_reported: false,
+                error: None,
+            },
+            paks: files,
+        };
+        Ok(Self {
+            session,
+            files,
+            cartridge_id,
+            start,
+        })
     }
-    let cartridge_id: String = session
-        .cartridge_sha256()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    // Boot refuses a save file for an image without a save board, so an
-    // existing file is always the board's starting contents.
-    let start = script::Start::Boot {
-        save: existing.as_deref().map(host::sha256_hex),
-        pak: start_pak,
-        ports: port_starts,
-    };
+}
+
+pub fn run(options: &Options) -> Result<(), String> {
+    let Launch {
+        mut session,
+        mut files,
+        cartridge_id,
+        start,
+    } = Launch::prepare(options)?;
     let script = options
         .input
         .as_deref()
@@ -320,44 +398,6 @@ pub fn run(options: &Options) -> Result<(), String> {
     let mut recorded_until = None;
     // The run stopped where a replayed recording ends.
     let mut ended = false;
-    // A new save file is written at the first change, not at boot, so an
-    // existing file always holds what the guest last committed.
-    let mut save = SaveFile {
-        what: "save",
-        key: "save",
-        path: options.save.as_deref(),
-        persisted: existing.or_else(|| session.save().map(<[u8]>::to_vec)),
-        unsaved_reported: false,
-        error: None,
-    };
-    // A new Pak file is written at the first change, as a new save file is.
-    let mut pak_file = SaveFile {
-        what: "Controller Pak",
-        key: "controller_pak_1",
-        path: options.controller_pak.as_deref(),
-        persisted: pak_existing
-            .flatten()
-            .or_else(|| session.controller_pak().map(|pak| pak.to_vec())),
-        unsaved_reported: false,
-        error: None,
-    };
-    let mut port_files: [Option<SaveFile>; 3] = Default::default();
-    for (index, file) in port_files.iter_mut().enumerate() {
-        if let Some(PortPak::Controller(path)) = &ports[index] {
-            *file = Some(SaveFile {
-                what: PORT_PAK_NAMES[index],
-                key: PORT_PAK_KEYS[index],
-                path: Some(path.as_path()),
-                persisted: port_existing[index].take().flatten().or_else(|| {
-                    session
-                        .extra_controller_pak(index + 1)
-                        .map(|pak| pak.to_vec())
-                }),
-                unsaved_reported: false,
-                error: None,
-            });
-        }
-    }
     if let Some(path) = &options.save
         && session.save().is_none()
     {
@@ -503,7 +543,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                         total_frames: guest_frames,
                         host: &|| sound.host_audio(),
                     },
-                    files: &|| files_json(&save, &pak_file, &port_files),
+                    files: &|| files.status(),
                     screenshot: &mut screenshot,
                 });
                 match next {
@@ -578,17 +618,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                 CartridgeField::Halted(_) => {}
             }
             let elapsed = session.machine().observe_cpu().time.ticks() - before;
-            save.sync_field(session.save());
-            pak_file.sync_field(session.controller_pak().map(|pak| pak.as_slice()));
-            for (index, file) in port_files.iter_mut().enumerate() {
-                if let Some(file) = file {
-                    file.sync_field(
-                        session
-                            .extra_controller_pak(index + 1)
-                            .map(|pak| pak.as_slice()),
-                    );
-                }
-            }
+            files.sync_field(&session);
             // One batch per AI rate the guest used this request, in order.
             let batches = session.take_audio();
             for batch in &batches {
@@ -674,7 +704,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                             .filter(|image| started && image.field == run - 1)
                             .map(|image| image.serial),
                         audio: guest_audio.clone(),
-                        files: files_json(&save, &pak_file, &port_files),
+                        files: files.status(),
                     },
                     readings,
                     gamepads.as_ref(),
@@ -702,29 +732,13 @@ pub fn run(options: &Options) -> Result<(), String> {
     // Every file is tried, whichever fails, before a control client's
     // step is answered. A failed write does not change that answer; it
     // fails the session afterwards.
-    let mut written = vec![
-        save.sync(session.save()),
-        pak_file.sync(session.controller_pak().map(|pak| pak.as_slice())),
-    ];
-    for (index, file) in port_files.iter_mut().enumerate() {
-        if let Some(file) = file {
-            written.push(
-                file.sync(
-                    session
-                        .extra_controller_pak(index + 1)
-                        .map(|pak| pak.as_slice()),
-                ),
-            );
-        }
-    }
-    let mut failures: Vec<String> = written.into_iter().filter_map(Result::err).collect();
+    let mut failures = files.finish(&session);
     match looped {
         // The step in progress is answered, and the trace and recording are
         // still written: a failed save write fails the session afterwards.
         Ok(()) => {
             if let Some(control) = control.as_mut() {
-                let files = files_json(&save, &pak_file, &port_files);
-                control.finish(stop, run, files, gamepads.as_mut());
+                control.finish(stop, run, files.status(), gamepads.as_mut());
             }
         }
         // An error that ended the fields is the one returned.
