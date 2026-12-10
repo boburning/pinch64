@@ -30,9 +30,10 @@ capabilities before adding a
 Preserve one instance-owned machine, deterministic guest time, explicit
 unfinished operations, and complete guest state and visibility at observation
 boundaries. Keep reference CPU/RSP diagnostics independent of compiler, GPU,
-and UI. All execution paths obey the same guest contract and exit unsupported
-optimized work before invalid effects. Shared semantics cannot supply
-independent expectations.
+and UI. All shared-machine execution paths obey the same guest contract and
+exit unsupported optimized work before invalid effects. D30 native-service
+research must establish ordinary-machine continuation or declare a separate
+runtime contract. Shared semantics cannot supply independent expectations.
 
 Keep frontend and host policy outside the guest machine. Respect libretro's
 frontend ownership, preserve ARM64/Android portability, and keep unsafe and FFI

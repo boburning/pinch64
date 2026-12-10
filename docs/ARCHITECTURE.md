@@ -10,6 +10,15 @@ experiments. The [testing guide](TESTING.md) defines how to qualify a claim.
 
 Pinch64 runs ordinary supported N64 cartridge images through one instance-owned Rust machine. Native compilation accelerates that machine; normal play does not require a decompilation, a recovered function map, or a separately compiled game port. Arbitrary RSP microcode runs through the modeled processor and device interfaces.
 
+[D29](DECISIONS.md#d29-delivery-boundaries) extends this foundation into shared,
+Pinch64-owned execution technology.
+Program analysis, demand and prepared compilation, qualified native routines,
+and emulation observations should improve the same machine, compiler and tools.
+[D30](DECISIONS.md#d30-delivery-boundaries) adds staged native specialization and
+service experiments, with a separate native session contract only when ordinary guest continuation cannot represent
+the needed behavior. These capabilities are planned; their individual evidence
+and delivery owners remain in the implementation plan and live issues.
+
 Windows and Linux remain the first complete standalone targets, alongside a first-class libretro core and headless tools. Routine work can use applicable native execution evidence from capable authorized local/cloud runners without access to the owner's PC. The PC remains the current hardware-specific product/performance reference; qualify each actual OS/backend configuration separately under the [host policy](TESTING.md#current-host-verification-scope). Preserve ARM64/Android portability early through suitable design, cross-builds and execution checks; additional product-device qualification is optional for now and complete Android product qualification remains later work. Unverified hosts do not block the qualified PC path. Initial host scope is 64-bit. macOS, 64DD, netplay, additional systems, and broader enhancements remain expansion work.
 
 ## Engineering tradeoffs
@@ -30,7 +39,7 @@ Classify a material choice as an equivalent implementation optimization, a host 
 | Power and heat | Pace ordinary play and measure sustained behavior within the current PC scope. Warmed-up handheld qualification belongs to a later claim for that host and does not gate PC delivery. Reduce optional quality or background preparation when useful; preserve guest clocks and platform thermal protection. Do not treat a short burst as sustained capacity. |
 | Saves and restore | Data safety takes priority over speed. Capture complete modeled state and unfinished operations, test continuation, and rebuild host objects/caches. Version pre-release snapshots and clearly reject incompatible ones; perpetual pre-release snapshot compatibility is not required. Rewind/runahead remain later opt-in work after ordinary restore; runahead defaults off. |
 | Auto and enhancements | Ordinary quality preferences share the guest-fidelity contract. Start new/unqualified devices conservatively using qualified native settings; raise optional quality only within measured headroom and user bounds, with slower recovery. Native fidelity takes priority over upscale. Backend capabilities, output goals, resources and user intent set eligible scales, without a universal 2×/4× ceiling. Live scaling requires state/history/lifetime and change/rollback qualification; startup-only selection is valid. Explain an unreachable target when no safe adjustment helps. Behavior-changing enhancements need a separate decision. |
-| Acceleration and ownership | Start with Cranelift demand JIT and measure it; a concrete limitation may trigger a bounded alternative experiment before qualification succeeds. D21 keeps qualified demand compilation and safe code lifetime ahead of optional reuse/preparation; extra production optimization tiers need measured benefit. Evaluate paraLLEl-RSP while retaining arbitrary-microcode coverage. Capability-specific SIMD and bounded justified unsafe/FFI are allowed. Share semantics across hosts; host implementations may differ. Asynchronous host/compiler work may proceed within ownership contracts; parallel guest CPU/RSP execution remains a later measured equivalence experiment. |
+| Acceleration and ownership | Start with Cranelift demand JIT and measure it; a concrete limitation may trigger a bounded alternative experiment before qualification succeeds. D21 stages production compilation and code lifetime ahead of optional reuse/preparation. D29 shares those mechanisms with analysis and static discovery; D30 permits bounded native research when its consumed contracts exist. Extra production optimization tiers need measured benefit. D18 keeps paraLLEl-RSP as a comparator while arbitrary-microcode execution remains supported. Capability-specific SIMD and bounded justified unsafe/FFI are allowed. Share semantics across hosts; host implementations may differ. Asynchronous host/compiler work may proceed within ownership contracts; parallel guest CPU/RSP execution remains a later measured equivalence experiment. |
 | Complexity and diagnosis | Prefer removing redundant work, improving locality, safe batching, guarded reuse/specialization, and useful host capabilities before larger mechanisms. This is a heuristic, not a mandatory checklist. Start with clear ownership and justified copies; remove measured expensive copies safely. Use concrete modules, meaningful narrow wrappers, mature dependencies, ordinary CLI diagnostics and opt-in bounded traces. A localized complex optimization can earn its cost through evidence. |
 
 The [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) defines proportional evidence and decision authority. D23 adds no work package; D21/D22 mechanism ordering and focused validation still apply within each host scope. Its [current host policy](TESTING.md#current-host-verification-scope) replaces earlier cross-host milestone gates: PC-qualified behavior can advance while other-host qualification stays pending.
@@ -42,8 +51,10 @@ These are ownership boundaries, not a mandate for one crate per row. Start with 
 | Component | Owns | Boundary |
 | --- | --- | --- |
 | Machine | Canonical state, guest time, bus/device coordination, cartridge state, execution orchestration | No windows, host sleeps, swapchains, or compiler objects |
-| CPU execution | Decode, reference semantics, executable IR, selected native lowering | Uses the machine's memory and observation contract |
+| CPU execution | Decode, reference semantics, executable IR, compilation planning and selected native lowering | Demand and prepared translation use the machine's memory and observation contract |
 | RSP execution | Scalar/vector semantics, accumulators/flags, local memory, DMA/status and execution progress | Retains distinct semantics; no required per-game graphics/audio substitute |
+| Program information, planned | Verified code/mapping facts, observed candidates and research provenance | Optional input with explicit authority; no second execution or compatibility owner |
+| Native specialization and services, planned | Qualified equivalents and explicit resumable service work | Shared-machine use requires ordinary guest continuation; other sessions need a separate contract |
 | RDP/VI integration | paraLLEl-RDP integration, rendering/scanout state and required state materialization | Host GPU completion does not define guest time |
 | Host runtime | Shared launch resolution, work queues, compilation jobs, resource lifetime, output delivery and adaptive-quality policy | No second guest scheduler or compatibility model |
 | Desktop/Android adapters | Files/storage, input, audio devices, presentation, lifecycle and user settings | No fork of CPU/RSP or machine behavior |
@@ -51,6 +62,13 @@ These are ownership boundaries, not a mandate for one crate per row. Start with 
 | Developer tools | Diagnostics, observations, comparison, replay and measurements | Inspection does not alter guest behavior |
 
 Keep reference CPU/RSP diagnostic builds independent of compiler, Vulkan and GUI dependencies. A full-machine case requiring RDP results still needs a valid renderer. Use concrete modules and narrow state access; add traits at actual substitution boundaries. Proposed interface names in the full plan are explanatory, not a stable public ABI.
+
+Pinch64 owns N64 semantics, program discovery, scheduling, instruction visibility
+and code lifetime. Continue using mature compiler and rendering components under
+their existing owners. CPU and RSP may share compilation, allocation and diagnostic
+machinery while retaining their distinct instructions, clocks, memories and vector
+state. A native service need not fit a universal instruction IR to reuse useful
+contracts. Add interfaces when a diagnostic, compiler or service consumes them.
 
 The core, shared host library, headless binary and desktop binary forbid unsafe
 Rust in first-party production code. JNI, libretro and the renderer own their
@@ -123,6 +141,14 @@ authoritative and qualify enhanced image history through resource/scale changes.
 If an enhancement affects guest-visible data, treat it as guest-affecting even
 when its purpose is visual. D22 only adjusts qualified host controls within user
 intent; guest clocks, game patches and cheats remain outside Auto.
+
+M6-20 can consume verified object, matrix or camera information from the shared
+program-information path. Scope its validity to the loaded code and scene;
+reset or reconstruct visual history after overlay/scene changes, camera cuts
+and restore. Preserve native framebuffer, depth and hidden-state feedback.
+Presentation interpolation does not establish a higher simulation rate.
+Widescreen that changes camera or culling behavior follows M6-25's explicit
+game-modification contract.
 
 M6-19 owns file-based patch preparation; M6-25 owns revision-qualified game
 modifications and runtime cheats. Keep content, active guest-affecting recipes,
@@ -201,7 +227,7 @@ the [existing tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) and use
 
 Canonical state contains everything modeled that can affect a later guest observation: CPU registers/control/translation/cache state; RSP registers, vectors, accumulators and flags; physical/local memory; device registers; interrupt and transfer progress; RDP/TMEM/auxiliary state; VI/AI progression; cartridge/accessory state; and serializable guest events.
 
-State can be explicitly owned inside a reused foreign component; its meaning must still be captured completely. Host pointers, compiled addresses, compiler IR, Vulkan handles and native thread stacks are not authoritative serialized state. Early state tests qualify only the implemented subset.
+State can be explicitly owned inside a reused foreign component; its meaning must still be captured completely. Host pointers, compiled addresses, compiler IR, Vulkan handles and native thread stacks are not authoritative serialized state. A native service's explicit Rust state also needs the [ordinary continuation test](#native-specialization-and-services) before it can share this machine contract. Early state tests qualify only the implemented subset.
 
 Define guest numeric widths, byte order, stable observation order, and the
 serialized representation explicitly. Native Rust object layout, unordered
@@ -2956,6 +2982,17 @@ Distinguish virtual/physical addresses, register accesses and host pointers. Spe
 
 Reference execution, executable IR, demand JIT and any future cached/precompiled execution share this contract. Every permitted exit reconstructs the state needed by events, exceptions, snapshots and another backend. Preserve ordered device accesses and precise exceptions; native execution must stop at required observation/event boundaries rather than merely checking time after an arbitrarily long block.
 
+Values may remain in host registers between justified boundaries. Safe batching
+must still cover memory observers, faults, debug stops and declared instruction
+budgets as well as interrupts. A next-event deadline is valid only for the devices
+and conditions it covers. Active DMA and CPU-clocked RSP work can observe or change
+memory while CPU interrupts are disabled. For example, two uncached reads can see
+different values when SP DMA advances during the first read's modeled stall.
+Computing both reads before advancing that work changes the second observation.
+Use smaller exits or qualified helpers where a larger region cannot preserve it.
+
+### Implemented CPU IR
+
 The executable CPU IR lowers LUI, logical operations and signed and unsigned
 less-than comparisons. The latter two groups use full-width operands. On
 COP0-enabled profiles it also lowers checked ADDI, ADD and SUB, wrapping
@@ -3010,9 +3047,38 @@ Each lowered instruction uses the common fetch, retirement and event
 boundaries. The reference decoder runs uncovered words through the same
 machine. A caller can switch engines at a stop or after restoring a snapshot.
 
+### Shared compiler and code lifetime
+
+Demand compilation, preparation from observed code, and broader static discovery
+differ in how they find and prioritize work. They consume the same qualified N64
+semantics, lowering, publication, dispatch and exit mechanisms. Source recovery or
+a complete function map is unnecessary for partial useful compilation. Broader
+regions must retain valid alternate exits and unknown indirect destinations.
+
 Unknown targets, absent artifacts and rejected optimized assumptions fall back before an invalid effect occurs. Ordinary missing coverage continues within the running session through a correct available path. Fallback cannot repair an already incorrect effect. Compilation workers consume immutable inputs and revalidate before publication; code remains alive while executable references exist.
 
-D21 stages qualified demand compilation and safe lifetime first, optional persistent reuse next, and optional preparation of known code after that. Broader discovery and native exports are M6 evaluations. A service-replacing runtime with guest execution represented by host threads or call stacks needs its own contract; it does not inherit portable snapshots or mid-game interchangeability.
+| Identity | Distinction needed by the consumer |
+| --- | --- |
+| Content | Original normalized image, effective patched image and applicable provenance |
+| Executable object | Section/overlay, transformed or decompressed bytes, and relevant relocations |
+| Loaded instance | Active mapping/address space, load lifetime and visible instruction generation |
+| Compiled artifact | Applicable guest view and assumptions, compiler/lowering and execution-contract versions, host ABI and features |
+
+A virtual address alone cannot identify code. Overlays can reuse it, and RAM can
+differ from the guest instruction-cache view. Use the existing identity and loaded
+state owners; introduce extra identifiers only where these distinctions matter.
+CPU/DMA writes, aliases, cache operations and mapping changes follow modeled fetch
+visibility. The execution owner controls publication, active references, direct
+links and retirement. Invalidation must prevent entry through stale links, and
+restore must retire or reject obsolete work before it can affect restored state.
+Timing-contract changes can invalidate generated code even when its bytes match.
+
+D21 stages qualified demand compilation and safe lifetime first, the optional
+persistent-cache experiment next, and known-code preparation after that experiment's
+disposition. Preparation may remain in memory if persistence is declined. M6-01
+owns broader discovery; useful diagnostic analysis can begin earlier. D30's bounded
+native experiments consume their relevant contracts without waiting for all M3,
+M5, cache adoption or beta delivery. Their product qualification remains separate.
 
 ### Research inputs and prepared code
 
@@ -3024,15 +3090,64 @@ identity scopes their use. Only the actual instruction view and runtime mapping
 can establish the scanned words for a translation, particularly after relocation,
 decompression, DMA, cache operations or an overlay replacement.
 
-Names and inferred targets may annotate or prioritize bounded preparation through
-the ordinary decoder and lowering. Never use them to suppress an indirect target,
-change dispatch semantics or authorize a native guest-function replacement.
-Revalidate under the same publication, execution and retirement rules as demand
-compilation. A found symbol alone carries no equivalence claim. Persistent native
-artifacts come from this installation's trusted compilation path and remain
-replaceable. A matching digest of untrusted native code cannot establish safety.
-The guest path stays available when hints or cached work are missing or rejected.
-See [ecosystem findings and experiments](ECOSYSTEM.md#where-research-enters-the-machine).
+| Information | Authority |
+| --- | --- |
+| Symbol or inferred function | Scoped diagnostic annotation with provenance |
+| Observed branch or load | Evidence for that run; candidate discovery and preparation priority |
+| Validated code/mapping candidate | Ordinary translation under the existing guards and lifetime rules |
+| Independently qualified native equivalent | Behavioral substitution only within its declared conditions |
+| Enhancement or patch | Explicitly selected behavior under its own applicability and feature contract |
+
+Start with a useful exact-revision ELF symbol/section source or the demonstrated
+subset of another reviewed format. Project build systems and arbitrary importer
+scripts stay outside ordinary play. A small internal projection can carry sections,
+loaded mappings, observed entries, candidate ranges and needed relocations. Add
+types or engine relationships only for an actual consumer. Bound observations;
+detailed traces and expensive inference remain explicit development work.
+
+Names and observed edges cannot suppress unseen destinations or authorize an
+unqualified replacement. Validate candidate bytes/mappings and revalidate under
+the same publication, execution and retirement rules as demand compilation.
+Persistent native artifacts come from this installation's trusted compilation
+path and remain replaceable. A matching digest of untrusted native code cannot
+establish safety. Missing, stale or rejected optional information leaves the
+supported ordinary path available. See [ecosystem findings and experiments](ECOSYSTEM.md#where-research-enters-the-machine).
+
+### Native specialization and services
+
+D30 places two distinct experiments under M6-02. E17 qualifies a bounded native
+routine against its best ordinary compiled form. Begin with a diagnostic capability
+and qualify the declared scope before production activation. Define code identity,
+calling convention, memory/aliasing requirements, faults and flags, guest-time effects,
+observation boundaries and refusal conditions. Prefer refusal before effects or
+a justified interval in which the operation can finish. Once effects commit,
+fallback must resume their corresponding partial guest state without repeating
+them. Recognition alone does not establish behavioral equivalence.
+
+E18's early service experiment uses an authored guest baseline with a timer,
+message queue, yield/resume and a real callback into translated guest code.
+Include a supported dynamic-code or indirect-call boundary and independently
+specified blocking, wake and callback order. It can start once those consumed
+contracts exist; whole-game support is unnecessary. Use Pinch64-owned explicit
+service state and the shared scheduler where compatible. Reuse the same service
+implementation in a second independently built fixture before extending it.
+
+Shared-machine classification requires enough ordinary guest state to resume
+reference/IR execution at **every exposed stop, yield, event and restore boundary**,
+including pending effects. An explicit Rust continuation alone cannot establish
+this property. Qualify a claimed compatible checkpoint by restoring and continuing
+with native substitutions and artifacts disabled. If indispensable service state
+or behavior cannot materialize as ordinary guest continuation, the experiment
+has a separate runtime contract, even without host threads or native stacks.
+
+A separate native session can still share the compiler, program information,
+qualified service code and application services. It must qualify its own output,
+lifecycle, progress and host features. Ordinary-save exchange and checkpoint
+compatibility are different claims; mid-game transfer, replay, rewind, netplay,
+achievements and libretro support do not follow automatically. D22 never selects
+or switches execution runtimes to meet a quality target. No public plugin ABI or
+process framework is needed before a real consumer requires one. See the
+[execution qualification cases](TESTING.md#shared-execution-and-native-qualification).
 
 ## Graphics, restore and persistence
 

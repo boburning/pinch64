@@ -6,6 +6,40 @@ own active work, status and acceptance. [Architecture](ARCHITECTURE.md) owns
 boundaries, [testing](TESTING.md) owns evidence, and [ecosystem research](ECOSYSTEM.md)
 records the upstream comparisons. This roadmap makes no compatibility or release claim.
 
+## Shared execution direction — December 10, 2026
+
+D29/D30 make Pinch64-owned emulation, program analysis, recompilation and native
+technology one long-term objective. Recovered knowledge should improve common
+diagnostics and compilation; native work should return reusable behavior and
+evidence to the machine. Preserve ordinary cartridge execution, arbitrary covered
+RSP microcode, shared host services and the existing M0–M6 work-package owners.
+
+The [unified execution sequence](IMPLEMENTATION_PLAN.md#unified-execution-delivery)
+starts from current-cost evidence, useful mixed native regions and small
+program-information consumers. Optional cache and known-code preparation remain
+M3-08/09. M6-01 can begin diagnostic/offline analysis early and later qualify
+broader discovery and cross-game recognition against the ordinary compiler.
+
+M6-02 now has three independently claimable stages: an equivalent native routine
+(E17), an early authored timer/message/yield service with translated callbacks
+(E18), and later native-game delivery followed by a second different-engine or
+service-pattern game on the same shared implementation revision. The authored
+experiment waits only for its consumed executable subset. A native service either
+proves ordinary reference/IR continuation at every exposed boundary with native
+substitutions disabled or gets a separately qualified runtime contract.
+
+Measure reuse using withheld workloads, rejected near matches, changed game
+revisions and compiler/timing upgrades. Record common implementation, per-game
+data/adapters and maintenance, plus useful transfer in both directions between
+machine observations and native work. No production backend, native runtime or
+game support is claimed by this approval.
+
+Qt integration, player controls, saves, audio/pacing, libretro and packaging
+continue in parallel through existing M4/M5 owners. This direction adds no beta
+gate, paid service, telemetry or additional-device prerequisite. D22 Auto keeps
+its host-quality scope; a future separate native session requires explicit
+content, feature and progress compatibility at launch.
+
 ## Frontend direction — December 9, 2026
 
 The revised D13 selects **Qt Quick/QML with shared Rust application/session
@@ -90,7 +124,7 @@ paths. Measure each pillar independently.
 | --- | --- |
 | Dependable defaults | Time clean-profile Open to usable output and first control response. Count required choices, restarts and workarounds. The declared default cohort needs zero technical per-title changes. Verify applicable memory, save hardware and per-port accessory defaults, with an intelligible recovery path when media or capabilities are missing. |
 | Intelligent performance | Compare Auto with qualified fixed native settings under actual pacing. Report 1× guest progression, deadline and audio misses, latency, effective quality, transition costs and recovery. Admit a smaller set of controls when a transition cannot preserve the guest contract. |
-| Modern execution | Run the same workload and observations through reference, IR and actual native execution. Attribute cold cost, coverage, fallback, tail stalls, memory and sustained benefit. Measure local preparation before crediting external hints. |
+| Modern execution | Run the same workload and observations through reference, IR and actual native execution. Attribute cold cost, coverage, guards/state transfer, fallback, tail stalls, memory and sustained benefit. Measure local preparation before crediting external hints. For D29/D30 expansion, demonstrate shared implementation on withheld workloads, rejected near matches, revision maintenance and feedback in both directions; scope separate-runtime product comparisons explicitly. |
 | Preservation and player progress | Interrupt ordinary save commits and verify the last durable or complete new save. Restore unfinished guest work and compare continuation. For each claimed import, show progress on the exact revision after cold reload, byte-level reversibility where claimed, and original preservation. |
 | Connected N64 ecosystem | Reproduce a hardware or homebrew issue with redistributable inputs and trace the first expected difference. Launch a supported content profile from an external frontend with the same identity/save owner. Count publicly reproducible compatibility observations by scenario and build. |
 | Accessible, consistent usability | Observe a fresh evaluator completing Open, Play, Pause, Return and recovery with supported input and assistive technology. Record task completion, interventions and unusable focus or status transitions. Qualify per platform and frontend. |
@@ -104,6 +138,13 @@ display settings, compiler artifacts, a debug protocol or remote metadata part
 of canonical guest state. Apply file and execution trust boundaries when their
 owning paths are introduced. Existing M2/M3 and M4 packages can advance
 independently wherever their consumed contracts already hold.
+
+**Shared execution research.** Use the [early entry points](IMPLEMENTATION_PLAN.md#unified-execution-delivery)
+for diagnosis, compiler improvements and authored native-service feasibility.
+Whole-M5 closure, optional cache adoption and a production-JIT speedup are not
+blanket research prerequisites. Later native-game and separate-runtime features
+retain their applicable host, state, progress, output and distribution evidence.
+Optional outcomes do not delay an independently qualified player release.
 
 **Agent control and testing.** [M2-07](https://github.com/boburning/pinch64/issues/454)
 adds local production-session control, observable completion and reproducible
@@ -175,10 +216,10 @@ they own the choice, without making technical setup a prerequisite.
 
 | Stage | Decisions and delivery |
 | --- | --- |
-| M2/M3 | **Strengthen** shared machine behavior and exact compatibility evidence. **Investigate** dependency-aware GPU visibility, scanout deduplication, vector execution and resource reuse only on matched workloads. Use existing E01–E16 and package owners where applicable. Device/driver capabilities and qualified renderer transitions feed D22. |
+| M2/M3 | **Strengthen** shared machine behavior and exact compatibility evidence. **Investigate** dependency-aware GPU visibility, scanout deduplication, vector execution and resource reuse only on matched workloads. Use the experiment register and existing package owners where applicable. Device/driver capabilities and qualified renderer transitions feed D22. |
 | M4 | **Adopt** the effective settings, bounded startup recovery and progress guarantees in the [architecture](ARCHITECTURE.md#automatic-player-decisions). **Strengthen** input defaults, clock/device recovery and the clean standalone journey. Establish a tested route to recover ordinary progress. Qualify continuation at its snapshot boundary. Startup-only Auto remains valid. Android adds its own device evidence later, and libretro keeps frontend authority. |
 | M5 | **Strengthen** exact applicability, recovery and recommendation evidence under existing compatibility, comparison, sustained performance and release owners. Use the [qualification protocol](TESTING.md#automatic-behavior-qualification) for measurable scoped claims. |
-| M6 | **Adopt** migration, optional local discovery and staged artwork within their existing packages. **Plan** D28's scoped visual and game-enhancement delivery; evaluate advanced presentation independently. **Investigate** launcher interoperability and accessible alternatives after the relevant base workflows. Multiplayer stays gated by deterministic continuation and confirmed persistence, with optional assisted connections after LAN/direct. |
+| M6 | **Adopt** migration, optional local discovery and staged artwork within their existing packages. **Plan** D28's scoped visual and game-enhancement delivery; evaluate advanced presentation independently. **Investigate** D29/D30 analysis/native slices from their early entry points, and launcher interoperability/accessibility from their relevant workflows. Multiplayer stays gated by deterministic continuation and confirmed persistence, with optional assisted connections after LAN/direct. |
 | Outside baseline | **Defer** extra renderer/driver distribution, VRR certification, extensive catalog/artwork aggregation beyond M6-19's qualified slices, broad enhancement/cheat catalogs and hardware-specific enhancements until their scoped pilots demonstrate value. **Reject** a competing governor, silent guest changes, unvalidated executable imports, automatic save reassignment, mandatory accounts or feeds, and public network exposure by default. |
 
 The [Joey64 audit](JOEY64_RESEARCH.md) maps behaviors, evidence gaps and

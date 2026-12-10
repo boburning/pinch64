@@ -111,6 +111,7 @@ Do not infer current Android-version, 16 KB, or Vulkan support from their names.
 | CPU/RSP arithmetic, decode, flags, exceptions | Focused semantic cases with independently specified expectations |
 | Guest timing, DMA, interrupts, memory/cache visibility | Deterministic machine diagnostics and ordered guest observations |
 | Execution backend transitions | The same covered case through reference/IR/native paths, with actual executed-backend evidence |
+| Program information and native specialization | Wrong/stale metadata, changed code and unknown targets; independently specified effects and ordinary continuation at every claimed boundary |
 | RDP/VI state and integration | Existing paraLLEl-RDP tests/captures plus focused memory, timing, scanout, and restore cases |
 | Saves, snapshots, unfinished operations | Round-trip and continuation cases at meaningful boundaries, including pending work |
 | Unsafe/FFI, executable memory, resource lifetime | Focused boundary/recovery checks on the affected real host |
@@ -211,6 +212,10 @@ covered operations, and fallback reasons. Include relevant exits, exception
 precision, mapping changes, overlays, instruction-cache visibility, and invalidated
 links. RAM writes are not automatically guest instruction-cache invalidations.
 Missing optimized coverage must fall back before an invalid effect occurs.
+After effects have committed, resume the corresponding partial state without
+repeating those effects. A final equal hash cannot excuse a transient wrong
+observation. The [shared execution cases](#shared-execution-and-native-qualification)
+apply these rules to planned preparation, specialization and service work.
 
 Use existing paraLLEl-RDP comparison/capture tools before inventing replacements.
 Retain memory inputs/updates, auxiliary state, VI state, and history required to
@@ -676,6 +681,90 @@ on a mapped fixture, without a general symbol importer. For a later window use
 the timing model changes. Keep normal comparisons and completion independent
 of the annotation.
 
+## Shared execution and native qualification
+
+[D29](DECISIONS.md#d29-delivery-boundaries) and [D30](DECISIONS.md#d30-delivery-boundaries)
+extend the existing M3/M5/M6 evidence owners. Use the current case,
+trace, comparison and session machinery for the capability being introduced.
+The following are planned acceptance cases, not implemented-coverage claims or
+a new permanent game/host matrix. Run reference and IR variants where supported;
+native acceptance additionally requires actual generated code or substitutions
+to execute. Earlier useful evidence can merge while native qualification remains
+incomplete.
+
+| Case | Required observation |
+| --- | --- |
+| Mixed arithmetic, memory and control flow | A useful compiled region runs; precise faults, mode changes, exits and ordinary fallback preserve independently specified effects. Report generated work and guard/reconstruction cost. |
+| DMA between two uncached reads | A first read's modeled stall permits DMA to change the memory before the second read, including with CPU interrupts disabled. Check both values, intermediate transfer/RSP state and continuation. Computing both reads before advancing time must fail the case. |
+| Event or requested stop inside a region | Stop at each exposed boundary with required guest state and pending effects. Resume without missing or duplicating committed work; cover the relevant fault, debug/budget and device observations. |
+| Overlays and instruction visibility | Reuse the same virtual address for different loaded code, change code through CPU/DMA writes, and exercise relevant aliases/cache operations. Dispatch follows the modeled instruction view and active load lifetime. |
+| Publication, links and restore | Invalidation or restore cannot enter retired code through an old direct link or publish an obsolete worker result. Restore a claimed compatible snapshot and continue with native artifacts and substitutions disabled. |
+| Optional program information | Absent, stale, overlapping, malformed and wrong-revision data cannot authorize invalid execution. Changed bytes and unsupported relocations are rejected at the applicable boundary; unseen indirect targets retain ordinary dispatch. |
+| Recognition and native equivalents | Use the same implementation in independently linked programs and a withheld example. Deliberately similar incompatible code is rejected; correct identification alone does not qualify replacement behavior. |
+
+Specify expected intermediate observations independently of the common scheduler
+or lowering. Reference/IR/native agreement can reproduce a shared timing defect.
+Use an independently authored case or relevant hardware/comparator evidence for
+the actual disputed behavior. Select a negative control that exposes the new
+risk, such as a changed instruction, deadline inside the region or incompatible
+artifact. Record the execution-contract version; retire affected assumptions and
+derived artifacts when the timing or visibility model changes.
+
+### Native specialization and services
+
+For M6-02/E17, compare the best ordinary compiled form, an improved compiled form
+and the proposed native equivalent. Qualify its code identity, calling convention,
+memory/aliasing and fault conditions, flags,
+time and event effects. Cover refusal before effects and any partial-state resume
+it exposes. Measure total benefit after recognition, guards, state transfer and
+maintenance cost. A failed specialization may still justify an ordinary compiler
+improvement without authorizing substitution.
+
+The separate E18 service experiment starts when an authored program can exercise
+the selected service interaction and real compiled callbacks. It does not require
+whole-game support, all M2/M3 closure, cache adoption or beta delivery. Use a guest
+baseline with a timer, message queue, yield/resume and a supported dynamic-code or
+indirect-call boundary. Independently specify blocking/wake order and callback
+effects. Test timer expiry, pending queue operations, yield and callback return,
+then reuse the same native service in a second independently built fixture.
+
+For shared-machine classification, **every exposed stop, yield, event and restore
+boundary** must materialize ordinary guest continuation, including pending effects.
+Disable native substitutions and artifacts, restore a claimed compatible checkpoint
+and continue through reference/IR execution. Explicit Rust service state is
+insufficient if ordinary execution cannot represent the needed continuation.
+Such a service needs a separate experimental runtime contract and exact
+re-entry/recovery boundaries, or a narrower scope that the ordinary machine can
+represent. A mismatch within a claimed shared-machine contract remains a defect
+or qualification failure.
+
+An executable result must establish shared-machine viability, a justified separate
+runtime scope, or insufficient benefit. A stub or design diagram cannot close the
+experiment. Later product acceptance separately qualifies load/run/stop/relaunch,
+output, input, hosts and distribution. Check ordinary-save compatibility through
+preserved originals and cold game reloads in every claimed direction. Checkpoints,
+replay, rewind, netplay, achievements and libretro each retain their actual feature
+contract. A matching save size or a successful export does not qualify them.
+
+### Transfer and maintenance evidence
+
+Freeze a candidate's shared implementation before testing a relevant withheld
+workload. Choose a related title for family reuse and an unrelated title when
+claiming broader transfer; modified builds and near matches test rejection.
+Record the benefit, code reused unchanged, new data/adapters, shared changes,
+exceptions, investigation effort and failures. Recheck affected existing cases
+after the shared implementation changes. This protocol can use a small cohort
+for each question and the existing issue/result record.
+
+For native expansion, show both directions of reuse. An emulator observation
+must improve native preparation or diagnosis, and a native-side discovery must
+improve a shared machine, compiler, analysis or regression case. Keep the common
+implementation revision fixed for the second-game comparison and disclose any
+forks. Carry accepted behavior through a relevant game revision or modified build
+and a compiler/timing upgrade, recording revalidation cost and regressions.
+Call a diagnostic or preparation benefit by its measured result; neither is
+evidence that native execution became faster.
+
 ## Compatibility and regressions
 
 ### Compatibility evidence levels
@@ -1014,6 +1103,24 @@ Distinguish intended guest speed, VI cadence, available game-frame observations,
 and presentation rate. Naturally slower games must not be forced to produce a
 different guest frame rate to satisfy a host target.
 
+For compiler and native experiments, measure three useful comparisons: controlled
+variants that account for common optimizations, the fastest qualified complete
+baseline, and the resulting player workload. In particular, account for the
+current [reference-only idle-loop shortcut](../crates/pinch64-core/src/reference.rs)
+when comparing reference and IR.
+A focused direct-stepping case or diagnostic control can isolate the mechanism
+when needed; it does not introduce a normal player-facing backend or fidelity mode.
+
+As capabilities become available, separately attribute demand compilation,
+compatible persistent reuse, preparation from local observations, metadata-assisted
+preparation, larger regions and native substitutions/services. Count code actually
+entered, fallback causes, unused compilation and foreground contention. Include
+load/validation, guards and reconstruction, memory/disk and cold/warm costs.
+Match guest time and interaction milestones; a fixed field count can represent
+different amounts of gameplay when VI cadence changes. Trace runs explain behavior
+and remain separate from timing runs. Adopt, narrow, defer or reject each optional
+mechanism on its measured increment, without requiring unavailable arms to pass.
+
 Test the shared automatic-quality policy using synthetic traces for sustained
 CPU/GPU pressure, transient/recurring stalls, recovery, missing metrics, scene
 changes, stale acknowledgments, manual overrides, and threshold noise. Keep host
@@ -1116,7 +1223,7 @@ Separate native baseline, enhanced output and deliberately changed game behavior
 | Packs, presets and capture | Exercise the adopted format, invalid/partial input, cancellation, bounded decoded resources, cache invalidation, disable/removal and original-output fallback. Measure cold/warm/streaming cost; identify raw/composed capture and overhead. |
 | Game modifications and cheats | Derive intended effects independently, then verify revision matching, conflicts, application/removal, restart and code-write visibility. Cover game speed/physics/timers/audio where affected, safe progress identity, and refusal of incompatible restore/replay/peer settings. |
 | Speed, input and progress conveniences | Check effective speed, hold/toggle/focus loss, return to 1× and audio/deadline recovery without altered guest event ordering. Reuse actual input, persistence and renderer-backed restore evidence; verify confirmed effects under rewind/speculation where claimed. |
-| Interpolation, HDR and VRR | Qualify actual scene/history and display/compositor behavior, latency and costs; screenshots, present-mode selection or repeated output alone do not prove smoother game updates, HDR or VRR support. |
+| Interpolation, HDR and VRR | Qualify actual scene/history and display/compositor behavior, latency and costs. When program information is consumed, verify object/matrix/camera validity and history reset across changed code, scenes, camera cuts and restore. Preserve native readback/feedback and distinguish presentation interpolation from higher simulation rates. Screenshots, present-mode selection or repeated output alone do not prove smoother game updates, HDR or VRR support. |
 
 Use representative behavior/scene cohorts and meaningful unsupported controls,
 then only the combinations a release claims. Exercise applicable frontend
