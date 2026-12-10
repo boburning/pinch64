@@ -49,6 +49,12 @@ skipped.
 
 ## Reproduce
 
+Check the result parser without building or running the ROM:
+
+```sh
+python3 -I -B -m unittest discover -s conformance/nemu64-test
+```
+
 Requirements: the nemu64-test toolchain (the nightly pinned in its
 `rust-toolchain.toml`, with `rust-src`), and `nust64` 0.4.1 on `PATH`
 (`cargo +stable install nust64 --version 0.4.1 --locked`). You also need a

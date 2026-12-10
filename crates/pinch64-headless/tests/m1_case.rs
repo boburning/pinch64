@@ -17,68 +17,46 @@ fn manifest() -> Value {
     serde_json::from_str(&std::fs::read_to_string(case_dir().join("case.json")).unwrap()).unwrap()
 }
 
-fn readme() -> String {
-    std::fs::read_to_string(case_dir().join("README.md")).unwrap()
-}
-
-fn cells(line: &str) -> Vec<&str> {
-    line.split('|').map(str::trim).collect()
-}
-
-fn code(cell: &str) -> &str {
-    cell.trim_matches('`')
-}
-
-/// The four response bytes the PIF returns for a controller state, as the
-/// README's command-block section lays them out: `01 04 01 b0`, `b1 x y FE`.
-fn response_words(input: &Value) -> (String, String) {
-    let buttons = u16::try_from(input["buttons"].as_u64().unwrap()).unwrap();
-    let x = i8::try_from(input["x"].as_i64().unwrap()).unwrap();
-    let y = i8::try_from(input["y"].as_i64().unwrap()).unwrap();
-    let [b0, b1] = buttons.to_be_bytes();
-    (
-        format!("0x010401{b0:02X}"),
-        format!("0x{b1:02X}{:02X}{:02X}FE", x as u8, y as u8),
-    )
-}
-
 #[test]
-fn manifest_carries_exactly_the_reviewed_readme_expectations() {
-    let readme = readme();
+fn manifest_preserves_the_reviewed_expectations() {
     let manifest = manifest();
 
-    let mut registers = Vec::new();
-    let mut memory = Vec::new();
-    let mut samples = Vec::new();
-    for line in readme.lines() {
-        let cells = cells(line);
-        if cells.len() < 5 {
-            continue;
-        }
-        let gpr = cells[1]
-            .split_once(' ')
-            .and_then(|(name, _)| name.strip_prefix('r'))
-            .and_then(|n| n.parse::<u64>().ok());
-        if let Some(gpr) = gpr {
-            registers.push(json!({"gpr": gpr, "value": code(cells[2])}));
-        } else if cells[1].starts_with("`0x20")
-            && cells[2].starts_with('`')
-            && cells[2] != "`not written`"
-        {
-            let address = u32::from_str_radix(&code(cells[1])[2..], 16).unwrap();
-            memory.push(json!({
-                "physical": format!("0x{address:08X}"),
-                "bytes": code(cells[2]),
-            }));
-        } else if cells.len() == 10 && (cells[1] == "1" || cells[1] == "2 and later") {
-            samples.push((code(cells[7]).to_owned(), code(cells[8]).to_owned()));
-        }
-    }
-    assert_eq!(registers.len(), 17);
-    assert_eq!(memory.len(), 7);
-    assert_eq!(manifest["expected"]["registers"], Value::Array(registers));
-    assert_eq!(manifest["expected"]["memory"], Value::Array(memory));
-    assert_eq!(manifest["expected"].get("retired"), None);
+    // Independently derived values from the fixture README's "Expected
+    // observations" and "Input sequence" sections. Keep their derivation and
+    // source provenance there; Markdown layout and prose are not the contract.
+    assert_eq!(
+        manifest["expected"],
+        json!({
+            "registers": [
+                {"gpr": 2, "value": "0x0000000001040140"},
+                {"gpr": 3, "value": "0x0000000021007FFE"},
+                {"gpr": 8, "value": "0x000000000000600D"},
+                {"gpr": 9, "value": "0x0000000000000002"},
+                {"gpr": 10, "value": "0xFFFFFFFFC0000000"},
+                {"gpr": 11, "value": "0x0000000007C107C1"},
+                {"gpr": 12, "value": "0x00000000003F003F"},
+                {"gpr": 13, "value": "0x0000000007C107C1"},
+                {"gpr": 14, "value": "0x00000000003F003F"},
+                {"gpr": 15, "value": "0x0000000000000000"},
+                {"gpr": 16, "value": "0x0000000000000002"},
+                {"gpr": 17, "value": "0xFFFFFFFFA4400000"},
+                {"gpr": 18, "value": "0xFFFFFFFFA4500000"},
+                {"gpr": 19, "value": "0xFFFFFFFFA4800000"},
+                {"gpr": 20, "value": "0x000000001FC007C0"},
+                {"gpr": 21, "value": "0xFFFFFFFFA0002000"},
+                {"gpr": 24, "value": "0x0000000040214021"}
+            ],
+            "memory": [
+                {"physical": "0x00002000", "bytes": "01 04 01 88"},
+                {"physical": "0x00002004", "bytes": "00 20 F0 FE"},
+                {"physical": "0x00002008", "bytes": "01 04 01 40"},
+                {"physical": "0x0000200C", "bytes": "21 00 7F FE"},
+                {"physical": "0x00002010", "bytes": "00 00 88 01"},
+                {"physical": "0x00002018", "bytes": "00 00 40 21"},
+                {"physical": "0x00002020", "bytes": "00 00 60 0D"}
+            ]
+        })
+    );
 
     assert_eq!(manifest["version"], 2);
     assert_eq!(
@@ -87,37 +65,31 @@ fn manifest_carries_exactly_the_reviewed_readme_expectations() {
     );
     assert_eq!(manifest["initial_state"]["load_physical"], "0x00001000");
     assert_eq!(manifest["initial_state"]["entry_pc"], "0xFFFFFFFFA0001000");
-    assert!(readme.contains("`0xFFFFFFFF_A0001288`. This happens exactly once"));
     assert_eq!(manifest["completion"]["stop_at_pc"], "0xFFFFFFFFA0001288");
-    let program = manifest["content"]["sha256"].as_str().unwrap();
-    assert!(readme.contains(&format!("`{program}`")));
-
-    // Inputs: sample-1 state from retirement 0 and sample-2 state from the
-    // README's change point, encoding the README's response words.
-    let inputs = manifest["m1"]["controller_inputs"].as_array().unwrap();
-    assert_eq!(inputs.len(), 2);
-    assert_eq!(inputs[0]["retired"], 0);
-    assert_eq!(inputs[1]["retired"], 100_000);
-    assert!(readme.contains("sample-2 state at retirement **100,000**"));
-    let encoded: Vec<_> = inputs.iter().map(response_words).collect();
-    assert_eq!(encoded, samples);
-
-    let video = &manifest["m1"]["video"];
     assert_eq!(
-        (&video["width"], &video["height"]),
-        (&json!(320), &json!(240))
+        manifest["content"]["sha256"],
+        "7666cb24626b25b80eff4ce7c6c172fe33a4c1d123d295f0fa9076ddb6f53040"
     );
-    assert!(readme.contains(&format!("`{}`", video["sha256"].as_str().unwrap())));
-    assert!(readme.contains("(sample 2 colour) has SHA-256"));
-
-    let audio = &manifest["m1"]["audio"];
-    assert_eq!(audio["clocks_per_sample"], 1521);
-    assert!(readme.contains("**1,521 VI clocks\nper sample**"));
-    assert_eq!(audio["clock_hz"], 48_681_818);
-    assert!(readme.contains("`clock_hz = 48681818`"));
-    assert_eq!(audio["frames"], 1024);
-    assert!(readme.contains("1,024 stereo frames, 4,096 bytes, SHA-256"));
-    assert!(readme.contains(&format!("`{}`", audio["sha256"].as_str().unwrap())));
+    assert_eq!(
+        manifest["m1"],
+        json!({
+            "controller_inputs": [
+                {"retired": 0, "buttons": 0x8800, "x": 32, "y": -16},
+                {"retired": 100_000, "buttons": 0x4021, "x": 0, "y": 127}
+            ],
+            "video": {
+                "width": 320,
+                "height": 240,
+                "sha256": "e96a077b5e7b7dedf2d371a5466f1ddba1f01f7c7283761756c75e2b70af0acd"
+            },
+            "audio": {
+                "clock_hz": 48_681_818,
+                "clocks_per_sample": 1521,
+                "frames": 1024,
+                "sha256": "97382d587f8396eab61ddcb5929ba6bc4661f38960913d25d3c05f1c6356bf02"
+            }
+        })
+    );
 }
 
 #[test]

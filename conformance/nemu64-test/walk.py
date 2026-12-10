@@ -69,6 +69,13 @@ FAILURE = re.compile(
     r"(?: with '(?P<input>.*)'| with unknown arguments)?"
     r" failed(?: with (?P<exception>(?:unknown )?exception))?: (?P<message>.*)"
 )
+# src/tests/mod.rs at REVISION prints only nonempty categories, in this
+# order. Each complete statistic ends with a newline; a blank line then
+# separates the optional slowest-test report from the summary.
+CATEGORIES = ("Base", "Timing", "Cycle", "CP0-hazards", "Poorly-understood-quirk")
+STATISTIC = re.compile(
+    r"([^:]+): Failed ([0-9]+) of ([0-9]+) tests \(([0-9]+)% success rate\)\n"
+)
 
 
 def results(output, skips):
@@ -115,10 +122,27 @@ def results(output, skips):
             current.setdefault("failures", []).append(failure)
             message = failure
             failed += 1
-    # One `Failed N of M` per enabled category: Base on the `Finished in`
-    # line, any other category on a line of its own after it.
-    summary = re.search(r"^Finished in .*", output, re.M | re.S)
-    reported = sum(int(n) for n in re.findall(r"Failed (\d+) of", summary[0])) if summary else 0
+    # A missing or partial count is not a zero-failure summary. Base can be
+    # absent when only another category has executed tests.
+    summary = re.search(r"^Finished in [0-9]+\.[0-9]{2}s\. ", output, re.M)
+    if summary is None:
+        sys.exit("the ROM's summary is missing or malformed")
+    reported, previous = 0, -1
+    for line in output[summary.end():].splitlines(keepends=True):
+        if line == "\n":
+            break
+        stat = STATISTIC.fullmatch(line)
+        if stat is None or stat[1] not in CATEGORIES:
+            sys.exit("the ROM's summary has an incomplete or malformed statistic")
+        category = CATEGORIES.index(stat[1])
+        failures, total, percent = map(int, stat.group(2, 3, 4))
+        if (category <= previous or total == 0 or failures > total
+                or percent != (total - failures) * 100 // total):
+            sys.exit("the ROM's summary has inconsistent categories or counts")
+        reported += failures
+        previous = category
+    if previous == -1:
+        sys.exit("the ROM's summary has no statistics")
     if failed != reported:
         sys.exit(f"parsed {failed} failure reports, but the ROM's summary disagrees")
     return tests
@@ -174,6 +198,7 @@ def main():
     # Keep the evidence even if parsing it stops the walk.
     with open(os.path.join(args.out_dir, "output.txt"), "w") as file:
         file.write(output)
+    tests = results(output, skips)
     summary = re.search(r"^Finished in .*$", output, re.M)[0]
     patch = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skip.patch")
     baseline = {
@@ -188,7 +213,7 @@ def main():
             "ROM.z64" if part.endswith(".z64") else part for part in command
         ],
         "summary": summary,
-        "tests": results(output, skips),
+        "tests": tests,
     }
     with open(os.path.join(args.out_dir, "baseline.json"), "w") as file:
         json.dump(baseline, file, indent=1)
