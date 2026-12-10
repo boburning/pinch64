@@ -40,8 +40,12 @@ idle advancement. A request that ends without a field counts only
 toward the request total. This measures unpaced execution from boot.
 Presentation cadence and sustained gameplay need separate measurements.
 
-Builds must emit equivalent version 2 JSON cartridge reports with positive
-guest-time progress. The comparison excludes the executable version and host
+This command compares builds of the same reference workload. Builds must emit
+equivalent version 2 JSON cartridge reports with positive guest-time progress.
+For reference/native comparisons, use the
+[native CPU diagnostic](../../docs/TESTING.md#opt-in-cranelift-cpu-diagnostic).
+Native reports include engine counters and compilation timings, which this
+benchmark's equivalence check compares literally. The comparison excludes the executable version and host
 OS/architecture fields. The runner reserves `--format` for the report. A
 successful `--until-output` run can stop early, including on a request that
 found the marker and then halted. The benchmark reports that halt separately.

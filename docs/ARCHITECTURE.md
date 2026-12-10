@@ -1,10 +1,18 @@
 # Architecture
 
-The [implementation plan](IMPLEMENTATION_PLAN.md) defines approved scope and
-milestones. This guide describes the [shared contracts](#ownership) and
-[modeled profiles](#modeled-machine-profiles), including their evidence and
-limits. The [decision register](DECISIONS.md) tracks approved choices and
-experiments. The [testing guide](TESTING.md) defines how to qualify a claim.
+This guide owns machine and host contracts and describes the modeled profiles.
+The [decision register](DECISIONS.md) records accepted choices, the
+[implementation plan](IMPLEMENTATION_PLAN.md) defines milestone scope, and
+[testing](TESTING.md) defines evidence for a claim.
+
+| Question | Start here |
+| --- | --- |
+| What does each component own? | [Machine and adapter boundaries](#ownership), [tradeoff priorities](#engineering-tradeoffs), [limits and change boundaries](#limits-and-change-boundaries) |
+| What constitutes guest state and time? | [Canonical state and guest time](#canonical-state-and-guest-time), [observation contract](#investigation-and-evidence) |
+| What does a modeled device or CPU profile do? | [Modeled profile index](#modeled-machine-profiles) |
+| How do execution engines share one machine? | [Memory, code and execution](#memory-code-and-execution), [code lifetime](#shared-compiler-and-code-lifetime), [native services](#native-specialization-and-services) |
+| How do rendering and saves survive interruption? | [Graphics, restore and persistence](#graphics-restore-and-persistence), [cartridge snapshot](#direct-cartridge-snapshot) |
+| How are runtime settings resolved? | [Hardware configuration](#automatic-hardware-configuration), [effective settings](#authority-and-effective-settings) |
 
 ## Product and host boundary
 
@@ -27,7 +35,7 @@ D23 establishes one high-fidelity guest contract and an ordinary Auto default. A
 
 Preserving user data, safe execution/code lifetime, accepted guest behavior, canonical state/time/memory visibility, honest evidence, and the existing offline/privacy/zero-spending limits are constraints. Within them, prioritize sustained intended speed and healthy audio with stable delivery, bounded added latency, and reasonable resource/power costs. Auto may spend measured headroom on permitted optional quality within those budgets and user bounds; minimizing every resource cost is not a prerequisite to quality improvement. Favor the least complex, diagnosable implementation that meets those outcomes. Extra unpaced throughput matters when it buys usable headroom, efficiency, support for more modest hosts, enhancements, or deliberate fast-forward; a small benchmark gain alone does not justify large maintenance costs.
 
-Classify a material choice as an equivalent implementation optimization, a host resource/presentation tradeoff, an optional enhancement, an explicit approximation/temporary exception, or a product-scope change. A known semantic regression for speed must be repaired, rejected, or confined by a valid guard before its effects occur. Never silently weaken an expectation or claim. Incomplete or uncertain behavior stays a scoped limitation; prioritize it by user impact and architectural risk while continuing independent work. Prefer a shared hardware fix to a game exception. Any exception needs a reliable narrow trigger, evidence, consequences, regression coverage, and a removal/reconsideration condition, as specified in [configuration policy](IMPLEMENTATION_PLAN.md#58-configuration-and-exceptions).
+Classify a material choice as an equivalent implementation optimization, a host resource/presentation tradeoff, an optional enhancement, an explicit approximation/temporary exception, or a product-scope change. A known semantic regression for speed must be repaired, rejected, or confined by a valid guard before its effects occur. Never silently weaken an expectation or claim. Incomplete or uncertain behavior stays a scoped limitation; prioritize it by user impact and architectural risk while continuing independent work. Prefer a shared hardware fix to a game exception. Any exception needs a reliable narrow trigger, evidence, consequences, regression coverage, and a removal/reconsideration condition, as specified in the [shared launch contract](#automatic-hardware-configuration).
 
 | Area | Accepted default and tradeoff rule |
 | --- | --- |
@@ -50,7 +58,7 @@ These are ownership boundaries, not a mandate for one crate per row. Start with 
 
 | Component | Owns | Boundary |
 | --- | --- | --- |
-| Machine | Canonical state, guest time, bus/device coordination, cartridge state, execution orchestration | No windows, host sleeps, swapchains, or compiler objects |
+| Machine | Canonical state, guest time, bus/device coordination, cartridge state, execution orchestration, timestamped guest output | No windows, host sleeps, swapchains, or compiler objects |
 | CPU execution | Decode, reference semantics, executable IR, compilation planning and selected native lowering | Demand and prepared translation use the machine's memory and observation contract |
 | RSP execution | Scalar/vector semantics, accumulators/flags, local memory, DMA/status and execution progress | Retains distinct semantics; no required per-game graphics/audio substitute |
 | Program information, planned | Verified code/mapping facts, observed candidates and research provenance | Optional input with explicit authority; no second execution or compatibility owner |
@@ -235,7 +243,12 @@ container iteration, and host-specific paths are not canonical serialization
 contracts. Keep the implemented portable subset reproducible across eligible
 execution environments.
 
-Use exact integer/rational clock conversions and documented event ordering. Distinguish an operation's request, resource access, visible effects, emulated completion/interrupt, and host computation completion. Retain explicit progress for interruptible operations so continuation neither repeats nor loses effects. Add timing detail from N64 evidence; a universal cycle-by-cycle simulator is not required before the first diagnostic.
+Use exact integer/rational clock conversions and documented event ordering.
+Distinguish an operation's request, resource access, visible effects, emulated
+completion or interrupt, and host computation completion. Model guest timer
+wrapping separately from host bookkeeping. Keep typed operation identities and
+explicit, serializable progress for interruptible operations so continuation
+preserves effects exactly once. Add timing detail when N64 evidence requires it.
 
 Host pacing may wait for results while guest order stays fixed. Host elapsed time, thermal pressure and GPU completion must not choose guest event order. VI fields and region behavior determine output progression; there is no universal fixed 60 Hz machine loop.
 
@@ -2980,7 +2993,11 @@ its 16 KiB RAM window and M0 tag.
 
 Distinguish virtual/physical addresses, register accesses and host pointers. Specify what cached/uncached CPU access, instruction fetch, DMA, RSP and graphics each observe. Guest cache state and instruction visibility are separate from host code caches. A physical RAM write is not a universal guest instruction-cache invalidation rule.
 
-Reference execution, executable IR, demand JIT and any future cached/precompiled execution share this contract. Every permitted exit reconstructs the state needed by events, exceptions, snapshots and another backend. Preserve ordered device accesses and precise exceptions; native execution must stop at required observation/event boundaries rather than merely checking time after an arbitrarily long block.
+Reference execution, executable IR, demand JIT and any future cached/precompiled execution share this contract. Every permitted exit reconstructs the state needed by events, exceptions,
+snapshots, and another backend. Preserve ordered device accesses and precise
+exceptions. Bound native execution by the next required observation or event.
+The [code lifetime contract](#shared-compiler-and-code-lifetime) governs entry
+guards, publication, and fallback to ordinary execution.
 
 Values may remain in host registers between justified boundaries. Safe batching
 must still cover memory observers, faults, debug stops and declared instruction
@@ -3055,7 +3072,13 @@ semantics, lowering, publication, dispatch and exit mechanisms. Source recovery 
 a complete function map is unnecessary for partial useful compilation. Broader
 regions must retain valid alternate exits and unknown indirect destinations.
 
-Unknown targets, absent artifacts and rejected optimized assumptions fall back before an invalid effect occurs. Ordinary missing coverage continues within the running session through a correct available path. Fallback cannot repair an already incorrect effect. Compilation workers consume immutable inputs and revalidate before publication; code remains alive while executable references exist.
+Unknown targets, absent artifacts, unsupported operations, and failed guards
+fall back at a valid guest boundary before an invalid effect occurs. Continue
+through ordinary execution in the running session. Fallback cannot repair an
+already incorrect effect. Compatible snapshots must remain usable through the
+ordinary path when compiled artifacts are absent or rejected. Compilation
+workers consume immutable inputs and revalidate before publication. Code remains
+alive while executable references exist.
 
 | Identity | Distinction needed by the consumer |
 | --- | --- |
@@ -3153,7 +3176,9 @@ process framework is needed before a real consumer requires one. See the
 
 Reuse [paraLLEl-RDP](https://github.com/Themaister/parallel-rdp) and its existing shaders initially. Qualify memory visibility, completion, auxiliary state, VI, resource ownership and snapshots as integration work. Its existence alone does not prove those Pinch64 contracts.
 
-Queued GPU work must consume the source contents valid at its modeled access time. Preserve the required version or enforce the dependency when CPU/DMA activity overwrites memory. Dirty flags alone do not preserve historical inputs.
+Queued GPU work must consume the source contents valid at its modeled access time. Preserve the required version or enforce the dependency when CPU/DMA activity overwrites memory. Dirty flags alone do not preserve historical inputs. Host GPU completion
+cannot make a future guest write visible early or schedule a guest interrupt.
+Wait in host time when a result is needed to preserve the guest order.
 
 Restore and resource recreation establish a new resource generation. Stop new submissions and quiesce or safely detach previous work so old writes cannot reach restored memory. Reject obsolete callbacks too; generation checks on callbacks alone cannot stop already submitted GPU writes. Materialize state required at the chosen guest boundary without completing future guest operations merely to simplify saving.
 
@@ -3210,8 +3235,14 @@ boot hardware, four independent device/slot assignments, media bindings, and
 reasons or conflicts. Distinguish verified required, verified optional, observed
 incompatible, and unknown claims for each relevant revision, mode and port. A
 qualified protocol implementation, an available host route and a verified game
-claim are separate facts. Temporary exceptions use the existing exact-trigger,
-reason, regression and removal contract, with no effect on the underlying claim.
+claim are separate facts. Keep hardware facts, host capability decisions,
+verified equivalent optimizations, compatibility exceptions, and optional
+enhancements distinct. A temporary compatibility exception records exact
+applicability, provenance, reason, evidence, affected mode and build, a focused
+regression, and a removal condition. Record whether the exception changes guest
+observations and when to reconsider it. Prefer a shared fix. An exception that changes guest
+behavior requires explicit scope and consent in the effective configuration and
+replay or session agreement.
 
 **Launch policy.** Auto is the default for each hardware choice. The adapter
 supplies the values and their origins within its authority. For standalone,
@@ -3459,7 +3490,10 @@ Inspection is side-effect-free: a diagnostic peek is not a guest bus read. Mater
 
 Begin with bounded execution, redistributable cases, explicit result states and reproducible commands. Add richer traces, checkpoint comparisons and reducers when useful evidence exists. Keep expensive tracing off by default and record truncation. Shared semantics demonstrate backend agreement, not independent hardware truth.
 
-See the [full contracts and subsystem specifications](IMPLEMENTATION_PLAN.md#5-contracts-that-every-implementation-must-preserve), [dependency policy](DEPENDENCIES.md), and [development workflow](DEVELOPMENT.md).
+Record the guest time, event kind, address or resource, and relevant payload
+for selected observations. Use the [testing guide](TESTING.md#observe-the-real-contract)
+for evidence and the [subsystem plan](IMPLEMENTATION_PLAN.md#6-subsystem-implementation-specifications)
+for staged delivery.
 
 ## Content, progress and external consumers
 

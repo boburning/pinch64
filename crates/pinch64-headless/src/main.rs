@@ -86,7 +86,7 @@ enum CartridgeAction {
     },
     /// Boot normally through the host cartridge session and run VI field requests.
     ///
-    /// Reports each request's outcome, the retirement total and, with a
+    /// Reports each request's outcome, the guest time in CPU ticks and, with a
     /// renderer, the SHA-256 of the field's scanout as RGB8. Exits 0 when every
     /// request ran without halting (with --until-output: when the text
     /// appeared), every --memory range was observable and any --scanout and
