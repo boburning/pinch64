@@ -105,6 +105,16 @@ through `pinch64-host`'s cartridge session: the core authenticates the image
 and runs the guest's own IPL3, and each loop iteration runs to the next VI
 field start ([#31](https://github.com/boburning/pinch64/issues/31)).
 
+Build with `--features rdp,native-cpu` and launch with `--cartridge --engine native`
+to try Cranelift in this SDL diagnostic. Reference execution is the default.
+A build without the compiler feature reports an error for `--engine native`.
+The native engine uses reference execution outside its compiled regions.
+The session keeps its code across control steps and idle periods. A reset,
+state load or relaunch starts a new engine with fresh counters. The in-memory
+guest state slot holds canonical state only. Native `observe` replies and the
+exit report give the current engine's cumulative execution counts. All
+`observe` replies report `guest_ticks` at the observed boundary.
+
 | Concern | Behaviour |
 | --- | --- |
 | Save | `--save FILE` is the cartridge's save file, and this adapter is its only writer. An existing file is the committed save at boot; its size must match the image's save board, or boot is refused and the file kept. The file is replaced, through the same `.partial` write and rename as state files, at the end of every field whose committed EEPROM, SRAM or FlashRAM bytes differ from the file, and at exit. A save the guest never changes is not written. If a field's write fails, the file keeps its last committed save, the failure is reported once until a write succeeds, the session continues and the write is retried at the end of each later field (and reported when the file is up to date again). At exit, including an error exit, the save and every Controller Pak file are written if they changed; a write that still fails then fails the session. After a normal end, the trace, audio dump and `--record` file of the fields that ran are still written, with any of their errors reported, before the session fails; after an error exit the `--record` file is not written, and the trace and audio dump are flushed without reporting errors. Retrying a write that blocks (a stalled disk or mount) can slow pacing. A write that fails partway through its data removes its temporary file and keeps the previous save (checked on Linux with a file size limit standing in for a full disk; ENOSPC itself, errors reported only at fsync, and removed media are not exercised). A killed process leaves the previous or the new whole save (checked on Linux only); power loss and OS crashes, which also depend on the storage stack, are not qualified. Without `--save`, a changed save is reported once and lost at exit. For an image with no recognized save board, an existing file refuses boot and a missing one is reported as unused. |

@@ -58,7 +58,11 @@ fn probe(fill: bool, rumble: bool) -> Vec<u8> {
 
 /// `probe`, with the Rumble Pak frames addressed to controller `channel + 1`.
 fn probe_on(fill: bool, rumble: bool, channel: usize) -> Vec<u8> {
-    let mut code = vi_ntsc(FB);
+    probe_with_prefix(Vec::new(), fill, rumble, channel)
+}
+
+fn probe_with_prefix(mut code: Vec<u32>, fill: bool, rumble: bool, channel: usize) -> Vec<u8> {
+    code.extend(vi_ntsc(FB));
     if fill {
         code.push(0x3c08_a410); // lui t0, DPC
         code.extend(store(0x00, RDP_LIST));
@@ -87,6 +91,78 @@ fn probe_on(fill: bool, rumble: bool, channel: usize) -> Vec<u8> {
     code.extend(frame(&[&skips[..], &[(&motor[..], 1)]].concat()));
     code.resize(((REPLY + 0x40 - 0x400) / 4) as usize, 0);
     rom(code)
+}
+
+#[cfg(all(feature = "rdp", feature = "native-cpu"))]
+#[test]
+fn native_control_runs_generated_code_in_the_rendered_session() {
+    let image = probe_with_prefix(
+        vec![
+            0x3c08_8030, // lui t0, $8030
+            0x2409_01f4, // addiu t1, zero, 500
+            0xad00_0000, // sw zero, 0(t0)
+            0x8d0a_0000, // loop: lw t2, 0(t0)
+            0x254a_0001, // addiu t2, t2, 1
+            0xad0a_0000, // sw t2, 0(t0)
+            0x2529_ffff, // addiu t1, t1, -1
+            0x1520_fffb, // bne t1, zero, loop
+            0,           // delay slot
+            0xbd15_0000, // cache Hit_Writeback_Invalidate_D, 0(t0)
+        ],
+        true,
+        false,
+        0,
+    );
+    let dir = out_dir("native-rendered-control");
+    let mut expected = None;
+    for engine in ["reference", "native"] {
+        let trace = dir.join(format!("{engine}.trace"));
+        let desktop = Desktop::launch(
+            &dir,
+            engine,
+            &image,
+            &["--engine", engine, "--trace", trace.to_str().unwrap()],
+        );
+        let (mut client, _) = desktop.client();
+        let initial = client.ok(json!({"op":"observe"}));
+        if engine == "native" {
+            assert_eq!(initial["execution"]["native_retired"], 0);
+        } else {
+            assert!(initial.get("execution").is_none());
+        }
+        client.step(1);
+        let field = client.ok(json!({"op":"observe"}));
+        let after_pause = client.ok(json!({"op":"observe"}));
+        assert_eq!(after_pause["field"], field["field"]);
+        assert_eq!(after_pause["guest_ticks"], field["guest_ticks"]);
+        client.step(2);
+        let result = client.ok(json!({"op":"observe"}));
+        assert_eq!(result["field"], 3);
+        assert_eq!(result["image"], 3);
+        let memory = client.ok(json!({"op":"read_memory","address":0x300000,"length":4}));
+        assert_eq!(memory["bytes"], "000001f4");
+        let color = client.ok(json!({"op":"read_memory","address":FB,"length":2}));
+        assert_eq!(color["bytes"], "f801");
+        if engine == "native" {
+            let coverage = &result["execution"];
+            assert!(coverage["entries"].as_u64().unwrap() > 0, "{coverage}");
+            assert!(
+                coverage["native_retired"].as_u64().unwrap() > 0,
+                "{coverage}"
+            );
+            assert!(
+                coverage["reference_retired"].as_u64().unwrap() > 0,
+                "{coverage}"
+            );
+        }
+        desktop.quit(&mut client);
+        let trace = std::fs::read(trace).unwrap();
+        if let Some(expected) = &expected {
+            assert_eq!(&trace, expected);
+        } else {
+            expected = Some(trace);
+        }
+    }
 }
 
 fn out_dir(name: &str) -> PathBuf {
