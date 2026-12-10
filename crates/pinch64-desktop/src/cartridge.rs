@@ -24,13 +24,11 @@
 //! the motor, and stops when the guest halts, a key resets or loads a state,
 //! or the run ends.
 
-use crate::{
-    Options, Pacer, Reported, Sound, VIEW, control, gamepad, input, load_script, open_gamepads,
-    script, timeline_left, write_state,
-};
+use crate::{Options, Reported, VIEW, control, load_script, open_gamepads, script, timeline_left};
+use pinch64_desktop::{Pacer, Sound, gamepad, input, pace_for, write_state};
 use pinch64_host::{
     self as host, Accessory, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession,
-    CartridgeSnapshot, GUEST_TICKS_PER_SECOND, LaunchHardware,
+    CartridgeSnapshot, LaunchHardware,
 };
 use sdl3::event::Event;
 use sdl3::keyboard::Scancode;
@@ -450,15 +448,7 @@ pub fn run(options: &Options) -> Result<(), String> {
     let creator = canvas.texture_creator();
     let mut texture = None;
     let mut pixels: Vec<u32> = Vec::new();
-    let mut sound = Sound {
-        reported: audio.is_none(),
-        ..Sound::default()
-    };
-    if let Some(path) = &options.audio_dump {
-        let file = std::fs::File::create(path)
-            .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
-        sound.dump = Some(std::io::BufWriter::new(file));
-    }
+    let mut sound = Sound::with_dump(audio.as_ref(), options.audio_dump.as_deref())?;
     let mut gamepads = open_gamepads(&sdl);
     let mut control = match &options.control {
         Some(_) => Some(control::Control::new(
@@ -852,16 +842,6 @@ fn read_existing(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-/// Host wait for a request that retired `elapsed` guest ticks. A halted
-/// session retires nothing; it still waits one nominal 60 Hz period, so the
-/// window stays responsive without spinning a host core.
-fn pace_for(elapsed: u64) -> Duration {
-    if elapsed == 0 {
-        return Duration::from_secs(1) / 60;
-    }
-    Duration::from_secs_f64(elapsed as f64 / GUEST_TICKS_PER_SECOND as f64)
-}
-
 /// A field image: its size and its RGBA8 pixels, top row first.
 type Image<'a> = ((u32, u32), &'a [[u8; 4]]);
 
@@ -917,14 +897,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_request_lasts_its_guest_time() {
-        // One NTSC field is about 1.56 million ticks of 93.75 MHz: 16.7 ms.
-        let field = pace_for(1_562_500);
-        assert!((field.as_secs_f64() - 1.0 / 60.0).abs() < 1e-9, "{field:?}");
-        assert_eq!(pace_for(93_750_000), Duration::from_secs(1));
-    }
-
-    #[test]
     fn only_a_running_motor_of_a_live_guest_vibrates() {
         for outcome in [CartridgeField::Field, CartridgeField::NoField] {
             assert!(motor_on(Some(true), &outcome));
@@ -937,10 +909,6 @@ mod tests {
         assert!(!motor_on(Some(true), &halted));
     }
 
-    #[test]
-    fn a_halted_request_still_waits() {
-        assert_eq!(pace_for(0), Duration::from_secs(1) / 60);
-    }
     #[test]
     fn two_spellings_of_one_file_resolve_alike() {
         let dir = std::env::temp_dir().join(format!("pinch64-resolved-{}", std::process::id()));

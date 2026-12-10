@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import QtQuick.Window
+
+ApplicationWindow {
+    id: window
+    required property PlayerModel player
+
+    objectName: "pinch64Window"
+    title: player.phase === PlayerModel.Home ? "Pinch64" : qsTr("%1 — Pinch64").arg(player.gameName)
+    visible: true
+    width: 1060
+    height: 690
+    minimumWidth: 420
+    minimumHeight: 400
+    color: Theme.background
+    palette.window: Theme.surface
+    palette.windowText: Theme.text
+    palette.base: Theme.background
+    palette.text: Theme.text
+    palette.highlight: Theme.action
+    palette.highlightedText: Theme.actionText
+
+    readonly property bool home: player.phase === PlayerModel.Home
+    readonly property bool busy: player.pending !== PlayerModel.None
+    readonly property bool paused: player.phase === PlayerModel.Paused || player.phase === PlayerModel.Interrupted
+    readonly property bool fullscreen: visibility === Window.FullScreen
+    readonly property real inset: width < 640 ? 2 * Theme.space : 4 * Theme.space
+    property int windowedVisibility: Window.Windowed
+    property bool closeAfterReturn: false
+    property bool restorePickerFocus: false
+
+    function toggleFullscreen() {
+        if (fullscreen) {
+            window.visibility = windowedVisibility
+        } else {
+            windowedVisibility = window.visibility
+            showFullScreen()
+        }
+    }
+
+    function restoreFocus() {
+        if (paused) {
+            pauseDialog.open()
+            if (resumeButton.enabled)
+                resumeButton.forceActiveFocus(Qt.ShortcutFocusReason)
+            else if (returnButton.enabled)
+                returnButton.forceActiveFocus(Qt.ShortcutFocusReason)
+        } else {
+            pauseDialog.close()
+            if (home) {
+                if (fullscreen)
+                    toggleFullscreen()
+                if (!busy)
+                    openButton.forceActiveFocus(Qt.ShortcutFocusReason)
+            } else if (!busy) {
+                gameView.forceActiveFocus(Qt.OtherFocusReason)
+            }
+        }
+    }
+
+    function restoreAfterPicker() {
+        if (active && restorePickerFocus && !gamePicker.visible) {
+            restorePickerFocus = false
+            restoreFocus()
+        }
+    }
+
+    onActiveChanged: restoreAfterPicker()
+    Component.onCompleted: restoreFocus()
+
+    function completeClose() {
+        if (!closeAfterReturn || busy)
+            return
+        if (home) {
+            closeAfterReturn = false
+            close()
+        } else if (player.returnFailed) {
+            closeAfterReturn = false
+        } else {
+            player.endSession()
+        }
+    }
+
+    onClosing: function(event) {
+        if (home && !busy)
+            return
+        event.accepted = false
+        closeAfterReturn = true
+        if (!busy) {
+            player.endSession()
+            Qt.callLater(window.completeClose)
+        }
+    }
+
+    Connections {
+        target: player
+        function onPhaseChanged() {
+            Qt.callLater(window.restoreFocus)
+            Qt.callLater(window.completeClose)
+        }
+        function onPendingChanged() {
+            if (!window.busy) {
+                Qt.callLater(window.restoreFocus)
+                Qt.callLater(window.completeClose)
+            }
+        }
+        function onStatusChanged() {
+            Qt.callLater(window.completeClose)
+        }
+    }
+
+    FileDialog {
+        id: gamePicker
+        objectName: "gamePicker"
+        title: qsTr("Open an N64 game")
+        nameFilters: [qsTr("N64 cartridge images (*.z64 *.v64 *.n64 *.Z64 *.V64 *.N64)"), qsTr("All files (*)")]
+        onAccepted: player.openGame(selectedFile)
+        onRejected: {
+            window.restorePickerFocus = true
+            Qt.callLater(window.restoreAfterPicker)
+        }
+    }
+
+    Shortcut {
+        sequence: StandardKey.Open
+        enabled: window.home && !window.busy && !gamePicker.visible
+        onActivated: gamePicker.open()
+    }
+    Shortcut {
+        sequence: "Escape"
+        enabled: !window.home && !window.busy && player.phase !== PlayerModel.Interrupted
+        onActivated: window.paused ? player.resume() : player.pause()
+    }
+    Shortcut {
+        sequence: "F11"
+        enabled: !window.home
+        onActivated: window.toggleFullscreen()
+    }
+
+    header: Rectangle {
+        visible: window.home || !window.fullscreen || window.paused
+        implicitHeight: visible ? toolbar.implicitHeight + 2 * Theme.space : 0
+        color: Theme.header
+
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: Theme.divider
+        }
+
+        RowLayout {
+            id: toolbar
+            anchors.fill: parent
+            anchors.leftMargin: window.inset
+            anchors.rightMargin: window.inset
+            spacing: Theme.space
+
+            Image {
+                source: Theme.dark ? player.darkWordmark : player.lightWordmark
+                visible: status === Image.Ready
+                Layout.preferredWidth: 110
+                Layout.preferredHeight: 36
+                fillMode: Image.PreserveAspectFit
+            }
+            Label {
+                visible: !(Theme.dark ? player.darkWordmark : player.lightWordmark).toString()
+                text: "Pinch64"
+                color: Theme.text
+                font.family: Theme.titleFamily
+                font.pointSize: window.font.pointSize * 1.45
+                font.weight: Font.Bold
+            }
+            Label {
+                visible: !window.home && window.width >= 650
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.space
+                text: player.gameName
+                color: Theme.secondary
+                elide: Text.ElideMiddle
+            }
+            Item { Layout.fillWidth: true; visible: window.home || window.width < 650 }
+            PlayerButton {
+                visible: window.home
+                objectName: "themeButton"
+                text: Theme.dark ? qsTr("Light theme") : qsTr("Dark theme")
+                onClicked: Theme.dark = !Theme.dark
+            }
+            PlayerButton {
+                visible: !window.home && !window.paused
+                enabled: !window.busy
+                objectName: "pauseButton"
+                text: qsTr("Pause")
+                Accessible.description: qsTr("Pause gameplay. Keyboard shortcut Escape.")
+                onClicked: player.pause()
+            }
+            PlayerButton {
+                visible: !window.home && !window.paused
+                objectName: "fullscreenButton"
+                text: window.fullscreen ? qsTr("Exit fullscreen") : qsTr("Fullscreen")
+                Accessible.description: qsTr("Keyboard shortcut F11.")
+                onClicked: window.toggleFullscreen()
+            }
+        }
+    }
+
+    Flickable {
+        id: homeView
+        anchors.fill: parent
+        visible: window.home
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        contentWidth: width
+        contentHeight: homeContent.height
+        ScrollBar.vertical: ScrollBar {}
+
+        Item {
+            id: homeContent
+            width: homeView.width
+            height: Math.max(homeView.height, welcome.implicitHeight + 2 * window.inset)
+
+            Rectangle {
+                id: welcome
+                width: Math.min(parent.width - 2 * window.inset, mascot.visible ? 880 : 700)
+                height: implicitHeight
+                implicitHeight: welcomeContent.implicitHeight + 2 * welcomeContent.anchors.margins
+                anchors.centerIn: parent
+                radius: 2 * Theme.corner
+                color: Theme.surface
+                border.color: Theme.divider
+
+                RowLayout {
+                    id: welcomeContent
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: window.width < 620 ? 3 * Theme.space : 6 * Theme.space
+                    spacing: 4 * Theme.space
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2 * Theme.space
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Start with a game.")
+                            color: Theme.text
+                            font.family: Theme.titleFamily
+                            font.pointSize: window.font.pointSize * (window.width < 620 ? 2.15 : 2.85)
+                            font.weight: Font.ExtraBold
+                            font.letterSpacing: -0.7
+                            wrapMode: Text.WordWrap
+                            Accessible.role: Accessible.Heading
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: 470
+                            text: qsTr("Choose an N64 cartridge image. Pinch64 handles the setup.")
+                            color: Theme.secondary
+                            font.pointSize: window.font.pointSize * 1.08
+                            lineHeight: 1.18
+                            wrapMode: Text.WordWrap
+                        }
+                        PlayerButton {
+                            id: openButton
+                            objectName: "openGameButton"
+                            Layout.topMargin: Theme.space
+                            primary: true
+                            text: player.pending === PlayerModel.Opening ? qsTr("Opening game…") : qsTr("Open game")
+                            enabled: !window.busy
+                                onClicked: gamePicker.open()
+                        }
+                        Label {
+                            visible: !openError.visible
+                            Layout.fillWidth: true
+                            text: qsTr(".z64, .v64, or .n64 cartridge images")
+                            color: Theme.secondary
+                            wrapMode: Text.WordWrap
+                        }
+                        Label {
+                            id: openError
+                            objectName: "openError"
+                            Layout.fillWidth: true
+                            visible: !window.busy && player.problem.length > 0
+                            text: player.problem
+                            color: Theme.error
+                            wrapMode: Text.WordWrap
+                            onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+                        }
+                    }
+                    Image {
+                        id: mascot
+                        source: player.mascot
+                        visible: window.width >= 750 && status === Image.Ready
+                        Layout.preferredWidth: Math.min(210, window.width / 4)
+                        Layout.preferredHeight: 240
+                        fillMode: Image.PreserveAspectFit
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.gameBackdrop
+        visible: !window.home
+
+        GameView {
+            id: gameView
+            objectName: "gameView"
+            player: window.player
+            anchors.fill: parent
+            activeFocusOnTab: true
+            Accessible.name: qsTr("Gameplay")
+            Accessible.role: Accessible.Pane
+            TapHandler { onTapped: gameView.forceActiveFocus(Qt.MouseFocusReason) }
+        }
+
+        Label {
+            anchors.centerIn: parent
+            visible: player.fields === 0 && !window.paused
+            text: qsTr("Starting game…")
+            color: "#f7ecdf"
+            Accessible.role: Accessible.StaticText
+        }
+    }
+
+    footer: Label {
+        visible: !window.home && !window.paused && !window.fullscreen
+        topPadding: 5
+        bottomPadding: 5
+        leftPadding: window.inset
+        rightPadding: window.inset
+        text: player.saveBlocked ? qsTr("Game progress couldn’t be written. Pinch64 will retry.")
+            : player.audioUnavailable ? qsTr("Audio output is unavailable.")
+            : qsTr("Esc to pause · F11 for fullscreen")
+        color: player.saveBlocked ? Theme.error : Theme.secondary
+        wrapMode: Text.WordWrap
+        background: Rectangle { color: Theme.header }
+    }
+
+    Popup {
+        id: pauseDialog
+        objectName: "pauseOverlay"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(490, window.width - 4 * Theme.space)
+        height: Math.min(window.height - 4 * Theme.space, pauseContent.implicitHeight + 2 * padding)
+        padding: window.width < 560 ? 3 * Theme.space : 4 * Theme.space
+        modal: true
+        focus: true
+        closePolicy: Popup.NoAutoClose
+        Overlay.modal: Rectangle { color: "#9e100d15" }
+        background: Rectangle {
+            color: Theme.surface
+            border.color: Theme.controlLine
+            radius: 2 * Theme.corner
+        }
+
+        contentItem: ScrollView {
+            Accessible.role: Accessible.Dialog
+            Accessible.name: player.phase === PlayerModel.Interrupted ? qsTr("Game stopped") : qsTr("Game paused")
+            contentWidth: availableWidth
+            ColumnLayout {
+                id: pauseContent
+                width: parent.width
+                spacing: 2 * Theme.space
+
+                Label {
+                    Layout.fillWidth: true
+                    text: player.phase === PlayerModel.Interrupted ? qsTr("Game stopped") : qsTr("Game paused")
+                    color: Theme.text
+                    font.family: Theme.titleFamily
+                    font.pointSize: window.font.pointSize * 2
+                    font.weight: Font.Bold
+                    Accessible.role: Accessible.Heading
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: player.gameName
+                    color: Theme.secondary
+                    wrapMode: Text.Wrap
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: player.problem.length > 0
+                    text: player.problem
+                    color: Theme.error
+                    wrapMode: Text.WordWrap
+                    onTextChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 1
+                    color: Theme.divider
+                }
+                Label {
+                    visible: resumeButton.visible
+                    text: qsTr("Keyboard controls")
+                    color: Theme.text
+                    font.weight: Font.DemiBold
+                }
+                Label {
+                    visible: resumeButton.visible
+                    Layout.fillWidth: true
+                    text: qsTr("Arrows for the stick, X for A, C for B, Z for Z, and Enter for Start. Use A and S for the shoulder buttons.")
+                    color: Theme.secondary
+                    wrapMode: Text.WordWrap
+                }
+                PlayerButton {
+                    id: resumeButton
+                    objectName: "resumeButton"
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.space
+                    visible: player.phase === PlayerModel.Paused
+                    enabled: visible && !window.busy
+                    primary: true
+                    text: qsTr("Resume game")
+                    onClicked: player.resume()
+                }
+                PlayerButton {
+                    objectName: "pauseFullscreenButton"
+                    Layout.fillWidth: true
+                    enabled: !window.busy
+                    text: window.fullscreen ? qsTr("Exit fullscreen") : qsTr("Fullscreen")
+                    onClicked: window.toggleFullscreen()
+                }
+                PlayerButton {
+                    id: returnButton
+                    objectName: "returnButton"
+                    Layout.fillWidth: true
+                    enabled: !window.busy
+                    text: player.pending === PlayerModel.Returning ? qsTr("Returning…")
+                        : player.saveBlocked ? qsTr("Retry saving and return") : qsTr("Return to Play")
+                    onClicked: player.endSession()
+                }
+            }
+        }
+    }
+}

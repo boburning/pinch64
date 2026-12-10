@@ -226,8 +226,26 @@ impl CartridgeSession {
         hardware: LaunchHardware,
         accessory: Option<Accessory>,
     ) -> Result<Self, CartridgeLoadError> {
-        let cartridge =
-            CartridgeImage::from_bytes(image.clone()).map_err(CartridgeLoadError::Image)?;
+        let cartridge = CartridgeImage::from_bytes(image).map_err(CartridgeLoadError::Image)?;
+        Self::launch_image(cartridge, save, hardware, accessory)
+    }
+
+    /// Boot an already normalized image, for callers that resolve progress by
+    /// canonical image identity before starting the session.
+    pub fn boot_image(
+        cartridge: CartridgeImage,
+        save: Option<Box<[u8]>>,
+    ) -> Result<Self, CartridgeLoadError> {
+        Self::launch_image(cartridge, save, LaunchHardware::default(), None)
+    }
+
+    fn launch_image(
+        cartridge: CartridgeImage,
+        save: Option<Box<[u8]>>,
+        hardware: LaunchHardware,
+        accessory: Option<Accessory>,
+    ) -> Result<Self, CartridgeLoadError> {
+        let image = cartridge.bytes().to_vec();
         // The identity covers the normalized bytes, so byte-swapped dumps match.
         let cartridge_sha256 = cartridge.sha256();
         let machine = Self::start(cartridge, save, hardware, accessory)?;

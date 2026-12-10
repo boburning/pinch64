@@ -10,22 +10,11 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use support::{bmp_pixel, fill_list, pif_exchange, rom, store, vi_ntsc};
+use support::{bmp_pixel, count_sram, fill_list, pif_exchange, rom, store, vi_ntsc};
 
 const SRAM_BYTES: usize = 32 * 1024;
 /// RDRAM buffer for the SRAM word, after the guest code at 0x400.
 const BUFFER: u32 = 0xc00;
-
-fn pi_wait() -> [u32; 6] {
-    [
-        0x8d0c_0010, // poll PI_STATUS.DMA_BUSY
-        0x318c_0001,
-        0x1580_fffd,
-        0,
-        0x340c_0002,
-        0xad0c_0010, // clear the PI interrupt
-    ]
-}
 
 /// Guest parts after boot, in order.
 #[derive(Clone, Copy)]
@@ -73,7 +62,7 @@ fn image() -> Vec<u8> {
 fn build(parts: Parts) -> Vec<u8> {
     let mut code = Vec::new();
     if parts.count {
-        code.extend(count_sram());
+        code.extend(count_sram(BUFFER));
     }
     if parts.pak {
         code.extend(count_pak(parts.channel as u32));
@@ -113,30 +102,6 @@ fn build(parts: Parts) -> Vec<u8> {
         code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
     }
     rom(code)
-}
-
-fn count_sram() -> Vec<u32> {
-    let mut code = vec![
-        0x3c08_a460,          // lui t0, PI
-        0x3c09_0800,          // t1 = SRAM, PI address 0x0800_0000
-        0x340a_0000 | BUFFER, // t2 = RDRAM buffer
-        0x340b_0003,          // t3 = four bytes minus one
-        0xad0a_0000,          // PI_DRAM_ADDR
-        0xad09_0004,          // PI_CART_ADDR
-        0xad0b_000c,          // PI_WR_LEN copies SRAM to RDRAM
-    ];
-    code.extend(pi_wait());
-    code.extend([
-        0x3c0d_a000,          // t5 = uncached RDRAM
-        0x8dae_0000 | BUFFER, // lw t6, buffer
-        0x25ce_0001,          // addiu t6, t6, 1
-        0xadae_0000 | BUFFER, // sw t6, buffer
-        0xad0a_0000,          // PI_DRAM_ADDR
-        0xad09_0004,          // PI_CART_ADDR
-        0xad0b_0008,          // PI_RD_LEN copies RDRAM to SRAM
-    ]);
-    code.extend(pi_wait());
-    code
 }
 
 /// A PIF frame for `channel`: a skip byte for each channel before it,

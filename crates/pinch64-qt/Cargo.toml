@@ -1,0 +1,18 @@
+[package]
+name = "pinch64-qt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Rust session adapter for the Qt Quick standalone player"
+
+[features]
+# CMake selects this feature explicitly. Ordinary workspace checks and the
+# headless and libretro artifacts have no Qt build input.
+player = ["dep:pinch64-core", "dep:pinch64-desktop", "dep:pinch64-host", "dep:sdl3", "pinch64-host/rdp"]
+
+[dependencies]
+pinch64-core = { path = "../pinch64-core", optional = true }
+pinch64-desktop = { path = "../pinch64-desktop", optional = true }
+pinch64-host = { path = "../pinch64-host", optional = true }
+sdl3 = { version = "=0.23.0", optional = true }

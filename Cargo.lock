@@ -610,6 +610,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinch64-qt"
+version = "0.1.0"
+dependencies = [
+ "pinch64-core",
+ "pinch64-desktop",
+ "pinch64-host",
+ "sdl3",
+]
+
+[[package]]
 name = "pinch64-rdp"
 version = "0.1.0"
 dependencies = [
