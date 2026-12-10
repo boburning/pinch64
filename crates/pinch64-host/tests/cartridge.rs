@@ -1388,6 +1388,230 @@ mod rendered {
         assert_eq!(session.restore(&rendered), Ok(()));
     }
 
+    #[test]
+    fn restoring_a_renderer_replays_vi_gamma_dither() {
+        // All three channels hold the same midrange value, 15 in RGBA5551.
+        // Turn on VI gamma dither without the gamma curve (VI control bit 2,
+        // N64brew "Video Interface" revision 5791).
+        let mut guest = Guest::default().video().fill(0x7bdf_7bdf);
+        guest.code.push(0x3c08_a440); // t0 = VI
+        guest.code.extend(store(0x00, 0x3306));
+        let mut session = guest.idle().boot();
+        let renderer = Renderer::new().unwrap();
+        eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+        assert!(session.attach_renderer(renderer));
+
+        let field = |session: &mut CartridgeSession| {
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::Field
+            );
+        };
+        for _ in 0..3 {
+            field(&mut session);
+        }
+        let previous = session.frame().unwrap().clone();
+        let snapshot = session.snapshot().unwrap();
+        field(&mut session);
+
+        let expected = session.frame().unwrap().clone();
+        let digest = session.machine().state_digest();
+        assert_eq!((expected.width, expected.height), (640, 240));
+        let mut changed = false;
+        // Check the actual color and temporal variation well inside the
+        // active image. There is no guest framebuffer write between fields.
+        for y in 100..120 {
+            for x in 300..320 {
+                let before = previous.pixel(x, y);
+                let after = expected.pixel(x, y);
+                for channel in 0..3 {
+                    assert_eq!(before[channel] >> 3, 15);
+                    assert_eq!(after[channel] >> 3, 15);
+                    changed |= before[channel] != after[channel];
+                }
+            }
+        }
+        assert!(changed, "VI gamma dither varies across fields");
+
+        session.restore(&snapshot).unwrap();
+        field(&mut session);
+        assert_eq!(session.machine().state_digest(), digest);
+        let actual = session.frame().unwrap();
+        assert_eq!(
+            (actual.width, actual.height),
+            (expected.width, expected.height)
+        );
+        assert!(
+            actual.rgba == expected.rgba,
+            "restored VI gamma dither differs"
+        );
+    }
+
+    #[test]
+    fn a_render_halt_cannot_replace_a_valid_snapshot() {
+        let mut guest = Guest::default().video().fill_red();
+        guest.code.extend([
+            0x3c0a_000f, // t2 = 1,000,000: about 2.5 fields of delay
+            0x354a_4240,
+            0x254a_ffff, // loop: addiu t2, t2, -1
+            0x1540_fffe, // bne t2, zero, loop
+            0,
+            0x3c08_a400, // copy the next code into SP DMEM
+        ]);
+        for (index, word) in [
+            0x3c08_a470, // t0 = RI
+            0x2409_0001, // select an RI mode that disables the chip bus
+            0xad09_0000,
+            0x1000_ffff, // wait for the next VI field without accessing RDRAM
+            0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            guest.code.extend(store(0x200 + 4 * index as u32, word));
+        }
+        guest.code.extend([0x3508_0200, 0x0100_0008, 0]); // jump to DMEM
+        let mut session = guest.boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let checkpoint = session.snapshot().unwrap();
+
+        let mut result = CartridgeField::Field;
+        for _ in 0..6 {
+            result = session.run_field(ControllerState::default());
+            if result != CartridgeField::Field {
+                break;
+            }
+        }
+        assert_eq!(
+            result,
+            CartridgeField::Halted(Halt::Render(pinch64_host::RenderError::UnmappedRdram))
+        );
+        assert!(!session.machine().rdp_output_pending());
+        assert!(session.snapshot().is_none());
+
+        session.restore(&checkpoint).unwrap();
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        assert!(session.snapshot().is_some());
+    }
+
+    #[test]
+    fn restoring_a_renderer_replays_rdp_rgb_dither() {
+        const LIST: u32 = RDP_LIST + 0x60;
+        const WIDTH: u32 = 640;
+        const EDGE: u32 = 24;
+        const INSET: u32 = EDGE + 2;
+        const END: u32 = EDGE + 16;
+        const INNER: usize = (END - 2 - INSET) as usize;
+        // The first primitive fills the framebuffer. The second uses the
+        // same binding and scissor after the checkpoint. RGB dither is
+        // random (selector 2), alpha dither off (selector 3). The 1-cycle
+        // blender uses the fully covered primitive and writes full coverage.
+        // Command fields follow N64brew "Reality Display Processor/Commands"
+        // revision 5947.
+        let (lower, upper) = (EDGE * 4, END * 4);
+        let list = vec![
+            0x2f00_00b0, // SET_OTHER_MODES: 1-cycle, random RGB dither
+            0x0000_0208, // coverage zap and antialias enable
+            0x3cff_ffff, // SET_COMBINE: primitive color and alpha
+            0xfffd_f6fb,
+            0x3a00_0000, // SET_PRIM_COLOR: 100 in each RGB channel
+            0x6464_64ff,
+            0x3600_0000 | upper << 12 | upper, // FILL_RECTANGLE
+            lower << 12 | lower,
+            0x2900_0000, // SYNC_FULL
+            0,
+        ];
+        let mut guest = Guest::default().video().fill(0x0001_0001);
+        guest.code.extend([
+            0x3c0a_000f, // t2 = 1,000,000: about 2.5 fields of delay
+            0x354a_4240,
+            0x254a_ffff, // loop: addiu t2, t2, -1
+            0x1540_fffe, // bne t2, zero, loop
+            0,
+            0x3c08_a410, // t0 = DPC
+        ]);
+        guest.code.extend(store(0x00, LIST));
+        guest.code.extend(store(0x04, LIST + 4 * list.len() as u32));
+        guest.data.push((LIST, list));
+        let mut session = guest.idle().boot();
+        let renderer = Renderer::new().unwrap();
+        eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+        assert!(session.attach_renderer(renderer));
+
+        let field = |session: &mut CartridgeSession| {
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::Field
+            );
+        };
+        let pixel = |session: &CartridgeSession, x: u32, y: u32| {
+            let address = PhysicalAddress(FB + 2 * (y * WIDTH + x));
+            let bytes = session.machine().observe_bytes(address, 2).unwrap();
+            u16::from_be_bytes(bytes.try_into().unwrap())
+        };
+        field(&mut session);
+        assert_eq!(pixel(&session, INSET, INSET), 1, "before the second draw");
+        let snapshot = session.snapshot().unwrap();
+        let mut fields = 0;
+        while pixel(&session, INSET, INSET) == 1 {
+            field(&mut session);
+            fields += 1;
+            assert!(fields < 6, "the second draw ran");
+        }
+        assert_eq!(pixel(&session, EDGE - 2, INSET), 1, "outside the draw");
+
+        let observe = |session: &CartridgeSession| {
+            let mut pixels = Vec::with_capacity(INNER * INNER);
+            let mut hidden = Vec::with_capacity(INNER * INNER);
+            for y in INSET..END - 2 {
+                for x in INSET..END - 2 {
+                    pixels.push(pixel(session, x, y));
+                }
+                let mut row = [0; INNER];
+                assert!(
+                    session
+                        .machine()
+                        .read_hidden_rdram_for_rdp(FB + 2 * (y * WIDTH + INSET), &mut row)
+                );
+                hidden.extend(row);
+            }
+            (pixels, hidden)
+        };
+        let (expected, expected_hidden) = observe(&session);
+        let digest = session.machine().state_digest();
+        // A channel of 100 dithers to the adjacent 5-bit levels 12 and 13.
+        // No particular noise pattern is required for the first run.
+        let mut levels = [false; 2];
+        for &word in &expected {
+            for channel in [word >> 11, word >> 6 & 31, word >> 1 & 31] {
+                assert!((12..=13).contains(&channel), "color word {word:#06x}");
+                levels[(channel - 12) as usize] = true;
+            }
+            assert_eq!(word & 1, 1, "color coverage bit");
+        }
+        assert_eq!(levels, [true; 2], "RDP RGB dither uses both levels");
+        assert_eq!(expected_hidden, vec![0b11; INNER * INNER]);
+
+        session.restore(&snapshot).unwrap();
+        for _ in 0..fields {
+            field(&mut session);
+        }
+        let (actual, actual_hidden) = observe(&session);
+        assert_eq!(actual_hidden, expected_hidden);
+        assert!(
+            actual == expected,
+            "restored RDP RGB dither differs in RDRAM"
+        );
+        assert_eq!(session.machine().state_digest(), digest);
+    }
+
     /// A state taken between two submissions restores into another session
     /// with a fresh renderer, which then draws the second submission exactly
     /// as the uninterrupted session does. The second submission is only a

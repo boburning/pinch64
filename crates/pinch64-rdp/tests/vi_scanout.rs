@@ -157,6 +157,7 @@ fn steady_blank_type_outputs_no_image() {
     rdp.set_vi_register(ViRegister::Control, AA_REPLICATE)
         .unwrap();
     let _transition = rdp.scanout().unwrap();
+    let continuation = rdp.continuation().unwrap();
     let scanout = rdp.scanout().unwrap();
     // "Off" may surface as no image at all (upstream returns 0x0 here) or as a
     // black canvas; framebuffer content in either form is a failure.
@@ -176,6 +177,17 @@ fn steady_blank_type_outputs_no_image() {
             "black canvas"
         }
     );
+
+    let mut rebuilt = renderer();
+    write_pattern(&mut rebuilt, 240);
+    program_vi(&mut rebuilt, AA_REPLICATE);
+    rebuilt.set_continuation(continuation).unwrap();
+    let restored = rebuilt.scanout().unwrap();
+    assert_eq!(
+        (restored.width, restored.height),
+        (scanout.width, scanout.height)
+    );
+    assert!(restored.rgba == scanout.rgba, "steady blank after rebuild");
 }
 
 /// RDP output and VI scanout share RDRAM: a FILL rectangle drawn into the scanned

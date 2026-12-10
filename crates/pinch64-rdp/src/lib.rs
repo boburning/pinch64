@@ -241,6 +241,16 @@ impl Drop for Rdram {
     }
 }
 
+/// Scalar rendering state carried across an in-memory rebuild of this backend.
+/// RDRAM, hidden RDRAM, TMEM and rendering registers are restored separately.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Continuation {
+    primitive_index: u32,
+    vi_frame_count: u32,
+    vi_previous_frame_blank: u32,
+}
+
 /// A paraLLEl-RDP renderer over its own RDRAM.
 pub struct Rdp {
     raw: NonNull<ffi::Rdp>,
@@ -398,6 +408,22 @@ impl Rdp {
         })?;
         // Upstream keeps TMEM, like RDRAM, as little-endian 32-bit words.
         Ok((0..TMEM_BYTES).map(|b| words[host_index(b)]).collect())
+    }
+
+    /// Read continuation after the current commands have been published.
+    pub fn continuation(&self) -> Result<Continuation, RdpError> {
+        let mut state = Continuation::default();
+        // SAFETY: `raw` is an unshared opaque processor with no active mapping.
+        // The shim drains its ring and locks access to the renderer's counters.
+        check(unsafe { ffi::p64_rdp_read_continuation(self.raw.as_ptr(), &mut state) })?;
+        Ok(state)
+    }
+
+    /// Restore continuation after rebuilding memory and register state and
+    /// before accepting new drawing commands or scanning out another field.
+    pub fn set_continuation(&mut self, state: Continuation) -> Result<(), RdpError> {
+        // SAFETY: `raw` is live and `state` matches the C representation.
+        check(unsafe { ffi::p64_rdp_set_continuation(self.raw.as_ptr(), &state) })
     }
 
     /// Sets the frame-global value of a VI register used by the next scanout.

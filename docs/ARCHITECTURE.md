@@ -2911,11 +2911,15 @@ machine's values holds no wider values; the session still resends any it
 finds. The shim writes only the unscaled hidden buffer. Enabling upscaling
 would also require refreshing the upscaled buffer.
 
-A session with a renderer offers snapshots, except while a submission awaits
-the renderer, which only a render error leaves. A snapshot restores only into
-a session with the same renderer choice (`RestoreError::OtherRenderer`). On
-restore the session replaces the renderer's RDP state with a fresh instance
-and forgets its frame. A fresh renderer holds zero TMEM. Other TMEM is
+A rendered session can snapshot once it has published RDP output and
+captured continuation from a healthy renderer. Restore requires the same
+renderer choice (`RestoreError::OtherRenderer`). The in-memory session
+snapshot carries the RDP primitive index and VI frame index
+that seed the pinned renderer's noise shaders, plus the VI previous blank flag.
+Restore rebuilds the renderer and applies these scalars after replaying TMEM
+and registers. The fresh renderer displays its next frame at the next field.
+The current scanout options need no previous Vulkan image for continuation.
+A fresh renderer holds zero TMEM. Other TMEM is
 written into the renderer's own RDRAM and loaded with one 16-bit Load Block
 of 2048 texels and `dxt` 0 into tile 0, which copies RDRAM to TMEM
 unchanged. Then the recorded state commands replay in order and overwrite

@@ -10,10 +10,12 @@
 //! recorded inputs (see `docs/DEPENDENCIES.md`). Upstream includes the bank as
 //! `"shaders/slangmosh.hpp"` relative to each source file, so the export's
 //! `parallel-rdp/` sources are staged in `OUT_DIR` beside the regenerated bank.
+//! The continuation patch applies only to the staged headers.
 
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 const UPSTREAM: &str = "../../third_party/parallel-rdp-standalone";
@@ -37,12 +39,38 @@ fn main() {
     println!("cargo:rerun-if-changed=generated/slangmosh.hpp");
     println!("cargo:rerun-if-changed=native/shim.cpp");
     println!("cargo:rerun-if-changed=native/shim.h");
+    println!("cargo:rerun-if-changed=native/continuation.patch");
 
     let staged = stage_renderer(
         &upstream.join("parallel-rdp"),
         &manifest.join("generated/slangmosh.hpp"),
         &PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets this")).join("parallel-rdp"),
     );
+    // The submodule can be checked out as CRLF on Windows independently of
+    // Pinch64's attributes. Match the patch against staged LF headers.
+    for header in ["rdp_device.hpp", "rdp_renderer.hpp", "video_interface.hpp"] {
+        let path = staged.join(header);
+        let source = fs::read_to_string(&path).expect("read staged renderer header");
+        if source.contains("\r\n") {
+            fs::write(path, source.replace("\r\n", "\n"))
+                .expect("normalize staged renderer header");
+        }
+    }
+    let status = Command::new("git")
+        .current_dir(&staged)
+        // OUT_DIR may itself be under the Pinch64 working tree. Apply to the
+        // staged export without Git discovering or consulting that index.
+        .env(
+            "GIT_CEILING_DIRECTORIES",
+            staged.parent().expect("staging parent"),
+        )
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .args(["apply", "--no-index", "--whitespace=error-all"])
+        .arg(manifest.join("native/continuation.patch"))
+        .status()
+        .expect("Git is needed to apply the pinned paraLLEl-RDP continuation patch");
+    assert!(status.success(), "paraLLEl-RDP continuation patch failed");
     let restage = |paths: Vec<PathBuf>| -> Vec<PathBuf> {
         paths
             .into_iter()
@@ -83,7 +111,7 @@ fn main() {
         .file("native/shim.cpp")
         .includes(&includes)
         .include("native")
-        // Upstream code is compiled as exported; its warnings are not Pinch64 diagnostics.
+        // Upstream warnings are not Pinch64 diagnostics.
         .warnings(false);
     if target_os == "windows" {
         c.define("VK_USE_PLATFORM_WIN32_KHR", None);

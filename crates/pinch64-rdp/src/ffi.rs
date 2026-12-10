@@ -78,6 +78,9 @@ unsafe extern "C" {
         size: usize,
     ) -> i32;
     pub(crate) fn p64_rdp_read_tmem(rdp: *mut Rdp, out: *mut u8, size: usize) -> i32;
+    pub(crate) fn p64_rdp_read_continuation(rdp: *mut Rdp, out: *mut crate::Continuation) -> i32;
+    pub(crate) fn p64_rdp_set_continuation(rdp: *mut Rdp, state: *const crate::Continuation)
+    -> i32;
     pub(crate) fn p64_rdp_set_vi_register(rdp: *mut Rdp, reg: u32, value: u32) -> i32;
     pub(crate) fn p64_rdp_scanout(
         rdp: *mut Rdp,
