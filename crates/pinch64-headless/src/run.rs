@@ -186,18 +186,26 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
     for index in 0..options.fields {
-        let field = u64::from(index);
-        let (input, others) = script.as_ref().map_or_else(
-            || (ControllerState::default(), [None; 3]),
-            |script| (script.state_at(field), script.ports_at(field)),
-        );
+        let run_reference = |session: &mut CartridgeSession| match &script {
+            Some(script) => {
+                let field = u64::from(index);
+                session.run_field_with_controllers(script.state_at(field), script.ports_at(field))
+            }
+            None => session.run_field(ControllerState::default()),
+        };
         #[cfg(feature = "native-cpu")]
-        let outcome = match &mut native {
-            Some(cpu) => session.run_native_field_with_controllers(input, others, cpu),
-            None => session.run_field_with_controllers(input, others),
+        let outcome = if let Some(cpu) = &mut native {
+            let field = u64::from(index);
+            let (input, others) = script.as_ref().map_or_else(
+                || (ControllerState::default(), [None; 3]),
+                |script| (script.state_at(field), script.ports_at(field)),
+            );
+            session.run_native_field_with_controllers(input, others, cpu)
+        } else {
+            run_reference(&mut session)
         };
         #[cfg(not(feature = "native-cpu"))]
-        let outcome = session.run_field_with_controllers(input, others);
+        let outcome = run_reference(&mut session);
         // Drain the capture every request so it never fills and drops frames.
         let batches = session.take_audio();
         let audio = batches.last().map(|last| {

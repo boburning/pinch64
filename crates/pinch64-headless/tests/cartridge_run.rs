@@ -1009,17 +1009,15 @@ fn an_input_script_drives_controllers_per_field() {
     );
     let input = scratch.file("poll.script", script.as_bytes());
     let range = format!("{REPLY:#x}:28");
-    let (output, json) = run_json(
-        &rom,
-        &[
-            "--fields",
-            "3",
-            "--memory",
-            &range,
-            "--input",
-            input.to_str().unwrap(),
-        ],
-    );
+    let args = [
+        "--fields",
+        "3",
+        "--memory",
+        &range,
+        "--input",
+        input.to_str().unwrap(),
+    ];
+    let (output, json) = run_json(&rom, &args);
     assert!(output.status.success(), "{json}");
     // The reply bytes the last poll leaves: the TX/RX header and command, then
     // buttons and the signed stick bytes; an empty port sets RX bit 7 (No
@@ -1035,6 +1033,21 @@ fn an_input_script_drives_controllers_per_field() {
         sha256_hex(&expected).as_str(),
         "{json}"
     );
+
+    #[cfg(feature = "native-cpu")]
+    {
+        let (output, mut native) =
+            run_json(&rom, &[args.as_slice(), &["--engine", "native"]].concat());
+        assert!(output.status.success(), "{native}");
+        assert!(
+            native
+                .as_object_mut()
+                .unwrap()
+                .remove("execution")
+                .is_some()
+        );
+        assert_eq!(native, json);
+    }
 
     // Earlier requests see the state held during their own field: Start on
     // port 1 with port 3 connected in field 1, and port 3 still empty in field 0.
