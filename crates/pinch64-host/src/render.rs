@@ -472,8 +472,8 @@ fn hidden_range(range: &Range<usize>) -> Range<usize> {
 /// paraLLEl-RDP writes RDRAM only when it ends a render pass. It writes back
 /// the bound color image and the depth image from their start addresses
 /// (rounded down to a whole pixel: `push.addr_index = fb.addr >> 1` and so on),
-/// `width` pixels per line for a deduced number of lines that never passes the
-/// scissor's lower bound (`Renderer::update_deduced_height`,
+/// `width` pixels per line for a deduced number of lines clipped by the
+/// primitive and the scissor's lower bound (`Renderer::update_deduced_height`,
 /// `get_byte_size_for_bound_color_framebuffer` and
 /// `get_byte_size_for_bound_depth_framebuffer` in `rdp_renderer.cpp`), with
 /// addresses wrapping at the RDRAM size. Hidden RDRAM is written for the same
@@ -508,12 +508,23 @@ impl WriteTargets {
             // Triangles, texture rectangles and fill rectangles.
             0x08..=0x0f | 0x24 | 0x25 | 0x36 => {
                 if let Some((address, width, bytes_per_pixel)) = self.color {
-                    // One more line than the scissor's last partial line.
-                    let lines = (self.scissor_yhi >> 2) + 1;
-                    let pixels = width * lines;
-                    self.pending
-                        .push(address..address + pixels * bytes_per_pixel);
-                    self.pending.push(self.depth..self.depth + pixels * 2);
+                    let lines = if matches!(opcode, 0x08..=0x0f) {
+                        // Triangle YL is a signed 14-bit exclusive bound in
+                        // quarter scanlines. The backend clips YL to the
+                        // scissor before allocating the framebuffer height.
+                        let yl = ((words[0] << 18) as i32) >> 18;
+                        (yl.max(0) as usize).min(self.scissor_yhi).div_ceil(4)
+                    } else {
+                        // Keep the scissor bound for COPY and FILL rectangles,
+                        // whose lower edge can include its final scanline.
+                        (self.scissor_yhi >> 2) + 1
+                    };
+                    if lines != 0 {
+                        let pixels = width * lines;
+                        self.pending
+                            .push(address..address + pixels * bytes_per_pixel);
+                        self.pending.push(self.depth..self.depth + pixels * 2);
+                    }
                 }
             }
             _ => {}
@@ -642,6 +653,19 @@ mod tests {
     }
 
     #[test]
+    fn triangle_targets_stop_at_the_clipped_signed_lower_edge() {
+        let scissor = [0x2d00_0000, 17]; // through the first quarter of row 4
+        let triangle = [0x0800_006b, 0]; // lower edge at 26.75
+        let bytes = 5 * 320 * 2;
+        assert_eq!(
+            targets(&[&COLOR_16, &scissor, &DEPTH, &triangle]),
+            [0x10_0000..0x10_0000 + bytes, 0x20_0000..0x20_0000 + bytes]
+        );
+        let above_screen = [0x0800_3ffc, 0]; // signed lower edge at -1.0
+        assert!(targets(&[&COLOR_16, &SCISSOR_240, &DEPTH, &above_screen]).is_empty());
+    }
+
+    #[test]
     fn color_sizes_set_the_bytes_per_pixel() {
         for (size, bytes) in [(0, 1), (1, 1), (2, 2), (3, 4)] {
             let color = [0x3f00_0000 | size << 19 | 99, 0x0030_0000];
@@ -683,7 +707,7 @@ mod tests {
             .chain([0x24, 0x25, 0x36])
             .flat_map(|opcode| [opcode, opcode | 0xc0])
         {
-            let draw = [opcode << 24, 0];
+            let draw = [(opcode << 24) | 4, 0];
             let mut commands = setup.to_vec();
             commands.push(&draw);
             assert_eq!(targets(&commands).len(), 2, "opcode {opcode:#x}");
