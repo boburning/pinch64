@@ -18,7 +18,7 @@ pinch64-host = { path = "../pinch64-host" }
 # Ubuntu 24.04 ships no SDL3 package, and a static build needs no runtime SDL.
 # The --control protocol's JSON requests and replies; the workspace already
 # uses both through pinch64-headless.
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sdl3 = { version = "=0.23.0", features = ["build-from-source-static"] }
 # Only for feature selection: build SDL without the subsystems this adapter does
