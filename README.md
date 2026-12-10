@@ -3,6 +3,11 @@
 A Rust N64 emulator being built around dependable defaults, deterministic guest
 execution, and one shared core for desktop, Android, libretro, and headless tools.
 
+The long-term goal is shared Pinch64-owned emulation, program analysis,
+recompilation and native execution technology. Knowledge recovered from games
+should improve the common compiler and diagnostics; native experiments should
+contribute reusable behavior and evidence back to the machine.
+
 The headless executable runs public diagnostic cases and bounded authenticated
 cartridge boot. It can also report memory and scanout digests from cartridge
 fields with the required renderer enabled. Desktop and libretro support covered
@@ -59,15 +64,18 @@ creating new milestone or PC-release requirements.
   services, and a narrow native presentation boundary. Retain useful SDL3 services
   and the existing desktop/Android diagnostics; qualify shared QML for Android.
 - Optional compiled-code reuse and known-code preparation after native execution
-  qualifies. Broader AOT and native exports remain later experiments.
+  qualifies, using the same semantics and code-lifetime owner as demand JIT.
+- Scoped decompilation-assisted analysis and native specialization, plus an
+  early authored native-service experiment. Later native-game delivery must
+  demonstrate shared implementation across games and qualify its runtime contract.
 - Automatic performance and quality control using qualified host-side controls.
   It preserves guest timing and correctness, respects manual choices, and uses
   startup-only settings where live transitions are not qualified.
 
 These are approved directions, partly implemented. The machine, reference CPU/RSP
 behavior, executable CPU IR, paraLLEl-RDP, and the thin diagnostic adapters exist
-in early form. Native backends, code reuse, the Qt product frontend, and automatic
-quality control are not implemented yet.
+in early form. A production native backend, code reuse, native services, the Qt
+product frontend, and automatic quality control remain unqualified planned work.
 See the [architecture](docs/ARCHITECTURE.md), [decision register](docs/DECISIONS.md),
 [frontend delivery plan](docs/FRONTEND.md), and
 [full implementation plan](docs/IMPLEMENTATION_PLAN.md) for their boundaries.
@@ -91,7 +99,7 @@ own assignment, dependencies, evidence, and current status.
 | M3 | Qualified accelerated execution and rendering |
 | M4 | Complete desktop/libretro workflows, followed by Android |
 | M5 | Compatibility evidence, performance qualification, and packages |
-| M6 | Optional player tools, standalone netplay and hardware expansion |
+| M6 | Optional execution/native research, player tools, standalone netplay and hardware expansion |
 
 M3 includes two optional cache/preparation evaluations. Optional rewind/runahead
 and M6 work do not block beta. Four-port local play belongs to the beta path. [Multiplayer delivery](docs/MULTIPLAYER.md) also defines when frontend-owned online play can qualify. Full Android product qualification applies to
@@ -99,6 +107,12 @@ the Android release. Current milestones advance on their relevant PC-qualified
 behavior; unverified hosts do not block that path. The [milestone exit criteria](docs/IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
 define the evidence required. The [product roadmap](docs/PRODUCT_ROADMAP.md)
 links the measured outcomes and phased expansion.
+
+The [unified execution sequence](docs/IMPLEMENTATION_PLAN.md#unified-execution-delivery)
+allows analysis and bounded native-service research to begin on usable slices.
+M6 is an acceptance phase, not a requirement to wait for every M5 issue or the
+first release. Optional cache, analysis and native-runtime experiments add no
+beta gate.
 
 ### Current focus
 

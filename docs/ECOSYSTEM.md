@@ -1,11 +1,20 @@
 # Using N64 ecosystem research
 
 December 2026 strategy and research record. [D21](DECISIONS.md#d21-delivery-boundaries)
-owns execution, [testing](TESTING.md#decompilation-assisted-diagnostics) owns
+owns common-machine delivery; [D29](DECISIONS.md#d29-delivery-boundaries) and
+[D30](DECISIONS.md#d30-delivery-boundaries) extend shared execution and native
+research. [Testing](TESTING.md#decompilation-assisted-diagnostics) owns
 qualification, and [dependency policy](DEPENDENCIES.md#research-data-and-generated-artifacts)
 owns provenance. The [implementation plan](IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
 and GitHub own delivery. The demonstrations below are scoped to their cited
 inputs. Pinch64 performance and compatibility hypotheses remain open until measured.
+
+The implementation goal is homegrown N64 execution technology whose emulation,
+analysis, dynamic/static compilation and qualified native services improve one
+another. Ecosystem projects supply research, comparisons and eligible inputs.
+Pinch64 owns the shared semantics, code lifetime and service integration, using
+the selected general-purpose compiler and rendering dependencies. Native exports
+should grow from these components and their evidence.
 
 The [peripheral audit](PERIPHERALS.md#sources-and-reuse) extends this research
 to hardware and adapter interfaces. It records pinned software comparators,
@@ -21,19 +30,24 @@ comparisons, see [product and interoperability research](PRODUCT_RESEARCH.md).
 | --- | --- | --- |
 | Guest execution | Reference CPU and arbitrary RSP instruction execution within modeled coverage. Executable CPU IR expands as directed cases qualify the operations. D18 selected paraLLEl-RSP as an external comparator after testing a bounded adaptation and finding a delay-slot divergence. | Use decompilation and hardware probes to localize general behavior gaps. Continue the existing [CPU/RSP work](https://github.com/boburning/pinch64/issues/32). |
 | Native CPU | [M3-02's disposable Cranelift probes](https://github.com/boburning/pinch64/issues/2) entered generated code during boot. The four-instruction guarded probe matched continuation and fingerprints; timing overlapped and the current dependency policy rejected exact license expressions in the experimental graph. Main had no production Cranelift backend at the [reviewed baseline](https://github.com/boburning/pinch64/tree/1c4d55eb6ac49b97c9154925a186d4e1addcd7e3). | Qualify block execution, event exits and visibility first. Attribute costs to dispatch, helpers, memory and compilation before spending effort on earlier discovery. |
-| Identity and preparation | Canonical SHA-256 already covers every normalized byte for the three recognized cartridge byte orders. M4-01 owns automatic hardware selection. D21 already stages code lifetime, persistent reuse, known-code preparation, broader discovery and separate native exports. | Keep those owners. Add a comparison with locally observed code and define what outside hints may influence. |
+| Identity and preparation | Canonical SHA-256 already covers every normalized byte for the three recognized cartridge byte orders. M4-01 owns automatic hardware selection. D21 stages code lifetime, persistent reuse and known-code preparation; D29/D30 extend the planned analysis/native direction. | Keep those owners. Compare with locally observed code, define outside-hint authority, and qualify native behavior separately from recognition. |
 | Diagnostics and rendering | Bounded case traces, headless cartridge field reports, and desktop input replay already exist. Renderer-backed cartridge restore has outstanding state work. Pinned paraLLEl-RDP and existing shaders are the selected rendering path. Desktop, Android and libretro have different ownership and qualification envelopes. | Exercise existing traces and independent fixtures. Retain the existing renderer, pacing, state and host owners. |
 | Compatibility | [Private retail smoke evidence](https://github.com/boburning/pinch64/issues/39) reaches common hardware boundaries, with limited execution and no playability claim. [Joybus](https://github.com/boburning/pinch64/issues/343) provides an example of matching an SDK-shaped probe to general PIF/accessory behavior. | Compare matched and unresearched content by mechanism. Carry confirmed cases into M5 without publishing private inputs. |
 
-The strongest opportunity is shorter hardware investigations. A symbol or overlay
-map can identify the wait loop, register exchange, or DMA consumer at a divergence.
-Preparation may also reduce first-run compilation misses if local history is
-unavailable or incomplete, especially when an exact overlay map reveals code.
-Conventional JIT improvements and local history may already deliver most of that
-benefit. Faster launches, broader compatibility and competitive differentiation
-from outside metadata remain hypotheses. A stronger result would make a cold,
-unknown ROM faster or easier to diagnose while keeping one machine and one open
-and play workflow.
+A useful first result is a shorter hardware investigation. A symbol or overlay
+map can identify the wait loop, register exchange or DMA consumer at a divergence.
+Execution observations can then establish loaded code and candidate entries for
+the common compiler. Exact maps may fill gaps in local preparation; qualified
+native work can expose a shared machine correction or compiler optimization.
+Each result should enter the existing implementation or regression owner where
+it can benefit another workload.
+
+Conventional JIT improvements and local history may already deliver most of the
+preparation benefit. Faster launches, broader compatibility and native speedups
+remain hypotheses until measured. Preserve useful diagnostic knowledge even
+when a proposed optimization is declined. Unknown content retains ordinary
+execution within the machine's coverage, without research files or a per-game
+build workflow.
 
 ## Where research enters the machine
 
@@ -51,7 +65,8 @@ which instructions and addresses are executable at each dispatch.
 | Locally verified revision, bytes, mappings and load events | Facts about the specified image and observed code generation | Bind diagnostics or candidate entries to that context. An exact image validates identity only. |
 | External labels, inferred extent, code/data and control-flow guesses | Hypotheses, scoped to the source or signature | Annotate or prioritize investigation. Preserve ambiguities and unknown targets. |
 | Verified candidate locations, ranges and observed edges | Possible work for the ordinary decoder and compiler | Prepare under the same lifetime, guards, event limits, and exit rules as demand execution. Edges may bias layout or prediction. |
-| Proposed HLE substitutions, patches and rendering tags | A request to change execution or presentation, with its own qualification boundary | Review separately from identification and preparation. |
+| Independently qualified native equivalent | Behavioral evidence for declared code, state and observation conditions | A scoped substitution under D30 and the ordinary continuation contract, or an explicitly separate runtime contract. |
+| Proposed substitutions, patches and rendering tags | A candidate change with its own qualification boundary | Identify and validate it separately from recognition and preparation; game modifications require explicit intent. |
 
 Start with ELF symbols and section information where available. Use `readelf`,
 `nm` or `addr2line` on an explicitly selected local build. N64Recomp symbol TOML
@@ -87,11 +102,20 @@ a private versioned result only when a consumer actually needs a persisted resul
 A database, service, plugin system or new package manager has no demonstrated
 role. Unsupported optional data leaves ordinary play available offline.
 
+Project the demonstrated fields into a small internal representation only when
+a consumer needs them. Begin with sections, loaded mappings, observed entries,
+candidate ranges and relevant relocations; add richer types or engine context
+for an identified use. Selective local counters may supply useful observations
+at measured cost. Expensive inference and detailed tracing remain explicit
+analysis work. Runtime collection does not imply automatic export.
+
 ## Execution and cross-game reuse
 
 Use the reference path, semantic IR and qualified native lowering under one
-machine contract. Measure block formation, dispatch, guarded direct linking,
-indirect target prediction, register use, helper memory traffic and event exits
+machine contract. Demand execution, local preparation and static discovery
+feed the same qualified compiler and code owner. Measure block formation,
+dispatch, guarded direct linking, indirect target prediction, register use,
+helper memory traffic and event exits
 with ordinary JIT first. Pinch64 can move work earlier after qualifying code
 lifetime. Scheduling, register allocation and instruction selection should use
 the selected compiler unless a measured limitation warrants another experiment.
@@ -110,11 +134,17 @@ the selected compiler unless a measured limitation warrants another experiment.
    Prefer an exact-revision candidate that resolves an unobserved useful target
    or an overlay. Compare the increment against local preparation under the
    same budgets. Revalidate before publish and at execution according to M3-03.
-5. M6 can compare broader discovery or profile-guided regions. Use local block
+5. M6-01 can compare broader discovery or profile-guided regions. Use local block
    and edge counts to prioritize work, keeping valid alternate exits and full
    state reconstruction. Ask separately whether static reach, optimization or
    scheduling earned the benefit. Ahead-of-time emission alone predicts no
    steady-state speedup.
+
+This production sequence consumes the persistent-cache experiment's disposition,
+including a decision to keep preparation in memory. Diagnostic analysis can
+start earlier, as can the bounded native-service experiment once its actual
+callback and service contracts exist. Cache adoption and whole-milestone closure
+are unnecessary for those research results.
 
 Background work reads immutable data and never mutates the guest. Bound CPU,
 RAM, storage and contention. Keep native code under the owning host lifecycle,
@@ -138,10 +168,44 @@ region, SDK revision and hack differences cause misses and ambiguities. Measure
 precision with positive examples, near matches from different builds and a held-out
 title. Prefer the correct unknown result over accepting ambiguous matches. A
 useful cross-game result means less diagnostic work or better preparation in a
-title whose exact map was unavailable. A match never proves that native HLE
+title whose exact map was unavailable. A match never proves that a native equivalent
 preserves timing, overflow/FPU flags, memory faults and aliasing, MMIO/DMA,
-interrupts, synchronization, or calls into modified code. Behavior replacement
-would need a separate decision and independently qualified state/exit contract.
+interrupts, synchronization, or calls into modified code. D30 stages behavioral
+substitution as a separate experiment with independently qualified applicability,
+effects and continuation, under the [native contract](ARCHITECTURE.md#native-specialization-and-services).
+
+### Native specialization and service research
+
+M6-02/E17 compares a bounded homegrown native routine with the best ordinary
+compiled implementation, including recognition, guards, state transfer and
+maintenance cost. Establish mechanics on authored code, then value on a relevant
+workload. Use the same implementation in independently linked programs and reject
+deliberately similar incompatible code. A failed replacement experiment can still
+yield a useful recognition rule or ordinary compiler transformation.
+
+Its separate E18 feasibility slice uses a timer, message queue, yield/resume and
+compiled callback, with a supported dynamic-code or indirect-call boundary. An
+authored guest implementation and independently specified observations provide
+the baseline. It starts when the consumed execution contracts are available,
+without waiting for retail compatibility, all caches or beta delivery. Measure
+removed emulation work, host costs, deterministic behavior, lifecycle burden and
+actual reuse in a second independently built fixture.
+
+First try explicit Pinch64-owned state with ordinary machine ownership. Every
+exposed stop, yield, event and restore boundary must materialize ordinary guest
+continuation, including when native substitutions and artifacts are disabled.
+Explicit Rust service state can still need a separate runtime contract if the
+reference/IR paths cannot resume it. Record that boundary and the affected
+progress and feature claims. A negative result can close the feasibility question
+without satisfying an unmet product requirement.
+
+A positive result supports a selected-game slice using Pinch64's compiler and
+services, followed by a different engine or service pattern at the same shared
+implementation revision. Record common code, per-game data, adapters and required
+changes. Bring a native-side discovery back into the shared machine, compiler,
+analysis or regression cases, and demonstrate an emulator observation improving
+native preparation or diagnosis. This bidirectional transfer is the expansion
+criterion; counting separately maintained runtime forks is insufficient.
 
 ## Enhancements and user workflows
 
@@ -153,15 +217,19 @@ priority than interpolation. Assess guest-produced frames, VI fields and display
 frames independently. Measure added latency and unequal cadence before adopting
 higher-refresh presentation.
 
-M6 may consider presentation-only texture replacement, more precise transforms,
+M6-20 stages presentation-only texture replacement, more precise transforms,
 interpolation and widescreen after qualifying renderer feedback, native readback,
 depth, history and transitions. The RDP command stream often lacks object and
 camera identity. Title and microcode-specific interpolation tags and matrix
-origins cannot be inferred from every draw. Rendering that writes guest-visible
+origins cannot be inferred from every draw. A shared program-information consumer
+can supply verified object/matrix/camera relationships with explicit loaded-code
+and scene validity. Rendering that writes guest-visible
 results must pass the normal guest contract. Preserve known reproducibility
 boundaries in exports, and reset or reconstruct disposable visual history on
-restore. Deliberate guest mods, camera or gameplay patches, model hooks and
-accessibility changes inside the game require exact revision and explicit intent;
+scene/overlay changes, camera cuts and restore. Presentation interpolation and
+changed simulation rates require different evidence. Widescreen that changes
+camera/culling behavior belongs to M6-25. Deliberate guest mods, gameplay patches,
+model hooks and accessibility changes inside the game require exact revision and explicit intent;
 qualify replay/snapshot identity and future netplay peers with the same changes.
 Keep compatibility/achievement integrity requirements explicit before enabling any
 such mode with RetroAchievements. Presentation-only claims need evidence that
@@ -187,6 +255,21 @@ baseline before adopting a reusable importer. Record what the map adds, where
 it misleads, and its acquisition and validation cost. The
 [diagnostic method](TESTING.md#decompilation-assisted-diagnostics) distinguishes
 an illustrative trace from an independently supported diagnosis benefit.
+
+For transfer claims, freeze the implementation before testing a relevant held-out
+workload. Use a related program to test family reuse and an unrelated program
+where broader applicability is claimed. Include changed instructions, wrong
+revisions and near matches that must be rejected. A small question-specific
+cohort is sufficient. Record what transferred unchanged, new annotations or
+adapters, shared-code changes, exceptions, investigation effort and negative
+results in the existing issue/result record.
+
+Carry accepted cases through a relevant content revision and compiler or timing
+upgrade. Retire invalid assumptions/artifacts, rerun the affected existing cases
+and record maintenance effort, retained duplicate code and regressions. A common
+hardware fix, faster diagnosis, useful preparation and a native optimization are
+different benefits; state which the held-out workload actually received. Use
+that evidence when deciding whether another game or service should be added.
 
 For each experiment compare the same workload, exact image and host settings.
 Run timing separately from intrusive tracing. For performance, alternate or
@@ -268,8 +351,9 @@ only what the fallback delivered.
   with MIPS delay-slot handling, pattern-based jump tables, host calls and
   configured overlays. November 2026 merged work handles another PIC jump-table
   pattern, with matching runtime changes. Use the symbol/section conventions and
-  study the recognizer. Keep configured patches, stubs, known indirect targets
-  and generated whole-function calls out of Pinch64's execution contract.
+  study the recognizer. Treat configured patches, stubs, known indirect targets
+  and generated whole-function calls as assumptions requiring their own evidence
+  against Pinch64's observation, code-lifetime and continuation contracts.
   [Generator and configuration](https://github.com/N64Recomp/N64Recomp/tree/598ce2080004a5672d604dceadbda436045307b7/src) · [Compiler change](https://github.com/N64Recomp/N64Recomp/pull/187) · [Runtime change](https://github.com/N64Recomp/N64ModernRuntime/pull/150)
 - **N64ModernRuntime** supplies host libultra services, including guest thread
   entrypoints run through `std::thread`. Its mod system can generate native
@@ -277,8 +361,10 @@ only what the fallback delivered.
   normalizes and hashes the ROM under its own padding policy, and ignores
   SP yield requests. Study ROM validation, overlays, mod interfaces and service
   intent. Keep its runtime, host stacks and thread scheduler outside the
-  canonical machine. A separate native export would need its own feature,
-  platform, performance, distribution and state evidence.
+  canonical machine. D30 uses these lessons to test a homegrown service layer.
+  A separate native export needs its own feature, platform, performance,
+  distribution and state evidence; explicit Rust service state does not remove
+  that requirement when ordinary guest continuation is unavailable.
   [Threads](https://github.com/N64Recomp/N64ModernRuntime/blob/e4342ae030a9d94aa97a81aafd3368ed7daa74df/ultramodern/src/threads.cpp#L234-L267) · [SP yield](https://github.com/N64Recomp/N64ModernRuntime/blob/e4342ae030a9d94aa97a81aafd3368ed7daa74df/librecomp/src/sp.cpp#L39-L45) · [Mod hooks](https://github.com/N64Recomp/N64ModernRuntime/blob/e4342ae030a9d94aa97a81aafd3368ed7daa74df/librecomp/src/mods.cpp#L481-L522) · [Image validation](https://github.com/N64Recomp/N64ModernRuntime/blob/e4342ae030a9d94aa97a81aafd3368ed7daa74df/librecomp/src/recomp.cpp#L360-L410)
 - **RSPRecomp**, inside N64Recomp, can generate configured IMEM overlay
   permutations and resume the selected path. Its scalar/vector work and manual
