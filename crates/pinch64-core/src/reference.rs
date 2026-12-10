@@ -2407,7 +2407,6 @@ impl Machine {
         if self.mi_repeat_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
-        let layout = self.rdram_map();
         let line_start = PhysicalAddress(physical.0 & !(dcache::LINE_BYTES as u32 - 1));
         let in_aperture = ri::in_register_aperture(line_start);
         if in_aperture && access == Access::Store {
@@ -2417,6 +2416,19 @@ impl Machine {
             // the RI bus state changes.
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
+        if !in_aperture
+            && self
+                .dcache
+                .as_ref()
+                .is_some_and(|cache| cache.miss_stall(address, physical) == 0)
+        {
+            return Ok(self
+                .dcache
+                .as_mut()
+                .and_then(|cache| cache.hit_mut(address, physical))
+                .expect("the data line is still resident"));
+        }
+        let layout = self.rdram_map();
         let register_fill = if in_aperture {
             self.chip_register_bytes::<{ dcache::LINE_BYTES }>(line_start)
         } else {

@@ -83,7 +83,6 @@ impl DataCache {
         (address.0 as usize / LINE_BYTES) & (LINE_COUNT - 1)
     }
 
-    #[cfg(feature = "native-cpu")]
     pub(crate) fn hit_mut(
         &mut self,
         address: VirtualAddress,
