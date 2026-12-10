@@ -2911,10 +2911,10 @@ machine's values holds no wider values; the session still resends any it
 finds. The shim writes only the unscaled hidden buffer. Enabling upscaling
 would also require refreshing the upscaled buffer.
 
-A session with a renderer offers snapshots when RDP output is published and
-the renderer can capture its continuation. A snapshot restores only into a
-session with the same renderer choice (`RestoreError::OtherRenderer`). The
-in-memory session snapshot carries the RDP primitive index and VI frame index
+A rendered session can snapshot once it has published RDP output and
+captured continuation from a healthy renderer. Restore requires the same
+renderer choice (`RestoreError::OtherRenderer`). The in-memory session
+snapshot carries the RDP primitive index and VI frame index
 that seed the pinned renderer's noise shaders, plus the VI previous blank flag.
 Restore rebuilds the renderer and applies these scalars after replaying TMEM
 and registers. The fresh renderer displays its next frame at the next field.

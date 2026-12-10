@@ -46,6 +46,16 @@ fn main() {
         &manifest.join("generated/slangmosh.hpp"),
         &PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets this")).join("parallel-rdp"),
     );
+    // The submodule can be checked out as CRLF on Windows independently of
+    // Pinch64's attributes. Match the patch against staged LF headers.
+    for header in ["rdp_device.hpp", "rdp_renderer.hpp", "video_interface.hpp"] {
+        let path = staged.join(header);
+        let source = fs::read_to_string(&path).expect("read staged renderer header");
+        if source.contains("\r\n") {
+            fs::write(path, source.replace("\r\n", "\n"))
+                .expect("normalize staged renderer header");
+        }
+    }
     let status = Command::new("git")
         .current_dir(&staged)
         // OUT_DIR may itself be under the Pinch64 working tree. Apply to the

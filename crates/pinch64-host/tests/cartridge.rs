@@ -1448,6 +1448,60 @@ mod rendered {
     }
 
     #[test]
+    fn a_render_halt_cannot_replace_a_valid_snapshot() {
+        let mut guest = Guest::default().video().fill_red();
+        guest.code.extend([
+            0x3c0a_000f, // t2 = 1,000,000: about 2.5 fields of delay
+            0x354a_4240,
+            0x254a_ffff, // loop: addiu t2, t2, -1
+            0x1540_fffe, // bne t2, zero, loop
+            0,
+            0x3c08_a400, // copy the next code into SP DMEM
+        ]);
+        for (index, word) in [
+            0x3c08_a470, // t0 = RI
+            0x2409_0001, // select an RI mode that disables the chip bus
+            0xad09_0000,
+            0x1000_ffff, // wait for the next VI field without accessing RDRAM
+            0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            guest.code.extend(store(0x200 + 4 * index as u32, word));
+        }
+        guest.code.extend([0x3508_0200, 0x0100_0008, 0]); // jump to DMEM
+        let mut session = guest.boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let checkpoint = session.snapshot().unwrap();
+
+        let mut result = CartridgeField::Field;
+        for _ in 0..6 {
+            result = session.run_field(ControllerState::default());
+            if result != CartridgeField::Field {
+                break;
+            }
+        }
+        assert_eq!(
+            result,
+            CartridgeField::Halted(Halt::Render(pinch64_host::RenderError::UnmappedRdram))
+        );
+        assert!(!session.machine().rdp_output_pending());
+        assert!(session.snapshot().is_none());
+
+        session.restore(&checkpoint).unwrap();
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        assert!(session.snapshot().is_some());
+    }
+
+    #[test]
     fn restoring_a_renderer_replays_rdp_rgb_dither() {
         const LIST: u32 = RDP_LIST + 0x60;
         const WIDTH: u32 = 640;

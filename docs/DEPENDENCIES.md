@@ -395,10 +395,11 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   defined, so no shader is compiled or loaded at run time.
 - **Continuation patch.** The Pinch64 renderer owner applies
   [`continuation.patch`](../crates/pinch64-rdp/native/continuation.patch) with
-  Git to the staged export at build time. The pinned API has no way to carry
-  the RDP primitive index, VI frame index and previous blank flag across a
-  rebuild. The patch exposes those values through the command processor after
-  draining the ring and excluding its idle callback. It changes no shader or
+  Git to the staged export at build time. The three patched headers are
+  staged with LF line endings for Windows Git checkouts. The pinned API has
+  no way to carry the RDP primitive index, VI frame index and previous blank
+  flag across a rebuild. The patch exposes those values through the command
+  processor after draining the ring and excluding its idle callback. It changes no shader or
   command semantics. Reassess it on each renderer pin update and remove it
   when the selected upstream export can restore equivalent continuation.
 - **Shader bank.** The export's bank (SHA-256

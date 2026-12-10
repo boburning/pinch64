@@ -636,10 +636,15 @@ impl CartridgeSession {
         }
     }
 
-    /// In-memory state for this session. `None` while RDP output is pending or
-    /// the renderer cannot supply its continuation state.
+    /// In-memory state for this session. `None` while RDP output is pending,
+    /// after a render halt, or if the renderer cannot supply its continuation.
     pub fn snapshot(&self) -> Option<CartridgeSnapshot> {
         if self.machine.rdp_output_pending() {
+            return None;
+        }
+        #[cfg(feature = "rdp")]
+        if matches!(self.halted, Some(Halt::Render(_))) {
+            // A failed rebuild can leave the renderer on the old timeline.
             return None;
         }
         #[cfg(feature = "rdp")]
