@@ -246,7 +246,6 @@ impl Renderer {
             return Ok(());
         }
         let mut runs = Vec::new();
-        let mut hidden_hull: Option<Range<usize>> = None;
         for range in &ranges {
             let bytes = range.start as usize..range.end as usize;
             let start = bytes.start;
@@ -254,17 +253,6 @@ impl Renderer {
                 changed_runs(&self.rdram[bytes.clone()], &self.scratch[bytes.clone()])
                     .map(|run| start + run.start..start + run.end),
             );
-            let values = hidden_range(&bytes);
-            if let Some(span) = changed_span(
-                &self.hidden[values.clone()],
-                &self.hidden_scratch[values.clone()],
-            ) {
-                let span = values.start + span.start..values.start + span.end;
-                hidden_hull = Some(match hidden_hull {
-                    Some(hull) => hull.start.min(span.start)..hull.end.max(span.end),
-                    None => span,
-                });
-            }
         }
         if !runs.is_empty() {
             let mut access = self.rdp.rdram().map_err(RenderError::Renderer)?;
@@ -275,13 +263,20 @@ impl Renderer {
                 self.rdram[run.clone()].copy_from_slice(&self.scratch[run]);
             }
         }
-        if let Some(hull) = hidden_hull {
-            // Between the changed ranges the two buffers are equal, so one
-            // write covers them all.
-            self.rdp
-                .write_hidden_rdram(hull.start, &self.hidden_scratch[hull.clone()])
-                .map_err(RenderError::Renderer)?;
-            self.hidden[hull.clone()].copy_from_slice(&self.hidden_scratch[hull]);
+        // Dirty ranges can be far apart. Write the changed span within each
+        // range so the gaps between them do not reach the renderer.
+        for range in &ranges {
+            let values = hidden_range(&(range.start as usize..range.end as usize));
+            if let Some(span) = changed_span(
+                &self.hidden[values.clone()],
+                &self.hidden_scratch[values.clone()],
+            ) {
+                let span = values.start + span.start..values.start + span.end;
+                self.rdp
+                    .write_hidden_rdram(span.start, &self.hidden_scratch[span.clone()])
+                    .map_err(RenderError::Renderer)?;
+                self.hidden[span.clone()].copy_from_slice(&self.hidden_scratch[span]);
+            }
         }
         self.synced = true;
         #[cfg(debug_assertions)]
@@ -803,6 +798,59 @@ mod tests {
         let scissor = [0x2d00_0000, 0x0000_0fff];
         let all = targets(&[&wide, &scissor, &FILL]);
         assert_eq!(all.as_slice(), std::slice::from_ref(&(0..RDRAM)));
+    }
+
+    #[test]
+    fn two_dirty_pages_publish_their_hidden_values() {
+        use pinch64_core::{CartridgeImage, ExecutionExit, RunRequest, VirtualAddress};
+
+        const ENTRY: u64 = 0xffff_ffff_8000_0400;
+        const FIRST: usize = 0x0008_0000 / 2;
+        const SECOND: usize = 0x0020_0000 / 2;
+        const GAP: usize = 0x0012_0000 / 2;
+        let words: [u32; 8] = [
+            0x3c08_a008, // t0 = uncached first page
+            0x3c09_a020, // t1 = uncached second page
+            0xa500_0000, // sh zero, 0(t0): initialize both hidden values to zero
+            0xa520_0000, // sh zero, 0(t1)
+            0x240a_0001, // t2 = 1
+            0xa50a_0000, // sh t2, 0(t0): set both ninth bits of the halfword
+            0xa52a_0000, // sh t2, 0(t1)
+            0,           // stop before this word
+        ];
+        let mut rom =
+            include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
+        rom[0x10..0x14].copy_from_slice(&(4 * words.len() as u32).to_be_bytes());
+        rom.extend(words.into_iter().flat_map(u32::to_be_bytes));
+        let mut machine =
+            Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+        let stop = |machine: &mut Machine, address| {
+            let result = machine.run(RunRequest {
+                stop_at: Some(VirtualAddress(address)),
+                event_at: None,
+                instruction_budget: 2_000_000,
+            });
+            assert_eq!(result.exit, ExecutionExit::ReachedPc);
+        };
+        let mut renderer = Renderer::new().unwrap();
+        eprintln!("paraLLEl-RDP device: {}", renderer.rdp.device());
+        stop(&mut machine, ENTRY + 16);
+        renderer.sync(&mut machine).unwrap();
+        let mut gap = [0];
+        renderer.rdp.read_hidden_rdram(GAP, &mut gap).unwrap();
+        for address in [FIRST, SECOND] {
+            let mut value = [0xff];
+            renderer.rdp.read_hidden_rdram(address, &mut value).unwrap();
+            assert_eq!(value, [0]);
+        }
+
+        stop(&mut machine, ENTRY + 28);
+        renderer.sync(&mut machine).unwrap();
+        for (address, expected) in [(FIRST, 0b11), (GAP, gap[0]), (SECOND, 0b11)] {
+            let mut value = [0xff];
+            renderer.rdp.read_hidden_rdram(address, &mut value).unwrap();
+            assert_eq!(value, [expected]);
+        }
     }
 
     #[test]
