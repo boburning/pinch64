@@ -2,9 +2,9 @@
 
 Reproducible headless measurements of guest execution speed for the
 reference session ([M3-07 #10](https://github.com/boburning/pinch64/issues/10)).
-Full speed is about 59.83 NTSC fields per second: 3,094 VI clocks per line
-and 263 lines at 48,681,818 Hz, with about 1,567,040 guest ticks per field
-at 93.75 MHz.
+The guest clock runs at 93.75 MHz. The benchmark cartridges generate about
+59.83 NTSC VI fields per guest second (3,094 VI clocks per line and 263 lines
+at 48,681,818 Hz). Other VI configurations can produce different rates.
 
 ## Cartridges
 
@@ -33,16 +33,18 @@ cp target/release/pinch64 /tmp/candidate   # and a base build the same way
 python3 -I tools/bench/bench.py --runs 4 /tmp/bench/compute.z64 /tmp/base /tmp/candidate
 ```
 
-`bench.py` rotates the build order each round and reports each build's
-best wall time as fields/s, as a multiple of full speed and as guest
-ticks per second. A tick is one retired instruction, or one tick that
-idle-loop skipping passed over, so the idle image's tick rate is not an
-instruction rate. It exits with status 1 when any run's standard output
-differs from the first build's, so a change meant only for speed fails
-if it changes guest behavior. Pass more `cartridge run` options in the
-`--arg=` form, for example `--arg=--memory --arg=0x300000:8` on the idle
-image. The idle image finishes 120 fields in well under a second, so give
-it `--fields 3000` or more.
+`bench.py` rotates build order each round and uses the best wall time for
+each build. It counts completed VI fields and compares guest ticks per
+wall second to the nominal guest clock. Guest ticks include stalls and
+idle advancement. A request that ends without a field counts only
+toward the request total. This measures unpaced execution from boot.
+Presentation cadence and sustained gameplay need separate measurements.
+
+Builds must emit matching version 2 JSON cartridge reports with positive
+guest-time progress. The runner reserves `--format` for that comparison.
+Pass additional `cartridge run` options in the `--arg=` form, for example
+`--arg=--memory --arg=0x300000:8` on the idle image. The idle image finishes
+120 fields in well under a second, so give it `--fields 3000` or more.
 
 Shared and virtual hosts are noisy. Alternate builds, use the best of
 several runs, and treat differences under about 5% as noise. Record the
