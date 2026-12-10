@@ -1,0 +1,89 @@
+cmake_minimum_required(VERSION 3.24)
+project(Pinch64 LANGUAGES CXX)
+
+find_package(Qt6 6.8.3 REQUIRED COMPONENTS Quick QuickControls2 Widgets)
+find_program(CARGO cargo REQUIRED)
+qt_standard_project_setup(REQUIRES 6.8)
+include(GNUInstallDirs)
+
+get_filename_component(workspace "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+set(rust_dir "${CMAKE_CURRENT_BINARY_DIR}/rust")
+if(MSVC)
+    set(rust_library "${rust_dir}/release/pinch64_qt.lib")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(rust_library "${rust_dir}/release/libpinch64_qt.a")
+else()
+    message(FATAL_ERROR "The Qt player build currently supports Linux and Windows/MSVC")
+endif()
+
+# Cargo decides what is stale, including Rust dependencies and native renderer
+# sources. BYPRODUCTS lets CMake relink when Cargo rewrites the archive.
+add_custom_target(pinch64-rust
+    COMMAND "${CMAKE_COMMAND}" -E env --unset=MAKEFLAGS --unset=MFLAGS "${CARGO}" rustc --locked --release -p pinch64-qt --features player
+            --target-dir "${rust_dir}" --lib --crate-type staticlib
+    WORKING_DIRECTORY "${workspace}"
+    BYPRODUCTS "${rust_library}"
+    VERBATIM USES_TERMINAL
+)
+if(MSVC)
+    # rustc static library and source-built SDL's Win32 dependencies.
+    set(native_libs
+        advapi32 bcrypt cfgmgr32 dbghelp gdi32 imm32 ntdll ole32 oleaut32
+        setupapi shell32 synchronization user32 userenv uuid version winmm ws2_32
+    )
+else()
+    find_package(Threads REQUIRED)
+    set(native_libs Threads::Threads ${CMAKE_DL_LIBS} m rt util)
+endif()
+
+set_source_files_properties(Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+function(add_player_ui target output_path)
+    target_compile_features(${target} PRIVATE cxx_std_17)
+    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    add_dependencies(${target} pinch64-rust)
+    target_link_libraries(${target} PRIVATE "${rust_library}"
+        Qt6::Quick Qt6::QuickControls2 Qt6::Widgets ${native_libs}
+    )
+    qt_add_qml_module(${target}
+        URI Pinch64.Player
+        OUTPUT_DIRECTORY "${output_path}/Pinch64/Player"
+        QML_FILES Main.qml PlayerButton.qml Theme.qml
+        SOURCES bridge.h player.cpp player.h
+    )
+endfunction()
+
+qt_add_executable(pinch64 WIN32 main.cpp)
+add_player_ui(pinch64 "${CMAKE_CURRENT_BINARY_DIR}")
+
+option(PINCH64_QT_TESTS "Build the native player workflow test" OFF)
+if(PINCH64_QT_TESTS)
+    enable_testing()
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    find_program(RUSTC rustc REQUIRED)
+    set(make_fixture "${CMAKE_CURRENT_BINARY_DIR}/make-player-fixture${CMAKE_EXECUTABLE_SUFFIX}")
+    set(fixture "${CMAKE_CURRENT_BINARY_DIR}/fill-input.z64")
+    add_custom_command(OUTPUT "${fixture}"
+        COMMAND "${CMAKE_COMMAND}" -E env --unset=MAKEFLAGS --unset=MFLAGS
+                "${RUSTC}" --edition=2024 frontend/qt/tests/make-fixture.rs -o "${make_fixture}"
+        COMMAND "${make_fixture}" "${fixture}"
+        DEPENDS tests/make-fixture.rs
+            "${workspace}/crates/pinch64-desktop/tests/support/mod.rs"
+            "${workspace}/crates/pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64"
+        WORKING_DIRECTORY "${workspace}"
+        VERBATIM
+    )
+    add_custom_target(player-fixture DEPENDS "${fixture}")
+    qt_add_executable(pinch64-workflow tests/workflow.cpp)
+    add_player_ui(pinch64-workflow "${CMAKE_CURRENT_BINARY_DIR}/tests")
+    add_dependencies(pinch64-workflow player-fixture)
+    target_link_libraries(pinch64-workflow PRIVATE Qt6::Test)
+    add_test(NAME pinch64-workflow COMMAND pinch64-workflow)
+    set_tests_properties(pinch64-workflow PROPERTIES
+        ENVIRONMENT "PINCH64_QT_FIXTURE=${fixture};SDL_AUDIO_DRIVER=dummy"
+        TIMEOUT 90
+    )
+endif()
+
+install(TARGETS pinch64 RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+qt_generate_deploy_qml_app_script(TARGET pinch64 OUTPUT_SCRIPT deploy_qml)
+install(SCRIPT "${deploy_qml}")

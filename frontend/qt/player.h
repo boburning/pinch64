@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "bridge.h"
+
+#include <QImage>
+#include <QObject>
+#include <QQuickItem>
+#include <QTimer>
+#include <QUrl>
+#include <QtQml/qqmlregistration.h>
+#include <memory>
+
+class PlayerModel final : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("The application owns its player")
+    Q_PROPERTY(Phase phase READ phase NOTIFY phaseChanged)
+    Q_PROPERTY(Pending pending READ pending NOTIFY pendingChanged)
+    Q_PROPERTY(QString problem READ problem NOTIFY statusChanged)
+    Q_PROPERTY(QString gameName READ gameName NOTIFY statusChanged)
+    Q_PROPERTY(bool saveBlocked READ saveBlocked NOTIFY statusChanged)
+    Q_PROPERTY(bool audioUnavailable READ audioUnavailable NOTIFY statusChanged)
+    Q_PROPERTY(qulonglong fields READ fields NOTIFY progressChanged)
+    Q_PROPERTY(qulonglong guestTicks READ guestTicks NOTIFY progressChanged)
+    Q_PROPERTY(QUrl lightWordmark READ lightWordmark CONSTANT)
+    Q_PROPERTY(QUrl darkWordmark READ darkWordmark CONSTANT)
+    Q_PROPERTY(QUrl mascot READ mascot CONSTANT)
+
+public:
+    enum Phase { Home, Playing, Paused, Interrupted };
+    Q_ENUM(Phase)
+    enum Pending { None, Opening, Pausing, Resuming, Returning };
+    Q_ENUM(Pending)
+
+    PlayerModel(QString profile, QString brand);
+    bool ready() const { return bool(m_player); }
+    Phase phase() const { return static_cast<Phase>(m_view.phase); }
+    Pending pending() const { return static_cast<Pending>(m_view.pending); }
+    QString problem() const;
+    QString gameName() const { return m_gameName; }
+    bool saveBlocked() const { return m_view.saveBlocked; }
+    bool audioUnavailable() const { return m_view.audioUnavailable; }
+    qulonglong fields() const { return m_view.fields; }
+    qulonglong guestTicks() const { return m_view.guestTicks; }
+    const QImage &frame() const { return m_frame; }
+    QUrl lightWordmark() const;
+    QUrl darkWordmark() const;
+    QUrl mascot() const;
+
+    Q_INVOKABLE void openGame(const QUrl &file);
+    Q_INVOKABLE void pause();
+    Q_INVOKABLE void resume();
+    Q_INVOKABLE void endSession();
+    void keys(std::uint32_t keys, bool active);
+
+signals:
+    void phaseChanged();
+    void pendingChanged();
+    void statusChanged();
+    void progressChanged();
+    void frameChanged();
+
+private:
+    void poll();
+    void request(bool accepted);
+    QUrl asset(const QString &relative) const;
+
+    std::unique_ptr<PinchPlayer, decltype(&pinch_player_destroy)> m_player;
+    QString m_profile;
+    QString m_brand;
+    QString m_gameName;
+    QTimer m_poll;
+    QImage m_frame;
+    PinchView m_view{};
+    bool m_frameChanged = false;
+};
+
+class GameView : public QQuickItem {
+    Q_OBJECT
+    QML_ELEMENT
+    Q_PROPERTY(PlayerModel *player READ player WRITE setPlayer NOTIFY playerChanged)
+
+public:
+    explicit GameView(QQuickItem *parent = nullptr);
+    PlayerModel *player() const { return m_player; }
+    void setPlayer(PlayerModel *player);
+
+signals:
+    void playerChanged();
+
+protected:
+    QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
+    void geometryChange(const QRectF &geometry, const QRectF &oldGeometry) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void keyReleaseEvent(QKeyEvent *event) override;
+
+private:
+    void stageFrame();
+    void sendKeys();
+    void handleKey(QKeyEvent *event, bool pressed);
+    PlayerModel *m_player = nullptr;
+    QImage m_frame;
+    std::uint32_t m_keys = 0;
+    quint64 m_revision = 0;
+};

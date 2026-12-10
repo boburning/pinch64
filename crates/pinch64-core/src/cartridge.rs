@@ -131,6 +131,12 @@ impl CartridgeImage {
         self.sha256
     }
 
+    /// Capacity of the supported save board this normalized image declares.
+    /// Launch still validates the boot code and the supplied save bytes.
+    pub fn save_capacity(&self) -> Option<usize> {
+        self.configured_save().map(|board| board.byte_count())
+    }
+
     pub(crate) fn configured_save(&self) -> Option<SaveConfiguration> {
         if self.bytes[0x3c..0x3e] == *b"ED" {
             return match self.bytes[0x3f] >> 4 {

@@ -57,6 +57,10 @@ owns release packaging and recovery. Reuse the existing agent/session contracts
 and keep optional library, achievements and expanded UI scope in their current
 M6 packages. See [frontend qualification](TESTING.md#frontend-integration-qualification).
 
+M4-09 uses the [v0.3 workflow and v3.1 brand handoff](FRONTEND.md#product-design-and-brand-sources).
+The Play entry point comes first. Add optional collection, progress, settings
+and contextual capabilities as their authoritative services are qualified.
+
 ## Common enhancements — December 9, 2026
 
 D28 approves the staged [enhancement roadmap](ENHANCEMENTS.md), which owns

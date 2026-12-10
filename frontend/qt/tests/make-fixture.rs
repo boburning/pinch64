@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A libdragon IPL3 image whose RDP fill follows the Joybus A button.
+
+#[path = "../../../crates/pinch64-desktop/tests/support/mod.rs"]
+mod support;
+
+use support::{fill_list, pif_exchange, rom, store, vi_ntsc};
+
+const FRAMEBUFFER: u32 = 0x0010_0000;
+const POLL: u32 = 0xa00;
+const REPLY: u32 = 0xa40;
+const LIST: u32 = 0xd00;
+
+fn kick(code: &mut Vec<u32>) {
+    code.push(0x3c08_a410); // lui t0, DPC
+    code.extend(store(0x00, LIST));
+    code.extend(store(0x04, LIST + 4 * 12));
+}
+
+fn branch(code: &mut [u32], index: usize, target: usize) {
+    let offset = i16::try_from(target as isize - (index + 1) as isize).unwrap();
+    code[index] |= u16::from_le_bytes(offset.to_le_bytes()) as u32;
+}
+
+fn main() {
+    let mut code = vi_ntsc(FRAMEBUFFER);
+    kick(&mut code);
+    code.push(0x0000_8025); // or s0, zero, zero. Red was already submitted.
+    let read = code.len();
+    code.extend(pif_exchange(POLL, REPLY));
+    code.push(0x3c0c_a000); // lui t4, uncached RDRAM
+    code.push(0x918d_0000 | (REPLY + 3)); // lbu t5, PIF controller reply
+    code.push(0x31ad_0080); // andi t5, t5, A button bit
+    let same = code.len();
+    code.extend([0x11b0_0000, 0]); // beq t5, s0, read
+    code.push(0x01a0_8025); // or s0, t5, zero
+    let held = code.len();
+    code.extend([0x15a0_0000, 0]); // bnez t5, green
+    code.push(0x3c09_f801); // lui t1, red
+    let red = code.len();
+    code.extend([0x1000_0000, 0x3529_f801]); // b redraw, fill lower pixel in delay slot
+    let green = code.len();
+    code.extend([0x3c09_07c1, 0x3529_07c1]); // lui / ori t1, green
+    let redraw = code.len();
+    code.push(0xad89_0000 | (LIST + 28)); // sw t1, RDP SET_FILL_COLOR data
+    kick(&mut code);
+    let next = code.len();
+    code.extend([0x1000_0000, 0]);
+    for (from, to) in [(same, read), (held, green), (red, redraw), (next, read)] {
+        branch(&mut code, from, to);
+    }
+    code.resize(((POLL - 0x400) / 4) as usize, 0);
+    // Channel 0: send 1 byte, receive 4 bytes, command 1, 4-byte reply,
+    // end marker FE; byte 63 is the PIF configure bit.
+    code.extend([0x0104_01ff, 0xffff_fffe]);
+    code.resize(((POLL + 60 - 0x400) / 4) as usize, 0);
+    code.push(1);
+    code.resize(((LIST - 0x400) / 4) as usize, 0);
+    code.extend(fill_list(FRAMEBUFFER));
+    let mut image = rom(code);
+    image[0x3c..0x40].fill(0);
+    std::fs::write(
+        std::env::args_os().nth(1).expect("output image path"),
+        image,
+    )
+    .unwrap();
+}

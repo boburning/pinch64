@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+// Synchronous, GUI-thread-only ABI for crates/pinch64-qt. The handle belongs to
+// create/destroy. PinchText and view pixels are borrowed for the duration of
+// their call and callback respectively. The callback must not reenter Rust.
+extern "C" {
+struct PinchPlayer;
+struct PinchText {
+    const std::uint8_t *data;
+    std::size_t size;
+};
+struct PinchView {
+    std::uint32_t phase;
+    std::uint32_t pending;
+    std::uint32_t problem;
+    bool saveBlocked;
+    bool audioUnavailable;
+    bool frameChanged;
+    std::uint64_t fields;
+    std::uint64_t guestTicks;
+    std::uint32_t width;
+    std::uint32_t height;
+    const std::uint8_t *rgba;
+};
+PinchPlayer *pinch_player_create();
+void pinch_player_destroy(PinchPlayer *);
+bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile);
+bool pinch_player_pause(PinchPlayer *);
+bool pinch_player_resume(PinchPlayer *);
+bool pinch_player_return(PinchPlayer *);
+void pinch_player_keys(PinchPlayer *, std::uint32_t keys, bool active);
+void pinch_player_poll(PinchPlayer *, void *context, void (*receive)(void *, const PinchView *));
+}

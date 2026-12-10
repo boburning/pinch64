@@ -82,6 +82,29 @@ The manifests and `Cargo.lock` own resolved versions and crates.io checksums.
 This section adds what they do not record. It was assessed on the M0-04 graph
 (PR #56); update it with each adopted input.
 
+### Native Qt player
+
+The first player uses Qt 6.8.3 SDK builds of Qt Base (Core, GUI, Widgets and
+platform support) and Qt Declarative (QML, Quick, Quick Controls, Layouts and
+Dialogs). Qt SVG supports the optional local SVG wordmark. CMake owns Qt
+discovery, QML compilation/resources and the native deployment script. The
+default Cargo workspace, libretro and headless builds do not require a Qt SDK.
+See the [player build](../frontend/qt/README.md) for exact scope and commands.
+
+The player links ordinary Qt shared libraries and plugins. Qt provides LGPLv3
+terms for the applicable modules, subject to the terms and third-party notices
+of the exact redistributed files. M5-05 owns the corresponding Qt/application
+source and license delivery, replacement of shared libraries, third-party
+notices and runtime/plugin inventory for a public package. The local staging
+command is for integration testing. See [Qt open-source obligations](https://www.qt.io/development/open-source-lgpl-obligations).
+
+CXX-Qt's [CMake integration](https://kdab.github.io/cxx-qt/book/getting-started/5-cmake-integration.html)
+generates Rust-defined QObjects and binds Qt types. The first player keeps Qt
+objects and images in Qt and exchanges a small typed snapshot, commands and
+borrowed frame bytes with Rust. This uses the existing C ABI toolchains and
+keeps CXX-Qt off the build until a real Qt-bound Rust API needs it. Reassess if
+the boundary expands enough that generated bindings would remove manual code.
+
 ### Cargo graph
 
 | Direct dependency | Owner | Purpose | Enabled features | License | Upstream |
@@ -92,7 +115,7 @@ This section adds what they do not record. It was assessed on the M0-04 graph
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-headless`, `pinch64-desktop` | Typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_json` | `pinch64-headless`, `pinch64-desktop` | `pinch64-case`, `pinch64-result` and `pinch64-cartridge-run` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
-| `sdl3` 0.23.0 (exact) | `pinch64-desktop` | Window, renderer, keyboard, gamepads and audio stream of the desktop adapter (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
+| `sdl3` 0.23.0 (exact) | `pinch64-desktop`, opt-in `pinch64-qt` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-desktop` | Feature selection only: leaves unused SDL subsystems out of the native build | `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
 | `jni` 0.22.4 | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; Cargo also enables it for SDL's `cc` when both crates are in one build, such as `--workspace`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |

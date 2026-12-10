@@ -18,9 +18,92 @@ input/audio services while the product integration is developed. Remove
 superseded paths when their actual consumers and evidence have a replacement,
 without maintaining several complete product frontends.
 
-This is an accepted direction and staged work, not a completed integration,
-performance result, or Android support claim. M4-09 owns implementation and
+The [first native player](../frontend/qt/README.md) implements the initial
+standalone integration. Retail compatibility, production performance and Android
+support require their own evidence. M4-09 owns implementation and
 qualification; issues and Project #3 own live status.
+
+## Product design and brand sources
+
+Standalone play starts with a local cartridge image. Make Open game reachable
+from a clean launch without a library, catalog, account or network access.
+Add recents and eligible recovery only when supplied by the actual session and
+identity services. Keep ordinary saves, manual snapshots, recovery points,
+accessories and separate-runtime progress distinguishable. Show actions and
+restrictions in the relevant game or session. Keep preview scenarios, fictional
+games and illustrative capability records in the historical prototype.
+
+The v0.3 prototype is the visual and interaction reference. Its effective
+interface colors are in `DESIGN.md` and the active theme in `style.css`, separate
+from the v3.1 upstream brand palette specimen. The native [theme](../frontend/qt/Theme.qml)
+owns the values used by Qt. Keep quiet charcoal-plum and cream surfaces, coral
+or deep red for the primary action, a dedicated focus color, and separate
+divider and interactive boundary roles. Use Inter Display and Inter where
+available and keep the platform UI font and its sizing as the fallback. Use
+source-fit game presentation, distinct play and pause focus, native file
+selection, and text alongside semantic color. Keep the layout adaptive to
+available space, with touch and controller behavior based on actual input
+capabilities. The prototype supplies design evidence for later roadmap owners.
+
+| Input | Authority | SHA-256 |
+| --- | --- | --- |
+| `pinch64_brand_v3.1_creative.zip` | Private masters, editable marks, provenance, source lock and export tooling | `00379235d623e792a16bf1b6006df1c2ec85670044bcc047a98e3a6fbd83bb6b` |
+| `pinch64_brand_v3.1_production.zip` | Manifested generated production variants and platform handoff | `ce2d0812ec180672477999632b8782129c1d363bd647a714ef45b36833dac883` |
+| `Pinch64-v03(1).zip` | Private historical prototype, research, workflow references and browser evidence | `a63868778ddd11c08cb019e9c8a40a50915e5c316a1f886fac563a8cd1d1fa3d` |
+| `pinch64_v3.1_qualification_report.md` | Scope and results of the brand-package checks | `17306dd5ddb8c371c7fbfd4b9c010bf64306f2c49e6c59e5cbdfae40be3a98df` |
+
+Retain these source archives with the maintainer outside the software tree.
+Derive public application resources from the production package only after
+permission is recorded. Select only the variants each platform uses. In ordinary
+UI, prefer the functional light and dark wordmarks and native app icon, with a
+small optional mascot at first launch or in About. The illustrated title and
+campaign art belong in optional promotional contexts. For local evaluation,
+`--brand-dir` accepts the extracted production `runtime/` directory without
+changing the application bundle. Default builds use a text wordmark and platform
+icon behavior. The separate [artwork plan](ARTWORK.md) owns optional game art.
+
+### Brand permissions
+
+The software license covers original code. Public use of the supplied marks,
+mascot, promotional art and their derivatives requires the owner to record
+authority and scope. Keep the current brand archives, embedded previews and
+captures containing that art private. The packages document generated or
+AI-edited imagery with selected inputs and alpha/export recipes. Editable mark
+and layout sources have their own provenance. Record verified human
+contributions and the sources, service terms and permissions that apply to
+each family. Preserve factual credits without assuming ownership of every
+generated element. See the [U.S. Copyright Office guidance](https://copyright.gov/newsnet/2025/1060.html).
+
+Consider [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) for eligible
+non-mark illustrations where the owner can grant rights. It permits
+redistribution and modification with attribution and disclosure of changes,
+including commercial use. Record applicable sources and contributors before
+publication. Handle project names, symbols and official endorsement separately
+so forks can rebrand. Check provenance and redistribution terms for incoming
+art, fonts and icons. The handoff includes no font binaries. Bundling Inter
+would require upstream version and [SIL OFL notices](https://github.com/rsms/inter/blob/master/LICENSE.txt).
+
+On December 10, 2026 the [USPTO PINCH PARK record](https://tmsearch.uspto.gov/search/search-results/50217338)
+for serial 50217338 was pending and awaiting examiner assignment. The listed
+goods and services in classes 009 and 041 include downloadable and online game
+software. Keep the working name and carry the lead into a broader similarity
+and marketplace review before a public identity rollout. Federal record
+screening leaves common-law, state, international and design searches open.
+See the [USPTO clearance guidance](https://www.uspto.gov/trademarks/search/comprehensive-clearance-search-similar-trademarks).
+
+### Workflow contracts carried forward
+
+- [Input and accessories](https://github.com/boburning/pinch64/issues/35)
+  owns one conflict policy for direct remaps, swaps and resets to inherited or
+  default bindings. A reset must preserve or resolve any resulting conflict.
+- [Optional library](https://github.com/boburning/pinch64/issues/419)
+  owns selection when filters change. Retain the visible target identity
+  explicitly or update selection, inspector and actions together.
+- [Multiplayer](MULTIPLAYER.md) owns room and agreement freshness. Replacing room
+  identity invalidates obsolete join and compatibility outcomes together.
+- [Expanded accessibility](https://github.com/boburning/pinch64/issues/423)
+  owns fuller controller navigation, localization and device qualification.
+  M4-09 still owns basic accessible operation of the first journey.
 
 ## Rationale and alternatives
 

@@ -1,0 +1,68 @@
+# Pinch64 Qt player
+
+[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) owns the first
+standalone player. See the [product design and brand handoff](../../docs/FRONTEND.md#product-design-and-brand-sources).
+
+## Build and stage
+
+Use the repository's Rust toolchain, CMake 3.24 or newer, a C++17 compiler and
+Qt 6.8.3. Use the SDK for your native compiler (`gcc_64` on Linux, `msvc2022_64`
+for x64 Windows in a Visual Studio Developer shell). The session needs a
+working Vulkan loader and device. Qt needs its normal platform dependencies,
+such as Wayland or XCB with the installed Qt runtime support libraries on Linux.
+
+From the repository root, set `QtSdk` to the Qt installation prefix and run:
+
+```sh
+git submodule update --init third_party/parallel-rdp-standalone
+cmake -S frontend/qt -B target/qt -DCMAKE_PREFIX_PATH="$QtSdk" -DCMAKE_BUILD_TYPE=Release
+cmake --build target/qt --config Release --parallel
+cmake --install target/qt --config Release --prefix target/qt-stage
+```
+
+Use `$env:QtSdk` in PowerShell. Launch `target/qt-stage/bin/pinch64`
+(`pinch64.exe` on Windows) from any working directory. A local cartridge can be
+selected in the file picker or passed as a positional path. To keep validation
+away from ordinary user data, pass `--profile <directory>`. To evaluate the
+unpublished v3.1 artwork privately, pass `--brand-dir <production/runtime>`.
+The staged package is a local verification artifact. Release notices, any
+official icons, installer and update evidence belong to
+[M5-05 / #41](https://github.com/boburning/pinch64/issues/41).
+
+To run the focused native workflow test, configure with
+`-DPINCH64_QT_TESTS=ON`, build, and run
+`ctest --test-dir target/qt -C Release --output-on-failure`. It uses a generated
+libdragon IPL3 fixture with Pinch64-authored guest code, the real renderer and
+normal QML controls. It tests conditional progress and the color change from a
+real guest input, with Qt's accessible button interface and no physical pad.
+On Linux a developer can use `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software`
+for Qt-side software presentation while the guest renderer still requires Vulkan.
+
+## Boundaries and qualification
+
+Qt owns the window, native dialogs, keyboard focus and its scene graph. The
+desktop Rust adapter reuses SDL for gamepads and audio. The worker owns the
+shared cartridge session, host pacing, renderer and ordinary cartridge save.
+It accepts a single pending operation and publishes completion at a session
+boundary. A save failure keeps the session open for retry. The first profile
+layout stores ordinary save bytes under `saves/<canonical-image-sha256>.sav`.
+This early layout is subject to M4-03's protection and compatibility work
+before public release.
+
+The current graphics path starts the existing Vulkan renderer on the session
+worker. The synchronized CPU scanout crosses a latest-frame handoff to Qt-owned
+image memory and is uploaded into the Qt scene graph when needed. The baseline
+view presents the N64 4:3 display aperture with black gutters. A VI scanout can
+contain only one field's rows and need not have 4:3 sample dimensions. A Qt
+scene-graph recreation can upload the retained frame without changing guest
+or renderer state. This path includes GPU readback and CPU copies. Vulkan image
+sharing would need qualified shared device and queue ownership, producer and
+consumer synchronization, and a tested per-surface lifecycle.
+
+Use `Esc` to pause or resume and `F11` to toggle fullscreen. The pause overlay
+lists basic keyboard controls. The shared SDL diagnostic still owns its
+existing agent endpoint and diagnostic options. The player exposes the same
+underlying Rust session behavior with Qt actions, focus and operation completion
+for accessible interaction. Full progress management, recovery, additional
+presentation modes, Android, and release qualification remain with their
+[existing owners](../../docs/FRONTEND.md#delivery-through-existing-work-packages).

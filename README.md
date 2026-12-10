@@ -60,8 +60,8 @@ creating new milestone or PC-release requirements.
   Cranelift is the first CPU native backend candidate.
 - paraLLEl-RDP and its existing shaders as the initial renderer. Retain
   paraLLEl-RSP as a comparator under D18.
-- Qt Quick/QML for the planned product frontend, shared Rust application/session
-  services, and a narrow native presentation boundary. Retain useful SDL3 services
+- Qt Quick/QML for the [standalone player](frontend/qt/README.md), shared Rust
+  application/session services, and a narrow native presentation boundary. Retain useful SDL3 services
   and the existing desktop/Android diagnostics; qualify shared QML for Android.
 - Optional compiled-code reuse and known-code preparation after native execution
   qualifies, using the same semantics and code-lifetime owner as demand JIT.
@@ -73,9 +73,9 @@ creating new milestone or PC-release requirements.
   startup-only settings where live transitions are not qualified.
 
 These are approved directions, partly implemented. The machine, reference CPU/RSP
-behavior, executable CPU IR, paraLLEl-RDP, and the thin diagnostic adapters exist
-in early form. A production native backend, code reuse, native services, the Qt
-product frontend, and automatic quality control remain unqualified planned work.
+behavior, executable CPU IR, paraLLEl-RDP, the thin diagnostic adapters and
+the Qt player exist in early form. A production native backend, code reuse,
+native services and automatic quality control remain unqualified planned work.
 See the [architecture](docs/ARCHITECTURE.md), [decision register](docs/DECISIONS.md),
 [frontend delivery plan](docs/FRONTEND.md), and
 [full implementation plan](docs/IMPLEMENTATION_PLAN.md) for their boundaries.
