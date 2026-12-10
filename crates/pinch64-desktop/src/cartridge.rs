@@ -366,6 +366,14 @@ impl<'a> Launch<'a> {
 }
 
 pub fn run(options: &Options) -> Result<(), String> {
+    let use_native = options.engine == Some(crate::CartridgeEngine::Native);
+    #[cfg(not(feature = "native-cpu"))]
+    if use_native {
+        return Err("--engine native requires a build with the native-cpu feature".into());
+    }
+    #[cfg(feature = "native-cpu")]
+    let mut native = use_native.then(pinch64_core::NativeCpu::default);
+
     let Launch {
         mut session,
         mut files,
@@ -499,6 +507,10 @@ pub fn run(options: &Options) -> Result<(), String> {
                         repeat: false,
                         ..
                     } if command(key, &mut session, &mut slot) => {
+                        #[cfg(feature = "native-cpu")]
+                        if let Some(engine) = native.as_mut() {
+                            *engine = pinch64_core::NativeCpu::default();
+                        }
                         sound.clear();
                         // The next field's motor state decides, from the new timeline.
                         if let Some(gamepads) = gamepads.as_mut() {
@@ -534,6 +546,8 @@ pub fn run(options: &Options) -> Result<(), String> {
                 let next = control.serve(&mut control::View {
                     gamepads: gamepads.as_mut(),
                     session: &session,
+                    #[cfg(feature = "native-cpu")]
+                    native: native.as_ref(),
                     field: run,
                     image,
                     focus,
@@ -575,6 +589,13 @@ pub fn run(options: &Options) -> Result<(), String> {
                 recorder.record(run, state, others);
             }
             let before = session.machine().observe_cpu().time.ticks();
+            #[cfg(feature = "native-cpu")]
+            let outcome = if let Some(engine) = native.as_mut() {
+                session.run_native_field_with_controllers(state, others, engine)
+            } else {
+                session.run_field_with_controllers(state, others)
+            };
+            #[cfg(not(feature = "native-cpu"))]
             let outcome = session.run_field_with_controllers(state, others);
             let started = matches!(outcome, CartridgeField::Field);
             for (port, reported) in reported_no_pad_rumble.iter_mut().enumerate() {
@@ -761,6 +782,10 @@ pub fn run(options: &Options) -> Result<(), String> {
         && let Err(e) = std::fs::write(path, recorder.finish(recorded_until.unwrap_or(run)))
     {
         failures.push(format!("cannot write {}: {e}", path.display()));
+    }
+    #[cfg(feature = "native-cpu")]
+    if let Some(engine) = native.as_ref() {
+        eprintln!("Native CPU {}", control::native_execution(engine));
     }
     if !failures.is_empty() {
         return Err(last_failure(failures));

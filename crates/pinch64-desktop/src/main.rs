@@ -15,7 +15,7 @@ mod control;
 mod gamepad;
 mod input;
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use pinch64_core::AudioBatch;
 use pinch64_host::{self as host, FieldOutcome, Session, script};
 use sdl3::AudioSubsystem;
@@ -50,6 +50,10 @@ struct Options {
     /// through its own IPL3.
     #[arg(long, conflicts_with_all = ["state", "save_state_at", "restore"])]
     cartridge: bool,
+    /// Cartridge CPU engine. Defaults to reference. Native requires a
+    /// native-cpu build and falls back to reference for uncovered work.
+    #[arg(long, value_enum, requires = "cartridge")]
+    engine: Option<CartridgeEngine>,
     /// The cartridge's save file: read at boot if it exists, and replaced
     /// whenever the guest's committed save changes. Without it a changed save
     /// is not kept.
@@ -131,6 +135,12 @@ struct Options {
     /// Number the first field after --restore, as the field the state was saved before.
     #[arg(long, value_name = "FIELD", default_value_t = 0, requires = "restore")]
     from_field: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CartridgeEngine {
+    Reference,
+    Native,
 }
 
 /// A `PORT=FILE` argument: a controller port from 2 to 4 and a file.

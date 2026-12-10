@@ -268,6 +268,8 @@ pub struct Image {
 pub struct View<'a> {
     pub gamepads: Option<&'a mut Gamepads>,
     pub session: &'a CartridgeSession,
+    #[cfg(feature = "native-cpu")]
+    pub native: Option<&'a pinch64_core::NativeCpu>,
     /// The next field to run.
     pub field: u64,
     pub image: Option<Image>,
@@ -983,9 +985,10 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
             )
         })
         .collect();
-    json!({
+    let observation = json!({
         "ok": true,
         "field": view.field,
+        "guest_ticks": view.session.machine().observe_cpu().time.ticks(),
         "focus": view.focus,
         "halted": view.halted,
         "image": view.image.map(|image| image.serial),
@@ -1001,6 +1004,27 @@ fn observe(view: &View<'_>, pads: &[Pad]) -> Value {
             "host": (view.audio.host)().to_json(),
         },
         "files": (view.files)(),
+    });
+    #[cfg(feature = "native-cpu")]
+    if let Some(engine) = view.native {
+        let mut observation = observation;
+        observation["execution"] = native_execution(engine);
+        return observation;
+    }
+    observation
+}
+
+#[cfg(feature = "native-cpu")]
+pub(crate) fn native_execution(engine: &pinch64_core::NativeCpu) -> Value {
+    let stats = engine.stats();
+    json!({
+        "engine": "native",
+        "entries": stats.entries,
+        "native_retired": stats.retired,
+        "reference_retired": stats.reference_retired,
+        "compiled_regions": stats.compiled_regions,
+        "compilation_ns": stats.compilation_ns as u64,
+        "compile_failure": stats.compile_failure,
     })
 }
 
