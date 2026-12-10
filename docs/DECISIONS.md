@@ -1,41 +1,54 @@
 # Decisions
 
-This is a navigation summary of the accepted [Implementation Plan v1.5 decision register](IMPLEMENTATION_PLAN.md#3-decision-register), including the December 7, 2026 compilation, automatic-quality, and tradeoff-policy updates and the December 8, 2026 D18 outcome for M2-03. It records design decisions, not delivered features. GitHub issues and the [Project](https://github.com/users/boburning/projects/3) track implementation and evidence.
+This guide owns the current architectural decisions, their rationale and
+delivery boundaries. The [implementation plan](IMPLEMENTATION_PLAN.md) owns
+scope, sequencing and acceptance. GitHub issues and the
+[Project](https://github.com/users/boburning/projects/3) track implementation
+and evidence; an approved decision does not establish delivered support.
 
-**Approved** means an accepted contract or starting choice. A starting implementation may be replaced when evidence justifies it. **Proposed** recommendations have not become individually finalized APIs. **Experiments** require a concrete question and an adopt, narrow, defer or reject result; they are not an obligation to ship every candidate.
+**Approved** means an accepted contract or starting implementation choice, which
+may be replaced when evidence justifies it; it is not a permanent public API.
+**Proposed** recommendations from the agent-development review have not become
+individually finalized APIs.
+**Experiments** require a concrete question and an adopt, narrow, defer or reject
+result; they are not an obligation to ship every candidate.
 
 ## Register
 
-| ID | Decision | Status | Key constraint |
+| ID | Decision | Status | Rationale and completion rule |
 | --- | --- | --- | --- |
-| D01 | One instance-owned canonical guest machine | Approved | All hosts, engines, rendering and state restoration use the same machine. |
-| D02 | Rust core with bounded unsafe/foreign boundaries | Approved | Keep ownership explicit and unsafe/FFI obligations localized. |
-| D03 | Reference execution plus executable semantic IR | Approved | Shared semantics show agreement, not independent hardware truth. |
-| D04 | Separate CPU and RSP semantics within shared infrastructure | Approved | Share useful mechanisms without conflating processor behavior. |
-| D05 | Deterministic guest time and explicit unfinished operations | Approved | Host scheduling does not define guest event ordering. |
-| D06 | Guest caches/memory views distinct from host caches | Approved | Preserve observable guest state; acceleration caches are rebuildable. |
-| D07 | paraLLEl-RDP as initial production RDP implementation | Approved starting choice | Qualify the integration's timing, state, visibility and VI contracts. |
-| D08 | Current Vulkan tooling with explicit runtime capabilities | Approved | Qualify features/limits per actual host integration, starting with the PC; other-host evidence remains separate. |
-| D09 | Retain paraLLEl-RDP's existing shader pipeline | Approved starting choice | Slang migration or replacement rendering needs a demonstrated reason. |
-| D10 | Cranelift as first native CPU backend | Approved starting choice | Measure actual execution, reconstruction, compilation, memory and host behavior. |
-| D11 | MLIR to LLVM, with ORC/JITLink if adopted | Conditional experiment | Evaluate selected workloads only after a concrete limitation warrants it. |
-| D12 | Copy-and-patch compilation | Conditional experiment | Investigate a demonstrated compilation-latency or footprint problem. |
+| D01 | One instance-owned canonical guest machine | Approved | Frontends, execution engines, rendering, state restoration, and debugging refer to the same machine state. |
+| D02 | Rust core with bounded unsafe and foreign-code boundaries | Approved | Keep state ownership explicit. Unsafe operations belong around executable memory, selected intrinsics, GPU interfaces, and narrow FFI. |
+| D03 | Reference execution plus executable semantic IR | Approved | The reference aids diagnosis and IR supplies an inspectable acceleration path. Shared semantics establish backend agreement, not independent hardware truth. |
+| D04 | Separate CPU and RSP semantics within shared execution infrastructure | Approved | Share useful machinery without forcing different processors into an inaccurate common instruction model. |
+| D05 | Deterministic guest time and explicit unfinished operations | Approved | Host scheduling and wall-clock time cannot define device ordering. |
+| D06 | Guest caches and memory views are distinct from host caches | Approved | Observable guest state is preserved; generated code and GPU resource caches remain rebuildable. |
+| D07 | paraLLEl-RDP as the initial production RDP implementation | Approved starting choice | Reuse the established implementation and existing comparison infrastructure. Validate scheduling, memory visibility, VI, and complete state integration; add focused independent checks where they resolve a gap. |
+| D08 | Current Vulkan tooling and an explicit runtime capability profile | Approved | Establish the current PC profile from the selected renderer and actual desktop/libretro integration; qualify additional host profiles separately. |
+| D09 | Retain paraLLEl-RDP's existing shader pipeline initially | Approved starting choice | A shader-language migration or replacement renderer requires a demonstrated need. Slang is a conditional experiment, not initial delivery work. |
+| D10 | Cranelift as the first CPU native backend | Approved starting choice | Measure integrated correctness, reconstruction, execution/compilation cost, memory and host behavior. Compare another backend only to resolve a concrete limitation or question. |
+| D11 | MLIR to LLVM, using ORC/JITLink if adopted | Conditional experiment | If a concrete limitation triggers the experiment, compare selected RSP workloads or representative CPU regions. Do not make it a universal runtime dependency first. |
+| D12 | Copy-and-patch compilation | Conditional experiment | Investigate if compilation latency or compiler footprint is a demonstrated problem. |
 | D13 | Qt Quick/QML product frontend with shared Rust services and native presentation | Approved direction; integration unqualified | Qualify the first integrated slice before broad UI work. Retain useful SDL/native services and diagnostics; shared Android QML is preferred subject to its own evidence. [Frontend plan](FRONTEND.md) |
-| D14 | Thin libretro adapter over the same core | Approved | Exercise lifecycle, input/output, serialization and graphics negotiation early. |
-| D15 | Solver-assisted checks for selected transformations | Conditional experiment | Scoped arithmetic/vector proofs; no ordinary-play solver or prerequisite proof framework. |
-| D16 | CPU rendering alongside GPU rendering | Experiment | Adoption requires benefits exceeding duplicated computation. |
-| D17 | Parallel guest execution | Later experiment | Establish deterministic ordering and equivalence before overlap. |
-| D18 | Evaluate paraLLEl-RSP against execution/state contracts | Approved for M2-03: comparator | Keep it as an external comparator. A bounded spike showed a local patch can add an instruction budget and pointer-free restore on a scalar probe, and found one upstream delay-slot divergence; reconsider integration in M3-01 only when measured microcode needs it. |
-| D19 | Pinch64, public project, GPL-3.0-or-later original code | Approved | Preserve third-party terms and exact incorporated-source provenance. |
-| D20 | Structured, reproducible agent investigation tools | Approved staged scope; detailed APIs open | M2-07 owns local control, observations and reproductions. Existing M4/M5 owners qualify their paths; stage richer divergence/reducers by demonstrated usefulness. [Delivery map](AGENT_TESTING.md) |
-| D21 | Optional persistent compilation/AOT over the shared machine | Approved architecture and staged roadmap | Common state/time/memory/device contracts; safe in-session fallback; native exports separately evaluated. |
-| D22 | Automatic performance and quality outside the guest machine | Approved architecture and staged roadmap | Adapt only qualified host quality; preserve guest timing, correctness and user intent. |
-| D23 | Engineering tradeoffs, default experience, and development targets | Approved policy | One fidelity contract; sustained native-resolution 1× target before optional quality. Applicable local/cloud execution evidence supports routine work without owner-PC access; the PC remains the hardware-specific product/performance reference and other-device claims remain separately scoped. |
+| D14 | Thin libretro adapter using the same core | Approved | Exercise lifecycle, execution, serialization, input, audio/video and graphics negotiation early. |
+| D15 | Solver-assisted checks for selected transformations | Conditional experiment | Use bounded arithmetic/vector proofs where they resolve a real uncertainty; do not require a proof framework before useful execution or invoke a solver during ordinary play. |
+| D16 | CPU rendering alongside GPU rendering | Experiment | Adopt only if reduced readback/state costs outweigh duplicated computation on measured workloads. |
+| D17 | Parallel guest execution | Later experiment | Start with deterministic ordering; add overlap only when dependencies and equivalence are established. |
+| D18 | Evaluate paraLLEl-RSP against our execution/state contracts | Approved for M2-03: comparator | Retain it as a comparator while accelerating our reference implementation. On a scalar probe program, the [bounded integration spike](DEPENDENCIES.md#bounded-integration-spike) showed that a small local patch can supply an exact retirement budget, a pending delay slot at the stop and pointer-free restore. It also found that upstream resolves a conditional branch in an unconditional jump's delay slot differently by code position. M3-01 reconsiders integration only if measured audio or graphics microcode needs more than the Pinch64 path provides. |
+| D19 | Pinch64; public project; GPL-3.0-or-later original code | Approved | Keep exact dependency provenance and third-party terms. Review the files and revisions actually incorporated. Use the identity conventions in [AGENTS.md](../AGENTS.md). |
+| D20 | Structured, reproducible agent investigation tools | Approved staged scope; detailed APIs open | M2-07 owns local session control, observations and reproducible failures; existing M4/M5 owners qualify their integrations. Reuse delivered cases/input tools. Stage richer divergence and reduction by demonstrated usefulness. [Delivery map](AGENT_TESTING.md). |
+| D21 | Optional persistent compilation and AOT over the same N64 machine | Approved architecture and staged roadmap | Interpreter, IR, JIT, and cached/precompiled code obey one guest-state, time, memory, and device contract. Start with qualified demand compilation, then evaluate persistent reuse and known-code preparation. Missing compiled coverage returns safely to ordinary execution. Broader static discovery and native exports remain M6 work; a libultra-replacing host runtime requires a separate decision. |
+| D22 | Automatic performance and quality control outside the guest machine | Approved architecture and staged roadmap | Preserve canonical state and intended guest timing; prioritize full-speed execution, healthy audio, presentation deadlines, and bounded latency before maximizing permitted quality. Use measured pressure, qualified backend-advertised controls, reversible trials, and slower recovery. No automatic guest clock/timing/accuracy changes or execution-runtime switching. Live resolution requires state/history and transition-cost qualification; otherwise select it at startup. Local hints, session adjustments, and manual preferences remain distinct. |
+| D23 | Engineering tradeoffs, default experience, and development targets | Approved policy | Preserve data/safety and one guest-fidelity contract; target sustained native-resolution 1× play, stable audio/delivery and low added latency before optional quality. Choose measured, maintainable implementations and bounded resource costs. Applicable local/cloud execution evidence supports routine work without owner-PC access; the PC remains the hardware-specific product/performance reference and other-device claims stay separately scoped. Apply the [accepted defaults](ARCHITECTURE.md#engineering-tradeoffs), [host evidence boundaries](TESTING.md#current-host-verification-scope), and [decision authority](DEVELOPMENT.md#resolving-tradeoffs). |
 | D24 | First-class multiplayer on one deterministic machine | Approved for staged delivery | Qualify local play on the existing release path. Use frontend-owned libretro input synchronization as the early online route when qualified. Stage standalone rollback, connectivity and recovery in M6. Keep original console networking under hardware expansion. [Multiplayer contract](MULTIPLAYER.md) |
-| D25 | Documented N64 peripherals in the shared guest machine | Approved objective and staged roadmap | Use observed bus/device behavior, explicit media/state and host commit boundaries. Qualify by game mode. Default to shared evidence-based hardware selection within the declared beta scope. |
+| D25 | Documented N64 peripherals through the shared machine | Approved objective and staged roadmap | Qualify observed guest behavior by game mode at its bus and observation boundary, with explicit media/state and host commit boundaries. Default to evidence-based hardware selection through one shared resolver within the declared beta scope. Keep host capabilities and external effects separate. |
 | D26 | Player-owned progress, effective content identity and staged product integration | Approved architecture and roadmap | Keep direct open, one save owner and one deterministic machine. Qualify host trust boundaries and integrations in the existing stages. [Product roadmap](PRODUCT_ROADMAP.md) |
-| D27 | Evidence-based automatic player decisions | Approved product principle and staged roadmap | Resolve by owner and scope. Explain effective behavior and protect progress. Reuse D22 and D24–D26, preserve the beta scope, and qualify claims at the affected adapter. [Automation contract](ARCHITECTURE.md#automatic-player-decisions) |
+| D27 | Evidence-based automatic player decisions | Approved product principle and staged roadmap | Keep normal play approachable and offline. Derive and explain effective settings from the applicable owner, capability, user intent and qualified evidence. Protect progress through failure and expose meaningful override and recovery. Reuse D22 and D24–D26, preserve beta scope, and qualify claims at the affected adapter. [Automation contract](ARCHITECTURE.md#automatic-player-decisions) |
 | D28 | Common enhancements through qualified presentation and opt-in game changes | Approved staged roadmap; implementation unqualified | Reuse existing resolution, pacing, input and progress owners. M6-20 owns visual enhancements; M6-25 owns scoped game changes and cheats, using M6-19 when content is patched. Preserve native defaults, frontend ownership and beta gates. [Scope and acceptance](ENHANCEMENTS.md) |
+
+The project does not commit to shipping Cranelift, LLVM, a custom optimizing
+emitter and copy-and-patch simultaneously. A small direct-emission kernel can
+be a useful comparison without becoming a permanent full backend.
 
 ## D13 frontend delivery boundaries
 
@@ -241,6 +254,6 @@ qualified slices ship without waiting for every optional enhancement.
 
 ## Reconsidering a choice
 
-Record the actual limitation, applicable contract, candidates, reproducible evidence, costs and decision in a focused change. Update this summary and the full plan when the decision changes. Retain the provenance of the old decision and remove failed experimental production paths rather than accumulating dormant backends. No benchmark count, compiler count or AI productivity claim substitutes for measured product behavior.
+Record the actual limitation, applicable contract, candidates, reproducible evidence, costs and decision in a focused change. Update this register and affected contracts; change the plan when scope, sequencing or acceptance changes. Retain the provenance of the old decision and remove failed experimental production paths rather than accumulating dormant backends. No benchmark count, compiler count or AI productivity claim substitutes for measured product behavior.
 
 For details, read [architecture](ARCHITECTURE.md), [dependencies](DEPENDENCIES.md), and the [experiment register](IMPLEMENTATION_PLAN.md#9-experiment-register).

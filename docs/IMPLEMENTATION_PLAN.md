@@ -1,72 +1,22 @@
 # Pinch64 Implementation Plan
 
-> Repository edition of the approved v1.5 plan, with the December 8, 2026
-> [player-focused qualification update](#11-beta-acceptance-criteria) and
-> [peripheral expansion](#m6--enhancement-and-hardware-expansion), with the December 9
-> [product and ecosystem audit](PRODUCT_ROADMAP.md) and
-> [common-enhancement roadmap](ENHANCEMENTS.md) and
-> [production artwork plan](ARTWORK.md).
-> Historical setup observations below describe the planning snapshot. The
-> [repository README](../README.md) states implementation status; the
-> [GitHub Project](https://github.com/users/boburning/projects/3) owns live work
-> status. [AGENTS.md](../AGENTS.md) and [the development policy](DEVELOPMENT.md)
-> govern review, verification, integration, and cleanup for every substantive PR.
+This is the repository edition of the approved v1.5 plan, prepared December 6,
+2026 and updated December 9. It defines product scope, milestone outcomes and
+stable work-package IDs for Windows/Linux and Android, with a first-class
+libretro core. Historical setup observations retain their planning-snapshot scope.
 
-**Version:** 1.5  
-**Prepared:** December 6, 2026  
-**Updated:** December 9, 2026  
-**Status:** The product and engineering slate described as approved below has been accepted. D20 agent-control and investigation scope is approved for staged delivery; detailed interfaces remain design choices. Read live implementation and acceptance evidence in the Project.  
-**Scope:** A new N64 emulator for Windows, Linux, and Android, with a first-class libretro core.
+The [decision register](DECISIONS.md#register) owns current architectural
+choices and delivery boundaries. The [README](../README.md) describes
+implemented behavior; [issues](https://github.com/boburning/pinch64/issues)
+and [Project #3](https://github.com/users/boburning/projects/3) own live status,
+assignment and acceptance evidence. Planned capabilities do not imply delivered
+support or measured performance.
 
-**Project identity:** Pinch64, selected by the user. Use `pinch64` for the repository and executable, `pinch64-` for project crate names, and `pinch64_libretro` for the libretro binary stem. The public repository is [boburning/pinch64](https://github.com/boburning/pinch64), and the live delivery board is [Pinch64 Project #3](https://github.com/users/boburning/projects/3). The application namespace is `io.github.boburning.pinch64`. Keep user-data paths independent of package versions and development runs isolated from ordinary user data.
-
-**Approved project defaults:** A public repository under the user's GitHub account; GPL-3.0-or-later for original code with third-party terms preserved; one shared Rust machine core; Windows/Linux desktop and libretro targets; early portable ARM64/Android design; routine development and applicable verification on capable authorized local/cloud runners without owner-PC access; the owner's PC as the current hardware-specific product/performance reference; offline operation without automatic telemetry; proportionate CI and independent review.
-
-**Version 1.5 tradeoff-policy update:** The user approved the engineering priorities/defaults and clarified the verification scope on December 7, 2026. D23 records one fidelity contract, sustained native-resolution intended-speed play before optional quality, measured resource/latency choices, and proportional decision authority. The owner's PC is the current hardware-specific product/performance reference; routine work can use applicable local/cloud execution evidence without access to it. The owned Steam Deck and owner-reported Xiaomi phones are optional test resources; H700/RK3566 and other unowned devices remain future candidates. The [host inventory](TESTING.md#development-targets-and-release-qualification) distinguishes availability from qualification. This supersedes earlier additional-device milestone gates while preserving all 40 work-package IDs and D21/D22 mechanism ordering. The [architecture policy](ARCHITECTURE.md#engineering-tradeoffs), [current host verification scope](TESTING.md#current-host-verification-scope), and [tradeoff workflow](DEVELOPMENT.md#resolving-tradeoffs) own the detailed rules. No implementation, minimum specification, or measured performance is implied.
-
-**Optional Android development clarification — December 7, 2026:** Document [Android Studio/AVD development on the PC](TESTING.md#optional-android-development-on-the-pc) within M1-04 preparation and later M3-06/M4-05 integration. Its setup and execution may be deferred; neither AVD success nor testing an owned phone becomes a prerequisite for current PC development, merge, milestone progression, or release. This adds no work package, CI matrix, tooling installation, or implemented Android capability.
-
-**Portable development clarification — December 7, 2026:** The owner approved [independent local/cloud development](DEVELOPMENT.md#portable-local-and-cloud-development) using shared instructions, repository-owned setup/commands, and evidence scoped to actual capabilities. M0-01 proves a fresh cloud headless build; M0-03/M0-04 add real public diagnostic execution, repeat/restore and a precise negative comparison, with inputs recorded by M0-05. This stages existing work without new dependency edges, provider matrices, or a PC connection. Specialized hardware and release claims still need relevant evidence; missing capabilities cannot be converted to passes.
-
-**Limits and compatibility clarification — December 7, 2026:** The owner requested protection against early limits or coupling that would force costly later migration. Apply [limits and change boundaries](ARCHITECTURE.md#limits-and-change-boundaries): distinguish actual hardware/protocol constraints and protective bounds from host budgets and durable consumer contracts. Keep adjustable host choices and upstream representations out of canonical/persisted contracts; define explicit exhaustion and compatibility behavior when introduced. Existing packages own the corresponding checks, with no new dependency edges, generic framework, hardware gate or perpetual pre-release compatibility promise.
-
-**Version 1.4 roadmap update:** The user approved automatic performance and quality control on December 7, 2026. D22 preserves guest behavior while adapting qualified host-side quality to sustain intended speed, healthy audio, stable presentation, and bounded latency. M0-02 adds only the guest/host measurement boundary; M3-04/M3-05 qualify available controls and transitions, M3-07 supplies measurements, and E16 evaluates live control without blocking the fixed-quality renderer. New M4-08 delivers the shared policy after pacing exists; M4-05/M4-06 integrate the applicable host behavior and M5-04 qualifies sustained results. Broader enhancements remain M6 work. All existing IDs and D21 staging are retained; no implementation or performance result is implied.
-
-**Version 1.3 roadmap update:** The user approved the ctrnative-inspired compilation direction on December 7, 2026. D21 records the shared-machine contract; M0-02 defines its invariants, M3-02/M3-03 qualify native execution, M3-08/M3-09 stage optional persistent reuse and known-code preparation, and M6-01/M6-02 retain broader AOT research and native exports as later work. Existing work-package IDs are preserved. These are planned capabilities, not implementation or performance claims.
-
-For the December 2026 ecosystem strategy, use [decompilation-assisted investigation](TESTING.md#decompilation-assisted-diagnostics)
-in M2. D21 compares local history with optional exact-revision hints in M3 after
-safe native execution and the persistent-reuse evaluation. M4 retains automatic
-identity and hardware configuration. M5 qualifies benefits and fallback across
-researched and under-researched workloads. M6 retains broader discovery, profile
-guidance, enhancements and separately evaluated native exports. The [ecosystem
-research](ECOSYSTEM.md) records reuse choices and evidence. Existing work-package
-IDs, renderer ownership and beta gates remain in effect.
-
-**Multiplayer roadmap update:** D24 and the [delivery contract](MULTIPLAYER.md)
-assign four-port local play, frontend netplay qualification and standalone
-online work to their owners. Preserve the beta sequence, active machine work,
-and existing milestone/work-package identities. The
-[source audit](MULTIPLAYER_RESEARCH.md) records gaps and technology choices
-pending measured qualification.
-
-**Agent-control roadmap update — December 9, 2026:** D20 now has an explicit
-delivery owner, [M2-07 #454](https://github.com/boburning/pinch64/issues/454),
-for local session control, coherent observations and reproducible failures.
-The [agent testing roadmap](AGENT_TESTING.md) maps controller, persistence,
-frontend, host-output and platform acceptance to the existing M4/M5 owners.
-Reuse delivered diagnostics and virtual-controller tools. Start on runnable
-slices without waiting for complete renderer restore, changing D13, reopening
-closed M0/M1 work or blocking independent M2/M3 progress.
-
-**Enhancement roadmap update — December 9, 2026:** D28 approves staged delivery
-of common emulation enhancements. The [enhancement contract](ENHANCEMENTS.md)
-owns per-feature scope and acceptance. Existing M3/M4 packages retain resolution,
-pacing, input and progress contracts; M6-20 owns optional visual presentation
-and capture, M6-19 supplies verified patch launches, and new
-[M6-25 #499](https://github.com/boburning/pinch64/issues/499) owns scoped game
-enhancements and cheats. Preserve all existing IDs and initial beta gates.
-Approval records planned work, not implemented or qualified support.
+Apply the current [host verification scope](TESTING.md#current-host-verification-scope)
+and [D23 delivery boundaries](DECISIONS.md#d23-delivery-boundaries), which
+supersede earlier additional-device milestone gates. [AGENTS.md](../AGENTS.md)
+and [development policy](DEVELOPMENT.md) govern authorized work, review,
+verification, integration and cleanup.
 
 ## 1. Product goal
 
@@ -143,40 +93,9 @@ Games requiring unsupported peripherals must be labeled accordingly. The first r
 
 ## 3. Decision register
 
-“Approved” means an accepted architectural or starting implementation choice. “Proposed” means an additional recommendation from the agent-development review. “Experiment” means conditional work with a decision rule. An approved initial backend can still be replaced when evidence justifies it; it is not a permanent public API.
-
-| ID | Decision | Status | Rationale and completion rule |
-| --- | --- | --- | --- |
-| D01 | One instance-owned canonical guest machine | Approved | Frontends, execution engines, rendering, state restoration, and debugging refer to the same machine state. |
-| D02 | Rust core with bounded unsafe and foreign-code boundaries | Approved | Keep state ownership explicit. Unsafe operations belong around executable memory, selected intrinsics, GPU interfaces, and narrow FFI. |
-| D03 | Reference execution plus executable semantic IR | Approved | The reference aids diagnosis and IR supplies an inspectable acceleration path. Shared semantics establish backend agreement, not independent hardware truth. |
-| D04 | Separate CPU and RSP semantics within shared execution infrastructure | Approved | Share useful machinery without forcing different processors into an inaccurate common instruction model. |
-| D05 | Deterministic guest time and explicit unfinished operations | Approved | Host scheduling and wall-clock time cannot define device ordering. |
-| D06 | Guest caches and memory views are distinct from host caches | Approved | Observable guest state is preserved; generated code and GPU resource caches remain rebuildable. |
-| D07 | paraLLEl-RDP as the initial production RDP implementation | Approved starting choice | Reuse the established implementation and existing comparison infrastructure. Validate scheduling, memory visibility, VI, and complete state integration; add focused independent checks where they resolve a gap. |
-| D08 | Current Vulkan tooling and an explicit runtime capability profile | Approved | Establish the current PC profile from the selected renderer and actual desktop/libretro integration; qualify additional host profiles separately. |
-| D09 | Retain paraLLEl-RDP's existing shader pipeline initially | Approved starting choice | A shader-language migration or replacement renderer requires a demonstrated need. Slang is a conditional experiment, not initial delivery work. |
-| D10 | Cranelift as the first CPU native backend | Approved starting choice | Measure its integrated correctness, execution/compilation cost, and host behavior. Compare another backend only to resolve a concrete limitation or question. |
-| D11 | MLIR to LLVM, using ORC/JITLink if adopted | Conditional experiment | If a concrete limitation triggers the experiment, compare selected RSP workloads or representative CPU regions. Do not make it a universal runtime dependency first. |
-| D12 | Copy-and-patch compilation | Conditional experiment | Investigate if compilation latency or compiler footprint is a demonstrated problem. |
-| D13 | Qt Quick/QML product frontend with shared Rust services and native presentation | Approved direction; integration unqualified | Qualify the first integrated slice before broad UI work. Retain useful SDL/native services and diagnostics; shared Android QML is preferred subject to its own evidence. [Frontend plan](FRONTEND.md) |
-| D14 | Thin libretro adapter using the same core | Approved | Include execution, serialization, input/audio, and graphics negotiation early. |
-| D15 | Solver-assisted checks for selected transformations | Conditional experiment | Use bounded arithmetic/vector proofs where they resolve a real uncertainty; do not require a proof framework before useful execution or invoke a solver during ordinary play. |
-| D16 | CPU rendering alongside GPU rendering | Experiment | Adopt only if reduced readback/state costs outweigh duplicated computation on measured workloads. |
-| D17 | Parallel guest execution | Later experiment | Start with deterministic ordering; add overlap only when dependencies and equivalence are established. |
-| D18 | Evaluate paraLLEl-RSP against our execution/state contracts | Approved for M2-03: comparator | Retain it as a comparator while accelerating our reference implementation. On a scalar probe program, the [bounded integration spike](DEPENDENCIES.md#bounded-integration-spike) showed that a small local patch can supply an exact retirement budget, a pending delay slot at the stop and pointer-free restore. It also found that upstream resolves a conditional branch in an unconditional jump's delay slot differently by code position. M3-01 reconsiders integration only if measured audio or graphics microcode needs more than the Pinch64 path provides. |
-| D19 | Pinch64; public project; GPL-3.0-or-later original code | Approved | Keep exact dependency provenance and third-party terms. Review the files and revisions actually incorporated. Use the identity conventions recorded above. |
-| D20 | Structured, reproducible agent investigation tools | Approved staged scope; detailed APIs open | M2-07 owns local session control, observations and reproducible failures; existing M4/M5 owners qualify their integrations. Reuse delivered cases/input tools. Stage richer divergence and reduction by demonstrated usefulness. [Delivery map](AGENT_TESTING.md). |
-| D21 | Optional persistent compilation and AOT over the same N64 machine | Approved architecture and staged roadmap | Interpreter, IR, JIT, and cached/precompiled code obey one guest-state, time, memory, and device contract. Start with qualified demand compilation, then evaluate persistent reuse and known-code preparation. Missing compiled coverage returns safely to ordinary execution. Broader static discovery and native exports remain M6 work; a libultra-replacing host runtime requires a separate decision. |
-| D22 | Automatic performance and quality control outside the guest machine | Approved architecture and staged roadmap | Preserve canonical state and intended guest timing; prioritize full-speed execution, healthy audio, presentation deadlines, and bounded latency before maximizing permitted quality. Use measured pressure, qualified backend-advertised controls, reversible trials, and slower recovery. No automatic guest clock/timing/accuracy changes or execution-runtime switching. Live resolution requires state/history and transition-cost qualification; otherwise select it at startup. Local hints, session adjustments, and manual preferences remain distinct. |
-| D23 | Engineering tradeoffs, default experience, and development targets | Approved policy | Preserve data/safety and one guest-fidelity contract; target sustained native-resolution 1× play, stable audio/delivery and low added latency before optional quality. Choose measured, maintainable implementations and bounded resource costs. Applicable local/cloud execution evidence supports routine work without owner-PC access; the PC remains the hardware-specific product/performance reference and other-device claims stay separately scoped. Apply the [accepted defaults](ARCHITECTURE.md#engineering-tradeoffs), [host evidence boundaries](TESTING.md#current-host-verification-scope), and [decision authority](DEVELOPMENT.md#resolving-tradeoffs). |
-| D24 | First-class multiplayer on one deterministic machine | Approved for staged delivery | Qualify local play on the existing release path. Use frontend-owned libretro input synchronization as the early online route when qualified. Stage standalone rollback, connectivity and recovery in M6. Keep original console networking under hardware expansion. [Multiplayer contract](MULTIPLAYER.md) |
-| D25 | Documented N64 peripherals through the shared machine | Approved objective and staged roadmap | Qualify guest behavior at its bus and observation boundary. Default to evidence-based hardware selection through one shared resolver within the declared beta scope. Keep host capabilities and external effects separate. |
-| D26 | Player-owned progress, effective content identity and staged product integration | Approved architecture and roadmap | Keep direct open, one save owner and one deterministic machine. Qualify host trust boundaries and integrations in the existing stages. [Product roadmap](PRODUCT_ROADMAP.md) |
-| D27 | Evidence-based automatic player decisions | Approved product principle and staged roadmap | Keep normal play approachable and offline. Derive effective settings from the applicable owner, capability, user intent and qualified evidence. Protect progress through failure and expose meaningful override and recovery. [Automation contract](ARCHITECTURE.md#automatic-player-decisions) |
-| D28 | Common enhancements through qualified presentation and opt-in game changes | Approved staged roadmap; implementation unqualified | Reuse existing resolution, pacing, input and progress owners. M6-20 owns visual enhancements; M6-25 owns scoped game changes and cheats, using M6-19 when content is patched. Preserve native defaults, frontend ownership and beta gates. [Scope and acceptance](ENHANCEMENTS.md) |
-
-The project does not commit to shipping Cranelift, LLVM, a custom optimizing emitter, and copy-and-patch simultaneously. A small direct-emission kernel can be a useful comparison without becoming a permanent full backend.
+The [decision register](DECISIONS.md#register) owns architectural choices,
+statuses, rationale and delivery boundaries. Use it with the
+[experiment register](#9-experiment-register) when evaluating a candidate.
 
 Peripheral support follows [D25's shared-machine and host contract](ARCHITECTURE.md#peripheral-state-and-host-boundaries).
 The existing beta hardware remains with M2–M5. Later modes and interfaces

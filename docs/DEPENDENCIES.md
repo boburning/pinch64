@@ -398,8 +398,13 @@ commit when pinned). The submodule is unpatched.
 - **Pin updates.** A submodule bump (manual or Renovate) must regenerate
   `generated/slangmosh.hpp` with the procedure above at the new upstream and
   Granite revisions, update the revisions, hashes and license inventory in this
-  section, rerun the fixtures in both RDRAM modes, and reassess the open gaps
-  below.
+  section, rerun the fixtures in both RDRAM modes, and reassess the integration
+  constraints and evidence gaps below. Re-derive `WriteTargets` in
+  `pinch64-host/src/render.rs` from every upstream RDRAM/hidden-RDRAM writer,
+  deduced height, address indexing and wrap. Release builds cannot detect a
+  wrong readback bound. Run the rendered debug tests, which check that bound
+  on every submission, both with imported RDRAM and with
+  `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`.
 - **Runtime.** volk opens the system Vulkan loader. Upstream requires Vulkan 1.1,
   8/16-bit storage and, for zero-copy RDRAM, `VK_EXT_external_memory_host`;
   without it upstream mirrors RDRAM in device memory. The shim rejects a device
@@ -558,50 +563,18 @@ standalone subset Pinch64 compiles.
   hardware evidence. Its README lists intentional deviations from that
   reference.
 
-**Open gaps for M2-05.**
+**Integration constraints.**
 
-- *Machine integration.* `pinch64-core` frames guest commands through its DPC
-  registers, raises the MI DP interrupt at SYNC_FULL (#269), and holds the
-  guest until a host completes the RDRAM writes of a submission that accesses
-  RDRAM ([proposal](https://github.com/boburning/pinch64/issues/30#issuecomment-7522159511)).
-  The `pinch64-host` session renderer and the fixtures act as that host. The
-  fixtures mirror all of RDRAM at each completion. The session renderer keeps
-  a copy of what its RDRAM holds and sends only what changed, comparing only
-  the pages the machine reports as written
-  (`Machine::take_rdram_writes_for_rdp`). It reads back
-  only the color and depth images that the submission's drawing commands can
-  write, as upstream bounds them (#428). Hidden RDRAM is machine state: hosts load it
-  into the renderer with RDRAM (`Rdp::set_hidden_rdram`, or by range with
-  `Rdp::write_hidden_rdram`) and return its changes
-  with `Machine::complete_rdp_with_hidden`, so coverage survives across
-  submissions, renderers and restores. CPU, cache and DMA writes update it as
-  ARCHITECTURE.md describes, so the renderer sees ninth bits that the guest
-  set without the RDP. The session renderer returns only the two ninth bits of
-  each value. Upstream's I4 color store writes back the alpha it loaded from
-  hidden RDRAM, or 0 in COPY mode, so a renderer that starts from the machine's values holds no
-  wider values; the session renderer still resends any it finds. The shim
-  writes only the unscaled hidden buffer, so enabling upscaling would also need
-  the upscaled one refreshed.
-  The machine's RAM is in guest byte order, while upstream addresses RDRAM as
-  little-endian 32-bit words (guest byte `a` at host byte `a ^ 3`; the crate
-  builds only for little-endian hosts). Zero-copy import needs a canonical word
-  layout or an explicit copy at synchronization points; the crate keeps the
-  upstream layout private and exposes guest byte order.
-- *Write bound on updates.* The session renderer reads back only the targets
-  `WriteTargets` (`pinch64-host/src/render.rs`) derives from upstream's render
-  pass writeback. Release builds cannot detect a wrong bound. A paraLLEl-RDP
-  update must re-derive it from the new source (every writer of RDRAM and
-  hidden RDRAM, deduced height, address indexing and wrap) and run the
-  rendered debug tests, where every submission checks it, both with imported
-  RDRAM and with `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`.
-- *State.* Upstream keeps RDP state (other modes, combiner, tiles, scissor,
-  colors) inside `CommandProcessor` without a serialization API. Hidden RDRAM
-  is machine state now (see above). The machine also records the latest
-  state commands and the TMEM that `Rdp::tmem` returns at each completion
-  (`Machine::rdp_state`). On restore the host rebuilds a fresh renderer from
-  that record: TMEM through a 16-bit Load Block from the renderer's own RDRAM,
-  then the state commands replayed (see ARCHITECTURE.md). Host handles stay
-  outside guest state.
+The [cartridge host session](ARCHITECTURE.md#cartridge-host-session) owns the
+current mirroring, readback and renderer-restore description. The
+[DPC and hidden-RDRAM contract](ARCHITECTURE.md#mi-and-dpc) owns guest state,
+submission completion and visibility. Keep those descriptions current when
+the integration changes. The [host-completion proposal](https://github.com/boburning/pinch64/issues/30#issuecomment-7522159511)
+records the integration background.
+
+- *State API.* Upstream keeps RDP state inside `CommandProcessor` without a
+  serialization API. Reassess the linked state capture and reconstruction
+  when updating upstream.
 - *Timing.* Upstream completion is a host timeline. Guest-visible DP progress and
   interrupt timing must come from the machine's deterministic clock.
 - *Environment.* The compiled code reads `PARALLEL_RDP_*` variables (dump path,
@@ -610,6 +583,9 @@ standalone subset Pinch64 compiles.
   Granite's `GRANITE_VULKAN_DEVICE_INDEX`, `GRANITE_VULKAN_NO_VALIDATION` and
   `GRANITE_VULKAN_LIBRARY`, which names a library to `dlopen` as the loader.
   A session must control or record them.
+
+**Remaining evidence gaps.**
+
 - *Inherited, unverified VI behavior.* N64brew says the screen "remains blanked
   for several pixels" after H_START, even in REPLICATE mode, without a count.
   Upstream blanks the first 8 and last 7 pixels of an active window inside its
@@ -627,6 +603,12 @@ standalone subset Pinch64 compiles.
   there and also unasserted.
 - *Host-visible buffers.* See the creation-flag note above; readback on a
   device-local GPU buffer is unverified.
+
+**Fixture coverage and limits.**
+
+The fixtures mirror all of RDRAM at each submission completion. Their
+expectations and unasserted behavior are scoped below.
+
 - *Blending, depth and 2-cycle combining* (`blend_depth.rs`). Fixtures cover a
   primitive-color combiner, a covered pixel without force blend taking P
   unblended (cross-checked with angrylion-rdp-plus), forced blends at fog alpha

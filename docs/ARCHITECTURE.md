@@ -2836,6 +2836,13 @@ snapshot, one taken with other launch hardware, or one taken with the other
 renderer choice (`RestoreError`), leaving the session unchanged, and
 otherwise clears any halt and rebuilds an attached renderer (below).
 
+The machine stores RDRAM in guest byte order. paraLLEl-RDP addresses it as
+little-endian 32-bit words, with guest byte `a` at host byte `a ^ 3`; the
+crate builds only for little-endian hosts. The crate exposes guest byte order
+and keeps the upstream layout private. Zero-copy import across this boundary
+would need a canonical word layout or an explicit copy at synchronization
+points.
+
 With the `rdp` feature an attached `Renderer` selects `RdpOutput::Host` before
 the guest first uses the RDP. At each `RdpOutputPending` it brings
 paraLLEl-RDP's RDRAM up to date with the session's, draws the captured commands
@@ -2856,6 +2863,14 @@ pixel holding their start address down to the scissor's lower bound, wrapping
 at the RDRAM size, as paraLLEl-RDP writes back a render pass. Debug builds
 compare all of RDRAM and hidden RDRAM to check that bound, and that each update
 leaves the renderer holding exactly the machine's contents.
+
+The session loads hidden RDRAM alongside RDRAM through `Rdp::set_hidden_rdram`
+or `Rdp::write_hidden_rdram`. It returns only each value's two ninth bits to
+the machine. Upstream's I4 color store writes back the alpha it loaded from
+hidden RDRAM, or zero in COPY mode, so a renderer initialized from the
+machine's values holds no wider values; the session still resends any it
+finds. The shim writes only the unscaled hidden buffer. Enabling upscaling
+would also require refreshing the upscaled buffer.
 
 A session with a renderer offers snapshots, except while a submission awaits
 the renderer, which only a render error leaves. A snapshot restores only into
@@ -3049,9 +3064,11 @@ the guest comparison. M4 local multiplayer needs distinct ports and reliable
 assignment. Future rollback also needs cross-host/version agreement, cheap
 restore and controlled side effects, which are separately qualified.
 
-For durable progress, qualify when each owner reports a commit or failure.
-Preserve recoverable originals through failed import or migration. Validate
-snapshot identity and content before replacing the live session, and keep
+Keep user-data paths independent of package versions and development data
+isolated from ordinary player saves. For durable progress, qualify when each
+owner reports a commit or failure. Preserve recoverable originals through
+failed import or migration. Validate snapshot identity and content before
+replacing the live session, and keep
 snapshot restoration distinct from external persistence. The user-facing
 workflow identifies the effect of restoring an older state on later in-game
 saves or Pak commits. See [beta acceptance](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)

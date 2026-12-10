@@ -79,18 +79,19 @@ research gaps and which devices can share a protocol or host mapping.
 
 ## Roadmap
 
-The approved plan defines the work packages below. GitHub Issues and the linked
-Project own assignment, dependencies, evidence, and current status.
+The [approved plan](docs/IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
+defines milestone scope and work packages. GitHub Issues and the linked Project
+own assignment, dependencies, evidence, and current status.
 
-| Milestone | Intended outcome | Packages |
-| --- | --- | ---: |
-| M0 | Contracts, small workspace, deterministic diagnostics, and measurement | 5 |
-| M1 | PC desktop/libretro diagnostics and early portable host boundaries | 5 |
-| M2 | Coherent machine and reproducible gameplay | 7 |
-| M3 | Qualified accelerated execution and rendering | 9 |
-| M4 | Complete desktop/libretro workflows, followed by Android | 9 |
-| M5 | Compatibility evidence, performance qualification, and packages | 5 |
-| M6 | Optional player tools, standalone netplay and hardware expansion | 24 |
+| Milestone | Intended outcome |
+| --- | --- |
+| M0 | Contracts, small workspace, deterministic diagnostics, and measurement |
+| M1 | PC desktop/libretro diagnostics and early portable host boundaries |
+| M2 | Coherent machine and reproducible gameplay |
+| M3 | Qualified accelerated execution and rendering |
+| M4 | Complete desktop/libretro workflows, followed by Android |
+| M5 | Compatibility evidence, performance qualification, and packages |
+| M6 | Optional player tools, standalone netplay and hardware expansion |
 
 M3 includes two optional cache/preparation evaluations. Optional rewind/runahead
 and M6 work do not block beta. Four-port local play belongs to the beta path. [Multiplayer delivery](docs/MULTIPLAYER.md) also defines when frontend-owned online play can qualify. Full Android product qualification applies to
