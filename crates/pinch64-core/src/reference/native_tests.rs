@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::NativeCpu;
+use crate::tlb::TlbOperation;
 use crate::{
-    CartridgeImage, DelaySlot, ExecutionExit, GuestTime, Machine, PhysicalAddress, RunReport,
-    RunRequest, VirtualAddress,
+    Access, CartridgeImage, DelaySlot, ExecutionExit, GuestTime, Machine, PhysicalAddress,
+    RunReport, RunRequest, TlbFault, VirtualAddress,
 };
 
 const LOOP_PC: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0420);
@@ -383,5 +384,154 @@ fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
     assert!(rsp.cpu_clock_idle());
     assert_eq!(rsp.read_reg(SP_PC), Some(19 * 4));
     assert!(native.stats().entries > 0);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+const MAPPED_LOOP: VirtualAddress = VirtualAddress(0x0040_0420);
+const MAPPED_DATA: VirtualAddress = VirtualAddress(0x0040_2000);
+
+fn map_cached_page(machine: &mut Machine, index: u64, page: u64, pfn: u64, writable: bool) {
+    let tlb = &mut machine.cop0.as_mut().unwrap().tlb;
+    // ASID 0x2a, non-global 4 KiB pages, C=3, V=1, and optional Dirty.
+    assert!(tlb.write_word(0, index));
+    assert!(tlb.write_word(5, 0));
+    assert!(tlb.write_word(10, page | 0x2a));
+    assert!(tlb.write_word(2, (pfn << 6) | 0x1a | (u64::from(writable) << 2)));
+    assert!(tlb.write_word(3, 0)); // unused odd page
+    assert!(tlb.execute(TlbOperation::WriteIndexed));
+}
+
+fn boot_mapped_loop() -> Machine {
+    let mut machine = boot_loop();
+    // Use the same cache indices and physical tags as the warm KSEG0
+    // aliases, so any change in eligibility comes from the live TLB.
+    map_cached_page(&mut machine, 0, 0x0040_0000, 0, false);
+    map_cached_page(&mut machine, 1, MAPPED_DATA.0, 2, true);
+    machine.cpu.pc = MAPPED_LOOP;
+    machine.cpu.gpr[8] = MAPPED_DATA.0;
+    machine
+}
+
+#[test]
+fn native_mapped_loop_refuses_a_store_after_tlb_dirty_is_cleared() {
+    let mut machine = boot_mapped_loop();
+    let mut reference = copy(&machine);
+    let mut ir = copy(&machine);
+    let mut native = NativeCpu::default();
+    let request = budget(42);
+    let expected = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: 42,
+    };
+    assert_eq!(machine.run_native(request, &mut native), expected);
+    assert_eq!(reference.run(request), expected);
+    assert_eq!(ir.run_integer_ir(request).run, expected);
+    let before = native.stats();
+    assert!(before.entries > 0, "{before:?}");
+    assert!(before.reads > 0 && before.writes > 0);
+    check_prefix(&machine, MAPPED_LOOP, 31, 0x8000_0010);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert_eq!(machine.state_digest(), ir.state_digest());
+
+    let branch = VirtualAddress(MAPPED_LOOP.0 + 16);
+    for state in [&mut machine, &mut reference, &mut ir] {
+        // At the branch, the body's store has incremented the dirty cached
+        // word to 0x80000013. The next request can see a new back edge before
+        // reentering that same (now read-only) body.
+        assert_eq!(
+            state.run(RunRequest {
+                stop_at: Some(branch),
+                ..budget(4)
+            }),
+            RunReport {
+                exit: ExecutionExit::ReachedPc,
+                retired: 4
+            }
+        );
+        check_prefix(state, branch, 30, 0x8000_0013);
+        map_cached_page(state, 1, MAPPED_DATA.0, 2, false);
+    }
+
+    let request = budget(200);
+    let expected = RunReport {
+        exit: ExecutionExit::TlbFaultDelivered {
+            address: MAPPED_DATA,
+            access: Access::Store,
+            fault: TlbFault::Modification,
+        },
+        retired: 4, // BNE, its slot, LW, ADDIU, then SW faults
+    };
+    assert_eq!(machine.run_native(request, &mut native), expected);
+    assert_eq!(reference.run(request), expected);
+    assert_eq!(ir.run_integer_ir(request).run, expected);
+    assert_eq!(native.stats().entries, before.entries);
+    assert!(native.stats().data_guard > before.data_guard);
+    check_prefix(
+        &machine,
+        VirtualAddress(0xffff_ffff_8000_0180),
+        29,
+        0x8000_0016,
+    );
+    let cop0 = machine.cop0.as_ref().unwrap();
+    assert_eq!(cop0.epc, VirtualAddress(MAPPED_LOOP.0 + 8));
+    assert_eq!(cop0.bad_vaddr, MAPPED_DATA);
+    assert_eq!(cop0.cause & 0x8000_007c, 1 << 2);
+    let line = machine
+        .dcache
+        .as_mut()
+        .unwrap()
+        .hit_mut(MAPPED_DATA, DATA)
+        .unwrap();
+    assert_eq!(line.read::<4>(DATA), 0x8000_0013u32.to_be_bytes());
+    assert_eq!(machine.observe_word(DATA), Some(0));
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert_eq!(machine.state_digest(), ir.state_digest());
+}
+
+#[test]
+fn native_mapped_loop_observes_remapped_code_at_the_same_pc() {
+    let mut machine = boot_mapped_loop();
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    assert_eq!(
+        machine.run_native(budget(42), &mut native),
+        reference.run(budget(42))
+    );
+    let before = native.stats();
+    assert!(before.entries > 0, "{before:?}");
+    check_prefix(&machine, MAPPED_LOOP, 31, 0x8000_0010);
+
+    for state in [&mut machine, &mut reference] {
+        let mut remapped: [u8; 32] = state
+            .observe_bytes(PhysicalAddress(0x420), 32)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        remapped[7] = 11; // ADDIU t3, t3, 11
+        for (offset, byte) in remapped.into_iter().enumerate() {
+            state
+                .record_test_write(PhysicalAddress(0x1420 + offset as u32), byte)
+                .unwrap();
+        }
+        map_cached_page(state, 0, 0x0040_0000, 1, false);
+    }
+
+    let finish = VirtualAddress(MAPPED_LOOP.0 + 28);
+    let request = RunRequest {
+        stop_at: Some(finish),
+        ..budget(200)
+    };
+    let expected = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 97, // the sixteen remaining iterations and cache writeback
+    };
+    assert_eq!(machine.run_native(request, &mut native), expected);
+    assert_eq!(reference.run(request), expected);
+    assert!(native.stats().changed_code > before.changed_code);
+    assert!(native.stats().retired > before.retired);
+    // Eight updates used +3. Sixteen updates on the new page add 176.
+    check_prefix(&machine, finish, u64::MAX, 0x8000_00c0);
+    assert_eq!(machine.observe_cpu().delay_slot, None);
+    assert_eq!(machine.observe_word(DATA), Some(0x8000_00c0));
     assert_eq!(machine.state_digest(), reference.state_digest());
 }

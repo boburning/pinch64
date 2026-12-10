@@ -6,7 +6,7 @@ use pinch64_native::{CompiledLoop, Loop, Operation};
 
 use super::OperatingMode;
 use crate::integer_ir::{Action, Binary, DataWidth, Expression, IntegerOp, Operand};
-use crate::{DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, dcache};
+use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, dcache};
 
 const MAX_INSTRUCTIONS: usize = 24;
 const REGION_SLOTS: usize = 32;
@@ -77,11 +77,7 @@ impl Machine {
         let end = VirtualAddress(edge.branch_pc.0.checked_add(8)?);
         let elapsed = end.0.checked_sub(start.0)? / 4;
         let cop0 = self.cop0.as_ref()?;
-        if !start.0.is_multiple_of(4)
-            || !self.cached_kseg0(start)
-            || !self.cached_kseg0(VirtualAddress(end.0 - 4))
-            || cop0.address_mode().0 != OperatingMode::Kernel
-        {
+        if !start.0.is_multiple_of(4) || cop0.address_mode().0 != OperatingMode::Kernel {
             engine.stats.instruction_view += 1;
             return None;
         }
@@ -117,11 +113,8 @@ impl Machine {
         let words = &mut words[..elapsed as usize];
         for (index, word) in words.iter_mut().enumerate() {
             let address = VirtualAddress(start.0 + (index as u64) * 4);
-            let physical = address.direct_physical(true).expect("cached KSEG0 range");
-            let Some(value) = self
-                .icache
-                .as_ref()
-                .and_then(|cache| cache.read(address, physical))
+            let Some(value) = Self::cached_kernel_physical(cop0, address, Access::Fetch)
+                .and_then(|physical| self.icache.as_ref()?.read(address, physical))
             else {
                 engine.stats.instruction_view += 1;
                 return None;
@@ -165,12 +158,17 @@ impl Machine {
             self.cpu.gpr[region.base].wrapping_add_signed(i64::from(region.displacement)),
         );
         let offset = (address.0 as u8) & (dcache::LINE_BYTES as u8 - 1);
-        let physical = address.direct_physical(true);
-        // Reject before the first instruction on possible faults or cache
-        // misses. The base is loop-invariant and the full range fits this line.
+        let access = if region.writes == 0 {
+            Access::Load
+        } else {
+            Access::Store
+        };
+        let physical = Self::cached_kernel_physical(cop0, address, access);
+        // The invariant base and one-line span keep all words in one TLB
+        // page. Store translation checks Dirty as well as load permission.
+        // Refuse faults or misses before committing the first instruction.
         let physical = physical.filter(|physical| {
-            address.is_kseg0()
-                && offset.is_multiple_of(4)
+            offset.is_multiple_of(4)
                 && usize::from(offset + region.span) <= dcache::LINE_BYTES
                 && cop0.watch_lo & 3 == 0
                 && !self.mi_repeat_active()
