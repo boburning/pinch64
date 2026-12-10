@@ -1,11 +1,16 @@
 # Dependencies and provenance
 
-[Adopted inputs](#adopted-inputs) records what the M0 workspace actually uses:
-its Cargo graph and policy check, toolchain and native inputs, fixtures, and
-network requirements. The [development guide](DEVELOPMENT.md#bootstrap-and-build-inputs)
-owns the setup commands. The remaining sections describe the selection workflow,
-planned integrations, and candidates. [Updates and verification](#updates-and-verification)
-owns the standing maintenance workflow.
+This guide records dependency decisions, integration obligations, and provenance.
+Manifests and lockfiles own resolved versions. [Development](DEVELOPMENT.md#bootstrap-and-build-inputs)
+owns setup commands.
+
+| Task | Start here |
+| --- | --- |
+| Reuse or select a dependency | [Selection workflow](#agent-workflow), [integration ownership](#ownership-and-supported-integration) |
+| Check a build or fixture input | [Cargo graph](#cargo-graph), [toolchain and native inputs](#toolchain-and-inputs-outside-cargo), [fixture provenance](#fixtures-and-diagnostic-inputs) |
+| Change paraLLEl-RDP | [Pinned revision, build and boundary](#parallel-rdp-integration), [architecture contract](ARCHITECTURE.md#graphics-restore-and-persistence) |
+| Review an earlier evaluation | [Candidates and experiment records](#candidates-at-their-first-use) |
+| Review an update or alert | [Triage](#triage-and-ownership), [automation coverage](#automation-coverage), [verification](#research-improve-and-deliver) |
 
 Choose dependencies to reduce the engineering Pinch64 must own while preserving
 its machine, host, privacy, and distribution contracts. Evaluate maintenance,
@@ -79,8 +84,9 @@ do not enforce a dependency-count ceiling or treat every duplicate as a defect.
 ## Adopted inputs
 
 The manifests and `Cargo.lock` own resolved versions and crates.io checksums.
-This section adds what they do not record. It was assessed on the M0-04 graph
-(PR #56); update it with each adopted input.
+This section adds ownership, purpose, and provenance. The inventory began with
+the M0-04 graph (#56) and includes later adoptions. Dated graph observations
+apply to their recorded inputs.
 
 ### Native Qt player
 

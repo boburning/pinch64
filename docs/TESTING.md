@@ -6,6 +6,14 @@ performance result exists merely because it appears in the plan. The `Required`
 job's checks are listed in the [CI contract](DEVELOPMENT.md#ci-and-merge-contract);
 passing them is merge evidence, not feature or hardware acceptance.
 
+| Claim or task | Start here |
+| --- | --- |
+| Choose a useful test boundary | [Focused test selection](#choose-the-smallest-useful-boundary), [independent expected results](#evidence-and-independent-expectations), [validation integrity](#validation-integrity) |
+| Execute a public diagnostic | [Case runner and negative control](../cases/README.md), [reference stepping and image inspection](REFERENCE_DIAGNOSTICS.md), [conformance baseline](#nemu64-test-baseline) |
+| Boot an image or run VI fields | [Cold boot](#cold-cartridge-boot-diagnostic), [headless fields and JSON report](#headless-cartridge-field-runs) |
+| Prove native CPU execution | [Native diagnostic commands and report fields](#opt-in-cranelift-cpu-diagnostic), [shared execution qualification](#shared-execution-and-native-qualification) |
+| Support a performance or host claim | [Host scope](#current-host-verification-scope), [compatibility](#compatibility-and-regressions), [measurements](#measurement-and-control-evidence) |
+
 ## Current host verification scope
 
 **Routine development, review, and merge do not require access to the owner's
@@ -506,7 +514,8 @@ digest, the PCM digest is a regression observation of Pinch64's AI model,
 unless a test derives the expected PCM from the guest's own data.
 
 The report is printed once the field requests have run. Exit status 1 means
-a halt, a range that is not observable guest memory (its `sha256` is `null`),
+a halt without `--until-output`, a missing requested output marker,
+a range that is not observable guest memory (its `sha256` is `null`),
 a `--scanout` file that was not written, because no field was scanned out
 or the write failed (`scanout_written` is `false`), or a `--save-out` file that
 was not written, because the image has no save board or the write failed
@@ -516,12 +525,14 @@ or a `--save` file the board refuses, also exits 1 but prints no report. `--rend
 build without the `rdp` feature is such an error. Usage errors exit 2.
 
 `--expansion-pak` and `--is-viewer` choose the session's launch hardware, as
-for `cartridge boot`; with the Expansion Pak, `--render` copies 8 MiB of RDRAM.
+for `cartridge boot`. The Expansion Pak raises the renderer's guest RDRAM
+extent to 8 MiB. Actual upload and readback ranges depend on the
+[renderer integration](ARCHITECTURE.md#cartridge-host-session).
 With `--is-viewer` the report ends with the guest's text (`is_viewer` in
 JSON: `output`, `bytes`, `dropped`). `--until-output TEXT` stops after the
 field request in which the text first appears (`output_found`). Finding it is
-then the success condition: a missing text exits 1, and a halt in the same
-request as the text does not.
+then the completion condition. A missing marker exits 1. A halt in the
+same request as a found marker is reported without failing the run on its own.
 
 ```sh
 cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run \
@@ -543,8 +554,9 @@ halts), `memory[]` (`physical`, `length`, `sha256`), `scanout_written` and
 recognized save board, otherwise `{kind, bytes, initial_sha256, final_sha256,
 changed}`: `kind` is `eeprom`, `sram` or `flashram`, and the digests cover the
 board's committed bytes at boot and after the last request), `save_written`,
-and with `--is-viewer`, `is_viewer`. Consumers ignore unknown fields; removing or changing one
-needs a new version. Version 2 replaced version 1's per-field and halt
+and with `--is-viewer`, `is_viewer`. Opt-in native runs include the
+[`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
+unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
 `retired` with `ticks` when memory stalls separated guest time from
 retirements ([#497](https://github.com/boburning/pinch64/issues/497)).
 
@@ -712,20 +724,26 @@ derived artifacts when the timing or visibility model changes.
 
 ### Opt-in Cranelift CPU diagnostic
 
-The diagnostic requires a host with executable-memory support.
+Use [headless setup](DEVELOPMENT.md#bootstrap-and-build-inputs), Python 3, and a
+host with executable-memory support. The public compute image needs no renderer.
 
 ```sh
 cargo build --locked --release -p pinch64-headless --features native-cpu
-python3 -I tools/bench/roms.py /tmp/pinch64-bench
-./target/release/pinch64 cartridge boot /tmp/pinch64-bench/compute.z64 \
-  --instruction-budget 10000000 --engine native --format json
+bench_dir=$(mktemp -d)
+python3 -I tools/bench/roms.py "$bench_dir"
+for engine in reference integer-ir native; do
+  ./target/release/pinch64 cartridge boot "$bench_dir/compute.z64" \
+    --instruction-budget 10000000 --engine "$engine" --format json
+done
 cargo test --locked -p pinch64-core --features native-cpu --lib reference::native::tests
 ```
 
-Run the same boot command with `--engine reference` or `--engine integer-ir`
-for comparisons. The final PC, retirement count, exit and digest should agree.
-The native report identifies actual entries, iterations, retired instructions,
-word reads and writes, generated bytes, compilation time and declined attempts.
+Compare `pc`, `retired`, `stop_reason`, and `state_digest` across the boot
+reports. The bounded run is expected to end at the instruction budget.
+For the native compute run, require positive `execution.entries` and
+`execution.native_retired`. Inspect `execution.reference_retired` and
+`execution.fallback` for ordinary execution outside generated code.
+Compiled bytes or an engine selection alone do not establish native execution.
 The focused fixtures also check explicit intermediate registers, memory and
 retirement counts, delayed branch continuation, timer exception state, changed
 instructions, active SP DMA, CPU-clocked RSP effects and continuation after
