@@ -2,12 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compare headless throughput of pinch64 builds on one cartridge image.
 
-Runs `BUILD cartridge run --fields FIELDS [EXTRA...] ROM` for every build,
-rotating the build order each round so host noise and order affect them
-alike. Reports each build's best wall time as fields/s and as guest ticks/s,
-from the retired count on the last field line. A tick is one retired
-instruction, or one tick skipped while the guest idles. Every run of every
-build must print the same standard output as the first build's first run.
+Runs `BUILD cartridge run --format json --fields FIELDS [EXTRA...] ROM`
+for every build, rotating the order each round. Reports each build's best
+wall time, observed VI fields per second and guest clock rate. Every run
+must emit the same cartridge report as the first build's first run.
 
 Usage: bench.py [--fields N] [--runs N] [--arg=EXTRA]... ROM BUILD...
 Pass extra `cartridge run` options in the `--arg=--option` form.
@@ -15,13 +13,54 @@ Exit status: 0 when all output matches, 1 when any output differs or a
 run fails, 2 for a usage error.
 """
 import argparse
-import re
+import json
 import subprocess
 import sys
 import time
 
-FULL_SPEED_FIELDS = 59.83  # NTSC: 3,094 clocks x 263 lines at 48,681,818 Hz
-FIELD_RETIRED = re.compile(r"^Field \d+ \S+ retired (\d+)\b", re.MULTILINE)
+GUEST_TICKS_PER_SECOND = 93_750_000  # CPU PClock (pinch64-core/src/m1.rs).
+
+
+def read_report(stdout):
+    report = json.loads(stdout)
+    if (not isinstance(report, dict) or report.get("format") != "pinch64-cartridge-run"
+            or type(report.get("version")) is not int or report["version"] != 2):
+        raise ValueError("expected a version 2 cartridge run report")
+    # The earlier text report did not compare executable or host metadata.
+    report.pop("pinch64_version", None)
+    report.pop("host", None)
+    return report
+
+
+def observed_progress(report, requested_fields):
+    records = report.get("fields")
+    viewer = report.get("is_viewer")
+    reached_marker = isinstance(viewer, dict) and viewer.get("output_found") is True
+    halted = report.get("halt") is not None
+    budget = report.get("requested_fields")
+    if (type(budget) is not int or budget != requested_fields
+            or not isinstance(records, list) or not 0 < len(records) <= requested_fields
+            or ((len(records) < requested_fields or halted) and not reached_marker)):
+        raise ValueError("cartridge run did not reach its requested boundary")
+
+    fields = 0
+    ticks = 0
+    for index, record in enumerate(records, 1):
+        if not isinstance(record, dict):
+            raise ValueError(f"missing or invalid field record {index}")
+        number = record.get("index")
+        if type(number) is not int or number != index:
+            raise ValueError(f"missing or invalid field record {index}")
+        outcome = record.get("outcome")
+        next_ticks = record.get("ticks")
+        outcomes = ("halted",) if halted and index == len(records) else ("field", "no_field")
+        if outcome not in outcomes or type(next_ticks) is not int or next_ticks < ticks:
+            raise ValueError(f"invalid outcome or guest clock at field request {index}")
+        fields += outcome == "field"
+        ticks = next_ticks
+    if ticks == 0:
+        raise ValueError("cartridge run made no guest-time progress")
+    return fields, len(records), ticks, halted
 
 
 def main():
@@ -37,35 +76,45 @@ def main():
 
     count = len(args.builds)
     best = [float("inf")] * count
-    outputs = [[] for _ in range(count)]
+    reference = None
     for round_index in range(args.runs):
         for offset in range(count):
             index = (round_index + offset) % count
-            command = [args.builds[index], "cartridge", "run", "--fields", str(args.fields),
-                       *args.arg, args.rom]
+            command = [args.builds[index], "cartridge", "run", "--format", "json",
+                       "--fields", str(args.fields), *args.arg, args.rom]
             start = time.perf_counter()
             try:
-                result = subprocess.run(command, capture_output=True, text=True)
+                result = subprocess.run(command, capture_output=True)
             except OSError as error:
                 sys.exit(f"{args.builds[index]} could not start: {error}")
             elapsed = time.perf_counter() - start
             if result.returncode != 0:
-                detail = (result.stderr or result.stdout).strip() or "no output"
+                detail = (result.stderr or result.stdout).decode("utf-8", errors="replace").strip()
+                detail = detail or "no output"
                 sys.exit(f"{args.builds[index]} failed with status {result.returncode}: {detail}")
+            try:
+                report = read_report(result.stdout)
+                # Preserve JSON types, even where Python equality equates
+                # values such as false and 0. Ignore key order and whitespace.
+                comparable = json.dumps(report, sort_keys=True, allow_nan=False)
+                if reference is None:
+                    fields, requests, ticks, halted = observed_progress(report, args.fields)
+            except ValueError as error:
+                sys.exit(f"{args.builds[index]}: {error}")
+            if reference is None:
+                reference = comparable
+            elif comparable != reference:
+                sys.exit(f"{args.builds[index]}: cartridge report differs from {args.builds[0]}")
             best[index] = min(best[index], elapsed)
-            outputs[index].append(result.stdout)
 
-    reference = outputs[0][0]
-    differs = [any(stdout != reference for stdout in runs) for runs in outputs]
-    for index, build in enumerate(args.builds):
-        rate = args.fields / best[index]
-        retired = FIELD_RETIRED.findall(outputs[index][0])
-        ticks = (f"{int(retired[-1]) / best[index] / 1e6:.1f}M guest ticks/s"
-                 if retired else "guest ticks/s n/a")
-        print(f"{build}: {rate:.1f} fields/s ({rate / FULL_SPEED_FIELDS:.2f}x), {ticks} "
-              f"(best {best[index]:.3f} s of {args.runs}); "
-              f"output {'DIFFERENT' if differs[index] else 'same'}")
-    sys.exit(1 if any(differs) else 0)
+    for build, seconds in zip(args.builds, best):
+        ticks_per_second = ticks / seconds
+        print(f"{build}: {fields / seconds:.1f} VI fields/s "
+              f"({fields}/{requests} requests produced a field); "
+              f"{ticks_per_second / 1e6:.1f}M guest ticks/s "
+              f"({ticks_per_second / GUEST_TICKS_PER_SECOND:.2f}x guest clock); "
+              f"best {seconds:.3f} s of {args.runs}; output same"
+              + ("; halted on the marker request" if halted else ""))
 
 
 if __name__ == "__main__":
