@@ -10,6 +10,7 @@ use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, d
 
 const MAX_INSTRUCTIONS: usize = 24;
 const REGION_SLOTS: usize = 32;
+mod leaf;
 
 /// Process-local generated code for the opt-in CPU diagnostic. No entry points
 /// are serialized, and every call revalidates the live guest view.
@@ -63,17 +64,35 @@ enum Plan {
 }
 
 struct Region {
-    data: Option<RegionData>,
-    side_exit: Option<(u8, VirtualAddress)>,
+    data: RegionData,
+    side_exits: Box<[PrefixExit]>,
     code: CompiledLoop,
 }
 
-struct RegionData {
+enum RegionData {
+    None,
+    Line(CacheLine),
+    ReadOnly(Box<[ReadWord]>),
+}
+
+struct CacheLine {
     base: usize,
     displacement: i16,
     span: u8,
     reads: u8,
     writes: u8,
+}
+
+#[derive(Clone, Copy)]
+struct ReadWord {
+    base: usize,
+    displacement: i16,
+}
+
+struct PrefixExit {
+    retired: u8,
+    reads: u8,
+    target: VirtualAddress,
 }
 
 impl Machine {
@@ -86,7 +105,7 @@ impl Machine {
     ) -> Option<u64> {
         let start = edge.resume_pc;
         let end = VirtualAddress(edge.branch_pc.0.checked_add(8)?);
-        let elapsed = end.0.checked_sub(start.0)? / 4;
+        let caller_len = end.0.checked_sub(start.0)? / 4;
         let cop0 = self.cop0.as_ref()?;
         if !start.0.is_multiple_of(4) || cop0.address_mode().0 != OperatingMode::Kernel {
             engine.stats.instruction_view += 1;
@@ -100,7 +119,7 @@ impl Machine {
         let available = deadline
             .saturating_sub(now.ticks().saturating_add(1))
             .min(request.instruction_budget - retired);
-        if available < elapsed
+        if available < caller_len
             || self.devices.is_some()
             || self
                 .rsp
@@ -113,24 +132,53 @@ impl Machine {
             engine.stats.observation_boundary += 1;
             return None;
         }
-        if elapsed > MAX_INSTRUCTIONS as u64 {
+        if caller_len > MAX_INSTRUCTIONS as u64 {
             engine.stats.unsupported_region += 1;
             return None;
         }
         let cache_slot = ((start.0 >> 2) as usize) % REGION_SLOTS;
         let region_slot = &mut engine.regions[cache_slot];
         let mut words = [0; MAX_INSTRUCTIONS];
-        let words = &mut words[..elapsed as usize];
-        for (index, word) in words.iter_mut().enumerate() {
-            let address = VirtualAddress(start.0 + (index as u64) * 4);
-            let Some(value) = Self::cached_kernel_physical(cop0, address, Access::Fetch)
+        let (caller_words, leaf_words) = words.split_at_mut(caller_len as usize);
+        let fetch = |address| {
+            Self::cached_kernel_physical(cop0, address, Access::Fetch)
                 .and_then(|physical| self.icache.as_ref()?.read(address, physical))
-            else {
+        };
+        for (index, word) in caller_words.iter_mut().enumerate() {
+            let address = VirtualAddress(start.0 + (index as u64) * 4);
+            let Some(value) = fetch(address) else {
                 engine.stats.instruction_view += 1;
                 return None;
             };
             *word = value;
         }
+        let mut leaf = None;
+        if let [call, _, _, _] = *caller_words
+            && call >> 26 == 3
+        {
+            let entry = crate::integer_ir::direct_jump_target(start, call & 0x03ff_ffff);
+            match leaf::read_words(entry, start.0..end.0, request.stop_at, leaf_words, fetch) {
+                Ok(count) => leaf = Some((entry, count)),
+                Err(leaf::Refusal::InstructionView) => {
+                    engine.stats.instruction_view += 1;
+                    return None;
+                }
+                Err(leaf::Refusal::ObservationBoundary) => {
+                    engine.stats.observation_boundary += 1;
+                    return None;
+                }
+                Err(leaf::Refusal::Unsupported) => {
+                    engine.stats.unsupported_region += 1;
+                    return None;
+                }
+            }
+        }
+        let elapsed = caller_len + leaf.map_or(0, |(_, count)| count as u64);
+        if available < elapsed {
+            engine.stats.observation_boundary += 1;
+            return None;
+        }
+        let words = &words[..elapsed as usize];
         if let Some(cached) = region_slot.as_ref()
             && cached.start == start
             && cached.end == end
@@ -143,7 +191,13 @@ impl Machine {
             .as_ref()
             .is_none_or(|cached| cached.start != start || cached.end != end)
         {
-            let plan = decode_loop(words, start, end, cop0).map_or(Plan::Unsupported, |region| {
+            let decoded = if let Some((entry, _)) = leaf {
+                let (caller, leaf) = words.split_at(caller_len as usize);
+                leaf::decode(caller, start, leaf, entry, cop0)
+            } else {
+                decode_loop(words, start, end, cop0)
+            };
+            let plan = decoded.map_or(Plan::Unsupported, |region| {
                 region.compile(&mut engine.stats)
             });
             *region_slot = Some(CachedRegion {
@@ -166,60 +220,73 @@ impl Machine {
         };
         let limit = NonZeroU32::new((available / elapsed).min(u64::from(u32::MAX)) as u32)
             .expect("at least one iteration fits");
-        let (iterations, exit) = if let Some(data) = &region.data {
-            let address = VirtualAddress(
-                self.cpu.gpr[data.base].wrapping_add_signed(i64::from(data.displacement)),
-            );
-            let offset = (address.0 as u8) & (dcache::LINE_BYTES as u8 - 1);
-            let access = if data.writes == 0 {
-                Access::Load
-            } else {
-                Access::Store
-            };
-            let physical = Self::cached_kernel_physical(cop0, address, access);
-            // The invariant base and one-line span keep all words in one TLB
-            // page. Store translation checks Dirty as well as load permission.
-            // Refuse faults or misses before committing the first instruction.
-            let physical = physical.filter(|physical| {
-                offset.is_multiple_of(4)
-                    && usize::from(offset + data.span) <= dcache::LINE_BYTES
-                    && cop0.watch_lo & 3 == 0
-                    && !self.mi_repeat_active()
-                    && !self.mi_upper_active()
-                    && self
-                        .rdram_map()
-                        .range(*physical, usize::from(data.span))
-                        .is_some()
-            });
-            let Some(line) = physical.and_then(|p| self.dcache.as_mut()?.hit_mut(address, p))
-            else {
-                engine.stats.data_guard += 1;
-                return None;
-            };
-            let (iterations, exit) = region.code.run(
-                &mut self.cpu.gpr,
-                line.native_bytes(data.writes != 0),
-                offset,
-                limit,
-            );
-            engine.stats.reads += u64::from(data.reads) * u64::from(iterations);
-            engine.stats.writes += u64::from(data.writes) * u64::from(iterations);
-            (iterations, exit)
-        } else {
-            region
-                .code
-                .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit)
+        let (iterations, exit) = match &region.data {
+            RegionData::Line(data) => {
+                let address = VirtualAddress(
+                    self.cpu.gpr[data.base].wrapping_add_signed(i64::from(data.displacement)),
+                );
+                let offset = (address.0 as u8) & (dcache::LINE_BYTES as u8 - 1);
+                let access = if data.writes == 0 {
+                    Access::Load
+                } else {
+                    Access::Store
+                };
+                let physical = Self::cached_kernel_physical(cop0, address, access);
+                // The invariant base and one-line span keep all words in one TLB
+                // page. Store translation checks Dirty as well as load permission.
+                // Refuse faults or misses before committing the first instruction.
+                let physical = physical.filter(|physical| {
+                    offset.is_multiple_of(4)
+                        && usize::from(offset + data.span) <= dcache::LINE_BYTES
+                        && cop0.watch_lo & 3 == 0
+                        && !self.mi_repeat_active()
+                        && !self.mi_upper_active()
+                        && self
+                            .rdram_map()
+                            .range(*physical, usize::from(data.span))
+                            .is_some()
+                });
+                let Some(line) = physical.and_then(|p| self.dcache.as_mut()?.hit_mut(address, p))
+                else {
+                    engine.stats.data_guard += 1;
+                    return None;
+                };
+                let (iterations, exit) = region.code.run(
+                    &mut self.cpu.gpr,
+                    line.native_bytes(data.writes != 0),
+                    offset,
+                    limit,
+                );
+                engine.stats.reads += u64::from(data.reads) * u64::from(iterations);
+                engine.stats.writes += u64::from(data.writes) * u64::from(iterations);
+                (iterations, exit)
+            }
+            RegionData::None => {
+                region
+                    .code
+                    .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit)
+            }
+            RegionData::ReadOnly(inputs) => {
+                let Some((iterations, exit)) = self.run_read_only_leaf(inputs, &region.code, limit)
+                else {
+                    engine.stats.data_guard += 1;
+                    return None;
+                };
+                engine.stats.reads += u64::from(iterations) * inputs.len() as u64;
+                (iterations, exit)
+            }
         };
         let iterations = u64::from(iterations);
         let mut count = elapsed * iterations;
         self.cpu.pc = match exit {
             LoopExit::BackEdge => start,
             LoopExit::Fallthrough => end,
-            LoopExit::ForwardBranch => {
-                let (prefix, target) = region.side_exit.expect("compiled forward branch");
-                count += u64::from(prefix);
+            LoopExit::SideExit(index) => {
+                let prefix = &region.side_exits[usize::from(index)];
+                count += u64::from(prefix.retired);
+                engine.stats.reads += u64::from(prefix.reads);
                 engine.stats.side_exits += 1;
-                target
+                prefix.target
             }
         };
         // Every retired fetch and access was a cache hit. No other behavior
@@ -241,20 +308,21 @@ struct DecodedLoop {
     operations: Vec<Operation>,
     condition: Expression,
     take_when_true: bool,
-    data: Option<RegionData>,
-    side_exit: Option<(SideExit, VirtualAddress)>,
+    data: RegionData,
+    side_exits: Vec<(SideExit, PrefixExit)>,
 }
 
 impl DecodedLoop {
     fn compile(self, stats: &mut NativeCpuStats) -> Plan {
         let (delay_slot, body) = self.operations.split_last().expect("loop has a slot");
+        let (side_exits, prefixes): (Vec<_>, Vec<_>) = self.side_exits.into_iter().unzip();
         let begin = Instant::now();
         let compiled = CompiledLoop::compile(Loop {
             body,
             condition: lower_expression(self.condition),
             take_when_true: self.take_when_true,
             delay_slot: *delay_slot,
-            side_exit: self.side_exit.map(|(side, _)| side),
+            side_exits: &side_exits,
         });
         stats.compilation_ns += begin.elapsed().as_nanos();
         let Ok(code) = compiled else {
@@ -264,10 +332,7 @@ impl DecodedLoop {
         stats.compiled_bytes += code.code_bytes() as u64;
         Plan::Ready(Box::new(Region {
             data: self.data,
-            // All preceding operations, the branch and its executed slot.
-            side_exit: self
-                .side_exit
-                .map(|(exit, target)| (exit.slot as u8 + 2, target)),
+            side_exits: prefixes.into(),
             code,
         }))
     }
@@ -330,11 +395,17 @@ fn decode_loop(
             return None;
         }
         let branch = SideExit {
-            slot: index,
+            operation: index,
             condition: lower_expression(condition),
             take_when_true,
+            execute_slot: true,
         };
-        Some((branch, VirtualAddress(target)))
+        let prefix = PrefixExit {
+            retired: index as u8 + 2,
+            reads: 0,
+            target: VirtualAddress(target),
+        };
+        Some((branch, prefix))
     } else {
         None
     };
@@ -391,7 +462,7 @@ fn decode_loop(
         {
             return None;
         }
-        Some(RegionData {
+        RegionData::Line(CacheLine {
             base,
             displacement: min_displacement,
             span: width as u8,
@@ -399,7 +470,7 @@ fn decode_loop(
             writes,
         })
     } else {
-        None
+        RegionData::None
     };
     let operations = operations
         .into_iter()
@@ -432,7 +503,7 @@ fn decode_loop(
         condition,
         take_when_true,
         data,
-        side_exit,
+        side_exits: side_exit.into_iter().collect(),
     })
 }
 

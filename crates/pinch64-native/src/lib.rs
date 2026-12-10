@@ -16,6 +16,9 @@ use cranelift_module::{Module, default_libcall_names};
 
 const LINE_BYTES: usize = 16;
 const REGISTER_COUNT: usize = 32;
+const HI: usize = REGISTER_COUNT;
+const LO: usize = REGISTER_COUNT + 1;
+const STATE_WORDS: usize = REGISTER_COUNT + 2;
 
 #[derive(Clone, Copy)]
 pub enum Operand {
@@ -64,6 +67,13 @@ pub enum Operation {
         source: Operand,
         offset: u8,
     },
+    DivideSignedWord {
+        dividend: Operand,
+        divisor: Operand,
+    },
+    ReadHi {
+        output: usize,
+    },
 }
 
 pub struct Loop<'a> {
@@ -71,22 +81,24 @@ pub struct Loop<'a> {
     pub condition: Expression,
     pub take_when_true: bool,
     pub delay_slot: Operation,
-    pub side_exit: Option<SideExit>,
+    pub side_exits: &'a [SideExit],
 }
 
 #[derive(Clone, Copy)]
 pub struct SideExit {
-    /// Index of the forward branch's delay slot in the body.
-    pub slot: usize,
+    pub operation: usize,
     pub condition: Expression,
     pub take_when_true: bool,
+    /// A branch commits its slot even when exiting. A fault guard exits
+    /// before its operation.
+    pub execute_slot: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoopExit {
     Fallthrough,
     BackEdge,
-    ForwardBranch,
+    SideExit(u8),
 }
 
 struct Allocation(Option<JITModule>);
@@ -108,12 +120,15 @@ pub struct CompiledLoop {
     entry: Entry,
     data_span: usize,
     code_bytes: usize,
+    uses_hi_lo: bool,
 }
 
 impl CompiledLoop {
     pub fn compile(spec: Loop<'_>) -> Result<Self, String> {
-        let mut writes = [false; REGISTER_COUNT];
+        let mut writes = [false; STATE_WORDS];
         let mut data_span = 0;
+        let mut has_store = false;
+        let mut uses_hi_lo = false;
         for operation in spec.body.iter().copied().chain([spec.delay_slot]) {
             let output = match operation {
                 Operation::Write { output, expression } => {
@@ -127,15 +142,39 @@ impl CompiledLoop {
                 Operation::StoreWord { source, offset } => {
                     data_span = data_span.max(validate_offset(offset)?);
                     validate_operand(source)?;
+                    has_store = true;
                     continue;
                 }
+                Operation::DivideSignedWord { dividend, divisor } => {
+                    validate_operand(dividend)?;
+                    validate_operand(divisor)?;
+                    writes[HI] = true;
+                    writes[LO] = true;
+                    uses_hi_lo = true;
+                    continue;
+                }
+                Operation::ReadHi { output } => {
+                    uses_hi_lo = true;
+                    output
+                }
             };
-            *writes.get_mut(output).ok_or("invalid output register")? = output != 0;
+            *writes[..REGISTER_COUNT]
+                .get_mut(output)
+                .ok_or("invalid output register")? = output != 0;
         }
         validate_expression(spec.condition)?;
-        if let Some(exit) = spec.side_exit {
-            if exit.slot >= spec.body.len() || data_span != 0 {
-                return Err("invalid forward loop exit".into());
+        if (has_store && !spec.side_exits.is_empty())
+            || spec.side_exits.len() > 254
+            || spec
+                .side_exits
+                .windows(2)
+                .any(|pair| pair[0].operation >= pair[1].operation)
+        {
+            return Err("invalid loop exits".into());
+        }
+        for exit in spec.side_exits {
+            if exit.operation >= spec.body.len() {
+                return Err("invalid loop exit operation".into());
             }
             validate_expression(exit.condition)?;
         }
@@ -189,9 +228,9 @@ impl CompiledLoop {
             .try_into()
             .expect("signature");
         let data = builder.ins().iadd(data, offset);
-        let variables: [Variable; REGISTER_COUNT] = std::array::from_fn(|index| {
+        let variables: [Variable; STATE_WORDS] = std::array::from_fn(|index| {
             let variable = builder.declare_var(types::I64);
-            let value = if index == 0 {
+            let value = if index == 0 || (index >= REGISTER_COUNT && !uses_hi_lo) {
                 builder.ins().iconst(types::I64, 0)
             } else {
                 builder.ins().load(
@@ -210,18 +249,25 @@ impl CompiledLoop {
         builder.ins().jump(body_block, &[]);
 
         builder.switch_to_block(body_block);
+        let mut side_exits = spec.side_exits.iter().enumerate().peekable();
         for (index, &operation) in spec.body.iter().enumerate() {
-            if let Some(exit) = spec.side_exit.filter(|exit| exit.slot == index) {
+            if side_exits
+                .peek()
+                .is_some_and(|(_, exit)| exit.operation == index)
+            {
+                let (exit_index, exit) = side_exits.next().expect("matched loop exit");
                 let taken = emit_branch(
                     &mut builder,
                     &variables,
                     exit.condition,
                     exit.take_when_true,
                 );
-                emit_operation(&mut builder, &variables, data, operation);
+                if exit.execute_slot {
+                    emit_operation(&mut builder, &variables, data, operation);
+                }
                 let resume = builder.create_block();
                 let iterations = builder.use_var(count);
-                let side = builder.ins().iconst(types::I32, 2);
+                let side = builder.ins().iconst(types::I32, exit_index as i64 + 2);
                 builder.ins().brif(
                     taken,
                     exit_block,
@@ -230,6 +276,9 @@ impl CompiledLoop {
                     &[],
                 );
                 builder.switch_to_block(resume);
+                if !exit.execute_slot {
+                    emit_operation(&mut builder, &variables, data, operation);
+                }
             } else {
                 emit_operation(&mut builder, &variables, data, operation);
             }
@@ -274,7 +323,7 @@ impl CompiledLoop {
         }
         let completed = builder.ins().uextend(types::I64, completed);
         let disposition = builder.ins().uextend(types::I64, disposition);
-        let completed = builder.ins().ishl_imm_u(completed, 2);
+        let completed = builder.ins().ishl_imm_u(completed, 8);
         let result = builder.ins().bor(completed, disposition);
         builder.ins().return_(&[result]);
         builder.seal_all_blocks();
@@ -299,6 +348,7 @@ impl CompiledLoop {
             entry,
             data_span,
             code_bytes,
+            uses_hi_lo,
         })
     }
 
@@ -313,6 +363,40 @@ impl CompiledLoop {
         offset: u8,
         limit: NonZeroU32,
     ) -> (u32, LoopExit) {
+        self.call(registers, data, offset, limit)
+    }
+
+    pub fn run_with_hi_lo(
+        &self,
+        registers: &mut [u64; REGISTER_COUNT],
+        hi_lo: &mut [u64; 2],
+        data: &mut [u8; LINE_BYTES],
+        limit: NonZeroU32,
+    ) -> (u32, LoopExit) {
+        let mut state = [0; STATE_WORDS];
+        state[..REGISTER_COUNT].copy_from_slice(registers);
+        state[REGISTER_COUNT..].copy_from_slice(hi_lo);
+        let result = self.call(&mut state, data, 0, limit);
+        registers.copy_from_slice(&state[..REGISTER_COUNT]);
+        hi_lo.copy_from_slice(&state[REGISTER_COUNT..]);
+        result
+    }
+
+    fn call(
+        &self,
+        registers: &mut [u64],
+        data: &mut [u8; LINE_BYTES],
+        offset: u8,
+        limit: NonZeroU32,
+    ) -> (u32, LoopExit) {
+        assert!(
+            registers.len()
+                >= if self.uses_hi_lo {
+                    STATE_WORDS
+                } else {
+                    REGISTER_COUNT
+                }
+        );
         assert!(usize::from(offset) + self.data_span <= data.len());
         // SAFETY: The two disjoint mutable arrays remain live during this
         // borrow. Code can address only validated constant offsets within the
@@ -325,13 +409,12 @@ impl CompiledLoop {
                 limit.get(),
             )
         };
-        let exit = match result & 3 {
+        let exit = match result as u8 {
             0 => LoopExit::Fallthrough,
             1 => LoopExit::BackEdge,
-            2 => LoopExit::ForwardBranch,
-            _ => unreachable!("generated loop exit"),
+            side => LoopExit::SideExit(side - 2),
         };
-        ((result >> 2) as u32, exit)
+        ((result >> 8) as u32, exit)
     }
 }
 
@@ -361,7 +444,7 @@ fn validate_expression(expression: Expression) -> Result<(), &'static str> {
 
 fn emit_operand(
     builder: &mut FunctionBuilder<'_>,
-    registers: &[Variable; 32],
+    registers: &[Variable; STATE_WORDS],
     operand: Operand,
 ) -> Value {
     match operand {
@@ -372,7 +455,7 @@ fn emit_operand(
 
 fn emit_branch(
     builder: &mut FunctionBuilder<'_>,
-    registers: &[Variable; REGISTER_COUNT],
+    registers: &[Variable; STATE_WORDS],
     condition: Expression,
     take_when_true: bool,
 ) -> Value {
@@ -387,7 +470,7 @@ fn emit_branch(
 
 fn emit_expression(
     builder: &mut FunctionBuilder<'_>,
-    registers: &[Variable; 32],
+    registers: &[Variable; STATE_WORDS],
     expression: Expression,
 ) -> Value {
     use Binary::*;
@@ -445,7 +528,7 @@ fn emit_expression(
 
 fn emit_operation(
     builder: &mut FunctionBuilder<'_>,
-    registers: &[Variable; 32],
+    registers: &[Variable; STATE_WORDS],
     data: Value,
     operation: Operation,
 ) {
@@ -468,6 +551,33 @@ fn emit_operation(
             builder.ins().store(memory, word, data, i32::from(offset));
             return;
         }
+        Operation::DivideSignedWord { dividend, divisor } => {
+            let dividend = emit_operand(builder, registers, dividend);
+            let dividend = builder.ins().ireduce(types::I32, dividend);
+            let dividend = builder.ins().sextend(types::I64, dividend);
+            let divisor = emit_operand(builder, registers, divisor);
+            let divisor = builder.ins().ireduce(types::I32, divisor);
+            let divisor = builder.ins().sextend(types::I64, divisor);
+            // The widened operation cannot overflow. The selected divisor
+            // prevents a host trap and leaves the guest zero case explicit.
+            let divisor_zero = builder.ins().icmp_imm_u(IntCC::Equal, divisor, 0);
+            let one = builder.ins().iconst(types::I64, 1);
+            let safe_divisor = builder.ins().select(divisor_zero, one, divisor);
+            let quotient = builder.ins().sdiv(dividend, safe_divisor);
+            let product = builder.ins().imul(quotient, safe_divisor);
+            let remainder = builder.ins().isub(dividend, product);
+            let quotient = builder.ins().ireduce(types::I32, quotient);
+            let quotient = builder.ins().sextend(types::I64, quotient);
+            let negative = builder.ins().icmp_imm_s(IntCC::SignedLessThan, dividend, 0);
+            let minus_one = builder.ins().iconst(types::I64, -1);
+            let zero_quotient = builder.ins().select(negative, one, minus_one);
+            let lo = builder.ins().select(divisor_zero, zero_quotient, quotient);
+            let hi = builder.ins().select(divisor_zero, dividend, remainder);
+            builder.def_var(registers[HI], hi);
+            builder.def_var(registers[LO], lo);
+            return;
+        }
+        Operation::ReadHi { output } => (output, builder.use_var(registers[HI])),
     };
     if output != 0 {
         builder.def_var(registers[output], value);
@@ -487,6 +597,51 @@ fn big_endian(builder: &mut FunctionBuilder<'_>, word: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiled_signed_word_division_preserves_hilo_edges() {
+        let block = CompiledLoop::compile(Loop {
+            body: &[
+                Operation::DivideSignedWord {
+                    dividend: Operand::Register(1),
+                    divisor: Operand::Register(2),
+                },
+                Operation::ReadHi { output: 3 },
+            ],
+            condition: Expression::Value(Operand::Immediate(0)),
+            take_when_true: true,
+            delay_slot: Operation::Write {
+                output: 0,
+                expression: Expression::Value(Operand::Immediate(0)),
+            },
+            side_exits: &[],
+        })
+        .expect("native loop must compile on the test host");
+        for (left, right, hi, lo) in [
+            (-22i64, 5i64, -2i64, -4i64),
+            (22, -5, 2, -4),
+            (-1, 0, -1, 1),
+            (1, 0, 1, -1),
+            (i64::from(i32::MIN), -1, 0, i64::from(i32::MIN)),
+            (0x1_0000_0016, 5, 2, 4),
+        ] {
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = left as u64;
+            registers[2] = right as u64;
+            let mut hi_lo = [99, 100];
+            assert_eq!(
+                block.run_with_hi_lo(
+                    &mut registers,
+                    &mut hi_lo,
+                    &mut [0; LINE_BYTES],
+                    NonZeroU32::MIN,
+                ),
+                (1, LoopExit::Fallthrough)
+            );
+            assert_eq!(hi_lo, [hi as u64, lo as u64]);
+            assert_eq!(registers[3], hi as u64);
+        }
+    }
 
     #[test]
     fn compiled_integer_values_match_word_and_doubleword_vectors() {
@@ -546,7 +701,7 @@ mod tests {
                     output: 0,
                     expression: Expression::Value(Operand::Immediate(1)),
                 },
-                side_exit: None,
+                side_exits: &[],
             })
             .expect("native loop must compile on the test host");
             let mut registers = [0; REGISTER_COUNT];
