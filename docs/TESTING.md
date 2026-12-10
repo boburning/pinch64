@@ -745,12 +745,13 @@ execution handles work outside those guarded windows, including cache misses
 and due device ticks. A supported fixture must show native entry.
 The mapped benchmark exercises cached TLB translation. The audio-poll
 benchmark exercises reference fallback.
-The headless field runner also accepts `--engine native` in a `native-cpu`
-build. It uses the ordinary cartridge session, including VI line scheduling,
+The headless field runner and SDL cartridge diagnostic accept `--engine native`
+in a `native-cpu` build. Both use the ordinary cartridge session, including VI line scheduling,
 input, precise exception handling, PCM, and renderer completion. Compare the
 field, memory, audio and machine reports and check the native attribution.
-The adapter owns the engine across field requests and snapshots remain guest
-state. The desktop and libretro paths still use the reference engine.
+Each adapter owns the selected engine across field requests, and snapshots
+contain guest state. The SDL diagnostic defaults to reference execution.
+Libretro uses the reference engine.
 
 To exercise real renderer output and generated CPU work in the same session,
 initialize the pinned renderer and run the directed headless fixture on a
