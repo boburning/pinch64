@@ -469,15 +469,15 @@ fn hidden_range(range: &Range<usize>) -> Range<usize> {
 
 /// The RDRAM that RDP commands can write, tracked from the command stream.
 ///
-/// paraLLEl-RDP writes RDRAM only when it ends a render pass. It writes back
+/// paraLLEl-RDP writes RDRAM only when it ends a render pass. It addresses
 /// the bound color image and the depth image from their start addresses
 /// (rounded down to a whole pixel: `push.addr_index = fb.addr >> 1` and so on),
 /// `width` pixels per line for a deduced number of lines clipped by the
-/// primitive and the scissor's lower bound (`Renderer::update_deduced_height`,
-/// `get_byte_size_for_bound_color_framebuffer` and
-/// `get_byte_size_for_bound_depth_framebuffer` in `rdp_renderer.cpp`), with
-/// addresses wrapping at the RDRAM size. Hidden RDRAM is written for the same
-/// halfwords. Only drawing commands start a render pass.
+/// primitive and the scissor. Triangle spans also start at the higher of the
+/// primitive's top edge and the scissor's top edge (`Renderer::allocate_span_jobs`
+/// and `update_deduced_height` in `rdp_renderer.cpp`). Addresses wrap at the
+/// RDRAM size. Hidden RDRAM is written for the same halfwords. Only drawing
+/// commands start a render pass.
 #[derive(Default)]
 struct WriteTargets {
     /// Color image address, width in pixels and bytes per pixel.
@@ -485,6 +485,7 @@ struct WriteTargets {
     /// Depth image address. Upstream starts it at 0.
     depth: usize,
     /// The scissor's lower bound, in quarter lines. Upstream starts it at 0.
+    scissor_ylo: usize,
     scissor_yhi: usize,
     pending: Vec<Range<usize>>,
 }
@@ -504,26 +505,34 @@ impl WriteTargets {
                 self.color = Some((address, width, bytes_per_pixel));
             }
             0x3e => self.depth = (words[1] & 0xff_fffe) as usize,
-            0x2d => self.scissor_yhi = (words[1] & 0xfff) as usize,
+            0x2d => {
+                self.scissor_ylo = (words[0] & 0xfff) as usize;
+                self.scissor_yhi = (words[1] & 0xfff) as usize;
+            }
             // Triangles, texture rectangles and fill rectangles.
             0x08..=0x0f | 0x24 | 0x25 | 0x36 => {
                 if let Some((address, width, bytes_per_pixel)) = self.color {
-                    let lines = if matches!(opcode, 0x08..=0x0f) {
-                        // Triangle YL is a signed 14-bit exclusive bound in
-                        // quarter scanlines. The backend clips YL to the
-                        // scissor before allocating the framebuffer height.
+                    let (first_row, end_row) = if matches!(opcode, 0x08..=0x0f) {
+                        // YH and YL are signed 14-bit quarter-scanline bounds.
+                        // The renderer clips both before computing active spans.
+                        let yh = ((words[1] << 18) as i32) >> 18;
                         let yl = ((words[0] << 18) as i32) >> 18;
-                        (yl.max(0) as usize).min(self.scissor_yhi).div_ceil(4)
+                        (
+                            (yh.max(0) as usize).max(self.scissor_ylo) / 4,
+                            (yl.max(0) as usize).min(self.scissor_yhi).div_ceil(4),
+                        )
                     } else {
-                        // Keep the scissor bound for COPY and FILL rectangles,
-                        // whose lower edge can include its final scanline.
-                        (self.scissor_yhi >> 2) + 1
+                        // Keep the conservative scissor span for rectangles.
+                        (0, (self.scissor_yhi >> 2) + 1)
                     };
-                    if lines != 0 {
-                        let pixels = width * lines;
+                    if first_row < end_row {
+                        let first = width * first_row;
+                        let end = width * end_row;
+                        self.pending.push(
+                            address + first * bytes_per_pixel..address + end * bytes_per_pixel,
+                        );
                         self.pending
-                            .push(address..address + pixels * bytes_per_pixel);
-                        self.pending.push(self.depth..self.depth + pixels * 2);
+                            .push(self.depth + first * 2..self.depth + end * 2);
                     }
                 }
             }
@@ -663,6 +672,17 @@ mod tests {
         );
         let above_screen = [0x0800_3ffc, 0]; // signed lower edge at -1.0
         assert!(targets(&[&COLOR_16, &SCISSOR_240, &DEPTH, &above_screen]).is_empty());
+    }
+
+    #[test]
+    fn triangle_targets_wrap_after_offsetting_the_first_partial_row() {
+        let color = [0x3f10_0003, (RDRAM - 8) as u32]; // width 4
+        let scissor = [0x2d00_0005, 0x0000_000a]; // Y from 1.25 to 2.5
+        let triangle = [0x0800_0014, 0x0000_3fff]; // YH = -0.25, YL = 5
+        assert_eq!(
+            targets(&[&color, &scissor, &DEPTH, &triangle]),
+            [0..16, 0x20_0008..0x20_0018]
+        );
     }
 
     #[test]
