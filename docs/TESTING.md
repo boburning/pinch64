@@ -733,12 +733,16 @@ restore with ordinary execution.
 
 The native diagnostic discovers short loops that already took a backward edge.
 Register-only loops can leave through a forward, non-link, non-likely branch
-with its delay slot committed and its exact prefix retired. Loops that access
-data support aligned words in one cached line. Cached KSEG0
-and cached 32-bit kernel TLB mappings are eligible, subject to rechecking the
-live mapping, store permission and guest instruction view at every entry. It uses
-reference execution for every instruction outside those guarded windows, including
-cache misses and due device ticks. A supported fixture must show native entry.
+with its delay slot committed and its exact prefix retired. Mixed loops support
+aligned words in one cached line. A loop that calls one bounded read-only leaf
+can consume up to four live cached words at invariant addresses, with call and
+return slots accounted for. The signed word divide and HI read preserve HI and
+LO. A true equality trap exits before the faulting instruction for reference
+delivery. Cached KSEG0 and cached 32-bit kernel TLB mappings are eligible,
+subject to rechecking the live mapping, store permission where applicable, and
+the guest instruction words of both caller and callee at every entry. Reference
+execution handles work outside those guarded windows, including cache misses
+and due device ticks. A supported fixture must show native entry.
 The mapped benchmark exercises cached TLB translation. The audio-poll
 benchmark exercises reference fallback.
 The headless field runner also accepts `--engine native` in a `native-cpu`
