@@ -24,7 +24,7 @@ GUEST_TICKS_PER_SECOND = 93_750_000  # CPU PClock (pinch64-core/src/m1.rs).
 def read_report(stdout):
     report = json.loads(stdout)
     if (not isinstance(report, dict) or report.get("format") != "pinch64-cartridge-run"
-            or report.get("version") != 2):
+            or type(report.get("version")) is not int or report["version"] != 2):
         raise ValueError("expected a version 2 cartridge run report")
     # The earlier text report did not compare executable or host metadata.
     report.pop("pinch64_version", None)
@@ -37,7 +37,8 @@ def observed_progress(report, requested_fields):
     viewer = report.get("is_viewer")
     reached_marker = isinstance(viewer, dict) and viewer.get("output_found") is True
     halted = report.get("halt") is not None
-    if (report.get("requested_fields") != requested_fields
+    budget = report.get("requested_fields")
+    if (type(budget) is not int or budget != requested_fields
             or not isinstance(records, list) or not 0 < len(records) <= requested_fields
             or ((len(records) < requested_fields or halted) and not reached_marker)):
         raise ValueError("cartridge run did not reach its requested boundary")
@@ -45,7 +46,10 @@ def observed_progress(report, requested_fields):
     fields = 0
     ticks = 0
     for index, record in enumerate(records, 1):
-        if not isinstance(record, dict) or record.get("index") != index:
+        if not isinstance(record, dict):
+            raise ValueError(f"missing or invalid field record {index}")
+        number = record.get("index")
+        if type(number) is not int or number != index:
             raise ValueError(f"missing or invalid field record {index}")
         outcome = record.get("outcome")
         next_ticks = record.get("ticks")
@@ -90,13 +94,16 @@ def main():
                 sys.exit(f"{args.builds[index]} failed with status {result.returncode}: {detail}")
             try:
                 report = read_report(result.stdout)
+                # Preserve JSON types, even where Python equality equates
+                # values such as false and 0. Ignore key order and whitespace.
+                comparable = json.dumps(report, sort_keys=True, allow_nan=False)
                 if reference is None:
                     fields, requests, ticks, halted = observed_progress(report, args.fields)
             except ValueError as error:
                 sys.exit(f"{args.builds[index]}: {error}")
             if reference is None:
-                reference = report
-            elif report != reference:
+                reference = comparable
+            elif comparable != reference:
                 sys.exit(f"{args.builds[index]}: cartridge report differs from {args.builds[0]}")
             best[index] = min(best[index], elapsed)
 
