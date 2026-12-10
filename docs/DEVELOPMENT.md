@@ -1,43 +1,49 @@
 # Development and delivery
 
-[AGENTS.md](../AGENTS.md) is the agent entry point. This guide owns review, CI,
-merge, coordination, and cleanup procedures. [Testing](TESTING.md) owns evidence
-standards; [architecture](ARCHITECTURE.md) and [decisions](DECISIONS.md) own machine
-and implementation choices.
+This guide owns setup and delivery. Start at the step you need.
+
+| Task | Start here |
+| --- | --- |
+| Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallelrdp-fixtures) |
+| Select, claim or resume work | [Work tracking](#work-tracking-and-integration), [claim and handoff](#claim-and-hand-off-a-slice), [recover interruption](#recover-interruption) |
+| Evaluate a change | [Evidence-first work](#evidence-first-work), [tradeoffs and authority](#resolving-tradeoffs), [instruction trust](#instruction-trust-and-policy-changes) |
+| Deliver a PR | [Independent review](#independent-review), [CI and guarded merge](#ci-and-merge-contract), [post-merge checks and cleanup](#complete-a-merged-pr) |
+
+[Architecture](ARCHITECTURE.md) owns machine and host contracts.
+[Testing](TESTING.md) owns qualification and evidence. The
+[documentation index](README.md) links subsystem-specific guides.
 
 ## Bootstrap and build inputs
 
-The Cargo workspace contains `crates/pinch64-core` for shared guest machine
-code and `crates/pinch64-headless` for the command-line adapter. The adapter
-links the core. Files, command arguments and result presentation belong to the
-adapter. `Cargo.lock` tracks the workspace graph, including the `sha2` package
-used to fingerprint canonical diagnostic state. The first build downloads the
-locked Rust crates from crates.io.
-
-Use Rustup from [the official Rust installer](https://rustup.rs/). On Linux, the
-native GNU build uses a C linker driver (`cc`), binutils, and the host C library
-development files. Debian's `build-essential` provides these inputs on the
-x86-64 Debian 13 cloud baseline. Git supplies the checkout.
-
-For a new Linux environment, install Rustup noninteractively with
-`sh rustup-init.sh -y --profile minimal --default-toolchain none` after
-[downloading the installer](https://sh.rustup.rs). Add its `bin` directory to
-`PATH` (normally `. "$HOME/.cargo/env"`). From the checkout root,
-`rustup toolchain install --no-self-update` installs the Rust version, Cargo,
-rustfmt, and Clippy selected by
-`rust-toolchain.toml`. First-time setup needs access to the Rustup installer and
-`static.rust-lang.org`. After acquiring the toolchain and locked dependencies,
-repeat the build with Cargo's `--offline` flag.
+For a fresh headless build, install Git, [Rustup](https://rustup.rs/), and the
+platform's linker and C runtime development inputs. On Debian/Ubuntu,
+`build-essential` provides the native linker and headers. Run from the checkout
+root, with Rustup's bin directory on `PATH`. See
+[network inputs](DEPENDENCIES.md#network-setup-versus-diagnostics) for initial
+downloads and later offline runs.
 
 ```sh
 rustup toolchain install --no-self-update
 cargo build --locked -p pinch64-headless
 cargo run --locked -p pinch64-headless -- --version
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
-cargo tree --locked -p pinch64-headless -e features
+cargo run --locked -p pinch64-headless -- case run cases/m0-integer-seed/case.json
 ```
+
+These commands need no desktop, renderer, submodule, or Android SDK. For
+focused compile or test feedback, use `cargo test --locked -p PACKAGE` with the
+affected package and test target. The [case guide](../cases/README.md#command)
+includes the negative control and defines its nonzero exit.
+
+- Desktop builds compile SDL from source and need CMake and a native build
+  toolchain. See the [desktop guide](../crates/pinch64-desktop/README.md) and the
+  [CI workflow](../.github/workflows/ci.yml) for the tested Ubuntu package set.
+- Commands with `--workspace` include the renderer crate,
+  which needs the pinned submodule and a C++17 compiler. Renderer tests also
+  need a usable Vulkan implementation. Use the [renderer setup](#parallelrdp-fixtures)
+  when that path is in scope.
+- For Android app packaging and device work, start at the
+  [Android build guide](../android/README.md). The Cargo adapter can be checked
+  separately from the APK.
 
 For an ARM64 Linux compilation check from the same x86-64 checkout, install
 Rust's AArch64 musl target and link via the bundled LLVM linker and target
@@ -119,192 +125,17 @@ and remaining limits in the existing PR/issue.
 
 ### Reference stepping and restoration
 
-```sh
-cargo test --locked -p pinch64-core --test reference
-```
-
-The first-party directed program is encoded in the test as documented MIPS
-instruction words. The test runs its KSEG1 branch and integer load/store path,
-records two inputs at its live delay slot, and verifies completion, direct state
-observations, repeatability, and restored continuation. It also exercises
-before-effect exits for an unaligned store and a missing instruction.
-
-For a direct-load case use `Machine::load_test_program` with aligned big-endian
-program bytes and an aligned KSEG1 entry within them. The initial modeled RAM
-window is physical `0x0000` through `0x3fff`. Call `Machine::run` with a full
-virtual stop PC and an instruction budget. Inspect the actual exit, retired
-work, CPU fields and physical RAM. The loader sets up just the diagnostic
-subset. Cartridge boot, exception delivery, caches, other devices, and cycle
-accuracy follow in later work.
-
-The interpreter covers LUI, ORI, ADDIU, ADDU, NOR, SLL, SRL, SRA, SLT, SLTU,
-SW, SB, LW, LB, LBU, BNE, and BEQ. The reference path also implements ANDI, LH,
-LHU, SH, J, JAL, and JR for packed values and subroutines.
-Instruction and word operations follow MIPS IV
-Instruction Set rev. 3.2 Appendix A, with KSEG1 and big-endian behavior scoped
-by NEC VR4300 User's Manual U10504EJ7V0UM00 §§1.4.4, 3.2.3, and 5.2.6. The
-covered load/store/fetch range is the checked RAM window. The reference backend
-returns an explicit exit for instructions or addresses outside its subset.
-
-The M2 reference path supports LWU for the modeled word-load addresses and
-aligned LD/SD for KSEG1 RAM. These use the MIPS III instruction forms in
-MIPS IV Instruction Set rev. 3.2, Appendix A, entries LWU (A-104), LD (A-80)
-and SD (A-126). Doubleword device transactions are outside this subset.
-The directed tests check big-endian byte order, word extension, and
-before-effect exits that preserve an unretired delay slot. Run
-`cargo test --locked -p pinch64-core --test aligned_load_store`. These
-expectations are documentation-derived.
-
-BEQL, BNEL, BLEZL and BGTZL use the branch-likely rules in MIPS IV
-Instruction Set rev. 3.2, Appendix A. A taken branch leaves a live delay slot
-for boundary observation, restore and fault reporting. An untaken branch
-annuls the slot, so the next retirement is at PC+8. Check both paths with
-`cargo test --locked -p pinch64-core --test reference branch_likely`.
-
-The reference signed branches cover BLEZ/BGTZ and the REGIMM
-BLTZ/BGEZ families, including likely and link forms. A REGIMM link
-writes GPR 31 before the slot, even on a fall-through or annulled path.
-JALR writes its selected link register and executes the slot before
-transferring. See MIPS IV rev. 3.2 Appendix A and NEC VR4300 User's Manual
-U10504EJ7V0UM00 chapter 16. The directed `reference` tests cover both
-paths, full-width predicates, indirect call/return and before-effect
-exits for uncovered encodings and non-restartable register overlaps. The
-NEC 64-bit BLEZ/BLEZL pseudocode on pp. 393–394 prints a conjunction
-between sign and zero tests. The entries' prose and MIPS IV A-42/A-43
-agree on less than or equal to zero. The directed tests use those
-predicates, with no new hardware measurement.
-
-The reference shift cases in `cargo test --locked -p pinch64-core
---test reference_shifts` cover the word and doubleword variable count masks,
-sign extension, arithmetic fill and the extended immediate encodings.
-The COP0-enabled cases exercise non-sign-extended right-shift operands
-using the VR4300 hardware probes for immediate shifts and the pinned ares
-comparator for variable shifts. Separate portable diagnostic cases
-exercise precise unsupported exits for those operands.
-[Reference CPU behavior](ARCHITECTURE.md#kernel-address-error-test-profile)
-
-The COP0 address-error test profile exercises exception entry, guest handler
-fetch and ERET with `cargo test --locked -p pinch64-core --test cop0_address_error`.
-The source is NEC VR4300 User's Manual U10504EJ7V0UM00 §§5.2, 5.4.6,
-6.3.5–7, 6.4.2 and 6.4.7. Nested EXL behavior was cross-checked against QEMU
-at `698104725efad4b29079d857dfdebbd804e34c99`, in
-`target/mips/tcg/system/tlb_helper.c`. The harness uses authored instruction
-words in checked RAM and preserves the M0/M1 test loaders and M1 byte format.
-
-`cargo test --locked -p pinch64-core --test cop0_timer` controls COP0 Count
-and Compare through guest instructions. It checks wraparound, pending-bit
-order at a deterministic event boundary, persistence across further
-retirements, and acknowledgement after restore. Expectations follow NEC
-VR4300 §§6.3.3–6.3.4 and the profile's retirement-based test clock.
-The [nemu64-test Compare source](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/compare.rs)
-cross-checks the future-match rule. Its past-target pending assertion
-samples only when Count is below the past target. Pinch64's directed case
-reads Cause directly after writing a past Compare value.
-
-The kernel and cartridge profiles also cover word and doubleword
-multiply, plus full-width HI/LO transfers. `reference_hi_lo` checks
-signed and unsigned product halves, sign extension of each word half,
-zero-register destinations, and restore before product readback. For
-non-sign-extended inputs, the pinned VR4300 tests show MULT takes the
-64-bit RS and the signed low 35 bits of RT. MULTU takes the low unsigned
-word of each input. The reference keeps the low 64 product bits and
-sign-extends each HI/LO word. The pinned ares implementation uses the
-same operand widths. The reference makes the complete product available
-after retirement. Multiply latency and pipeline hazards remain
-unqualified.
-[Pinned VR4300 multiply probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/mul.rs) ·
-[Pinned ares multiply](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L634-L647)
+See the [reference diagnostic commands and provenance](REFERENCE_DIAGNOSTICS.md#reference-stepping-and-restoration).
 
 ### Cartridge image inspection
 
-```sh
-cargo run --locked -p pinch64-headless -- cartridge inspect path/to/image.z64
-cargo test --locked -p pinch64-headless --test cli cartridge_inspection
-```
-
-The command reads raw cartridge images without modifying the input. It reports
-the canonical SHA-256, byte count, raw header entry word, hexadecimal game code,
-and ROM version. The byte signatures `80371240`, `37804012`, and `40123780`
-select native big-endian, swapped halfwords, and reversed words, respectively.
-Identity covers every normalized byte, so the same dump in each supported byte
-order has the same identity. Swapped dumps need complete swap units.
-Automatic detection requires the standard PI timing word. Images with
-other legal PI timing values are outside this command's detection scope.
-
-Inspection also computes the six-byte IPL2 checksum over normalized IPL3 bytes
-`[0x40,0x1000)`. It compares the result for seed `0x3f` with the
-[CIC 6102/7101](https://n64brew.dev/wiki/PIF-NUS#Checksum_Information)
-value `a536c0f1d859`. A mismatch means the image fails this particular
-bootcode check. Inspection still reports its image identity and metadata.
-A following `CIC` line names the supported family whose seed and checksum
-match, as listed in the
-[IPL3 handoff](ARCHITECTURE.md#cartridge-ipl3-handoff), or `unrecognized`.
-Full PIF/CIC handshaking and normal boot require separate qualification.
-
-For a positive check, run the command above on a local copy of
-[`boot/bin/ipl3_compat.z64`](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/bin/ipl3_compat.z64).
-Its SHA-256 is
-`f522db2e31a701f82597f399e76d55c9487760d015aff9d90176b463ae39a068`.
-The command prints `IPL2 checksum (CIC 6102/7101) a536c0f1d859 (match)`
-and `CIC 6102/7101`.
-The dev and prod bootcode images at the same revision give the same
-checksum. The authored CLI test uses a mismatch and checks byte order,
-the first and last IPL3 bytes, and the surrounding header and payload.
-
-The cartridge loader requires the 64-byte header and complete IPL3 area through
-offset `0x0fff`. It limits a raw image to the size of the standard physical
-ROM aperture `0x10000000–0x1fbfffff`. The recognized PI header signatures and
-swap conventions were checked against Mupen64Plus at
-`eb403312affbf1e17ad3338367e9a998b2dc90a0` (`src/main/rom.c`).
-Header layout and ROM aperture follow the
-[N64brew ROM header](https://n64brew.dev/wiki/ROM_Header?oldid=5943) and
-[memory map](https://n64brew.dev/wiki/Memory_map?oldid=5763). Inspection
-qualifies the raw container shape. CIC, header checksums, boot behavior,
-and cartridge hardware selection require separate guest evidence.
-
-`cargo test --locked -p pinch64-core --test cartridge_bus` exercises direct
-instruction fetch and aligned word loads from the normalized image.
-The authored test uses unfetched header/IPL3 bytes and verifies both uncached
-kernel aliases, complete-range reads, before-effect exits for unsupported
-widths and writes, and snapshot continuation with the same content identity.
-
-`cargo test --locked -p pinch64-core --test sp_local_memory` runs a cartridge
-test that installs CPU instructions in DMEM and calls them through the
-uncached mapping. It checks mirror access, IMEM isolation and replay from a
-live delay slot. The aperture and access scope follow N64brew
-[RSP Interface](https://n64brew.dev/wiki/Reality_Signal_Processor/Interface?oldid=5376)
-and [Memory Map](https://n64brew.dev/wiki/Memory_map?oldid=5763). The test
-does not run an RSP or PIF program.
-
-The focused `rsp_reference` test runs uploaded ADDIU, BEQ/BNE, LW/SW, NOP and
-BREAK microcode under the bounded reference RSP entry. CPU readback checks
-the halted PC, status and DMEM results. The observations follow N64brew
-[RSP CPU core](https://n64brew.dev/wiki/Reality_Signal_Processor/CPU_Core?oldid=5539)
-and the interface above. The branch/BREAK fixture was also exercised through
-both pinned paraLLEl-RSP paths. See the [upstream evaluation](DEPENDENCIES.md#rsp-upstream-reuse-evaluation).
-The tests cover reference execution on the host with documented expectations.
-
-The `pi_domains` test programs the two timing domains through guest word
-transactions and reads the defined fields through a PI mirror. Its first
-domain uses the actual normalized ROM header. Expectations follow N64brew
-[Parallel Interface](https://n64brew.dev/wiki/Parallel_Interface?oldid=5761)
-and [Memory Map](https://n64brew.dev/wiki/Memory_map?oldid=5763).
-It covers register behavior and in-memory restore.
+See [raw image inspection, checksum evidence and directed bus tests](REFERENCE_DIAGNOSTICS.md#cartridge-image-inspection).
+For authenticated boot and field execution, see [cartridge qualification](TESTING.md#cold-cartridge-boot-diagnostic).
 
 ### Diagnostic cases and results
 
-```sh
-cargo run --locked -p pinch64-headless -- case run cases/m0-integer-seed/case.json
-cargo run --locked -p pinch64-headless -- case run --format json cases/m0-integer-seed/mismatch-control.json
-cargo test --locked -p pinch64-headless --test cases
-```
-
-`pinch64 case run` loads `pinch64-case` manifests, executes each through the
-reference core, and reports one explicit outcome per case in text or the stable
-`pinch64-result` JSON. The negative control must fail at its first mismatch.
-[cases/README.md](../cases/README.md) defines both formats, the outcomes, budgets,
-exit status, and compatibility rules. A case README owns the derivation of its
-expected values; never regenerate them from Pinch64 output.
+The [case guide](../cases/README.md) owns the commands, negative control,
+manifest/result formats, and expected-value provenance.
 
 ### paraLLEl-RDP fixtures
 
@@ -339,11 +170,11 @@ reused upstream facilities, evidence and open gaps.
 
 ### Instructions, capabilities, and handoff
 
-AGENTS.md remains the shared policy. CLAUDE.md imports it using the supported
-[@AGENTS.md mechanism](https://code.claude.com/docs/en/memory#share-one-file-with-other-coding-tools);
-do not maintain a second policy or depend on user-local agent configuration.
-Verify that the selected client loads the shared instructions. Keep durable
-decisions in the repository and current assignment/evidence in issues and PRs.
+[AGENTS.md](../AGENTS.md) is the shared policy. [CLAUDE.md](../CLAUDE.md) uses
+the [supported import](https://code.claude.com/docs/en/memory#remove-an-earlier-agents-md-workaround)
+for Claude sessions that rely on it. When setting up or troubleshooting a client,
+confirm that it loads the shared instructions. Keep durable decisions in the
+repository and current assignments and evidence in issues and PRs.
 
 Check the selected environment's actual capabilities before assigning specialized
 work: compatible CPU/OS, executable memory, graphics features, frontend/runtime,
@@ -386,13 +217,8 @@ under existing authorization.
 
 For the current phase, use the [host verification scope](TESTING.md#current-host-verification-scope)
 and [portable development workflow](#portable-local-and-cloud-development).
-Dependencies refer to the relevant completed PC behavior, not closure of every
-host's qualification. Record the PC acceptance and any deferred host evidence in
-the existing issue; continue dependent PC work even when a mixed-host issue stays
-open for later qualification. Do not request a Steam Deck, phone, SBC, or other
-native-device run as a condition of PC progress. Standard authorized CI remains
-available. Routine work can use applicable native cloud execution evidence; it
-does not wait for access to the owner's PC or add a device lab.
+Continue dependent PC work once its relevant acceptance is recorded. Leave any
+separate host qualification visible in the owning issue.
 
 Use Backlog → Ready → In progress → Review → Verification → Done. A PR describes
 the concrete problem, change, resulting behavior, actual verification, and limits.
@@ -458,8 +284,10 @@ Done. No other native workflow should change Status. Done means closed. The
 close reason records the outcome: completed, not planned, or duplicate. Close the
 issue with the right reason; do not set Done, which closes it as completed.
 
+#### Project status workflow maintenance
+
 Before applying a request to a card created in the last five minutes, the
-repository workflow waits up to 60 seconds for its default Status; it then reads
+repository workflow waits up to 60 seconds for its default Status. It then reads
 the requested Status back. On closure, or when a label request finds a closed
 issue, it sets Done, adding the card if needed, and removes active status
 labels. Reopening an issue applies its newest status label, or Backlog when it
@@ -572,7 +400,10 @@ reset the investigation after a context switch or retry a failing command until
 it happens to pass. A fixed retry quota is not a debugging strategy.
 
 Implement a coherent working slice within the current milestone. Keep speculative
-interfaces and optional experiments out of its prerequisites. Improve the existing
+interfaces and optional experiments out of its prerequisites. Give each temporary
+workaround an owner, reason, regression case, and removal condition. Record a failed
+experiment's disposition in its owning decision or issue and remove its dormant
+production path. Improve the existing
 diagnostic, type boundary, or standard check when a concrete failure warrants it;
 generated code volume, test counts, and PR throughput are not acceptance evidence.
 
@@ -732,12 +563,13 @@ Keep a stable `Required` result for every PR. Never path-filter the entire requi
 workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
 commands, inputs and check selection. `Required` runs on a standard hosted runner
 for PRs, `main` pushes, weekly advisory rechecks, and manual dispatch. It checks
-repository and workflow hygiene, Rust formatting, workspace and renderer-enabled
-lint (including headless with only `pinch64-host/rdp`, since Cargo unifies
-features), headless build, workspace tests, focused opt-in native CPU execution,
-Vulkan RDP fixtures with default
-selection and forced mirroring, renderer-enabled host, desktop and headless
-cartridge execution, SDL configuration, and Cargo dependency policy. Use the reported RDRAM mode to
+repository and workflow hygiene, the conformance result parser, formatting, lint,
+build, tests, and dependency policy. Dedicated runs cover opt-in native CPU
+execution and Vulkan across the renderer and the host, desktop, headless, and
+libretro cartridge paths. CI also reports the effective SDL configuration.
+The headless renderer lint checks the host-only
+feature combination because Cargo unifies features. Vulkan fixtures run with
+default selection and forced mirroring. Use the reported RDRAM mode to
 substantiate imported-memory coverage, since default selection can use mirroring.
 The optimized CI test profile retains Rust debug assertions and overflow checks.
 It optimizes the native SDL and paraLLEl-RDP test builds as well, with SDL's C

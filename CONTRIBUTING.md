@@ -2,73 +2,54 @@
 
 Pinch64 is a Rust N64 emulator under active development, with standalone desktop,
 Android, headless, and first-class libretro interfaces over one machine core.
-Project #3 and the issues record what is implemented and what remains.
 
 ## Choose and deliver work
 
-Use [Issues](https://github.com/boburning/pinch64/issues) and
-[Project #3](https://github.com/users/boburning/projects/3) for priorities,
-dependencies, and current status. Check for an existing work package before
-creating another. Follow the [work tracking and integration guide](docs/DEVELOPMENT.md#work-tracking-and-integration)
-for cohesive delivery. An issue should state its outcome, stable work-package ID,
-scope, dependencies, acceptance criteria, and evidence needed for closure.
+The [documentation index](docs/README.md) links the shared engineering contracts.
+[Issues](https://github.com/boburning/pinch64/issues) and
+[Project #3](https://github.com/users/boburning/projects/3) hold live work,
+ownership, dependencies, and acceptance.
 
-1. Read [AGENTS.md](AGENTS.md), the issue, and relevant
-   [documentation](docs/README.md). Choose Ready work whose prerequisites are met.
-2. Work on an owned branch/worktree and mark the issue In progress. Keep changes
-   within the shared core and host contracts. Update durable documentation with
-   changed behavior.
-3. Open a linked PR explaining the problem, resulting behavior, checks actually
-   run, and remaining limits. Use `Refs #…` while required acceptance remains open.
-4. Apply the [review contract](docs/DEVELOPMENT.md#independent-review). Obtain
-   independent review for substantive changes at the depth their consequences and
-   uncertainty warrant. Resolve material findings and reassess affected changes.
-5. The implementation owner follows the
-   [CI and merge contract](docs/DEVELOPMENT.md#ci-and-merge-contract) for required
-   checks, relevant integration verification, and the guarded squash merge.
-6. Keep applicable acceptance gaps visible and close an issue only when its
-   stated scope is satisfied. Under the [current host scope](docs/TESTING.md#current-host-verification-scope),
-   additional product-device qualification is deferred without gating PC delivery.
-   Applicable local/cloud execution evidence supports routine work, including the
-   required staged [M0 cloud demonstration](docs/DEVELOPMENT.md#m0-proof-from-a-fresh-cloud-checkout).
-   Mixed-host issues may retain pending device qualification while downstream PC
-   work uses their completed relevant behavior. Confirm the remote merge and complete owned-resource
-   cleanup under the [runner lifecycle](docs/DEVELOPMENT.md#continuous-runner-lifecycle).
+1. Check [AGENTS.md](AGENTS.md) and the issue. Use
+   [claim and handoff](docs/DEVELOPMENT.md#claim-and-hand-off-a-slice) to select
+   a ready slice, check for overlap, and make your ownership visible.
+2. Work in an owned checkout. Update the affected contracts alongside behavior,
+   and use [focused tests](docs/TESTING.md#choose-the-smallest-useful-boundary)
+   with independent expectations.
+3. Open a linked PR using the [PR template](.github/PULL_REQUEST_TEMPLATE.md).
+   Use `Refs #…` while any owning issue's acceptance remains open.
+4. Follow [independent review](docs/DEVELOPMENT.md#independent-review) and
+   [CI and merge](docs/DEVELOPMENT.md#ci-and-merge-contract) under the accepted
+   target-branch policy, including post-merge verification and cleanup.
 
-The workflow is **Backlog → Ready → In progress → Review → Verification → Done**.
-Merge readiness, feature completion, and release qualification are separate.
-Repository documents retain durable contracts and dated evidence; GitHub owns
-live status. Do not maintain a competing Markdown backlog.
+Humans and AI-assisted contributors share responsibility for provenance,
+verification, and review. Follow the upstream project's contribution policy when
+submitting there.
 
 ## Build and test
 
-[Setup and checks](docs/DEVELOPMENT.md#bootstrap-and-build-inputs) lists the
-pinned toolchain, native prerequisites, and commands. The `Required` check runs
-the formatting, lint, build, test, and dependency-policy checks on every PR; a
-green check is merge evidence, not emulator validation.
-
-Follow the [testing strategy](docs/TESTING.md). Add the smallest meaningful check
-for a real behavior or failure risk. Preserve independent expected results and
-strict safety assertions while avoiding incidental coupling, redundant suites,
-arbitrary coverage targets, or exhaustive platform/game matrices. Compiler output
-does not prove native code executed, and emulator agreement alone does not prove
-hardware behavior. Report the boundary of each result.
+Start with [headless setup](docs/DEVELOPMENT.md#bootstrap-and-build-inputs) or
+choose your [test, diagnostic or benchmark](docs/README.md#build-and-verify).
+The [CI workflow](.github/workflows/ci.yml) owns the exact hosted checks.
+[Testing](docs/TESTING.md#current-host-verification-scope) defines the evidence
+for host-specific, feature, and release claims.
 
 Before adding dependencies or reusable infrastructure, inspect the existing
-owner's supported API and follow [dependency policy](docs/DEPENDENCIES.md). Use
-locked inputs, preserve provenance, and explain concrete gaps for custom code.
+owner's supported API and follow the [dependency policy](docs/DEPENDENCIES.md#agent-workflow).
 
 ## Files, privacy, costs, and license
 
 Preserve original games and saves. Use first-party synthetic or appropriately
 licensed fixtures. Never commit copyrighted ROMs/BIOS, personal saves, credentials,
-private conversation archives, or unreviewed game-derived captures. Keep explicit
-diagnostic exports separate from automatic collection. No automatic telemetry,
-mandatory account/backend, paid runner, paid capacity, or new recurring service
-is authorized.
+private conversation archives, or unreviewed game-derived captures. Identify
+external game runs by exact revision and content identity, subject to the
+[compatibility evidence publication rules](docs/TESTING.md#compatibility-evidence-levels).
+Keep explicit diagnostic exports separate from automatic collection. No automatic
+telemetry, mandatory account/backend, paid runner, paid capacity, or new recurring
+service is authorized.
 
 Original Pinch64 code uses **GPL-3.0-or-later**. By contributing, you confirm the
 right to provide your contribution under that license. Preserve third-party
-licenses and provenance; see [LICENSE](LICENSE), [COPYING.md](COPYING.md), and the
-dependency policy. Project licensing does not replace review of the revisions and
-files actually incorporated or the requirements of a release artifact.
+licenses and provenance. See [LICENSE](LICENSE), [COPYING.md](COPYING.md), and the
+[dependency policy](docs/DEPENDENCIES.md#versions-provenance-and-patches) for the
+revisions and files actually incorporated and the requirements of a release artifact.

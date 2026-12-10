@@ -56,8 +56,8 @@ creating new milestone or PC-release requirements.
 
 - One instance-owned Rust machine with explicit guest state, guest time, memory
   visibility, and resumable operations.
-- Reference CPU/RSP behavior and executable semantic IR before acceleration.
-  Cranelift is the first CPU native backend candidate.
+- Reference CPU/RSP behavior and executable semantic IR underpin acceleration.
+  Cranelift is the selected first CPU native backend.
 - paraLLEl-RDP and its existing shaders as the initial renderer. Retain
   paraLLEl-RSP as a comparator under D18.
 - Qt Quick/QML for the planned product frontend, shared Rust application/session
@@ -72,10 +72,12 @@ creating new milestone or PC-release requirements.
   It preserves guest timing and correctness, respects manual choices, and uses
   startup-only settings where live transitions are not qualified.
 
-These are approved directions, partly implemented. The machine, reference CPU/RSP
-behavior, executable CPU IR, paraLLEl-RDP, and the thin diagnostic adapters exist
-in early form. A production native backend, code reuse, native services, the Qt
-product frontend, and automatic quality control remain unqualified planned work.
+The machine, reference CPU/RSP, executable CPU IR, paraLLEl-RDP, and diagnostic
+adapters exist in early form. Headless and SDL cartridge diagnostics can
+[opt into guarded native CPU execution](docs/TESTING.md#opt-in-cranelift-cpu-diagnostic)
+on supported hosts. Production native qualification, persistent code reuse,
+native services, the Qt product frontend, and automatic quality control remain
+roadmap work.
 See the [architecture](docs/ARCHITECTURE.md), [decision register](docs/DECISIONS.md),
 [frontend delivery plan](docs/FRONTEND.md), and
 [full implementation plan](docs/IMPLEMENTATION_PLAN.md) for their boundaries.
@@ -116,25 +118,15 @@ beta gate.
 
 ### Current focus
 
-M2 aims at reproducible gameplay through normal boot, with M3-01/M3-02
-lowering covered CPU work into IR, and later native code, under the same
-machine contract. The [first implementation assignment](docs/IMPLEMENTATION_PLAN.md#14-first-implementation-assignment)
-records how M0 was bounded. GPU qualification, automatic-quality control, and
-complete frontend applications follow in their own milestones.
+See [Project #3](https://github.com/users/boburning/projects/3) for active slices
+and ready work. The plan's [unified execution sequence](docs/IMPLEMENTATION_PLAN.md#unified-execution-delivery)
+explains how gameplay and acceleration work build on the same machine contract.
 
 ## Development
 
-Read [AGENTS.md](AGENTS.md) for the shared agent policy and
-[DEVELOPMENT.md](docs/DEVELOPMENT.md) for review, CI, integration, and cleanup.
-The [portable development workflow](docs/DEVELOPMENT.md#portable-local-and-cloud-development)
-keeps setup and commands in the repository so local and cloud runners use the
-same checks. CLAUDE.md imports the same shared policy; no provider-specific
-handbook or owner-PC connection is required for ordinary work.
-Substantive changes require [independent technical review](docs/DEVELOPMENT.md#independent-review)
-at a depth proportional to the consequences and uncertainty, applicable checks,
-and a guarded PR merge.
-Testing must establish behavior with independent expectations and reproducible
-failures; arbitrary coverage targets and exhaustive per-PR matrices are excluded.
+Start with [CONTRIBUTING.md](CONTRIBUTING.md), the [task index](docs/README.md),
+and the [shared agent instructions](AGENTS.md). Use the same documented setup
+and checks on capable local and cloud runners.
 
 From a fresh checkout with Rustup and the platform linker available, run
 `cargo build --locked -p pinch64-headless` and

@@ -209,115 +209,47 @@ above remain explanatory; this scope selects no new transport or toolkit.
 
 ## 5. Contracts that every implementation must preserve
 
+[Architecture](ARCHITECTURE.md) owns the shared contracts. Apply these
+boundaries as each capability is delivered.
+
 ### 5.1 Canonical guest state
 
-Include all modeled state that can change later guest observations:
-
-- CPU architectural registers, control state, floating-point status, translation and cache state, and relevant control-flow progress.
-- RSP scalar/vector state, accumulator/flags, local memories, DMA/status interactions, and execution progress.
-- Physical memory, device registers, pending transfers, interrupts, and required auxiliary graphics state.
-- RDP command progress, TMEM and relevant rendering state.
-- VI field/output progression and AI audio-production state.
-- Cartridge/save/accessory state and pending protocol operations.
-- Guest timestamps and serializable event identities/payloads.
-
-Do not serialize host pointers, JIT entry addresses, Vulkan handles, native thread stacks, or compiler IR objects as authoritative machine state.
-
-State coverage grows with implemented hardware. Early snapshot tests establish correctness for the implemented subset; they do not establish complete-console rollback.
+See [canonical state](ARCHITECTURE.md#canonical-state-and-guest-time).
 
 ### 5.2 Time and interruption
 
-Use exact integer/rational clock conversions and documented event-order conventions. Model guest timer wrapping separately from host bookkeeping.
-
-Distinguish:
-
-1. An operation being requested.
-2. Its modeled resource access.
-3. Its guest-visible effects becoming available.
-4. Its emulated completion or interrupt.
-5. The host computation finishing.
-
-These are not necessarily the same moment.
-
-An operation that can stall or be interrupted keeps enough explicit progress to resume without repeating externally visible effects. Use typed operation IDs and progress records rather than unsaved closures.
-
-Implement detailed timing where N64 evidence requires it. Preserve interfaces for additional detail without requiring a universal cycle-by-cycle simulator before the first integrated build. Cross-system examples motivate resumability; they do not supply N64 timing constants or arbitration rules.
+See [guest time and resumable operations](ARCHITECTURE.md#canonical-state-and-guest-time).
 
 ### 5.3 Memory and instruction visibility
 
-Represent guest virtual addresses, physical addresses, register accesses, and host pointers distinctly.
-
-Specify how CPU cached and uncached accesses, instruction fetches, DMA, RSP access, and graphics operations observe memory. Introduce direct host-memory fast paths only when they implement that contract.
-
-Compiled-block identity and guards must reflect guest-visible instruction contents and relevant execution context. A physical RAM write is not a universal instruction-cache invalidation rule.
+See [memory, code and execution](ARCHITECTURE.md#memory-code-and-execution).
 
 ### 5.4 Deferred graphics work
 
-Queued GPU work must consume the memory contents valid at its modeled guest access time. If CPU/DMA activity overwrites those contents before the host GPU executes, preserve the required version or enforce the correct dependency.
-
-Host GPU completion cannot schedule a guest interrupt or make a future guest write visible early. If a required host result is late, the emulator may wait in host time while preserving the modeled guest order.
-
-State restoration and resource rebuilding establish a new resource generation. Stop new submissions and quiesce or safely detach earlier work before restored resources can be targeted. Old callbacks must be rejected, and old GPU writes must be unable to reach restored memory. Callback generation checks alone are insufficient when old jobs can still write shared or mapped memory.
-
-Start with conservative ownership/range tracking. Refine it when measurements identify false dependencies. Dirty-page flags alone do not preserve historical input contents.
+See [graphics, restore and persistence](ARCHITECTURE.md#graphics-restore-and-persistence).
 
 ### 5.5 Inspection and observations
 
-Debugger and compiler inspection must be side-effect-free. A diagnostic peek is not a guest bus read.
-
-Record selected observations with guest time, event kind, address/resource, and relevant payload. Compare these at documented boundaries as well as comparing registers and memory.
-
-Before inspection or comparison of a stopped execution boundary, materialize relevant guest state held in JIT register caches and synchronize or explicitly represent pending renderer work. This may change reconstructible host bookkeeping but must not advance or perturb guest behavior. A hash of whichever fields happen to be in a serialized Rust struct is not sufficient evidence of canonical-state equality.
+See [observation contracts](ARCHITECTURE.md#investigation-and-evidence) and
+[testing at an observable boundary](TESTING.md#observe-the-real-contract).
 
 ### 5.6 Execution engines
 
-Every permitted exit must reconstruct the guest state needed by the scheduler, exception handling, snapshots, and another execution engine.
-
-Optimizations preserve values, flags, accumulator state, memory effects, exceptions, and required observation ordering. Timing-sensitive boundaries cannot disappear merely because final register values agree.
-
-Interpreter, optimized IR, demand-compiled code, and any cached or precompiled code advance the same canonical machine. Compiled coverage is optional. An unknown target, missing artifact, failed validity guard, or unsupported optimized operation returns at a valid guest boundary before an invalid effect occurs. Continue through an available correct backend; rebuilding and restarting the game is not the ordinary coverage fallback. Fallback cannot repair a compiler bug or incorrect side effect after it has occurred.
-
-Bound native execution by the next required observable event and preserve ordered device accesses and precise exception/control-flow state. Checking time only after an arbitrarily long block is insufficient. Use shorter execution or reference handling where required. Guest registers may remain in host temporaries internally if every permitted exit reconstructs the full required state, including unfinished device work and guest time.
-
-Compiled artifacts are disposable acceleration data. Portable machine state and ordinary play cannot depend on their presence, host pointers, or native call stacks. Rejecting or deleting a compiled cache must leave compatible snapshots usable through the ordinary execution path. D30's shared-machine native services must materialize ordinary guest state at every exposed stop, event, yield and restore boundary, allowing reference/IR continuation with native artifacts and substitutions disabled. Explicit Rust continuation state is insufficient if ordinary guest execution cannot represent it. Such a service needs a separate runtime contract even without host threads or stacks.
-
-The reference stays simple. Optimized IR and native lowering carry most performance work. Shared decoding or helpers can be useful, but shared implementations do not count as independent evidence of hardware correctness.
+See [execution boundaries](ARCHITECTURE.md#memory-code-and-execution),
+[code lifetime](ARCHITECTURE.md#shared-compiler-and-code-lifetime), and
+[native services](ARCHITECTURE.md#native-specialization-and-services).
 
 ### 5.7 Frontend ownership
 
-The core advances guest execution and produces timestamped output. Host adapters provide input and perform presentation/audio-device management according to their own contracts.
-
-Execution boundaries follow emulated output behavior, including field progression and region differences. Do not assume a universal fixed 60 Hz loop.
-
-D22 measures host cost and output health without feeding wall-clock timing into canonical guest state or device ordering. The host/session policy may request only qualified host-quality changes; the adapter and renderer own safe application and report what actually took effect. Frontend pacing and audio synchronization remain separate from quality control.
+See [adapter ownership](ARCHITECTURE.md#ownership) and
+[host quality control](ARCHITECTURE.md#automatic-quality-outside-the-machine).
 
 ### 5.8 Configuration and exceptions
 
-Apply the [automatic hardware configuration contract](ARCHITECTURE.md#automatic-hardware-configuration)
-through the shared cartridge session. M2 supplies the machine configuration
-and its modeled behavior. M4-01 resolves hardware from exact identity,
-validated claims, media, capabilities and user choices. Later hardware and host
-support use the same contract.
-
-Separate:
-
-- Cartridge hardware facts and accessory selections.
-- Host capability decisions.
-- Verified equivalent optimizations.
-- Temporary compatibility exceptions.
-- Optional appearance/gameplay enhancements.
-- User quality intent and bounds, temporary automatic session adjustments, and disposable locally learned startup hints.
-
-A temporary exception records the exact trigger, reason, evidence, regression case, and removal condition. It must not become an unexplained branch in a hot path. Unknown images retain a generic execution path and are not rejected solely for lacking a database entry.
-
-The [effective settings contract](ARCHITECTURE.md#authority-and-effective-settings)
-assigns decisions by owner and purpose. A compatibility exception needs
-exact applicability, provenance, reason, evidence, affected mode and build,
-a focused regression, a reconsideration condition, and whether it changes
-guest observations. Prefer correcting shared behavior. A behavioral exception
-requires explicit scope and consent to enter the effective configuration and
-replay/session agreement. The default fidelity contract remains common across
-known, unknown and modified images.
+M2 supplies the machine configuration and its modeled behavior. M4-01 resolves
+hardware through the [shared launch contract](ARCHITECTURE.md#automatic-hardware-configuration).
+Later hardware and host support use that same boundary. See
+[effective settings and ownership](ARCHITECTURE.md#authority-and-effective-settings).
 
 ## 6. Subsystem implementation specifications
 
@@ -1075,13 +1007,9 @@ for how to build, qualify and compare the cohort.
 
 ### Practical CI
 
-For ordinary changes, run formatting/static checks, affected subsystem tests, a small deterministic regression set, and the relevant builds.
-
-Add engine differential tests for execution changes; graphics replay for shader/rendering changes; restore/replay for state changes; and applicable actual PC checks for affected platform, driver, lifecycle, or packaging behavior. Other-device native checks qualify their later host claims and do not gate current PC work; contain an unverified affected path when necessary.
-
-Broader compatibility and actual PC qualification run at relevant milestones or for a concrete risk. Non-PC device qualification remains future work for the corresponding support claim. Do not require a Cartesian product of every title, frontend, GPU, architecture, and engine for every PR.
-
-Use ordinary build/test tooling and a small number of documented commands. Keep custom orchestration limited to emulator-specific conformance and benchmark needs.
+See the [CI and merge contract](DEVELOPMENT.md#ci-and-merge-contract) for the
+standing checks, and [choose the smallest useful boundary](TESTING.md#choose-the-smallest-useful-boundary)
+for verification selected by the changed contract and host scope.
 
 ### Performance measures
 
@@ -1144,23 +1072,10 @@ A published evidence level is scoped to the tested scenario and configuration. S
 
 ## 12. Development workflow and clean architecture policy
 
-Keep short documents for the architecture, decisions, test evidence, supported capabilities, and benchmark procedures. The plan is the master roadmap; implementation issues reference its work-package IDs.
-
-Use one authoritative shared agent policy in `AGENTS.md`, with a thin `CLAUDE.md` entry point that loads or directs Claude to it. Verify both agents actually read the shared policy. Keep source-adjacent evidence notes for unusual hardware behavior: observation, provenance, reproducing case, and unresolved assumptions. Avoid divergent copied instruction sets or a separate agent-memory database.
-
-Accept human and AI-assisted contributions under the same responsibility, provenance, review, and evidence expectations. Respect an upstream project's contribution policy when submitting there. The [development guide](DEVELOPMENT.md#independent-review) owns review depth and the review lifecycle. Hardware claims follow the [evidence policy](TESTING.md#evidence-and-independent-expectations).
-
-Implement cohesive behavior changes. Each change explains the problem, resulting behavior, evidence, and any remaining limitation.
-
-Do not make every PR wait for unrelated platform qualification. Broaden checks only for a concrete remaining risk or release requirement.
-
-A temporary workaround needs an owner, reason, regression case, and removal condition. A failed experiment should leave a decision record rather than a dormant production backend.
-
-Reuse mature libraries where they fit these contracts. Keep compiler and graphics choices behind narrow internal boundaries; avoid wrappers that only rename a dependency's API or a general framework that the N64 does not need.
-
-Keep source and dependency revisions pinned for reproducibility, then update deliberately with the affected conformance cases. Current technology should simplify the project and increase its capabilities, not create permanent dependence on unverified experimental behavior.
-
-Do not embed proprietary game content in the public regression corpus. Use redistributable diagnostics and small authored fixtures; identify external game runs by exact image/revision identity. Diagnostic exports should be explicit and describe what they contain.
+Use the [contribution guide](../CONTRIBUTING.md), [development policy](DEVELOPMENT.md),
+[testing strategy](TESTING.md), and [dependency policy](DEPENDENCIES.md). Link work
+to the stable package IDs above. Keep unusual hardware observations, provenance,
+reproducing cases, and unresolved assumptions near the affected code or fixture.
 
 ## 13. Risk register
 
