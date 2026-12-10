@@ -701,6 +701,8 @@ and let the reviewer inspect further source. Link durable source and results
 directly so the reviewer can inspect them without the implementation transcript.
 Examine the actual changes and evidence. Look for concrete defects, counterexamples,
 and unsupported assumptions, and independently derive consequential expected results.
+Question abstractions without a current consumer, and check that superseded
+paths and duplicate documentation are removed where compatibility permits.
 Inspect changes to assertions, fixtures, comparison tolerances, check selection,
 error handling, and fallback paths. Reuse applicable evidence and request focused
 reproduction where a material claim lacks support. The review states the scope
