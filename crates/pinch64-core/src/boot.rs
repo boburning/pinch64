@@ -1234,6 +1234,57 @@ mod tests {
     }
 
     #[test]
+    fn a_vi_line_starts_on_its_due_tick_during_an_owed_cpu_stall() {
+        let mut machine = stall_probe(UNCACHED_CODE, &[0; 102]);
+        let vi = machine.vi.as_mut().unwrap();
+        vi.write(0, 2); // Enable 16-bit output.
+        vi.write(3, 2); // Interrupt on line 1.
+        vi.write(6, 525); // Progressive NTSC.
+        vi.write(8, 3093); // First active line's horizontal leap.
+        vi.write(10, 0x0002_0008); // Begin the active image on line 1.
+
+        // The first line follows 2,048 power-on VI clocks. Normalize it
+        // using the documented NTSC and CPU clock rates.
+        let line = (2048u64 * 93_750_000).div_ceil(48_681_818);
+        assert_eq!(run_probe(&mut machine, 102).retired, 102);
+        // The first NOP retires at tick 1. Each succeeding uncached fetch
+        // retires after 38 stall ticks and one instruction tick.
+        let retired_at = 1 + 101 * 39;
+        assert_eq!(machine.cpu.time.ticks(), retired_at);
+        assert_eq!(pending_stall(&machine), 38);
+        assert!(!machine.vi.as_ref().unwrap().interrupt_pending());
+
+        // The later request stop leaves the VI scheduler to select the tick.
+        let at = crate::GuestTime::from_ticks(line + 4);
+        let pc = machine.cpu.pc;
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+        for candidate in [&mut machine, &mut replay] {
+            assert_eq!(
+                candidate.run(RunRequest {
+                    stop_at: None,
+                    instruction_budget: 1,
+                    event_at: Some(at),
+                }),
+                RunReport {
+                    exit: ExecutionExit::EventDue { at },
+                    retired: 0,
+                }
+            );
+            assert_eq!(candidate.cpu.pc, pc);
+            assert_eq!(
+                pending_stall(candidate),
+                38 - (line + 4 - retired_at) as u32
+            );
+            let vi = candidate.vi.as_ref().unwrap();
+            assert_eq!(vi.read(4), 2);
+            assert!(vi.interrupt_pending());
+            assert!(vi.field_started_at(line));
+        }
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+
+    #[test]
     fn an_interrupt_waits_for_the_stall_and_random_skips_it() {
         let mut machine = stall_probe(UNCACHED_CODE, &[0, 0]);
         assert_eq!(run_probe(&mut machine, 1).retired, 1);

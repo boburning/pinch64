@@ -122,7 +122,8 @@ impl Machine {
                     continue;
                 }
             }
-            if self.advance_cpu_stall() {
+            if let Some(stall) = self.cpu_stall.as_ref().filter(|stall| stall.pending > 0) {
+                self.advance_ordinary_cpu_stall(stall.pending, request.event_at);
                 if let Err(exit) = self.advance_rsp_clock() {
                     break exit;
                 }
@@ -416,6 +417,48 @@ impl Machine {
         self.cpu.time = time;
         self.advance_tick(time, false);
         true
+    }
+
+    #[inline(never)]
+    fn advance_ordinary_cpu_stall(&mut self, pending: u32, event_at: Option<crate::GuestTime>) {
+        let ticks = self.event_free_stall_ticks(pending, event_at);
+        if ticks == 1 {
+            let advanced = self.advance_cpu_stall();
+            debug_assert!(advanced);
+            return;
+        }
+        let time = crate::GuestTime::from_ticks(
+            self.cpu
+                .time
+                .ticks()
+                .checked_add(u64::from(ticks))
+                .expect("checked the stall deadline"),
+        );
+        self.cpu_stall.as_mut().expect("pending stall").pending -= ticks;
+        self.cpu.time = time;
+    }
+
+    fn event_free_stall_ticks(&self, pending: u32, event_at: Option<crate::GuestTime>) -> u32 {
+        if pending < 2
+            || self.devices.is_some()
+            || self.device_deadline == 0
+            || self.rsp_or_dma_active()
+        {
+            return 1;
+        }
+        let Some(cop0) = self.cop0.as_ref() else {
+            return 1;
+        };
+        let now = self.cpu.time;
+        let mut deadline = self.device_deadline.min(cop0.next_timer_tick(now));
+        if let Some(at) = event_at {
+            deadline = deadline.min(at.ticks());
+        }
+        // The next required tick uses the ordinary path. Before it, updating
+        // guest time and the pending count accounts for the entire stall.
+        u64::from(pending)
+            .min(deadline.saturating_sub(now.ticks()).saturating_sub(1))
+            .max(1) as u32
     }
 
     /// Clocks a CPU-clocked RSP for the tick at the current time. Its DPC moves
