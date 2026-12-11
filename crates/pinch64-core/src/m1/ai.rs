@@ -79,6 +79,8 @@ pub(crate) struct Ai {
 }
 
 impl Ai {
+    pub(crate) const FRAME_BYTES: usize = size_of::<[i16; 2]>();
+
     pub(crate) fn cartridge(pal: bool) -> Self {
         Self {
             cartridge: Some(CartridgeFifo {
@@ -297,6 +299,20 @@ impl Ai {
         Some(start_tick.saturating_add(ticks))
     }
 
+    /// The next stereo read if the active buffer has another sample after it.
+    /// The caller checks that the sample is due and that its RDRAM is readable.
+    #[cfg(feature = "rdp-output-window")]
+    pub(crate) fn nonterminal_sample_address(&self) -> Option<PhysicalAddress> {
+        let transfer = self.transfer.as_ref()?;
+        let after = transfer.next_address.checked_add(Self::FRAME_BYTES)?;
+        if after >= transfer.end {
+            return None;
+        }
+        u32::try_from(transfer.next_address)
+            .ok()
+            .map(PhysicalAddress)
+    }
+
     /// Ticks from the transfer's start to its next sampling deadline.
     fn next_sample_ticks(&mut self) -> u128 {
         let dma = self.transfer.as_ref().expect("an AI transfer");
@@ -350,7 +366,7 @@ impl Ai {
         };
         let empty = dma.next_address == dma.end;
         if !empty {
-            let mut bytes = [0; 4];
+            let mut bytes = [0; Self::FRAME_BYTES];
             if let Some(range) = layout.range(PhysicalAddress(dma.next_address as u32), bytes.len())
             {
                 layout.copy_read(ram, range, &mut bytes);
@@ -381,7 +397,7 @@ impl Ai {
                     incomplete: false,
                 }),
             }
-            dma.next_address += 4;
+            dma.next_address += Self::FRAME_BYTES;
             dma.samples_read += 1;
         }
         if dma.next_address == dma.end {

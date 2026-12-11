@@ -8,8 +8,10 @@ use crate::cop0::{Cop0, OperatingMode};
 use crate::dp::{DrawDpc, DrawWindow, RdpDrawRegisters, overlaps};
 use crate::hidden_rdram::WRITTEN_PAGE_BYTES;
 use crate::integer_ir::{Action, DataWidth, IntegerOp, Operand};
+use crate::m1::{Ai, Si};
+use crate::ri::RdramMap;
 use crate::rsp::Rsp;
-use crate::{Access, Machine, VirtualAddress};
+use crate::{Access, GuestTime, Machine, VirtualAddress};
 use std::ops::Range;
 
 /// Work already performed while the first submission remained pending.
@@ -54,7 +56,9 @@ impl Machine {
                 break;
             };
             if retired + 1 >= instruction_budget
-                || next_tick.ticks() >= line.min(self.device_deadline)
+                || next_tick.ticks() >= line
+                || (next_tick.ticks() >= self.device_deadline
+                    && !self.can_read_ai_sample_with_draw_pending(next_tick, targets))
             {
                 break;
             }
@@ -107,6 +111,48 @@ impl Machine {
             retired,
             joined: window.joined,
         }
+    }
+
+    fn can_read_ai_sample_with_draw_pending(
+        &mut self,
+        time: GuestTime,
+        targets: &[Range<usize>],
+    ) -> bool {
+        let tick = time.ticks();
+        if tick != self.device_deadline
+            || self
+                .cartridge_si
+                .as_ref()
+                .and_then(Si::next_due)
+                .is_some_and(|due| due <= tick)
+            || self
+                .pi
+                .as_ref()
+                .filter(|_| self.cartridge.is_some())
+                .and_then(|pi| pi.next_due(self.cartridge_save.as_ref()))
+                .is_some_and(|due| due <= tick)
+        {
+            return false;
+        }
+        let Some(ai) = self.cartridge_ai.as_mut() else {
+            return false;
+        };
+        if ai.next_due() != Some(tick) {
+            return false;
+        }
+        let Some(address) = ai.nonterminal_sample_address() else {
+            return false;
+        };
+        // The ordinary tick services AI after the CPU, with the RI map at
+        // that tick. The sample must see the same bytes after publication.
+        let ram_bytes = self.ram.len();
+        let layout = self.ri.as_ref().map_or(RdramMap::Linear(ram_bytes), |ri| {
+            ri.memory_map(ram_bytes, time)
+        });
+        layout.is_identity(ram_bytes)
+            && layout
+                .range(address, Ai::FRAME_BYTES)
+                .is_some_and(|read| !targets.iter().any(|target| overlaps(target, &read)))
     }
 
     fn can_step_with_draw_pending(&self) -> bool {
@@ -214,5 +260,42 @@ impl Machine {
                 .dcache
                 .as_ref()
                 .is_some_and(|cache| cache.miss_stall(address, physical) == 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PhysicalAddress;
+
+    #[test]
+    fn a_pending_draw_admits_only_the_sole_nonterminal_disjoint_ai_sample() {
+        let mut machine = Machine::new(VirtualAddress(0));
+        let layout = RdramMap::Linear(machine.ram.len());
+        let mut ai = Ai::cartridge(false);
+        assert!(ai.write(8, 1, 0, layout)); // Enable DMA with the reset DAC divider.
+        assert!(ai.write(4, 8, 0, layout)); // Two samples, first due at CPU tick 3.
+        machine.cartridge_ai = Some(ai);
+
+        let first = GuestTime::from_ticks(3);
+        let mut si = Si::cartridge(None);
+        assert!(si.write_pif_word(PhysicalAddress(0x1fc0_07c0), 0, GuestTime::from_ticks(1)));
+        machine.cartridge_si = Some(si); // SI also completes at tick 3.
+        machine.device_deadline = machine.next_device_deadline();
+        assert_eq!(machine.device_deadline, first.ticks());
+        assert!(!machine.can_read_ai_sample_with_draw_pending(first, &[]));
+
+        machine.cartridge_si = None;
+        let before = machine.state_digest();
+        assert!(!machine.can_read_ai_sample_with_draw_pending(first, &[3..4]));
+        assert!(machine.can_read_ai_sample_with_draw_pending(first, &[4..8]));
+        assert!(!machine.can_read_ai_sample_with_draw_pending(GuestTime::from_ticks(4), &[]));
+        assert_eq!(machine.state_digest(), before);
+
+        machine.cpu.time = first;
+        machine.advance_tick(first, false);
+        let final_sample = GuestTime::from_ticks(machine.device_deadline);
+        assert!(final_sample > first);
+        assert!(!machine.can_read_ai_sample_with_draw_pending(final_sample, &[]));
     }
 }

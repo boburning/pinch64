@@ -1382,6 +1382,91 @@ mod rendered {
         }
     }
 
+    fn render_audio_while_draw_pending(source: u32, expected: [[i16; 2]; 2]) {
+        let fill = [
+            0x3f10_001f,
+            FB, // RGBA16 color image, width 32.
+            0x3e00_0000,
+            FB + 0x2000, // Separate depth plane.
+            0x2d00_0000,
+            0x0007_c030, // Scissor (0, 0) to (31, 12).
+            0x2f30_0000,
+            0, // FILL cycle.
+            0x3700_0000,
+            0xf801_f801, // Two opaque red pixels.
+            0x3600_c01c,
+            0, // Fill (0, 0) through (3, 7).
+        ];
+        let mut rsp = vec![
+            0x2403_0020, // Give the CPU time to warm its cached loop.
+            0x2463_ffff,
+            0x1460_fffe,
+            0,
+        ];
+        for (register, value) in [(8, RDP_LIST), (9, RDP_LIST + 4 * fill.len() as u32)] {
+            rsp.extend([
+                0x3c01_0000 | value >> 16,
+                0x3421_0000 | value & 0xffff,
+                0x4081_0000 | register << 11,
+            ]);
+        }
+        rsp.push(0x0000_000d); // BREAK without another RDP effect.
+
+        let mut guest = Guest::default().video();
+        guest.code.push(0x3c08_a000); // Uncached RDRAM.
+        guest.code.extend(store(PCM, 0x0123_4567));
+        guest.code.extend(store(PCM + 4, 0x89ab_cdef));
+        guest.code.push(0x3c08_a400); // SP IMEM at offset 0x1000.
+        for (index, word) in rsp.into_iter().enumerate() {
+            guest.code.extend(store(0x1000 + 4 * index as u32, word));
+        }
+        guest.code.push(0x3c08_a450); // AI.
+        for (register, value) in [(0x10, 256), (0x14, 15), (0x08, 1), (0, source), (4, 8)] {
+            guest.code.extend(store(register, value));
+        }
+        guest.code.extend([
+            0x3c08_a408, // Set SP_PC to 0.
+            0xad00_0000,
+            0x3c08_a404,
+            0x3409_0005, // CLR_HALT | CLR_BROKE.
+            0xad09_0010,
+            0x240a_0200, // Stay in cached CPU code through both AI samples.
+            0x254a_ffff,
+            0x1540_fffe,
+            0,
+        ]);
+        guest.data.push((RDP_LIST, fill.to_vec()));
+
+        let mut session = guest.idle().boot();
+        let renderer = Renderer::new().unwrap();
+        eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+        assert!(session.attach_renderer(renderer));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let audio = session.take_audio();
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0].samples, expected);
+        assert_eq!(
+            session.machine().observe_bytes(PhysicalAddress(FB), 8),
+            Some([0xf8, 0x01, 0xf8, 0x01, 0xf8, 0x01, 0xf8, 0x01].as_slice()),
+        );
+    }
+
+    #[test]
+    fn a_pending_draw_and_disjoint_ai_sample_keep_original_pcm() {
+        render_audio_while_draw_pending(
+            PCM,
+            [[0x0123, 0x4567], [0x89ab_u16 as i16, 0xcdef_u16 as i16]],
+        );
+    }
+
+    #[test]
+    fn a_pending_draw_is_published_before_an_aliasing_ai_sample() {
+        render_audio_while_draw_pending(FB, [[-2047, -2047], [-2047, -2047]]);
+    }
+
     #[test]
     fn a_texture_load_and_following_draw_observe_ordered_depth_versions() {
         const TEX: u32 = 0x0020_0000;

@@ -2234,8 +2234,11 @@ For a CPU-clocked RSP submission containing only draws or only texture
 loads with state or pipe commands, the rendered reference session can
 publish that pass together with a following draw. It synchronizes the
 renderer mirror to the first submission and queues a pass flush. The machine
-can advance cached CPU work and RSP ticks within a bounded window. A device
-deadline or a possible observer ends the window. Each mapped SP DMA beat
+can advance cached CPU work and RSP ticks within a bounded window. An AI
+sample can also run at its ordinary guest tick when it is the sole due
+device event, its buffer has another sample after it, and its full stereo
+read fits in identity-mapped RDRAM outside the first pass's outputs. Other
+device deadlines and possible observers end the window. Each mapped SP DMA beat
 and each RDP command fetch must avoid the first pass's RDRAM output. A
 texture load writes TMEM, so guest DMA may update its original backing bytes
 while the renderer still reads the submission's version from its mirror.
@@ -2259,9 +2262,8 @@ Command framing records the latest value of each state command: the keys,
 convert, scissor, primitive depth, other modes, the fill, fog, blend,
 primitive and environment colors, the combiner, the texture, Z and color
 images, Set Tile for each tile, and each tile's size. Load Tile, Load Block
-and Load TLUT also set their tile's size from their own fields, as
-angrylion-rdp-plus does unconditionally; paraLLEl-RDP skips that for a load
-that does nothing, so the record can differ from that renderer there.
+and Load TLUT also set their tile's size from their own fields. The recorded
+bounds match the renderer's bounds for uploads and empty transfers.
 TMEM changes only through loads, and every load reads RDRAM, so each change
 ends a host-rendered submission: the host returns TMEM with
 `Machine::finish_rdp_submission`, and the machine stores it. `complete_rdp`
