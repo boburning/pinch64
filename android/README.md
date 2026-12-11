@@ -74,21 +74,35 @@ and the APK packages them.
 ## Updating Gradle dependencies
 
 Gradle locks the resolved build-plugin classpath and the app's compile, runtime,
-and test configurations. Ordinary builds use the checked-in lockfiles. To update
-them with the installed SDK and NDK, run from `android/`:
+lint and test configurations. Ordinary builds use the checked-in lockfiles.
+Run from `android/` with the installed SDK and NDK:
 
 ```sh
 ./gradlew buildEnvironment :app:dependencies :app:assembleDebug :app:assembleRelease \
-    :app:testDebugUnitTest --write-locks
+    :app:testDebugUnitTest :app:lintDebug --write-locks
 ```
 
-The build tasks resolve configurations AGP creates during task execution.
-Review the lockfile diff and run the builds and tests again with the updated
-locks. Use Gradle's `dependencyInsight` on `debugRuntimeClasspath`,
+Building, testing and running lint resolve configurations AGP creates during
+task execution. For a narrowly scoped update, replace `--write-locks` with
+`--update-locks 'group:module,group:module'` using the affected coordinates.
+Include aligned transitives when an updated version requires them. For example,
+the coroutines runtime and test libraries can require a new Kotlin standard
+library on the same classpaths. Review the lockfile diff and check the
+resolved classpaths before accepting additional changes. Use Gradle's
+`dependencyInsight` on `debugRuntimeClasspath`,
 `releaseRuntimeClasspath`, and `debugUnitTestRuntimeClasspath` to confirm that
 the APK and JVM tests use the same coroutines runtime. When updating the
 wrapper, verify the distribution and committed wrapper JAR against Gradle's
 [published release checksums](https://gradle.org/release-checksums/).
+
+When Renovate reports an artifact regeneration failure, inspect its log. A
+registry rate limit can stop Gradle before it reaches any Android task. In a
+separate checkout of the proposed update, use the command above with the
+project SDK and NDK to regenerate the locks and reviewed checksums. An
+already populated Gradle cache can run the same update offline if all candidate
+inputs are present. Keep the artifact failure visible until the candidate
+locks and hashes have been reviewed and the strict validation passes.
+[Gradle dependency locking](https://docs.gradle.org/current/userguide/dependency_locking.html)
 
 ### Verifying artifacts
 
