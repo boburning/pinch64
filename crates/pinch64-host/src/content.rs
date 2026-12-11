@@ -15,11 +15,11 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use zip::CompressionMethod;
 use zip::read::{ArchiveOffset, Config, ZipFileEntry};
 use zip::result::ZipError;
-use zip::unstable::format::blocks::{Zip32CentralDirectoryEnd, ZipLocalEntryBlock};
+use zip::unstable::format::blocks::Zip32CentralDirectoryEnd;
 use zip::unstable::read::{ZipIterable, ZipIterableFiles};
+use zip::{CompressionMethod, HasZipMetadata};
 
 const ROM_LIMIT: u64 = CARTRIDGE_ROM_MAX_BYTES as u64;
 // Enough for two aperture-sized images plus headers or incompressible DEFLATE overhead.
@@ -248,6 +248,9 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
         if entry.encrypted() {
             return Err(Error::Unsupported("encrypted ZIP archives are unsupported"));
         }
+        let reader = entries.reader_mut();
+        let (data, range) = member_range(&entry, reader, directory.start)?;
+        ranges.push(range);
         if !entry.is_file() || entry.size() < CARTRIDGE_ROM_MIN_BYTES as u64 {
             continue;
         }
@@ -255,7 +258,7 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
         let name = entry.name()?;
         // A useful name is optional. The same cartridge layout check as raw
         // Open decides eligibility. Unrelated files cost a four-byte probe.
-        let (mut game, range) = member_reader(&entry, entries.reader_mut(), directory.start)?;
+        let mut game = member_reader(&entry, reader, data)?;
         let mut prefix = [0; CARTRIDGE_ROM_MIN_BYTES];
         let signature = prefix.first_chunk_mut::<4>().unwrap();
         game.read_exact(signature).map_err(zip_read)?;
@@ -277,7 +280,6 @@ pub fn open(path: &Path, cancel: &AtomicBool) -> Result<Content, Error> {
         }
         charge(&mut expansion_left, size - CARTRIDGE_ROM_MIN_BYTES as u64)?;
         let digest = hash_member(&mut game, &prefix, size, entry.crc32(), control)?;
-        ranges.push(range);
         let label = member_label(&name);
         members.push(Member {
             ordinal,
@@ -330,7 +332,9 @@ impl ArchiveChoices {
         if len > CARTRIDGE_ROM_MAX_BYTES || !entry.is_file() || entry.encrypted() {
             return Err(Error::Changed);
         }
-        let (mut reader, _) = member_reader(&entry, entries.reader_mut(), directory.start)?;
+        let source = entries.reader_mut();
+        let (data, _) = member_range(&entry, source, directory.start)?;
+        let mut reader = member_reader(&entry, source, data)?;
         let mut bytes = allocate(len)?;
         let mut digest = Sha256::new();
         let mut crc = crc32fast::Hasher::new();
@@ -444,24 +448,29 @@ fn next_entry(
     Ok(Some(entry))
 }
 
-fn member_reader<'a>(
+fn member_range(
     entry: &ZipFileEntry<'_>,
-    source: &'a mut Source<'_>,
+    source: &mut Source<'_>,
     directory: u64,
-) -> Result<(Box<dyn Read + 'a>, Range<u64>), Error> {
+) -> Result<(u64, Range<u64>), Error> {
     let start = entry.header_start();
-    source.seek(SeekFrom::Start(start))?;
-    let local = ZipLocalEntryBlock::parse(source)?;
-    let data = source.stream_position()?
-        + u64::from(local.file_name_length)
-        + u64::from(local.extra_field_length);
-    let compressed = entry.compressed_size();
+    // The consistency pass caches the start from the checked local header.
+    let data = entry.get_metadata().data_start(source)?;
     let end = data
-        .checked_add(compressed)
+        .checked_add(entry.compressed_size())
         .filter(|end| *end <= directory)
         .ok_or_else(|| invalid_zip("ZIP member extends into the central directory"))?;
     let end = check_descriptor(entry, source, end, directory)?;
+    Ok((data, start..end))
+}
+
+fn member_reader<'a>(
+    entry: &ZipFileEntry<'_>,
+    source: &'a mut Source<'_>,
+    data: u64,
+) -> Result<Box<dyn Read + 'a>, Error> {
     source.seek(SeekFrom::Start(data))?;
+    let compressed = entry.compressed_size();
     let input = source.take(compressed);
     let reader: Box<dyn Read> = match entry.compression() {
         CompressionMethod::Stored if compressed == entry.size() => Box::new(input),
@@ -478,7 +487,7 @@ fn member_reader<'a>(
             ));
         }
     };
-    Ok((reader, start..end))
+    Ok(reader)
 }
 
 // The higher-level Deflate reader can report EOF while leaving input unread.

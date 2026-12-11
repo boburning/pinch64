@@ -184,6 +184,7 @@ ApplicationWindow {
         anchors.centerIn: parent
         width: Math.min(window.width - 2 * window.inset, 580)
         modal: true
+        focus: true
         title: qsTr("Choose a game from the ZIP")
         closePolicy: Popup.CloseOnEscape
         onOpened: {
@@ -393,8 +394,13 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         autoRepeat: false
-        enabled: player.phase === PlayerModel.Playing && !window.busy
-        onActivated: player.pause()
+        enabled: (player.phase === PlayerModel.Playing && !window.busy) || player.pending === PlayerModel.Opening
+        onActivated: {
+            if (player.pending === PlayerModel.Opening)
+                player.cancelOpen()
+            else
+                player.pause()
+        }
     }
     Shortcut {
         sequence: "F11"

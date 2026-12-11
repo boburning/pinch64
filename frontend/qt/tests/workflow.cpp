@@ -156,10 +156,13 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(save.open(QIODevice::WriteOnly));
     QCOMPARE(save.write(original), original.size());
     save.close();
+    QVERIFY(picker->setProperty("selectedFile", archive));
     press(open);
     QTRY_VERIFY(picker->property("visible").toBool());
-    QVERIFY(picker->setProperty("selectedFile", archive));
     QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        window->requestActivate();
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
     QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
     QCOMPARE(player.archiveGames(), (QStringList{QStringLiteral("alternate.z64"), QStringLiteral("fill-input.z64")}));
     auto *chooser = window->findChild<QObject *>(QStringLiteral("archiveDialog"));

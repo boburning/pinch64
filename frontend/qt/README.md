@@ -39,8 +39,12 @@ argument accept raw cartridges and standard single-volume ZIPs using Store or
 Deflate. A ZIP with one game opens immediately. Use the chooser for multiple
 games, including entries with the same name. Press Cancel to abandon preparation
 or selection. Game data stays in memory and the original ZIP stays in place.
-Raw and ZIP aliases use the same canonical save. ZIP64 directories,
-password-protected ZIPs and other archive formats are outside this build's scope. Game setup on Home chooses whether to attach an Expansion Pak to
+Raw and ZIP aliases use the same canonical save. The supported envelope uses a
+classic directory followed immediately by its ZIP end record. ZIP64 directories,
+split and password-protected ZIPs, and other archive formats are outside this
+build's scope.
+
+Game setup on Home chooses whether to attach an Expansion Pak to
 subsequent launches in that window. A fresh window uses 4 MiB by default.
 The pause overlay shows the active memory and whether the cartridge has an
 ordinary save. Exact-title automatic selection remains under

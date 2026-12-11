@@ -312,3 +312,23 @@ fn incomplete_directory_cannot_hide_a_second_game() {
         Err(Error::Boot(_))
     ));
 }
+
+#[test]
+fn unrelated_member_cannot_overlap_a_cartridge() {
+    let scratch = Scratch::new();
+    let mut zip = archive(
+        CompressionMethod::Stored,
+        &[("info", b"read me"), ("cart", &game())],
+    );
+    let end = zip.len() - 22;
+    let first = u32::from_le_bytes(zip[end + 16..end + 20].try_into().unwrap()) as usize;
+    // Both headers now claim that the small text entry's stored data extends
+    // across the following local header.
+    zip[18..22].copy_from_slice(&50u32.to_le_bytes());
+    zip[first + 20..first + 24].copy_from_slice(&50u32.to_le_bytes());
+    let path = scratch.file("overlap.zip", &zip);
+    assert!(matches!(
+        open(&path, &AtomicBool::new(false)),
+        Err(Error::Archive(_))
+    ));
+}
