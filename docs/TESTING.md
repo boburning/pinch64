@@ -297,9 +297,10 @@ Observe conditions with bounded deadlines under the reliability policy above.
 | A failure is reproducible | A second isolated session follows the report's command with declared public inputs and reproduces a deliberate mismatch, with explicit outcome, expected/actual values and bounded evidence. |
 
 When qualifying a writable progress path, test refusal before touching source
-or live data. Cover direct and aliased diagnostic destinations, competing
-owners, and applicable failure points before and after replacement. Observe
-whether the caller acknowledged replacement, durable commit or failure, then
+or live data. Cover direct and aliased diagnostic destinations, exclusive
+staging-file ownership, competing owners, and applicable failure points
+before and after replacement. Observe whether the caller acknowledged
+replacement, durable commit or failure, then
 cold-reopen the original and destination. For a rejected transition, check
 that stale frame, audio, accessory and save work cannot publish from the
 rejected session. Run the smallest affected real caller and storage contract.

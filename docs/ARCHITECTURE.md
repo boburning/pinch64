@@ -3236,8 +3236,10 @@ An attempted restore, reset or resource replacement publishes a new session
 view only when its required state and resources are usable. During a recoverable
 attempt, preserve the previous machine and output view. Where native resource
 ownership requires a contained halt, surface failure, retire unusable output,
-and retain a path to the last confirmed progress. Hold save, accessory and
-other irreversible effects from rejected or speculative timelines. Check
+and preserve or recover the pre-attempt session and its confirmed progress,
+including accepted media changes that have yet to reach durable storage.
+Hold save, accessory and other irreversible effects from rejected or
+speculative timelines. Check
 freshness at the affected owner before accepting delayed work or committing
 output. Use the existing session and adapter ownership boundaries.
 
