@@ -459,6 +459,21 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   alignment exceeds the caller's allocation guarantee. The upstream
   mirror path still uses that caller's RDRAM. Compatible allocations
   retain upstream import selection and its diagnostic environment option.
+- **Opt-in host texture upload.** The staged host Block patch copies one
+  aligned, nonwrapping 16-bit zero-stride upload into TMEM at native scale.
+  It uses the pinned renderer's normalized descriptor, including the DXT
+  word swap, and retains ordinary tile updates and FIFO publication.
+  The source must be imported coherent RDRAM, the destination must have a
+  coherent mapping, and a tracked GPU fence must have retired successfully
+  since the last scanout, rebuild or unknown work. Other cases use Vulkan.
+  Set `PINCH64_RDP_HOST_BLOCK=1` for an opt-in comparison or `=2` to
+  report the number of host copies at renderer teardown. Omitting the
+  setting or choosing `0` uses stock Vulkan uploads. Review the normalized
+  upload and retirement conditions on each renderer pin update.
+  [Renderer patch](../crates/pinch64-rdp/native/host-texture-block.patch) ·
+  [Granite allocation patch](../crates/pinch64-rdp/native/host-texture-allocation.patch) ·
+  [RDP word interleave](https://hcs64.com/files/RDP_COMMANDS.pdf#page=9) ·
+  [Vulkan host-write ordering](https://docs.vulkan.org/spec/latest/chapters/synchronization.html#synchronization-submission-host-writes)
 - **Empty render-pass attachments.** The build stages Granite's Vulkan sources
   and applies the
   [empty attachment patch](../crates/pinch64-rdp/native/empty-render-pass-attachments.patch).
