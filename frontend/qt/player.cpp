@@ -3,9 +3,11 @@
 #include "player.h"
 
 #include <QDir>
+#include <QDropEvent>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QMimeData>
 #include <QQuickWindow>
 #include <QSGImageNode>
 #include <algorithm>
@@ -55,10 +57,10 @@ QString PlayerModel::problem() const
     case ReadGame: return tr("Pinch64 couldn’t read this file. Check that it’s accessible, then choose it again.");
     case Boot: return tr("Pinch64 couldn’t start this cartridge. Try a supported .z64, .v64, or .n64 image.");
     case Renderer: return tr("Graphics couldn’t start. Check that your graphics driver supports Vulkan, then try again.");
-    case GameStopped: return tr("Pinch64 stopped running this cartridge. You can return to Play and open another game.");
+    case GameStopped: return tr("Pinch64 stopped running this cartridge. End this session to open another game.");
     case ReadSave: return tr("Pinch64 couldn’t read this game’s save or open its save folder. Check the folder before trying again.");
     case WriteSave: return tr("Game progress couldn’t be written. Free some space or reconnect the save drive, then retry. The game is still open.");
-    case GameInUse: return tr("This game is open in another Pinch64 window. Return to Play there before opening it here.");
+    case GameInUse: return tr("This game is open in another Pinch64 window. End that session before opening it here.");
     case Worker: return tr("The player session is unavailable. Restart Pinch64 to try again.");
     default: return {};
     }
@@ -160,16 +162,72 @@ QUrl PlayerModel::lightWordmark() const { return asset(QStringLiteral("wordmarks
 QUrl PlayerModel::darkWordmark() const { return asset(QStringLiteral("wordmarks/pinch64-flat-dark.svg")); }
 QUrl PlayerModel::mascot() const { return asset(QStringLiteral("illustrations/mascot-384.png")); }
 
+CartridgeDrop::CartridgeDrop(QQuickItem *parent) : QQuickItem(parent)
+{
+    connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *window) {
+        if (m_window)
+            m_window->removeEventFilter(this);
+        m_window = window;
+        if (m_window)
+            m_window->installEventFilter(this);
+        setContainsDrag(false);
+    });
+}
+
+void CartridgeDrop::setContainsDrag(bool containsDrag)
+{
+    if (m_containsDrag == containsDrag)
+        return;
+    m_containsDrag = containsDrag;
+    emit containsDragChanged();
+}
+
+bool CartridgeDrop::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched != m_window)
+        return false;
+    if (event->type() == QEvent::DragLeave) {
+        setContainsDrag(false);
+        return false;
+    }
+    if (event->type() != QEvent::DragEnter && event->type() != QEvent::DragMove
+        && event->type() != QEvent::Drop)
+        return false;
+
+    auto *drag = static_cast<QDropEvent *>(event);
+    const bool inside = isVisible() && isEnabled() && m_player
+        && contains(mapFromScene(drag->position()));
+    if (!inside) {
+        setContainsDrag(false);
+        return false;
+    }
+
+    const auto urls = drag->mimeData()->urls();
+    const bool canCopy = (drag->possibleActions() & Qt::CopyAction)
+        && urls.size() == 1 && urls.constFirst().isLocalFile();
+    const bool dropping = event->type() == QEvent::Drop;
+    setContainsDrag(canCopy && !dropping);
+    if (!canCopy) {
+        drag->ignore();
+        return true;
+    }
+
+    // The platform reports the original window event's action to the
+    // source. Qt Quick's translated enter/move events may leave it as Move.
+    drag->setDropAction(Qt::CopyAction);
+    drag->accept();
+    if (dropping)
+        m_player->openGame(urls.constFirst());
+    return true;
+}
+
 GameView::GameView(QQuickItem *parent) : QQuickItem(parent)
 {
     setFlag(ItemHasContents);
     connect(this, &QQuickItem::activeFocusChanged, this, &GameView::sendKeys);
-    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, &GameView::sendKeys);
-    connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *window) {
-        if (window)
-            connect(window, &QWindow::activeChanged, this, &GameView::sendKeys, Qt::UniqueConnection);
-        sendKeys();
-    });
+    connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, &GameView::windowFocusChanged);
+    connect(this, &QQuickItem::windowChanged, this, &GameView::windowFocusChanged);
+    connect(this, &GameView::windowFocusChanged, this, &GameView::sendKeys);
 }
 
 void GameView::setPlayer(PlayerModel *player)
@@ -229,10 +287,15 @@ void GameView::geometryChange(const QRectF &geometry, const QRectF &oldGeometry)
         update();
 }
 
+bool GameView::windowFocused() const
+{
+    // Active window groups can include a transient that receives the keys.
+    return window() && QGuiApplication::focusWindow() == window();
+}
+
 void GameView::sendKeys()
 {
-    const bool active = m_player && window() && window()->isActive() && hasActiveFocus()
-        && QGuiApplication::applicationState() == Qt::ApplicationActive
+    const bool active = m_player && windowFocused() && hasActiveFocus()
         && m_player->phase() == PlayerModel::Playing && m_player->pending() == PlayerModel::None;
     if (!active)
         m_keys = 0;

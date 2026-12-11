@@ -5,6 +5,7 @@
 
 #include <QImage>
 #include <QObject>
+#include <QPointer>
 #include <QQuickItem>
 #include <QTimer>
 #include <QUrl>
@@ -78,18 +79,44 @@ private:
     bool m_frameChanged = false;
 };
 
+class CartridgeDrop : public QQuickItem {
+    Q_OBJECT
+    QML_ELEMENT
+    Q_PROPERTY(PlayerModel *player MEMBER m_player)
+    Q_PROPERTY(bool containsDrag READ containsDrag NOTIFY containsDragChanged)
+
+public:
+    explicit CartridgeDrop(QQuickItem *parent = nullptr);
+    bool containsDrag() const { return m_containsDrag; }
+
+signals:
+    void containsDragChanged();
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+    void setContainsDrag(bool containsDrag);
+    QPointer<QQuickWindow> m_window;
+    QPointer<PlayerModel> m_player;
+    bool m_containsDrag = false;
+};
+
 class GameView : public QQuickItem {
     Q_OBJECT
     QML_ELEMENT
     Q_PROPERTY(PlayerModel *player READ player WRITE setPlayer NOTIFY playerChanged)
+    Q_PROPERTY(bool windowFocused READ windowFocused NOTIFY windowFocusChanged)
 
 public:
     explicit GameView(QQuickItem *parent = nullptr);
     PlayerModel *player() const { return m_player; }
     void setPlayer(PlayerModel *player);
+    bool windowFocused() const;
 
 signals:
     void playerChanged();
+    void windowFocusChanged();
 
 protected:
     QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
