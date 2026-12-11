@@ -106,8 +106,9 @@ renderer's scanout reaching a second instance's format callback. Direct
 lavapipe can mask that issue. [Dispatch evidence](https://github.com/boburning/pinch64/issues/8#issuecomment-7605487404) Khronos CTS qualifies API behavior at a submitted scope.
 RDP/VI fixtures qualify emulation. [Vulkan Profiles](https://github.com/KhronosGroup/Vulkan-Profiles) · [Vulkan CTS 1.4.7.2](https://github.com/KhronosGroup/VK-GL-CTS/releases/tag/vulkan-cts-1.4.7.2)
 
-The current standalone Granite path ranks enumerated devices by API and
-device type before the shim initializes the RDP processor. If the selected
+The current standalone Granite path scores enumerated devices by type
+after a Vulkan 1.1 threshold, before the shim initializes the RDP processor.
+If the selected
 device fails the RDP feature check, Pinch64 returns that failure without
 trying another candidate. A mixed-GPU machine can therefore report a renderer
 failure despite having a capable device. `GRANITE_VULKAN_DEVICE_INDEX` is a
