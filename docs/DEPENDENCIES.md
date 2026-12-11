@@ -93,12 +93,22 @@ apply to their recorded inputs.
 
 ### Native Qt player
 
-The first player uses Qt 6.8.3 SDK builds of Qt Base (Core, GUI, Widgets and
-platform support) and Qt Declarative (QML, Quick, Quick Controls, Layouts and
-Dialogs). Qt SVG supports the optional local SVG wordmark. CMake owns Qt
+The player uses the public Qt 6.12 SDK, starting at 6.12.1, for Qt Base
+(Core, GUI, Widgets and platform support) and Qt Declarative (QML, Quick,
+Quick Controls, Layouts and Dialogs). Qt SVG supports the optional local SVG
+wordmark. CMake owns Qt
 discovery, QML compilation/resources and the native deployment script. The
 default Cargo workspace, libretro and headless builds do not require a Qt SDK.
 See the [player build](../frontend/qt/README.md) for exact scope and commands.
+
+Use publicly available builds with an active security update path. The first
+player's Qt 6.8.3 evidence is historical at that SDK. Later patches in its LTS
+series require commercial access. The Qt Company publishes 6.12.1 for
+open-source use and lists fixes for affected Qt Base and Declarative components.
+Follow the [published security advisories](https://www.qt.io/security-advisories)
+and qualify the next public patch or series against the existing player workflow
+as maintenance coverage changes. Commercial LTS dates do not set the public
+patch availability for Pinch64.
 
 The player links ordinary Qt shared libraries and plugins. Qt provides LGPLv3
 terms for the applicable modules, subject to the terms and third-party notices

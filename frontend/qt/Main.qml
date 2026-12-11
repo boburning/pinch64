@@ -119,14 +119,15 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: StandardKey.Open
+        sequences: [StandardKey.Open]
         enabled: window.canOpen
         onActivated: gamePicker.open()
     }
     Shortcut {
         sequence: "Escape"
-        enabled: !window.home && !window.busy && player.phase !== PlayerModel.Interrupted
-        onActivated: window.paused ? player.resume() : player.pause()
+        autoRepeat: false
+        enabled: player.phase === PlayerModel.Playing && !window.busy
+        onActivated: player.pause()
     }
     Shortcut {
         sequence: "F11"
@@ -371,6 +372,12 @@ ApplicationWindow {
 
         contentItem: ScrollView {
             id: pauseScroll
+            Keys.enabled: player.phase === PlayerModel.Paused && !window.busy
+            Keys.onEscapePressed: (event) => {
+                event.accepted = event.modifiers === Qt.NoModifier
+                if (event.accepted && !event.isAutoRepeat)
+                    player.resume()
+            }
             Accessible.role: Accessible.Dialog
             Accessible.name: player.phase === PlayerModel.Interrupted ? qsTr("Game stopped") : qsTr("Game paused")
             contentWidth: availableWidth

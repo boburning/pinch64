@@ -154,7 +154,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     save.close();
     auto *dropArea = item(window, "cartridgeDrop");
     QVERIFY(dropArea && dropArea->isVisible());
-    const QPoint dropPoint = dropArea->mapToScene(dropArea->boundingRect().center()).toPoint();
+    const QPointF dropPoint = dropArea->mapToScene(dropArea->boundingRect().center()).toPoint();
     QMimeData fileDrag;
     fileDrag.setUrls({fixture, fixture});
     QDragEnterEvent multiple(dropPoint, Qt::CopyAction, &fileDrag, Qt::LeftButton, Qt::NoModifier);
@@ -234,7 +234,10 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     window->resize(640, 440);
     QTRY_COMPARE(view->width(), 640);
     QCOMPARE(player.guestTicks(), pausedAt);
-    press(resume);
+    QTest::keyClick(window, Qt::Key_Escape, Qt::ShiftModifier);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Playing);
     QTRY_VERIFY(view->hasActiveFocus());
     QTRY_VERIFY(player.guestTicks() > pausedAt);
@@ -243,6 +246,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTest::keyClick(window, Qt::Key_F11);
     QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+    QTRY_VERIFY(view->hasActiveFocus());
     QTest::keyClick(window, Qt::Key_F11);
     QTRY_COMPARE(window->visibility(), QWindow::Windowed);
 
@@ -258,6 +263,12 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     window->requestActivate();
     QVERIFY(QTest::qWaitForWindowActive(window));
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QTRY_VERIFY(visibleFocus(resume));
+    press(resume);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     auto *returnButton = item(window, "returnButton");
