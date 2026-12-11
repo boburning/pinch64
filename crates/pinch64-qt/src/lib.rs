@@ -31,13 +31,31 @@ impl Text {
     }
 }
 
+struct FrameReady {
+    context: *mut c_void,
+    notify: extern "C" fn(*mut c_void),
+}
+
+// The GUI keeps the context alive through destroy, which joins the only
+// worker that invokes this callback. The callback can post work to Qt.
+unsafe impl Send for FrameReady {}
+
+impl FrameReady {
+    fn notify(&self) {
+        (self.notify)(self.context);
+    }
+}
+
 // Safety contract for all exports: one Qt GUI thread owns the opaque handle.
 // It is initialized by create and destroyed exactly once via destroy. Only the
 // two path calls borrow incoming byte buffers. Views borrow data only for the
 // synchronous callback, which may copy it and must not reenter this API.
 #[unsafe(no_mangle)]
-extern "C" fn pinch_player_create() -> *mut Player {
-    match Player::new() {
+extern "C" fn pinch_player_create(
+    context: *mut c_void,
+    notify: extern "C" fn(*mut c_void),
+) -> *mut Player {
+    match Player::new(FrameReady { context, notify }) {
         Ok(player) => Box::into_raw(Box::new(player)),
         Err(error) => {
             eprintln!("could not start the session worker: {error}");
@@ -82,8 +100,9 @@ extern "C" fn pinch_player_keys(player: &mut Player, keys: u32, active: bool) {
 #[unsafe(no_mangle)]
 extern "C" fn pinch_player_poll(
     player: &mut Player,
+    service_io: bool,
     context: *mut c_void,
     receive: extern "C" fn(*mut c_void, &View),
 ) {
-    player.poll(|view| receive(context, view));
+    player.poll(service_io, |view| receive(context, view));
 }
