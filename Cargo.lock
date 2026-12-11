@@ -676,6 +676,8 @@ dependencies = [
 name = "pinch64-host"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
+ "flate2",
  "pinch64-core",
  "pinch64-rdp",
  "same-file",

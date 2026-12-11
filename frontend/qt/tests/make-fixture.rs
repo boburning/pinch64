@@ -140,10 +140,11 @@ fn main() {
     code.extend(pak_counter_frames(0));
     code.resize(((PCM - 0x400) / 4) as usize, 0);
     code.extend(std::iter::repeat_n(0x1000_2000, PCM_FRAMES as usize));
-    let image = rom(code);
-    std::fs::write(
-        std::env::args_os().nth(1).expect("output image path"),
-        image,
-    )
-    .unwrap();
+    let mut image = rom(code);
+    let mut output = std::env::args_os().skip(1);
+    std::fs::write(output.next().expect("output image path"), &image).unwrap();
+    // Change the header's revision byte while retaining the authored guest.
+    // Selecting this entry would produce a different canonical save path.
+    image[0x3f] ^= 1;
+    std::fs::write(output.next().expect("alternate image path"), &image).unwrap();
 }

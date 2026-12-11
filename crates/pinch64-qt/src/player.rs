@@ -957,7 +957,7 @@ fn content_problem(error: content::Error) -> Problem {
     }
     match error {
         content::Error::Read(_) => Problem::ReadGame,
-        content::Error::Image(_) => Problem::Boot,
+        content::Error::Image(_) | content::Error::Boot(_) => Problem::Boot,
         content::Error::Archive(_) => Problem::ReadArchive,
         content::Error::Unsupported(_) => Problem::UnsupportedArchive,
         content::Error::Limit(_) => Problem::ArchiveLimit,

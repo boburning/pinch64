@@ -231,6 +231,7 @@ fn limits_and_cancellation_apply_before_and_during_reads() {
             &mut Cancelling(&cancelled),
             &[0; 4],
             2 * CHUNK as u64,
+            0,
             Control::new(&cancelled)
         ),
         Err(Error::Cancelled)
@@ -244,11 +245,70 @@ fn limits_and_cancellation_apply_before_and_during_reads() {
         deadline: Instant::now(),
     };
     assert!(matches!(
-        hash_member(&mut io::empty(), &[0; 4], 8, expired),
+        hash_member(&mut io::empty(), &[0; 4], 8, 0, expired),
         Err(Error::Limit(_))
     ));
     let mut remaining = EXPANSION_LIMIT;
     charge(&mut remaining, ROM_LIMIT).unwrap();
     charge(&mut remaining, ROM_LIMIT).unwrap();
     assert!(matches!(charge(&mut remaining, 1), Err(Error::Limit(_))));
+}
+
+#[test]
+fn member_framing_requires_the_whole_deflate_stream_and_matching_descriptor() {
+    let scratch = Scratch::new();
+    let bytes = game();
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let mut writer = zip::ZipWriter::new_stream(Vec::new());
+    writer.start_file("cart.z64", options).unwrap();
+    writer.write_all(&bytes).unwrap();
+    let packed = writer.finish().unwrap().into_inner();
+    let path = scratch.file("streamed.zip", &packed);
+    assert_eq!(ready(&path).bytes(), bytes);
+
+    let mut corrupt = packed.clone();
+    let descriptor = corrupt
+        .windows(4)
+        .position(|bytes| bytes == b"PK\x07\x08")
+        .unwrap();
+    corrupt[descriptor + 4] ^= 1;
+    fs::write(&path, corrupt).unwrap();
+    let cancel = AtomicBool::new(false);
+    assert!(matches!(open(&path, &cancel), Err(Error::Archive(_))));
+
+    let compressed = &packed[30 + "cart.z64".len()..descriptor];
+    for bytes in [
+        &compressed[..compressed.len() - 1],
+        &[compressed, &[0]].concat(),
+    ] {
+        let mut reader = ExactDeflate {
+            input: bytes,
+            decoder: Decompress::new(false),
+            compressed: bytes.len() as u64,
+            finished: false,
+        };
+        assert!(reader.read_to_end(&mut Vec::new()).is_err());
+    }
+}
+
+#[test]
+fn incomplete_directory_cannot_hide_a_second_game() {
+    let scratch = Scratch::new();
+    let bytes = game();
+    let mut zip = archive(CompressionMethod::Stored, &[("a", &bytes), ("b", &bytes)]);
+    let end = zip.len() - 22;
+    assert_eq!(&zip[end..end + 4], b"PK\x05\x06");
+    zip[end + 8..end + 12].copy_from_slice(&[1, 0, 1, 0]);
+    let path = scratch.file("undercount.zip", &zip);
+    assert!(matches!(
+        open(&path, &AtomicBool::new(false)),
+        Err(Error::Archive(_))
+    ));
+    let mut invalid_boot = vec![0; CARTRIDGE_ROM_MIN_BYTES];
+    invalid_boot[..4].copy_from_slice(&bytes[..4]);
+    let path = scratch.file("invalid.z64", &invalid_boot);
+    assert!(matches!(
+        open(&path, &AtomicBool::new(false)),
+        Err(Error::Boot(_))
+    ));
 }

@@ -62,15 +62,14 @@ if(PINCH64_QT_TESTS)
     find_program(RUSTC rustc REQUIRED)
     set(make_fixture "${CMAKE_CURRENT_BINARY_DIR}/make-player-fixture${CMAKE_EXECUTABLE_SUFFIX}")
     set(fixture "${CMAKE_CURRENT_BINARY_DIR}/fill-input.z64")
+    set(alternate "${CMAKE_CURRENT_BINARY_DIR}/alternate.z64")
     set(zip_fixture "${CMAKE_CURRENT_BINARY_DIR}/fill-input.zip")
     add_custom_command(OUTPUT "${fixture}" "${zip_fixture}"
         COMMAND "${CMAKE_COMMAND}" -E env --unset=MAKEFLAGS --unset=MFLAGS
                 "${RUSTC}" --edition=2024 frontend/qt/tests/make-fixture.rs -o "${make_fixture}"
-        COMMAND "${make_fixture}" "${fixture}"
+        COMMAND "${make_fixture}" "${fixture}" "${alternate}"
         COMMAND "${CMAKE_COMMAND}" -E chdir "${CMAKE_CURRENT_BINARY_DIR}"
-                "${CMAKE_COMMAND}" -E copy fill-input.z64 alias.z64
-        COMMAND "${CMAKE_COMMAND}" -E chdir "${CMAKE_CURRENT_BINARY_DIR}"
-                "${CMAKE_COMMAND}" -E tar cf fill-input.zip --format=zip fill-input.z64 alias.z64
+                "${CMAKE_COMMAND}" -E tar cf fill-input.zip --format=zip alternate.z64 fill-input.z64
         DEPENDS tests/make-fixture.rs
             "${workspace}/crates/pinch64-desktop/tests/support/mod.rs"
             "${workspace}/crates/pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64"

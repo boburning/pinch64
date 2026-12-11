@@ -156,9 +156,12 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(save.open(QIODevice::WriteOnly));
     QCOMPARE(save.write(original), original.size());
     save.close();
-    player.openGame(archive);
+    press(open);
+    QTRY_VERIFY(picker->property("visible").toBool());
+    QVERIFY(picker->setProperty("selectedFile", archive));
+    QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
     QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
-    QCOMPARE(player.archiveGames(), (QStringList{QStringLiteral("fill-input.z64"), QStringLiteral("alias.z64")}));
+    QCOMPARE(player.archiveGames(), (QStringList{QStringLiteral("alternate.z64"), QStringLiteral("fill-input.z64")}));
     auto *chooser = window->findChild<QObject *>(QStringLiteral("archiveDialog"));
     QVERIFY(chooser);
     QTRY_VERIFY(chooser->property("visible").toBool());
@@ -214,7 +217,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE(games->property("currentIndex").toInt(), 1);
     press(item(window, "openArchiveGame"));
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
-    QCOMPARE(player.gameName(), QStringLiteral("alias.z64"));
+    QCOMPARE(player.gameName(), QStringLiteral("fill-input.z64"));
     // Open stays a Home action. A second source cannot interrupt live progress.
     player.openGame(archive);
     QCOMPARE(player.phase(), PlayerModel::Playing);

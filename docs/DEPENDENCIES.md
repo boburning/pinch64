@@ -96,7 +96,9 @@ apply to their recorded inputs.
 `pinch64-host` uses the MIT-licensed `zip` 9.9.0 iterator to walk the central
 directory without materializing it or collapsing duplicate names. Its unstable
 iterator API requires the exact version pin. The resolved path uses `flate2`
-and Rust `zlib-rs` for Deflate. Other compression methods and encryption
+and Rust `zlib-rs` for Deflate, with explicit stream-end and byte-count
+checks. `crc32fast` verifies each eligible cartridge's decoded CRC.
+Other compression methods and encryption
 features are disabled. The standalone Cargo targets enable this host capability
 by default. The headless diagnostic, libretro core and Android shell keep their
 existing delivery contracts. No native compression library or process is needed.

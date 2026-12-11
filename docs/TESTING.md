@@ -1447,6 +1447,11 @@ or device initialization. Measure new-process launch time and peak resident memo
 for both ordinary and large, poorly compressible cases. Avoid interpreting cache-
 warm runs as cold storage measurements.
 
+Cover exact compressed stream termination, CRC and data descriptor agreement,
+and directory range and entry-count validation. The decoder uses the checked
+ZIP footer bytes throughout parsing. ZIP64 end records, split volumes and
+encrypted entries are outside the supported ZIP envelope.
+
 For the conditional 7-Zip target, also qualify compressed headers, solid and
 non-solid layouts, and preflight limits on aggregate decoder memory and solid
 prefix work before any file is mounted. A dictionary limit applied separately to
