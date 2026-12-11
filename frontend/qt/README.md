@@ -31,6 +31,10 @@ cmake --build target/qt --config Release --parallel
 cmake --install target/qt --config Release --prefix "$PWD/target/qt-stage"
 ```
 
+Give each checkout its own CMake build and stage directories. CMake selects
+the native Rust target and keeps its Cargo intermediates and archive in the
+configured build tree.
+
 Use `$env:QtSdk` in PowerShell. Launch `target/qt-stage/bin/pinch64`
 (`pinch64.exe` on Windows) from any working directory. A local cartridge can be
 selected in the file picker, dropped on Home as a single copy-capable local
