@@ -119,6 +119,90 @@ and raw retail output out of shared evidence, as the
 and [compatibility evidence](../../docs/TESTING.md#compatibility-evidence-levels)
 describe; publish only cleared aggregates such as fields/s.
 
+## Profile-guided builds on Windows
+
+Use Rust host profile-guided optimization (PGO) to compare Windows x64 MSVC
+release builds of the rendered headless executable. From an x64 Visual Studio
+Developer PowerShell in the checkout, initialize the renderer submodule and
+install `llvm-tools-preview` for the checkout's pinned Rust toolchain.
+The explicit Cargo target keeps instrumentation out of host build scripts.
+[Rust PGO workflow](https://doc.rust-lang.org/rustc/profile-guided-optimization.html)
+
+```powershell
+git submodule update --init third_party/parallel-rdp-standalone
+rustup component add llvm-tools-preview
+
+$target = 'x86_64-pc-windows-msvc'
+$profdata = Join-Path (rustc --print sysroot) "lib\rustlib\$target\bin\llvm-profdata.exe"
+$work = Join-Path (Resolve-Path .).Path ('target\pgo-' + [guid]::NewGuid().ToString('N'))
+$raw = Join-Path $work 'raw'
+[IO.Directory]::CreateDirectory($raw) | Out-Null
+$env:RUSTFLAGS = $null
+$env:LLVM_PROFILE_FILE = $null
+
+function Build-PgoArm($name, $flags) {
+    $env:CARGO_TARGET_DIR = Join-Path $work $name
+    $env:CARGO_BUILD_BUILD_DIR = $env:CARGO_TARGET_DIR
+    $env:CARGO_ENCODED_RUSTFLAGS = $flags
+    cargo build --locked --release --target $target -p pinch64-headless --features rdp
+    if ($LASTEXITCODE -ne 0) { throw "Build failed for $name" }
+}
+
+Build-PgoArm 'stock' $null
+Build-PgoArm 'instrumented' "-Cprofile-generate=$raw"
+$stock = Join-Path $work "stock\$target\release\pinch64.exe"
+$instrumented = Join-Path $work "instrumented\$target\release\pinch64.exe"
+python -I tools/bench/roms.py (Join-Path $work 'roms')
+foreach ($name in 'compute', 'mapped', 'tone', 'idle') {
+    $env:LLVM_PROFILE_FILE = Join-Path $raw "$name-%m-%p.profraw"
+    $rom = Join-Path $work "roms\$name.z64"
+    python -I tools/bench/bench.py --runs 1 --fields 45 --arg=--memory --arg=0:4194304 $rom $stock $instrumented
+    if ($LASTEXITCODE -ne 0) { throw "Training comparison failed for $name" }
+}
+```
+
+The measured corpus also used RDPQ Demo (52 requests) and Audio Player (85
+requests) from the same [libdragon revision](https://github.com/n64brew/libdragon/commit/98154dafd5ac50e74ee09a5de1035d24a53f54f0).
+Compare stock and instrumented with `--arg=--render` and give each image its
+own `LLVM_PROFILE_FILE` pattern in the same directory. For Audio Player also
+pass `--arg=--input` and the path to this input script as a second `--arg`.
+The Audio Player run captured 42,014 PCM frames.
+[Fixture and measurement record](https://github.com/boburning/pinch64/issues/10#issuecomment-7630582708)
+
+```text
+0 0x0000 0 0
+10 0x1000 0 0
+16 0x0000 0 0
+25 0x8000 0 0
+35 0x0000 0 0
+50 0x8000 0 0
+55 0x0000 0 0
+end 160
+```
+
+```powershell
+$env:LLVM_PROFILE_FILE = $null
+$merged = Join-Path $work 'merged.profdata'
+& $profdata merge -o $merged $raw
+if ($LASTEXITCODE -ne 0) { throw 'Profile merge failed' }
+& $profdata show --all-functions --counts $merged |
+    Select-String -Pattern 'Machine3run|VectorUnit7execute' -Context 0,3
+$profileUse = [string]::Join([char]31, @(
+    "-Cprofile-use=$merged", '-Cllvm-args=-pgo-warn-missing-function'
+))
+Build-PgoArm 'optimized' $profileUse
+$optimized = Join-Path $work "optimized\$target\release\pinch64.exe"
+Get-FileHash -Algorithm SHA256 $stock, $optimized, $merged
+```
+
+Keep raw and merged profiles local. Time the stock and profile-use executables
+on inputs held out from training. Use `bench.py --fields 60 --arg=--render
+--arg=--memory --arg=0:4194304` with the RSPQ Demo image from the same libdragon
+revision and the two executables. Record the profile and executable digests,
+workload, renderer, first-use cost and memory observations. Check the optimized
+executable with the training files absent. SDL and packaged Qt builds each
+need their own measurements.
+
 ## Profile
 
 First build a release executable with source line information.
