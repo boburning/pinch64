@@ -7,13 +7,15 @@ for every build, rotating the order each round. Reports each build's best
 wall time, observed VI fields per second and guest clock rate. Every run
 must emit the same cartridge report as the first build's first run.
 
-Usage: bench.py [--fields N] [--runs N] [--arg=EXTRA]... ROM BUILD...
+Usage: bench.py [--fields N] [--runs N] [--timeout SECONDS] [--format text|json]
+                [--arg=EXTRA]... ROM BUILD...
 Pass extra `cartridge run` options in the `--arg=--option` form.
 Exit status: 0 when all output matches, 1 when any output differs or a
 run fails, 2 for a usage error.
 """
 import argparse
 import json
+import math
 import subprocess
 import sys
 import time
@@ -67,15 +69,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("--fields", type=int, default=120)
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--timeout", type=float, metavar="SECONDS",
+                        help="host wall-clock limit for each cartridge run")
+    parser.add_argument("--format", choices=("text", "json"), default="text",
+                        help="summary format (default: text)")
     parser.add_argument("--arg", action="append", default=[], help="extra cartridge run option")
     parser.add_argument("rom")
     parser.add_argument("builds", nargs="+")
     args = parser.parse_args()
     if args.runs < 1 or args.fields < 1:
         parser.error("--runs and --fields must be at least 1")
+    if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout <= 0):
+        parser.error("--timeout must be a finite positive number of seconds")
 
     count = len(args.builds)
-    best = [float("inf")] * count
+    samples = [[] for _ in args.builds]
     reference = None
     for round_index in range(args.runs):
         for offset in range(count):
@@ -84,7 +92,10 @@ def main():
                        "--fields", str(args.fields), *args.arg, args.rom]
             start = time.perf_counter()
             try:
-                result = subprocess.run(command, capture_output=True)
+                result = subprocess.run(command, capture_output=True, timeout=args.timeout)
+            except subprocess.TimeoutExpired:
+                sys.exit(f"{args.builds[index]} exceeded the {args.timeout:g} s timeout "
+                         f"in round {round_index + 1}")
             except OSError as error:
                 sys.exit(f"{args.builds[index]} could not start: {error}")
             elapsed = time.perf_counter() - start
@@ -105,16 +116,42 @@ def main():
                 reference = comparable
             elif comparable != reference:
                 sys.exit(f"{args.builds[index]}: cartridge report differs from {args.builds[0]}")
-            best[index] = min(best[index], elapsed)
+            samples[index].append(elapsed)
 
-    for build, seconds in zip(args.builds, best):
+    results = []
+    for build, wall_seconds in zip(args.builds, samples):
+        seconds = min(wall_seconds)
+        fields_per_second = fields / seconds
         ticks_per_second = ticks / seconds
-        print(f"{build}: {fields / seconds:.1f} VI fields/s "
-              f"({fields}/{requests} requests produced a field); "
-              f"{ticks_per_second / 1e6:.1f}M guest ticks/s "
-              f"({ticks_per_second / GUEST_TICKS_PER_SECOND:.2f}x guest clock); "
-              f"best {seconds:.3f} s of {args.runs}; output same"
-              + ("; halted on the marker request" if halted else ""))
+        clock_ratio = ticks_per_second / GUEST_TICKS_PER_SECOND
+        if args.format == "text":
+            print(f"{build}: {fields_per_second:.1f} VI fields/s "
+                  f"({fields}/{requests} requests produced a field); "
+                  f"{ticks_per_second / 1e6:.1f}M guest ticks/s "
+                  f"({clock_ratio:.2f}x guest clock); "
+                  f"best {seconds:.3f} s of {args.runs}; output same"
+                  + ("; halted on the marker request" if halted else ""))
+        else:
+            results.append({
+                "path": build,
+                "wall_seconds": wall_seconds,
+                "best_wall_seconds": seconds,
+                "vi_fields_per_second": fields_per_second,
+                "guest_ticks_per_second": ticks_per_second,
+                "guest_clock_ratio": clock_ratio,
+            })
+
+    if args.format == "json":
+        print(json.dumps({
+            "format": "pinch64-throughput-benchmark",
+            "version": 1,
+            "requested_fields": args.fields,
+            "completed_requests": requests,
+            "completed_vi_fields": fields,
+            "guest_ticks": ticks,
+            "halted": halted,
+            "builds": results,
+        }, indent=2, allow_nan=False))
 
 
 if __name__ == "__main__":
