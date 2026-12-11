@@ -283,6 +283,9 @@ The proposed command-capture/replay extensions build on the existing integration
 
 Shader specialization, subgroup kernels, narrower arithmetic, device addresses, alternative queues, and Slang migration are conditional experiments. Preserve a correct supported execution path while optional specialized pipelines compile, and measure compilation/cache resource costs on the PC; mobile measurements follow when that host qualification is pursued. A replacement RDP implementation requires evidence that the existing integration cannot satisfy an important contract or product requirement at reasonable cost.
 
+See the [graphics strategy work-package map](GRAPHICS_STRATEGY.md#delivery-and-work-package-owners)
+for the next capability, rebuild and portability slices.
+
 ### Adaptive performance and quality
 
 D22 makes automatic quality the default only within a qualified host/backend envelope. Its ordered objective is to preserve the machine contract, sustain the intended 1x guest speed with healthy audio and dependable presentation within the measured latency budget, and then maximize the quality permitted by the user. An FPS target cannot justify changing guest behavior. If the lowest permitted safe configuration cannot keep up, stop ineffective adjustments and explain the limiting resource. Full speed is a qualification target, not a guarantee on every device or workload.

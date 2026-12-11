@@ -1290,6 +1290,20 @@ affected integration checks when their contracts or dependencies change, and
 release checks for the declared artifact scope. This plan adds no broad CI
 matrix, paid testing service, screenshot-golden suite or new per-PR report.
 
+## Graphics portability qualification
+
+Apply these checks to the affected slices of M2-05, M3-04/05/06/07 and the
+existing adapter/release packages. Use the
+[graphics strategy](GRAPHICS_STRATEGY.md#delivery-and-work-package-owners)
+for optional experiments and platform scope.
+
+| Boundary | Evidence to retain |
+| --- | --- |
+| Guest effects | Replay the same framed commands, modeled source bytes/versions, observation point and VI inputs. Check expected native RDRAM ranges, hidden/depth/coverage, TMEM, event/interrupt order, VI format/field history and guard bytes. Use a conservative serial exchange for overlap comparisons and independent authored, hardware or named external-reference evidence for accuracy claims. A new capture format requires a real consumer. |
+| Profile and fallback | Record the actual device/driver, enabled and required features, tested optional paths, memory mode and executing frontend. Use controlled capability inputs for device-choice and unsafe-import decisions. For the declared hardware/frontend scope, test available alternate-device and import/mirror paths and frontend-owned refusal. A modeled case establishes decision logic. Compare the first effect or presentation that could differ on the hardware path under claim. Use the existing [Vulkan fixture commands](DEVELOPMENT.md#parallel-rdp-fixtures). Software Vulkan exercises the shader and Vulkan path on CPU. Its evidence shares the production RDP algorithm and applies to the software device. |
+| Continuation | Compare uninterrupted and restored execution through the first relevant read, subsequent drawing and VI/audio output. Include existing tile/TMEM/feedback and noise cases, held or incomplete work where claimed, and old-generation writes during retire/recreate. Inject failed rebuild and check the caller-visible result, frame retirement, durable cartridge/Pak bytes, and either usable staged recovery or safe halt and restart. Treat simultaneous instance creation, scanout and retirement as separate coverage where staging or device sharing needs it. [Rebuild failure #562](https://github.com/boburning/pinch64/issues/562) · [Instance dispatch #8](https://github.com/boburning/pinch64/issues/8) Cross-renderer or rollback claims require evidence for those exact scopes, including suppression of unconfirmed host effects. |
+| Delivery and cost | Record scanout, CPU copying, upload or native sharing, presentation and physical output as applicable. Compare native-equivalent workloads and fixed quality. Use [measurement and control evidence](#measurement-and-control-evidence) for warm and cold costs, sustained cadence/audio/latency and power where relevant. Test actual packaged lifecycle on the claimed frontend. |
+
 ## Enhancement qualification
 
 Apply D28's [feature scope and delivery map](ENHANCEMENTS.md) to the actual

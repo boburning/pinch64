@@ -487,7 +487,9 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   without it upstream mirrors RDRAM in device memory. The shim rejects a device
   whose import alignment exceeds the 64 KiB RDRAM allocation alignment, and
   `DeviceInfo::rdram_imported` reports the mode upstream actually chose: imported
-  only when its RDRAM mapping is the crate's own allocation.
+  only when its RDRAM mapping is the crate's own allocation. See the
+  [capability and selection strategy](GRAPHICS_STRATEGY.md#capability-and-automatic-selection)
+  for the runtime profile and the optional import gap under #8.
 - **Creation flags.** The shim sets `COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT`
   and `COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT` so hidden RDRAM and TMEM can
   be read, and hidden RDRAM written. Each moves its buffer from

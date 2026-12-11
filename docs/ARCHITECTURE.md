@@ -2950,7 +2950,9 @@ Zero TMEM is not uploaded, so the 4-bit power-on texture image stays too.
 Tile 0's size returns to the record's, or to the power-on zeros through a
 Set Tile Size. The next submission or field then sends all
 of RDRAM and hidden RDRAM. Debug builds compare the rebuilt TMEM with the
-record. A rebuild that fails halts the session with the render error. Each
+record. On failure the current session stores a render halt and returns
+success after replacing the machine. [#562](https://github.com/boburning/pinch64/issues/562)
+owns explicit failure and protection of the last confirmed progress. Each
 restore creates a new paraLLEl-RDP instance, with its Vulkan device and
 shaders, so it costs far more than a machine restore; rewind and rollback
 need a cheaper path. One case can still differ from an uninterrupted
@@ -3213,6 +3215,11 @@ Wait in host time when a result is needed to preserve the guest order.
 Restore and resource recreation establish a new resource generation. Stop new submissions and quiesce or safely detach previous work so old writes cannot reach restored memory. Reject obsolete callbacks too; generation checks on callbacks alone cannot stop already submitted GPU writes. Materialize state required at the chosen guest boundary without completing future guest operations merely to simplify saving.
 
 Keep cartridge saves distinct from versioned snapshots. Each adapter has exactly one persistence owner for cartridge and Controller Pak data. Standalone adapters provide safe writes and interruption recovery; libretro follows frontend conventions without a competing standalone save writer. Its cartridge save memory uses the [Mupen64Plus-Next combined layout](../crates/pinch64-libretro/README.md#save-file-layout) with separately scoped larger board extensions. Qualify interchange against the chosen frontend and receiving core. Rebuild disposable host resources on restore and report incompatible snapshot schemas or behavioral assumptions clearly.
+
+The graphics substitution boundary is guest command delivery, input versions,
+publication of native effects and VI requests. Keep queue, import and layout
+details in the renderer integration and surface/image handoff in presenters.
+See the [graphics strategy](GRAPHICS_STRATEGY.md#architecture-and-safeguards).
 
 ## Player workflows and host boundaries
 

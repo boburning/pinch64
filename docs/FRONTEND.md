@@ -129,6 +129,9 @@ owners. Put presentation and accessibility semantics in QML and thread handoff,
 resource lifetime and native graphics integration in the narrow bridge. Preserve
 the independent libretro and headless dependency boundaries.
 
+See the [graphics strategy](GRAPHICS_STRATEGY.md#frontend-entry-points) for
+the conditional native-image probe against the CPU-frame baseline.
+
 ## Delivery through existing work packages
 
 | Stage | Owner and dependencies | Completion |

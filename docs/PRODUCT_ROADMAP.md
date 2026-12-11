@@ -162,6 +162,10 @@ invocation when the standalone package exposes one. Test the actual shipped
 path. The beta can ship without a library, converters for other emulators,
 achievements, a replay editor, new graphics modes or an online service.
 
+**Graphics reach.** Use the [platform strategy](GRAPHICS_STRATEGY.md#platform-strategy)
+to extend individually qualified PC paths. Android has its own qualification.
+Other device cohorts and renderer experiments follow demonstrated need.
+
 **First mature release.** After beta, prioritize switcher migration (M6-18),
 local content discovery, its small artwork pilot and verified patches (the
 independent initial M6-19 slices), and
