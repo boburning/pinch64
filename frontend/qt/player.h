@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QtQml/qqmlregistration.h>
+#include <atomic>
 #include <memory>
 
 class PlayerModel final : public QObject {
@@ -36,6 +37,7 @@ public:
     Q_ENUM(Pending)
 
     PlayerModel(QString profile, QString brand);
+    ~PlayerModel() override;
     bool ready() const { return bool(m_player); }
     Phase phase() const { return static_cast<Phase>(m_view.phase); }
     Pending pending() const { return static_cast<Pending>(m_view.pending); }
@@ -65,10 +67,12 @@ signals:
     void frameChanged();
 
 private:
-    void poll();
+    void poll(bool serviceIo);
+    static void scheduleFrame(void *context) noexcept;
     void request(bool accepted);
     QUrl asset(const QString &relative) const;
 
+    std::atomic_bool m_frameQueued{false};
     std::unique_ptr<PinchPlayer, decltype(&pinch_player_destroy)> m_player;
     QString m_profile;
     QString m_brand;

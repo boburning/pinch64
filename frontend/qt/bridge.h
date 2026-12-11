@@ -6,7 +6,10 @@
 
 // Synchronous, GUI-thread-only ABI for crates/pinch64-qt. The handle belongs to
 // create/destroy. PinchText and view pixels are borrowed for the duration of
-// their call and callback respectively. The callback must not reenter Rust.
+// their call and callback respectively. The view callback must not reenter Rust.
+// Frame-ready callbacks run on the session worker. They must return promptly
+// and may only schedule GUI work. The context stays valid through destroy,
+// which joins the worker.
 extern "C" {
 struct PinchPlayer;
 struct PinchText {
@@ -26,12 +29,12 @@ struct PinchView {
     std::uint32_t height;
     const std::uint8_t *rgba;
 };
-PinchPlayer *pinch_player_create();
+PinchPlayer *pinch_player_create(void *context, void (*frameReady)(void *));
 void pinch_player_destroy(PinchPlayer *);
 bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile);
 bool pinch_player_pause(PinchPlayer *);
 bool pinch_player_resume(PinchPlayer *);
 bool pinch_player_return(PinchPlayer *);
 void pinch_player_keys(PinchPlayer *, std::uint32_t keys, bool active);
-void pinch_player_poll(PinchPlayer *, void *context, void (*receive)(void *, const PinchView *));
+void pinch_player_poll(PinchPlayer *, bool serviceIo, void *context, void (*receive)(void *, const PinchView *));
 }

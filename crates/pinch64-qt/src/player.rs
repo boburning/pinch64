@@ -12,6 +12,7 @@ use pinch64_host::{CartridgeField, CartridgeSession, Renderer};
 use sdl3::keyboard::Scancode;
 use sdl3::{EventPump, Sdl};
 
+use crate::FrameReady;
 use crate::audio::{AudioBuffer, DeviceOutput, Mixer};
 use crate::progress::Progress;
 
@@ -119,13 +120,13 @@ pub(crate) struct Player {
 }
 
 impl Player {
-    pub(crate) fn new() -> std::io::Result<Self> {
+    pub(crate) fn new(frame_ready: FrameReady) -> std::io::Result<Self> {
         let exchange = Arc::new(Exchange::default());
         let (send, requests) = mpsc::channel();
         let worker_exchange = Arc::clone(&exchange);
         let worker = thread::Builder::new()
             .name("pinch64-session".into())
-            .spawn(move || run(&worker_exchange, &requests))?;
+            .spawn(move || run(&worker_exchange, &requests, &frame_ready))?;
         Ok(Self {
             exchange,
             requests: Some(send),
@@ -173,7 +174,7 @@ impl Player {
         }
     }
 
-    pub(crate) fn poll(&mut self, receive: impl FnOnce(&View)) {
+    pub(crate) fn poll(&mut self, service_io: bool, receive: impl FnOnce(&View)) {
         let (mut view, frame) = {
             let mut output = self.exchange.output.lock().unwrap();
             if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
@@ -203,20 +204,22 @@ impl Player {
             )
         };
         let playing = view.phase == Phase::Playing as u32 && view.pending == Pending::None as u32;
-        let active = playing && self.input_active;
-        let mut ports = self.sdl.as_mut().map(DesktopIo::pump).unwrap_or_default();
-        if active {
-            let keyboard = input::controller(|key| {
-                KEY_ORDER
-                    .iter()
-                    .position(|&candidate| candidate == key)
-                    .is_some_and(|index| self.keys & (1 << index) != 0)
-            });
-            ports[0] = Some(gamepad::combine(keyboard, ports[0]));
-        } else {
-            release_controls(&mut ports);
+        if service_io {
+            let active = playing && self.input_active;
+            let mut ports = self.sdl.as_mut().map(DesktopIo::pump).unwrap_or_default();
+            if active {
+                let keyboard = input::controller(|key| {
+                    KEY_ORDER
+                        .iter()
+                        .position(|&candidate| candidate == key)
+                        .is_some_and(|index| self.keys & (1 << index) != 0)
+                });
+                ports[0] = Some(gamepad::combine(keyboard, ports[0]));
+            } else {
+                release_controls(&mut ports);
+            }
+            *self.exchange.ports.lock().unwrap() = ports;
         }
-        *self.exchange.ports.lock().unwrap() = ports;
 
         view.audio_unavailable = playing && !self.exchange.audio.available();
         receive(&view);
@@ -341,7 +344,7 @@ impl Active {
         !self.save_blocked
     }
 
-    fn step(&mut self, exchange: &Exchange) -> Duration {
+    fn step(&mut self, exchange: &Exchange, frame_ready: &FrameReady) -> Duration {
         let [first, a, b, c] = *exchange.ports.lock().unwrap();
         let before = self.session.machine().observe_cpu().time.ticks();
         let outcome = self
@@ -355,7 +358,8 @@ impl Active {
         } else {
             self.mixer.deliver(&exchange.audio, &batches);
         }
-        let frame = if outcome == CartridgeField::Field {
+        let delivered_field = outcome == CartridgeField::Field;
+        let frame = if delivered_field {
             self.session
                 .frame()
                 .filter(|frame| frame.width > 0 && frame.height > 0)
@@ -384,11 +388,14 @@ impl Active {
             CartridgeField::NoField => {}
         }
         drop(output);
+        if delivered_field {
+            frame_ready.notify();
+        }
         self.pacer.next_delay(pace_for(ticks - before))
     }
 }
 
-fn run(exchange: &Exchange, requests: &Receiver<Action>) {
+fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameReady) {
     let mut active: Option<Active> = None;
     let mut deadline = Instant::now();
     loop {
@@ -408,7 +415,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>) {
         };
         let Some(action) = action else {
             if let Some(active) = &mut active {
-                let delay = active.step(exchange);
+                let delay = active.step(exchange, frame_ready);
                 deadline = Instant::now() + delay;
             }
             continue;

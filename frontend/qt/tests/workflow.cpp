@@ -207,15 +207,17 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
 #endif
     QTest::keyPress(window, Qt::Key_X);
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+    // Leave the other window mapped after switching back. Closing it during
+    // the focus test would also request activation changes from the WM.
+    QWindow other;
     if (QGuiApplication::platformName() == QStringLiteral("xcb")) {
-        QWindow other;
         other.resize(160, 90);
         other.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&other));
         other.requestActivate();
         QTRY_COMPARE(QGuiApplication::focusWindow(), &other);
         QTest::keyRelease(&other, Qt::Key_X);
         QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
-        other.hide();
         window->requestActivate();
         QTRY_COMPARE(QGuiApplication::focusWindow(), window);
         QTRY_VERIFY(view->hasActiveFocus());

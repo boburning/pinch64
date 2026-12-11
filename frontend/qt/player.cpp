@@ -37,12 +37,31 @@ struct FrameNode : QSGNode {
 }
 
 PlayerModel::PlayerModel(QString profile, QString brand)
-    : m_player(pinch_player_create(), pinch_player_destroy),
+    : m_player(pinch_player_create(this, &PlayerModel::scheduleFrame), pinch_player_destroy),
       m_profile(std::move(profile)), m_brand(std::move(brand))
 {
     m_poll.setInterval(8);
     m_poll.setTimerType(Qt::PreciseTimer);
-    connect(&m_poll, &QTimer::timeout, this, &PlayerModel::poll);
+    connect(&m_poll, &QTimer::timeout, this, [this] { poll(true); });
+}
+
+PlayerModel::~PlayerModel()
+{
+    // Join the worker before it can outlive the context for queued Qt calls.
+    m_player.reset();
+}
+
+void PlayerModel::scheduleFrame(void *context) noexcept
+{
+    auto *self = static_cast<PlayerModel *>(context);
+    // There is one latest-frame slot and at most one waiting GUI call.
+    if (self->m_frameQueued.exchange(true))
+        return;
+    QMetaObject::invokeMethod(self, [self] {
+        // Clear before reading to give a later publication its own wakeup.
+        self->m_frameQueued = false;
+        self->poll(false);
+    }, Qt::QueuedConnection);
 }
 
 bool PlayerModel::returnFailed() const
@@ -104,14 +123,14 @@ void PlayerModel::request(bool accepted)
 {
     if (accepted) {
         m_poll.start();
-        poll();
+        poll(true);
     }
 }
 
-void PlayerModel::poll()
+void PlayerModel::poll(bool serviceIo)
 {
     const auto old = m_view;
-    pinch_player_poll(m_player.get(), this, [](void *context, const PinchView *view) {
+    pinch_player_poll(m_player.get(), serviceIo, this, [](void *context, const PinchView *view) {
         auto *self = static_cast<PlayerModel *>(context);
         self->m_view = *view;
         self->m_view.rgba = nullptr;
