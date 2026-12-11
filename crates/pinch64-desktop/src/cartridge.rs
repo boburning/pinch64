@@ -107,7 +107,9 @@ impl SaveFile<'_> {
     /// The file's state for a control client, if the session writes one: a
     /// save without a board has no bytes and is never written.
     fn status(&self) -> Option<serde_json::Value> {
-        let path = self.path.filter(|_| self.persisted.is_some())?;
+        let path = self
+            .path
+            .filter(|_| self.persisted.is_some() || self.error.is_some())?;
         Some(serde_json::json!({
             "file": self.key,
             // As displayed: a path need not be UTF-8.
@@ -250,6 +252,7 @@ struct Launch<'a> {
     files: SaveFiles<'a>,
     cartridge_id: String,
     start: script::Start,
+    protected_paths: Vec<(&'static str, &'a Path)>,
 }
 
 impl<'a> Launch<'a> {
@@ -265,7 +268,9 @@ impl<'a> Launch<'a> {
             }
         }
         outputs.extend(options.diagnostic_outputs());
-        host::check_output_paths(&options.read_only_files(), &outputs)?;
+        let mut protected_paths = options.read_only_files();
+        host::check_output_paths(&protected_paths, &outputs)?;
+        protected_paths.extend(outputs);
         let image = std::fs::read(&options.program)
             .map_err(|e| format!("cannot read {}: {e}", options.program.display()))?;
         let existing = options
@@ -345,6 +350,7 @@ impl<'a> Launch<'a> {
             files,
             cartridge_id,
             start,
+            protected_paths,
         })
     }
 }
@@ -363,6 +369,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         mut files,
         cartridge_id,
         start,
+        protected_paths,
     } = Launch::prepare(options)?;
     let script = options
         .input
@@ -532,6 +539,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             let focus = keyboard_focus.focused_window_id().is_some();
             if let Some(control) = control.as_mut() {
                 let mut screenshot = |path: &Path| -> Result<(), String> {
+                    host::check_output_paths(&protected_paths, &[("screenshot", path)])?;
                     draw(&mut canvas, texture.as_ref().map(|(target, _)| target))?;
                     let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
                     shot.save_bmp(path)
@@ -932,6 +940,26 @@ mod tests {
         );
         assert_eq!(session.machine().state_digest(), before);
         assert!(slot.is_some());
+    }
+
+    #[test]
+    fn an_unconfirmed_replacement_stays_in_the_control_report() {
+        let save = SaveFile {
+            what: "save",
+            key: "save",
+            path: Some(Path::new("progress.sav")),
+            persisted: None,
+            unsaved_reported: false,
+            error: Some("directory sync failed".into()),
+        };
+        assert_eq!(
+            save.status().unwrap(),
+            serde_json::json!({
+                "file": "save",
+                "path": "progress.sav",
+                "error": "directory sync failed"
+            })
+        );
     }
 
     #[test]

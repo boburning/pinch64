@@ -74,9 +74,14 @@ fn path_identity(
 fn equal_paths(a: &Path, b: &Path) -> bool {
     #[cfg(windows)]
     {
-        // Also cover new names that differ only by case on the usual Windows
-        // case-insensitive volumes. Existing names have a file identity.
-        a.to_string_lossy().to_uppercase() == b.to_string_lossy().to_uppercase()
+        // For new names, account for ordinary Win32 case and suffix aliases.
+        // Existing names also have a filesystem identity.
+        a.to_string_lossy()
+            .trim_end_matches([' ', '.'])
+            .to_uppercase()
+            == b.to_string_lossy()
+                .trim_end_matches([' ', '.'])
+                .to_uppercase()
     }
     #[cfg(not(windows))]
     {

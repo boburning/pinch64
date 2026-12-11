@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{CARTRIDGE_ROM_MAX_BYTES, CartridgeImage};
-use pinch64_host::{CartridgeSession, LaunchHardware, WriteStateError, write_state};
+use pinch64_host::{
+    CartridgeSession, LaunchHardware, WriteStateError, check_output_paths, write_state,
+};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -19,11 +21,11 @@ pub(crate) struct Progress {
 
 impl Progress {
     pub(crate) fn boot(
-        path: &Path,
+        cartridge: &Path,
         profile: &Path,
         hardware: LaunchHardware,
     ) -> Result<(CartridgeSession, Option<Self>), Problem> {
-        let bytes = read_file(path, CARTRIDGE_ROM_MAX_BYTES).map_err(|error| {
+        let bytes = read_file(cartridge, CARTRIDGE_ROM_MAX_BYTES).map_err(|error| {
             eprintln!("read cartridge: {error}");
             Problem::ReadGame
         })?;
@@ -42,12 +44,18 @@ impl Progress {
         let dir = profile.join("saves");
         fs::create_dir_all(&dir).map_err(save_problem)?;
         let path = dir.join(format!("{stem}.sav"));
+        let lock_path = path.with_extension("lock");
+        check_output_paths(
+            &[("cartridge image", cartridge)],
+            &[("save", &path), ("save lock", &lock_path)],
+        )
+        .map_err(|error| save_problem(io::Error::other(error)))?;
         let lock = File::options()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(path.with_extension("lock"))
+            .open(lock_path)
             .map_err(save_problem)?;
         lock.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => Problem::GameInUse,
@@ -193,5 +201,29 @@ mod tests {
         assert_eq!(alias.unwrap().path, save);
         assert!(session.hardware().expansion_pak);
         assert_eq!(session.save(), Some(expected.as_slice()));
+
+        // Some valid cartridges fit exactly in their board's save size.
+        // Size alone cannot distinguish their contents from a save.
+        let mut original = fs::read(&z64).unwrap();
+        original.resize(32 * 1024, 0);
+        fs::write(&z64, &original).unwrap();
+        let (_, owned) = Progress::boot(&z64, &profile, standard).unwrap();
+        let save = owned.unwrap().path.clone();
+        fs::hard_link(&z64, &save).unwrap();
+        assert!(matches!(
+            Progress::boot(&z64, &profile, standard),
+            Err(Problem::ReadSave)
+        ));
+        assert!(fs::read(&z64).unwrap() == original);
+        #[cfg(unix)]
+        {
+            fs::remove_file(&save).unwrap();
+            std::os::unix::fs::symlink(&z64, &save).unwrap();
+            assert!(matches!(
+                Progress::boot(&z64, &profile, standard),
+                Err(Problem::ReadSave)
+            ));
+            assert!(fs::read(&z64).unwrap() == original);
+        }
     }
 }

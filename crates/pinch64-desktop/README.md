@@ -135,8 +135,10 @@ File outputs must name distinct destinations. Before creating an output, the
 diagnostic checks direct names, symbolic links and existing file identities
 against the program, replay inputs, restored state, saves, Paks and other
 outputs. Give a new output its own path and keep these directories stable
-during a run. A symbolic link to an existing save or state keeps the link and
-replaces its target.
+during a run. A control screenshot also checks its destination against the
+session's protected paths at request time. A symbolic link to an existing
+save or state keeps the link and replaces its target. CLI output paths with
+dangling links are refused before opening the file.
 
 The shared writer creates and owns its staging file before writing. An
 existing file at the usual `.partial` name is left intact and a fresh sibling
