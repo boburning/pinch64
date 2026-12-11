@@ -42,6 +42,7 @@ fn main() {
     let patches = [
         "native/continuation.patch",
         "native/texture-load-tile-state.patch",
+        "native/host-import.patch",
     ];
     for patch in patches {
         println!("cargo:rerun-if-changed={patch}");
@@ -56,6 +57,7 @@ fn main() {
     // Pinch64's attributes. Match the patches against staged LF sources.
     for file in [
         "rdp_device.hpp",
+        "rdp_device.cpp",
         "rdp_renderer.hpp",
         "rdp_renderer.cpp",
         "video_interface.hpp",

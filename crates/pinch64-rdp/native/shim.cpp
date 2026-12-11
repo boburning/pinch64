@@ -91,21 +91,19 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 		rdp->device.set_context(rdp->context);
 		describe(rdp->device, *info);
 
-		// Upstream rounds the imported range up to the device's import alignment;
-		// the caller's allocation only covers its own alignment.
-		if (rdp->device.get_device_features().supports_external_memory_host &&
-		    info->import_alignment > rdram_alignment)
-			return P64_RDP_DEVICE_UNSUPPORTED;
+		// Upstream rounds imported bytes up to the device's alignment. Use
+		// its ordinary mirror path when the caller cannot cover that range.
+		RDP::CommandProcessorFlags flags = RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT |
+		                                   RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT;
+		if (info->import_alignment > rdram_alignment || info->import_alignment > rdram_size)
+			flags |= RDP::COMMAND_PROCESSOR_FLAG_DISABLE_HOST_IMPORT_BIT;
 
 		rdp->processor.reset(new RDP::CommandProcessor(rdp->device, rdram, 0, rdram_size,
-		                                               hidden_rdram_size,
-		                                               RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT |
-		                                               RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT));
+		                                               hidden_rdram_size, flags));
 		if (!rdp->processor->device_is_supported())
 			return P64_RDP_DEVICE_UNSUPPORTED;
-		// Upstream decides between importing and mirroring internally (device support,
-		// PARALLEL_RDP_ALLOW_EXTERNAL_HOST, import success). Only an imported buffer maps
-		// back to the caller's own pages.
+		// Upstream also checks device support, PARALLEL_RDP_ALLOW_EXTERNAL_HOST and
+		// import success. Only an imported buffer maps to the caller's own pages.
 		rdp->processor->idle();
 		info->rdram_imported = rdp->processor->begin_read_rdram() == rdram ? 1u : 0u;
 		rdp->processor->end_write_rdram();

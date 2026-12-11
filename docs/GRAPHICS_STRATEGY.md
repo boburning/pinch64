@@ -77,12 +77,12 @@ appropriate extensions for the negotiated API). Its optional small arithmetic
 uses `shaderInt8`/`shaderInt16` and driver workarounds. Eligible subgroup
 kernels depend on exact operations, stages and sizes. Host import is optional
 in the [pinned source](https://github.com/Themaister/parallel-rdp/blob/1cecd042b2619bc505c12bfdc713808386f2b54d/parallel-rdp/rdp_device.cpp):
-allocation, negotiation or import failure can choose mirroring upstream. The
-Pinch64 shim currently rejects advertised import alignment above its 64 KiB
-allocation alignment before upstream considers mirroring. The guard runs
-even when the diagnostic env var `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`
-would force mirroring in the upstream processor. Qualify selecting the
-mirrored path when import cannot safely apply, including alignment refusal.
+allocation, negotiation or import failure can choose mirroring upstream. If
+the advertised import alignment exceeds the caller's allocation guarantee,
+Pinch64 selects the upstream mirror path before any import attempt. A
+controlled low-alignment allocation exercises that decision and native
+readback on a device that normally imports RDRAM. Unusual physical-device
+alignment remains a separate qualification.
 The small-arithmetic fallback also needs driver-specific evidence. The
 pinned renderer records a historical ANV conformance failure with small
 arithmetic disabled. The 2020 README requirements and driver list are

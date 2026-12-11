@@ -438,6 +438,12 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   and unchanged TMEM after empty LoadTile, LoadBlock and LoadTLUT commands.
   Reassess the patch on a pin update.
   [Nintendo 64 Programming Manual §13.9](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro13/13-09.html)
+- **Optional host import.** The staged
+  [host-import patch](../crates/pinch64-rdp/native/host-import.patch) lets
+  the shim disable import for a single processor when the device's import
+  alignment exceeds the caller's allocation guarantee. The upstream
+  mirror path still uses that caller's RDRAM. Compatible allocations
+  retain upstream import selection and its diagnostic environment option.
 - **Shader bank.** The export's bank (SHA-256
   `105b29237da8510e1ac41760111030733ca679575e295b65d4bbb799fe811493`) came from
   an unrecorded `slangmosh`: the export history alternates between two header
@@ -499,12 +505,12 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`.
 - **Runtime.** volk opens the system Vulkan loader. Upstream requires Vulkan 1.1,
   8/16-bit storage and, for zero-copy RDRAM, `VK_EXT_external_memory_host`;
-  without it upstream mirrors RDRAM in device memory. The shim rejects a device
-  whose import alignment exceeds the 64 KiB RDRAM allocation alignment, and
+  upstream mirrors RDRAM in device memory when import is unavailable,
+  including when the allocation cannot meet the device's alignment.
   `DeviceInfo::rdram_imported` reports the mode upstream actually chose: imported
   only when its RDRAM mapping is the crate's own allocation. See the
   [capability and selection strategy](GRAPHICS_STRATEGY.md#capability-and-automatic-selection)
-  for the runtime profile and the optional import gap under #8.
+  for the runtime profile and remaining qualification under #8.
 - **Creation flags.** The shim sets `COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT`
   and `COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT` so hidden RDRAM and TMEM can
   be read, and hidden RDRAM written. Each moves its buffer from
