@@ -152,13 +152,20 @@ jobs:
       - name: Qualify Vulkan dispatch across two live instances
         shell: bash
         run: |
-          loader="$(mktemp --suffix=.so)"
-          trap 'rm -f "$loader"' EXIT
+          dispatch_dir="$(mktemp -d)"
+          trap 'rm -rf "$dispatch_dir"' EXIT
+          loader="$dispatch_dir/loader.so"
           c++ -std=c++17 -Wall -Wextra -Werror -fPIC -shared -pthread \
             -Ithird_party/parallel-rdp-standalone/vulkan-headers/include \
             crates/pinch64-rdp/tests/support/vulkan-instance-loader.cpp -ldl -o "$loader"
           GRANITE_VULKAN_LIBRARY="$loader" cargo test --locked -p pinch64-rdp \
-            --test vi_scanout independent_vulkan_contexts -- --test-threads=1 --nocapture
+            --test vi_scanout independent_vulkan_contexts -- --test-threads=1 --nocapture \
+            2>&1 | tee "$dispatch_dir/test.log"
+          # Granite falls back to the system loader if the scoped loader cannot open.
+          for slot in 0 1; do
+            grep -qE "^scoped instance $slot destroyed after [1-9][0-9]* format queries$" \
+              "$dispatch_dir/test.log"
+          done
       - name: Run the host cartridge sessions with paraLLEl-RDP
         run: |
           cargo test --locked -p pinch64-core --features rdp-output-window --lib dp::tests
