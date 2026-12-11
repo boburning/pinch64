@@ -222,6 +222,12 @@ fn the_save_file_carries_the_guest_save_across_boots() {
         assert_eq!(mode & 0o777, 0o600);
     }
     assert!(!dir.join("counter.sav.partial").exists());
+    // Reopen the ordinary save with a stage left by an interrupted run.
+    let orphan = save.with_added_extension("partial");
+    std::fs::write(&orphan, b"unconfirmed stage").unwrap();
+    run();
+    assert_eq!(first_word(&save).0, 3);
+    assert_eq!(std::fs::read(&orphan).unwrap(), b"unconfirmed stage");
 }
 
 /// A session that is killed when dropped, so a failed assertion leaves no
@@ -319,8 +325,10 @@ fn a_killed_session_leaves_a_whole_save_that_the_next_boot_continues() {
         committed = Some(after);
     }
     let committed = committed.unwrap();
-    // A normal run boots from the last committed save, whatever temporary
-    // file a kill left, and replaces it.
+    // A normal run boots from the last committed save. Any stage left by the
+    // killed writer remains untouched.
+    let partial = save.with_added_extension("partial");
+    let interrupted_stage = std::fs::read(&partial).ok();
     let output = desktop(
         &dir,
         &[
@@ -336,7 +344,7 @@ fn a_killed_session_leaves_a_whole_save_that_the_next_boot_continues() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(first_word(&save).0 > committed);
-    assert!(!dir.join("loop.sav.partial").exists());
+    assert_eq!(std::fs::read(&partial).ok(), interrupted_stage);
 }
 
 /// A save whose temporary file cannot be created: a directory stands at its
@@ -1567,4 +1575,29 @@ fn a_port_pak_file_that_cannot_be_written_fails_the_session() {
         "{stderr}"
     );
     assert_eq!(std::fs::read(&pak).unwrap(), vec![0; PAK_BYTES]);
+}
+
+#[test]
+fn trace_cannot_truncate_a_cartridge_through_an_alias() {
+    let dir = out_dir("desktop-trace-alias");
+    let rom = dir.join("counter.z64");
+    let bytes = image();
+    std::fs::write(&rom, &bytes).unwrap();
+    let trace = dir.join("trace.jsonl");
+    std::fs::hard_link(&rom, &trace).unwrap();
+    let output = desktop(
+        &dir,
+        &[
+            "--cartridge".as_ref(),
+            "--trace".as_ref(),
+            trace.as_os_str(),
+            rom.as_os_str(),
+        ],
+    );
+    assert!(
+        std::fs::read(&rom).unwrap() == bytes,
+        "trace changed the cartridge"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--trace"));
 }

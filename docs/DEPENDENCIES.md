@@ -157,6 +157,10 @@ the boundary expands enough that generated bindings would remove manual code.
   `std` for the test runner and leave default process isolation, timeouts and
   bit sets disabled. Its test graph includes Rand, regex syntax, and number
   and array support. It is absent from normal and build dependency edges.
+- **Host file identity.** `pinch64-host` uses the previously locked
+  [same-file](https://github.com/BurntSushi/same-file) 1.0.6 crate (MIT or Apache-2.0)
+  to compare existing diagnostic files by identity, including hard links.
+  This adds a direct host edge and does not change the selected version.
 - **Opt-in CPU compilation.** `pinch64-native` uses Cranelift's module for
   allocation, linking, finalization and executable-memory release. Pinch64
   owns the generated function's signature and borrowed register/cache inputs.

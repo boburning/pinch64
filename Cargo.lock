@@ -621,6 +621,7 @@ version = "0.1.0"
 dependencies = [
  "pinch64-core",
  "pinch64-rdp",
+ "same-file",
  "sha2",
 ]
 

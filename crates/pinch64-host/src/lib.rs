@@ -35,7 +35,7 @@ pub use pinch64_core::{
 };
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};
-pub use storage::write_state;
+pub use storage::{WriteStateError, check_output_paths, write_state};
 
 use pinch64_core::{
     AudioBatch, ControllerState, ExecutionExit, Machine, PhysicalAddress, RunReport, SnapshotError,

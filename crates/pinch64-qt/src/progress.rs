@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{CARTRIDGE_ROM_MAX_BYTES, CartridgeImage};
-use pinch64_host::write_state;
-use pinch64_host::{CartridgeSession, LaunchHardware};
+use pinch64_host::{CartridgeSession, LaunchHardware, WriteStateError, write_state};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -71,12 +70,17 @@ impl Progress {
         ))
     }
 
-    pub(crate) fn sync(&mut self, session: &CartridgeSession) -> io::Result<()> {
+    pub(crate) fn sync(&mut self, session: &CartridgeSession) -> Result<(), WriteStateError> {
         if let Some(bytes) = session
             .save()
             .filter(|bytes| Some(*bytes) != self.committed.as_deref())
         {
-            write_state(&self.path, bytes)?;
+            if let Err(error) = write_state(&self.path, bytes) {
+                if matches!(error, WriteStateError::DirectorySync(_)) {
+                    self.committed = None;
+                }
+                return Err(error);
+            }
             self.committed = Some(Box::from(bytes));
         }
         Ok(())
