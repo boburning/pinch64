@@ -52,7 +52,7 @@ ApplicationWindow {
     }
 
     function restoreFocus() {
-        if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible || reportDialog.visible || busy)
+        if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible || reportDialog.visible || controllerDialog.visible || busy)
             return
         const preferred = focusRestoreTarget
         const target = preferred && preferred.visible && preferred.enabled ? preferred
@@ -64,6 +64,19 @@ ApplicationWindow {
         if (target.activeFocus) {
             focusRestorePending = false
             focusRestoreTarget = null
+        }
+    }
+
+    function navigateActions(command, buttons) {
+        const actions = buttons.filter(button => button.visible && button.enabled)
+        const index = actions.indexOf(window.activeFocusItem)
+        if (command === PlayerModel.ActivateControl) {
+            if (index >= 0)
+                actions[index].click()
+        } else if (actions.length > 0) {
+            const next = command === PlayerModel.NextControl ? index + 1
+                : index < 0 ? actions.length - 1 : index - 1
+            actions[(next + actions.length) % actions.length].forceActiveFocus(Qt.TabFocusReason)
         }
     }
 
@@ -114,6 +127,13 @@ ApplicationWindow {
         function onControllerCommand(command) {
             if (!gameView.windowFocused || window.busy)
                 return
+            if (controllerDialog.visible) {
+                if (command === PlayerModel.TogglePause)
+                    controllerDialog.close()
+                else
+                    window.navigateActions(command, controllerDialog.actions())
+                return
+            }
             if (reportDialog.visible) {
                 if (!reportPicker.visible && (command === PlayerModel.TogglePause
                     || command === PlayerModel.ActivateControl))
@@ -129,20 +149,10 @@ ApplicationWindow {
             }
             if (!window.paused || !pauseDialog.opened)
                 return
-            const actions = [resumeButton, fullscreenAction, returnButton, pauseDiagnosticButton]
-                .filter(button => button.visible && button.enabled)
-            const index = actions.indexOf(window.activeFocusItem)
-            if (command === PlayerModel.ActivateControl) {
-                if (index >= 0) {
-                    actions[index].click()
-                    if (reportDialog.opened)
-                        reportCloseButton.forceActiveFocus(Qt.TabFocusReason)
-                }
-            } else if (actions.length > 0) {
-                const next = command === PlayerModel.NextControl ? index + 1
-                    : index < 0 ? actions.length - 1 : index - 1
-                actions[(next + actions.length) % actions.length].forceActiveFocus(Qt.TabFocusReason)
-            }
+            window.navigateActions(command,
+                [resumeButton, fullscreenAction, returnButton, controllersButton, pauseDiagnosticButton])
+            if (command === PlayerModel.ActivateControl && reportDialog.opened)
+                reportCloseButton.forceActiveFocus(Qt.TabFocusReason)
         }
 
     }
@@ -273,6 +283,18 @@ ApplicationWindow {
         }
     }
 
+    ControllerDialog {
+        id: controllerDialog
+        player: window.player
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(510, window.width - 6 * Theme.space)
+        onClosed: {
+            window.focusRestoreTarget = controllersButton
+            window.requestFocusRestore()
+        }
+    }
+
     Shortcut {
         sequences: [StandardKey.Open]
         enabled: window.canOpen
@@ -286,7 +308,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "F11"
-        enabled: !window.home && !reportDialog.visible
+        enabled: !window.home && !reportDialog.visible && !controllerDialog.visible
         onActivated: window.toggleFullscreen()
     }
 
@@ -652,13 +674,24 @@ ApplicationWindow {
                         onClicked: player.endSession()
                     }
                 }
-                PlayerButton {
-                    id: pauseDiagnosticButton
-                    objectName: "pauseDiagnosticButton"
-                    text: qsTr("Diagnostics…")
-                    visible: player.problem.length > 0 || player.saveBlocked
-                    enabled: !window.busy
-                    onClicked: reportDialog.preview(pauseDiagnosticButton)
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Theme.space
+                    PlayerButton {
+                        id: controllersButton
+                        objectName: "controllersButton"
+                        enabled: !window.busy
+                        text: qsTr("Controllers…")
+                        onClicked: controllerDialog.open()
+                    }
+                    PlayerButton {
+                        id: pauseDiagnosticButton
+                        objectName: "pauseDiagnosticButton"
+                        text: qsTr("Diagnostics…")
+                        visible: player.problem.length > 0 || player.saveBlocked
+                        enabled: !window.busy
+                        onClicked: reportDialog.preview(pauseDiagnosticButton)
+                    }
                 }
                 Label {
                     visible: player.controllerPauseAvailable

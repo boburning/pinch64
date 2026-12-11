@@ -223,6 +223,33 @@ void PlayerModel::endSession()
     request(m_player && pinch_player_return(m_player.get()));
 }
 
+QStringList PlayerModel::gamepadNames() const
+{
+    QStringList names;
+    for (std::size_t port = 0; port < 4; ++port) {
+        QString name;
+        const bool connected = m_player && pinch_player_gamepad_name(m_player.get(), port, &name,
+            [](void *context, PinchText text) {
+                *static_cast<QString *>(context) = QString::fromUtf8(
+                    reinterpret_cast<const char *>(text.data), qsizetype(text.size));
+            });
+        names.append(connected && name.isEmpty() ? tr("Gamepad") : name);
+    }
+    return names;
+}
+
+bool PlayerModel::swapGamepads(int first, int second, quint32 revision)
+{
+    if (!m_player || first < 0 || second < 0)
+        return false;
+    const bool accepted = pinch_player_swap_gamepads(
+        m_player.get(), std::size_t(first), std::size_t(second), revision);
+    // A stale choice can still have consumed hotplug updates.
+    ++m_requestGeneration;
+    poll(true);
+    return accepted;
+}
+
 void PlayerModel::keys(std::uint32_t keys, bool active, bool windowFocused)
 {
     if (m_player)
@@ -282,6 +309,8 @@ void PlayerModel::poll(bool serviceIo)
         emit phaseChanged();
     if (m_view.pending != old.pending)
         emit pendingChanged();
+    if (m_view.gamepadRevision != old.gamepadRevision)
+        emit gamepadsChanged();
     if (m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
         || m_view.saveBlocked != old.saveBlocked
         || m_view.controllerPauseAvailable != old.controllerPauseAvailable

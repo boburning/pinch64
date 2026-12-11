@@ -270,6 +270,16 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     QTRY_VERIFY(visibleFocus(resume));
+    auto *controllers = item(window, "controllersButton");
+    press(controllers);
+    auto *closeControllers = item(window, "closeControllerDialog");
+    QTRY_VERIFY(closeControllers && visibleFocus(closeControllers));
+    const auto assignments = player.gamepadRevision();
+    QVERIFY(!player.swapGamepads(0, 0, assignments));
+    QCOMPARE(player.gamepadRevision(), assignments);
+    player.controllerCommand(PlayerModel::TogglePause);
+    QTRY_VERIFY(visibleFocus(controllers));
+    QCOMPARE(player.phase(), PlayerModel::Paused);
     press(resume);
     QTRY_COMPARE(player.phase(), PlayerModel::Playing);
     QTRY_VERIFY(view->hasActiveFocus());

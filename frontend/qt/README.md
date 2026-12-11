@@ -131,6 +131,13 @@ before restoring gameplay focus after the chooser. The
 existing agent endpoint. See the [evidence and limits](../../docs/TESTING.md#frontend-integration-qualification)
 for the Qt controls, packaging and platform scope.
 
+Open **Controllers…** in Pause to see all four current assignments. While
+paused, select two connected gamepads to swap their ports. Use the same D-pad
+and bottom face button as the Pause menu, or use the keyboard or pointer.
+If a device connects or disconnects during selection, choose again. Keyboard
+input stays on controller port 1. Swaps apply to the current connections,
+while automatic reconnect and persistent remapping remain separate work.
+
 When opening, running or saving a game fails, **Diagnostics…** previews a
 report before you choose a new `.json` file. The JSON includes the executable
 hash, Qt and renderer information, and the current session or failure

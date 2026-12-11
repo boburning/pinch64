@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QStringList>
 #include <QTimer>
 #include <QUrl>
 #include <QtQml/qqmlregistration.h>
@@ -28,6 +29,8 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool expansionRequested READ expansionRequested WRITE setExpansionRequested NOTIFY statusChanged)
     Q_PROPERTY(bool expansionActive READ expansionActive NOTIFY statusChanged)
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
+    Q_PROPERTY(QStringList gamepadNames READ gamepadNames NOTIFY gamepadsChanged)
+    Q_PROPERTY(quint32 gamepadRevision READ gamepadRevision NOTIFY gamepadsChanged)
     Q_PROPERTY(bool audioUnavailable READ audioUnavailable NOTIFY statusChanged)
     Q_PROPERTY(qulonglong fields READ fields NOTIFY progressChanged)
     Q_PROPERTY(qulonglong guestTicks READ guestTicks NOTIFY progressChanged)
@@ -58,6 +61,8 @@ public:
     bool expansionRequested() const { return m_view.expansionRequested; }
     bool expansionActive() const { return m_view.expansionActive; }
     bool cartridgeSave() const { return m_view.cartridgeSave; }
+    QStringList gamepadNames() const;
+    quint32 gamepadRevision() const { return m_view.gamepadRevision; }
     void setExpansionRequested(bool requested);
     bool audioUnavailable() const { return m_view.audioUnavailable; }
     qulonglong fields() const { return m_view.fields; }
@@ -73,12 +78,14 @@ public:
     Q_INVOKABLE void endSession();
     Q_INVOKABLE QString diagnosticReport(QQuickWindow *window) const;
     Q_INVOKABLE ReportSave saveDiagnostic(const QUrl &file, const QString &report) const;
+    Q_INVOKABLE bool swapGamepads(int first, int second, quint32 revision);
     void keys(std::uint32_t keys, bool active, bool windowFocused);
 
 signals:
     void phaseChanged();
     void pendingChanged();
     void statusChanged();
+    void gamepadsChanged();
     void progressChanged();
     void frameChanged();
     void controllerCommand(PlayerModel::MenuCommand command);

@@ -6,7 +6,7 @@
 
 // Synchronous, GUI-thread-only ABI for crates/pinch64-qt. The handle belongs to
 // create/destroy. PinchText, view pixels and menu commands are borrowed for the duration of
-// their call and callback respectively. The view callback must not reenter Rust.
+// their call or callback. Callbacks must not reenter Rust.
 // Frame-ready callbacks run on the session worker. They must return promptly
 // and may only schedule GUI work. The context stays valid through destroy,
 // which joins the worker.
@@ -29,6 +29,7 @@ struct PinchView {
     bool expansionRequested;
     bool expansionActive;
     bool cartridgeSave;
+    std::uint32_t gamepadRevision;
     std::uint64_t fields;
     std::uint64_t guestTicks;
     std::uint32_t width;
@@ -39,6 +40,8 @@ PinchPlayer *pinch_player_create(void *context, void (*frameReady)(void *));
 void pinch_player_destroy(PinchPlayer *);
 bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile);
 void pinch_player_expansion_pak(PinchPlayer *, bool requested);
+bool pinch_player_gamepad_name(const PinchPlayer *, std::size_t port, void *context, void (*receive)(void *, PinchText));
+bool pinch_player_swap_gamepads(PinchPlayer *, std::size_t first, std::size_t second, std::uint32_t revision);
 bool pinch_player_pause(PinchPlayer *);
 bool pinch_player_resume(PinchPlayer *);
 bool pinch_player_return(PinchPlayer *);

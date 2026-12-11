@@ -181,6 +181,32 @@ impl Gamepads {
         Some(port)
     }
 
+    /// Swap two live pads while keeping both guest-facing slots occupied.
+    pub fn swap_connected(&mut self, first: usize, second: usize) -> bool {
+        if first == second
+            || ![first, second].into_iter().all(|port| {
+                self.ports
+                    .get(port)
+                    .and_then(Option::as_ref)
+                    .is_some_and(Gamepad::connected)
+            })
+        {
+            return false;
+        }
+        for port in [first, second] {
+            self.rumble(port, false);
+            self.refused[port] = false;
+        }
+        self.ports.swap(first, second);
+        for port in [first, second] {
+            let _ = self.ports[port]
+                .as_ref()
+                .unwrap()
+                .set_player_index(port as u16);
+        }
+        true
+    }
+
     /// The port of the open gamepad `id` (0 for port 1).
     pub fn port_of(&self, id: JoystickId) -> Option<usize> {
         self.ports
@@ -188,9 +214,10 @@ impl Gamepads {
             .position(|pad| pad.as_ref().and_then(|pad| pad.id().ok()) == Some(id))
     }
 
-    /// Open or close a gamepad SDL reports added or removed, and say so.
+    /// Open or close a gamepad SDL reports added or removed. Returns whether
+    /// an assignment changed.
     /// SDL reports the gamepads already connected at startup as added.
-    pub fn event(&mut self, event: &Event) {
+    pub fn event(&mut self, event: &Event) -> bool {
         match *event {
             Event::GamepadAdded { which, .. } => {
                 let name = self
@@ -199,7 +226,10 @@ impl Gamepads {
                     .unwrap_or_else(|_| "a gamepad".to_owned());
                 let open = self.port_of(which).is_some();
                 match self.add(which) {
-                    Some(port) => eprintln!("{name} is controller {}", port + 1),
+                    Some(port) => {
+                        eprintln!("{name} is controller {}", port + 1);
+                        return true;
+                    }
                     None if open => {}
                     None if self.ports.iter().all(Option::is_some) => eprintln!(
                         "{name} is not used: all four controller ports have a gamepad; reconnect it when one is free"
@@ -210,10 +240,12 @@ impl Gamepads {
             Event::GamepadRemoved { which, .. } => {
                 if let Some(port) = self.remove(which) {
                     eprintln!("controller {} was disconnected", port + 1);
+                    return true;
                 }
             }
             _ => {}
         }
+        false
     }
 
     /// The gamepad open in `port`, as SDL reports it.
