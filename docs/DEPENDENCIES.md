@@ -470,14 +470,29 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   the current hash. `build.rs` stages the export's `parallel-rdp/` files in
   `OUT_DIR` with the committed bank, because upstream includes it relative
   to each source file. Earlier replacement with `#error` verified that the
-  export's bank is unused. To reproduce the bank from a disposable directory,
-  set `Pinch64ShaderPatch` to the absolute path of the patch in this checkout:
+  export's bank is unused.
+
+  Granite pins SPIRV-Tools at `199038f10cbe56bf7cbfeb5472eb0a25af2f09f5`.
+  The generator applies the
+  [storage-only constants patch](../crates/pinch64-rdp/generated/spirv-tools-storage-only-constants.patch)
+  from [SPIRV-Tools #6990](https://github.com/KhronosGroup/SPIRV-Tools/pull/6990).
+  It prevents the optimizer from replacing legal storage conversions with
+  constants that need a shader arithmetic capability. The pinned API
+  checks 16-bit float types by width, as its validator does. The
+  [patch's license](../crates/pinch64-rdp/generated/LICENSE-SPIRV-Tools)
+  accompanies the patch source.
+
+  Set `Pinch64ShaderInputs` to the absolute path of
+  `crates/pinch64-rdp/generated` in this checkout, then reproduce the bank
+  from a disposable directory.
 
   ```sh
   git clone https://github.com/Themaister/parallel-rdp
   git -C parallel-rdp checkout 1cecd042b2619bc505c12bfdc713808386f2b54d
   git -C parallel-rdp submodule update --init --recursive
-  git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderPatch"
+  git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/binning-start-x.patch"
+  git -C parallel-rdp/Granite/third_party/spirv-tools apply --whitespace=error-all \
+    "$Pinch64ShaderInputs/spirv-tools-storage-only-constants.patch"
   cmake -S parallel-rdp -B build -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 '-DCMAKE_CXX_FLAGS=-include cstdint'
   cmake --build build --target slangmosh --parallel
@@ -503,7 +518,10 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
 - **Pin updates.** A submodule bump (manual or Renovate) must regenerate
   `generated/slangmosh.hpp` with the procedure above at the new upstream and
   Granite revisions, removing the binning patch once the selected source covers
-  its regression. Update the revisions, hashes and license inventory, rerun the
+  its regression. Drop the optimizer patch when the selected generator
+  incorporates SPIRV-Tools #6990. Compare regenerated modules and
+  reflection, and validate the whole bank under the Vulkan 1.1 rules. Update
+  the revisions, hashes and license inventory, rerun the
   fixtures in both RDRAM modes, and reassess the integration constraints and
   evidence gaps below. Re-derive `WriteTargets` in
   `pinch64-host/src/render.rs` from every upstream RDRAM/hidden-RDRAM writer,
