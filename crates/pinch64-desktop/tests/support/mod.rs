@@ -146,3 +146,48 @@ pub fn bmp_pixel(bytes: &[u8], x: usize, y: usize) -> (usize, usize, [u8; 3]) {
     let at = offset + row * (width * step).div_ceil(4) * 4 + x * step;
     (width, rows, [bytes[at + 2], bytes[at + 1], bytes[at]])
 }
+
+/// A PIF frame for `channel`: a skip byte for each channel before it,
+/// `packet`, `reply` bytes, the end marker and the PIF configure bit, as
+/// big-endian words.
+pub fn pif_frame(channel: usize, packet: &[u8], reply: usize) -> Vec<u32> {
+    let mut frame = [0; 64];
+    frame[channel..channel + packet.len()].copy_from_slice(packet);
+    frame[channel + packet.len() + reply] = 0xfe;
+    frame[63] = 1;
+    frame
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_be_bytes)
+        .collect()
+}
+
+/// Ask controller `channel + 1` for its status, read the Pak block at
+/// 0x7fe0, and write it back with its first byte plus one and the rest
+/// zero.
+pub fn count_pak(channel: u32, frames: u32, reply: u32) -> Vec<u32> {
+    let (status, read, write) = (frames, frames + 0x40, frames + 0x80);
+    let mut code = pif_exchange(status, reply);
+    code.extend(pif_exchange(read, reply));
+    code.extend([
+        0x3c0d_a000,                         // t5 = uncached RDRAM
+        0x91ae_0000 | (reply + channel + 5), // lbu t6, the block's first byte
+        0x25ce_0001,                         // addiu t6, t6, 1
+        0xa1ae_0000 | (write + channel + 5), // sb t6, into the write frame
+    ]);
+    code.extend(pif_exchange(write, reply));
+    code
+}
+
+/// Status, read and write packets for the counter in the last 32-byte block.
+pub fn pak_counter_frames(channel: usize) -> Vec<u32> {
+    let mut frames = pif_frame(channel, &[1, 3, 0], 3);
+    // Block 0x7fe0 has address CRC 0x0c.
+    frames.extend(pif_frame(channel, &[3, 33, 2, 0x7f, 0xec], 33));
+    let mut write = [0; 37];
+    write[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
+    frames.extend(pif_frame(channel, &write, 1));
+    frames
+}

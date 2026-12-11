@@ -29,6 +29,8 @@ struct PinchView {
     bool expansionRequested;
     bool expansionActive;
     bool cartridgeSave;
+    bool controllerPakRequested;
+    bool controllerPakActive;
     std::uint32_t gamepadRevision;
     bool hasState;
     std::uint32_t stateResult;
@@ -42,6 +44,7 @@ PinchPlayer *pinch_player_create(void *context, void (*frameReady)(void *));
 void pinch_player_destroy(PinchPlayer *);
 bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile);
 void pinch_player_expansion_pak(PinchPlayer *, bool requested);
+void pinch_player_controller_pak(PinchPlayer *, bool requested);
 bool pinch_player_gamepad_name(const PinchPlayer *, std::size_t port, void *context, void (*receive)(void *, PinchText));
 bool pinch_player_swap_gamepads(PinchPlayer *, std::size_t first, std::size_t second, std::uint32_t revision);
 bool pinch_player_pause(PinchPlayer *);

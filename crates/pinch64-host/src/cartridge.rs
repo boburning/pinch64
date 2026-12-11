@@ -142,6 +142,11 @@ impl CartridgeSnapshot {
         self.machine.cartridge_save_bytes()
     }
 
+    /// Controller 1's memory Pak contents included in the checkpoint.
+    pub fn controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        self.machine.cartridge_controller_pak()
+    }
+
     fn rendered(&self) -> bool {
         #[cfg(feature = "rdp")]
         {
@@ -290,20 +295,12 @@ impl CartridgeSession {
         accessory: Option<Accessory>,
     ) -> Result<Self, CartridgeLoadError> {
         let cartridge = CartridgeImage::from_bytes(image).map_err(CartridgeLoadError::Image)?;
-        Self::launch_image(cartridge, save, hardware, accessory)
+        Self::boot_image(cartridge, save, hardware, accessory)
     }
 
     /// Boot an already normalized image, for callers that resolve progress by
     /// canonical image identity before starting the session.
     pub fn boot_image(
-        cartridge: CartridgeImage,
-        save: Option<Box<[u8]>>,
-        hardware: LaunchHardware,
-    ) -> Result<Self, CartridgeLoadError> {
-        Self::launch_image(cartridge, save, hardware, None)
-    }
-
-    fn launch_image(
         cartridge: CartridgeImage,
         save: Option<Box<[u8]>>,
         hardware: LaunchHardware,

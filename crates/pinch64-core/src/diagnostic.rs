@@ -106,6 +106,11 @@ impl Snapshot {
         cartridge_save_bytes(self.cartridge_si.as_ref(), self.cartridge_save.as_ref())
     }
 
+    /// The checkpoint's controller 1 memory Pak bytes.
+    pub fn cartridge_controller_pak(&self) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
+        self.cartridge_si.as_ref()?.controller_pak_contents()
+    }
+
     /// RDP state to rebuild a renderer for this checkpoint, when the snapshot
     /// has a command interface and no submission awaiting host output.
     pub fn rdp_state(&self) -> Option<crate::RdpStateRecord<'_>> {

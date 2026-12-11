@@ -45,6 +45,13 @@ Dialog {
         spacing: Theme.space
         Label {
             Layout.fillWidth: true
+            visible: player.controllerPakActive
+            text: qsTr("Controller 1’s Pak is shared across games in this profile. Initialize a new Pak from the game if asked.")
+            color: Theme.secondary
+            wrapMode: Text.WordWrap
+        }
+        Label {
+            Layout.fillWidth: true
             text: player.cartridgeSave ? qsTr("Use the game’s own save to keep progress after ending the session.")
                 : qsTr("This cartridge doesn’t have an ordinary save.")
             color: Theme.secondary
@@ -92,8 +99,9 @@ Dialog {
                 case PlayerModel.Captured: return qsTr("Temporary state saved.")
                 case PlayerModel.Loaded: return qsTr("State loaded. Resume from the pause menu.")
                 case PlayerModel.CaptureUnavailable: return qsTr("A state couldn’t be saved here. Resume and try again.")
-                case PlayerModel.SavePending: return qsTr("Cartridge progress hasn’t been saved yet. Make the save folder writable and resume to retry.")
+                case PlayerModel.SavePending: return qsTr("Game progress hasn’t been saved yet. Make the profile folder writable and resume to retry.")
                 case PlayerModel.ProtectProgress: return qsTr("Loading would replace your cartridge progress. Save a new temporary state to keep your current progress.")
+                case PlayerModel.ProtectControllerPak: return qsTr("Loading would replace Controller Pak progress. Save a new temporary state to keep your current progress.")
                 case PlayerModel.LoadFailed: return qsTr("The state couldn’t load. Your current game and progress were kept.")
                 case PlayerModel.RecoverRenderer: return qsTr("Graphics stopped during loading. Recover the current game to keep playing.")
                 case PlayerModel.Recovered: return qsTr("The current game recovered. You can resume or try loading again.")

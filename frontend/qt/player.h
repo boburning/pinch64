@@ -29,6 +29,8 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool expansionRequested READ expansionRequested WRITE setExpansionRequested NOTIFY statusChanged)
     Q_PROPERTY(bool expansionActive READ expansionActive NOTIFY statusChanged)
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
+    Q_PROPERTY(bool controllerPakRequested READ controllerPakRequested WRITE setControllerPakRequested NOTIFY statusChanged)
+    Q_PROPERTY(bool controllerPakActive READ controllerPakActive NOTIFY statusChanged)
     Q_PROPERTY(QStringList gamepadNames READ gamepadNames NOTIFY gamepadsChanged)
     Q_PROPERTY(quint32 gamepadRevision READ gamepadRevision NOTIFY gamepadsChanged)
     Q_PROPERTY(bool hasState READ hasState NOTIFY statusChanged)
@@ -50,7 +52,7 @@ public:
     enum ReportSave { ReportSaved, ReportNeedsJson, ReportAlreadyExists, ReportWriteError };
     Q_ENUM(ReportSave)
     enum StateResult { Idle, Captured, Loaded, CaptureUnavailable, SavePending, ProtectProgress, LoadFailed,
-                       RecoverRenderer, Recovered };
+                       RecoverRenderer, Recovered, ProtectControllerPak };
     Q_ENUM(StateResult)
 
     PlayerModel(QString profile, QString brand);
@@ -66,6 +68,9 @@ public:
     bool expansionRequested() const { return m_view.expansionRequested; }
     bool expansionActive() const { return m_view.expansionActive; }
     bool cartridgeSave() const { return m_view.cartridgeSave; }
+    bool controllerPakRequested() const { return m_view.controllerPakRequested; }
+    bool controllerPakActive() const { return m_view.controllerPakActive; }
+    void setControllerPakRequested(bool requested);
     QStringList gamepadNames() const;
     quint32 gamepadRevision() const { return m_view.gamepadRevision; }
     bool hasState() const { return m_view.hasState; }
