@@ -164,13 +164,13 @@ foreach ($name in 'compute', 'mapped', 'tone', 'idle') {
 }
 ```
 
-The measured corpus also used RDPQ Demo (52 requests) and Audio Player (85
-requests) from the same [libdragon revision](https://github.com/n64brew/libdragon/commit/98154dafd5ac50e74ee09a5de1035d24a53f54f0).
-Compare stock and instrumented with `--arg=--render` and give each image its
-own `LLVM_PROFILE_FILE` pattern in the same directory. For Audio Player also
-pass `--arg=--input` and the path to this input script as a second `--arg`.
-The Audio Player run captured 42,014 PCM frames.
-[Fixture and measurement record](https://github.com/boburning/pinch64/issues/10#issuecomment-7630582708)
+The measured corpus also used `examples/rdpqdemo/rdpqdemo.z64` (52 requests)
+and `examples/audioplayer/audioplayer.z64` (85 requests) from the same
+[libdragon revision](https://github.com/n64brew/libdragon/commit/98154dafd5ac50e74ee09a5de1035d24a53f54f0).
+Compare stock and instrumented with `--arg=--render` and give each image its own
+`LLVM_PROFILE_FILE` pattern in the same directory. For Audio Player also pass
+`--arg=--input` and the path to this input script as a second `--arg`. The
+Audio Player run captured 42,014 PCM frames. [Fixture hashes and measurement record](https://github.com/boburning/pinch64/issues/10#issuecomment-7631067026)
 
 ```text
 0 0x0000 0 0
@@ -197,11 +197,13 @@ Get-FileHash -Algorithm SHA256 $stock, $optimized, $merged
 
 Keep raw and merged profiles local. Time the stock and profile-use executables
 on inputs held out from training. Use `bench.py --fields 60 --arg=--render
---arg=--memory --arg=0:4194304` with the RSPQ Demo image from the same libdragon
-revision and the two executables. Record the profile and executable digests,
-workload, renderer, first-use cost and memory observations. Check the optimized
-executable with the training files absent. SDL and packaged Qt builds each
-need their own measurements.
+--arg=--memory --arg=0:4194304` with `examples/rspqdemo/rspqdemo.z64` from the
+same libdragon revision and the two executables. The training and holdout demo
+ROMs both have the header title `RSPQ Demo`. Match their paths and hashes
+before comparing. Record the profile and executable digests, workload,
+renderer, first-use cost and memory observations. Check the optimized executable
+with the training files absent. SDL and packaged Qt builds each need their
+own measurements.
 
 ## Profile
 
