@@ -292,11 +292,9 @@ const _: () = assert!(STATE_SLOTS <= 32, "RdpState::framed has one bit per slot"
 /// command the DPC framed, and TMEM as the host last returned it.
 ///
 /// Load Tile, Load Block and Load TLUT also set their tile's size, with the
-/// fields of Set Tile Size: angrylion-rdp-plus `rdp_load_tile`, `rdp_load_block`
-/// and `rdp_load_tlut` store them unconditionally, and Load Block's `dxt` takes
-/// the place of `th`. paraLLEl-RDP skips that when a load does nothing
-/// (`Renderer::load_tile` returns early for an empty or invalid load and for
-/// one over 2 KiB in a line); the record follows angrylion.
+/// fields of Set Tile Size (Nintendo 64 Programming Manual §13.9). Load Block's
+/// `dxt` takes the place of `th`. The pinned paraLLEl-RDP build retains these
+/// bounds even when a load transfers no texels.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct RdpState {
     /// One command doubleword per slot: [`STATE_OPCODES`], then Set Tile for

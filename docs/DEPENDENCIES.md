@@ -429,6 +429,15 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   processor after draining the ring and excluding its idle callback. It changes no shader or
   command semantics. Reassess it on each renderer pin update and remove it
   when the selected upstream export can restore equivalent continuation.
+- **Texture-load tile state.** The build applies
+  [`texture-load-tile-state.patch`](../crates/pinch64-rdp/native/texture-load-tile-state.patch)
+  to the staged `rdp_renderer.cpp`. It records the tile bounds before texture
+  upload checks and keeps a single final descriptor for loads split into
+  multiple TMEM uploads. The canonical machine already records those bounds.
+  An authored COPY fixture checks the independently derived sampling origin
+  and unchanged TMEM after empty LoadTile, LoadBlock and LoadTLUT commands.
+  Reassess the patch on a pin update.
+  [Nintendo 64 Programming Manual §13.9](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro13/13-09.html)
 - **Shader bank.** The export's bank (SHA-256
   `105b29237da8510e1ac41760111030733ca679575e295b65d4bbb799fe811493`) came from
   an unrecorded `slangmosh`: the export history alternates between two header

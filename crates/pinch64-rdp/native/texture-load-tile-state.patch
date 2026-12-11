@@ -1,0 +1,39 @@
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -3110,6 +3110,9 @@
+ 	if (tmem_upload_needs_flush(info.tex_addr))
+ 		flush_queues();
+ 
++	// A load sets the tile bounds even when it transfers no texels.
++	set_tile_size(tile, info.slo, info.shi, info.tlo, info.thi);
++
+ 	// Detect noop cases.
+ 	if (info.mode != UploadMode::Block)
+ 	{
+@@ -3205,12 +3208,6 @@
+ 				tmp_info.thi = tmp_info.tlo + ((to_copy_lines - 1) << 2);
+ 				load_tile_iteration(tile, tmp_info, line * meta.stride);
+ 			}
+-
+-			auto &size = tiles[tile].size;
+-			size.slo = info.slo;
+-			size.shi = info.shi;
+-			size.tlo = info.tlo;
+-			size.thi = info.thi;
+ 		}
+ 		else
+ 			load_tile_iteration(tile, info, 0);
+@@ -3221,12 +3218,7 @@
+ 
+ void Renderer::load_tile_iteration(uint32_t tile, const LoadTileInfo &info, uint32_t tmem_offset)
+ {
+-	auto &size = tiles[tile].size;
+-	auto &meta = tiles[tile].meta;
+-	size.slo = info.slo;
+-	size.shi = info.shi;
+-	size.tlo = info.tlo;
+-	size.thi = info.thi;
++	const auto &meta = tiles[tile].meta;
+ 
+ 	if (meta.fmt == TextureFormat::YUV && ((meta.size != TextureSize::Bpp16) || (info.size != TextureSize::Bpp16)))
+ 	{

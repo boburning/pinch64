@@ -10,7 +10,7 @@
 //! recorded inputs (see `docs/DEPENDENCIES.md`). Upstream includes the bank as
 //! `"shaders/slangmosh.hpp"` relative to each source file, so the export's
 //! `parallel-rdp/` sources are staged in `OUT_DIR` beside the regenerated bank.
-//! The continuation patch applies only to the staged headers.
+//! The local renderer patches apply only to the staged export.
 
 use std::{
     env, fs,
@@ -39,7 +39,13 @@ fn main() {
     println!("cargo:rerun-if-changed=generated/slangmosh.hpp");
     println!("cargo:rerun-if-changed=native/shim.cpp");
     println!("cargo:rerun-if-changed=native/shim.h");
-    println!("cargo:rerun-if-changed=native/continuation.patch");
+    let patches = [
+        "native/continuation.patch",
+        "native/texture-load-tile-state.patch",
+    ];
+    for patch in patches {
+        println!("cargo:rerun-if-changed={patch}");
+    }
 
     let staged = stage_renderer(
         &upstream.join("parallel-rdp"),
@@ -47,13 +53,18 @@ fn main() {
         &PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets this")).join("parallel-rdp"),
     );
     // The submodule can be checked out as CRLF on Windows independently of
-    // Pinch64's attributes. Match the patch against staged LF headers.
-    for header in ["rdp_device.hpp", "rdp_renderer.hpp", "video_interface.hpp"] {
-        let path = staged.join(header);
-        let source = fs::read_to_string(&path).expect("read staged renderer header");
+    // Pinch64's attributes. Match the patches against staged LF sources.
+    for file in [
+        "rdp_device.hpp",
+        "rdp_renderer.hpp",
+        "rdp_renderer.cpp",
+        "video_interface.hpp",
+    ] {
+        let path = staged.join(file);
+        let source = fs::read_to_string(&path).expect("read staged renderer source");
         if source.contains("\r\n") {
             fs::write(path, source.replace("\r\n", "\n"))
-                .expect("normalize staged renderer header");
+                .expect("normalize staged renderer source");
         }
     }
     let status = Command::new("git")
@@ -67,10 +78,10 @@ fn main() {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .args(["apply", "--no-index", "--whitespace=error-all"])
-        .arg(manifest.join("native/continuation.patch"))
+        .args(patches.map(|patch| manifest.join(patch)))
         .status()
-        .expect("Git is needed to apply the pinned paraLLEl-RDP continuation patch");
-    assert!(status.success(), "paraLLEl-RDP continuation patch failed");
+        .expect("Git is needed to apply the pinned paraLLEl-RDP patches");
+    assert!(status.success(), "paraLLEl-RDP patch failed");
     let restage = |paths: Vec<PathBuf>| -> Vec<PathBuf> {
         paths
             .into_iter()
