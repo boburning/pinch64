@@ -213,6 +213,10 @@ impl Renderer {
         self.frame.as_ref()
     }
 
+    pub(crate) fn take_frame(&mut self) -> Option<Scanout> {
+        self.frame.take()
+    }
+
     /// Make the renderer's RDRAM and hidden RDRAM equal to the machine's,
     /// sending only what changed since the renderer last matched it.
     ///

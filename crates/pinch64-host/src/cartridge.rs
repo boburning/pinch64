@@ -733,4 +733,10 @@ impl CartridgeSession {
     pub fn frame(&self) -> Option<&pinch64_rdp::Scanout> {
         self.renderer.as_ref()?.frame()
     }
+
+    /// Move out the latest scanout for an adapter that retains the frame itself.
+    /// The next successful scanout publishes a new frame.
+    pub fn take_frame(&mut self) -> Option<pinch64_rdp::Scanout> {
+        self.renderer.as_mut()?.take_frame()
+    }
 }
