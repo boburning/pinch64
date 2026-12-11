@@ -151,6 +151,12 @@ the boundary expands enough that generated bindings would remove manual code.
   architecture-specific Rust intrinsics and inline assembly (for example
   `src/sha256/loongarch64_asm.rs`), compiled by `rustc` for the matching target.
   Command, encoding and UI crates stay in the adapter.
+- **Core test dependency.** [Proptest](https://github.com/proptest-rs/proptest)
+  1.12 (MIT OR Apache-2.0) gives the cartridge normalization cases bounded
+  generation and shrinking. Only `pinch64-core` tests depend on it. Enable
+  `std` for the test runner and leave default process isolation, timeouts and
+  bit sets disabled. Its test graph includes Rand, regex syntax, and number
+  and array support. It is absent from normal and build dependency edges.
 - **Opt-in CPU compilation.** `pinch64-native` uses Cranelift's module for
   allocation, linking, finalization and executable-memory release. Pinch64
   owns the generated function's signature and borrowed register/cache inputs.
