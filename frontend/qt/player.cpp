@@ -295,6 +295,16 @@ bool PlayerModel::swapGamepads(int first, int second, quint32 revision)
     return accepted;
 }
 
+bool PlayerModel::reconnectGamepad(int port, quint32 revision)
+{
+    if (!m_player)
+        return false;
+    const bool accepted = pinch_player_reconnect_gamepad(m_player.get(), port, revision);
+    ++m_requestGeneration;
+    poll(false);
+    return accepted;
+}
+
 void PlayerModel::captureState()
 {
     request(m_player && pinch_player_capture_state(m_player.get()));
@@ -374,6 +384,8 @@ void PlayerModel::poll(bool serviceIo)
     }
     if (m_view.gamepadRevision != old.gamepadRevision)
         emit gamepadsChanged();
+    if (m_view.reconnectPort != old.reconnectPort)
+        emit reconnectPortChanged();
     if (m_view.movingGamepadSticks != old.movingGamepadSticks)
         emit gamepadActivityChanged();
     if (m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable

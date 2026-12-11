@@ -151,6 +151,15 @@ extern "C" fn pinch_player_swap_gamepads(
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn pinch_player_reconnect_gamepad(
+    player: &mut Player,
+    port: i32,
+    revision: u32,
+) -> bool {
+    player.reconnect_gamepad(usize::try_from(port).ok(), revision)
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn pinch_player_pause(player: &mut Player) -> bool {
     player.request(Action::Pause)
 }

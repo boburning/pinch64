@@ -33,6 +33,8 @@ struct PinchView {
     std::uint32_t installedPak;
     std::uint32_t gamepadRevision;
     std::uint32_t movingGamepadSticks;
+    std::uint32_t missingGamepads;
+    std::uint32_t reconnectPort;
     bool hasState;
     std::uint32_t stateResult;
     std::uint64_t fields;
@@ -51,6 +53,7 @@ void pinch_player_expansion_pak(PinchPlayer *, bool requested);
 void pinch_player_pak(PinchPlayer *, std::uint32_t requested);
 bool pinch_player_gamepad_name(const PinchPlayer *, std::size_t port, void *context, void (*receive)(void *, PinchText));
 bool pinch_player_swap_gamepads(PinchPlayer *, std::size_t first, std::size_t second, std::uint32_t revision);
+bool pinch_player_reconnect_gamepad(PinchPlayer *, std::int32_t port, std::uint32_t revision);
 bool pinch_player_pause(PinchPlayer *);
 bool pinch_player_resume(PinchPlayer *);
 bool pinch_player_return(PinchPlayer *);

@@ -34,6 +34,8 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(PakChoice installedPak READ installedPak NOTIFY statusChanged)
     Q_PROPERTY(QStringList gamepadNames READ gamepadNames NOTIFY gamepadsChanged)
     Q_PROPERTY(quint32 gamepadRevision READ gamepadRevision NOTIFY gamepadsChanged)
+    Q_PROPERTY(quint32 missingGamepads READ missingGamepads NOTIFY gamepadsChanged)
+    Q_PROPERTY(int reconnectPort READ reconnectPort NOTIFY reconnectPortChanged)
     Q_PROPERTY(quint32 movingGamepadSticks READ movingGamepadSticks NOTIFY gamepadActivityChanged)
     Q_PROPERTY(bool hasState READ hasState NOTIFY statusChanged)
     Q_PROPERTY(StateResult stateResult READ stateResult NOTIFY statusChanged)
@@ -78,6 +80,8 @@ public:
     void setRequestedPak(PakChoice requested);
     QStringList gamepadNames() const;
     quint32 gamepadRevision() const { return m_view.gamepadRevision; }
+    quint32 missingGamepads() const { return m_view.missingGamepads; }
+    int reconnectPort() const { return int(m_view.reconnectPort) - 1; }
     quint32 movingGamepadSticks() const { return m_view.movingGamepadSticks; }
     bool hasState() const { return m_view.hasState; }
     StateResult stateResult() const { return static_cast<StateResult>(m_view.stateResult); }
@@ -101,6 +105,7 @@ public:
     Q_INVOKABLE QString diagnosticReport(QQuickWindow *window) const;
     Q_INVOKABLE ReportSave saveDiagnostic(const QUrl &file, const QString &report) const;
     Q_INVOKABLE bool swapGamepads(int first, int second, quint32 revision);
+    Q_INVOKABLE bool reconnectGamepad(int port, quint32 revision);
     void keys(std::uint32_t keys, bool active, bool windowFocused);
 
 signals:
@@ -108,6 +113,7 @@ signals:
     void pendingChanged();
     void statusChanged();
     void gamepadsChanged();
+    void reconnectPortChanged();
     void gamepadActivityChanged();
     void progressChanged();
     void frameChanged();
