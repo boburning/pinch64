@@ -69,6 +69,14 @@ QString center(QQuickWindow *window, QQuickItem *view)
 class Workflow : public QObject {
     Q_OBJECT
 
+public:
+    static void initMain()
+    {
+        // QTest sends synthetic accept/reject to the in-process Qt Quick
+        // picker. Exercise the packaged platform picker through native UI.
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    }
+
 private slots:
     void playPauseAndReturn();
 
@@ -78,10 +86,6 @@ private:
 
 void Workflow::playPauseAndReturn()
 {
-    // This XCB case needs a chooser in this process so QTest can deliver
-    // Escape. The shipping application uses the platform's normal picker.
-    if (QGuiApplication::platformName() == QStringLiteral("xcb"))
-        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QQuickStyle::setStyle(QStringLiteral("Basic"));
     QTemporaryDir profile;
     QVERIFY(profile.isValid());

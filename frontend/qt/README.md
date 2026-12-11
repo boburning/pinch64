@@ -37,8 +37,11 @@ selected in the file picker, dropped on Home as a single copy-capable local
 file, or passed as a positional path. The picker, drop target and positional
 argument accept raw cartridges and standard single-volume ZIPs using Store or
 Deflate. A ZIP with one game opens immediately. Use the chooser for multiple
-games, including entries with the same name. Press Cancel to abandon preparation
-or selection. Game data stays in memory and the original ZIP stays in place.
+games, including entries with the same name. With controller 1, use the D-pad
+to highlight a game, the bottom face button to open it, and Back to cancel.
+Release the confirming button before using it in the game. Press Cancel to
+abandon preparation or selection. Game data stays in memory and the original
+ZIP stays in place.
 Raw and ZIP aliases use the same canonical save. The supported envelope uses a
 classic directory followed immediately by its ZIP end record. ZIP64 directories,
 split and password-protected ZIPs, and other archive formats are outside this
@@ -69,6 +72,8 @@ The test uses an isolated save profile. On Linux a developer can use
 presentation while the guest renderer still requires Vulkan. The software
 scene graph retains resources on hide, so that run checks the restored view
 and leaves destruction/recreation evidence to the native scene graph.
+The workflow uses Qt Quick's in-process picker for synthetic accept and
+cancel actions. Exercise the packaged platform picker through native UI.
 
 ## Edit and check QML
 
