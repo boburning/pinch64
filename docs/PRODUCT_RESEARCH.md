@@ -27,7 +27,7 @@ association. Scan user-selected folders incrementally, skip inaccessible
 locations without blocking Open, and measure cancel latency and memory on a
 large or removable collection. A selection from a multi-ROM archive is explicit.
 Bound entry count, streamed expansion, working memory and traversal. Measure the
-cost of 7z solid archives or nested archives before considering support. Let users
+cost of solid 7-Zip archives under the PC beta content-loading target. Nested archives remain deferred. Let users
 clear local history. If playtime is added, count actual playing intervals
 and define pause/background behavior. Resume uses an explicitly compatible
 checkpoint or returns to ordinary saved progress.
@@ -51,9 +51,18 @@ comparators. RetroArch #20195 reports drift between direct and playlist
 locators. Test both paths through the same resolver. The current libretro N64
 DAT includes raw `.z64` and `.v64` records with different hashes for the same
 dump. Follow the provider's input representation before recording a lookup
-match. Check data rights independently of artwork. `zip` and
-`sevenz-rust2` are possible dependency candidates, with independent app budgets
-and measured cancellation still required. [Dolphin file cache](https://github.com/dolphin-emu/dolphin/blob/d15875a37476671217867c7f794ce903d1993493/Source/Core/UICommon/GameFileCache.cpp#L78-L145) ·
+match. Check data rights independently of artwork. The ZIP integration uses
+`zip`'s incremental metadata iterator with only Store and Deflate. For the 7-Zip
+target, `sevenz-rust2` 0.27.0 (Apache-2.0) offers streaming callbacks and a
+single-thread LZMA/LZMA2 path with a Rust decoder. Its encoded-header path builds
+an entire decoder chain before exposing archive metadata and passes the same
+memory limit to each decoder. The per-decoder check and expanded header size
+limit do not bound aggregate memory to the advertised budget. Keep the format
+pending a decoder or integration that enforces a total budget before parsing
+encoded headers and that qualifies bounded work in solid blocks. GZIP is viable
+using the existing Deflate dependency, with single-stream semantics and actual
+size, CRC and trailing-data checks still to qualify. It remains secondary to
+ZIP and the 7-Zip beta target. [Dolphin file cache](https://github.com/dolphin-emu/dolphin/blob/d15875a37476671217867c7f794ce903d1993493/Source/Core/UICommon/GameFileCache.cpp#L78-L145) ·
 [RMG content handling](https://github.com/Rosalie241/RMG/blob/e2bbb66415ef96ffe622b03672eafc11ae7c9e18/Source/RMG-Core/Rom.cpp#L63-L139) ·
 [RetroArch #20195](https://github.com/libretro/RetroArch/issues/20195) ·
 [Libretro N64 DAT](https://github.com/libretro/libretro-database/blob/493bd57d76085920649f3e2e07fb14c766fc638b/metadat/no-intro/Nintendo%20-%20Nintendo%2064.dat) ·

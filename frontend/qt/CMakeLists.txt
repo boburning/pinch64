@@ -62,24 +62,28 @@ if(PINCH64_QT_TESTS)
     find_program(RUSTC rustc REQUIRED)
     set(make_fixture "${CMAKE_CURRENT_BINARY_DIR}/make-player-fixture${CMAKE_EXECUTABLE_SUFFIX}")
     set(fixture "${CMAKE_CURRENT_BINARY_DIR}/fill-input.z64")
-    add_custom_command(OUTPUT "${fixture}"
+    set(alternate "${CMAKE_CURRENT_BINARY_DIR}/alternate.z64")
+    set(zip_fixture "${CMAKE_CURRENT_BINARY_DIR}/fill-input.zip")
+    add_custom_command(OUTPUT "${fixture}" "${zip_fixture}"
         COMMAND "${CMAKE_COMMAND}" -E env --unset=MAKEFLAGS --unset=MFLAGS
                 "${RUSTC}" --edition=2024 frontend/qt/tests/make-fixture.rs -o "${make_fixture}"
-        COMMAND "${make_fixture}" "${fixture}"
+        COMMAND "${make_fixture}" "${fixture}" "${alternate}"
+        COMMAND "${CMAKE_COMMAND}" -E chdir "${CMAKE_CURRENT_BINARY_DIR}"
+                "${CMAKE_COMMAND}" -E tar cf fill-input.zip --format=zip alternate.z64 fill-input.z64
         DEPENDS tests/make-fixture.rs
             "${workspace}/crates/pinch64-desktop/tests/support/mod.rs"
             "${workspace}/crates/pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64"
         WORKING_DIRECTORY "${workspace}"
         VERBATIM
     )
-    add_custom_target(player-fixture DEPENDS "${fixture}")
+    add_custom_target(player-fixture DEPENDS "${fixture}" "${zip_fixture}")
     qt_add_executable(pinch64-workflow tests/workflow.cpp)
     add_player_ui(pinch64-workflow "${CMAKE_CURRENT_BINARY_DIR}/tests")
     add_dependencies(pinch64-workflow player-fixture)
     target_link_libraries(pinch64-workflow PRIVATE Qt6::Test)
     add_test(NAME pinch64-workflow COMMAND pinch64-workflow)
     set_tests_properties(pinch64-workflow PROPERTIES
-        ENVIRONMENT "PINCH64_QT_FIXTURE=${fixture}"
+        ENVIRONMENT "PINCH64_QT_FIXTURE=${fixture};PINCH64_QT_ZIP_FIXTURE=${zip_fixture}"
         TIMEOUT 90
     )
 endif()

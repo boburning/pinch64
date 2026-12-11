@@ -3284,6 +3284,30 @@ workflow identifies the effect of restoring an older state on later in-game
 saves or Pak commits. See [beta acceptance](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
 and the [measurement protocol](TESTING.md#player-experience-measurement-and-release-budgets).
 
+### Local cartridge content preparation
+
+M4-01 prepares a standalone cartridge image in shared Rust host code. A raw
+dump and a chosen archive member follow the same cartridge layout and byte-order
+rules. Only canonical effective bytes reach the session, hardware resolver and
+save ownership. Archive names, paths, compression, and library metadata are
+locators or display data. They have no authority over progress, compatibility,
+patch applicability, snapshot identity or compatible compiled code.
+
+M4-09 presents choices and cancellation while preparing content on the session
+worker. Selection uses archive order and an open, read-only source. Duplicate
+labels remain distinct choices. Selected bytes are revalidated before launch.
+Ordinary Open is a Home action. The player completes its existing End session
+and progress workflow before mounting another game. Preparation creates no
+extracted files, does not start a guest and has no authority over writable profile
+paths. Failure and cancellation before publication leave existing progress intact.
+
+Android M4-05 retains platform document URIs and grants. Qualify a bounded
+seekable input or temporary private staging under that owner before offering the
+same archive UX. The libretro frontend retains delivery and archive selection
+under M4-06, using the core's existing raw cartridge contract. The optional
+M6-19 library may discover members and cache metadata with the usual source and
+identity validation on launch. [Qualification](TESTING.md#compressed-cartridge-qualification)
+
 ### Automatic hardware configuration
 
 M4-01 owns one deterministic Rust resolver at the shared host/session launch

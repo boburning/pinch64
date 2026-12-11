@@ -29,7 +29,8 @@
 namespace {
 enum Problem : std::uint32_t {
     NoProblem, ReadGame, Boot, Renderer, GameStopped, ReadSave, WriteSave, GameInUse, Worker,
-    ReadControllerPak, ControllerPakInUse
+    ReadControllerPak, ControllerPakInUse, ReadArchive, UnsupportedArchive, ArchiveLimit,
+    ArchiveNoGame, ArchiveChanged
 };
 
 PinchText borrowed(const QByteArray &text)
@@ -82,7 +83,8 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
 {
     static constexpr std::array problems{
         "none", "read_game", "boot", "renderer", "game_stopped",
-        "read_save", "write_save", "game_in_use", "worker", "read_controller_pak", "controller_pak_in_use"
+        "read_save", "write_save", "game_in_use", "worker", "read_controller_pak", "controller_pak_in_use",
+        "read_archive", "unsupported_archive", "content_limit", "archive_no_game", "archive_changed"
     };
 
     QFile executable(QCoreApplication::applicationFilePath());
@@ -182,7 +184,12 @@ QString PlayerModel::problem() const
     switch (m_view.problem) {
     case NoProblem: return {};
     case ReadGame: return tr("Pinch64 couldn’t read this file. Check that it’s accessible, then choose it again.");
-    case Boot: return tr("Pinch64 couldn’t start this cartridge. Try a supported .z64, .v64, or .n64 image.");
+    case Boot: return tr("Pinch64 couldn’t start this cartridge. Try a supported N64 cartridge image or ZIP.");
+    case ReadArchive: return tr("This ZIP is damaged or incomplete. Try another copy.");
+    case UnsupportedArchive: return tr("Pinch64 can open standard ZIPs using Store or Deflate without a password.");
+    case ArchiveLimit: return tr("This game file exceeded the loading limits. Try the original cartridge image or a smaller ZIP.");
+    case ArchiveNoGame: return tr("This ZIP doesn’t contain a supported N64 cartridge image.");
+    case ArchiveChanged: return tr("The ZIP or its selection changed while opening. Choose the ZIP again.");
     case Renderer:
         if (expansionRequested())
             return tr("Graphics couldn’t start. Try standard memory in Game setup or check your Vulkan graphics driver.");
@@ -211,6 +218,21 @@ void PlayerModel::openGame(const QUrl &file)
         emit statusChanged();
         request(true);
     }
+}
+
+void PlayerModel::selectGame(int row)
+{
+    if (m_player && row >= 0 && row < m_archiveGames.size()
+        && pinch_player_select_game(m_player.get(), std::size_t(row))) {
+        m_gameName = m_archiveGames.at(row);
+        emit statusChanged();
+        request(true);
+    }
+}
+
+void PlayerModel::cancelOpen()
+{
+    request(m_player && pinch_player_cancel_open(m_player.get()));
 }
 
 void PlayerModel::setExpansionRequested(bool requested)
@@ -338,8 +360,16 @@ void PlayerModel::poll(bool serviceIo)
     }
     if (m_view.phase != old.phase)
         emit phaseChanged();
-    if (m_view.pending != old.pending)
+    if (m_view.pending != old.pending) {
+        m_archiveGames.clear();
+        if (pending() == Choosing) {
+            pinch_player_archive_labels(m_player.get(), &m_archiveGames, [](void *context, PinchText text) {
+                static_cast<QStringList *>(context)->append(QString::fromUtf8(
+                    reinterpret_cast<const char *>(text.data), qsizetype(text.size)));
+            });
+        }
         emit pendingChanged();
+    }
     if (m_view.gamepadRevision != old.gamepadRevision)
         emit gamepadsChanged();
     if (m_view.movingGamepadSticks != old.movingGamepadSticks)

@@ -271,8 +271,26 @@ impl<'a> Launch<'a> {
         let mut protected_paths = options.read_only_files();
         host::check_output_paths(&protected_paths, &outputs)?;
         protected_paths.extend(outputs);
-        let image = std::fs::read(&options.program)
-            .map_err(|e| format!("cannot read {}: {e}", options.program.display()))?;
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let content = host::content::open(&options.program, &cancel)
+            .map_err(|e| format!("cannot open {}: {e}", options.program.display()))?;
+        let image = match (content, options.archive_entry) {
+            (host::content::Content::Ready(image), None) => image,
+            (host::content::Content::Ready(_), Some(_)) => {
+                return Err("--archive-entry is for ZIP files with multiple games".into());
+            }
+            (host::content::Content::Choose(archive), Some(number)) => archive
+                .select(usize::try_from(number - 1).unwrap_or(usize::MAX), &cancel)
+                .map_err(|e| format!("cannot open {}: {e}", options.program.display()))?,
+            (host::content::Content::Choose(archive), None) => {
+                let mut message = String::from("Choose a game with --archive-entry NUMBER:");
+                for (row, label) in archive.labels().enumerate() {
+                    use std::fmt::Write as _;
+                    let _ = write!(message, "\n  {}. {label}", row + 1);
+                }
+                return Err(message);
+            }
+        };
         let existing = options
             .save
             .as_deref()
@@ -306,7 +324,7 @@ impl<'a> Launch<'a> {
         // The host API still separates the always-connected first port from
         // ports 2–4. Keep that distinction at launch, not in file ownership.
         let [accessory, extras @ ..] = accessories;
-        let mut session = CartridgeSession::boot_with_accessory(
+        let mut session = CartridgeSession::boot_image(
             image,
             existing.clone().map(Vec::into_boxed_slice),
             LaunchHardware::default(),

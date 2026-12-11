@@ -18,6 +18,8 @@
 
 mod audio;
 mod cartridge;
+#[cfg(feature = "archive-content")]
+pub mod content;
 mod pacing;
 #[cfg(feature = "rdp")]
 mod render;

@@ -53,7 +53,7 @@ ApplicationWindow {
 
     function restoreFocus() {
         if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible
-            || reportDialog.visible || controllerDialog.visible || progressDialog.visible || busy)
+            || reportDialog.visible || archiveDialog.visible || controllerDialog.visible || progressDialog.visible || busy)
             return
         const preferred = focusRestoreTarget
         const target = preferred && preferred.visible && preferred.enabled ? preferred
@@ -117,7 +117,9 @@ ApplicationWindow {
             return
         event.accepted = false
         closeAfterReturn = true
-        if (!busy) {
+        if (player.pending === PlayerModel.Opening || player.pending === PlayerModel.Choosing) {
+            player.cancelOpen()
+        } else if (!busy) {
             player.endSession()
             Qt.callLater(window.completeClose)
         }
@@ -132,6 +134,10 @@ ApplicationWindow {
             Qt.callLater(window.completeClose)
         }
         function onPendingChanged() {
+            if (player.pending === PlayerModel.Choosing)
+                archiveDialog.open()
+            else if (archiveDialog.visible)
+                archiveDialog.close()
             if (!window.busy) {
                 window.requestFocusRestore()
                 Qt.callLater(window.completeClose)
@@ -177,12 +183,83 @@ ApplicationWindow {
         id: gamePicker
         objectName: "gamePicker"
         title: qsTr("Open an N64 game")
-        nameFilters: [qsTr("N64 cartridge images (*.z64 *.v64 *.n64 *.Z64 *.V64 *.N64)"), qsTr("All files (*)")]
+        nameFilters: [qsTr("N64 games (*.z64 *.v64 *.n64 *.zip *.Z64 *.V64 *.N64 *.ZIP)"), qsTr("All files (*)")]
         onAccepted: {
             player.openGame(selectedFile)
             window.requestFocusRestore()
         }
         onVisibleChanged: if (!visible) window.requestFocusRestore()
+    }
+
+    Basic.Dialog {
+        id: archiveDialog
+        objectName: "archiveDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(window.width - 2 * window.inset, 580)
+        modal: true
+        focus: true
+        title: qsTr("Choose a game from the ZIP")
+        closePolicy: Popup.CloseOnEscape
+        onOpened: {
+            archiveList.currentIndex = -1
+            archiveList.forceActiveFocus()
+        }
+        onRejected: player.cancelOpen()
+        onClosed: {
+            if (player.pending === PlayerModel.Choosing)
+                player.cancelOpen()
+            window.requestFocusRestore()
+        }
+
+        contentItem: ListView {
+            id: archiveList
+            objectName: "archiveGames"
+            implicitHeight: Math.min(window.height * 0.45, count * 42)
+            clip: true
+            model: player.archiveGames
+            keyNavigationEnabled: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            Accessible.name: qsTr("Games in the ZIP")
+            Keys.onReturnPressed: if (currentIndex >= 0) player.selectGame(currentIndex)
+            Keys.onEnterPressed: if (currentIndex >= 0) player.selectGame(currentIndex)
+            delegate: ItemDelegate {
+                id: archiveRow
+                required property int index
+                required property string modelData
+                width: archiveList.width
+                height: 42
+                text: qsTr("%1. %2").arg(index + 1).arg(modelData)
+                highlighted: ListView.isCurrentItem
+                Accessible.name: text
+                onClicked: archiveList.currentIndex = index
+                onDoubleClicked: player.selectGame(index)
+                contentItem: Label {
+                    text: archiveRow.text
+                    textFormat: Text.PlainText
+                    elide: Text.ElideMiddle
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+
+        footer: DialogButtonBox {
+            alignment: Qt.AlignRight
+            PlayerButton {
+                text: qsTr("Cancel")
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                onClicked: archiveDialog.reject()
+            }
+            PlayerButton {
+                objectName: "openArchiveGame"
+                text: qsTr("Open game")
+                primary: true
+                enabled: archiveList.currentIndex >= 0
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                onClicked: player.selectGame(archiveList.currentIndex)
+            }
+        }
     }
 
     FileDialog {
@@ -331,8 +408,13 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         autoRepeat: false
-        enabled: player.phase === PlayerModel.Playing && !window.busy
-        onActivated: player.pause()
+        enabled: (player.phase === PlayerModel.Playing && !window.busy) || player.pending === PlayerModel.Opening
+        onActivated: {
+            if (player.pending === PlayerModel.Opening)
+                player.cancelOpen()
+            else
+                player.pause()
+        }
     }
     Shortcut {
         sequence: "F11"
@@ -379,6 +461,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.space
                 text: player.gameName
+                textFormat: Text.PlainText
                 color: Theme.secondary
                 elide: Text.ElideMiddle
             }
@@ -458,7 +541,7 @@ ApplicationWindow {
                         Label {
                             Layout.fillWidth: true
                             Layout.maximumWidth: 470
-                            text: qsTr("Choose an N64 cartridge image. Pinch64 handles the setup.")
+                            text: qsTr("Choose an N64 cartridge image or ZIP. Pinch64 handles the setup.")
                             color: Theme.secondary
                             font.pointSize: window.font.pointSize * 1.08
                             lineHeight: 1.18
@@ -486,13 +569,18 @@ ApplicationWindow {
                                 enabled: window.canOpen
                                 onClicked: window.gameSetupOpen = !window.gameSetupOpen
                             }
+                            PlayerButton {
+                                visible: player.pending === PlayerModel.Opening
+                                text: qsTr("Cancel")
+                                onClicked: player.cancelOpen()
+                            }
                         }
                         Label {
                             visible: !openError.visible
                             Layout.fillWidth: true
                             text: cartridgeDrop.containsDrag
                                 ? qsTr("Drop to open this game")
-                                : qsTr("You can also drop a .z64, .v64, or .n64 file here.")
+                                : qsTr("You can also drop a .z64, .v64, .n64, or .zip file here.")
                             color: Theme.secondary
                             wrapMode: Text.WordWrap
                         }
@@ -669,6 +757,7 @@ ApplicationWindow {
                 Label {
                     Layout.fillWidth: true
                     text: player.gameName
+                    textFormat: Text.PlainText
                     color: Theme.secondary
                     wrapMode: Text.Wrap
                 }

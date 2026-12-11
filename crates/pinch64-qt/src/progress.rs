@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use pinch64_core::{CARTRIDGE_ROM_MAX_BYTES, CONTROLLER_PAK_BYTES, CartridgeImage};
+use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
 use pinch64_host::{
     Accessory, CartridgeSession, LaunchHardware, WriteStateError, check_output_paths,
     write_owned_state,
@@ -26,19 +26,12 @@ struct SaveFile {
 
 impl Progress {
     pub(crate) fn boot(
+        image: CartridgeImage,
         cartridge: &Path,
         profile: &Path,
         hardware: LaunchHardware,
         use_controller_pak: bool,
     ) -> Result<(CartridgeSession, Self), Problem> {
-        let bytes = read_file(cartridge, CARTRIDGE_ROM_MAX_BYTES).map_err(|error| {
-            eprintln!("read cartridge: {error}");
-            Problem::ReadGame
-        })?;
-        let image = CartridgeImage::from_bytes(bytes).map_err(|error| {
-            eprintln!("recognize cartridge: {error}");
-            Problem::Boot
-        })?;
         let capacity = image.save_capacity();
         let save_path = capacity.map(|_| {
             let stem: String = image
@@ -226,6 +219,20 @@ fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pinch64_host::content::{self, Content};
+    use std::sync::atomic::AtomicBool;
+
+    fn boot(
+        game: &Path,
+        profile: &Path,
+        hardware: LaunchHardware,
+        pak: bool,
+    ) -> Result<(CartridgeSession, Progress), Problem> {
+        let Ok(Content::Ready(image)) = content::open(game, &AtomicBool::new(false)) else {
+            panic!("expected a launchable fixture");
+        };
+        Progress::boot(image, game, profile, hardware, pak)
+    }
 
     struct Scratch(PathBuf);
 
@@ -265,11 +272,11 @@ mod tests {
             expansion_pak: true,
             ..standard
         };
-        let (_, owned) = Progress::boot(&z64, &profile, standard, false).unwrap();
+        let (_, owned) = boot(&z64, &profile, standard, false).unwrap();
         let owned = owned.cartridge.unwrap();
         let save = owned.path.clone();
         assert!(matches!(
-            Progress::boot(&v64, &profile, expanded, false),
+            boot(&v64, &profile, expanded, false),
             Err(Problem::GameInUse)
         ));
         drop(owned);
@@ -277,7 +284,7 @@ mod tests {
         // A malformed existing file must survive an unsuccessful boot.
         fs::write(&save, b"original").unwrap();
         assert!(matches!(
-            Progress::boot(&v64, &profile, expanded, false),
+            boot(&v64, &profile, expanded, false),
             Err(Problem::ReadSave)
         ));
         assert_eq!(fs::read(&save).unwrap(), b"original");
@@ -286,7 +293,7 @@ mod tests {
         // alias, through the same session and save board.
         let expected = vec![0x55; 32 * 1024];
         fs::write(&save, &expected).unwrap();
-        let (session, alias) = Progress::boot(&v64, &profile, expanded, false).unwrap();
+        let (session, alias) = boot(&v64, &profile, expanded, false).unwrap();
         assert_eq!(alias.cartridge.unwrap().path, save);
         assert!(session.hardware().expansion_pak);
         assert_eq!(session.save(), Some(expected.as_slice()));
@@ -296,11 +303,11 @@ mod tests {
         let mut original = fs::read(&z64).unwrap();
         original.resize(32 * 1024, 0);
         fs::write(&z64, &original).unwrap();
-        let (_, owned) = Progress::boot(&z64, &profile, standard, false).unwrap();
+        let (_, owned) = boot(&z64, &profile, standard, false).unwrap();
         let save = owned.cartridge.unwrap().path.clone();
         fs::hard_link(&z64, &save).unwrap();
         assert!(matches!(
-            Progress::boot(&z64, &profile, standard, false),
+            boot(&z64, &profile, standard, false),
             Err(Problem::ReadSave)
         ));
         assert!(fs::read(&z64).unwrap() == original);
@@ -309,7 +316,7 @@ mod tests {
             fs::remove_file(&save).unwrap();
             std::os::unix::fs::symlink(&z64, &save).unwrap();
             assert!(matches!(
-                Progress::boot(&z64, &profile, standard, false),
+                boot(&z64, &profile, standard, false),
                 Err(Problem::ReadSave)
             ));
             assert!(fs::read(&z64).unwrap() == original);
@@ -336,29 +343,29 @@ mod tests {
         fs::write(&path, b"keep this malformed card").unwrap();
         let hardware = LaunchHardware::default();
         assert!(matches!(
-            Progress::boot(&game, &profile, hardware, true),
+            boot(&game, &profile, hardware, true),
             Err(Problem::ReadControllerPak)
         ));
         assert_eq!(fs::read(&path).unwrap(), b"keep this malformed card");
 
         let expected = [0x71; CONTROLLER_PAK_BYTES];
         fs::write(&path, expected).unwrap();
-        let (session, owner) = Progress::boot(&game, &profile, hardware, true).unwrap();
+        let (session, owner) = boot(&game, &profile, hardware, true).unwrap();
         assert!(session.save().is_none());
         assert_eq!(session.controller_pak(), Some(&expected));
         assert!(matches!(
-            Progress::boot(&other_game, &profile, hardware, true),
+            boot(&other_game, &profile, hardware, true),
             Err(Problem::ControllerPakInUse)
         ));
         drop(owner);
-        let (reopened, _) = Progress::boot(&other_game, &profile, hardware, true).unwrap();
+        let (reopened, _) = boot(&other_game, &profile, hardware, true).unwrap();
         assert_eq!(reopened.controller_pak(), Some(&expected));
 
         fs::remove_file(&path).unwrap();
         fs::hard_link(&game, &path).unwrap();
         let game_bytes = fs::read(&game).unwrap();
         assert!(matches!(
-            Progress::boot(&game, &profile, hardware, true),
+            boot(&game, &profile, hardware, true),
             Err(Problem::ReadSave)
         ));
         assert_eq!(fs::read(&game).unwrap(), game_bytes);
@@ -373,14 +380,14 @@ mod tests {
             fs::remove_file(&path).unwrap();
             symlink(&unrelated, &path).unwrap();
             assert!(matches!(
-                Progress::boot(&game, &profile, hardware, true),
+                boot(&game, &profile, hardware, true),
                 Err(Problem::ReadControllerPak)
             ));
             assert_eq!(fs::read(&unrelated).unwrap(), original);
 
             fs::remove_file(&path).unwrap();
             fs::write(&path, expected).unwrap();
-            let (_, mut owner) = Progress::boot(&game, &profile, hardware, true).unwrap();
+            let (_, mut owner) = boot(&game, &profile, hardware, true).unwrap();
             fs::remove_file(&path).unwrap();
             symlink(&unrelated, &path).unwrap();
             let mut pending = expected;

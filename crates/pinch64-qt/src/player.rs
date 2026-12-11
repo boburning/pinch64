@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use pinch64_core::ControllerState;
+use pinch64_core::{CartridgeImage, ControllerState};
+use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::{
     CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, Pacer, Renderer, pace_for,
 };
@@ -41,6 +43,7 @@ enum Pending {
     Returning,
     CapturingState,
     LoadingState,
+    Choosing,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -74,6 +77,11 @@ pub(crate) enum Problem {
     Worker,
     ReadControllerPak,
     ControllerPakInUse,
+    ReadArchive,
+    UnsupportedArchive,
+    ArchiveLimit,
+    ArchiveNoGame,
+    ArchiveChanged,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,17 +139,21 @@ pub(crate) struct View {
 }
 
 pub(crate) enum Action {
-    Open {
-        game: PathBuf,
-        profile: PathBuf,
-        hardware: LaunchHardware,
-        use_controller_pak: bool,
-    },
+    Open(OpenGame),
+    Select(usize),
+    CancelChoice,
     Pause,
     Resume,
     Return,
     CaptureState,
     LoadState,
+}
+
+pub(crate) struct OpenGame {
+    game: PathBuf,
+    profile: PathBuf,
+    hardware: LaunchHardware,
+    use_controller_pak: bool,
 }
 
 type Ports = [Option<ControllerState>; gamepad::PORTS];
@@ -174,6 +186,7 @@ struct Output {
     guest_ticks: u64,
     frame: Option<Frame>,
     frame_changed: bool,
+    archive_labels: Vec<String>,
 }
 
 #[derive(Default)]
@@ -181,6 +194,7 @@ struct Exchange {
     output: Mutex<Output>,
     ports: Mutex<Ports>,
     audio: Arc<AudioBuffer>,
+    cancel_open: AtomicBool,
 }
 
 /// The handle stays on the Qt GUI thread. The emulated machine, renderer and
@@ -227,12 +241,36 @@ impl Player {
     }
 
     pub(crate) fn open(&mut self, game: PathBuf, profile: PathBuf) -> bool {
-        self.request(Action::Open {
+        self.request(Action::Open(OpenGame {
             game,
             profile,
             hardware: self.launch_hardware,
             use_controller_pak: self.use_controller_pak,
-        })
+        }))
+    }
+
+    pub(crate) fn cancel_open(&mut self) -> bool {
+        let output = self.exchange.output.lock().unwrap();
+        match output.pending {
+            Pending::Opening => {
+                self.exchange.cancel_open.store(true, Ordering::Relaxed);
+                true
+            }
+            Pending::Choosing => {
+                drop(output);
+                self.request(Action::CancelChoice)
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn archive_labels(&self, mut receive: impl FnMut(&str)) {
+        let output = self.exchange.output.lock().unwrap();
+        if output.pending == Pending::Choosing {
+            for label in &output.archive_labels {
+                receive(label);
+            }
+        }
     }
 
     pub(crate) fn set_expansion_pak(&mut self, requested: bool) {
@@ -291,32 +329,42 @@ impl Player {
 
     pub(crate) fn request(&mut self, action: Action) -> bool {
         let mut output = self.exchange.output.lock().unwrap();
-        if output.pending != Pending::None {
-            return false;
-        }
-        let pending = match (&action, output.phase) {
-            (Action::Open { .. }, Phase::Home) => Pending::Opening,
-            (Action::Pause, Phase::Playing) => Pending::Pausing,
-            (Action::Resume, Phase::Paused) => Pending::Resuming,
-            (Action::Return, Phase::Playing | Phase::Paused | Phase::Interrupted) => {
-                Pending::Returning
+        let pending = match (&action, output.phase, output.pending) {
+            (Action::Open(_), Phase::Home, Pending::None)
+            | (Action::Select(_), Phase::Home, Pending::Choosing) => {
+                self.exchange.cancel_open.store(false, Ordering::Relaxed);
+                Pending::Opening
             }
-            (Action::CaptureState, Phase::Paused) => Pending::CapturingState,
-            (Action::LoadState, Phase::Paused) if output.has_state => Pending::LoadingState,
-            (Action::LoadState, Phase::Interrupted)
+            (Action::CancelChoice, Phase::Home, Pending::Choosing) => {
+                self.exchange.cancel_open.store(true, Ordering::Relaxed);
+                Pending::Opening
+            }
+            (Action::Pause, Phase::Playing, Pending::None) => Pending::Pausing,
+            (Action::Resume, Phase::Paused, Pending::None) => Pending::Resuming,
+            (
+                Action::Return,
+                Phase::Playing | Phase::Paused | Phase::Interrupted,
+                Pending::None,
+            ) => Pending::Returning,
+            (Action::CaptureState, Phase::Paused, Pending::None) => Pending::CapturingState,
+            (Action::LoadState, Phase::Paused, Pending::None) if output.has_state => {
+                Pending::LoadingState
+            }
+            (Action::LoadState, Phase::Interrupted, Pending::None)
                 if output.state_result == StateResult::RecoverRenderer =>
             {
                 Pending::LoadingState
             }
             _ => return false,
         };
+        let prepare_audio = matches!(&action, Action::Open(_) | Action::Select(_));
         if self.requests.as_ref().unwrap().send(action).is_err() {
             output.problem = Problem::Worker;
             return false;
         }
         output.pending = pending;
         drop(output);
-        if pending == Pending::Opening {
+        if prepare_audio {
             if self.sdl.is_none() {
                 self.sdl = DesktopIo::new()
                     .inspect_err(|error| eprintln!("desktop input/audio: {error}"))
@@ -403,7 +451,7 @@ impl Player {
             )
         };
         if phase == Phase::Home
-            && pending == Pending::None
+            && pending != Pending::Opening
             && let Some(io) = &mut self.sdl
         {
             io.audio = None;
@@ -467,6 +515,7 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
+        self.exchange.cancel_open.store(true, Ordering::Relaxed);
         drop(self.requests.take());
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -632,13 +681,14 @@ struct Active {
 }
 
 impl Active {
-    fn open(
-        game: &Path,
-        profile: &Path,
-        hardware: LaunchHardware,
-        use_controller_pak: bool,
-    ) -> Result<Self, Problem> {
-        let (mut session, progress) = Progress::boot(game, profile, hardware, use_controller_pak)?;
+    fn open(image: CartridgeImage, request: &OpenGame) -> Result<Self, Problem> {
+        let (mut session, progress) = Progress::boot(
+            image,
+            &request.game,
+            &request.profile,
+            request.hardware,
+            request.use_controller_pak,
+        )?;
         let renderer = if session.hardware().expansion_pak {
             Renderer::with_expansion_pak()
         } else {
@@ -769,6 +819,7 @@ impl Active {
 
 fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameReady) {
     let mut active: Option<Active> = None;
+    let mut choice: Option<(OpenGame, ArchiveChoices)> = None;
     let mut deadline = Instant::now();
     loop {
         let phase = exchange.output.lock().unwrap().phase;
@@ -793,15 +844,50 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
             continue;
         };
         match action {
-            Action::Open {
-                game,
-                profile,
-                hardware,
-                use_controller_pak,
-            } => {
-                let result = Active::open(&game, &profile, hardware, use_controller_pak);
+            action @ (Action::Open(_) | Action::Select(_) | Action::CancelChoice) => {
+                let prepared = match action {
+                    Action::Open(request) => {
+                        match content::open(&request.game, &exchange.cancel_open) {
+                            Ok(Content::Ready(image)) => Ok((request, image)),
+                            Ok(Content::Choose(archive)) => {
+                                let mut output = exchange.output.lock().unwrap();
+                                *output = Output::default();
+                                if !exchange.cancel_open.load(Ordering::Relaxed) {
+                                    output.pending = Pending::Choosing;
+                                    output.archive_labels =
+                                        archive.labels().map(str::to_owned).collect();
+                                    choice = Some((request, archive));
+                                }
+                                continue;
+                            }
+                            Err(err) => Err(content_problem(err)),
+                        }
+                    }
+                    Action::Select(row) => {
+                        let (request, archive) =
+                            choice.take().expect("an archive choice is pending");
+                        archive
+                            .select(row, &exchange.cancel_open)
+                            .map(|image| (request, image))
+                            .map_err(content_problem)
+                    }
+                    Action::CancelChoice => {
+                        choice = None;
+                        Err(Problem::None)
+                    }
+                    _ => unreachable!(),
+                };
+                let result = prepared.and_then(|(request, image)| {
+                    if exchange.cancel_open.load(Ordering::Relaxed) {
+                        return Err(Problem::None);
+                    }
+                    Active::open(image, &request)
+                });
                 let mut output = exchange.output.lock().unwrap();
                 *output = Output::default();
+                if exchange.cancel_open.load(Ordering::Relaxed) {
+                    continue;
+                }
                 match result {
                     Ok(session) => {
                         output.expansion_active = session.session.hardware().expansion_pak;
@@ -887,6 +973,22 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
         && !active.sync_save()
     {
         eprintln!("game progress was not written before shutdown");
+    }
+}
+
+fn content_problem(error: content::Error) -> Problem {
+    if !matches!(error, content::Error::Cancelled) {
+        eprintln!("open game: {error}");
+    }
+    match error {
+        content::Error::Read(_) => Problem::ReadGame,
+        content::Error::Image(_) | content::Error::Boot(_) => Problem::Boot,
+        content::Error::Archive(_) => Problem::ReadArchive,
+        content::Error::Unsupported(_) => Problem::UnsupportedArchive,
+        content::Error::Limit(_) => Problem::ArchiveLimit,
+        content::Error::NoGame => Problem::ArchiveNoGame,
+        content::Error::Changed | content::Error::UnknownSelection => Problem::ArchiveChanged,
+        content::Error::Cancelled => Problem::None,
     }
 }
 

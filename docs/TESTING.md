@@ -1418,6 +1418,47 @@ of ordinary required CI; recheck external conditions at adoption and when the
 integration or relevant terms change. No recurring provider matrix or copyrighted
 game-art fixture collection is needed.
 
+## Compressed cartridge qualification
+
+M4-01 qualifies shared preparation. M4-09 qualifies the actual Open picker,
+drop, positional launch, keyboard selection, cancel and recovery through the
+PC player. M5-05 repeats these observations from the distributed package. Use
+redistributable fixtures and compare raw, stored ZIP and deflated ZIP across all
+three dump orders. Verify normalized bytes, SHA-256, effective hardware, and
+existing cartridge and Pak progress. Compare the selected images in ambiguous
+archives, including duplicate names, unrelated files and invalid ROM candidates.
+Eligibility uses the same cartridge layout and supported IPL3 authentication
+as ordinary boot. An eligible image still needs normal gameplay qualification.
+Check original archives and save bytes after corruption, truncation, unsupported
+formats, cancellation and attempted Open during play. Verify retry and an intact
+active session wherever the adapter allows opening a new source during play.
+
+For the ZIP scope, record both declared and actual expanded sizes. The maximum
+cartridge is the 252 MiB physical ROM aperture. Discovery can inspect up to two
+apertures of candidate output, while the selected decode retains a single image
+in memory. The archive envelope adds 8 MiB to two apertures for headers and
+incompressible input. Metadata iteration limits the archive to 4,096 members
+and retains only bounded display labels and candidate digests. The selected
+member is rechecked against the discovery digest. Verify source reads, expansion
+and a cooperative 15-second time budget at the production boundary. The timeout
+and cancellation checks run between I/O and decode chunks and after canonical
+normalization. Record cancellation latency separately from OS stalls and renderer
+or device initialization. Measure new-process launch time and peak resident memory
+for both ordinary and large, poorly compressible cases. Avoid interpreting cache-
+warm runs as cold storage measurements.
+
+Cover exact compressed stream termination, CRC and data descriptor agreement,
+and directory range and entry-count validation. The decoder uses the checked
+ZIP footer bytes throughout parsing. ZIP64 end records, split volumes and
+encrypted entries are outside the supported ZIP envelope.
+
+For the conditional 7-Zip target, also qualify compressed headers, solid and
+non-solid layouts, and preflight limits on aggregate decoder memory and solid
+prefix work before any file is mounted. A dictionary limit applied separately to
+each codec is insufficient evidence. Repeat comparable cold launch and cancellation
+measurements. Android document providers and real libretro frontends qualify delivery
+and progress ownership in their existing M4-05/M4-06 scopes.
+
 ## Product boundary qualification
 
 Apply these checks to the affected path in the existing package. Use authored

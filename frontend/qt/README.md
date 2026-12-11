@@ -34,8 +34,17 @@ cmake --install target/qt --config Release --prefix "$PWD/target/qt-stage"
 Use `$env:QtSdk` in PowerShell. Launch `target/qt-stage/bin/pinch64`
 (`pinch64.exe` on Windows) from any working directory. A local cartridge can be
 selected in the file picker, dropped on Home as a single copy-capable local
-file, or passed as a positional path. All three use the same cartridge and
-save path. Game setup on Home chooses whether to attach an Expansion Pak to
+file, or passed as a positional path. The picker, drop target and positional
+argument accept raw cartridges and standard single-volume ZIPs using Store or
+Deflate. A ZIP with one game opens immediately. Use the chooser for multiple
+games, including entries with the same name. Press Cancel to abandon preparation
+or selection. Game data stays in memory and the original ZIP stays in place.
+Raw and ZIP aliases use the same canonical save. The supported envelope uses a
+classic directory followed immediately by its ZIP end record. ZIP64 directories,
+split and password-protected ZIPs, and other archive formats are outside this
+build's scope.
+
+Game setup on Home chooses whether to attach an Expansion Pak to
 subsequent launches in that window. A fresh window uses 4 MiB by default.
 The pause overlay shows the active memory and whether the cartridge has an
 ordinary save. Exact-title automatic selection remains under
