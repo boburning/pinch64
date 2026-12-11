@@ -234,6 +234,9 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     window->resize(640, 440);
     QTRY_COMPARE(view->width(), 640);
     QCOMPARE(player.guestTicks(), pausedAt);
+    QTest::keyClick(window, Qt::Key_Escape, Qt::ShiftModifier);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Paused);
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Playing);
     QTRY_VERIFY(view->hasActiveFocus());

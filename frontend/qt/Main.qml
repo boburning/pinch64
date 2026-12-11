@@ -374,7 +374,8 @@ ApplicationWindow {
             id: pauseScroll
             Keys.enabled: player.phase === PlayerModel.Paused && !window.busy
             Keys.onEscapePressed: (event) => {
-                if (!event.isAutoRepeat)
+                event.accepted = event.modifiers === Qt.NoModifier
+                if (event.accepted && !event.isAutoRepeat)
                     player.resume()
             }
             Accessible.role: Accessible.Dialog
