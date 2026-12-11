@@ -237,10 +237,11 @@ At `644bc38` on Ubuntu 24.04 x86-64 with llvmpipe (Mesa 25.2.8, Vulkan
 1.4.318), these four fixtures passed in both actual RDRAM modes. Layer
 1.3.275 reported a read-after-write hazard in `scanout_observes_rdp_fill`.
 Khronos layer 1.4.370 with synchronization enabled did not reproduce it.
-The shader-module validation error remained on both layer versions, and
-standalone `spirv-val` reported the same error class in five variants of the
-checked-in bank. Track shader work with [#30](https://github.com/boburning/pinch64/issues/30)
-and synchronization triage with [#9](https://github.com/boburning/pinch64/issues/9).
+Both layer versions reported a shader-module validation error from that
+revision's bank, and standalone `spirv-val` found the same error class in five
+variants. The [shader bank record](../crates/pinch64-rdp/generated/README.md)
+records the repair under [#30](https://github.com/boburning/pinch64/issues/30).
+Track synchronization triage with [#9](https://github.com/boburning/pinch64/issues/9).
 Keep tool versions and exact messages with any follow-up. This run covers the
 software Vulkan device.
 
