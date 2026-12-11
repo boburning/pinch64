@@ -205,6 +205,110 @@ fn copy_mode_texture_rectangle_copies_texels_verbatim() {
     );
 }
 
+/// Nintendo 64 Programming Manual §13.9 documents that texture loads set the
+/// tile bounds. COPY uses texture-image coordinates relative to the tile's
+/// origin (§13.3). The empty transfers leave the loaded texels in place.
+#[test]
+fn empty_texture_loads_set_the_copy_origin_without_changing_tmem() {
+    const WIDTH: u32 = 8;
+    const HEIGHT: u32 = 4;
+    const LINE: u32 = (WIDTH * 16).div_ceil(64);
+    const ORIGIN: u32 = 4; // one texel in 10.2 tile coordinates
+    const SAMPLE: u16 = 1 << 5; // one texel in 10.5 rectangle coordinates
+
+    let mut rdp = renderer();
+    write_texture(&mut rdp, WIDTH, HEIGHT);
+    submit(
+        &mut rdp,
+        &[
+            set_color_image(FORMAT_RGBA, SIZE_16, FB_WIDTH, FB),
+            set_scissor(0, 0, px(16), px(4)),
+            set_other_modes_cycle(CYCLE_COPY),
+            set_texture_image(FORMAT_RGBA, SIZE_16, WIDTH, TEX),
+            set_tile(FORMAT_RGBA, SIZE_16, LINE, 0, 0),
+            load_tile(0, 0, 0, px(WIDTH - 1), px(HEIGHT - 1)),
+            sync_load(),
+        ],
+    );
+    let texels = rdp.tmem().unwrap();
+    let check_copy = |rdp: &mut Rdp, y, expected_x, expected_y| {
+        let rectangle =
+            texture_rectangle(0, (0, px(y), px(3), px(y)), (SAMPLE, SAMPLE, 4 << 10, 0));
+        submit_words(rdp, &[&rectangle, &sync_full()]);
+        let rdram = rdp.rdram().unwrap();
+        for x in 0..4 {
+            assert_eq!(
+                rdram
+                    .read_u16((FB + (y * FB_WIDTH + x) * 2) as usize)
+                    .unwrap(),
+                texel(expected_x + x, expected_y),
+                "output row {y}, pixel {x}",
+            );
+        }
+    };
+    check_copy(&mut rdp, 0, 1, 1);
+
+    for (index, load) in [
+        load_tile(0, ORIGIN, ORIGIN, px(WIDTH - 1), 0), // final row precedes first
+        load_tlut(0, ORIGIN, ORIGIN, px(WIDTH - 1), 0), // final row precedes first
+        [0x3300_0000 | ORIGIN << 12 | ORIGIN, (ORIGIN - 1) << 12], // LOAD_BLOCK, zero S count
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        submit(
+            &mut rdp,
+            &[
+                set_tile_size(0, 0, 0, px(WIDTH - 1), px(HEIGHT - 1)),
+                load,
+                sync_load(),
+            ],
+        );
+        assert_eq!(rdp.tmem().unwrap(), texels, "empty load {load:08x?}");
+        check_copy(&mut rdp, index as u32 + 1, 0, 0);
+    }
+}
+
+#[test]
+fn a_split_load_keeps_the_full_tiles_origin() {
+    const WIDTH: u32 = 12;
+    const FIRST_ROW: u32 = 1;
+    const ROWS: u32 = 172;
+    const LINE: u32 = (WIDTH * 16).div_ceil(64);
+    const SAMPLE_T: u16 = (FIRST_ROW << 5) as u16;
+
+    let source = |x, y| 0x1000_u16 + y as u16 * 32 + x as u16;
+    let bytes: Vec<u8> = (0..=ROWS)
+        .flat_map(|y| (0..WIDTH).flat_map(move |x| source(x, y).to_be_bytes()))
+        .collect();
+    let mut rdp = renderer();
+    rdp.rdram().unwrap().write(TEX as usize, &bytes).unwrap();
+    let rectangle = texture_rectangle(0, (0, 0, px(3), 0), (0, SAMPLE_T, 4 << 10, 0));
+    submit_words(
+        &mut rdp,
+        &[
+            &set_color_image(FORMAT_RGBA, SIZE_16, FB_WIDTH, FB),
+            &set_scissor(0, 0, px(16), px(4)),
+            &set_other_modes_cycle(CYCLE_COPY),
+            &set_texture_image(FORMAT_RGBA, SIZE_16, WIDTH, TEX),
+            &set_tile(FORMAT_RGBA, SIZE_16, LINE, 0, 0),
+            &load_tile(0, 0, px(FIRST_ROW), px(WIDTH - 1), px(ROWS)),
+            &sync_load(),
+            &rectangle,
+            &sync_full(),
+        ],
+    );
+    let rdram = rdp.rdram().unwrap();
+    // The 171st loaded row starts at byte 4080 in TMEM. Its last four
+    // texels wrap into row 0, where sampling at the load's top T reads them.
+    for x in 0..4 {
+        assert_eq!(
+            rdram.read_u16((FB + x * 2) as usize).unwrap(),
+            source(8 + x, FIRST_ROW + 170),
+        );
+    }
+}
+
 /// A 16-bit Load Block of 2048 texels with `dxt` 0 copies 4 KiB of RDRAM into
 /// TMEM unchanged: `t` never advances, so no line has its words swapped
 /// (angrylion-rdp-plus `rdp_load_block`; Commands rev. 5947 for the fields).

@@ -1896,9 +1896,9 @@ mod rendered {
 
     /// A state taken between two submissions restores into another session
     /// with a fresh renderer, which then draws the second submission exactly
-    /// as the uninterrupted session does. The second submission is only a
-    /// COPY-mode texture rectangle: it relies on the first one's color image,
-    /// scissor, other modes, tile and the texel its Load Tile put in TMEM.
+    /// as the uninterrupted session does. The second submission uses two
+    /// COPY-mode texture rectangles. They rely on the first submission's
+    /// color image, scissor, modes, tile coordinates and loaded TMEM.
     /// Command fields follow N64brew "Reality Display Processor/Commands"
     /// rev. 5947, as in `each_submission_reads_what_the_cpu_wrote_since_the_last`.
     #[test]
@@ -1919,15 +1919,25 @@ mod rendered {
             0,
             0x3400_0000, // LOAD_TILE tile 0, (0, 0) to (1, 0)
             0x0000_4000,
+            0x3510_0200, // SET_TILE tile 1, same RGBA16 TMEM as tile 0
+            0x0100_0000,
+            0x3200_0000, // SET_TILE_SIZE tile 1, (0, 0) to (1, 0)
+            0x0100_4000,
+            0x3400_4000, // LOAD_TILE tile 1, (1, 0) to (0, 0): no texels
+            0x0100_0000,
             0x2900_0000, // SYNC_FULL
             0,
         ];
         let second = vec![
-            0x2400_0000 | (LINE * 4 + 4), // TEXTURE_RECTANGLE to (0, LINE + 1)
-            LINE * 4,                     // tile 0 from (0, LINE)
-            0,                            // s = t = 0
-            0x1000_0400,                  // dsdx 4.0 (COPY), dtdy 1.0
-            0x2900_0000,                  // SYNC_FULL
+            0x2400_0000 | (LINE * 4 + 4),   // TEXTURE_RECTANGLE to (0, LINE + 1)
+            LINE * 4,                       // tile 0 from (0, LINE)
+            0,                              // s = t = 0
+            0x1000_0400,                    // dsdx 4.0 (COPY), dtdy 1.0
+            0x2400_0000 | ((LINE + 3) * 4), // TEXTURE_RECTANGLE to (0, LINE + 3)
+            0x0100_0000 | ((LINE + 2) * 4), // tile 1 from (0, LINE + 2)
+            0x0020_0000,                    // s = 1, t = 0
+            0x1000_0400,                    // dsdx 4.0 (COPY), dtdy 1.0
+            0x2900_0000,                    // SYNC_FULL
             0,
         ];
         let submit = |code: &mut Vec<u32>, list: u32, words: usize| {
@@ -1937,7 +1947,7 @@ mod rendered {
         };
         let mut guest = Guest::default().video();
         guest.code.push(0x3c08_a020); // lui t0, uncached TEX
-        guest.code.extend(store(0, 0xf801_f801));
+        guest.code.extend(store(0, 0xf801_07c1)); // red at S=0, green at S=1
         submit(&mut guest.code, RDP_LIST, first.len());
         guest.code.extend([
             0x3c0a_000f, // t2 = 1,000,000: about 2.5 fields of delay
@@ -1955,6 +1965,12 @@ mod rendered {
             session
                 .machine()
                 .observe_bytes(PhysicalAddress(FB + 2 * 640 * LINE), 2)
+                .map(<[u8]>::to_vec)
+        };
+        let moved_origin_pixel = |session: &CartridgeSession| {
+            session
+                .machine()
+                .observe_bytes(PhysicalAddress(FB + 2 * 640 * (LINE + 2)), 2)
                 .map(<[u8]>::to_vec)
         };
         let field = |session: &mut CartridgeSession| {
@@ -1980,6 +1996,9 @@ mod rendered {
             assert!(after < 6, "the second submission ran");
         }
         assert_eq!(pixel(&session), Some(vec![0xf8, 0x01]), "the loaded texel");
+        // Tile 1's empty load moved SL to 1. At image S=1 the ordinary and
+        // restored renderers must both sample its original red TMEM texel.
+        assert_eq!(moved_origin_pixel(&session), Some(vec![0xf8, 0x01]));
         let frame = session.frame().unwrap().pixel(0, LINE);
 
         let mut restored = guest.boot();
@@ -1990,6 +2009,7 @@ mod rendered {
             field(&mut restored);
         }
         assert_eq!(pixel(&restored), Some(vec![0xf8, 0x01]));
+        assert_eq!(moved_origin_pixel(&restored), Some(vec![0xf8, 0x01]));
         assert_eq!(
             restored.machine().state_digest(),
             session.machine().state_digest()
