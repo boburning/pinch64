@@ -29,7 +29,7 @@ results narrow the open work.
 | Evidence | Remaining work |
 | --- | --- |
 | [#544](https://github.com/boburning/pinch64/pull/544) preserves RDP/VI dither positions and the previous-blank flag for successful same-renderer restoration. | The no-op load/tile discrepancy is still recorded. Rebuild failure can still replace the live machine and return success before the next run reports a render halt. |
-| [#545](https://github.com/boburning/pinch64/pull/545) qualifies a guarded RSP draw pair with source-version checks on the tested path. [#561](https://github.com/boburning/pinch64/pull/561) extends this work to guarded texture loads. | Additional overlap depends on first-observer, read-version and old-write isolation checks. |
+| [#545](https://github.com/boburning/pinch64/pull/545) qualifies a guarded RSP draw pair with source-version checks on the tested path. | [#561](https://github.com/boburning/pinch64/pull/561) was an open candidate at the integration baseline and covers a guarded texture-load extension. Additional overlap depends on first-observer, read-version and old-write isolation checks. |
 | [#554](https://github.com/boburning/pinch64/pull/554) fixes signed X binning and regenerates the pinned shader bank. [#30's dependency audit](https://github.com/boburning/pinch64/issues/30#issuecomment-7606126285) found no proven move to another paraLLEl-RDP lineage. | Qualify the actual runtime capabilities and preserve pin, patch and fixture provenance. The bank contains 37 SPIR-V 1.3 modules. There are 24 declarations each for 8-bit and 16-bit storage-buffer access across those modules and zero Int64 capability declarations. [Bank provenance](DEPENDENCIES.md#parallel-rdp-integration) |
 | [#549](https://github.com/boburning/pinch64/pull/549) improved Qt frame wake. [#555](https://github.com/boburning/pinch64/pull/555) verified the public Qt 6.12.1 SDK in scoped workflows. [#559](https://github.com/boburning/pinch64/pull/559) removed the worker's full CPU frame copy. | Readback, Qt image copy and texture upload remain. Use the [frontend evidence](TESTING.md#frontend-integration-qualification) for measured Qt/SDL comparisons, including the WSLg compositor-input latency gap and limits of each result. |
 | [#557](https://github.com/boburning/pinch64/pull/557) adds verification for locked Android Maven artifacts. | Android cartridge Vulkan, lifecycle, sustained performance and packaged deployment remain separate device evidence. |
@@ -47,10 +47,12 @@ the bounded CPU-frame path and introduce new interfaces when a concrete
 consumer needs them.
 
 - **Restore.** Qualify same-backend continuation first. Restore failure needs
-  a visible failure result and preservation of confirmed progress. A staged
-  restore has to prove Vulkan instance isolation before allowing the old
-  renderer and replacement to coexist. A safe halt must prevent output and
-  ordinary save commits from the rejected generation. Treat cheaper same-backend
+  a visible failure result at the SDL F7 caller and preservation of the
+  pre-attempt confirmed session and its owned progress. A safe halt must
+  prevent output and save commits from the rejected generation and allow
+  recovery of confirmed progress, including bytes that were still live.
+  Qualify Vulkan instance isolation wherever old and replacement renderers
+  coexist. Treat cheaper same-backend
   restore, cross-renderer continuation and a persisted schema as different
   contracts. Live switching is deferred. [Rebuild failure #562](https://github.com/boburning/pinch64/issues/562) · [RDP ordering #9](https://github.com/boburning/pinch64/issues/9) · [Persistence #36](https://github.com/boburning/pinch64/issues/36)
 - **Overlap and delivery.** Keep GPU completion separate from guest completion.
@@ -96,10 +98,12 @@ Record unsupported and unavailable reasons through initialization, shader
 creation, representative rendering and presentation. A Vulkan Profile can
 capture a stable reproducible intersection and aid measurement. The shipping
 decision depends on runtime capabilities, device/driver evidence and the
-frontend contract. Qualify per-instance Vulkan dispatch before claiming
-overlapping contexts or shared frontend devices. The scoped loader probe in
-#8 observed a first renderer reaching a second instance's format callback.
-Direct lavapipe can mask that issue. [Dispatch evidence](https://github.com/boburning/pinch64/issues/8#issuecomment-7605487404) Khronos CTS qualifies API behavior at a submitted scope.
+frontend contract. The current reset/restore and interim libretro cold-boot
+paths create a replacement before retiring the old renderer. Exercise those
+paths as well as any proposed staging or shared-device path under per-instance
+dispatch qualification. The scoped loader probe in #8 observed a first
+renderer's scanout reaching a second instance's format callback. Direct
+lavapipe can mask that issue. [Dispatch evidence](https://github.com/boburning/pinch64/issues/8#issuecomment-7605487404) Khronos CTS qualifies API behavior at a submitted scope.
 RDP/VI fixtures qualify emulation. [Vulkan Profiles](https://github.com/KhronosGroup/Vulkan-Profiles) · [Vulkan CTS 1.4.7.2](https://github.com/KhronosGroup/VK-GL-CTS/releases/tag/vulkan-cts-1.4.7.2)
 
 The current standalone Granite path ranks enumerated devices by API and
