@@ -314,6 +314,37 @@ fn incomplete_directory_cannot_hide_a_second_game() {
 }
 
 #[test]
+fn zip_footer_signatures_in_stored_cartridge_bytes_are_data() {
+    let scratch = Scratch::new();
+    let mut bytes = game();
+    bytes.extend_from_slice(b"PK\x06\x07");
+    bytes.extend_from_slice(&[0; 16]);
+    bytes.extend_from_slice(b"PK\x05\x06");
+    bytes.extend_from_slice(&[0; 20]);
+
+    let packed = archive(CompressionMethod::Stored, &[("cart.z64", &bytes)]);
+    let path = scratch.file("stored.zip", &packed);
+    assert_eq!(ready(&path).bytes(), bytes);
+}
+
+#[test]
+fn a_real_zip64_directory_is_still_unsupported() {
+    let scratch = Scratch::new();
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    writer.set_raw_zip64_extensible_data_sector(Box::new([]));
+    writer
+        .start_file("cart.z64", SimpleFileOptions::default())
+        .unwrap();
+    writer.write_all(&game()).unwrap();
+    let packed = writer.finish().unwrap().into_inner();
+    let path = scratch.file("zip64.zip", &packed);
+    assert!(matches!(
+        open(&path, &AtomicBool::new(false)),
+        Err(Error::Unsupported("ZIP64 directories are unsupported"))
+    ));
+}
+
+#[test]
 fn unrelated_member_cannot_overlap_a_cartridge() {
     let scratch = Scratch::new();
     let mut zip = archive(
