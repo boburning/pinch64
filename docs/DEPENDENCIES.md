@@ -1309,9 +1309,12 @@ that own them. Keep these inputs in the inventory and review their applicable
 upstream advisories. For wrapper updates verify the distribution SHA-256 and
 regenerated scripts/JAR against the official Gradle release. If the hosted app
 cannot regenerate them, run the supported wrapper task in an owned checkout and
-verify the published wrapper JAR hash before executing the new wrapper. Android
-has no Gradle lockfile today. Inspect its resolved graph when Android inputs
-change, using Gradle's dependency reports and `dependencyInsight` where needed.
+verify the published wrapper JAR hash before executing the new wrapper. Review
+the Android build-plugin and app lockfiles with each relevant update. If Renovate
+cannot refresh both locks with the required Android inputs, regenerate them with
+the configured SDK and NDK. Inspect the resolved classpaths with Gradle's
+dependency reports and `dependencyInsight`, and exercise the locked builds and
+tests. See [updating Gradle dependencies](../android/README.md#updating-gradle-dependencies).
 
 ### Research, improve, and deliver
 
