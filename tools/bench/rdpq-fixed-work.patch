@@ -1,0 +1,137 @@
+--- a/examples/rdpqdemo/rdpqdemo.c
++++ b/examples/rdpqdemo/rdpqdemo.c
+@@ -1,6 +1,11 @@
++/*
++ * Based on libdragon's Unlicense RDPQ Demo at 98154dafd5ac50e74ee09a5de1035d24a53f54f0.
++ * The bounded-work, IS-Viewer and framebuffer-check glue is original to Pinch64 #40.
++ */
+ #include "libdragon.h"
+ #include <malloc.h>
+ #include <math.h>
++#include <stdio.h>
+ 
+ static sprite_t *brew_sprite;
+ static sprite_t *tiles_sprite;
+@@ -41,7 +46,7 @@
+ static int32_t cur_tick = 0;
+ static uint32_t num_objs = 1;
+ 
+-void update(int ovfl)
++static void update(void)
+ {
+     for (uint32_t i = 0; i < NUM_OBJECTS; i++)
+     {
+@@ -62,7 +67,25 @@
+     cur_tick++;
+ }
+ 
+-void render(int cur_frame)
++enum {
++    WARMUP_FRAMES = 16,
++    MEASURED_FRAMES = 240,
++    STAMP_X = 288,
++    STAMP_Y = 224,
++    STAMP_SIZE = 8,
++    SAMPLE_X = STAMP_X + STAMP_SIZE / 2,
++    SAMPLE_Y = STAMP_Y + STAMP_SIZE / 2,
++};
++
++static volatile bool final_frame_ready;
++
++static void show_final_frame(void *frame)
++{
++    display_show(frame);
++    final_frame_ready = true;
++}
++
++static surface_t *render(const color_t *stamp)
+ {
+     // Attach and clear the screen
+     surface_t *disp = display_get();
+@@ -93,19 +116,46 @@
+         });
+     }
+ 
+-    rdpq_detach_show();
++    if (stamp) {
++        rdpq_set_mode_fill(*stamp);
++        rdpq_fill_rectangle(STAMP_X, STAMP_Y, STAMP_X + STAMP_SIZE, STAMP_Y + STAMP_SIZE);
++        // Reuse the frame's usual SyncFull and display callback. Signal completion
++        // after that interrupt so the CPU reads the rendered, device-visible pixel.
++        final_frame_ready = false;
++        rdpq_detach_cb(show_final_frame, disp);
++        rspq_flush();
++        while (!final_frame_ready) {}
++    } else {
++        rdpq_detach_show();
++    }
++    return disp;
++}
++
++static bool run_phase(int frames, color_t stamp, uint16_t expected,
++                      const char *phase, const char *marker)
++{
++    for (int frame = 1; frame < frames; ++frame)
++        render(NULL);
++    const surface_t *last = render(&stamp);
++    const uint8_t *row = (const uint8_t *)last->buffer + SAMPLE_Y * last->stride;
++    const volatile uint16_t *pixels = UncachedAddr(row);
++    const uint16_t observed = pixels[SAMPLE_X];
++    if (observed != expected) {
++        fprintf(stderr, "P64 RDPQ FAIL phase=%s sample=%04x\n", phase, (unsigned)observed);
++        return false;
++    }
++    fputs(marker, stderr);
++    return true;
+ }
+ 
+ int main()
+ {
+-    debug_init_emulog();
+-    debug_init_usblog();
++    if (!debug_init_emulog())
++        return EXIT_FAILURE;
++    fputs("P64 RDPQ BOOT\n", stderr);
+ 
+     display_init(RESOLUTION_320x240, DEPTH_16_BPP, 3, GAMMA_NONE, FILTERS_RESAMPLE);
+ 
+-    joypad_init();
+-    timer_init();
+-
+     uint32_t display_width = display_get_width();
+     uint32_t display_height = display_get_height();
+     
+@@ -173,25 +223,13 @@
+     if (tlut) rdpq_mode_pop();
+     tiles_block = rspq_block_end();
+ 
+-    update(0);
+-    new_timer(TIMER_TICKS(1000000 / 60), TF_CONTINUOUS, update);
+-
+-    int cur_frame = 0;
+-    while (1)
+-    {
+-        render(cur_frame);
++    // Keep the same seeded sprite in the same pose for every logical draw.
++    update();
++    if (run_phase(WARMUP_FRAMES, RGBA32(0, 255, 0, 255), 0x07c1, "warmup",
++                  "P64 RDPQ READY warmup=16 sample=07c1\n"))
++        run_phase(MEASURED_FRAMES, RGBA32(255, 0, 0, 255), 0xf801, "measured",
++                  "P64 RDPQ DONE frames=240 sample=f801\n");
+ 
+-        joypad_poll();
+-        joypad_buttons_t ckeys = joypad_get_buttons_pressed(JOYPAD_PORT_1);
+-
+-        if (ckeys.c_up && num_objs < NUM_OBJECTS) {
+-            ++num_objs;
+-        }
+-
+-        if (ckeys.c_down && num_objs > 1) {
+-            --num_objs;
+-        }
+-
+-        cur_frame++;
+-    }
++    // Leave the last displayed frame available until the host stops this session.
++    for (;;) {}
+ }

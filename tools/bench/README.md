@@ -119,6 +119,72 @@ and raw retail output out of shared evidence, as the
 and [compatibility evidence](../../docs/TESTING.md#compatibility-evidence-levels)
 describe; publish only cleared aggregates such as fields/s.
 
+## Fixed-work RDPQ comparison
+
+Use the [fixed-work patch](rdpq-fixed-work.patch) to compare applications
+on a common rendered workload. It keeps libdragon's seeded tile atlas and
+sprite in one pose at 320×240 RGBA16. The guest completes 16 warmup draws
+and 240 measured draws. At the end of each phase it reads a known pixel from
+uncached guest RDRAM after the DP SyncFull interrupt. The expected RGBA5551
+values are `07c1` for green and `f801` for red. These literal checks catch a
+failure to render or to make the completed stamp visible to the guest.
+
+Use a fresh libdragon checkout and an installed SDK built from
+[`98154dafd5ac50e74ee09a5de1035d24a53f54f0`](https://github.com/n64brew/libdragon/tree/98154dafd5ac50e74ee09a5de1035d24a53f54f0).
+From the libdragon checkout, with `pinch64` set to the absolute path of this
+repository and `N64_INST` set to the SDK, run the existing example build.
+[Pinned SDK build script](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/tools/build-toolchain.sh)
+
+```sh
+(
+  set -eu
+  test "$(git rev-parse HEAD)" = 98154dafd5ac50e74ee09a5de1035d24a53f54f0
+  git apply --whitespace=error-all "$pinch64/tools/bench/rdpq-fixed-work.patch"
+  make -C examples/rdpqdemo N64_INST="$N64_INST"
+  sha256sum examples/rdpqdemo/rdpqdemo.z64
+)
+```
+
+The measured ROM built with the pinned SDK and GCC 16.2.0 had SHA-256
+`39f03e4236c5f1642205b3606989ad45d649c201239082b2cea4f14ecbefab20`.
+The original RDPQ Demo retains its upstream authorship and terms. The
+Pinch64 comparison additions are GPL-3.0-or-later. The checkout supplies
+the upstream example and its assets. [Example source](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/examples/rdpqdemo/rdpqdemo.c) ·
+[Upstream license](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/LICENSE.md)
+
+Build `pinch64` with the `rdp` feature and run it with a bounded request
+budget and the exact DONE marker. Supply the same generated image and
+8 MiB guest memory to each comparison participant.
+
+```sh
+pinch64 cartridge run examples/rdpqdemo/rdpqdemo.z64 \
+  --render --expansion-pak --fields 400 --is-viewer --format json \
+  --until-output 'P64 RDPQ DONE frames=240 sample=f801'
+```
+
+Require a completed run with no halt, zero `is_viewer.dropped`, and the
+following exact ordered lines starting with `P64 RDPQ ` in `is_viewer.output`.
+The retained upstream RDPQ debug instrumentation is part of the measured work
+and can emit its own lines between the markers.
+
+```text
+P64 RDPQ BOOT
+P64 RDPQ READY warmup=16 sample=07c1
+P64 RDPQ DONE frames=240 sample=f801
+```
+
+For a negative control, change only the warmup call's expected pixel to
+`0x07c0`. The ROM should emit `P64 RDPQ FAIL phase=warmup sample=07c1` before
+READY. A FAIL or missing DONE leaves the timing sample unqualified.
+
+Use a common monotonic clock and live marker capture to time READY to DONE.
+Record each application's effective renderer, memory and pacing settings.
+The headless command above returns the marker stream in its final report.
+Its whole-process timing includes boot and report assembly. The guest draw
+count describes the fixed work. Host presentation and endpoint latency
+require their own observations. [Qualified paced comparison](https://github.com/boburning/pinch64/issues/40#issuecomment-7636699719) ·
+[Headless renderer attribution](https://github.com/boburning/pinch64/issues/40#issuecomment-7637372559)
+
 ## Profile-guided builds on Windows
 
 Use Rust host profile-guided optimization (PGO) to compare Windows x64 MSVC
