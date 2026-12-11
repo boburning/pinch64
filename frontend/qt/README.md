@@ -115,7 +115,11 @@ sharing would need qualified shared device and queue ownership, producer and
 consumer synchronization, and a tested per-surface lifecycle.
 
 Use `Esc` to pause or resume and `F11` to toggle fullscreen. The pause overlay
-offers Resume, Fullscreen and End session above the keyboard reference. Qt
+offers Resume, Fullscreen and End session above the keyboard reference. The
+gamepad on controller port 1 can use Back to pause or resume, the D-pad to
+move between actions, and the bottom face button to activate the focused
+action. A menu button held when play resumes must be released before it
+can affect gameplay. Qt
 clears held gameplay input on loss of focus and waits for window activation
 before restoring gameplay focus after the chooser. The
 [SDL diagnostic](../../crates/pinch64-desktop/README.md#agent-control) owns its

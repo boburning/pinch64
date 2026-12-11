@@ -12,6 +12,7 @@
 #include <QSGImageNode>
 #include <algorithm>
 #include <array>
+#include <vector>
 
 namespace {
 enum Problem : std::uint32_t {
@@ -113,15 +114,16 @@ void PlayerModel::endSession()
     request(m_player && pinch_player_return(m_player.get()));
 }
 
-void PlayerModel::keys(std::uint32_t keys, bool active)
+void PlayerModel::keys(std::uint32_t keys, bool active, bool windowFocused)
 {
     if (m_player)
-        pinch_player_keys(m_player.get(), keys, active && phase() == Playing && pending() == None);
+        pinch_player_keys(m_player.get(), keys, active && phase() == Playing && pending() == None, windowFocused);
 }
 
 void PlayerModel::request(bool accepted)
 {
     if (accepted) {
+        ++m_requestGeneration;
         m_poll.start();
         poll(true);
     }
@@ -130,10 +132,19 @@ void PlayerModel::request(bool accepted)
 void PlayerModel::poll(bool serviceIo)
 {
     const auto old = m_view;
-    pinch_player_poll(m_player.get(), serviceIo, this, [](void *context, const PinchView *view) {
-        auto *self = static_cast<PlayerModel *>(context);
+    struct PollResult {
+        PlayerModel *player;
+        std::vector<std::uint32_t> menuCommands;
+    } result{this, {}};
+    pinch_player_poll(m_player.get(), serviceIo, &result, [](void *context, const PinchView *view) {
+        auto &result = *static_cast<PollResult *>(context);
+        auto *self = result.player;
         self->m_view = *view;
         self->m_view.rgba = nullptr;
+        self->m_view.menuCommands = nullptr;
+        self->m_view.menuCommandCount = 0;
+        if (view->menuCommandCount)
+            result.menuCommands.assign(view->menuCommands, view->menuCommands + view->menuCommandCount);
         if (!view->frameChanged)
             return;
         if (!view->rgba) {
@@ -163,10 +174,21 @@ void PlayerModel::poll(bool serviceIo)
     if (m_view.pending != old.pending)
         emit pendingChanged();
     if (m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
-        || m_view.saveBlocked != old.saveBlocked)
+        || m_view.saveBlocked != old.saveBlocked
+        || m_view.controllerPauseAvailable != old.controllerPauseAvailable)
         emit statusChanged();
     if (m_view.fields != old.fields || m_view.guestTicks != old.guestTicks)
         emit progressChanged();
+    const auto commandPhase = phase();
+    const auto commandPending = pending();
+    const auto commandGeneration = m_requestGeneration;
+    for (auto command : result.menuCommands) {
+        emit controllerCommand(static_cast<MenuCommand>(command));
+        // A fast failed request can leave the phase and pending state unchanged.
+        if (m_requestGeneration != commandGeneration || phase() != commandPhase
+            || pending() != commandPending)
+            break;
+    }
 }
 
 QUrl PlayerModel::asset(const QString &relative) const
@@ -314,12 +336,13 @@ bool GameView::windowFocused() const
 
 void GameView::sendKeys()
 {
-    const bool active = m_player && windowFocused() && hasActiveFocus()
+    const bool focused = windowFocused();
+    const bool active = m_player && focused && hasActiveFocus()
         && m_player->phase() == PlayerModel::Playing && m_player->pending() == PlayerModel::None;
     if (!active)
         m_keys = 0;
     if (m_player)
-        m_player->keys(m_keys, active);
+        m_player->keys(m_keys, active, focused);
 }
 
 void GameView::handleKey(QKeyEvent *event, bool pressed)

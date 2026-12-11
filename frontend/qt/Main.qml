@@ -104,6 +104,31 @@ ApplicationWindow {
         function onStatusChanged() {
             Qt.callLater(window.completeClose)
         }
+        function onControllerCommand(command) {
+            if (!gameView.windowFocused || window.busy)
+                return
+            if (command === PlayerModel.TogglePause) {
+                if (player.phase === PlayerModel.Playing)
+                    player.pause()
+                else if (player.phase === PlayerModel.Paused)
+                    player.resume()
+                return
+            }
+            if (!window.paused || !pauseDialog.opened)
+                return
+            const actions = [resumeButton, fullscreenAction, returnButton]
+                .filter(button => button.visible && button.enabled)
+            const index = actions.indexOf(window.activeFocusItem)
+            if (command === PlayerModel.ActivateControl) {
+                if (index >= 0)
+                    actions[index].click()
+            } else if (actions.length > 0) {
+                const next = command === PlayerModel.NextControl ? index + 1
+                    : index < 0 ? actions.length - 1 : index - 1
+                actions[(next + actions.length) % actions.length].forceActiveFocus(Qt.TabFocusReason)
+            }
+        }
+
     }
 
     FileDialog {
@@ -343,7 +368,9 @@ ApplicationWindow {
         rightPadding: window.inset
         text: player.saveBlocked ? qsTr("Game progress couldn’t be written. Pinch64 will retry.")
             : player.audioUnavailable ? qsTr("Audio output is unavailable.")
-            : qsTr("Esc to pause · F11 for fullscreen")
+            : player.controllerPauseAvailable
+                ? qsTr("Esc or controller Back to pause · F11 for fullscreen")
+                : qsTr("Esc to pause · F11 for fullscreen")
         color: player.saveBlocked ? Theme.error : Theme.secondary
         wrapMode: Text.WordWrap
         background: Rectangle { color: Theme.header }
@@ -446,6 +473,15 @@ ApplicationWindow {
                             : player.saveBlocked ? qsTr("Retry save and end session") : qsTr("End session")
                         onClicked: player.endSession()
                     }
+                }
+                Label {
+                    visible: player.controllerPauseAvailable
+                    Layout.fillWidth: true
+                    text: resumeButton.visible
+                        ? qsTr("D-pad to move · Bottom face button to select · Back to resume")
+                        : qsTr("D-pad to move · Bottom face button to select")
+                    color: Theme.secondary
+                    wrapMode: Text.WordWrap
                 }
                 Rectangle {
                     visible: resumeButton.visible

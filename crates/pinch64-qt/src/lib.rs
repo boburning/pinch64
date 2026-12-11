@@ -93,8 +93,13 @@ extern "C" fn pinch_player_return(player: &mut Player) -> bool {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn pinch_player_keys(player: &mut Player, keys: u32, active: bool) {
-    player.set_keys(keys, active);
+extern "C" fn pinch_player_keys(
+    player: &mut Player,
+    keys: u32,
+    active: bool,
+    window_focused: bool,
+) {
+    player.set_keys(keys, active, window_focused);
 }
 
 #[unsafe(no_mangle)]
