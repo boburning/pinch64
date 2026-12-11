@@ -426,3 +426,139 @@ fn guarded_block_host_copy_matches_vulkan_and_preserves_other_tmem() {
         assert_eq!(rdp.host_block_probe_stats().unwrap().1, 2 * copied);
     }
 }
+
+#[test]
+fn guarded_host_tile_copies_overlapping_source_rows_into_packed_tmem() {
+    use pinch64_rdp::RDRAM_BASE_BYTES;
+
+    const SOURCE: u32 = TEX + 0x1000;
+    const OUTSIDE: u8 = 0x9c;
+    const PIXELS: [u8; 40] = [
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, // qword A
+        0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, // qword B
+        0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, // qword C
+        0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, // qword D
+        0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, // extra for the unaligned case
+    ];
+    // The image pitch is four 16-bit texels and the load requests eight per
+    // row. The six sequential TMEM qwords are A, B, swapped B, swapped C, C, D.
+    const PACKED: [u8; 48] = [
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,
+        0x27, 0x24, 0x25, 0x26, 0x27, 0x20, 0x21, 0x22, 0x23, 0x34, 0x35, 0x36, 0x37, 0x30, 0x31,
+        0x32, 0x33, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x40, 0x41, 0x42, 0x43, 0x44,
+        0x45, 0x46, 0x47,
+    ];
+    const SHIFTED: [u8; 48] = [
+        0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x30,
+        0x31, 0x26, 0x27, 0x30, 0x31, 0x22, 0x23, 0x24, 0x25, 0x36, 0x37, 0x40, 0x41, 0x32, 0x33,
+        0x34, 0x35, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46,
+        0x47, 0x50, 0x51,
+    ];
+
+    for enabled in [false, true] {
+        let mut rdp = Rdp::new_for_host_tile_probe(RDRAM_BASE_BYTES, enabled).unwrap();
+        eprintln!("paraLLEl-RDP device: {}", rdp.device());
+        let (capable, copied) = rdp.host_tile_probe_stats().unwrap();
+        if enabled && std::env::var_os("PINCH64_RDP_HOST_TILE_TEST_REQUIRE_CAPABLE").is_some() {
+            assert!(
+                capable,
+                "expected to exercise a host Tile copy on this device"
+            );
+        }
+        if std::env::var_os("PINCH64_RDP_HOST_TILE_TEST_REQUIRE_MIRROR").is_some() {
+            assert!(
+                !rdp.device().rdram_imported,
+                "expected actual mirrored RDRAM"
+            );
+            assert!(!capable);
+        }
+        assert!(!capable || (enabled && rdp.device().rdram_imported));
+        assert_eq!(copied, 0);
+        let (block_capable, block_copied) = rdp.host_block_probe_stats().unwrap();
+        assert_eq!(block_copied, 0);
+
+        let mut expected = vec![OUTSIDE; TMEM_BYTES];
+        {
+            let mut rdram = rdp.rdram().unwrap();
+            rdram.write(TEX as usize, &expected).unwrap();
+            rdram.write(SOURCE as usize, &PIXELS).unwrap();
+        }
+        // This load normalizes to a one-row Tile. It fills the sentinel and
+        // supplies a successful, tracked Vulkan fence before the intended copy.
+        submit(
+            &mut rdp,
+            &[
+                set_texture_image(FORMAT_RGBA, SIZE_16, 1, TEX),
+                set_tile(FORMAT_RGBA, SIZE_16, 0, 0, 0),
+                [0x3300_0000, 0x007f_f000],
+                sync_load(),
+            ],
+        );
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_tile_probe_stats().unwrap().1, 0);
+
+        let load_rows = |rdp: &mut Rdp, source, line, offset: usize| {
+            submit(
+                rdp,
+                &[
+                    set_texture_image(FORMAT_RGBA, SIZE_16, 4, source),
+                    set_tile(FORMAT_RGBA, SIZE_16, line, (offset / 8) as u32, 0),
+                    load_tile(0, 0, 0, px(7), px(2)),
+                    sync_load(),
+                ],
+            );
+            rdp.flush_commands().unwrap();
+        };
+
+        load_rows(&mut rdp, SOURCE, 2, 32);
+        expected[32..80].copy_from_slice(&PACKED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        let copied = u64::from(capable);
+        assert_eq!(rdp.host_tile_probe_stats().unwrap().1, copied);
+
+        load_rows(&mut rdp, SOURCE + 2, 2, 96);
+        expected[96..144].copy_from_slice(&SHIFTED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_tile_probe_stats().unwrap().1, copied);
+
+        // Wider destination pitch leaves the two full interior guard qwords
+        // untouched and must retain the GPU path.
+        load_rows(&mut rdp, SOURCE, 3, 160);
+        expected[160..176].copy_from_slice(&PACKED[..16]);
+        expected[184..200].copy_from_slice(&PACKED[16..32]);
+        expected[208..224].copy_from_slice(&PACKED[32..]);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_tile_probe_stats().unwrap().1, copied);
+
+        rdp.scanout().unwrap();
+        load_rows(&mut rdp, SOURCE, 2, 240);
+        expected[240..288].copy_from_slice(&PACKED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_tile_probe_stats().unwrap().1, copied);
+
+        load_rows(&mut rdp, SOURCE, 2, 304);
+        expected[304..352].copy_from_slice(&PACKED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_tile_probe_stats().unwrap().1, 2 * copied);
+
+        // The existing counted Block stays selected in both Tile arms, even
+        // after a successful host-only Tile completion in the same epoch.
+        submit(
+            &mut rdp,
+            &[
+                set_texture_image(FORMAT_RGBA, SIZE_16, 4, SOURCE),
+                set_tile(FORMAT_RGBA, SIZE_16, 0, 48, 0),
+                [0x3300_0000, 0x0000_7800],
+                sync_load(),
+            ],
+        );
+        expected[384..392].copy_from_slice(&PACKED[..8]);
+        expected[392..400].copy_from_slice(&PACKED[16..24]);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(
+            rdp.host_block_probe_stats().unwrap().1,
+            u64::from(block_capable)
+        );
+        assert_eq!(rdp.host_tile_probe_stats().unwrap().1, 2 * copied);
+    }
+}
