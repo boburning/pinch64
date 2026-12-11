@@ -8,8 +8,9 @@ standalone player. See the [product design and brand handoff](../../docs/FRONTEN
 Use the repository's Rust toolchain, CMake 3.24 or newer, a C++17 compiler and
 Qt 6.12.1 or a later qualified patch in the Qt 6.12 series. Use the open-source
 SDK for your native compiler (`gcc_64` on Linux, `msvc2022_64` for x64 Windows
-in a Visual Studio Developer shell). The official Linux x64 SDK requires
-glibc 2.39. Include the SDK's ICU archive when installing Qt manually on Linux.
+in a Visual Studio Developer shell). Linux x64 building and staging were
+exercised on Ubuntu 24.04 (glibc 2.39). Include the SDK's ICU archive when
+installing Qt manually on Linux.
 Use the Qt runtime dependencies for your platform plugin, such as the XCB
 libraries for an X11 session. The emulator needs a working Vulkan loader and
 device regardless of the Qt scene-graph backend.
