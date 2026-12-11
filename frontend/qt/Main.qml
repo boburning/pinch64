@@ -285,12 +285,10 @@ ApplicationWindow {
                             lineHeight: 1.18
                             wrapMode: Text.WordWrap
                         }
-                        GridLayout {
+                        Flow {
                             Layout.fillWidth: true
                             Layout.topMargin: Theme.space
-                            columns: width >= openButton.implicitWidth + gameSetupButton.implicitWidth + columnSpacing ? 2 : 1
-                            columnSpacing: Theme.space
-                            rowSpacing: Theme.space
+                            spacing: Theme.space
                             PlayerButton {
                                 id: openButton
                                 objectName: "openGameButton"
