@@ -116,11 +116,15 @@ fn command_doublewords(opcode: u32) -> usize {
 /// Whether a command reads or writes RDRAM (Commands rev. 5947): the triangles,
 /// the texture and fill rectangles, and the TLUT, block and tile loads.
 fn accesses_rdram(opcode: u32) -> bool {
-    draws(opcode) || matches!(opcode, 0x30 | 0x33 | 0x34)
+    draws(opcode) || loads_texture(opcode)
 }
 
 fn draws(opcode: u32) -> bool {
     matches!(opcode, 0x08..=0x0f | 0x24 | 0x25 | 0x36)
+}
+
+fn loads_texture(opcode: u32) -> bool {
+    matches!(opcode, 0x30 | 0x33 | 0x34)
 }
 
 #[cfg(feature = "rdp-output-window")]
@@ -369,19 +373,29 @@ pub struct RdpCapture {
 impl RdpCapture {
     /// The capture contains at least one draw and only drawing, state or pipe commands.
     pub fn draws_only(&self) -> bool {
-        let mut found_draw = false;
+        self.has_effects_only(draws)
+    }
+
+    /// The capture contains a texture load and only load, state or pipe commands.
+    /// It produces no RDRAM writes and contains no SyncFull.
+    pub fn loads_only(&self) -> bool {
+        self.has_effects_only(loads_texture)
+    }
+
+    fn has_effects_only(&self, is_effect: impl Fn(u32) -> bool) -> bool {
+        let mut found_effect = false;
         for command in &self.commands {
             let Some(&high) = command.first() else {
                 return false;
             };
             let opcode = high >> 24 & 63;
-            if draws(opcode) {
-                found_draw = true;
+            if is_effect(opcode) {
+                found_effect = true;
             } else if !state_only(opcode) {
                 return false;
             }
         }
-        !self.incomplete && found_draw
+        !self.incomplete && found_effect
     }
 }
 

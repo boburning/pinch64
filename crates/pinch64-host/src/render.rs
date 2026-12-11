@@ -328,7 +328,7 @@ impl Renderer {
         Ok(())
     }
 
-    /// Publish the pending submission and a second draw if it can share the
+    /// Publish the pending submission and a following draw if it can share the
     /// same readback while preserving the machine's memory dependencies.
     pub(crate) fn complete(
         &mut self,
@@ -336,19 +336,21 @@ impl Renderer {
         draw_budget: Option<u64>,
     ) -> Result<RdpDrawProgress, RenderError> {
         let capture = Self::take_capture(machine)?;
+        let load_only = draw_budget.is_some() && capture.loads_only();
         let budget = draw_budget.filter(|&budget| {
-            budget > 1 && capture.draws_only() && machine.can_extend_pending_draw()
+            budget > 1 && (load_only || capture.draws_only()) && machine.can_extend_pending_draw()
         });
         self.sync(machine)?;
         let mut targets = self.enqueue_capture(&capture)?;
         let mut progress = RdpDrawProgress::default();
-        if let Some(budget) = budget.filter(|_| !targets.is_empty()) {
-            // Close this pass even if a second draw uses the same color or
-            // depth image. Both passes then complete behind the same host wait.
+        if let Some(budget) = budget.filter(|_| load_only || !targets.is_empty()) {
+            // Keep the pass boundary. The first pass reads the synchronized
+            // mirror even if guest DMA changes those bytes in the window.
+            // Both passes complete behind the same host wait.
             self.rdp.flush_commands().map_err(RenderError::Renderer)?;
             let rdram = self.rdram.len();
             progress = machine.advance_pending_draw(budget, &targets, |registers, dirty| {
-                draw_avoids_dirty_pages(registers, dirty, rdram)
+                draw_avoids_dirty_pages(registers, dirty, rdram, load_only)
             });
             if progress.joined {
                 let next = Self::take_capture(machine)?;
@@ -526,6 +528,7 @@ fn draw_avoids_dirty_pages(
     registers: RdpDrawRegisters,
     dirty: &Range<usize>,
     rdram: usize,
+    after_load: bool,
 ) -> bool {
     let (Some([format, color]), Some([_, depth]), Some([_, scissor])) = (
         registers.color_image,
@@ -542,6 +545,15 @@ fn draw_avoids_dirty_pages(
     let pixels = ((format & 1023) as usize + 1) * (((scissor & 0xfff) >> 2) as usize + 1);
     let color = (color & 0xff_ffff) as usize;
     let depth = (depth & 0xff_ffff) as usize;
+    // The window requires identity-mapped RDRAM. At native scale the pinned
+    // shader masks depth indices for data and hidden reads, and mirrored page
+    // indices wrap too. For load-to-draw, check the full plane at that physical
+    // address. The usual bounds below still reject a plane that itself wraps.
+    let depth = if after_load {
+        depth & (rdram - 1)
+    } else {
+        depth
+    };
     let disjoint = |a: &Range<usize>, b: &Range<usize>| a.end <= b.start || b.end <= a.start;
     let color_plane = color..color + pixels * color_bpp;
     let depth_plane = depth..depth + pixels * 2;
