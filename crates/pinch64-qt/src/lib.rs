@@ -78,6 +78,33 @@ unsafe extern "C" fn pinch_player_open(player: &mut Player, path: Text, profile:
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn pinch_player_select_game(player: &mut Player, row: usize) -> bool {
+    player.request(Action::Select(row))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_cancel_open(player: &mut Player) -> bool {
+    player.cancel_open()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_archive_labels(
+    player: &Player,
+    context: *mut c_void,
+    receive: extern "C" fn(*mut c_void, Text),
+) {
+    player.archive_labels(|label| {
+        receive(
+            context,
+            Text {
+                data: label.as_ptr(),
+                size: label.len(),
+            },
+        );
+    });
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn pinch_player_expansion_pak(player: &mut Player, requested: bool) {
     player.set_expansion_pak(requested);
 }

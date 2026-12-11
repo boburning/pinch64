@@ -91,6 +91,17 @@ This section adds ownership, purpose, and provenance. The inventory began with
 the M0-04 graph (#56) and includes later adoptions. Dated graph observations
 apply to their recorded inputs.
 
+### Standalone ZIP loading
+
+`pinch64-host` uses the MIT-licensed `zip` 9.9.0 iterator to walk the central
+directory without materializing it or collapsing duplicate names. Its unstable
+iterator API requires the exact version pin. The resolved path uses `flate2`
+and Rust `zlib-rs` for Deflate. Other compression methods and encryption
+features are disabled. The standalone Cargo targets enable this host capability
+by default. The headless diagnostic, libretro core and Android shell keep their
+existing delivery contracts. No native compression library or process is needed.
+See the [loading contract](ARCHITECTURE.md#local-cartridge-content-preparation).
+
 ### Native Qt player
 
 The player uses the public Qt 6.12 SDK, starting at 6.12.1, for Qt Base

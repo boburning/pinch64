@@ -34,7 +34,7 @@ int main(int argc, char **argv)
         QObject::tr("Load private artwork from an extracted v3.1 runtime directory."), QObject::tr("directory"));
     parser.addOption(profile);
     parser.addOption(brand);
-    parser.addPositionalArgument(QStringLiteral("game"), QObject::tr("Open a cartridge image."));
+    parser.addPositionalArgument(QStringLiteral("game"), QObject::tr("Open a cartridge image or ZIP."));
     parser.process(app);
     const auto files = parser.positionalArguments();
     if (files.size() > 1)

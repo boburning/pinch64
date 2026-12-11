@@ -40,7 +40,8 @@ mod vi;
 
 pub use boot::{CartridgeCic, Ipl3BootError};
 pub use cartridge::{
-    CARTRIDGE_ROM_MAX_BYTES, CartridgeHeader, CartridgeImage, CartridgeImageError,
+    CARTRIDGE_ROM_MAX_BYTES, CARTRIDGE_ROM_MIN_BYTES, CartridgeHeader, CartridgeImage,
+    CartridgeImageError,
 };
 pub use diagnostic::{Snapshot, TestLoadError, TestWrite, TestWriteError};
 #[cfg(feature = "rdp-output-window")]

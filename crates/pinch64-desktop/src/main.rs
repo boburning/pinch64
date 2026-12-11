@@ -40,10 +40,12 @@ struct Options {
     /// Raw program loaded at RDRAM 0x1000 and entered at 0xFFFFFFFFA0001000
     /// (the M1 direct test loader), or with --cartridge a cartridge image.
     program: PathBuf,
-    /// Boot PROGRAM as a cartridge image (.z64, .v64 or .n64 byte order)
-    /// through its own IPL3.
+    /// Boot a raw or ZIP-compressed cartridge image through its own IPL3.
     #[arg(long, conflicts_with_all = ["state", "save_state_at", "restore"])]
     cartridge: bool,
+    /// Choose a game by its number in the ZIP listing, starting at 1.
+    #[arg(long, value_name = "NUMBER", requires = "cartridge", value_parser = clap::value_parser!(u64).range(1..))]
+    archive_entry: Option<u64>,
     /// Cartridge CPU engine. Defaults to reference. Native requires a
     /// native-cpu build and falls back to reference for uncovered work.
     #[arg(long, value_enum, requires = "cartridge")]

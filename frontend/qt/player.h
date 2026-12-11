@@ -23,6 +23,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(Pending pending READ pending NOTIFY pendingChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY statusChanged)
     Q_PROPERTY(QString gameName READ gameName NOTIFY statusChanged)
+    Q_PROPERTY(QStringList archiveGames READ archiveGames NOTIFY pendingChanged)
     Q_PROPERTY(bool returnFailed READ returnFailed NOTIFY statusChanged)
     Q_PROPERTY(bool saveBlocked READ saveBlocked NOTIFY statusChanged)
     Q_PROPERTY(bool controllerPauseAvailable READ controllerPauseAvailable NOTIFY statusChanged)
@@ -45,7 +46,7 @@ class PlayerModel final : public QObject {
 public:
     enum Phase { Home, Playing, Paused, Interrupted };
     Q_ENUM(Phase)
-    enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState };
+    enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState, Choosing };
     Q_ENUM(Pending)
     enum MenuCommand { NoMenuCommand, TogglePause, PreviousControl, NextControl, ActivateControl };
     Q_ENUM(MenuCommand)
@@ -62,6 +63,7 @@ public:
     Pending pending() const { return static_cast<Pending>(m_view.pending); }
     QString problem() const;
     QString gameName() const { return m_gameName; }
+    QStringList archiveGames() const { return m_archiveGames; }
     bool returnFailed() const;
     bool saveBlocked() const { return m_view.saveBlocked; }
     bool controllerPauseAvailable() const { return m_view.controllerPauseAvailable; }
@@ -85,6 +87,8 @@ public:
     QUrl mascot() const;
 
     Q_INVOKABLE void openGame(const QUrl &file);
+    Q_INVOKABLE void selectGame(int row);
+    Q_INVOKABLE void cancelOpen();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void resume();
     Q_INVOKABLE void endSession();
@@ -115,6 +119,7 @@ private:
     QString m_profile;
     QString m_brand;
     QString m_gameName;
+    QStringList m_archiveGames;
     QTimer m_poll;
     QImage m_frame;
     PinchView m_view{};

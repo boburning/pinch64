@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 pinch64-core = { path = "../pinch64-core" }
-pinch64-host = { path = "../pinch64-host" }
+pinch64-host = { path = "../pinch64-host", features = ["archive-content"] }
 pinch64-sdl = { path = "../pinch64-sdl" }
 sdl3.workspace = true
 # The --control protocol's JSON requests and replies.

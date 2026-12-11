@@ -138,6 +138,11 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(player.phase(), PlayerModel::Home);
 
     const auto fixture = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    const auto archive = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_ZIP_FIXTURE")));
+    QFile zip(archive.toLocalFile());
+    QVERIFY(zip.open(QIODevice::ReadOnly));
+    const auto originalZip = zip.readAll();
+    zip.close();
     QFile cartridge(fixture.toLocalFile());
     QVERIFY(cartridge.open(QIODevice::ReadOnly));
     const auto digest = QCryptographicHash::hash(cartridge.readAll(), QCryptographicHash::Sha256).toHex();
@@ -150,6 +155,18 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QFile save(savePath);
     QVERIFY(save.open(QIODevice::WriteOnly));
     QCOMPARE(save.write(original), original.size());
+    save.close();
+    player.openGame(archive);
+    QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
+    QCOMPARE(player.archiveGames(), (QStringList{QStringLiteral("fill-input.z64"), QStringLiteral("alias.z64")}));
+    auto *chooser = window->findChild<QObject *>(QStringLiteral("archiveDialog"));
+    QVERIFY(chooser);
+    QTRY_VERIFY(chooser->property("visible").toBool());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(save.open(QIODevice::ReadOnly));
+    QCOMPARE(save.readAll(), original);
     save.close();
     auto *dropArea = item(window, "cartridgeDrop");
     QVERIFY(dropArea && dropArea->isVisible());
@@ -171,6 +188,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QGuiApplication::sendEvent(window, &leaveMove);
     QCOMPARE(player.phase(), PlayerModel::Home);
 
+    fileDrag.setUrls({archive});
     const auto actions = Qt::CopyAction | Qt::MoveAction;
     QDragEnterEvent enter(dropPoint, actions, &fileDrag, Qt::LeftButton, Qt::ShiftModifier);
     enter.setDropAction(Qt::MoveAction);
@@ -187,7 +205,23 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QGuiApplication::sendEvent(window, &drop);
     QVERIFY(drop.isAccepted());
     QCOMPARE(drop.dropAction(), Qt::CopyAction);
+    QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
+    QTRY_VERIFY(chooser->property("visible").toBool());
+    auto *games = item(window, "archiveGames");
+    QTRY_VERIFY(games && games->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Down);
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(games->property("currentIndex").toInt(), 1);
+    press(item(window, "openArchiveGame"));
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QCOMPARE(player.gameName(), QStringLiteral("alias.z64"));
+    // Open stays a Home action. A second source cannot interrupt live progress.
+    player.openGame(archive);
+    QCOMPARE(player.phase(), PlayerModel::Playing);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(zip.open(QIODevice::ReadOnly));
+    QCOMPARE(zip.readAll(), originalZip);
+    zip.close();
     QVERIFY(!player.expansionActive());
     QVERIFY(!player.controllerPakActive());
     QVERIFY(player.cartridgeSave());

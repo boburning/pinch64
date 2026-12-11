@@ -26,6 +26,11 @@ crate owns only the desktop host side:
 Not provided: configurable keys or buttons, UI, and audio/video synchronisation
 beyond host-clock pacing and audio queue steering.
 
+The `--cartridge` diagnostic accepts raw dumps and standard Store/Deflate ZIPs.
+A ZIP with one cartridge opens automatically. For several cartridges it prints
+numbered choices. Repeat with `--archive-entry NUMBER` to choose one. Explicit
+save and Pak paths retain the existing diagnostic behavior.
+
 ## Keys
 
 | Key | Controller | Key | Controller |
