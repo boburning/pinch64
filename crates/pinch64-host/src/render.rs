@@ -96,8 +96,7 @@ pub struct Renderer {
     /// Whether `rdram` and `hidden` match the renderer, `scratch` and
     /// `hidden_scratch` match them, and the machine matches them outside the
     /// pages it has not yet reported as written. The incremental sync relies
-    /// on all three. Cleared by a reset and while an exchange that can fail
-    /// midway is in progress.
+    /// on all three. Cleared while an exchange that can fail midway is in progress.
     synced: bool,
     targets: WriteTargets,
     frame: Option<Scanout>,
@@ -130,16 +129,6 @@ impl Renderer {
 
     pub(crate) fn rdram_bytes(&self) -> usize {
         self.rdram.len()
-    }
-
-    /// Replace the RDP state with a fresh instance and forget the frame, for a
-    /// cold boot of the machine it serves.
-    pub(crate) fn reset(&mut self) -> Result<(), RenderError> {
-        self.frame = None;
-        self.synced = false;
-        self.targets = WriteTargets::default();
-        self.rdp = Rdp::new(self.rdram_bytes()).map_err(RenderError::Renderer)?;
-        Ok(())
     }
 
     /// Build a renderer from a machine's RDP record, without a previous

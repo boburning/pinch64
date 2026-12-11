@@ -98,10 +98,9 @@ Record unsupported and unavailable reasons through initialization, shader
 creation, representative rendering and presentation. A Vulkan Profile can
 capture a stable reproducible intersection and aid measurement. The shipping
 decision depends on runtime capabilities, device/driver evidence and the
-frontend contract. Restore retires its old Vulkan instance before rebuilding.
-The current reset and interim libretro cold-boot paths create a replacement
-before retiring the old renderer. Exercise those paths and any proposed
-overlapping staging or shared-device path under per-instance
+frontend contract. Restore and cartridge cold boot, including the interim
+libretro reset, retire the old Vulkan instance before creating a replacement.
+Any overlapping staging or shared-device path needs per-instance
 dispatch qualification. The scoped loader probe in #8 observed a first
 renderer's scanout reaching a second instance's format callback. Direct
 lavapipe can mask that issue. [Dispatch evidence](https://github.com/boburning/pinch64/issues/8#issuecomment-7605487404) Khronos CTS qualifies API behavior at a submitted scope.
