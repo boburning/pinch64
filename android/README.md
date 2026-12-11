@@ -90,8 +90,26 @@ the APK and JVM tests use the same coroutines runtime. When updating the
 wrapper, verify the distribution and committed wrapper JAR against Gradle's
 [published release checksums](https://gradle.org/release-checksums/).
 
-[M1-04 / #24](https://github.com/boburning/pinch64/issues/24) tracks verification
-of Maven artifact provenance. The locks record resolved versions.
+### Verifying artifacts
+
+Gradle checks SHA-256 for downloaded build plugins, dependencies, and
+resolution metadata. When updating dependencies, append
+`--write-verification-metadata sha256` to the update command to generate
+candidate entries. Confirm new hashes against a publisher's SHA-256 or SHA-512,
+a publisher signature with a known trusted key, or bytes from an independently
+trusted archive. Record the source in each checksum's `origin` field. Rerun
+the locked builds and tests without the metadata-writing flag. Review any
+bot-generated checksums the same way. [Gradle dependency verification](https://docs.gradle.org/current/userguide/dependency_verification.html)
+
+The initial records use publisher checksums or Gradle module metadata,
+Google Cloud's Maven Central mirror, and the AndroidX prebuilts at
+`5acb50e3bc4b36b9a50b4828d7fc32bfca328228`. For four older AndroidX POMs,
+Google Maven and Aliyun's Google Maven mirror agree on the bytes. Their
+canonical Maven models match the AndroidX archive after XML formatting and
+comments are discarded. The AAPT2 entries cover Linux, Windows, and macOS.
+[Google Cloud's Maven Central mirror example](https://maven-central.storage-download.googleapis.com/maven2/junit/junit/4.13.2/junit-4.13.2.pom)
+· [Aliyun's Maven mirrors](https://developer.aliyun.com/mvn/guide)
+· [AndroidX prebuilts](https://android.googlesource.com/platform/prebuilts/androidx/internal/+/5acb50e3bc4b36b9a50b4828d7fc32bfca328228)
 
 ## Checks
 
