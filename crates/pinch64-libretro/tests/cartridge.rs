@@ -1196,6 +1196,49 @@ fn deinit_stops_a_running_motor() {
 }
 
 #[test]
+fn disconnecting_port_1_stops_its_rumble() {
+    let core = load_with_pak(Some(c"rumble"), &rumbler());
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON]);
+    // SAFETY: content is loaded. Update the port before running again.
+    unsafe { retro_set_controller_port_device(0, DEVICE_NONE) };
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+    // Reconnection alone does not restart the motor.
+    // SAFETY: the core is still loaded.
+    unsafe { retro_set_controller_port_device(0, DEVICE_JOYPAD) };
+    core.0.run(RUNS);
+    assert_eq!(rumble_calls(), [ON, OFF]);
+}
+
+#[test]
+fn disconnecting_port_1_keeps_its_frontend_pak_bytes() {
+    let mut core = Core::load(&pak_counter()).unwrap();
+    for (port, pak) in core.save_ram()[PAKS]
+        .chunks_exact_mut(PAK.len())
+        .enumerate()
+    {
+        pak[0x7fe0] = 5 + port as u8;
+    }
+    // SAFETY: content is loaded.
+    unsafe { retro_set_controller_port_device(0, DEVICE_NONE) };
+    core.run(RUNS);
+    let block_starts = |core: &mut Core| {
+        core.save_ram()[PAKS]
+            .chunks_exact(PAK.len())
+            .map(|pak| pak[0x7fe0])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(block_starts(&mut core), [5, 6, 7, 8]);
+    // SAFETY: content is still loaded. Rerun the guest's Pak write after
+    // reconnecting the original port.
+    unsafe { retro_set_controller_port_device(0, DEVICE_JOYPAD) };
+    core.reset();
+    core.run(RUNS);
+    assert_eq!(block_starts(&mut core), [6, 6, 7, 8]);
+}
+
+#[test]
 fn an_empty_pak_slot_keeps_the_pak_region_for_a_later_controller_pak() {
     let mut core = load_with_pak(Some(c"none"), &pak_counter());
     core.0.save_ram()[PAK_COUNTER] = 5;
@@ -1483,7 +1526,7 @@ fn polled(core: &mut Core) -> Vec<u8> {
 }
 
 #[test]
-fn the_core_offers_a_controller_in_each_port_and_none_in_ports_2_to_4() {
+fn the_core_offers_a_controller_and_none_in_each_port() {
     let _core = Core::load(&port_poller()).unwrap();
     let controller = ("N64 Controller".to_owned(), DEVICE_JOYPAD);
     let none = ("None".to_owned(), DEVICE_NONE);
@@ -1491,7 +1534,7 @@ fn the_core_offers_a_controller_in_each_port_and_none_in_ports_2_to_4() {
     assert_eq!(
         types,
         [
-            vec![controller.clone()],
+            vec![controller.clone(), none.clone()],
             vec![controller.clone(), none.clone()],
             vec![controller.clone(), none.clone()],
             vec![controller, none],
@@ -1552,22 +1595,33 @@ fn every_port_has_a_controller_until_the_frontend_says_otherwise() {
     for port in 0..4 {
         assert_eq!(reply[port * 8 + 2], 4, "port {}", port + 1);
     }
-    // Port 1 cannot be unplugged; port numbers past 4 change nothing.
+    // Port 1 can be unplugged. Port numbers past 4 change nothing.
     // SAFETY: content is loaded.
     unsafe {
         retro_set_controller_port_device(0, DEVICE_NONE);
         retro_set_controller_port_device(4, DEVICE_NONE);
     }
+    *READ_PORTS.lock().unwrap() = [false; 4];
     *HELD.lock().unwrap() = [1 << JOYPAD_B, 0, 0, 1 << JOYPAD_START];
     core.reset();
     core.run(RUNS);
     *HELD.lock().unwrap() = [0; 4];
     let reply = polled(&mut core);
-    for port in 0..4 {
-        assert_eq!(reply[port * 8 + 2], 4, "port {}", port + 1);
+    assert_eq!(reply[..8], [0xff, 1, 0x84, 1, 0xff, 0xff, 0xff, 0xff]);
+    assert_eq!(reply[8..16], [0xff, 1, 4, 1, 0, 0, 0, 0]);
+    assert_eq!(reply[28], 0x10);
+    assert_eq!(*READ_PORTS.lock().unwrap(), [false, true, true, true]);
+
+    for port in 1..4 {
+        // SAFETY: content is still loaded.
+        unsafe { retro_set_controller_port_device(port, DEVICE_NONE) };
     }
-    // This poll ran after the reset.
-    assert_eq!((reply[4], reply[28]), (0x80, 0x10));
+    *READ_PORTS.lock().unwrap() = [false; 4];
+    core.reset();
+    core.run(RUNS);
+    let absent = [0xff, 1, 0x84, 1, 0xff, 0xff, 0xff, 0xff];
+    assert_eq!(polled(&mut core), absent.repeat(4));
+    assert_eq!(*READ_PORTS.lock().unwrap(), [false; 4]);
 }
 
 #[test]

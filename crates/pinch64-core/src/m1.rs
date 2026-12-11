@@ -123,7 +123,8 @@ impl Machine {
         self.devices.as_ref().map_or(Ok(None), |d| d.vi.frame())
     }
 
-    /// Set the input held at controller port 1. It is sampled at a Joybus read request.
+    /// Connect a controller at port 1 if absent and set its held input. The
+    /// input is sampled at a Joybus read request.
     /// Returns `false`, changing nothing, without a controller port or inside a
     /// tick whose host-rendered RDP submission has not finished: host input is
     /// accepted only at finished tick boundaries.
@@ -143,9 +144,15 @@ impl Machine {
 
     /// Connect, update or disconnect a standard controller in port 2, 3 or 4.
     ///
-    /// `port` counts from 0, so 1–3 name ports 2–4; port 1 always has a
-    /// controller and takes its input from [`Self::set_controller`]. `Some`
-    /// sets the held input, which a Joybus read request samples like port 1.
+    /// `port` counts from 0, so 1–3 name ports 2–4. See
+    /// [`Self::set_cartridge_controller`] for occupancy and input semantics.
+    pub fn set_extra_controller(&mut self, port: usize, input: Option<ControllerState>) -> bool {
+        port != 0 && self.set_cartridge_controller(port, input)
+    }
+
+    /// Connect, update or disconnect a standard cartridge controller in any
+    /// of the four ports, numbered from 0. `Some` sets the held input, which
+    /// a Joybus read request samples.
     /// A controller connected while its port was empty starts with a
     /// centered origin. `None` removes it, and the port then answers no
     /// device. Returns `false`, changing nothing, for another port, without
@@ -153,13 +160,17 @@ impl Machine {
     /// Connecting one makes the next read take an unsupported exit if the
     /// configured frame, or a configuring SI write still in flight, sends that
     /// port a command a controller does not accept.
-    pub fn set_extra_controller(&mut self, port: usize, input: Option<ControllerState>) -> bool {
+    pub fn set_cartridge_controller(
+        &mut self,
+        port: usize,
+        input: Option<ControllerState>,
+    ) -> bool {
         if self.input_closed() {
             return false;
         }
         self.cartridge_si
             .as_mut()
-            .is_some_and(|si| si.set_extra_controller(port, input))
+            .is_some_and(|si| si.set_cartridge_controller(port, input))
     }
 
     /// Insert, replace or remove the accessory in the Pak slot of port 2, 3

@@ -2452,7 +2452,7 @@ has no peripheral effects. A direct TX flag edit takes effect on the
 next RD64B. See [N64brew PIF-NUS rev. 5759](https://n64brew.dev/wiki/PIF-NUS?oldid=5759) and
 the [pinned ares PIF execute order](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/pif/hle.cpp).
 
-Controller port 1 returns `05 00 02` on Info without a Controller Pak.
+A connected controller returns `05 00 02` on Info without a Controller Pak.
 Reset/Info (`ff` in the payload) returns the same device status and
 makes the held stick position neutral at RD64B issue. A poll samples the
 held buttons and stick displacement from that origin at RD64B issue.
@@ -2460,11 +2460,12 @@ It returns the requested prefix of the four-byte wire reply. A requested
 displacement outside the signed wire byte takes a precise unsupported
 exit before executing the frame. A nonzero origin adds `JORI`, a zero
 byte, and the signed X and Y bytes after the Controller Pak fields in
-the cartridge fingerprint. `Machine::set_extra_controller` connects,
-updates or removes a standard controller in ports 2–4 (channels 1–3) at
-finished tick boundaries. Each one answers Info, Poll, Reset/Info and pak
-commands as port 1 does, with its own held input, origin, address-error
-status and Pak slot. `Machine::set_extra_pak` inserts, replaces or removes
+the cartridge fingerprint. `Machine::set_cartridge_controller` connects,
+updates or removes a standard controller in any of the four ports at
+finished tick boundaries. Each one has its own held input, origin,
+address-error status and Pak slot. Port 1 starts connected. The cartridge
+fingerprint adds `JOFF` and a zero byte when it is unplugged.
+`Machine::set_extra_pak` inserts, replaces or removes
 an `Accessory` (a Controller, Rumble or Transfer Pak, modelled as port 1's) in
 a port's slot at the same boundaries. An inserted accessory reports its
 insertion on the next status request. The slot keeps its accessory while
@@ -2480,7 +2481,7 @@ latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
 polled port before any channel runs, and a poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
 zero origin, as port 1 does at power-on; hardware latches the stick
-position when a controller powers up. Each connected port appends `JPRT`,
+position when a controller powers up. Each connected port after port 1 appends `JPRT`,
 a zero byte, its API index (1–3 for ports 2–4), its four-byte wire input,
 its origin and its address-error flag to the fingerprint, so states with
 only port 1 keep their digest. A configure that parsed when its write
@@ -2881,7 +2882,8 @@ controller state on port 1, leaves ports 2–4 empty, and runs to the next field
 `Machine::run_to_field` and at most `CARTRIDGE_FIELD_BUDGET` (2,000,000)
 retirements, longer than any standard field, so a blank VI ends the request with
 `NoField`. `run_field_with_controllers` also holds an optional controller state
-on each of ports 2–4. `set_extra_accessory` sets their Pak slots between
+on each of ports 2–4. `run_field_with_ports` accepts explicit occupancy for
+all four ports. `set_extra_accessory` sets the slots for ports 2–4 between
 requests, and a reset keeps every port's accessory, a Rumble Pak's motor
 stopped. Exceptions the guest's own handlers take (interrupts, TLB, address,
 software and coprocessor exceptions) continue inside the request. The core

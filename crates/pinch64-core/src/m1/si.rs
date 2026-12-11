@@ -72,7 +72,8 @@ struct CartridgeJoybus {
     controller_pak: Option<ControllerPak>,
     controller_address_error: bool,
     controller_origin: [i8; 2],
-    // Ports 2–4. Port 1 always has a controller.
+    controller_unplugged: bool,
+    // Ports 2–4. Port 1 shares the sample stored in Si with the diagnostic.
     controllers: [Option<Controller>; joybus::PORTS - 1],
     // The Pak slots of ports 2–4. A slot keeps its accessory while its port
     // is empty, as a Pak stays in an unplugged controller.
@@ -88,10 +89,10 @@ struct CartridgeJoybus {
 }
 
 impl CartridgeJoybus {
-    /// Which controller ports have a standard controller. Port 1 always does.
+    /// Which controller ports have a standard controller.
     fn connected(&self) -> [bool; joybus::PORTS] {
         let [second, third, fourth] = self.controllers.each_ref().map(Option::is_some);
-        [true, second, third, fourth]
+        [!self.controller_unplugged, second, third, fourth]
     }
 
     fn packet_layout(&self, frame: &[u8; PIF_BYTES]) -> Option<joybus::PacketLayout> {
@@ -267,10 +268,9 @@ impl Si {
         pak.is_transfer_pak().then(|| pak.game_boy_cartridge())
     }
 
-    /// Connect, update or disconnect the controller in port 2, 3 or 4
-    /// (`port` 1–3). A newly connected controller starts with a centered
-    /// origin and no address error.
-    pub(crate) fn set_extra_controller(
+    /// Update occupancy and held input. A newly connected controller starts
+    /// with a centered origin and no address error.
+    pub(crate) fn set_cartridge_controller(
         &mut self,
         port: usize,
         input: Option<ControllerState>,
@@ -278,6 +278,19 @@ impl Si {
         let Joybus::Cartridge(cartridge) = &mut self.joybus else {
             return false;
         };
+        if port == 0 {
+            let unplugged = input.is_none();
+            if cartridge.controller_unplugged != unplugged {
+                cartridge.controller_unplugged = unplugged;
+                cartridge.controller_origin = [0; 2];
+                cartridge.controller_address_error = false;
+                if let Some(pak) = &mut cartridge.controller_pak {
+                    pak.power_cycle();
+                }
+            }
+            self.controller = input.unwrap_or_default();
+            return true;
+        }
         let Some(slot) = port
             .checked_sub(1)
             .and_then(|index| cartridge.controllers.get_mut(index))
@@ -426,6 +439,9 @@ impl Si {
         if cartridge.controller_origin != [0, 0] {
             output.extend(b"JORI\0");
             output.extend(cartridge.controller_origin.map(|axis| axis as u8));
+        }
+        if cartridge.controller_unplugged {
+            output.extend(b"JOFF\0");
         }
         if let Some(pak) = cartridge
             .controller_pak
@@ -735,7 +751,9 @@ impl Si {
     }
 
     pub(super) fn set_controller(&mut self, state: ControllerState) {
-        self.controller = state;
+        if !self.set_cartridge_controller(0, Some(state)) {
+            self.controller = state;
+        }
     }
 
     pub(super) fn last_sample(&self) -> Option<GuestTime> {
@@ -791,6 +809,7 @@ impl Si {
         let mut replies = [[0; 4]; joybus::PORTS];
         for (port, reply) in replies.iter_mut().enumerate() {
             let (input, origin) = match port {
+                0 if cartridge.controller_unplugged => continue,
                 0 => (self.controller, cartridge.controller_origin),
                 _ => match &cartridge.controllers[port - 1] {
                     Some(controller) => (controller.input, controller.origin),
@@ -831,6 +850,10 @@ impl Si {
             }
             match channel {
                 0 => {
+                    if cartridge.controller_unplugged {
+                        packet[1] |= 0x80;
+                        continue;
+                    }
                     let port = Port {
                         time,
                         input: self.controller,

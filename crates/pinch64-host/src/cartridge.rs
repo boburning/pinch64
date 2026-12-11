@@ -531,7 +531,13 @@ impl CartridgeSession {
         input: ControllerState,
         others: [Option<ControllerState>; 3],
     ) -> CartridgeField {
-        self.run_field_with_cpu::<true>(input, others, Machine::run_to_field)
+        self.run_field_with_ports([Some(input), others[0], others[1], others[2]])
+    }
+
+    /// Run a field with explicit occupancy on all four cartridge ports.
+    /// Paks stay with their logical ports through a disconnect.
+    pub fn run_field_with_ports(&mut self, ports: [Option<ControllerState>; 4]) -> CartridgeField {
+        self.run_field_with_cpu::<true>(ports, Machine::run_to_field)
     }
 
     /// Run the ordinary cartridge field with a caller-owned native CPU engine.
@@ -542,24 +548,23 @@ impl CartridgeSession {
         others: [Option<ControllerState>; 3],
         engine: &mut pinch64_core::NativeCpu,
     ) -> CartridgeField {
-        self.run_field_with_cpu::<false>(input, others, |machine, budget| {
+        let ports = [Some(input), others[0], others[1], others[2]];
+        self.run_field_with_cpu::<false>(ports, |machine, budget| {
             machine.run_native_to_vi_field(budget, engine)
         })
     }
 
     fn run_field_with_cpu<const EXTEND_DRAWS: bool>(
         &mut self,
-        input: ControllerState,
-        others: [Option<ControllerState>; 3],
+        ports: [Option<ControllerState>; 4],
         mut run: impl FnMut(&mut Machine, u64) -> Option<pinch64_core::RunReport>,
     ) -> CartridgeField {
         if let Some(halt) = &self.halted {
             return CartridgeField::Halted(halt.clone());
         }
         // Every request ends at a finished tick, where input is accepted.
-        assert!(self.machine.set_controller(input));
-        for (port, other) in (1..).zip(others) {
-            assert!(self.machine.set_extra_controller(port, other));
+        for (port, input) in ports.into_iter().enumerate() {
+            assert!(self.machine.set_cartridge_controller(port, input));
         }
         let mut remaining = CARTRIDGE_FIELD_BUDGET;
         // Consecutive deliveries that retired nothing, and the state the

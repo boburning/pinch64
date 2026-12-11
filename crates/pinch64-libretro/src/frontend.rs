@@ -153,7 +153,7 @@ fn set_rumble(rumble: sys::retro_set_rumble_state_t, port: usize, on: bool) {
 
 static CALLBACKS: Mutex<Callbacks> = Mutex::new(NO_CALLBACKS);
 
-/// Controller ports the core offers. Port 1 always has a controller.
+/// Controller ports the core offers.
 const PORTS: usize = 4;
 // Each port's Controller Pak has a region in save memory.
 const _: () = assert!(PORTS == save::PAKS);
@@ -168,10 +168,10 @@ fn set_rumbles(rumble: sys::retro_set_rumble_state_t, changes: [Option<bool>; PO
     }
 }
 
-/// Whether the frontend has a controller in each of ports 2–4. libretro
+/// Whether the frontend has a controller in each of ports 1–4. libretro
 /// assumes a joypad in every port until `retro_set_controller_port_device`
 /// says otherwise, and `retro_init` returns to that.
-static CONNECTED: [AtomicBool; PORTS - 1] = [const { AtomicBool::new(true) }; PORTS - 1];
+static CONNECTED: [AtomicBool; PORTS] = [const { AtomicBool::new(true) }; PORTS];
 
 /// libretro.h `RETRO_DEVICE_MASK`: a device id without its subclass.
 const DEVICE_MASK: c_uint = (1 << 8) - 1;
@@ -196,19 +196,16 @@ static CONTROLLER_TYPES: ControllerTypes = ControllerTypes([
     },
 ]);
 
-/// The types a port offers: port 1 only a controller, ports 2–4 also none.
-const fn port_types(types: c_uint) -> sys::retro_controller_info {
-    sys::retro_controller_info {
-        types: CONTROLLER_TYPES.0.as_ptr(),
-        num_types: types,
-    }
-}
+const STANDARD_PORT: sys::retro_controller_info = sys::retro_controller_info {
+    types: CONTROLLER_TYPES.0.as_ptr(),
+    num_types: CONTROLLER_TYPES.0.len() as c_uint,
+};
 
 static CONTROLLER_INFO: ControllerInfo = ControllerInfo([
-    port_types(1),
-    port_types(2),
-    port_types(2),
-    port_types(2),
+    STANDARD_PORT,
+    STANDARD_PORT,
+    STANDARD_PORT,
+    STANDARD_PORT,
     sys::retro_controller_info {
         types: core::ptr::null(),
         num_types: 0,
@@ -830,11 +827,9 @@ fn av_info() -> sys::retro_system_av_info {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_set_controller_port_device(port: c_uint, device: c_uint) {
-    // Any device but none, subclassed or not, is a standard controller. Port 1
-    // always has one, and ports past 4 do not exist.
+    // Any device but none, subclassed or not, is a standard controller.
     if let Some(connected) = usize::try_from(port)
         .ok()
-        .and_then(|port| port.checked_sub(1))
         .and_then(|index| CONNECTED.get(index))
     {
         connected.store(
@@ -876,19 +871,18 @@ pub unsafe extern "C" fn retro_reset() {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_run() {
     let callbacks = *callbacks();
-    let pads = read_pads(callbacks.input_poll, callbacks.input_state);
+    let ports = read_pads(callbacks.input_poll, callbacks.input_state)
+        .map(|pad| pad.map(retro::controller));
     let (audio, audio_gap, halted, fresh, rumble) = {
         let mut guard = frontend();
         let state = &mut *guard;
-        let input = retro::controller(pads.0);
-        let others = pads.1.map(|pad| pad.map(retro::controller));
         // A halted guest keeps presenting its last frame until reset (or, for
         // a program, a state load) resumes it.
         let mut rumble = [None; PORTS];
         let (halt, audio, fresh) = match state.content.as_mut() {
             None => return,
             Some(Content::Program(session)) => {
-                let outcome = session.run_field(input);
+                let outcome = session.run_field(ports[0].unwrap_or_default());
                 let halt = matches!(outcome, FieldOutcome::Halted(_)).then(|| {
                     "Pinch64: the guest stopped (a fault, or a field that did not finish); reset or a state load resumes it\n"
                         .to_owned()
@@ -909,7 +903,7 @@ pub unsafe extern "C" fn retro_run() {
             }
             Some(Content::Cartridge(cartridge)) => {
                 cartridge.start();
-                let outcome = cartridge.session.run_field_with_controllers(input, others);
+                let outcome = cartridge.session.run_field_with_ports(ports);
                 let started = matches!(outcome, CartridgeField::Field);
                 cartridge.publish_save();
                 rumble = cartridge.rumble_change(matches!(outcome, CartridgeField::Halted(_)));
@@ -1118,24 +1112,21 @@ fn warn(log: sys::retro_log_printf_t, message: &CStr) {
     }
 }
 
-/// Port 1's pad, and each of ports 2–4 that has a controller.
+/// Poll once and sample each port that has a controller.
 fn read_pads(
     poll: sys::retro_input_poll_t,
     input: sys::retro_input_state_t,
-) -> (RetroPad, [Option<RetroPad>; PORTS - 1]) {
-    let connected = |port: usize| CONNECTED[port - 1].load(Ordering::Relaxed);
-    let (Some(poll), Some(input)) = (poll, input) else {
-        return (
-            RetroPad::default(),
-            [1, 2, 3].map(|port| connected(port).then(RetroPad::default)),
-        );
-    };
-    // SAFETY: frontend callbacks (module contract); libretro requires a poll per run.
-    unsafe { poll() };
-    (
-        read_pad(input, 0),
-        [1, 2, 3].map(|port| connected(port).then(|| read_pad(input, port))),
-    )
+) -> [Option<RetroPad>; PORTS] {
+    if let Some(poll) = poll {
+        // SAFETY: frontend callback (module contract).
+        unsafe { poll() };
+    }
+    let input = poll.and(input);
+    std::array::from_fn(|port| {
+        CONNECTED[port]
+            .load(Ordering::Relaxed)
+            .then(|| input.map_or_else(RetroPad::default, |read| read_pad(read, port)))
+    })
 }
 
 fn read_pad(
