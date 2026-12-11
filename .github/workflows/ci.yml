@@ -144,7 +144,9 @@ jobs:
           PARALLEL_RDP_ALLOW_EXTERNAL_HOST: "0"
         run: cargo test --locked -p pinch64-rdp -- --nocapture
       - name: Run the host cartridge sessions with paraLLEl-RDP
-        run: cargo test --locked -p pinch64-host --features rdp -- --nocapture
+        run: |
+          cargo test --locked -p pinch64-core --features rdp-output-window --lib dp::tests
+          cargo test --locked -p pinch64-host --features rdp -- --nocapture
       - name: Run desktop cartridges with paraLLEl-RDP
         run: cargo test --locked -p pinch64-desktop --features rdp,native-cpu --test cartridge --test control -- --nocapture
       - name: Run libretro cartridges with the interim paraLLEl-RDP renderer
