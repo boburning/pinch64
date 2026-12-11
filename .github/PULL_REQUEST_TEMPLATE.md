@@ -10,7 +10,10 @@ record the applicable decision and evidence here.
 
 Record checks actually run, their results, scope, and gaps. Link underlying
 results. For changed behavior, cite consequential expected-result sources and
-explain why the checks cover the affected contract. Flag and justify changes to
+explain why the checks cover the affected contract. If a documented command,
+contract or support claim changed, update its
+[owner](https://github.com/boburning/pinch64/blob/main/docs/README.md) and verify
+the affected links and examples. Flag and justify changes to
 [validation or acceptance](https://github.com/boburning/pinch64/blob/main/docs/TESTING.md#validation-integrity).
 
 ## Independent review

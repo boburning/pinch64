@@ -4,7 +4,10 @@
 [Project #3](https://github.com/users/boburning/projects/3) hold live work,
 ownership, and acceptance. The [implementation plan](IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
 owns milestone scope and stable package IDs. [Decisions](DECISIONS.md#register)
-records accepted choices and open experiments.
+records accepted choices and open experiments. [Architecture](ARCHITECTURE.md)
+owns technical contracts, [Testing](TESTING.md) owns evidence requirements,
+[Development](DEVELOPMENT.md) owns delivery, and [Dependencies](DEPENDENCIES.md)
+owns adoption and provenance. Run commands from the linked adapter or tool guide.
 
 ## Start, resume, or deliver work
 
@@ -40,7 +43,7 @@ records accepted choices and open experiments.
 | Develop shared analysis, recompilation or native services | [Unified execution sequence](IMPLEMENTATION_PLAN.md#unified-execution-delivery), [D29/D30 direction](DECISIONS.md#d29-delivery-boundaries), [native ownership](ARCHITECTURE.md#native-specialization-and-services), [qualification](TESTING.md#shared-execution-and-native-qualification) |
 | Plan or qualify multiplayer | [Multiplayer contract](MULTIPLAYER.md), [audit and dependency research](MULTIPLAYER_RESEARCH.md), [qualification](TESTING.md#multiplayer-qualification) |
 | Plan player features or external integrations | [Product roadmap](PRODUCT_ROADMAP.md), [product research](PRODUCT_RESEARCH.md), [content and progress](ARCHITECTURE.md#content-progress-and-external-consumers), [trust boundaries](ARCHITECTURE.md#untrusted-inputs-and-recoverable-failures) |
-| Build or qualify the product frontend | [Frontend direction and stages](FRONTEND.md), [UI ownership](ARCHITECTURE.md#standalone-ui-and-presentation), [integration qualification](TESTING.md#frontend-integration-qualification) |
+| Build or qualify the product frontend | [Qt build and native workflow](../frontend/qt/README.md), [frontend stages](FRONTEND.md), [evidence and qualification](TESTING.md#frontend-integration-qualification) |
 | Source or deliver library artwork | [Production sources and stages](ARTWORK.md), [content ownership](ARCHITECTURE.md#content-progress-and-external-consumers), [artwork qualification](TESTING.md#artwork-and-catalog-qualification) |
 | Plan or deliver emulator enhancements | [Enhancement scope and owners](ENHANCEMENTS.md), [shared ownership](ARCHITECTURE.md#enhancement-ownership), [qualification](TESTING.md#enhancement-qualification) |
 | Audit automatic player behavior | [Joey64 sources and dispositions](JOEY64_RESEARCH.md), [automation contract](ARCHITECTURE.md#automatic-player-decisions), [qualification](TESTING.md#automatic-behavior-qualification) |

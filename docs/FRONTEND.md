@@ -2,26 +2,17 @@
 
 ## Decision and current baseline
 
-The December 9, 2026 revision of D13 selects **Qt Quick/QML for the product
-frontend, shared Rust application/session services, and a narrow native
-presentation boundary**. Windows is the primary desktop integration target;
-Linux remains a desktop target. Shared QML components with platform-appropriate
-layouts are the preferred Android direction, subject to qualification. The
-[current host scope](TESTING.md#current-host-verification-scope) still governs
-progress and support claims.
+[D13](DECISIONS.md#register) selects Qt Quick/QML, shared Rust session services
+and a narrow native presentation boundary. Windows is the primary desktop
+integration target and Linux remains a target. Shared QML is preferred for the
+Android product subject to the M4-05 bridge and platform checks. SDL3 desktop
+and Kotlin Android diagnostics remain separate runnable paths.
 
-This replaces the planned egui product UI and the assumption of a separate
-Kotlin product UI. At the inspected [baseline](https://github.com/boburning/pinch64/tree/5d7e5a44a1a17c3d30ece0efdeb911b92d6b4ee7),
-the SDL3 desktop diagnostic and Kotlin Android diagnostic exist; egui and the
-Qt product frontend do not. Retain useful diagnostic paths and qualified SDL
-input/audio services while the product integration is developed. Remove
-superseded paths when their actual consumers and evidence have a replacement,
-without maintaining several complete product frontends.
-
-The [first native player](../frontend/qt/README.md) implements the initial
-standalone integration. Retail compatibility, production performance and Android
-support require their own evidence. M4-09 owns implementation and
-qualification; issues and Project #3 own live status.
+The [native Qt player](../frontend/qt/README.md) implements local Open, Play,
+Pause/Resume and End session, with ordinary cartridge progress. Use its guide
+to build and exercise the player, the [current architecture](ARCHITECTURE.md#standalone-ui-and-presentation)
+for ownership, and [frontend qualification](TESTING.md#frontend-integration-qualification)
+for the exercised scope and remaining gates.
 
 ## Product design and brand sources
 
@@ -132,22 +123,11 @@ route as maintenance-free.
 
 ## Architecture to build toward
 
-Apply the [standalone UI boundary](ARCHITECTURE.md#standalone-ui-and-presentation)
-and reuse existing services instead of inventing a universal frontend framework.
-
-| Owner | Responsibilities |
-| --- | --- |
-| Rust machine and renderer integration | Guest state/time, CPU/RSP/devices, required graphics effects and qualified restore. No UI object, window handle or toolkit type in canonical state. |
-| Shared Rust application/session services | Launch resolution, settings policy, session operations, controller/Pak assignment, progress and recovery, capabilities and effective state. Reuse these services from standalone and appropriate diagnostic callers. |
-| Qt Quick/QML | Screens, navigation, player-facing explanations, accessibility semantics, game view and overlays. Request operations and display their actual result; keep application policy in Rust. |
-| Narrow Qt bridge and presentation adapter | Typed translation, thread handoff, resource lifetime and native graphics integration. Keep borrowed handles, synchronization and version-specific interfaces here. |
-| Platform services | File grants/storage, input devices, audio devices and OS lifecycle. Reuse qualified SDL services where useful, with explicit event and focus ownership under Qt. |
-| Libretro and headless adapters | Preserve their independent deployment and ownership contracts. Qt must not become a dependency of the core, headless tooling or libretro artifact. |
-
-Keep ordinary save/settings identity and compatibility outside toolkit models.
-Changing a screen or presentation library must not require an ordinary-save
-migration. A toolkit replacement would still require UI work; isolation does
-not promise a free migration or justify speculative wrapper layers.
+Use the [standalone UI and presentation contract](ARCHITECTURE.md#standalone-ui-and-presentation).
+Keep launch, settings, progress identity, recovery and policy in the shared Rust
+owners. Put presentation and accessibility semantics in QML and thread handoff,
+resource lifetime and native graphics integration in the narrow bridge. Preserve
+the independent libretro and headless dependency boundaries.
 
 ## Delivery through existing work packages
 
@@ -158,18 +138,11 @@ not promise a free migration or justify speculative wrapper layers.
 | Prepare and deliver Android | [M4-05 / #12](https://github.com/boburning/pinch64/issues/12), with the existing M1/M3 preparation owners. | Investigate the Qt/Rust Android build and storage/lifecycle boundaries early, before extensive Android UI work. Shared QML remains preferred but unverified until exercised. Build/model checks and optional AVD execution retain their evidence limits; missing device/AVD coverage does not gate qualified PC work. Android release acceptance still requires its own actual path. |
 | Deliver and maintain packages | [M5-05 / #41](https://github.com/boburning/pinch64/issues/41), with M5-04 performance evidence. | Extend the early packaging proof into reproducible artifacts, runtime/plugin deployment, notices, deliberate diagnostics and safe upgrade/recovery. Users do not need the development SDK. Keep dependency updates and relevant integration checks reproducible. |
 
-The [agent-control roadmap](AGENT_TESTING.md) and
-[M2-07 / #454](https://github.com/boburning/pinch64/issues/454)
-owns production session commands, completion, observations and reproducible
-failures. The UI consumes those operations and adds actual interaction evidence;
-it does not introduce another session protocol or private test-only behavior.
-Headless/service tests cannot establish that a visible control, focus transfer,
-screen reader or gamepad navigation works. M6-23 retains deeper accessibility
-and localization expansion; basic accessible operation stays in M4-09.
-
-Build the initial UI around available behavior, with unavailable features
-explicit. A representative renderer fixture can qualify an integration without
-pretending a retail workload, save-state path or release has qualified.
+[M2-07 / #454](https://github.com/boburning/pinch64/issues/454) owns production
+session commands, completion, observations and reproducible failures. The Qt
+journey uses those production operations where available and adds actual UI
+interaction evidence under the [agent-control roadmap](AGENT_TESTING.md).
+M4-09 owns basic accessible operation and M6-23 owns expansion and localization.
 
 ## Optional library artwork
 

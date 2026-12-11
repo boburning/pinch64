@@ -29,7 +29,7 @@ result; they are not an obligation to ship every candidate.
 | D10 | Cranelift as the first CPU native backend | Approved starting choice | Measure integrated correctness, reconstruction, execution/compilation cost, memory and host behavior. Compare another backend only to resolve a concrete limitation or question. |
 | D11 | MLIR to LLVM, using ORC/JITLink if adopted | Conditional experiment | If a concrete limitation triggers the experiment, compare selected RSP workloads or representative CPU regions. Do not make it a universal runtime dependency first. |
 | D12 | Copy-and-patch compilation | Conditional experiment | Investigate if compilation latency or compiler footprint is a demonstrated problem. |
-| D13 | Qt Quick/QML product frontend with shared Rust services and native presentation | Approved direction; integration unqualified | Qualify the first integrated slice before broad UI work. Retain useful SDL/native services and diagnostics; shared Android QML is preferred subject to its own evidence. [Frontend plan](FRONTEND.md) |
+| D13 | Qt Quick/QML product frontend with shared Rust services and native presentation | Approved direction; first desktop slice implemented with [scoped evidence](TESTING.md#frontend-integration-qualification) | Qualify the first integrated slice before broad UI work. Retain useful SDL/native services and diagnostics; shared Android QML is preferred subject to its own evidence. [Frontend plan](FRONTEND.md) |
 | D14 | Thin libretro adapter using the same core | Approved | Exercise lifecycle, execution, serialization, input, audio/video and graphics negotiation early. |
 | D15 | Solver-assisted checks for selected transformations | Conditional experiment | Use bounded arithmetic/vector proofs where they resolve a real uncertainty; do not require a proof framework before useful execution or invoke a solver during ordinary play. |
 | D16 | CPU rendering alongside GPU rendering | Experiment | Adopt only if reduced readback/state costs outweigh duplicated computation on measured workloads. |
@@ -55,10 +55,11 @@ be a useful comparison without becoming a permanent full backend.
 ## D13 frontend delivery boundaries
 
 The December 9, 2026 [frontend decision](FRONTEND.md) supersedes the planned
-egui product UI and separate Kotlin product-shell assumption. Existing SDL3
-desktop and Kotlin Android diagnostics remain implemented paths, not evidence
-of a delivered Qt frontend. Keep application/session policy in Rust and use a
-narrow bridge and native presentation adapter. Qt's documented Vulkan adoption
+egui product UI and separate Kotlin product-shell assumption. Keep
+application/session policy in Rust and use a narrow bridge and native
+presentation adapter. The [Qt player](../frontend/qt/README.md) implements the
+first desktop slice. The SDL3 and Kotlin diagnostics continue to serve their
+existing test paths. Qt's documented Vulkan adoption
 fits the existing renderer more directly; SDK/bridge, native-interface update
 costs and Android behavior still need qualification.
 
