@@ -148,7 +148,7 @@ the boundary expands enough that generated bindings would remove manual code.
   Keep the notices in each published package when redistributing the diagnostic.
   The reference headless build uses neither the optional native crate nor the
   Cranelift graph. No Wasmtime runtime or persistent cache is included.
-- **SDL3 native build (desktop only).** `sdl3-sys` (`links = "SDL3"`) builds
+- **SDL3 native build (desktop diagnostic and Qt player).** `sdl3-sys` (`links = "SDL3"`) builds
   the SDL 3.4.22 sources vendored in `sdl3-src` with CMake through the `cmake`
   and `cc` crates. The binary links SDL's static library; CMake also produces
   the shared library and the `SDL3_test` archive there, which nothing links.
@@ -173,9 +173,9 @@ the boundary expands enough that generated bindings would remove manual code.
   [`ci.yml`](../.github/workflows/ci.yml) and prints SDL's effective
   configuration. Optional FriBidi, libthai and liburing support stays off
   because their headers are not installed. Ubuntu 24.04 has no SDL3 package,
-  so building from source is the supported route there. Only the desktop
-  adapter depends on this. The core, headless, host and libretro crates do not
-  link SDL.
+  so building from source is the supported route there. The desktop adapter
+  and the opt-in Qt player use SDL; the core, headless, host and libretro
+  crates do not link SDL.
 - **SDL3 vendored licenses.** SDL is Zlib. With this feature selection, the
   desktop binary links vendored `src/video/yuv2rgb` (BSD-3-Clause). SDL's
   SunPro-derived `src/libm` is compiled into a separate archive but not linked,
@@ -224,10 +224,12 @@ the boundary expands enough that generated bindings would remove manual code.
 - **Graphics boundary.** `pinch64-rdp` is a workspace member outside
   `default-members`. Only `pinch64-host`'s optional `rdp` feature depends on
   it, which the optional `rdp` features of `pinch64-desktop`,
-  `pinch64-headless` and `pinch64-libretro` forward; no workspace crate enables any of them by
-  default. Plain `cargo build` and `cargo test` therefore need no paraLLEl-RDP
-  submodule, C++ compiler or Vulkan; `--workspace`, `-p pinch64-rdp` and
-  `--features rdp` on any of these crates include it.
+  `pinch64-headless` and `pinch64-libretro` forward; the Qt crate's opt-in
+  `player` feature also enables the host renderer. No workspace crate enables
+  these features by default. Plain `cargo build` and `cargo test` therefore
+  need no paraLLEl-RDP submodule, C++ compiler or Vulkan for the renderer;
+  `--workspace`, `-p pinch64-rdp`, the applicable `rdp` features, and the
+  Qt `player` feature include it.
 - **Licenses.** Every package is `MIT OR Apache-2.0`, except `memchr`
   (`Unlicense OR MIT`), `zmij` (`MIT`), `unicode-ident` (adds `Unicode-3.0`),
   `sdl3` (`MIT`), `sdl3-sys` and `sdl3-src` (`Zlib`), `rpkg-config` (adds
@@ -264,7 +266,10 @@ the boundary expands enough that generated bindings would remove manual code.
 [`deny.toml`](../deny.toml) configures [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)
 as the single advisory, license, source and ban check. It covers:
 
-- every target, not just the build host;
+- every target, not just the build host, with all workspace features enabled
+  (including the optional native CPU, renderer and Qt player integrations).
+  This checks the resolved Cargo graph; it does not qualify native binaries,
+  Qt modules, Android Gradle artifacts, or every feature combination;
 - RustSec vulnerability, unsound and unmaintained notices across the whole
   graph (`unsound` and `unmaintained` set to `all`; cargo-deny's default checks
   only direct dependencies), plus yanked crates;
