@@ -361,12 +361,12 @@ impl Active {
         let delivered_field = outcome == CartridgeField::Field;
         let frame = if delivered_field {
             self.session
-                .frame()
+                .take_frame()
                 .filter(|frame| frame.width > 0 && frame.height > 0)
                 .map(|frame| Frame {
                     width: frame.width,
                     height: frame.height,
-                    pixels: frame.rgba.clone(),
+                    pixels: frame.rgba,
                 })
         } else {
             None
