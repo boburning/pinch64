@@ -65,7 +65,10 @@ Adapters should enforce meaningful domain policy, lifetimes, errors, bounds, or
 platform isolation. Direct use of a utility API is acceptable. Avoid wrappers
 that merely rename upstream APIs and speculative universal plugin frameworks.
 Guest timing, memory visibility, snapshot compatibility, execution exits, and
-safe code retirement remain Pinch64 responsibilities.
+safe code retirement remain Pinch64 responsibilities. Use workspace dependency declarations for versions
+and common features shared by multiple crates. Select dependencies in each owning
+crate and keep its optional integrations explicit. Cargo features are additive,
+so a shared feature declaration applies to every inheriting use.
 
 Apply [limits and change boundaries](ARCHITECTURE.md#limits-and-change-boundaries)
 when upstream types, enums, identifiers or capacities meet a shared domain,
@@ -121,8 +124,8 @@ the boundary expands enough that generated bindings would remove manual code.
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-headless`, `pinch64-desktop` | Typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `serde_json` | `pinch64-headless`, `pinch64-desktop` | `pinch64-case`, `pinch64-result` and `pinch64-cartridge-run` JSON; desktop `--control` protocol | default (`std`) | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
-| `sdl3` 0.23.0 (exact) | `pinch64-desktop`, opt-in `pinch64-qt` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
-| `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-desktop` | Feature selection only: leaves unused SDL subsystems out of the native build | `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
+| `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, opt-in `pinch64-qt` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
+| `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Feature selection only: leaves unused SDL subsystems out of the native build | `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
 | `jni` 0.22.4 | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `cc` (build) | `pinch64-rdp`; also reached through `cmake` for SDL | Compiles the pinned paraLLEl-RDP export and the C ABI shim | `parallel` (adds `jobserver`, `libc`; Cargo also enables it for SDL's `cc` when both crates are in one build, such as `--workspace`) | MIT OR Apache-2.0 | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) |
 
@@ -173,9 +176,12 @@ the boundary expands enough that generated bindings would remove manual code.
   [`ci.yml`](../.github/workflows/ci.yml) and prints SDL's effective
   configuration. Optional FriBidi, libthai and liburing support stays off
   because their headers are not installed. Ubuntu 24.04 has no SDL3 package,
-  so building from source is the supported route there. The desktop adapter
-  and the opt-in Qt player use SDL; the core, headless, host and libretro
-  crates do not link SDL.
+  so building from source is the supported route there. `pinch64-sdl` owns
+  the source build's feature selection and shared input and audio services.
+  Both desktop frontends depend on it. The Qt player resolves its own renderer
+  via `pinch64-host` and has no Cargo edge to the desktop diagnostic or its
+  CLI and JSON dependencies. The core, headless, host and libretro crates do
+  not link SDL.
 - **SDL3 vendored licenses.** SDL is Zlib. With this feature selection, the
   desktop binary links vendored `src/video/yuv2rgb` (BSD-3-Clause). SDL's
   SunPro-derived `src/libm` is compiled into a separate archive but not linked,

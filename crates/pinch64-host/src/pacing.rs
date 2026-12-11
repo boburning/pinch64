@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use pinch64_host::GUEST_TICKS_PER_SECOND;
+use crate::GUEST_TICKS_PER_SECOND;
 use std::thread;
 use std::time::{Duration, Instant};
 

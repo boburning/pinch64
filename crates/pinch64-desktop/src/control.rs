@@ -24,8 +24,8 @@
 
 use crate::gamepad::{self, Gamepads};
 use pinch64_core::{AudioBatch, ControllerState, PhysicalAddress};
-use pinch64_desktop::HostAudio;
 use pinch64_host::CartridgeSession;
+use pinch64_sdl::HostAudio;
 use sdl3::JoystickSubsystem;
 use sdl3::gamepad::{Axis, Button};
 use sdl3::joystick::{

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{CARTRIDGE_ROM_MAX_BYTES, CartridgeImage};
-use pinch64_desktop::write_state;
 use pinch64_host::CartridgeSession;
+use pinch64_host::write_state;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};

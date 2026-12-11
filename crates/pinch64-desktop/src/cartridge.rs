@@ -25,11 +25,11 @@
 //! or the run ends.
 
 use crate::{Options, Reported, VIEW, control, load_script, open_gamepads, script, timeline_left};
-use pinch64_desktop::{Pacer, Sound, gamepad, input, pace_for, write_state};
 use pinch64_host::{
     self as host, Accessory, CONTROLLER_PAK_BYTES, CartridgeField, CartridgeSession,
-    CartridgeSnapshot, LaunchHardware,
+    CartridgeSnapshot, LaunchHardware, Pacer, pace_for, write_state,
 };
+use pinch64_sdl::{Sound, gamepad, input};
 use sdl3::event::Event;
 use sdl3::keyboard::Scancode;
 use sdl3::pixels::{Color, PixelFormat};

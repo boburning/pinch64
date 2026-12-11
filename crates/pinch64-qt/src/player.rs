@@ -7,8 +7,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use pinch64_core::ControllerState;
-use pinch64_desktop::{Pacer, gamepad, input, pace_for};
-use pinch64_host::{CartridgeField, CartridgeSession, Renderer};
+use pinch64_host::{CartridgeField, CartridgeSession, Pacer, Renderer, pace_for};
+use pinch64_sdl::{gamepad, input};
 use sdl3::keyboard::Scancode;
 use sdl3::{EventPump, Sdl};
 
