@@ -311,7 +311,9 @@ impl VectorUnit {
             0x00 | 0x01 | 0x08 | 0x09 => self.multiply_fraction(function, element, vs, vt),
             0x02 | 0x0a => self.round_accumulator(function == 0x0a, element, vs, vt),
             0x03 | 0x0b => self.quantize(function, element, vs, vt),
-            0x04..=0x07 | 0x0c..=0x0f => self.multiply_partial(function, element, vs, vt),
+            0x07 => self.multiply_high::<false>(element, vs, vt),
+            0x0f => self.multiply_high::<true>(element, vs, vt),
+            0x04..=0x06 | 0x0c..=0x0e => self.multiply_partial(function, element, vs, vt),
             0x10 | 0x11 | 0x14 | 0x15 => self.add_sub(function, element, vs, vt),
             0x12 | 0x16..=0x1c | 0x1e | 0x1f | 0x2e | 0x2f | 0x38..=0x3e => {
                 self.write_low_sum(element, vs, vt);
@@ -490,7 +492,6 @@ impl VectorUnit {
                 0x04 => (i64::from(a) * i64::from(b)) >> 16,
                 0x05 => i64::from(a as i16) * i64::from(b),
                 0x06 => i64::from(a) * i64::from(b as i16),
-                0x07 => (i64::from(a as i16) * i64::from(b as i16)) << 16,
                 _ => unreachable!("qualified vector partial product"),
             };
             let accumulator = if accumulate {
@@ -513,6 +514,47 @@ impl VectorUnit {
                 middle.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as u16
             };
             Self::write_accumulator_lane(&mut self.accumulator, byte, accumulator);
+            result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
+        }
+        result
+    }
+
+    fn multiply_high<const ACCUMULATE: bool>(
+        &mut self,
+        element: usize,
+        vs: usize,
+        vt: usize,
+    ) -> [u8; 16] {
+        let selector = ElementSelector::new(element);
+        let left = &self.registers[vs];
+        let right = &self.registers[vt];
+        let [high, middle, low] = &mut self.accumulator;
+        let mut result = [0; 16];
+        if !ACCUMULATE {
+            *low = [0; 16];
+        }
+        for lane in 0..8 {
+            let byte = 2 * lane;
+            let selected = 2 * selector.lane(lane);
+            let a = i16::from_be_bytes([left[byte], left[byte + 1]]);
+            let b = i16::from_be_bytes([right[selected], right[selected + 1]]);
+            let product = i32::from(a) * i32::from(b);
+            // The product starts at bit 16, so it cannot carry out of ACC_LO.
+            let upper = if ACCUMULATE {
+                let prior = i32::from_be_bytes([
+                    high[byte],
+                    high[byte + 1],
+                    middle[byte],
+                    middle[byte + 1],
+                ]);
+                prior.wrapping_add(product)
+            } else {
+                product
+            };
+            let [hi0, hi1, mi0, mi1] = upper.to_be_bytes();
+            high[byte..byte + 2].copy_from_slice(&[hi0, hi1]);
+            middle[byte..byte + 2].copy_from_slice(&[mi0, mi1]);
+            let output = upper.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
             result[byte..byte + 2].copy_from_slice(&output.to_be_bytes());
         }
         result
@@ -782,5 +824,29 @@ impl VectorUnit {
         hash.update(self.vcc.to_be_bytes());
         hash.update([self.vce]);
         self.divider.hash_state(hash);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VectorUnit;
+
+    #[test]
+    fn high_product_accumulates_without_replacing_the_low_slice() {
+        let mut vector = VectorUnit::default();
+        vector.registers[1] = [0xff; 16];
+        vector.registers[2] = [0xff; 16];
+        // VMUDL seeds 0xfffe from the unsigned product 0xffff * 0xffff.
+        assert!(vector.execute(0x4a02_0804));
+        // VMADH accumulates (-1 * -1) into the upper slices.
+        assert!(vector.execute(0x4a02_080f));
+        assert_eq!(vector.accumulator[0], [0; 16]);
+        assert_eq!(vector.accumulator[1], [0, 1].repeat(8).as_slice());
+        assert_eq!(vector.accumulator[2], [0xff, 0xfe].repeat(8).as_slice());
+        assert_eq!(vector.registers[0], [0, 1].repeat(8).as_slice());
+        // VMUDH seeds the same upper slices and clears the previous low slice.
+        assert!(vector.execute(0x4a02_0807));
+        assert_eq!(vector.accumulator[2], [0; 16]);
+        assert_eq!(vector.registers[0], [0, 1].repeat(8).as_slice());
     }
 }
