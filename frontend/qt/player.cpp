@@ -178,8 +178,13 @@ void PlayerModel::poll(bool serviceIo)
         emit statusChanged();
     if (m_view.fields != old.fields || m_view.guestTicks != old.guestTicks)
         emit progressChanged();
-    for (auto command : result.menuCommands)
+    const auto commandPhase = phase();
+    const auto commandPending = pending();
+    for (auto command : result.menuCommands) {
         emit controllerCommand(static_cast<MenuCommand>(command));
+        if (phase() != commandPhase || pending() != commandPending)
+            break;
+    }
 }
 
 QUrl PlayerModel::asset(const QString &relative) const

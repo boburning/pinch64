@@ -149,7 +149,8 @@ pub(crate) struct Player {
     keys: u32,
     input_active: bool,
     window_focused: bool,
-    menu_focus_sampled: bool,
+    sampled_menu_phase: Option<Phase>,
+    reserve_resuming_buttons: bool,
 }
 
 impl Player {
@@ -169,7 +170,8 @@ impl Player {
             keys: 0,
             input_active: false,
             window_focused: false,
-            menu_focus_sampled: false,
+            sampled_menu_phase: None,
+            reserve_resuming_buttons: false,
         })
     }
 
@@ -198,6 +200,8 @@ impl Player {
                 .inspect_err(|error| eprintln!("desktop input/audio: {error}"))
                 .ok();
         }
+        self.sampled_menu_phase = None;
+        self.reserve_resuming_buttons = pending == Pending::Resuming;
         self.set_keys(0, false, self.window_focused);
         true
     }
@@ -206,7 +210,9 @@ impl Player {
         self.keys = keys;
         self.input_active = active;
         self.window_focused = window_focused;
-        self.menu_focus_sampled &= window_focused;
+        if !window_focused {
+            self.sampled_menu_phase = None;
+        }
         if !active {
             release_controls(&mut self.exchange.ports.lock().unwrap());
         }
@@ -250,14 +256,20 @@ impl Player {
         let mut menu_commands = Vec::new();
         if service_io {
             let active = playing && self.input_active;
-            // Discard menu edges queued before or during a focus change.
-            let continuous_focus =
-                std::mem::replace(&mut self.menu_focus_sampled, self.window_focused)
-                    && self.window_focused;
+            // SDL edges belong to the same focused, settled phase as the
+            // previous service poll. A request can finish before this poll.
+            let settled = (self.window_focused && pending == Pending::None).then_some(phase);
+            let ready = std::mem::replace(&mut self.sampled_menu_phase, settled) == Some(phase)
+                && settled.is_some();
+            let reserve_buttons = self.reserve_resuming_buttons
+                || matches!(phase, Phase::Paused | Phase::Interrupted);
+            if playing || phase == Phase::Home {
+                self.reserve_resuming_buttons = false;
+            }
             let (mut ports, commands, can_pause) = self
                 .sdl
                 .as_mut()
-                .map(|io| io.pump(phase, pending == Pending::None && continuous_focus))
+                .map(|io| io.pump(phase, ready, reserve_buttons))
                 .unwrap_or_default();
             self.controller_pause_available = can_pause;
             view.controller_pause_available = can_pause;
@@ -347,7 +359,12 @@ impl DesktopIo {
         })
     }
 
-    fn pump(&mut self, phase: Phase, ready: bool) -> (Ports, Vec<MenuCommand>, bool) {
+    fn pump(
+        &mut self,
+        phase: Phase,
+        ready: bool,
+        reserve_buttons: bool,
+    ) -> (Ports, Vec<MenuCommand>, bool) {
         let mut commands = Vec::new();
         for event in self.events.poll_iter() {
             if let Some(audio) = &mut self.audio {
@@ -385,7 +402,7 @@ impl DesktopIo {
             return Default::default();
         };
         let mut ports = gamepads.states();
-        mask_menu_buttons(&mut self.menu_buttons_held, phase, &mut ports[0]);
+        mask_menu_buttons(&mut self.menu_buttons_held, reserve_buttons, &mut ports[0]);
         let can_pause = gamepads
             .pad(0)
             .is_some_and(|pad| pad.has_button(Button::Back));
@@ -395,15 +412,15 @@ impl DesktopIo {
 
 // Keep the primary pad's held menu buttons neutral until physically released.
 // Other pad controls and keyboard input still use the ordinary shared mapper.
-fn mask_menu_buttons(held: &mut u16, phase: Phase, pad: &mut Option<ControllerState>) {
+fn mask_menu_buttons(held: &mut u16, reserve_buttons: bool, pad: &mut Option<ControllerState>) {
     let Some(pad) = pad else {
         *held = 0;
         return;
     };
     *held &= pad.buttons;
-    if matches!(phase, Phase::Paused | Phase::Interrupted) {
+    if reserve_buttons {
         for (button, bit, _) in gamepad::BUTTONS {
-            if menu_command(phase, button) != MenuCommand::None {
+            if menu_command(Phase::Paused, button) != MenuCommand::None {
                 *held |= pad.buttons & bit;
             }
         }
@@ -597,23 +614,23 @@ mod tests {
     #[test]
     fn pause_buttons_stay_neutral_in_the_guest_until_released() {
         let mut held = 0;
-        let mut sample = |phase, buttons| {
+        let mut sample = |reserve_buttons, buttons| {
             let mut pad = Some(ControllerState {
                 buttons,
                 x: 0,
                 y: 0,
             });
-            mask_menu_buttons(&mut held, phase, &mut pad);
+            mask_menu_buttons(&mut held, reserve_buttons, &mut pad);
             pad.unwrap().buttons
         };
 
         // Guest A and D-right are consumed by Pause, while guest Start
         // has no menu meaning. Resuming must not turn held menu controls
         // into fresh guest presses.
-        assert_eq!(sample(Phase::Paused, 0x9100), 0x1000);
-        assert_eq!(sample(Phase::Playing, 0x9100), 0x1000);
-        assert_eq!(sample(Phase::Playing, 0), 0);
-        assert_eq!(sample(Phase::Playing, 0x8100), 0x8100);
+        assert_eq!(sample(true, 0x9100), 0x1000);
+        assert_eq!(sample(false, 0x9100), 0x1000);
+        assert_eq!(sample(false, 0), 0);
+        assert_eq!(sample(false, 0x8100), 0x8100);
     }
 
     #[test]
