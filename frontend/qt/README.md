@@ -99,7 +99,9 @@ Qt owns the window, native dialogs, keyboard focus and its scene graph.
 provides guest-field pacing and save-file writes. Qt's thread owns SDL
 event pumping and the audio stream lifetime. The session worker owns PCM rate
 conversion and a bounded queue, and SDL's device callback consumes it without
-a Qt timer. The worker also owns the shared cartridge session, host pacing,
+a Qt timer. Playback stays available through Pause and closes when the game
+returns successfully or fails to open. The next game opens the current default
+device. The worker also owns the shared cartridge session, host pacing,
 renderer and ordinary cartridge save.
 It accepts a single pending operation and publishes completion at a session
 boundary. A save failure keeps the session open for retry. The first profile

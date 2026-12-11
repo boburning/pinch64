@@ -134,6 +134,14 @@ pub(crate) struct DeviceOutput {
     buffer: Arc<AudioBuffer>,
 }
 
+impl Drop for DeviceOutput {
+    fn drop(&mut self) {
+        self.buffer.available.store(false, Ordering::Relaxed);
+        self.stream = None;
+        self.buffer.clear();
+    }
+}
+
 impl DeviceOutput {
     pub(crate) fn new(subsystem: AudioSubsystem, buffer: Arc<AudioBuffer>) -> Self {
         let mut output = Self {
