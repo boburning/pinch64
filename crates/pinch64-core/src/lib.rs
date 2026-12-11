@@ -43,6 +43,8 @@ pub use cartridge::{
     CARTRIDGE_ROM_MAX_BYTES, CartridgeHeader, CartridgeImage, CartridgeImageError,
 };
 pub use diagnostic::{Snapshot, TestLoadError, TestWrite, TestWriteError};
+#[cfg(feature = "rdp-output-window")]
+pub use dp::RdpDrawRegisters;
 pub use dp::{
     HIDDEN_RDRAM_POWER_ON, RDP_TMEM_BYTES, RdpCapture, RdpCommand, RdpCompletion,
     RdpCompletionError, RdpHiddenWrite, RdpOutput, RdpStateRecord, RdpWrite,
@@ -57,6 +59,8 @@ pub use m1::{
     VideoError, VideoFrame,
 };
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
+#[cfg(feature = "rdp-output-window")]
+pub use reference::RdpDrawProgress;
 
 pub use ri::ExpansionPakError;
 pub use rsp::{RspExit, RspRunReport};

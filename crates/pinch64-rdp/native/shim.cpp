@@ -161,6 +161,22 @@ extern "C" int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num
 	}
 }
 
+extern "C" int p64_rdp_flush_commands(p64_rdp *rdp)
+{
+	if (!rdp || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		rdp->processor_work_pending = true;
+		rdp->processor->flush();
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+
 extern "C" int p64_rdp_begin_host_access(p64_rdp *rdp)
 {
 	if (!rdp || rdp->host_access)

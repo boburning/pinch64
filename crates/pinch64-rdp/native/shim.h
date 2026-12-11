@@ -55,6 +55,8 @@ void p64_rdp_destroy(p64_rdp *rdp);
 // command doubleword). Opcodes 0x00-0x07 are rejected: upstream reserves 0x01-0x04 for
 // host meta-operations, and the guest-visible NOPs must not reach them.
 int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num_words);
+// Enqueues a pass flush without waiting for its work to complete.
+int p64_rdp_flush_commands(p64_rdp *rdp);
 
 // Waits until every enqueued command has completed and its RDRAM writes are
 // visible in the host buffer, then permits host reads and writes of RDRAM.

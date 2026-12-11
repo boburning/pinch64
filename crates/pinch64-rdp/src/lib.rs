@@ -410,6 +410,13 @@ impl Rdp {
         Ok((0..TMEM_BYTES).map(|b| words[host_index(b)]).collect())
     }
 
+    /// Enqueues a render-pass flush before the next commands without waiting.
+    /// The usual host memory access still waits for all enqueued work.
+    pub fn flush_commands(&mut self) -> Result<(), RdpError> {
+        // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
+        check(unsafe { ffi::p64_rdp_flush_commands(self.raw.as_ptr()) })
+    }
+
     /// Read continuation after the current commands have been published.
     pub fn continuation(&self) -> Result<Continuation, RdpError> {
         let mut state = Continuation::default();

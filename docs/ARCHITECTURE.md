@@ -2188,8 +2188,8 @@ never stalls the guest. Past 2^20 doublewords between drains it records
 `incomplete` and drops later commands. Draining changes neither guest state
 nor the fingerprint. In the zero-time model a command that reads or writes
 RDRAM (triangles, texture and fill rectangles, TLUT, block and tile loads)
-has its effect within the submitting store, so its output must exist before
-the next instruction. Without a renderer, the default, a store whose
+has its effect within the submitting store, so all later observers see that
+output. Without a renderer, the default, a store whose
 transfer would complete such a command stops as unsupported before any
 effect. A host that renders selects `RdpOutput::Host` with
 `Machine::set_rdp_output` while the DPC is at reset. The store then retires
@@ -2221,6 +2221,24 @@ produce the writes and must not complete. The output mode is session
 configuration, but it decides whether a later store completes or stops. It
 is therefore carried in the snapshot and fingerprint with the submission's
 progress.
+
+For CPU-clocked RSP draw submissions, the rendered reference session can
+publish two ordered passes together. It first queues a pass flush. The machine
+can then advance cached CPU work and RSP ticks within a bounded window while
+the first output is pending. It stops before a device deadline or a possible
+observer of the pending rendering writes. The same rule checks each mapped
+SP DMA beat and each RDP command fetch against the first pass's output.
+The DPC frames the next transfer before committing it. A load, SyncFull,
+unsupported effect or a second backing effect in that transfer closes the
+window before the transfer writes the DPC. The RSP tick remains owed so
+ordinary execution can retry it after publication.
+
+When SP DMA has written in the interval, both outputs and the second draw's
+color, depth and hidden-memory input footprint must avoid the dirty pages.
+The renderer supplies the input bound from its pinned shader behavior.
+A joined pair keeps both ordered render passes and publishes their output
+union at one completion. Unrelated DMA pages stay dirty for the next ordinary
+upload. Field output and session checkpoints occur after publication.
 
 The machine also keeps the RDP state that a fresh renderer would lack.
 Command framing records the latest value of each state command: the keys,
@@ -2884,9 +2902,10 @@ points.
 
 With the `rdp` feature an attached `Renderer` selects `RdpOutput::Host` before
 the guest first uses the RDP. At each `RdpOutputPending` it brings
-paraLLEl-RDP's RDRAM up to date with the session's, draws the captured commands
-and completes the submission with every changed byte before the guest
-continues; an incomplete capture or renderer error halts. At each field start
+paraLLEl-RDP's RDRAM up to date with the submitting store's memory version.
+It draws the captured commands and publishes every changed byte before an
+operation can observe the output. An incomplete capture or renderer error
+halts. At each field start
 it brings RDRAM up to date again, sets the 14 VI registers and keeps
 paraLLEl-RDP's scanout as the session frame. The renderer holds all of RDRAM
 (4 MiB, or 8 MiB with the Expansion Pak, whose renderer must be created with
