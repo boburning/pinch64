@@ -1234,6 +1234,60 @@ mod tests {
     }
 
     #[test]
+    fn a_vi_line_becomes_visible_on_its_due_tick_during_a_cpu_stall() {
+        let mut machine = stall_probe(UNCACHED_CODE, &[0; 102]);
+        let vi = machine.vi.as_mut().unwrap();
+        vi.write(0, 2); // Enable 16-bit output.
+        vi.write(3, 2); // Interrupt on line 1.
+        vi.write(6, 525); // Progressive NTSC.
+        vi.write(8, 3093); // First active line's horizontal leap.
+        vi.write(10, 0x0002_0008); // Begin the active image on line 1.
+
+        // The modeled startup delay is 2,048 VI clocks. Convert it to
+        // PClocks independently of the scheduler's advertised deadline.
+        let line = (2048u64 * 93_750_000).div_ceil(48_681_818);
+        assert_eq!(run_probe(&mut machine, 102).retired, 102);
+        let retired_at = 1 + 101 * 39; // First NOP, then 38 + 1 clocks each.
+        assert_eq!(machine.cpu.time.ticks(), retired_at);
+        assert_eq!(pending_stall(&machine), 38);
+        let pc = machine.cpu.pc;
+        let mut replay = Machine::new(VirtualAddress(0));
+        replay.restore(&machine.snapshot());
+
+        let check = |candidate: &mut Machine, tick, current, irq| {
+            let at = crate::GuestTime::from_ticks(tick);
+            assert_eq!(
+                candidate.run(RunRequest {
+                    stop_at: None,
+                    instruction_budget: 1,
+                    event_at: Some(at),
+                }),
+                RunReport {
+                    exit: ExecutionExit::EventDue { at },
+                    retired: 0
+                }
+            );
+            assert_eq!(candidate.cpu.pc, pc);
+            assert_eq!(candidate.cpu.time, at);
+            assert_eq!(pending_stall(candidate), 38 - (tick - retired_at) as u32);
+            let vi = candidate.vi.as_ref().unwrap();
+            assert_eq!(vi.read(4), current, "VI_V_CURRENT at {tick}");
+            assert_eq!(vi.interrupt_pending(), irq, "VI interrupt at {tick}");
+            assert_eq!(vi.field_started_at(line), irq, "VI field start at {tick}");
+            assert!(!vi.field_started_at(line - 1));
+            assert!(!vi.field_started_at(line + 1));
+        };
+
+        check(&mut machine, line - 1, 0, false);
+        check(&mut machine, line, 2, true);
+        check(&mut machine, line + 1, 2, true);
+        // The replay crosses the VI deadline within one request. A caller
+        // stop on the previous tick would force a scheduling refresh.
+        check(&mut replay, line + 1, 2, true);
+        assert_eq!(machine.state_digest(), replay.state_digest());
+    }
+
+    #[test]
     fn an_interrupt_waits_for_the_stall_and_random_skips_it() {
         let mut machine = stall_probe(UNCACHED_CODE, &[0, 0]);
         assert_eq!(run_probe(&mut machine, 1).retired, 1);
