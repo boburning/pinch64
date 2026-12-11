@@ -103,6 +103,14 @@ defines which execution results can support a claim and what remains pending.
   inputs. Ordinary reference diagnostics must run without an online service.
   Keep caches disposable and derive required state from recorded inputs. Reusing
   a prepared environment does not prove that a fresh checkout can reproduce it.
+- Share dependency download caches across checkouts. Give each checkout its
+  own Cargo output and native CMake build directories. Keep both Cargo's final
+  output directory (`CARGO_TARGET_DIR`, normally `target/`) and its intermediate
+  build directory (`CARGO_BUILD_BUILD_DIR`, normally the same directory) inside
+  this boundary when overriding the defaults. Sharing either directory can
+  leave another checkout's executable in place after a successful Cargo build.
+  Run qualification against the executable from the checkout being verified.
+  See [Cargo build configuration](https://doc.rust-lang.org/cargo/reference/config.html#buildbuild-dir).
 - Use repository-relative paths and isolated temporary development data. Required
   baseline fixtures must be authored or redistributable with recorded provenance,
   available from committed inputs or documented pinned sources. Private games,
