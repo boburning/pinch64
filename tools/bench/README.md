@@ -130,23 +130,27 @@ values are `07c1` for green and `f801` for red. These literal checks catch a
 failure to render or to make the completed stamp visible to the guest.
 
 Use a fresh libdragon checkout and an installed SDK built from
-[`98154dafd5ac50e74ee09a5de1035d24a53f54f0`](https://github.com/DragonMinded/libdragon/tree/98154dafd5ac50e74ee09a5de1035d24a53f54f0).
+[`98154dafd5ac50e74ee09a5de1035d24a53f54f0`](https://github.com/n64brew/libdragon/tree/98154dafd5ac50e74ee09a5de1035d24a53f54f0).
 From the libdragon checkout, with `pinch64` set to the absolute path of this
 repository and `N64_INST` set to the SDK, run the existing example build.
+[Pinned SDK build script](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/tools/build-toolchain.sh)
 
 ```sh
-test "$(git rev-parse HEAD)" = 98154dafd5ac50e74ee09a5de1035d24a53f54f0
-git apply --whitespace=error-all "$pinch64/tools/bench/rdpq-fixed-work.patch"
-make -C examples/rdpqdemo N64_INST="$N64_INST"
-sha256sum examples/rdpqdemo/rdpqdemo.z64
+(
+  set -eu
+  test "$(git rev-parse HEAD)" = 98154dafd5ac50e74ee09a5de1035d24a53f54f0
+  git apply --whitespace=error-all "$pinch64/tools/bench/rdpq-fixed-work.patch"
+  make -C examples/rdpqdemo N64_INST="$N64_INST"
+  sha256sum examples/rdpqdemo/rdpqdemo.z64
+)
 ```
 
 The measured ROM built with the pinned SDK and GCC 16.2.0 had SHA-256
 `39f03e4236c5f1642205b3606989ad45d649c201239082b2cea4f14ecbefab20`.
 The original RDPQ Demo retains its upstream authorship and terms. The
 Pinch64 comparison additions are GPL-3.0-or-later. The checkout supplies
-the upstream example and its assets. [Example source](https://github.com/DragonMinded/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/examples/rdpqdemo/rdpqdemo.c) ·
-[Upstream license](https://github.com/DragonMinded/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/LICENSE.md)
+the upstream example and its assets. [Example source](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/examples/rdpqdemo/rdpqdemo.c) ·
+[Upstream license](https://github.com/n64brew/libdragon/blob/98154dafd5ac50e74ee09a5de1035d24a53f54f0/LICENSE.md)
 
 Build `pinch64` with the `rdp` feature and run it with a bounded request
 budget and the exact DONE marker. Supply the same generated image and
@@ -158,7 +162,10 @@ pinch64 cartridge run examples/rdpqdemo/rdpqdemo.z64 \
   --until-output 'P64 RDPQ DONE frames=240 sample=f801'
 ```
 
-Require a completed run with the exact IS-Viewer sequence.
+Require a completed run with no halt, zero `is_viewer.dropped`, and the
+following exact ordered lines starting with `P64 RDPQ ` in `is_viewer.output`.
+The retained upstream RDPQ debug instrumentation is part of the measured work
+and can emit its own lines between the markers.
 
 ```text
 P64 RDPQ BOOT
