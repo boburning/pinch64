@@ -386,9 +386,12 @@ fn zip<'a>(
 fn read_footer(source: &mut Source<'_>) -> Result<(Vec<u8>, Range<u64>, usize), Error> {
     const END: usize = 22;
     const LOCATOR: usize = 20;
-    let count = source
-        .len
-        .min((u16::MAX as usize + END + LOCATOR + 1) as u64) as usize;
+    // zip 9.9.0's ZipIterable searches a 64 KiB comment range plus
+    // the in-memory end record and its magic. Freeze even the locator
+    // immediately before the earliest record it could consider.
+    const READER_SEARCH: usize =
+        (1 << 16) + size_of::<Zip32CentralDirectoryEnd>() + size_of::<u32>();
+    let count = source.len.min((READER_SEARCH + LOCATOR) as u64) as usize;
     source.seek(SeekFrom::End(-(count as i64)))?;
     let mut tail = vec![0; count];
     source.read_exact(&mut tail)?;
@@ -397,11 +400,19 @@ fn read_footer(source: &mut Source<'_>) -> Result<(Vec<u8>, Range<u64>, usize), 
         if &footer[..4] != b"PK\x05\x06" {
             continue;
         }
-        if start >= LOCATOR && &tail[start - LOCATOR..start - LOCATOR + 4] == b"PK\x06\x07" {
-            return Err(Error::Unsupported("ZIP64 directories are unsupported"));
-        }
         let comment = u16::from_le_bytes([footer[20], footer[21]]) as usize;
-        if start + END + comment == count && found.replace(start).is_some() {
+        let complete = start + END + comment == count;
+        if start >= LOCATOR && &tail[start - LOCATOR..start - LOCATOR + 4] == b"PK\x06\x07" {
+            // For earlier end records, the library only probes a locator
+            // when a classic field has its ZIP64 sentinel value.
+            // Parse its fixed fields without loading a false record's comment.
+            let mut header = [0; END];
+            header[..20].copy_from_slice(&footer[..20]);
+            if complete || Zip32CentralDirectoryEnd::parse(&mut header.as_slice())?.may_be_zip64() {
+                return Err(Error::Unsupported("ZIP64 directories are unsupported"));
+            }
+        }
+        if complete && found.replace(start).is_some() {
             return Err(invalid_zip("ambiguous ZIP directory end records"));
         }
     }
