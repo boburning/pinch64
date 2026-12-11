@@ -114,6 +114,44 @@ when native feedback and required scanout are unchanged. Under libretro, keep
 pacing, geometry, shader and capture decisions with the frontend where it owns
 them. [Libretro API](https://github.com/libretro/RetroArch/blob/v1.22.2/libretro-common/include/libretro.h)
 
+### Audio and progress: use existing host facilities deliberately
+
+The December 11 comparison found a useful reuse question, not a demonstrated
+audio defect. Pinch64's shared resampler handles rational guest sample timing
+and serves both standalone and libretro. SDL3 already provides audio-stream
+resampling, dynamic frequency ratios and input-format changes that preserve
+previously queued input. Before extending custom standalone conversion or drift
+control, M4-04 should compare those existing facilities against the actual
+latency, transition, quality and queue-cost need. Preserve the shared portable
+path and frontend ownership where they are required. SDL's queued-byte count is
+in the input representation; dividing by output-frame size is invalid when the
+formats differ or queued formats change. No library migration is approved by
+this source review.
+[Current shared audio](https://github.com/boburning/pinch64/blob/b6c67cc6b41843f4d044da15b73871e90dcb1406/crates/pinch64-host/src/audio.rs) ·
+[Inspected SDL 3.4.22 contract](https://github.com/libsdl-org/SDL/blob/4efb4a0d95e8187a77f2574d197e6843e483c5bf/include/SDL3/SDL_audio.h) ·
+[SDL format transitions](https://wiki.libsdl.org/SDL3/SDL_SetAudioStreamFormat) ·
+[Frequency ratio](https://wiki.libsdl.org/SDL3/SDL_SetAudioStreamFrequencyRatio) ·
+[Queue units](https://wiki.libsdl.org/SDL3/SDL_GetAudioStreamQueued)
+
+Dolphin's 2506 explanation and mixer source separate underrun concealment from
+emulated progress: overlapping audio granules can cover a small gap, while long
+slowdowns produce artifacts. Such a host technique cannot establish full-speed
+guest execution or repair missing guest samples. Qualify any future concealment
+with raw PCM, actual underruns, latency and paced delivery separately.
+[Developer rationale](https://dolphin-emu.org/blog/2025/06/04/dolphin-progress-report-release-2506/) ·
+[Pinned mixer](https://github.com/dolphin-emu/dolphin/blob/18e22a31290c16bbe7d313c43f0eb8f9bed6ec9d/Source/Core/AudioCommon/Mixer.cpp)
+
+DuckStation's inspected save path distinguishes worker completion from a request
+and keeps an undo state for failed loads. These reinforce progress/error
+semantics, not compatibility with its state format. Pinch64 already repaired
+failed renderer restore and exclusive save/diagnostic staging in #573/#577;
+retain those stronger local guarantees, including its documented durability
+boundary. A successful atomic rename in another application does not by itself
+establish durable directory metadata or permission to clear pending progress.
+[Save/load source](https://github.com/stenzek/duckstation/blob/ada62605141b8847e8d85d90ff978ba9c5228a1d/src/core/system.cpp) ·
+[Restore repair](https://github.com/boburning/pinch64/pull/573) ·
+[Destination/staging repair](https://github.com/boburning/pinch64/pull/577)
+
 ## Distribution and launcher contracts
 
 | Channel | Sequence and evidence |

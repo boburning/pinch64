@@ -749,9 +749,11 @@ profiling and M4-04 pacing need not wait for whole-M3 completion. Retain current
 slice ownership and integrate shared session changes through the existing claims.
 
 The [December 11 architectural assessment](audits/2026-12-11-architecture.md#delivery-and-experiments)
-prioritizes the failure and qualification slices of these packages. Protect
-confirmed progress on failed renderer reconstruction and diagnostic export
-first. Add native publication and media-identity safeguards before widening
+prioritized the failure and qualification slices of these packages. Renderer
+reconstruction and diagnostic-export repairs subsequently landed in
+[#573](https://github.com/boburning/pinch64/pull/573) and
+[#577](https://github.com/boburning/pinch64/pull/577); retain their failure coverage.
+Add native publication and media-identity safeguards before widening
 execution or automation. Continue timing calibration and measured renderer/CPU
 work in parallel with the standalone and libretro qualification slices.
 Evaluate known-program compilation and native-service experiments when their
@@ -799,6 +801,29 @@ of the first beta are prerequisites for bounded experiments on usable slices.
 Treat M6 as an opportunity pool: retain its research and IDs, and activate a
 slice when a concrete benefit, available dependency and maintenance owner justify
 it. Its breadth is not a commitment to advance every optional package at once.
+
+### Comparative engineering follow-through
+
+The December 11 [comparative findings](ECOSYSTEM.md#comparative-engineering-findings)
+reconcile external source/history with existing local experiments. This table
+refines the existing owners and acceptance; it creates no new milestone, beta
+gate or parallel status system. The source review reaffirms one shared machine,
+distinct CPU/RSP semantics, Cranelift, paraLLEl-RDP and current frontend ownership.
+It establishes no new graphics redesign premise or measured audit speedup.
+
+| Priority and disposition | Existing owner, dependencies and value | Acceptance or re-entry evidence |
+| --- | --- | --- |
+| **First: refine the executed comparison** | M5-03 [#40](https://github.com/boburning/pinch64/issues/40), using the existing public RDPQ ROM, independent tile classifier and capable comparison host. Gopher64 is the next practical interpreter comparator. High information value with no production architecture change. | Start with the same native-quality, no-input static placement comparison already completed for ares. Pin source, executable, host/target settings, renderer/memory mode and effective configuration. That capture does not measure interpreter throughput. A later timing comparison needs a common guest completion marker and demonstrably matching work; Gopher64 BK2 EOF alone does not stop execution. Related RSP/renderer lineage is not independent confirmation. |
+| **First: qualify delivered performance options at their real product boundary** | M3-07/M3-05 [#10](https://github.com/boburning/pinch64/issues/10)/[#9](https://github.com/boburning/pinch64/issues/9), then M4-04 [#11](https://github.com/boburning/pinch64/issues/11) and the Qt owner. Consume the delivered public-training PGO recipe and opt-in #614 host Load Block experiment. Potentially useful beta work; native device time is the main cost. | Preserve the existing headless results and limitations. Before any default/release promotion, qualify the affected executable and sustained paced workload, complete guest outputs, audio underruns/queue behavior, presentation and recovery. Keep stock fallback and disclose actual memory-mode coverage. The audit does not claim these existing deliveries as its own. |
+| **Next: evaluate an original RSP SIMD candidate only if code evidence selects one** | M3-01 [#32](https://github.com/boburning/pinch64/issues/32), coordinated with #10. Gopher64's native vector/accumulator design makes this a plausible CPU-cost question; it does not establish an available win. Medium engineering cost and material flag/accumulator/portability risk. | Reuse the existing opcode and linked-loop censuses; fill only missing selector, emitted-SIMD or conversion-cost evidence. Reuse independent lane/flag/accumulator expectations and arbitrary-microcode continuations. Compare complete execution cost on representative workloads with the portable path available. Keep out of production if the gain exists only in a kernel, and preserve the prior scalar/specialization/copy failures. |
+| **Retain native infrastructure; narrow expansion to demonstrated reach** | M3-02/03/08/09 [#2](https://github.com/boburning/pinch64/issues/2)/[#5](https://github.com/boburning/pinch64/issues/5)/[#6](https://github.com/boburning/pinch64/issues/6)/[#7](https://github.com/boburning/pinch64/issues/7). M6-01/02 [#3](https://github.com/boburning/pinch64/issues/3)/[#4](https://github.com/boburning/pinch64/issues/4) research uses those same facts and continuation. High long-term value; replacement compilers or premature caching have substantial cost. | Current SSA exits already avoid per-instruction full-state stores. Before broadening compilation, identify a changed eligible workload or guard-cost premise beyond the recorded width/base censuses. If chaining, workers or persistent artifacts become useful, qualify stale-code retirement, in-flight ownership, exact instruction visibility and cancellation before publication. Compare demand execution/local portable hints before preparing more code. |
+| **Retain current graphics; defer tested broader alternatives** | M3-05/E05/E09 [#9](https://github.com/boburning/pinch64/issues/9), with timing calibration under M2-04 [#29](https://github.com/boburning/pinch64/issues/29)/[#497](https://github.com/boburning/pinch64/issues/497). Avoiding duplicate experiments has immediate value. | Account for the [negative ledger](ECOSYSTEM.md#graphics-publication-and-historical-source-bytes) before reopening TMEM omission, broader cache/COP1 admission, source staging/epochs, AI/VI windows, co-submit, pass retention or extra queues. Require a materially changed mechanism, condition or independently supported missing premise. Fewer waits/publications alone do not pass. DPC timing changes separately require hardware evidence, exact observers and preserved source versions. |
+
+Host audio, save recovery, content/peripherals, libretro and packaging retain
+their existing M4/M5 ownership and the [product research](PRODUCT_RESEARCH.md).
+Check mature facilities already in the selected dependencies before extending
+custom host code. A comparison that validates the present choice is a completed
+investigation; it does not create a requirement to replace that choice.
 
 ## 9. Experiment register
 
