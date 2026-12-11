@@ -216,14 +216,6 @@ ApplicationWindow {
             width: homeView.width
             height: Math.max(homeView.height, welcome.implicitHeight + 2 * window.inset)
 
-            CartridgeDrop {
-                id: cartridgeDrop
-                objectName: "cartridgeDrop"
-                anchors.fill: parent
-                player: window.player
-                enabled: window.canOpen
-            }
-
             Rectangle {
                 id: welcome
                 width: Math.min(parent.width - 2 * window.inset, mascot.visible ? 880 : 700)
@@ -306,6 +298,14 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    CartridgeDrop {
+        id: cartridgeDrop
+        objectName: "cartridgeDrop"
+        anchors.fill: homeView
+        player: window.player
+        enabled: window.canOpen
     }
 
     Rectangle {
