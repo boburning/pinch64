@@ -52,7 +52,8 @@ ApplicationWindow {
     }
 
     function restoreFocus() {
-        if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible || reportDialog.visible || controllerDialog.visible || busy)
+        if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible
+            || reportDialog.visible || controllerDialog.visible || progressDialog.visible || busy)
             return
         const preferred = focusRestoreTarget
         const target = preferred && preferred.visible && preferred.enabled ? preferred
@@ -127,11 +128,12 @@ ApplicationWindow {
         function onControllerCommand(command) {
             if (!gameView.windowFocused || window.busy)
                 return
-            if (controllerDialog.visible) {
+            const menu = controllerDialog.visible ? controllerDialog : progressDialog.visible ? progressDialog : null
+            if (menu) {
                 if (command === PlayerModel.TogglePause)
-                    controllerDialog.close()
+                    menu.close()
                 else
-                    window.navigateActions(command, controllerDialog.actions())
+                    window.navigateActions(command, menu.actions())
                 return
             }
             if (reportDialog.visible) {
@@ -150,7 +152,7 @@ ApplicationWindow {
             if (!window.paused || !pauseDialog.opened)
                 return
             window.navigateActions(command,
-                [resumeButton, fullscreenAction, returnButton, controllersButton, pauseDiagnosticButton])
+                [resumeButton, fullscreenAction, returnButton, progressButton, controllersButton, pauseDiagnosticButton])
             if (command === PlayerModel.ActivateControl && reportDialog.opened)
                 reportCloseButton.forceActiveFocus(Qt.TabFocusReason)
         }
@@ -283,6 +285,18 @@ ApplicationWindow {
         }
     }
 
+    ProgressDialog {
+        id: progressDialog
+        player: window.player
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(510, window.width - 6 * Theme.space)
+        onClosed: {
+            window.focusRestoreTarget = progressButton
+            window.requestFocusRestore()
+        }
+    }
+
     ControllerDialog {
         id: controllerDialog
         player: window.player
@@ -308,7 +322,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "F11"
-        enabled: !window.home && !reportDialog.visible && !controllerDialog.visible
+        enabled: !window.home && !reportDialog.visible && !controllerDialog.visible && !progressDialog.visible
         onActivated: window.toggleFullscreen()
     }
 
@@ -678,6 +692,13 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     spacing: Theme.space
                     PlayerButton {
+                        id: progressButton
+                        objectName: "progressButton"
+                        text: qsTr("Game progress…")
+                        enabled: !window.busy
+                        onClicked: progressDialog.open()
+                    }
+                    PlayerButton {
                         id: controllersButton
                         objectName: "controllersButton"
                         enabled: !window.busy
@@ -689,6 +710,7 @@ ApplicationWindow {
                         objectName: "pauseDiagnosticButton"
                         text: qsTr("Diagnostics…")
                         visible: player.problem.length > 0 || player.saveBlocked
+                            || player.stateResult === PlayerModel.LoadFailed
                         enabled: !window.busy
                         onClicked: reportDialog.preview(pauseDiagnosticButton)
                     }

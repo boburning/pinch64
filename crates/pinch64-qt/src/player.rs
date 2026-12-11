@@ -7,7 +7,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use pinch64_core::ControllerState;
-use pinch64_host::{CartridgeField, CartridgeSession, LaunchHardware, Pacer, Renderer, pace_for};
+use pinch64_host::{
+    CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, Pacer, Renderer, pace_for,
+};
 use pinch64_sdl::{gamepad, input};
 use sdl3::event::Event;
 use sdl3::gamepad::Button;
@@ -37,6 +39,23 @@ enum Pending {
     Pausing,
     Resuming,
     Returning,
+    CapturingState,
+    LoadingState,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u32)]
+enum StateResult {
+    #[default]
+    Idle,
+    Captured,
+    Loaded,
+    CaptureUnavailable,
+    SavePending,
+    ProtectProgress,
+    LoadFailed,
+    RecoverRenderer,
+    Recovered,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,6 +115,8 @@ pub(crate) struct View {
     expansion_active: bool,
     cartridge_save: bool,
     gamepad_revision: u32,
+    has_state: bool,
+    state_result: u32,
     fields: u64,
     guest_ticks: u64,
     width: u32,
@@ -112,6 +133,8 @@ pub(crate) enum Action {
     Pause,
     Resume,
     Return,
+    CaptureState,
+    LoadState,
 }
 
 type Ports = [Option<ControllerState>; gamepad::PORTS];
@@ -137,6 +160,8 @@ struct Output {
     save_blocked: bool,
     expansion_active: bool,
     cartridge_save: bool,
+    has_state: bool,
+    state_result: StateResult,
     fields: u64,
     guest_ticks: u64,
     frame: Option<Frame>,
@@ -256,6 +281,13 @@ impl Player {
             (Action::Return, Phase::Playing | Phase::Paused | Phase::Interrupted) => {
                 Pending::Returning
             }
+            (Action::CaptureState, Phase::Paused) => Pending::CapturingState,
+            (Action::LoadState, Phase::Paused) if output.has_state => Pending::LoadingState,
+            (Action::LoadState, Phase::Interrupted)
+                if output.state_result == StateResult::RecoverRenderer =>
+            {
+                Pending::LoadingState
+            }
             _ => return false,
         };
         if self.requests.as_ref().unwrap().send(action).is_err() {
@@ -326,6 +358,8 @@ impl Player {
                     expansion_active: output.expansion_active,
                     cartridge_save: output.cartridge_save,
                     gamepad_revision: 0,
+                    has_state: output.has_state,
+                    state_result: output.state_result as u32,
                     fields: output.fields,
                     guest_ticks: output.guest_ticks,
                     width: frame.as_ref().map_or(0, |frame| frame.width),
@@ -528,6 +562,7 @@ fn mask_menu_buttons(held: &mut u16, reserve_buttons: bool, pad: &mut Option<Con
 struct Active {
     session: CartridgeSession,
     progress: Option<Progress>,
+    state: Option<CartridgeSnapshot>,
     pacer: Pacer,
     save_blocked: bool,
     mixer: Mixer,
@@ -551,10 +586,52 @@ impl Active {
         Ok(Self {
             session,
             progress,
+            state: None,
             pacer: Pacer::new(60.0),
             save_blocked: false,
             mixer: Mixer::default(),
         })
+    }
+
+    fn capture_state(&mut self) -> StateResult {
+        let Some(state) = self.session.snapshot() else {
+            return StateResult::CaptureUnavailable;
+        };
+        self.state = Some(state);
+        StateResult::Captured
+    }
+
+    fn load_state(&mut self) -> StateResult {
+        if self.session.renderer_recovery_pending() {
+            return match self.session.recover_renderer() {
+                Ok(true) => StateResult::Recovered,
+                Ok(false) => StateResult::LoadFailed,
+                Err(error) => {
+                    eprintln!("recover current renderer: {error}");
+                    StateResult::RecoverRenderer
+                }
+            };
+        }
+        let Some(state) = &self.state else {
+            return StateResult::LoadFailed;
+        };
+        if self.save_blocked {
+            return StateResult::SavePending;
+        }
+        if self.session.save() != state.save() {
+            return StateResult::ProtectProgress;
+        }
+        match self.session.restore(state) {
+            Ok(()) => StateResult::Loaded,
+            Err(error) => {
+                eprintln!("load temporary state: {error}");
+                if self.session.renderer_recovery_pending() {
+                    StateResult::RecoverRenderer
+                } else {
+                    StateResult::LoadFailed
+                }
+            }
+        }
     }
 
     fn sync_save(&mut self) -> bool {
@@ -685,7 +762,35 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 let mut output = exchange.output.lock().unwrap();
                 output.phase = Phase::Playing;
                 output.problem = Problem::None;
+                output.state_result = StateResult::Idle;
                 output.pending = Pending::None;
+            }
+            Action::CaptureState | Action::LoadState => {
+                if let Some(active) = &mut active {
+                    let result = match action {
+                        Action::CaptureState => active.capture_state(),
+                        _ => active.load_state(),
+                    };
+                    if result == StateResult::Loaded {
+                        active.mixer.clear(&exchange.audio);
+                    }
+                    let mut output = exchange.output.lock().unwrap();
+                    output.has_state = active.state.is_some();
+                    output.state_result = result;
+                    if matches!(result, StateResult::Loaded | StateResult::Recovered) {
+                        output.phase = Phase::Paused;
+                        output.problem = Problem::None;
+                    } else if active.session.halted().is_some() {
+                        output.phase = Phase::Interrupted;
+                        output.problem = Problem::GameStopped;
+                    }
+                    if result == StateResult::Loaded {
+                        output.guest_ticks = active.session.machine().observe_cpu().time.ticks();
+                        output.frame = None;
+                        output.frame_changed = true;
+                    }
+                    output.pending = Pending::None;
+                }
             }
             Action::Return => {
                 // Stop at a guest boundary and keep the session if saving fails.

@@ -101,6 +101,11 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// The checkpoint's ordinary cartridge save bytes at this boundary.
+    pub fn cartridge_save_bytes(&self) -> Option<&[u8]> {
+        cartridge_save_bytes(self.cartridge_si.as_ref(), self.cartridge_save.as_ref())
+    }
+
     /// RDP state to rebuild a renderer for this checkpoint, when the snapshot
     /// has a command interface and no submission awaiting host output.
     pub fn rdp_state(&self) -> Option<crate::RdpStateRecord<'_>> {
@@ -108,7 +113,23 @@ impl Snapshot {
     }
 }
 
+fn cartridge_save_bytes<'a>(
+    si: Option<&'a Si>,
+    parallel: Option<&'a ParallelSave>,
+) -> Option<&'a [u8]> {
+    si.and_then(Si::eeprom_contents)
+        .or_else(|| match parallel? {
+            ParallelSave::Sram(bytes) => Some(bytes.as_ref()),
+            ParallelSave::Flash(flash) => Some(flash.contents().as_slice()),
+        })
+}
+
 impl Machine {
+    /// The current ordinary cartridge save bytes without advancing the guest.
+    pub fn cartridge_save_bytes(&self) -> Option<&[u8]> {
+        cartridge_save_bytes(self.cartridge_si.as_ref(), self.cartridge_save.as_ref())
+    }
+
     /// Load big-endian words into the zeroed direct-test environment.
     /// The aligned, sign-extended KSEG1 entry must point into those words.
     pub fn load_test_program(

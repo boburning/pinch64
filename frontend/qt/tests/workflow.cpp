@@ -291,6 +291,21 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(player.returnFailed());
     QCOMPARE(player.phase(), PlayerModel::Paused);
 
+    auto *progressButton = item(window, "progressButton");
+    press(progressButton);
+    auto *captureState = item(window, "captureStateButton");
+    auto *loadState = item(window, "loadStateButton");
+    auto *closeProgress = item(window, "closeProgressButton");
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(captureState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::Captured);
+    const auto blockedTicks = player.guestTicks();
+    press(loadState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::SavePending);
+    QCOMPARE(player.guestTicks(), blockedTicks);
+    press(closeProgress);
+    QTRY_VERIFY(visibleFocus(progressButton));
+
     auto *diagnostics = item(window, "pauseDiagnosticButton");
     press(diagnostics);
     auto *preview = item(window, "reportPreview");
@@ -361,10 +376,59 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,0,31"), 15000);
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(!player.hasState());
+    press(progressButton);
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(captureState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::Captured);
+    const auto capturedTicks = player.guestTicks();
+    press(closeProgress);
+    press(resume);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyPress(window, Qt::Key_X);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+    QTest::keyRelease(window, Qt::Key_X);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(player.guestTicks() > capturedTicks);
+    press(progressButton);
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(loadState);
+    QTRY_COMPARE_WITH_TIMEOUT(player.stateResult(), PlayerModel::Loaded, 15000);
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QCOMPARE(player.guestTicks(), capturedTicks);
+    press(closeProgress);
+    press(resume);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,0,31"), 15000);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyPress(window, Qt::Key_C);
+    const auto durablePrefix = [&] {
+        QFile progress(save.fileName());
+        return progress.open(QIODevice::ReadOnly) ? progress.read(4) : QByteArray{};
+    };
+    QTRY_COMPARE(durablePrefix(), QByteArray::fromHex("00000002"));
+    QTest::keyRelease(window, Qt::Key_C);
+    QTest::keyPress(window, Qt::Key_X);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+    QTest::keyRelease(window, Qt::Key_X);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    const auto protectedTicks = player.guestTicks();
+    press(progressButton);
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(loadState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::ProtectProgress);
+    QCOMPARE(player.guestTicks(), protectedTicks);
+    QCOMPARE(durablePrefix(), QByteArray::fromHex("00000002"));
+    press(closeProgress);
     press(returnButton);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
     QVERIFY(save.open(QIODevice::ReadOnly));
-    committed[3] = 1; // expansion reopened and advanced the same cartridge save
+    committed[3] = 2; // expansion boot and the B press advanced the same cartridge save
     QCOMPARE(save.readAll(), committed);
     save.close();
 
