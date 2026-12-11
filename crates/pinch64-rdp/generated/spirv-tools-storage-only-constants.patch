@@ -1,4 +1,5 @@
 SPDX-License-Identifier: Apache-2.0
+Copyright (c) 2017 Google Inc.
 
 Backport SPIRV-Tools #6990, ddf8cd41901d9014f0e80141c163d6983a12d6c3.
 Avoid creating narrow scalar or vector constants without the arithmetic
