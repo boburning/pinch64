@@ -1285,7 +1285,11 @@ by hand while Renovate cannot associate its filename-free checksum with the
 release archive. CI verifies both archives before executing them. Confirm coverage
 and artifact updates in the live dashboard and actual diffs when coverage changes.
 
-Group SDL's Rust wrapper and native binding and the AndroidX Lifecycle modules.
+Group SDL's Rust wrapper and native binding, the exact Cranelift pins, and the
+AndroidX Lifecycle modules. On a Cranelift update, verify the resolved compiler
+family and its Wasmtime helpers, and re-evaluate the version-scoped license
+exceptions in `deny.toml`.
+
 Qualify compatibility sets together when the change requires it, including SDL's
 resolved native source, AGP/Gradle/JDK/SDK/NDK, and the AndroidX coroutines runtime
 with its JVM test dependency. Keep unrelated actions and tooling independently
