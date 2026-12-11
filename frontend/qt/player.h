@@ -23,6 +23,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(QString gameName READ gameName NOTIFY statusChanged)
     Q_PROPERTY(bool returnFailed READ returnFailed NOTIFY statusChanged)
     Q_PROPERTY(bool saveBlocked READ saveBlocked NOTIFY statusChanged)
+    Q_PROPERTY(bool controllerPauseAvailable READ controllerPauseAvailable NOTIFY statusChanged)
     Q_PROPERTY(bool audioUnavailable READ audioUnavailable NOTIFY statusChanged)
     Q_PROPERTY(qulonglong fields READ fields NOTIFY progressChanged)
     Q_PROPERTY(qulonglong guestTicks READ guestTicks NOTIFY progressChanged)
@@ -35,6 +36,8 @@ public:
     Q_ENUM(Phase)
     enum Pending { None, Opening, Pausing, Resuming, Returning };
     Q_ENUM(Pending)
+    enum MenuCommand { NoMenuCommand, TogglePause, PreviousControl, NextControl, ActivateControl };
+    Q_ENUM(MenuCommand)
 
     PlayerModel(QString profile, QString brand);
     ~PlayerModel() override;
@@ -45,6 +48,7 @@ public:
     QString gameName() const { return m_gameName; }
     bool returnFailed() const;
     bool saveBlocked() const { return m_view.saveBlocked; }
+    bool controllerPauseAvailable() const { return m_view.controllerPauseAvailable; }
     bool audioUnavailable() const { return m_view.audioUnavailable; }
     qulonglong fields() const { return m_view.fields; }
     qulonglong guestTicks() const { return m_view.guestTicks; }
@@ -57,7 +61,7 @@ public:
     Q_INVOKABLE void pause();
     Q_INVOKABLE void resume();
     Q_INVOKABLE void endSession();
-    void keys(std::uint32_t keys, bool active);
+    void keys(std::uint32_t keys, bool active, bool windowFocused);
 
 signals:
     void phaseChanged();
@@ -65,6 +69,7 @@ signals:
     void statusChanged();
     void progressChanged();
     void frameChanged();
+    void controllerCommand(PlayerModel::MenuCommand command);
 
 private:
     void poll(bool serviceIo);
