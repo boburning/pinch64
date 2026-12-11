@@ -21,7 +21,7 @@ Dialog {
     onOpened: closeButton.forceActiveFocus(Qt.TabFocusReason)
     onClosed: restoreFocusTo = null
     Connections {
-        target: player
+        target: progressDialog.player
         function onPendingChanged() {
             if (!progressDialog.busy && progressDialog.opened && progressDialog.restoreFocusTo) {
                 const target = progressDialog.restoreFocusTo
@@ -45,14 +45,14 @@ Dialog {
         spacing: Theme.space
         Label {
             Layout.fillWidth: true
-            visible: player.installedPak === PlayerModel.ControllerPak
+            visible: progressDialog.player.installedPak === PlayerModel.ControllerPak
             text: qsTr("Controller 1’s Pak is shared across games in this profile. Initialize a new Pak from the game if asked.")
             color: Theme.secondary
             wrapMode: Text.WordWrap
         }
         Label {
             Layout.fillWidth: true
-            text: player.cartridgeSave ? qsTr("Use the game’s own save to keep progress after ending the session.")
+            text: progressDialog.player.cartridgeSave ? qsTr("Use the game’s own save to keep progress after ending the session.")
                 : qsTr("This cartridge doesn’t have an ordinary save.")
             color: Theme.secondary
             wrapMode: Text.WordWrap
@@ -67,12 +67,12 @@ Dialog {
             id: captureButton
             objectName: "captureStateButton"
             Layout.fillWidth: true
-            enabled: !progressDialog.busy && player.phase === PlayerModel.Paused
-            text: player.pending === PlayerModel.CapturingState ? qsTr("Saving state…")
-                : player.hasState ? qsTr("Replace temporary state") : qsTr("Save temporary state")
+            enabled: !progressDialog.busy && progressDialog.player.phase === PlayerModel.Paused
+            text: progressDialog.player.pending === PlayerModel.CapturingState ? qsTr("Saving state…")
+                : progressDialog.player.hasState ? qsTr("Replace temporary state") : qsTr("Save temporary state")
             onClicked: {
                 progressDialog.restoreFocusTo = captureButton
-                player.captureState()
+                progressDialog.player.captureState()
             }
         }
         PlayerButton {
@@ -80,12 +80,12 @@ Dialog {
             objectName: "loadStateButton"
             Layout.fillWidth: true
             enabled: !progressDialog.busy && (progressDialog.recover
-                || (player.hasState && player.phase === PlayerModel.Paused))
-            text: player.pending === PlayerModel.LoadingState ? qsTr("Restoring…")
+                || (progressDialog.player.hasState && progressDialog.player.phase === PlayerModel.Paused))
+            text: progressDialog.player.pending === PlayerModel.LoadingState ? qsTr("Restoring…")
                 : progressDialog.recover ? qsTr("Recover current game") : qsTr("Load temporary state")
             onClicked: {
                 progressDialog.restoreFocusTo = loadButton
-                player.loadState()
+                progressDialog.player.loadState()
             }
         }
         Label {
@@ -95,7 +95,7 @@ Dialog {
             text: {
                 if (progressDialog.busy)
                     return ""
-                switch (player.stateResult) {
+                switch (progressDialog.player.stateResult) {
                 case PlayerModel.Captured: return qsTr("Temporary state saved.")
                 case PlayerModel.Loaded: return qsTr("State loaded. Resume from the pause menu.")
                 case PlayerModel.CaptureUnavailable: return qsTr("A state couldn’t be saved here. Resume and try again.")

@@ -166,7 +166,8 @@ ApplicationWindow {
                 if (command === PlayerModel.TogglePause)
                     menu.close()
                 else
-                    window.navigateActions(command, menu.actions())
+                    window.navigateActions(command, menu === controllerDialog
+                        ? controllerDialog.actions() : progressDialog.actions())
                 return
             }
             if (reportDialog.visible) {
