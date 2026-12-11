@@ -47,6 +47,13 @@ impl From<Accessory> for pinch64_core::Accessory {
 
 #[cfg(feature = "rdp")]
 use crate::render::{RenderError, Renderer};
+#[cfg(feature = "rdp")]
+use pinch64_core::RdpStateRecord;
+#[cfg(feature = "rdp")]
+use pinch64_rdp::{Continuation, Scanout};
+
+#[cfg(all(test, feature = "rdp"))]
+mod restore_tests;
 
 /// Nominal guest ticks per second: one tick per cycle of the nominal
 /// 93.75 MHz CPU clock. A retirement takes one tick and a memory stall adds
@@ -119,8 +126,7 @@ pub enum Halt {
 
 /// In-memory state of one cartridge session, taken at a finished tick
 /// between field requests. It restores only into a session of the same
-/// cartridge and launch hardware, with a renderer attached exactly when one
-/// was attached at the snapshot.
+/// cartridge and launch hardware with the same renderer configuration.
 #[derive(Clone)]
 pub struct CartridgeSnapshot {
     cartridge_sha256: [u8; 32],
@@ -143,16 +149,26 @@ impl CartridgeSnapshot {
     }
 }
 
-/// Why a snapshot was not restored. The session is unchanged.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Why a snapshot was not restored. The confirmed guest machine remains intact.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RestoreError {
     /// The snapshot belongs to another cartridge image.
     OtherCartridge,
     /// The snapshot was taken with other launch hardware.
     OtherHardware,
-    /// The snapshot was taken with a renderer attached and this session has
-    /// none, or the reverse.
+    /// The snapshot and session differ in whether a renderer is configured.
     OtherRenderer,
+    /// The current renderer could not provide its continuation for recovery.
+    #[cfg(feature = "rdp")]
+    RendererContinuation(RenderError),
+    /// Rebuilding the requested renderer failed after the current one was retired.
+    #[cfg(feature = "rdp")]
+    Renderer {
+        /// Why the requested restore stopped.
+        error: RenderError,
+        /// Why rebuilding the current renderer failed, if it was attempted.
+        recovery_error: Option<RenderError>,
+    },
 }
 
 impl std::fmt::Debug for CartridgeSnapshot {
@@ -169,17 +185,45 @@ impl std::fmt::Debug for CartridgeSnapshot {
 
 impl std::fmt::Display for RestoreError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::OtherCartridge => "the state belongs to another cartridge",
-            Self::OtherHardware => "the state was saved with other console hardware",
-            Self::OtherRenderer => {
-                "the state was saved with the RDP renderer attached in one session and not the other"
+        match self {
+            Self::OtherCartridge => formatter.write_str("the state belongs to another cartridge"),
+            Self::OtherHardware => {
+                formatter.write_str("the state was saved with other console hardware")
             }
-        })
+            Self::OtherRenderer => formatter.write_str(
+                "the state was saved with the RDP renderer attached in one session and not the other",
+            ),
+            #[cfg(feature = "rdp")]
+            Self::RendererContinuation(error) => {
+                write!(formatter, "could not capture the current renderer state ({error})")
+            }
+            #[cfg(feature = "rdp")]
+            Self::Renderer {
+                error,
+                recovery_error,
+            } => {
+                write!(formatter, "renderer rebuild failed ({error})")?;
+                if let Some(error) = recovery_error {
+                    write!(formatter, ". The current renderer also failed to restart ({error})")?;
+                }
+                Ok(())
+            }
+        }
     }
 }
 
 impl std::error::Error for RestoreError {}
+
+/// The configured renderer is absent. Keep the last frame on the CPU and
+/// enough information to rebuild the unchanged machine's renderer, if it
+/// was healthy at the start of the restore.
+#[cfg(feature = "rdp")]
+#[derive(Default)]
+struct RendererRecovery {
+    continuation: Option<Continuation>,
+    frame: Option<Scanout>,
+    halt: Option<Halt>,
+}
 
 /// One booted cartridge and its instance-owned machine.
 pub struct CartridgeSession {
@@ -190,6 +234,8 @@ pub struct CartridgeSession {
     halted: Option<Halt>,
     #[cfg(feature = "rdp")]
     renderer: Option<Renderer>,
+    #[cfg(feature = "rdp")]
+    renderer_recovery: Option<RendererRecovery>,
 }
 
 impl CartridgeSession {
@@ -270,6 +316,8 @@ impl CartridgeSession {
             halted: None,
             #[cfg(feature = "rdp")]
             renderer: None,
+            #[cfg(feature = "rdp")]
+            renderer_recovery: None,
         })
     }
 
@@ -432,10 +480,23 @@ impl CartridgeSession {
         }
         self.halted = None;
         #[cfg(feature = "rdp")]
-        if let Some(renderer) = self.renderer.as_mut() {
+        if self.renderer_attached() {
             assert!(self.machine.set_rdp_output(pinch64_core::RdpOutput::Host));
-            if let Err(error) = renderer.reset() {
-                self.halted = Some(Halt::Render(error));
+            if let Some(renderer) = self.renderer.as_mut() {
+                if let Err(error) = renderer.reset() {
+                    self.halted = Some(Halt::Render(error));
+                }
+            } else {
+                // A deliberate cold boot leaves the previous frame and
+                // continuation behind, but still needs the configured RDP.
+                self.renderer_recovery = Some(RendererRecovery::default());
+                match Renderer::with_rdram_bytes(self.renderer_rdram_bytes()) {
+                    Ok(renderer) => {
+                        self.renderer = Some(renderer);
+                        self.renderer_recovery = None;
+                    }
+                    Err(error) => self.halted = Some(Halt::Render(RenderError::Renderer(error))),
+                }
             }
         }
         Ok(())
@@ -643,10 +704,15 @@ impl CartridgeSession {
         &self.machine
     }
 
+    /// The current session halt, if requests cannot advance the guest.
+    pub fn halted(&self) -> Option<&Halt> {
+        self.halted.as_ref()
+    }
+
     fn renderer_attached(&self) -> bool {
         #[cfg(feature = "rdp")]
         {
-            self.renderer.is_some()
+            self.renderer.is_some() || self.renderer_recovery.is_some()
         }
         #[cfg(not(feature = "rdp"))]
         {
@@ -662,7 +728,7 @@ impl CartridgeSession {
         }
         #[cfg(feature = "rdp")]
         if matches!(self.halted, Some(Halt::Render(_))) {
-            // A failed rebuild can leave the renderer on the old timeline.
+            // The renderer cannot supply a confirmed continuation.
             return None;
         }
         #[cfg(feature = "rdp")]
@@ -684,9 +750,26 @@ impl CartridgeSession {
     /// Restore a [`Self::snapshot`] of a session of the same cartridge and
     /// launch hardware, clearing a halt. An attached renderer is rebuilt from
     /// the machine's RDP state and the saved continuation. The rebuilt
-    /// renderer produces its next frame at the next field start. A rebuild
-    /// failure halts the session until a restore or reset.
+    /// renderer produces its next frame at the next field start. On failure
+    /// the current machine, media and last frame are retained. If the
+    /// current renderer also cannot be rebuilt, guest execution halts.
     pub fn restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
+        self.restore_with(
+            snapshot,
+            #[cfg(feature = "rdp")]
+            Renderer::rebuild,
+        )
+    }
+
+    fn restore_with(
+        &mut self,
+        snapshot: &CartridgeSnapshot,
+        #[cfg(feature = "rdp")] mut rebuild: impl FnMut(
+            usize,
+            RdpStateRecord<'_>,
+            Continuation,
+        ) -> Result<Renderer, RenderError>,
+    ) -> Result<(), RestoreError> {
         if snapshot.cartridge_sha256 != self.cartridge_sha256 {
             return Err(RestoreError::OtherCartridge);
         }
@@ -696,32 +779,121 @@ impl CartridgeSession {
         if snapshot.rendered() != self.renderer_attached() {
             return Err(RestoreError::OtherRenderer);
         }
+        #[cfg(feature = "rdp")]
+        if let Some(continuation) = snapshot.renderer {
+            let state = snapshot
+                .machine
+                .rdp_state()
+                .expect("rendered snapshots exclude pending submissions");
+            self.retire_renderer()?;
+            match rebuild(self.renderer_rdram_bytes(), state, continuation) {
+                Ok(renderer) => {
+                    self.renderer = Some(renderer);
+                    self.renderer_recovery = None;
+                }
+                Err(error) => {
+                    let recovery_error = self.recover_renderer_with(&mut rebuild).err();
+                    if self.renderer.is_none() {
+                        self.halted = Some(Halt::Render(
+                            recovery_error.as_ref().unwrap_or(&error).clone(),
+                        ));
+                    }
+                    return Err(RestoreError::Renderer {
+                        error,
+                        recovery_error,
+                    });
+                }
+            }
+        }
         self.machine.restore(&snapshot.machine);
         self.halted = None;
-        #[cfg(feature = "rdp")]
-        if let (Some(renderer), Some(continuation)) = (self.renderer.as_mut(), snapshot.renderer)
-            && let Err(error) = renderer.restore(&self.machine, continuation)
-        {
-            self.halted = Some(Halt::Render(error));
-        }
         Ok(())
     }
 }
 
 #[cfg(feature = "rdp")]
 impl CartridgeSession {
+    fn renderer_rdram_bytes(&self) -> usize {
+        if self.hardware.expansion_pak {
+            pinch64_rdp::RDRAM_EXPANDED_BYTES
+        } else {
+            pinch64_rdp::RDRAM_BASE_BYTES
+        }
+    }
+
+    fn retire_renderer(&mut self) -> Result<(), RestoreError> {
+        let Some(renderer) = self.renderer.as_ref() else {
+            return Ok(());
+        };
+        let continuation =
+            if self.machine.rdp_output_pending() || matches!(self.halted, Some(Halt::Render(_))) {
+                // The old renderer cannot supply confirmed state to rebuild.
+                None
+            } else {
+                Some(renderer.rdp().continuation().map_err(|error| {
+                    RestoreError::RendererContinuation(RenderError::Renderer(error))
+                })?)
+            };
+        let mut renderer = self.renderer.take().expect("attached renderer");
+        self.renderer_recovery = Some(RendererRecovery {
+            continuation,
+            frame: renderer.take_frame(),
+            halt: self.halted.take(),
+        });
+        // Retire every old command and destroy the instance before a new
+        // instance can replace the Vulkan loader's dispatch functions.
+        drop(renderer);
+        Ok(())
+    }
+
+    /// Retry restoration of the renderer for the current game after a failed
+    /// snapshot load. Returns whether the renderer was recovered. This does
+    /// not load a snapshot, change guest time, or clear a previous guest halt.
+    pub fn recover_renderer(&mut self) -> Result<bool, RenderError> {
+        self.recover_renderer_with(Renderer::rebuild)
+    }
+
+    /// Whether a failed snapshot load is waiting for an explicit renderer retry.
+    pub fn renderer_recovery_pending(&self) -> bool {
+        self.renderer_recovery
+            .as_ref()
+            .is_some_and(|recovery| recovery.continuation.is_some())
+    }
+
+    fn recover_renderer_with(
+        &mut self,
+        mut rebuild: impl FnMut(
+            usize,
+            RdpStateRecord<'_>,
+            Continuation,
+        ) -> Result<Renderer, RenderError>,
+    ) -> Result<bool, RenderError> {
+        let Some(continuation) = self
+            .renderer_recovery
+            .as_ref()
+            .and_then(|recovery| recovery.continuation)
+        else {
+            return Ok(false);
+        };
+        let state = self
+            .machine
+            .rdp_state()
+            .expect("recovery retains a finished machine");
+        let mut renderer = rebuild(self.renderer_rdram_bytes(), state, continuation)?;
+        let recovery = self.renderer_recovery.take().expect("renderer recovery");
+        renderer.retain_frame(recovery.frame);
+        self.renderer = Some(renderer);
+        self.halted = recovery.halt;
+        Ok(true)
+    }
+
     /// Attach a renderer before the guest first uses the RDP. Submissions then
     /// wait for its RDRAM effects, and each field start is scanned out. Returns
     /// `false`, dropping the renderer, if one is attached, the RDP is in use, or
     /// its RDRAM size does not match the session's Expansion Pak choice.
     pub fn attach_renderer(&mut self, renderer: Renderer) -> bool {
-        let rdram_bytes = if self.hardware.expansion_pak {
-            pinch64_rdp::RDRAM_EXPANDED_BYTES
-        } else {
-            pinch64_rdp::RDRAM_BASE_BYTES
-        };
-        if self.renderer.is_some()
-            || renderer.rdram_bytes() != rdram_bytes
+        if self.renderer_attached()
+            || renderer.rdram_bytes() != self.renderer_rdram_bytes()
             || !self.machine.set_rdp_output(pinch64_core::RdpOutput::Host)
         {
             return false;
@@ -731,13 +903,21 @@ impl CartridgeSession {
     }
 
     /// The renderer's image of the latest field start, if any.
-    pub fn frame(&self) -> Option<&pinch64_rdp::Scanout> {
-        self.renderer.as_ref()?.frame()
+    pub fn frame(&self) -> Option<&Scanout> {
+        if let Some(renderer) = self.renderer.as_ref() {
+            renderer.frame()
+        } else {
+            self.renderer_recovery.as_ref()?.frame.as_ref()
+        }
     }
 
     /// Move out the latest scanout for an adapter that retains the frame itself.
     /// The next successful scanout publishes a new frame.
-    pub fn take_frame(&mut self) -> Option<pinch64_rdp::Scanout> {
-        self.renderer.as_mut()?.take_frame()
+    pub fn take_frame(&mut self) -> Option<Scanout> {
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.take_frame()
+        } else {
+            self.renderer_recovery.as_mut()?.frame.take()
+        }
     }
 }

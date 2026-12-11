@@ -17,13 +17,13 @@
 //! write ([`WriteTargets`]), and debug builds check that nothing else changed.
 //! Each completion returns TMEM to the machine, which also records the register
 //! state. After a restore the renderer is rebuilt from that record
-//! ([`Renderer::restore`]).
+//! ([`Renderer::rebuild`]).
 
 use std::ops::Range;
 
 use pinch64_core::{
     Machine, RDP_TMEM_BYTES, RdpCapture, RdpCompletion, RdpCompletionError, RdpDrawProgress,
-    RdpDrawRegisters, RdpHiddenWrite, RdpWrite,
+    RdpDrawRegisters, RdpHiddenWrite, RdpStateRecord, RdpWrite,
 };
 use pinch64_rdp::{
     CommandError, Continuation, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp, RdpError, Scanout,
@@ -114,7 +114,7 @@ impl Renderer {
         Self::with_rdram_bytes(RDRAM_EXPANDED_BYTES)
     }
 
-    fn with_rdram_bytes(bytes: usize) -> Result<Self, RdpError> {
+    pub(crate) fn with_rdram_bytes(bytes: usize) -> Result<Self, RdpError> {
         Ok(Self {
             rdp: Rdp::new(bytes)?,
             rdram: vec![0; bytes],
@@ -142,8 +142,8 @@ impl Renderer {
         Ok(())
     }
 
-    /// Replace the RDP state with one rebuilt from the machine's record, for a
-    /// restore of the machine it serves, and forget the frame.
+    /// Build a renderer from a machine's RDP record, without a previous
+    /// frame. The caller must retire the previous Vulkan instance first.
     ///
     /// A fresh renderer holds zero TMEM (`CommandProcessor` clears it). Other
     /// TMEM arrives through one 16-bit Load Block of 2048 texels with `dxt` 0
@@ -164,18 +164,16 @@ impl Renderer {
     /// that power-on tile.
     ///
     /// Debug builds compare the rebuilt TMEM with the record.
-    pub(crate) fn restore(
-        &mut self,
-        machine: &Machine,
+    pub(crate) fn rebuild(
+        rdram_bytes: usize,
+        state: RdpStateRecord<'_>,
         continuation: Continuation,
-    ) -> Result<(), RenderError> {
-        let state = machine
-            .rdp_state()
-            .expect("session snapshots are never taken while a submission is pending");
-        self.reset()?;
+    ) -> Result<Self, RenderError> {
+        let mut renderer = Self::with_rdram_bytes(rdram_bytes).map_err(RenderError::Renderer)?;
         let mut upload = Vec::new();
         if state.tmem.iter().any(|&byte| byte != 0) {
-            self.rdp
+            renderer
+                .rdp
                 .rdram()
                 .map_err(RenderError::Renderer)?
                 .write(0, &state.tmem[..])
@@ -191,18 +189,22 @@ impl Renderer {
             }
         }
         for command in upload.iter().chain(&state.commands) {
-            self.targets.observe(command);
-            self.rdp.command(command).map_err(RenderError::Command)?;
+            renderer.targets.observe(command);
+            renderer
+                .rdp
+                .command(command)
+                .map_err(RenderError::Command)?;
         }
-        self.rdp
+        renderer
+            .rdp
             .set_continuation(continuation)
             .map_err(RenderError::Renderer)?;
         #[cfg(debug_assertions)]
         assert!(
-            self.rdp.tmem().map_err(RenderError::Renderer)?[..] == state.tmem[..],
+            renderer.rdp.tmem().map_err(RenderError::Renderer)?[..] == state.tmem[..],
             "the rebuilt renderer does not hold the machine's TMEM"
         );
-        Ok(())
+        Ok(renderer)
     }
 
     pub fn rdp(&self) -> &Rdp {
@@ -215,6 +217,10 @@ impl Renderer {
 
     pub(crate) fn take_frame(&mut self) -> Option<Scanout> {
         self.frame.take()
+    }
+
+    pub(crate) fn retain_frame(&mut self, frame: Option<Scanout>) {
+        self.frame = frame;
     }
 
     /// Make the renderer's RDRAM and hidden RDRAM equal to the machine's,
