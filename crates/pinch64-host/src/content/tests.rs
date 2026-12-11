@@ -345,6 +345,37 @@ fn a_real_zip64_directory_is_still_unsupported() {
 }
 
 #[test]
+fn the_footer_snapshot_covers_the_earliest_locator_the_reader_can_probe() {
+    let scratch = Scratch::new();
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    writer
+        .set_raw_comment(vec![b'x'; usize::from(u16::MAX)].into_boxed_slice())
+        .unwrap();
+    writer
+        .start_file("cart.z64", SimpleFileOptions::default())
+        .unwrap();
+    writer.write_all(&game()).unwrap();
+    let packed = writer.finish().unwrap().into_inner();
+    let path = scratch.file("long-comment.zip", &packed);
+    let mut file = File::open(path).unwrap();
+    let cancelled = AtomicBool::new(false);
+    let mut source = Source {
+        file: &mut file,
+        len: packed.len() as u64,
+        position: 0,
+        input_left: packed.len() as u64,
+        control: Control::new(&cancelled),
+        footer: Vec::new(),
+    };
+    let (footer, _, entries) = read_footer(&mut source).unwrap();
+    assert_eq!(entries, 1);
+    // The pinned reader's EOCD search includes its Rust struct and magic
+    // beyond the 64 KiB comment range. The locator is 20 bytes earlier.
+    let needed = (1 << 16) + size_of::<Zip32CentralDirectoryEnd>() + 4 + 20;
+    assert!(footer.ends_with(&packed[packed.len() - needed..]));
+}
+
+#[test]
 fn unrelated_member_cannot_overlap_a_cartridge() {
     let scratch = Scratch::new();
     let mut zip = archive(
