@@ -10,7 +10,10 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use support::{bmp_pixel, count_sram, fill_list, pif_exchange, rom, store, vi_ntsc};
+use support::{
+    bmp_pixel, count_pak, count_sram, fill_list, pak_counter_frames, pif_exchange, pif_frame, rom,
+    store, vi_ntsc,
+};
 
 const SRAM_BYTES: usize = 32 * 1024;
 /// RDRAM buffer for the SRAM word, after the guest code at 0x400.
@@ -65,7 +68,7 @@ fn build(parts: Parts) -> Vec<u8> {
         code.extend(count_sram(BUFFER));
     }
     if parts.pak {
-        code.extend(count_pak(parts.channel as u32));
+        code.extend(count_pak(parts.channel as u32, PAK_FRAMES, PIF_REPLY));
     }
     if parts.rumble {
         code.extend(pif_exchange(PAK_FRAMES, PIF_REPLY)); // status
@@ -91,51 +94,13 @@ fn build(parts: Parts) -> Vec<u8> {
     if parts.pak || parts.rumble {
         code.resize(((PAK_FRAMES - 0x400) / 4) as usize, 0);
         let channel = parts.channel;
-        code.extend(pif_frame(channel, &[1, 3, 0], 3)); // controller status
-        code.extend(pif_frame(channel, &[3, 33, 2, 0x7f, 0xec], 33)); // read the block
-        let mut write = [0; 37];
-        write[..5].copy_from_slice(&[35, 1, 3, 0x7f, 0xec]);
-        code.extend(pif_frame(channel, &write, 1)); // write it back
+        code.extend(pak_counter_frames(channel));
         let mut motor = [1; 37];
         motor[..5].copy_from_slice(&[35, 1, 3, 0xc0, 0x1b]);
         code.extend(pif_frame(channel, &motor, 1)); // run the Rumble Pak motor
         code.resize(((PIF_REPLY + 0x40 - 0x400) / 4) as usize, 0);
     }
     rom(code)
-}
-
-/// A PIF frame for `channel`: a skip byte for each channel before it,
-/// `packet`, `reply` bytes, the end marker and the PIF configure bit, as
-/// big-endian words.
-fn pif_frame(channel: usize, packet: &[u8], reply: usize) -> Vec<u32> {
-    let mut frame = [0; 64];
-    frame[channel..channel + packet.len()].copy_from_slice(packet);
-    frame[channel + packet.len() + reply] = 0xfe;
-    frame[63] = 1;
-    frame
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .copied()
-        .map(u32::from_be_bytes)
-        .collect()
-}
-
-/// Ask controller `channel + 1` for its status, read the Pak block at
-/// `PAK_COUNTER`, and write it back with its first byte plus one and the rest
-/// zero.
-fn count_pak(channel: u32) -> Vec<u32> {
-    let (status, read, write) = (PAK_FRAMES, PAK_FRAMES + 0x40, PAK_FRAMES + 0x80);
-    let mut code = pif_exchange(status, PIF_REPLY);
-    code.extend(pif_exchange(read, PIF_REPLY));
-    code.extend([
-        0x3c0d_a000,                             // t5 = uncached RDRAM
-        0x91ae_0000 | (PIF_REPLY + channel + 5), // lbu t6, the block's first byte
-        0x25ce_0001,                             // addiu t6, t6, 1
-        0xa1ae_0000 | (write + channel + 5),     // sb t6, into the write frame
-    ]);
-    code.extend(pif_exchange(write, PIF_REPLY));
-    code
 }
 
 fn out_dir(name: &str) -> PathBuf {

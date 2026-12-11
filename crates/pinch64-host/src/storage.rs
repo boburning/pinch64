@@ -155,6 +155,32 @@ pub fn write_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
+    replace_state_file(path, bytes, permissions)
+}
+
+/// Publish progress in an adapter-owned profile. The final path component is
+/// never followed, so a substituted link cannot redirect a save to other media.
+pub fn write_owned_state(path: &Path, bytes: &[u8]) -> Result<(), WriteStateError> {
+    let permissions = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular progress file",
+            )
+            .into());
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    replace_state_file(path, bytes, permissions)
+}
+
+fn replace_state_file(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<fs::Permissions>,
+) -> Result<(), WriteStateError> {
     #[cfg(unix)]
     let dir = File::open(parent(path))?;
     let (partial, mut file) = create_staging_file(path)?;

@@ -467,6 +467,7 @@ ApplicationWindow {
                                 objectName: "gameSetupButton"
                                 text: window.gameSetupOpen ? qsTr("Hide game setup")
                                     : player.expansionRequested ? qsTr("Game setup · Expansion Pak")
+                                    : player.controllerPakRequested ? qsTr("Game setup · Controller Pak")
                                     : qsTr("Game setup")
                                 enabled: window.canOpen
                                 onClicked: window.gameSetupOpen = !window.gameSetupOpen
@@ -491,6 +492,13 @@ ApplicationWindow {
                                 enabled: window.canOpen
                                 checked: player.expansionRequested
                                 onToggled: player.expansionRequested = checked
+                            }
+                            CheckBox {
+                                objectName: "controllerPak"
+                                text: qsTr("Use a Controller Pak for controller 1")
+                                enabled: window.canOpen
+                                checked: player.controllerPakRequested
+                                onToggled: player.controllerPakRequested = checked
                             }
                             Label {
                                 Layout.fillWidth: true
@@ -640,9 +648,10 @@ ApplicationWindow {
                 Label {
                     objectName: "gameHardware"
                     Layout.fillWidth: true
-                    text: qsTr("%1 · %2")
+                    text: (qsTr("%1 · %2")
                         .arg(player.expansionActive ? qsTr("Expansion Pak · 8 MB") : qsTr("Standard memory · 4 MB"))
-                        .arg(player.cartridgeSave ? qsTr("Cartridge save") : qsTr("No cartridge save detected"))
+                        .arg(player.cartridgeSave ? qsTr("Cartridge save") : qsTr("No cartridge save detected")))
+                        + (player.controllerPakActive ? qsTr(" · Controller 1 Pak") : "")
                     color: Theme.secondary
                     wrapMode: Text.WordWrap
                 }

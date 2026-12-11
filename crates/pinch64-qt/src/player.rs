@@ -56,6 +56,7 @@ enum StateResult {
     LoadFailed,
     RecoverRenderer,
     Recovered,
+    ProtectControllerPak,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,6 +72,8 @@ pub(crate) enum Problem {
     WriteSave,
     GameInUse,
     Worker,
+    ReadControllerPak,
+    ControllerPakInUse,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -114,6 +117,8 @@ pub(crate) struct View {
     expansion_requested: bool,
     expansion_active: bool,
     cartridge_save: bool,
+    controller_pak_requested: bool,
+    controller_pak_active: bool,
     gamepad_revision: u32,
     has_state: bool,
     state_result: u32,
@@ -129,6 +134,7 @@ pub(crate) enum Action {
         game: PathBuf,
         profile: PathBuf,
         hardware: LaunchHardware,
+        use_controller_pak: bool,
     },
     Pause,
     Resume,
@@ -160,6 +166,7 @@ struct Output {
     save_blocked: bool,
     expansion_active: bool,
     cartridge_save: bool,
+    controller_pak_active: bool,
     has_state: bool,
     state_result: StateResult,
     fields: u64,
@@ -184,6 +191,7 @@ pub(crate) struct Player {
     sdl: Option<DesktopIo>,
     controller_pause_available: bool,
     launch_hardware: LaunchHardware,
+    use_controller_pak: bool,
     keys: u32,
     input_active: bool,
     window_focused: bool,
@@ -206,6 +214,7 @@ impl Player {
             sdl: None,
             controller_pause_available: false,
             launch_hardware: LaunchHardware::default(),
+            use_controller_pak: false,
             keys: 0,
             input_active: false,
             window_focused: false,
@@ -219,6 +228,7 @@ impl Player {
             game,
             profile,
             hardware: self.launch_hardware,
+            use_controller_pak: self.use_controller_pak,
         })
     }
 
@@ -226,6 +236,13 @@ impl Player {
         let output = self.exchange.output.lock().unwrap();
         if output.phase == Phase::Home && output.pending == Pending::None {
             self.launch_hardware.expansion_pak = requested;
+        }
+    }
+
+    pub(crate) fn set_controller_pak(&mut self, requested: bool) {
+        let output = self.exchange.output.lock().unwrap();
+        if output.phase == Phase::Home && output.pending == Pending::None {
+            self.use_controller_pak = requested;
         }
     }
 
@@ -357,6 +374,8 @@ impl Player {
                     expansion_requested: self.launch_hardware.expansion_pak,
                     expansion_active: output.expansion_active,
                     cartridge_save: output.cartridge_save,
+                    controller_pak_requested: self.use_controller_pak,
+                    controller_pak_active: output.controller_pak_active,
                     gamepad_revision: 0,
                     has_state: output.has_state,
                     state_result: output.state_result as u32,
@@ -561,7 +580,7 @@ fn mask_menu_buttons(held: &mut u16, reserve_buttons: bool, pad: &mut Option<Con
 
 struct Active {
     session: CartridgeSession,
-    progress: Option<Progress>,
+    progress: Progress,
     state: Option<CartridgeSnapshot>,
     pacer: Pacer,
     save_blocked: bool,
@@ -569,8 +588,13 @@ struct Active {
 }
 
 impl Active {
-    fn open(game: &Path, profile: &Path, hardware: LaunchHardware) -> Result<Self, Problem> {
-        let (mut session, progress) = Progress::boot(game, profile, hardware)?;
+    fn open(
+        game: &Path,
+        profile: &Path,
+        hardware: LaunchHardware,
+        use_controller_pak: bool,
+    ) -> Result<Self, Problem> {
+        let (mut session, progress) = Progress::boot(game, profile, hardware, use_controller_pak)?;
         let renderer = if session.hardware().expansion_pak {
             Renderer::with_expansion_pak()
         } else {
@@ -621,6 +645,9 @@ impl Active {
         if self.session.save() != state.save() {
             return StateResult::ProtectProgress;
         }
+        if self.session.controller_pak() != state.controller_pak() {
+            return StateResult::ProtectControllerPak;
+        }
         match self.session.restore(state) {
             Ok(()) => StateResult::Loaded,
             Err(error) => {
@@ -635,10 +662,7 @@ impl Active {
     }
 
     fn sync_save(&mut self) -> bool {
-        let Some(progress) = &mut self.progress else {
-            return true;
-        };
-        let result = progress.sync(&self.session);
+        let result = self.progress.sync(&self.session);
         if let Err(error) = &result
             && !self.save_blocked
         {
@@ -729,14 +753,16 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 game,
                 profile,
                 hardware,
+                use_controller_pak,
             } => {
-                let result = Active::open(&game, &profile, hardware);
+                let result = Active::open(&game, &profile, hardware, use_controller_pak);
                 let mut output = exchange.output.lock().unwrap();
                 *output = Output::default();
                 match result {
                     Ok(session) => {
                         output.expansion_active = session.session.hardware().expansion_pak;
-                        output.cartridge_save = session.progress.is_some();
+                        output.cartridge_save = session.session.save().is_some();
+                        output.controller_pak_active = session.session.controller_pak().is_some();
                         active = Some(session);
                         deadline = Instant::now();
                         output.phase = Phase::Playing;

@@ -192,6 +192,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(drop.dropAction(), Qt::CopyAction);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     QVERIFY(!player.expansionActive());
+    QVERIFY(!player.controllerPakActive());
     QVERIFY(player.cartridgeSave());
     auto *view = item(window, "gameView");
     QVERIFY(view);
@@ -367,10 +368,23 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     const auto point = expansion->mapToScene(expansion->boundingRect().center()).toPoint();
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, point);
     QTRY_VERIFY(player.expansionRequested());
+    auto *pakChoice = item(window, "controllerPak");
+    QVERIFY(pakChoice && pakChoice->isVisible() && pakChoice->isEnabled());
+    pakChoice->forceActiveFocus(Qt::TabFocusReason);
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(player.controllerPakRequested());
     player.openGame(fixture);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     QVERIFY(player.expansionActive());
     QVERIFY(player.cartridgeSave());
+    QVERIFY(player.controllerPakActive());
+    const auto readPak = [&] {
+        QFile pak(profile.filePath(QStringLiteral("paks/controller-1.mpk")));
+        return pak.open(QIODevice::ReadOnly) ? pak.readAll() : QByteArray{};
+    };
+    QByteArray expectedPak(32 * 1024, '\0');
+    expectedPak[0x7fe0] = 1;
+    QTRY_COMPARE(readPak(), expectedPak);
     // A blue frame requires the guest to observe expanded memory and the
     // renderer to scan out the guest's framebuffer above 4 MiB.
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,0,31"), 15000);
@@ -404,6 +418,25 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE(player.phase(), PlayerModel::Playing);
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,0,31"), 15000);
     QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyPress(window, Qt::Key_Z);
+    expectedPak[0x7fe0] = 2;
+    QTRY_COMPARE(readPak(), expectedPak);
+    QTest::keyRelease(window, Qt::Key_Z);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    const auto pakProtectedTicks = player.guestTicks();
+    press(progressButton);
+    QTRY_VERIFY(visibleFocus(closeProgress));
+    press(loadState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::ProtectControllerPak);
+    QCOMPARE(player.guestTicks(), pakProtectedTicks);
+    QCOMPARE(readPak(), expectedPak);
+    press(captureState);
+    QTRY_COMPARE(player.stateResult(), PlayerModel::Captured);
+    press(closeProgress);
+    press(resume);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
     QTest::keyPress(window, Qt::Key_C);
     const auto durablePrefix = [&] {
         QFile progress(save.fileName());
@@ -431,6 +464,16 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     committed[3] = 2; // expansion boot and the B press advanced the same cartridge save
     QCOMPARE(save.readAll(), committed);
     save.close();
+    QCOMPARE(readPak(), expectedPak);
+
+    player.openGame(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    expectedPak[0x7fe0] = 3;
+    QTRY_COMPARE(readPak(), expectedPak);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    press(returnButton);
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
 
     player.openGame(fixture);
     // Close immediately after requesting a real open. The normal close

@@ -141,8 +141,16 @@ while automatic reconnect and persistent remapping remain separate work.
 Open **Game progress…** in Pause to save or load one temporary state for the
 current session. It is stored in memory and clears when the session ends.
 The load stays paused and refuses to replace changed or uncommitted cartridge
-progress. If graphics stop during a load, use **Recover current game** when
+or Controller Pak progress. If graphics stop during a load, use **Recover current game** when
 offered to rebuild the live session before attempting another load.
+
+In **Game setup**, enable a standard Controller Pak on controller 1 for games
+opened in this window. The virtual card is shared across games within the
+profile and has one writer at a time. New cards are blank and can be initialized
+from supported games. Saves to the Pak go to `paks/controller-1.mpk` under the
+profile. The player requires regular files for cartridge saves, cards and
+their locks, so a link cannot redirect a write to other progress. The progress
+panel shows when the card is attached.
 
 When opening, running or saving a game fails, **Diagnostics…** previews a
 report before you choose a new `.json` file. The JSON includes the executable

@@ -28,7 +28,8 @@
 
 namespace {
 enum Problem : std::uint32_t {
-    NoProblem, ReadGame, Boot, Renderer, GameStopped, ReadSave, WriteSave, GameInUse, Worker
+    NoProblem, ReadGame, Boot, Renderer, GameStopped, ReadSave, WriteSave, GameInUse, Worker,
+    ReadControllerPak, ControllerPakInUse
 };
 
 PinchText borrowed(const QByteArray &text)
@@ -81,7 +82,7 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
 {
     static constexpr std::array problems{
         "none", "read_game", "boot", "renderer", "game_stopped",
-        "read_save", "write_save", "game_in_use", "worker"
+        "read_save", "write_save", "game_in_use", "worker", "read_controller_pak", "controller_pak_in_use"
     };
 
     QFile executable(QCoreApplication::applicationFilePath());
@@ -113,12 +114,14 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
     QJsonObject session{
         {QStringLiteral("phase"), QString::fromLatin1(QMetaEnum::fromType<Phase>().valueToKey(phase()))},
         {QStringLiteral("requested_memory_mib"), expansionRequested() ? 8 : 4},
+        {QStringLiteral("requested_controller_pak"), controllerPakRequested()},
         {QStringLiteral("save_blocked"), saveBlocked()},
         {QStringLiteral("primary_controller_pause"), controllerPauseAvailable()},
     };
     if (phase() != Home) {
         session.insert(QStringLiteral("active_memory_mib"), expansionActive() ? 8 : 4);
         session.insert(QStringLiteral("cartridge_save"), cartridgeSave());
+        session.insert(QStringLiteral("active_controller_pak"), controllerPakActive());
         session.insert(QStringLiteral("temporary_state"), QString::fromLatin1(
             QMetaEnum::fromType<StateResult>().valueToKey(stateResult())));
     }
@@ -189,6 +192,10 @@ QString PlayerModel::problem() const
     case WriteSave: return tr("Game progress couldn’t be written. Free some space or reconnect the save drive, then retry. The game is still open.");
     case GameInUse: return tr("This game is open in another Pinch64 window. End that session before opening it here.");
     case Worker: return tr("The player session is unavailable. Restart Pinch64 to try again.");
+    case ReadControllerPak:
+        return tr("Pinch64 couldn’t read the Controller Pak. Check the profile folder or turn off the Pak in Game setup.");
+    case ControllerPakInUse:
+        return tr("The Controller Pak is in use in another window. End that session or turn off the Pak in Game setup.");
     default: return {};
     }
 }
@@ -210,6 +217,14 @@ void PlayerModel::setExpansionRequested(bool requested)
 {
     if (m_player) {
         pinch_player_expansion_pak(m_player.get(), requested);
+        poll(false);
+    }
+}
+
+void PlayerModel::setControllerPakRequested(bool requested)
+{
+    if (m_player) {
+        pinch_player_controller_pak(m_player.get(), requested);
         poll(false);
     }
 }
@@ -333,6 +348,8 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.expansionRequested != old.expansionRequested
         || m_view.expansionActive != old.expansionActive
         || m_view.cartridgeSave != old.cartridgeSave
+        || m_view.controllerPakRequested != old.controllerPakRequested
+        || m_view.controllerPakActive != old.controllerPakActive
         || m_view.hasState != old.hasState || m_view.stateResult != old.stateResult)
         emit statusChanged();
     if (m_view.fields != old.fields || m_view.guestTicks != old.guestTicks)

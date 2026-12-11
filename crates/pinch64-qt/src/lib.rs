@@ -83,6 +83,11 @@ extern "C" fn pinch_player_expansion_pak(player: &mut Player, requested: bool) {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn pinch_player_controller_pak(player: &mut Player, requested: bool) {
+    player.set_controller_pak(requested);
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn pinch_player_gamepad_name(
     player: &Player,
     port: usize,
