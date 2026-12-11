@@ -3,6 +3,27 @@
 use crate::{rsp_divider::Divider, sp_memory::SpLocalMemory};
 use sha2::{Digest, Sha256};
 
+struct ElementSelector {
+    lane_mask: usize,
+    element_bits: usize,
+}
+
+impl ElementSelector {
+    fn new(element: usize) -> Self {
+        // Each routed bit comes from either the lane or the element field.
+        // Lane 0 gives the fixed bits. Lane 7 sets every lane-dependent bit.
+        let element_bits = VectorUnit::source_lane(element, 0);
+        Self {
+            lane_mask: VectorUnit::source_lane(element, 7) ^ element_bits,
+            element_bits,
+        }
+    }
+
+    fn lane(&self, lane: usize) -> usize {
+        (lane & self.lane_mask) | self.element_bits
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct VectorUnit {
     registers: [[u8; 16]; 32],
@@ -380,12 +401,13 @@ impl VectorUnit {
     ) -> [u8; 16] {
         let accumulate = function & 8 != 0;
         let unsigned_result = function & 1 != 0;
+        let selector = ElementSelector::new(element);
         let left = &self.registers[vs];
         let right = &self.registers[vt];
         let mut result = [0; 16];
         for lane in 0..8 {
             let byte = 2 * lane;
-            let selected = 2 * Self::source_lane(element, lane);
+            let selected = 2 * selector.lane(lane);
             let a = i64::from(i16::from_be_bytes([left[byte], left[byte + 1]]));
             let b = i64::from(i16::from_be_bytes([right[selected], right[selected + 1]]));
             let initial = if accumulate {
@@ -455,12 +477,13 @@ impl VectorUnit {
     ) -> [u8; 16] {
         let accumulate = function & 8 != 0;
         let format = function & 7;
+        let selector = ElementSelector::new(element);
         let left = &self.registers[vs];
         let right = &self.registers[vt];
         let mut result = [0; 16];
         for lane in 0..8 {
             let byte = 2 * lane;
-            let selected = 2 * Self::source_lane(element, lane);
+            let selected = 2 * selector.lane(lane);
             let a = u16::from_be_bytes([left[byte], left[byte + 1]]);
             let b = u16::from_be_bytes([right[selected], right[selected + 1]]);
             let product = match format {
