@@ -36,7 +36,7 @@ use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{FRect, ScaleMode};
 use sdl3::sys::render::SDL_RendererLogicalPresentation;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 /// Committed bytes as last written to (or read from) their file: the
@@ -61,13 +61,15 @@ impl SaveFile<'_> {
             return Ok(());
         };
         if self.persisted.as_deref() == Some(current) {
-            // The file holds these bytes, even if a write of others failed.
             self.error = None;
             return Ok(());
         }
         match self.path {
             Some(path) => {
                 if let Err(e) = write_state(path, current) {
+                    if matches!(e, host::WriteStateError::DirectorySync(_)) {
+                        self.persisted = None;
+                    }
                     let e = format!("cannot write the {} to {}: {e}", self.what, path.display());
                     self.error = Some(e.clone());
                     return Err(e);
@@ -87,8 +89,9 @@ impl SaveFile<'_> {
     /// [`Self::sync`] at the end of a field. A failed write is reported once
     /// and retried at the end of each later field, so a transient failure
     /// (a full disk, a removed volume) does not end the session and lose the
-    /// guest's progress. The file keeps its last committed contents. The
-    /// write at exit still fails the session if it cannot be made.
+    /// guest's progress. A failed directory sync may leave the replacement
+    /// visible, so the next attempt writes the desired bytes again. The write
+    /// at exit still fails the session if it cannot be made.
     fn sync_field(&mut self, current: Option<&[u8]>) {
         let failing = self.error.is_some();
         match self.sync(current) {
@@ -104,7 +107,9 @@ impl SaveFile<'_> {
     /// The file's state for a control client, if the session writes one: a
     /// save without a board has no bytes and is never written.
     fn status(&self) -> Option<serde_json::Value> {
-        let path = self.path.filter(|_| self.persisted.is_some())?;
+        let path = self
+            .path
+            .filter(|_| self.persisted.is_some() || self.error.is_some())?;
         Some(serde_json::json!({
             "file": self.key,
             // As displayed: a path need not be UTF-8.
@@ -195,28 +200,12 @@ fn port_paks(options: &Options) -> Result<[Option<PortPak<'_>>; gamepad::PORTS],
     Ok(paks)
 }
 
-/// Every file the run writes, with the option that names it, for refusing
-/// two options that name one file.
-fn written_files<'a>(
-    options: &'a Options,
-    ports: &[Option<PortPak<'a>>; gamepad::PORTS],
-) -> Vec<(String, &'a Path)> {
-    let mut files = Vec::new();
-    if let Some(save) = &options.save {
-        files.push(("--save".to_owned(), save.as_path()));
-    }
-    for (index, pak) in ports.iter().enumerate() {
-        if let Some(PortPak::Controller(path)) = pak {
-            let option = if index == 0 {
-                "--controller-pak".to_owned()
-            } else {
-                format!("--port-controller-pak {}", index + 1)
-            };
-            files.push((option, *path));
-        }
-    }
-    files
-}
+const PORT_PAK_OPTIONS: [&str; gamepad::PORTS] = [
+    "--controller-pak",
+    "--port-controller-pak 2",
+    "--port-controller-pak 3",
+    "--port-controller-pak 4",
+];
 
 /// A Controller Pak file: its bytes as read, `None` if it does not exist,
 /// and the Pak they make, a new all-zero one for a missing file.
@@ -263,25 +252,27 @@ struct Launch<'a> {
     files: SaveFiles<'a>,
     cartridge_id: String,
     start: script::Start,
+    protected_paths: Vec<(&'static str, &'a Path)>,
 }
 
 impl<'a> Launch<'a> {
     fn prepare(options: &'a Options) -> Result<Self, String> {
-        let image = std::fs::read(&options.program)
-            .map_err(|e| format!("cannot read {}: {e}", options.program.display()))?;
         let ports = port_paks(options)?;
-        let written = written_files(options, &ports);
-        for (index, (option, path)) in written.iter().enumerate() {
-            if let Some((other, _)) = written[..index]
-                .iter()
-                .find(|(_, earlier)| resolved(earlier) == resolved(path))
-            {
-                return Err(format!(
-                    "{other} and {option} both name {}: each needs its own file",
-                    path.display()
-                ));
+        let mut outputs = Vec::new();
+        if let Some(save) = &options.save {
+            outputs.push(("--save", save.as_path()));
+        }
+        for (index, pak) in ports.iter().enumerate() {
+            if let Some(PortPak::Controller(path)) = pak {
+                outputs.push((PORT_PAK_OPTIONS[index], *path));
             }
         }
+        outputs.extend(options.diagnostic_outputs());
+        let mut protected_paths = options.read_only_files();
+        host::check_output_paths(&protected_paths, &outputs)?;
+        protected_paths.extend(outputs);
+        let image = std::fs::read(&options.program)
+            .map_err(|e| format!("cannot read {}: {e}", options.program.display()))?;
         let existing = options
             .save
             .as_deref()
@@ -359,6 +350,7 @@ impl<'a> Launch<'a> {
             files,
             cartridge_id,
             start,
+            protected_paths,
         })
     }
 }
@@ -377,6 +369,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         mut files,
         cartridge_id,
         start,
+        protected_paths,
     } = Launch::prepare(options)?;
     let script = options
         .input
@@ -546,6 +539,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             let focus = keyboard_focus.focused_window_id().is_some();
             if let Some(control) = control.as_mut() {
                 let mut screenshot = |path: &Path| -> Result<(), String> {
+                    host::check_output_paths(&protected_paths, &[("screenshot", path)])?;
                     draw(&mut canvas, texture.as_ref().map(|(target, _)| target))?;
                     let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
                     shot.save_bmp(path)
@@ -832,19 +826,6 @@ fn motor_on(rumble: Option<bool>, outcome: &CartridgeField) -> bool {
     rumble == Some(true) && !matches!(outcome, CartridgeField::Halted(_))
 }
 
-/// Where `path` points: the canonical path, or for a file that does not exist
-/// yet its canonical directory and name, so two spellings of one file match.
-fn resolved(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| {
-        let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
-        let dir = std::fs::canonicalize(parent.unwrap_or(Path::new(".")));
-        match (dir, path.file_name()) {
-            (Ok(dir), Some(name)) => dir.join(name),
-            _ => path.to_path_buf(),
-        }
-    })
-}
-
 /// The bytes of `path`, or `None` if it does not exist.
 fn read_existing(path: &Path) -> Result<Option<Vec<u8>>, String> {
     match std::fs::read(path) {
@@ -962,6 +943,26 @@ mod tests {
     }
 
     #[test]
+    fn an_unconfirmed_replacement_stays_in_the_control_report() {
+        let save = SaveFile {
+            what: "save",
+            key: "save",
+            path: Some(Path::new("progress.sav")),
+            persisted: None,
+            unsaved_reported: false,
+            error: Some("directory sync failed".into()),
+        };
+        assert_eq!(
+            save.status().unwrap(),
+            serde_json::json!({
+                "file": "save",
+                "path": "progress.sav",
+                "error": "directory sync failed"
+            })
+        );
+    }
+
+    #[test]
     fn only_a_running_motor_of_a_live_guest_vibrates() {
         for outcome in [CartridgeField::Field, CartridgeField::NoField] {
             assert!(motor_on(Some(true), &outcome));
@@ -972,30 +973,5 @@ mod tests {
             pinch64_core::ExecutionExit::UnsupportedInstruction { word: 0 },
         ));
         assert!(!motor_on(Some(true), &halted));
-    }
-
-    #[test]
-    fn two_spellings_of_one_file_resolve_alike() {
-        let dir = std::env::temp_dir().join(format!("pinch64-resolved-{}", std::process::id()));
-        let sub = dir.join("sub");
-        std::fs::create_dir_all(&sub).unwrap();
-        // A file that does not exist yet: through `..` and directly.
-        let missing = dir.join("new.pak");
-        assert_eq!(
-            resolved(&sub.join("..").join("new.pak")),
-            resolved(&missing)
-        );
-        assert_ne!(resolved(&sub.join("new.pak")), resolved(&missing));
-        // An existing file, and a link to it.
-        let existing = dir.join("game.sav");
-        std::fs::write(&existing, [0]).unwrap();
-        assert_eq!(resolved(&sub.join("../game.sav")), resolved(&existing));
-        #[cfg(unix)]
-        {
-            let link = sub.join("link.sav");
-            std::os::unix::fs::symlink(&existing, &link).unwrap();
-            assert_eq!(resolved(&link), resolved(&existing));
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

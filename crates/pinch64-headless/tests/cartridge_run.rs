@@ -1128,3 +1128,29 @@ fn an_input_script_for_another_run_is_refused() {
         assert!(output.stdout.is_empty(), "{script}");
     }
 }
+
+#[test]
+fn export_refuses_a_hard_link_to_the_input_save() {
+    let scratch = Scratch::new("export-hardlink");
+    let rom = scratch.file("counter.z64", &sram_counter_image());
+    let save = scratch.file("input.sav", &sram_with(7));
+    let export = scratch.0.join("export.sav");
+    std::fs::hard_link(&save, &export).unwrap();
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "2",
+        "--save",
+        save.to_str().unwrap(),
+        "--save-out",
+        export.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert!(
+        std::fs::read(&save).unwrap() == sram_with(7),
+        "export changed its input"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--save and --save-out both name"));
+}

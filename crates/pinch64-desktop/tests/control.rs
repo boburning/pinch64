@@ -785,6 +785,16 @@ fn a_step_reports_why_it_stopped() {
         assert!(image >= 1);
         let relative = client.error(json!({ "op": "screenshot", "path": "draw.bmp" }));
         assert!(relative.contains("absolute path"), "{relative}");
+        let program = dir.join("draw.z64");
+        let alias = dir.join("aliased.bmp");
+        let original = std::fs::read(&program).unwrap();
+        std::fs::hard_link(&program, &alias).unwrap();
+        let refused = client.call(json!({ "op": "screenshot", "path": alias }));
+        assert!(
+            std::fs::read(&program).unwrap() == original,
+            "screenshot changed the cartridge"
+        );
+        assert_eq!(refused["ok"], false, "{refused}");
         let shot = client.ok(json!({ "op": "screenshot", "path": dir.join("draw.bmp") }));
         assert_eq!(shot["image"], json!(image));
         // The middle of the picture is the guest's 5-bit red fill.

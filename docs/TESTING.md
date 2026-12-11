@@ -562,10 +562,11 @@ retirements ([#497](https://github.com/boburning/pinch64/issues/497)).
 
 `--save FILE` boots with the file as the board's committed bytes (exact board
 size, at most 128 KiB; an image without a board refuses it) and only reads it.
-`--save-out FILE` writes the committed bytes after the run, changed or not; it
-is a plain diagnostic write, not the desktop adapter's replacing save writer,
-and fails the run for an image without a board. The two must name different
-files, so a failed write cannot destroy the input. Only committed bytes are
+`--save-out FILE` writes the committed bytes after the run, changed or not,
+through the same staged replacement as the desktop save writer. It fails the
+run for an image without a board. Before running, the diagnostic refuses an
+output that aliases the cartridge, starting save, input script or another
+output. Only committed bytes are
 digested and written: a FlashRAM erase or program, or an SRAM DMA or PIO
 write, still in flight after the last request is left out, as at power-off.
 Together they show whether a program that saves without input writes its save

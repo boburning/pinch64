@@ -122,21 +122,28 @@ struct Scanout {
 }
 
 pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
+    let inputs: Vec<_> = [
+        options.save.map(|p| ("--save", p)),
+        Some(("cartridge image", options.image)),
+        options.input.map(|p| ("--input", p)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let outputs: Vec<_> = [
+        options.save_out.map(|p| ("--save-out", p)),
+        options.scanout.map(|p| ("--scanout", p.as_path())),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    pinch64_host::check_output_paths(&inputs, &outputs)?;
     let bytes = crate::case::read_bounded(
         options.image,
         pinch64_core::CARTRIDGE_ROM_MAX_BYTES as u64,
         "cartridge image",
     )
     .map_err(|error| error.to_string())?;
-    if let (Some(save), Some(out)) = (options.save, options.save_out)
-        && same_file(save, out)
-    {
-        // Truncating the output would destroy the only input before the write.
-        return Err(format!(
-            "--save and --save-out both name {}: write the save to another file",
-            out.display()
-        ));
-    }
     let save = match options.save {
         Some(path) => Some(
             crate::case::read_bounded(path, SAVE_READ_LIMIT, "save file")
@@ -651,19 +658,9 @@ fn save_board(session: &CartridgeSession) -> Option<(&'static str, &[u8])> {
     Some((kind, bytes))
 }
 
-/// Whether two paths name one existing file, links resolved.
-fn same_file(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
-}
-
 fn write_save(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let error = |error: std::io::Error| format!("--save-out {}: {error}", path.display());
-    let mut file = std::fs::File::create(path).map_err(error)?;
-    file.write_all(bytes).map_err(error)?;
-    file.sync_all().map_err(error)
+    pinch64_host::write_state(path, bytes)
+        .map_err(|error| format!("--save-out {}: {error}", path.display()))
 }
 
 /// Binary PPM (P6): a header, then exactly the bytes `rgb_sha256` covers.

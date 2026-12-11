@@ -170,7 +170,35 @@ fn main() -> ExitCode {
     }
 }
 
+impl Options {
+    fn read_only_files(&self) -> Vec<(&'static str, &Path)> {
+        [
+            Some(("program", self.program.as_path())),
+            self.input.as_deref().map(|path| ("--input", path)),
+            self.restore.as_deref().map(|path| ("--restore", path)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    fn diagnostic_outputs(&self) -> Vec<(&'static str, &Path)> {
+        [
+            ("--trace", &self.trace),
+            ("--record", &self.record),
+            ("--audio-dump", &self.audio_dump),
+            ("--screenshot", &self.screenshot),
+            ("--state", &self.state),
+            ("--control", &self.control),
+        ]
+        .into_iter()
+        .filter_map(|(name, path)| path.as_deref().map(|path| (name, path)))
+        .collect()
+    }
+}
+
 fn run(options: &Options) -> Result<(), String> {
+    host::check_output_paths(&options.read_only_files(), &options.diagnostic_outputs())?;
     let program = std::fs::read(&options.program)
         .map_err(|e| format!("cannot read {}: {e}", options.program.display()))?;
     let mut session = Session::load(&program)
