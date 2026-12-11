@@ -342,6 +342,8 @@ void PlayerModel::poll(bool serviceIo)
         emit pendingChanged();
     if (m_view.gamepadRevision != old.gamepadRevision)
         emit gamepadsChanged();
+    if (m_view.movingGamepadSticks != old.movingGamepadSticks)
+        emit gamepadActivityChanged();
     if (m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
         || m_view.saveBlocked != old.saveBlocked
         || m_view.controllerPauseAvailable != old.controllerPauseAvailable

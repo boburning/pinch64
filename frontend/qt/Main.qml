@@ -81,7 +81,22 @@ ApplicationWindow {
         }
     }
 
-    onActiveFocusItemChanged: if (focusRestorePending) Qt.callLater(window.restoreFocus)
+    function revealScrollItem(scroll, item) {
+        const viewport = scroll.contentItem
+        const top = item.mapToItem(viewport.contentItem, 0, 0).y - 4
+        const bottom = top + item.height + 8
+        if (top < viewport.contentY)
+            viewport.contentY = Math.max(0, top)
+        else if (bottom > viewport.contentY + viewport.height)
+            viewport.contentY = Math.max(0, Math.min(viewport.contentHeight - viewport.height, bottom - viewport.height))
+    }
+
+    onActiveFocusItemChanged: {
+        if (focusRestorePending)
+            Qt.callLater(window.restoreFocus)
+        if (pauseDialog.opened)
+            Qt.callLater(pauseDialog.revealFocusedAction)
+    }
     Component.onCompleted: requestFocusRestore()
 
     function completeClose() {
@@ -151,8 +166,7 @@ ApplicationWindow {
             }
             if (!window.paused || !pauseDialog.opened)
                 return
-            window.navigateActions(command,
-                [resumeButton, fullscreenAction, returnButton, progressButton, controllersButton, pauseDiagnosticButton])
+            window.navigateActions(command, pauseDialog.actions())
             if (command === PlayerModel.ActivateControl && reportDialog.opened)
                 reportCloseButton.forceActiveFocus(Qt.TabFocusReason)
         }
@@ -603,6 +617,17 @@ ApplicationWindow {
         onOpened: window.requestFocusRestore()
         onClosed: window.requestFocusRestore()
         closePolicy: Popup.NoAutoClose
+
+        function actions() {
+            return [resumeButton, fullscreenAction, returnButton, progressButton, controllersButton, pauseDiagnosticButton]
+        }
+
+        function revealFocusedAction() {
+            const focused = window.activeFocusItem
+            if (opened && actions().includes(focused))
+                window.revealScrollItem(pauseScroll, focused)
+        }
+
         Overlay.modal: Rectangle { color: "#9e100d15" }
         background: Rectangle {
             color: Theme.surface
@@ -622,6 +647,8 @@ ApplicationWindow {
             Accessible.name: player.phase === PlayerModel.Interrupted ? qsTr("Game stopped") : qsTr("Game paused")
             contentWidth: availableWidth
             contentHeight: pauseContent.implicitHeight + 2 * pauseContent.y
+            onAvailableHeightChanged: if (pauseDialog.opened) Qt.callLater(pauseDialog.revealFocusedAction)
+            onContentHeightChanged: if (pauseDialog.opened) Qt.callLater(pauseDialog.revealFocusedAction)
             ColumnLayout {
                 id: pauseContent
                 // Keep the focus outline within the scroll viewport.

@@ -33,6 +33,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool controllerPakActive READ controllerPakActive NOTIFY statusChanged)
     Q_PROPERTY(QStringList gamepadNames READ gamepadNames NOTIFY gamepadsChanged)
     Q_PROPERTY(quint32 gamepadRevision READ gamepadRevision NOTIFY gamepadsChanged)
+    Q_PROPERTY(quint32 movingGamepadSticks READ movingGamepadSticks NOTIFY gamepadActivityChanged)
     Q_PROPERTY(bool hasState READ hasState NOTIFY statusChanged)
     Q_PROPERTY(StateResult stateResult READ stateResult NOTIFY statusChanged)
     Q_PROPERTY(bool audioUnavailable READ audioUnavailable NOTIFY statusChanged)
@@ -73,6 +74,7 @@ public:
     void setControllerPakRequested(bool requested);
     QStringList gamepadNames() const;
     quint32 gamepadRevision() const { return m_view.gamepadRevision; }
+    quint32 movingGamepadSticks() const { return m_view.movingGamepadSticks; }
     bool hasState() const { return m_view.hasState; }
     StateResult stateResult() const { return static_cast<StateResult>(m_view.stateResult); }
     void setExpansionRequested(bool requested);
@@ -100,6 +102,7 @@ signals:
     void pendingChanged();
     void statusChanged();
     void gamepadsChanged();
+    void gamepadActivityChanged();
     void progressChanged();
     void frameChanged();
     void controllerCommand(PlayerModel::MenuCommand command);
