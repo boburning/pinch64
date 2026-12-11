@@ -39,6 +39,17 @@ focused compile or test feedback, use `cargo test --locked -p PACKAGE` with the
 affected package and test target. The [case guide](../cases/README.md#command)
 includes the negative control and defines its nonzero exit.
 
+For a CPU-heavy test that steps the guest for many fields, use the same
+`opt-level=1` test profile setting as `Required`. This retains debug
+assertions and overflow checks. Use a checkout-owned target directory to
+keep the optimized artifacts available for subsequent focused runs.
+
+```sh
+cargo --config profile.test.opt-level=1 test --locked --target-dir target/host-opt1 \
+    -p pinch64-host --test cartridge \
+    skipped_idle_loops_match_the_stepping_ir_engine_at_every_boundary -- --exact
+```
+
 - Desktop builds compile SDL from source and need CMake and a native build
   toolchain. See the [desktop guide](../crates/pinch64-desktop/README.md) and the
   [CI workflow](../.github/workflows/ci.yml) for the tested Ubuntu package set.
