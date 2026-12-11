@@ -9,8 +9,8 @@ const LENGTH_MASK: u32 = 0x0ff8;
 const COUNT_MASK: u32 = 0x000f_f000;
 const SKIP_MASK: u32 = 0xff80_0000;
 pub(crate) const BEAT_BYTES: u32 = 8;
-// The reference advances on CPU retirements. Eight bytes per two retirements
-// approximates the documented 3.7 bytes per PClock without modeling contention.
+// Eight bytes per two CPU ticks approximates the documented 3.7 bytes per
+// PClock without modeling contention. Cold-cartridge memory stalls count.
 const BEAT_TICKS: u8 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
