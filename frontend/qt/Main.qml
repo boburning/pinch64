@@ -81,8 +81,7 @@ ApplicationWindow {
         }
     }
 
-    function revealScrollItem(scroll, item) {
-        const viewport = scroll.contentItem
+    function revealScrollItem(viewport, item) {
         const top = item.mapToItem(viewport.contentItem, 0, 0).y - 4
         const bottom = top + item.height + 8
         if (top < viewport.contentY)
@@ -96,6 +95,8 @@ ApplicationWindow {
             Qt.callLater(window.restoreFocus)
         if (pauseDialog.opened)
             Qt.callLater(pauseDialog.revealFocusedAction)
+        if (home)
+            Qt.callLater(homeView.revealFocusedAction)
     }
     Component.onCompleted: requestFocusRestore()
 
@@ -499,6 +500,14 @@ ApplicationWindow {
         contentWidth: width
         contentHeight: homeContent.height
         ScrollBar.vertical: ScrollBar {}
+        onHeightChanged: if (window.home) Qt.callLater(revealFocusedAction)
+        onContentHeightChanged: if (window.home) Qt.callLater(revealFocusedAction)
+
+        function revealFocusedAction() {
+            const focused = window.activeFocusItem
+            if (window.home && [openButton, gameSetupButton, expansionPak, pakChoice, homeDiagnosticButton].includes(focused))
+                window.revealScrollItem(homeView, focused)
+        }
 
         Item {
             id: homeContent
@@ -525,6 +534,7 @@ ApplicationWindow {
 
                     ColumnLayout {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         spacing: 2 * Theme.space
 
                         Label {
@@ -562,10 +572,7 @@ ApplicationWindow {
                             PlayerButton {
                                 id: gameSetupButton
                                 objectName: "gameSetupButton"
-                                text: window.gameSetupOpen ? qsTr("Hide game setup")
-                                    : player.expansionRequested ? qsTr("Game setup · Expansion Pak")
-                                    : player.controllerPakRequested ? qsTr("Game setup · Controller Pak")
-                                    : qsTr("Game setup")
+                                text: window.gameSetupOpen ? qsTr("Hide game setup") : qsTr("Game setup")
                                 enabled: window.canOpen
                                 onClicked: window.gameSetupOpen = !window.gameSetupOpen
                             }
@@ -587,24 +594,78 @@ ApplicationWindow {
                         ColumnLayout {
                             visible: window.gameSetupOpen
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             spacing: 0
                             CheckBox {
+                                id: expansionPak
                                 objectName: "expansionPak"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: qsTr("Use Expansion Pak (8 MB)")
                                 enabled: window.canOpen
                                 checked: player.expansionRequested
                                 onToggled: player.expansionRequested = checked
+                                contentItem: Label {
+                                    leftPadding: expansionPak.mirrored ? 0 : expansionPak.indicator.width + expansionPak.spacing
+                                    rightPadding: expansionPak.mirrored ? expansionPak.indicator.width + expansionPak.spacing : 0
+                                    text: expansionPak.text
+                                    font: expansionPak.font
+                                    color: Theme.text
+                                    verticalAlignment: Text.AlignVCenter
+                                    wrapMode: Text.Wrap
+                                }
                             }
-                            CheckBox {
-                                objectName: "controllerPak"
-                                text: qsTr("Use a Controller Pak for controller 1")
+                            Label {
+                                id: pakLabel
+                                Layout.fillWidth: true
+                                color: Theme.text
+                                text: qsTr("Controller 1 accessory")
+                                wrapMode: Text.WordWrap
+                            }
+                            ComboBox {
+                                id: pakChoice
+                                objectName: "controllerPakChoice"
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.topMargin: Theme.space
+                                Layout.bottomMargin: Theme.space
+                                Accessible.name: pakLabel.text
+                                palette.button: Theme.raised
+                                palette.buttonText: Theme.text
+                                palette.dark: Theme.secondary
+                                palette.mid: Theme.controlLine
+                                palette.highlight: Theme.selection
+                                palette.highlightedText: Theme.text
                                 enabled: window.canOpen
-                                checked: player.controllerPakRequested
-                                onToggled: player.controllerPakRequested = checked
+                                textRole: "label"
+                                valueRole: "choice"
+                                model: [
+                                    {label: qsTr("None"), choice: PlayerModel.NoPak},
+                                    {label: qsTr("Controller Pak"), choice: PlayerModel.ControllerPak},
+                                    {label: qsTr("Rumble Pak"), choice: PlayerModel.RumblePak}
+                                ]
+                                currentValue: player.requestedPak
+                                onActivated: index => player.requestedPak = valueAt(index)
+                                background: Rectangle {
+                                    implicitHeight: 42
+                                    color: pakChoice.down ? Theme.hover : Theme.raised
+                                    border.color: pakChoice.visualFocus ? Theme.focusRing : Theme.controlLine
+                                    border.width: pakChoice.visualFocus ? 2 : 1
+                                    radius: Theme.corner
+                                }
                             }
                             Label {
                                 Layout.fillWidth: true
                                 text: qsTr("Applies to games opened in this window.")
+                                color: Theme.secondary
+                                wrapMode: Text.WordWrap
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: player.requestedPak !== PlayerModel.NoPak
+                                text: player.requestedPak === PlayerModel.ControllerPak
+                                    ? qsTr("Some games use this memory card to save.")
+                                    : qsTr("Vibration needs a compatible gamepad.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
@@ -713,7 +774,7 @@ ApplicationWindow {
         function revealFocusedAction() {
             const focused = window.activeFocusItem
             if (opened && actions().includes(focused))
-                window.revealScrollItem(pauseScroll, focused)
+                window.revealScrollItem(pauseScroll.contentItem, focused)
         }
 
         Overlay.modal: Rectangle { color: "#9e100d15" }
@@ -767,7 +828,8 @@ ApplicationWindow {
                     text: (qsTr("%1 · %2")
                         .arg(player.expansionActive ? qsTr("Expansion Pak · 8 MB") : qsTr("Standard memory · 4 MB"))
                         .arg(player.cartridgeSave ? qsTr("Cartridge save") : qsTr("No cartridge save detected")))
-                        + (player.controllerPakActive ? qsTr(" · Controller 1 Pak") : "")
+                        + (player.installedPak === PlayerModel.ControllerPak ? qsTr(" · Controller 1 Pak")
+                            : player.installedPak === PlayerModel.RumblePak ? qsTr(" · Rumble Pak on controller 1") : "")
                     color: Theme.secondary
                     wrapMode: Text.WordWrap
                 }

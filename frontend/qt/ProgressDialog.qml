@@ -45,7 +45,7 @@ Dialog {
         spacing: Theme.space
         Label {
             Layout.fillWidth: true
-            visible: player.controllerPakActive
+            visible: player.installedPak === PlayerModel.ControllerPak
             text: qsTr("Controller 1’s Pak is shared across games in this profile. Initialize a new Pak from the game if asked.")
             color: Theme.secondary
             wrapMode: Text.WordWrap
