@@ -354,6 +354,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     auto *loadState = item(window, "loadStateButton");
     auto *closeProgress = item(window, "closeProgressButton");
     QTRY_VERIFY(visibleFocus(closeProgress));
+    QVERIFY(captureState);
     player.controllerCommand(PlayerModel::NextControl);
     QTRY_VERIFY(visibleFocus(captureState));
     player.controllerCommand(PlayerModel::ActivateControl);
