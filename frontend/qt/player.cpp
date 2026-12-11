@@ -116,14 +116,16 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
     QJsonObject session{
         {QStringLiteral("phase"), QString::fromLatin1(QMetaEnum::fromType<Phase>().valueToKey(phase()))},
         {QStringLiteral("requested_memory_mib"), expansionRequested() ? 8 : 4},
-        {QStringLiteral("requested_controller_pak"), controllerPakRequested()},
+        {QStringLiteral("requested_controller_pak"), requestedPak() == ControllerPak},
+        {QStringLiteral("requested_rumble_pak"), requestedPak() == RumblePak},
         {QStringLiteral("save_blocked"), saveBlocked()},
         {QStringLiteral("primary_controller_pause"), controllerPauseAvailable()},
     };
     if (phase() != Home) {
         session.insert(QStringLiteral("active_memory_mib"), expansionActive() ? 8 : 4);
         session.insert(QStringLiteral("cartridge_save"), cartridgeSave());
-        session.insert(QStringLiteral("active_controller_pak"), controllerPakActive());
+        session.insert(QStringLiteral("active_controller_pak"), installedPak() == ControllerPak);
+        session.insert(QStringLiteral("active_rumble_pak"), installedPak() == RumblePak);
         session.insert(QStringLiteral("temporary_state"), QString::fromLatin1(
             QMetaEnum::fromType<StateResult>().valueToKey(stateResult())));
     }
@@ -243,10 +245,10 @@ void PlayerModel::setExpansionRequested(bool requested)
     }
 }
 
-void PlayerModel::setControllerPakRequested(bool requested)
+void PlayerModel::setRequestedPak(PakChoice requested)
 {
     if (m_player) {
-        pinch_player_controller_pak(m_player.get(), requested);
+        pinch_player_pak(m_player.get(), static_cast<std::uint32_t>(requested));
         poll(false);
     }
 }
@@ -380,8 +382,8 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.expansionRequested != old.expansionRequested
         || m_view.expansionActive != old.expansionActive
         || m_view.cartridgeSave != old.cartridgeSave
-        || m_view.controllerPakRequested != old.controllerPakRequested
-        || m_view.controllerPakActive != old.controllerPakActive
+        || m_view.requestedPak != old.requestedPak
+        || m_view.installedPak != old.installedPak
         || m_view.hasState != old.hasState || m_view.stateResult != old.stateResult)
         emit statusChanged();
     if (m_view.fields != old.fields || m_view.guestTicks != old.guestTicks)

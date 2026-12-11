@@ -229,7 +229,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(zip.readAll(), originalZip);
     zip.close();
     QVERIFY(!player.expansionActive());
-    QVERIFY(!player.controllerPakActive());
+    QCOMPARE(player.installedPak(), PlayerModel::NoPak);
     QVERIFY(player.cartridgeSave());
     auto *view = item(window, "gameView");
     QVERIFY(view);
@@ -402,22 +402,38 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(open));
     QCOMPARE(player.pending(), PlayerModel::None);
 
-    press(item(window, "gameSetupButton"));
+    // Compact, enlarged text can leave a focused launch option below the
+    // viewport. Follow the same keyboard route a player uses from Home.
+    const auto originalFont = window->property("font");
+    auto enlargedFont = originalFont.value<QFont>();
+    enlargedFont.setPointSize(20);
+    QVERIFY(window->setProperty("font", enlargedFont));
+    window->resize(420, 400);
+    QTRY_COMPARE(window->size(), QSize(420, 400));
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(item(window, "gameSetupButton")));
+    QTest::keyClick(window, Qt::Key_Space);
     auto *expansion = item(window, "expansionPak");
     QVERIFY(expansion && expansion->isVisible() && expansion->isEnabled());
-    const auto point = expansion->mapToScene(expansion->boundingRect().center()).toPoint();
-    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, point);
-    QTRY_VERIFY(player.expansionRequested());
-    auto *pakChoice = item(window, "controllerPak");
-    QVERIFY(pakChoice && pakChoice->isVisible() && pakChoice->isEnabled());
-    pakChoice->forceActiveFocus(Qt::TabFocusReason);
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(expansion->hasActiveFocus());
     QTest::keyClick(window, Qt::Key_Space);
-    QTRY_VERIFY(player.controllerPakRequested());
+    QTRY_VERIFY(player.expansionRequested());
+    auto *pakChoice = item(window, "controllerPakChoice");
+    QVERIFY(pakChoice && pakChoice->isVisible() && pakChoice->isEnabled());
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(pakChoice->hasActiveFocus());
+    QTRY_VERIFY(pakChoice->mapRectToScene(pakChoice->boundingRect()).right() <= window->width());
+    QTRY_VERIFY(pakChoice->mapRectToScene(pakChoice->boundingRect()).bottom() <= window->height());
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(player.requestedPak(), PlayerModel::ControllerPak);
+    QVERIFY(window->setProperty("font", originalFont));
+    window->resize(640, 440);
     player.openGame(fixture);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     QVERIFY(player.expansionActive());
     QVERIFY(player.cartridgeSave());
-    QVERIFY(player.controllerPakActive());
+    QCOMPARE(player.installedPak(), PlayerModel::ControllerPak);
     const auto readPak = [&] {
         QFile pak(profile.filePath(QStringLiteral("paks/controller-1.mpk")));
         return pak.open(QIODevice::ReadOnly) ? pak.readAll() : QByteArray{};
@@ -514,6 +530,20 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     press(returnButton);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
+
+    QVERIFY(pakChoice->isVisible() && pakChoice->isEnabled());
+    pakChoice->forceActiveFocus(Qt::TabFocusReason);
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(player.requestedPak(), PlayerModel::RumblePak);
+    player.openGame(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QCOMPARE(player.installedPak(), PlayerModel::RumblePak);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    press(returnButton);
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QCOMPARE(readPak(), expectedPak);
 
     player.openGame(fixture);
     // Close immediately after requesting a real open. The normal close

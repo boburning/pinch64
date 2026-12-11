@@ -30,8 +30,8 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool expansionRequested READ expansionRequested WRITE setExpansionRequested NOTIFY statusChanged)
     Q_PROPERTY(bool expansionActive READ expansionActive NOTIFY statusChanged)
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
-    Q_PROPERTY(bool controllerPakRequested READ controllerPakRequested WRITE setControllerPakRequested NOTIFY statusChanged)
-    Q_PROPERTY(bool controllerPakActive READ controllerPakActive NOTIFY statusChanged)
+    Q_PROPERTY(PakChoice requestedPak READ requestedPak WRITE setRequestedPak NOTIFY statusChanged)
+    Q_PROPERTY(PakChoice installedPak READ installedPak NOTIFY statusChanged)
     Q_PROPERTY(QStringList gamepadNames READ gamepadNames NOTIFY gamepadsChanged)
     Q_PROPERTY(quint32 gamepadRevision READ gamepadRevision NOTIFY gamepadsChanged)
     Q_PROPERTY(quint32 movingGamepadSticks READ movingGamepadSticks NOTIFY gamepadActivityChanged)
@@ -45,6 +45,8 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(QUrl mascot READ mascot CONSTANT)
 
 public:
+    enum PakChoice { NoPak, ControllerPak, RumblePak };
+    Q_ENUM(PakChoice)
     enum Phase { Home, Playing, Paused, Interrupted };
     Q_ENUM(Phase)
     enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState, Choosing };
@@ -71,9 +73,9 @@ public:
     bool expansionRequested() const { return m_view.expansionRequested; }
     bool expansionActive() const { return m_view.expansionActive; }
     bool cartridgeSave() const { return m_view.cartridgeSave; }
-    bool controllerPakRequested() const { return m_view.controllerPakRequested; }
-    bool controllerPakActive() const { return m_view.controllerPakActive; }
-    void setControllerPakRequested(bool requested);
+    PakChoice requestedPak() const { return static_cast<PakChoice>(m_view.requestedPak); }
+    PakChoice installedPak() const { return static_cast<PakChoice>(m_view.installedPak); }
+    void setRequestedPak(PakChoice requested);
     QStringList gamepadNames() const;
     quint32 gamepadRevision() const { return m_view.gamepadRevision; }
     quint32 movingGamepadSticks() const { return m_view.movingGamepadSticks; }

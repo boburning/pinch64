@@ -156,8 +156,10 @@ The load stays paused and refuses to replace changed or uncommitted cartridge
 or Controller Pak progress. If graphics stop during a load, use **Recover current game** when
 offered to rebuild the live session before attempting another load.
 
-In **Game setup**, enable a standard Controller Pak on controller 1 for games
-opened in this window. The virtual card is shared across games within the
+In **Game setup**, choose an accessory for controller 1 for games opened in
+this window. A Rumble Pak vibrates the assigned gamepad when the game starts
+its motor and the gamepad supports vibration. Pause, focus loss and End
+session stop vibration. The virtual Controller Pak is shared across games within the
 profile and has one writer at a time. New cards are blank and can be initialized
 from supported games. Saves to the Pak go to `paks/controller-1.mpk` under the
 profile. The player requires regular files for cartridge saves, cards and

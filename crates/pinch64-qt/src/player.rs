@@ -125,8 +125,8 @@ pub(crate) struct View {
     expansion_requested: bool,
     expansion_active: bool,
     cartridge_save: bool,
-    controller_pak_requested: bool,
-    controller_pak_active: bool,
+    requested_pak: u32,
+    installed_pak: u32,
     gamepad_revision: u32,
     moving_gamepad_sticks: u32,
     has_state: bool,
@@ -136,6 +136,27 @@ pub(crate) struct View {
     width: u32,
     height: u32,
     rgba: *const u8,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum PakChoice {
+    #[default]
+    NoPak,
+    Controller,
+    Rumble,
+}
+
+impl PakChoice {
+    fn installed(session: &CartridgeSession) -> Self {
+        if session.controller_pak().is_some() {
+            Self::Controller
+        } else if session.rumble().is_some() {
+            Self::Rumble
+        } else {
+            Self::NoPak
+        }
+    }
 }
 
 pub(crate) enum Action {
@@ -153,7 +174,7 @@ pub(crate) struct OpenGame {
     game: PathBuf,
     profile: PathBuf,
     hardware: LaunchHardware,
-    use_controller_pak: bool,
+    requested_pak: PakChoice,
 }
 
 type Ports = [Option<ControllerState>; gamepad::PORTS];
@@ -179,7 +200,8 @@ struct Output {
     save_blocked: bool,
     expansion_active: bool,
     cartridge_save: bool,
-    controller_pak_active: bool,
+    installed_pak: PakChoice,
+    rumble_motor: bool,
     has_state: bool,
     state_result: StateResult,
     fields: u64,
@@ -207,7 +229,7 @@ pub(crate) struct Player {
     controller_pause_available: bool,
     moving_gamepad_sticks: u32,
     launch_hardware: LaunchHardware,
-    use_controller_pak: bool,
+    requested_pak: PakChoice,
     keys: u32,
     input_active: bool,
     window_focused: bool,
@@ -231,7 +253,7 @@ impl Player {
             controller_pause_available: false,
             moving_gamepad_sticks: 0,
             launch_hardware: LaunchHardware::default(),
-            use_controller_pak: false,
+            requested_pak: PakChoice::NoPak,
             keys: 0,
             input_active: false,
             window_focused: false,
@@ -245,7 +267,7 @@ impl Player {
             game,
             profile,
             hardware: self.launch_hardware,
-            use_controller_pak: self.use_controller_pak,
+            requested_pak: self.requested_pak,
         }))
     }
 
@@ -280,10 +302,10 @@ impl Player {
         }
     }
 
-    pub(crate) fn set_controller_pak(&mut self, requested: bool) {
+    pub(crate) fn set_pak(&mut self, requested: PakChoice) {
         let output = self.exchange.output.lock().unwrap();
         if output.phase == Phase::Home && output.pending == Pending::None {
-            self.use_controller_pak = requested;
+            self.requested_pak = requested;
         }
     }
 
@@ -371,6 +393,7 @@ impl Player {
                     .ok();
             }
             if let Some(io) = &mut self.sdl {
+                io.rumble_tick = None;
                 io.open_audio(Arc::clone(&self.exchange.audio));
             }
         }
@@ -390,6 +413,9 @@ impl Player {
         }
         if !active {
             release_controls(&mut self.exchange.ports.lock().unwrap());
+            if let Some(io) = &mut self.sdl {
+                io.update_rumble(None);
+            }
         }
     }
 
@@ -408,7 +434,7 @@ impl Player {
     }
 
     pub(crate) fn poll(&mut self, service_io: bool, receive: impl FnOnce(&View)) {
-        let (mut view, frame, phase, pending) = {
+        let (mut view, frame, phase, pending, rumble_motor) = {
             let mut output = self.exchange.output.lock().unwrap();
             if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
                 *output = Output {
@@ -431,8 +457,8 @@ impl Player {
                     expansion_requested: self.launch_hardware.expansion_pak,
                     expansion_active: output.expansion_active,
                     cartridge_save: output.cartridge_save,
-                    controller_pak_requested: self.use_controller_pak,
-                    controller_pak_active: output.controller_pak_active,
+                    requested_pak: self.requested_pak as u32,
+                    installed_pak: output.installed_pak as u32,
                     gamepad_revision: 0,
                     moving_gamepad_sticks: 0,
                     has_state: output.has_state,
@@ -448,6 +474,7 @@ impl Player {
                 frame,
                 output.phase,
                 output.pending,
+                output.rumble_motor,
             )
         };
         if phase == Phase::Home
@@ -463,11 +490,12 @@ impl Player {
         let mut menu_commands = Vec::new();
         if service_io {
             let active = playing && self.input_active;
+            let rumble_tick = (active && rumble_motor).then_some(view.guest_ticks);
             let (ready, reserve_buttons) = self.sample_menu(phase, pending);
             let (mut ports, commands, can_pause) = self
                 .sdl
                 .as_mut()
-                .map(|io| io.pump(phase, ready, reserve_buttons))
+                .map(|io| io.pump(phase, ready, reserve_buttons, rumble_tick))
                 .unwrap_or_default();
             self.moving_gamepad_sticks = if identifying {
                 ports.iter().enumerate().fold(0, |mask, (port, state)| {
@@ -515,6 +543,7 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
+        self.set_keys(0, false, false);
         self.exchange.cancel_open.store(true, Ordering::Relaxed);
         drop(self.requests.take());
         if let Some(worker) = self.worker.take() {
@@ -553,6 +582,7 @@ struct DesktopIo {
     events: EventPump,
     menu_buttons_held: [u16; gamepad::PORTS],
     gamepad_revision: u32,
+    rumble_tick: Option<u64>,
     sdl: Sdl,
 }
 
@@ -570,6 +600,7 @@ impl DesktopIo {
             events,
             menu_buttons_held: [0; gamepad::PORTS],
             gamepad_revision: 0,
+            rumble_tick: None,
             sdl,
         })
     }
@@ -628,13 +659,28 @@ impl DesktopIo {
         commands
     }
 
+    fn update_rumble(&mut self, tick: Option<u64>) {
+        // Completed steps can advance without scanout. Use their guest time
+        // so rumble continues with a blank VI but expires on a stalled worker.
+        if let Some(tick) = tick
+            && self.rumble_tick.replace(tick) == Some(tick)
+        {
+            return;
+        }
+        if let Some(pads) = &mut self.gamepads {
+            pads.rumble(0, tick.is_some());
+        }
+    }
+
     fn pump(
         &mut self,
         phase: Phase,
         ready: bool,
         reserve_buttons: bool,
+        rumble_tick: Option<u64>,
     ) -> (Ports, Vec<MenuCommand>, bool) {
         let commands = self.pump_events(phase, ready);
+        self.update_rumble(rumble_tick);
         let Some(gamepads) = &self.gamepads else {
             return Default::default();
         };
@@ -687,7 +733,7 @@ impl Active {
             &request.game,
             &request.profile,
             request.hardware,
-            request.use_controller_pak,
+            request.requested_pak,
         )?;
         let renderer = if session.hardware().expansion_pak {
             Renderer::with_expansion_pak()
@@ -795,6 +841,8 @@ impl Active {
         };
         let mut output = exchange.output.lock().unwrap();
         output.guest_ticks = ticks;
+        output.rumble_motor =
+            !matches!(outcome, CartridgeField::Halted(_)) && self.session.rumble() == Some(true);
         output.save_blocked = self.save_blocked;
         match outcome {
             CartridgeField::Halted(halt) => {
@@ -892,7 +940,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     Ok(session) => {
                         output.expansion_active = session.session.hardware().expansion_pak;
                         output.cartridge_save = session.session.save().is_some();
-                        output.controller_pak_active = session.session.controller_pak().is_some();
+                        output.installed_pak = PakChoice::installed(&session.session);
                         active = Some(session);
                         deadline = Instant::now();
                         output.phase = Phase::Playing;
@@ -908,6 +956,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 if output.phase == Phase::Playing {
                     output.phase = Phase::Paused;
                 }
+                output.rumble_motor = false;
                 output.pending = Pending::None;
             }
             Action::Resume => {
@@ -963,6 +1012,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.phase = Phase::Paused;
                     }
                     output.problem = Problem::WriteSave;
+                    output.rumble_motor = false;
                     output.save_blocked = true;
                     output.pending = Pending::None;
                 }

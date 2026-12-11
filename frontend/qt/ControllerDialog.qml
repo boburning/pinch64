@@ -73,14 +73,14 @@ Dialog {
         for (let i = 0; i < controllerPorts.count; ++i) {
             const row = controllerPorts.itemAt(i)
             if (row.action.activeFocus) {
-                window.revealScrollItem(portsScroll, row.height + 8 <= portsScroll.availableHeight ? row : row.action)
+                window.revealScrollItem(portsScroll.contentItem, row.height + 8 <= portsScroll.availableHeight ? row : row.action)
                 return
             }
             if (!marked && (lastMovedSticks & (1 << i)))
                 marked = row
         }
         if (closeControllerDialog.activeFocus && marked)
-            window.revealScrollItem(portsScroll, marked)
+            window.revealScrollItem(portsScroll.contentItem, marked)
     }
 
     onOpened: {
