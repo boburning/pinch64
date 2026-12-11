@@ -139,6 +139,12 @@ algebraic/invariant properties can each be useful. Property generation and fuzzi
 should target a defined boundary; optional solver assistance must resolve a real
 uncertainty rather than becoming a universal proof prerequisite.
 
+Run the cartridge dump properties with
+`cargo test --locked -p pinch64-core --test cartridge_properties`.
+They use bounded, fixed-seed inputs and independently encoded dump formats.
+Failures report the shrunk input without writing to the checkout. Preserve a
+useful minimized input as an explicit regression case.
+
 For a consequential regression, demonstrate that the case rejects defective
 behavior when practical, then verify the fix. A setup failure does not demonstrate
 that an assertion works. Preserve a reproducible diagnostic or input and describe

@@ -13,3 +13,6 @@ rdp-output-window = []
 pinch64-native = { path = "../pinch64-native", optional = true }
 rustc_apfloat = { version = "=0.2.3", default-features = false }
 sha2.workspace = true
+
+[dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
