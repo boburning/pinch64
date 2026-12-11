@@ -2230,23 +2230,29 @@ configuration, but it decides whether a later store completes or stops. It
 is therefore carried in the snapshot and fingerprint with the submission's
 progress.
 
-For CPU-clocked RSP draw submissions, the rendered reference session can
-publish two ordered passes together. It first queues a pass flush. The machine
-can then advance cached CPU work and RSP ticks within a bounded window while
-the first output is pending. It stops before a device deadline or a possible
-observer of the pending rendering writes. The same rule checks each mapped
-SP DMA beat and each RDP command fetch against the first pass's output.
+For a CPU-clocked RSP submission containing only draws or only texture
+loads with state or pipe commands, the rendered reference session can
+publish that pass together with a following draw. It synchronizes the
+renderer mirror to the first submission and queues a pass flush. The machine
+can advance cached CPU work and RSP ticks within a bounded window. A device
+deadline or a possible observer ends the window. Each mapped SP DMA beat
+and each RDP command fetch must avoid the first pass's RDRAM output. A
+texture load writes TMEM, so guest DMA may update its original backing bytes
+while the renderer still reads the submission's version from its mirror.
 The DPC frames the next transfer before committing it. A load, SyncFull,
-unsupported effect or a second backing effect in that transfer closes the
-window before the transfer writes the DPC. The RSP tick remains owed so
-ordinary execution can retry it after publication.
+unsupported effect or second backing effect in that transfer closes the
+window before the transfer writes the DPC. Ordinary execution retries the
+owed RSP tick after publication.
 
-When SP DMA has written in the interval, both outputs and the second draw's
-color, depth and hidden-memory input footprint must avoid the dirty pages.
-The renderer supplies the input bound from its pinned shader behavior.
-A joined pair keeps both ordered render passes and publishes their output
-union at one completion. Unrelated DMA pages stay dirty for the next ordinary
-upload. Field output and session checkpoints occur after publication.
+The window requires an identity RDRAM map. When SP DMA writes in the
+interval, both passes' outputs and the following draw's full color, depth
+and hidden-memory footprint must avoid the dirty pages. After a texture
+load, the renderer uses the depth address masked to installed RDRAM as in
+its native-scale shader and mirrored page tracking. Both complete planes
+must fit without wrapping and remain disjoint. A joined pair keeps both
+render passes in order and publishes their output and TMEM at one
+completion. Unrelated DMA pages stay dirty for the next upload. Field
+output and session checkpoints occur after publication.
 
 The machine also keeps the RDP state that a fresh renderer would lack.
 Command framing records the latest value of each state command: the keys,

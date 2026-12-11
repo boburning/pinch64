@@ -1382,6 +1382,143 @@ mod rendered {
         }
     }
 
+    #[test]
+    fn a_texture_load_and_following_draw_observe_ordered_depth_versions() {
+        const TEX: u32 = 0x0020_0000;
+        const STRIDE: u32 = 32 * 2;
+        const BLEND_LIST: u32 = RDP_LIST + 0x40;
+        const DMA_DEPTH: u32 = 4 * STRIDE + 8;
+        const RED: u32 = 0xf801_f801;
+        const BLUE: u32 = 0x003f_003f;
+        const FAR_Z: u32 = 0xfffc_fffc;
+        let load = [
+            0x3f10_001f,
+            FB, // RGBA16 color image, width 32.
+            0x3e00_0000,
+            0x0080_0000, // Addresses the depth plane at 0 in the pinned renderer.
+            0x2d00_0000,
+            0x0007_c030, // Scissor (0, 0) to (31, 12).
+            0x3d10_0003,
+            TEX, // RGBA16 texture image, width 4.
+            0x3510_0200,
+            0, // RGBA16 tile 0 at TMEM 0, one word per line.
+            0x3400_0000,
+            0x0000_c000, // Load tile 0, (0, 0) through (3, 0).
+        ];
+        let blend = [
+            0x2700_0000,
+            0, // SyncPipe.
+            0x2f00_0cf0,
+            0x0550_4054, // 1-cycle RGB, blend with memory and compare primitive Z.
+            0x3cff_ffff,
+            0xfffc_f279, // Combiner returns TEXEL0 color and alpha.
+            0x3800_0000,
+            0x0000_0080, // Fog alpha supplies the half weight.
+            0x2e00_0000,
+            0x2000_0001, // Primitive Z between the near DMA and far initial values.
+            0x2401_c020,
+            0x0000_0004, // Texture rectangle from (0, 1) to (7, 8).
+            0,
+            0, // All pixels sample the first texel at s = t = 0.
+        ];
+        for (dma, dma_value, color) in [(TEX, BLUE, 0x7800), (DMA_DEPTH, 0, 0)] {
+            let mut rsp = vec![
+                0x2403_0020, // Let the CPU warm its cached loop.
+                0x2463_ffff,
+                0x1460_fffe,
+                0,
+            ];
+            let move_to_cop0 = |rsp: &mut Vec<u32>, register: u32, value: u32| {
+                rsp.extend([
+                    0x3c01_0000 | value >> 16,
+                    0x3421_0000 | value & 0xffff,
+                    0x4081_0000 | register << 11,
+                ]);
+            };
+            let submit = |rsp: &mut Vec<u32>, address, words: usize| {
+                move_to_cop0(rsp, 8, address); // DPC_START.
+                move_to_cop0(rsp, 9, address + 4 * words as u32); // DPC_END.
+            };
+            submit(&mut rsp, RDP_LIST, load.len());
+            rsp.extend([
+                0x3c05_0000 | dma_value >> 16,
+                0x34a5_0000 | dma_value & 0xffff,
+                0xac05_0020,
+                0xac05_0024,
+            ]);
+            move_to_cop0(&mut rsp, 0, 0x20); // SP_MEM_ADDR.
+            move_to_cop0(&mut rsp, 1, dma); // SP_DRAM_ADDR.
+            move_to_cop0(&mut rsp, 3, 7); // SP_WR_LEN, one eight-byte beat.
+            submit(&mut rsp, BLEND_LIST, blend.len());
+            rsp.push(0x0000_000d); // BREAK.
+
+            let mut guest = Guest::default().video();
+            guest.code.push(0x3c08_a020); // Uncached texture source.
+            guest.code.extend(store(0, RED));
+            guest.code.extend(store(4, RED));
+            for (base, value) in [(0x3c08_a010, 0x0001_0001), (0x3c08_a000, FAR_Z)] {
+                guest.code.push(base);
+                for offset in [4, 8, 12] {
+                    guest.code.extend(store(4 * STRIDE + offset, value));
+                }
+            }
+            guest.code.push(0x3c08_a010); // Uncached framebuffer.
+            guest.code.extend(store(4 * STRIDE + 20, 0x07c1_07c1)); // Green guard.
+            guest.code.push(0x3c08_a400); // SP IMEM at offset 0x1000.
+            for (index, word) in rsp.into_iter().enumerate() {
+                guest.code.extend(store(0x1000 + 4 * index as u32, word));
+            }
+            guest.code.extend([
+                0x3c08_a408, // Set SP_PC to 0.
+                0xad00_0000,
+                0x3c08_a404,
+                0x3409_0005, // CLR_HALT | CLR_BROKE.
+                0xad09_0010,
+                0x240a_0080,
+                0x254a_ffff,
+                0x1540_fffe,
+                0,
+            ]);
+            guest.data.push((RDP_LIST, load.to_vec()));
+            guest.data.push((BLEND_LIST, blend.to_vec()));
+            let mut session = guest.idle().boot();
+            let renderer = Renderer::new().unwrap();
+            eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+            assert!(session.attach_renderer(renderer));
+            assert_eq!(
+                session.run_field(ControllerState::default()),
+                CartridgeField::Field
+            );
+
+            let machine = session.machine();
+            let pixel = |x: u32| {
+                let bytes = machine
+                    .observe_bytes(PhysicalAddress(FB + 4 * STRIDE + 2 * x), 2)
+                    .unwrap();
+                u16::from_be_bytes(bytes.try_into().unwrap()) & !1
+            };
+            // The red tile was loaded before DMA. A half-weight saturated
+            // channel blends to 15 in RGB555. The nearer DMA Z rejects the
+            // affected pixel when the draw reads the normalized depth plane.
+            assert_eq!(pixel(2), 0x7800, "red texel over black");
+            assert_eq!(pixel(4), color, "color at the DMA-sensitive pixel");
+            assert_eq!(pixel(10), 0x07c0, "outside the texture rectangle");
+            let bytes = dma_value.to_be_bytes().repeat(2);
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(dma), bytes.len()),
+                Some(bytes.as_slice())
+            );
+            let mut hidden = [9; 4];
+            assert!(machine.read_hidden_rdram_for_rdp(DMA_DEPTH, &mut hidden));
+            assert_eq!(hidden, [0; 4], "depth halfwords preserve their low bits");
+            assert_eq!(
+                machine.rdp_state().unwrap().tmem[..8],
+                [0xf8, 1, 0xf8, 1, 0xf8, 1, 0xf8, 1],
+                "TMEM has the pre-DMA texture"
+            );
+        }
+    }
+
     /// Boot a guest that submits `list` once, then idles.
     fn submit_once(list: Vec<u32>) -> CartridgeSession {
         let mut guest = Guest::default().video();
