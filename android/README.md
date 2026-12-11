@@ -98,10 +98,11 @@ wrapper, verify the distribution and committed wrapper JAR against Gradle's
 When Renovate reports an artifact regeneration failure, inspect its log. A
 registry rate limit can stop Gradle before it reaches any Android task. In a
 separate checkout of the proposed update, use the command above with the
-project SDK and NDK to regenerate the locks and reviewed checksums. An
-already populated Gradle cache can run the same update offline if all candidate
-inputs are present. Keep the artifact failure visible until the candidate
-locks and hashes have been reviewed and the strict validation passes.
+project SDK and NDK and the [metadata-writing flag below](#verifying-artifacts).
+An already populated Gradle cache can regenerate the candidate locks and
+checksums offline if all candidate inputs are present. Keep the artifact
+failure visible until the locks and hashes have been reviewed and strict
+validation passes.
 [Gradle dependency locking](https://docs.gradle.org/current/userguide/dependency_locking.html)
 
 ### Verifying artifacts
