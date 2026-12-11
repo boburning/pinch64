@@ -444,6 +444,14 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   alignment exceeds the caller's allocation guarantee. The upstream
   mirror path still uses that caller's RDRAM. Compatible allocations
   retain upstream import selection and its diagnostic environment option.
+- **Empty render-pass attachments.** The build stages Granite's
+  `vulkan/render_pass.cpp` alongside the renderer sources and applies the
+  [empty attachment patch](../crates/pinch64-rdp/native/empty-render-pass-attachments.patch).
+  It skips array copies at zero count, where Vulkan permits null color and
+  input attachment pointers. A native UBSan build reported the null input
+  pointer in the authored VI scanout fixture. Reassess the guards on a
+  Granite update. [Vulkan subpass contract](https://docs.vulkan.org/refpages/latest/refpages/source/VkSubpassDescription2.html) ·
+  [Finding](https://github.com/boburning/pinch64/issues/30#issuecomment-7607074509)
 - **Shader bank.** The export's bank (SHA-256
   `105b29237da8510e1ac41760111030733ca679575e295b65d4bbb799fe811493`) came from
   an unrecorded `slangmosh`: the export history alternates between two header

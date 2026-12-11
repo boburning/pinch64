@@ -10,7 +10,7 @@
 //! recorded inputs (see `docs/DEPENDENCIES.md`). Upstream includes the bank as
 //! `"shaders/slangmosh.hpp"` relative to each source file, so the export's
 //! `parallel-rdp/` sources are staged in `OUT_DIR` beside the regenerated bank.
-//! The local renderer patches apply only to the staged export.
+//! The local renderer and Granite patches apply only to the staged export.
 
 use std::{
     env, fs,
@@ -43,6 +43,7 @@ fn main() {
         "native/continuation.patch",
         "native/texture-load-tile-state.patch",
         "native/host-import.patch",
+        "native/empty-render-pass-attachments.patch",
     ];
     for patch in patches {
         println!("cargo:rerun-if-changed={patch}");
@@ -53,6 +54,9 @@ fn main() {
         &manifest.join("generated/slangmosh.hpp"),
         &PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets this")).join("parallel-rdp"),
     );
+    let granite_render_pass = upstream.join("vulkan/render_pass.cpp");
+    let staged_render_pass = staged.join("render_pass.cpp");
+    fs::copy(&granite_render_pass, &staged_render_pass).expect("stage Granite render pass");
     // The submodule can be checked out as CRLF on Windows independently of
     // Pinch64's attributes. Match the patches against staged LF sources.
     for file in [
@@ -60,6 +64,7 @@ fn main() {
         "rdp_device.cpp",
         "rdp_renderer.hpp",
         "rdp_renderer.cpp",
+        "render_pass.cpp",
         "video_interface.hpp",
     ] {
         let path = staged.join(file);
@@ -90,6 +95,7 @@ fn main() {
             .map(
                 |path| match path.strip_prefix(upstream.join("parallel-rdp")) {
                     Ok(relative) => staged.join(relative),
+                    Err(_) if path == granite_render_pass => staged_render_pass.clone(),
                     Err(_) => path,
                 },
             )
