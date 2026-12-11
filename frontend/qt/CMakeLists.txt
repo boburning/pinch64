@@ -3,24 +3,33 @@ project(Pinch64 LANGUAGES CXX)
 
 find_package(Qt6 6.12.1 REQUIRED COMPONENTS Quick QuickControls2 Widgets)
 find_program(CARGO cargo REQUIRED)
+find_program(RUSTC rustc REQUIRED)
 qt_standard_project_setup(REQUIRES 6.8)
 include(GNUInstallDirs)
 
 get_filename_component(workspace "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 set(rust_dir "${CMAKE_CURRENT_BINARY_DIR}/rust")
+execute_process(
+    COMMAND "${RUSTC}" --print host-tuple
+    WORKING_DIRECTORY "${workspace}"
+    OUTPUT_VARIABLE rust_target
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY
+)
 if(MSVC)
-    set(rust_library "${rust_dir}/release/pinch64_qt.lib")
+    set(rust_library "${rust_dir}/${rust_target}/release/pinch64_qt.lib")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(rust_library "${rust_dir}/release/libpinch64_qt.a")
+    set(rust_library "${rust_dir}/${rust_target}/release/libpinch64_qt.a")
 else()
     message(FATAL_ERROR "The Qt player build currently supports Linux and Windows/MSVC")
 endif()
 
-# Cargo decides what is stale, including Rust dependencies and native renderer
-# sources. BYPRODUCTS lets CMake relink when Cargo rewrites the archive.
+# Keep Cargo's intermediates and native archive in this CMake build tree.
+# BYPRODUCTS lets CMake relink when Cargo rewrites the archive.
 add_custom_target(pinch64-rust
-    COMMAND "${CMAKE_COMMAND}" -E env --unset=MAKEFLAGS --unset=MFLAGS "${CARGO}" rustc --locked --release -p pinch64-qt --features player
-            --target-dir "${rust_dir}" --lib --crate-type staticlib
+    COMMAND "${CMAKE_COMMAND}" -E env --unset=MAKEFLAGS --unset=MFLAGS "CARGO_BUILD_BUILD_DIR=${rust_dir}"
+            "${CARGO}" rustc --locked --release -p pinch64-qt --features player
+            --target "${rust_target}" --target-dir "${rust_dir}" --lib --crate-type staticlib
     WORKING_DIRECTORY "${workspace}"
     BYPRODUCTS "${rust_library}"
     VERBATIM USES_TERMINAL
@@ -59,7 +68,6 @@ option(PINCH64_QT_TESTS "Build the native player workflow test" OFF)
 if(PINCH64_QT_TESTS)
     enable_testing()
     find_package(Qt6 REQUIRED COMPONENTS Test)
-    find_program(RUSTC rustc REQUIRED)
     set(make_fixture "${CMAKE_CURRENT_BINARY_DIR}/make-player-fixture${CMAKE_EXECUTABLE_SUFFIX}")
     set(fixture "${CMAKE_CURRENT_BINARY_DIR}/fill-input.z64")
     set(alternate "${CMAKE_CURRENT_BINARY_DIR}/alternate.z64")

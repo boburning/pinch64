@@ -69,7 +69,8 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 
 The `cargoNdk` task builds `libpinch64_android.so` for `arm64-v8a` and
 `x86_64` with `cargo ndk -P 26 build --locked --release -p pinch64-android`,
-and the APK packages them.
+and the APK packages them. It places Cargo intermediates and final libraries
+in `app/build/cargo-ndk/target/`, under this checkout's Gradle build directory.
 
 ## Updating Gradle dependencies
 

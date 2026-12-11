@@ -8,6 +8,7 @@ val abis = listOf("arm64-v8a", "x86_64")
 val minSdkVersion = 26
 val repositoryRoot = rootDir.parentFile
 val nativeLibraries = layout.buildDirectory.dir("cargo-ndk/jniLibs")
+val cargoOutput = layout.buildDirectory.dir("cargo-ndk/target")
 
 android {
     namespace = "io.github.boburning.pinch64"
@@ -49,7 +50,13 @@ android {
 val cargoNdk = tasks.register<Exec>("cargoNdk") {
     workingDir = repositoryRoot
     val ndk = androidComponents.sdkComponents.ndkDirectory
-    doFirst { environment("ANDROID_NDK_HOME", ndk.get().asFile.path) }
+    doFirst {
+        environment("ANDROID_NDK_HOME", ndk.get().asFile.path)
+        // cargo-ndk uses Cargo metadata to locate the libraries it stages.
+        val output = cargoOutput.get().asFile.path
+        environment("CARGO_TARGET_DIR", output)
+        environment("CARGO_BUILD_BUILD_DIR", output)
+    }
     commandLine(
         listOf("cargo", "ndk") + abis.flatMap { listOf("-t", it) } +
             listOf(
