@@ -325,7 +325,7 @@ execution.
 | Vulkan loader and driver | Runtime packages (`libvulkan1`, `mesa-vulkan-drivers` in CI) | OS distribution or GPU vendor | Running the `pinch64-rdp` fixtures; not needed to build |
 | JDK | 17 or later (OpenJDK 21.0.13 used) | OS distribution | Gradle and AGP for `android/`; Java 17 bytecode |
 | Gradle | Wrapper 9.9.3: `android/gradle/wrapper/gradle-wrapper.properties` pins the distribution's SHA-256; the committed `gradle-wrapper.jar` matches the published `gradle-9.9.3-wrapper.jar.sha256` (`621008af…cdaf8`) | `services.gradle.org` | Building the Android app |
-| Android Gradle plugin, AndroidX, test libraries | AGP 9.5.3 (built-in Kotlin, KGP 2.2.10 by default); `activity-ktx` 1.13.0, `lifecycle-viewmodel-ktx` and `lifecycle-runtime-ktx` 2.11.1; JUnit 4.13.2 and `kotlinx-coroutines-test` 1.9.0 for JVM tests (the coroutines version the AndroidX libraries bring, so the tests run the runtime the APK ships; when the AndroidX libraries bring a newer coroutines version, raise coroutines-test to match). Exact versions in `android/**/build.gradle.kts`; no Gradle lockfile yet | Google Maven (`dl.google.com`), Maven Central (`repo.maven.apache.org`), Gradle Plugin Portal | Building and testing the Android app |
+| Android Gradle plugin, AndroidX, coroutines, test libraries | AGP 9.5.3 (built-in Kotlin, KGP 2.2.10 by default); `activity-ktx` 1.13.0, `lifecycle-viewmodel-ktx` and `lifecycle-runtime-ktx` 2.11.1; `kotlinx-coroutines-android` and `kotlinx-coroutines-test` share one version declaration; JUnit 4.13.2 for JVM tests. Gradle locks the build-plugin and app dependency resolutions. See [updating Gradle dependencies](../android/README.md#updating-gradle-dependencies). | Google Maven (`dl.google.com`), Maven Central (`repo.maven.apache.org`), Gradle Plugin Portal | Building and testing the Android app |
 | Android SDK | Command-line tools 24.0, `platforms;android-37.0`, AGP's default build-tools (36.0.0, which AGP downloaded); NDK r30 `30.0.16248370` (pinned as `ndkVersion`). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries |
 | cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
@@ -1313,9 +1313,12 @@ that own them. Keep these inputs in the inventory and review their applicable
 upstream advisories. For wrapper updates verify the distribution SHA-256 and
 regenerated scripts/JAR against the official Gradle release. If the hosted app
 cannot regenerate them, run the supported wrapper task in an owned checkout and
-verify the published wrapper JAR hash before executing the new wrapper. Android
-has no Gradle lockfile today. Inspect its resolved graph when Android inputs
-change, using Gradle's dependency reports and `dependencyInsight` where needed.
+verify the published wrapper JAR hash before executing the new wrapper. Review
+the Android build-plugin and app lockfiles with each relevant update. If Renovate
+cannot refresh both locks with the required Android inputs, regenerate them with
+the configured SDK and NDK. Inspect the resolved classpaths with Gradle's
+dependency reports and `dependencyInsight`, and exercise the locked builds and
+tests. See [updating Gradle dependencies](../android/README.md#updating-gradle-dependencies).
 
 ### Research, improve, and deliver
 

@@ -63,12 +63,19 @@ val cargoNdk = tasks.register<Exec>("cargoNdk") {
 }
 tasks.named("preBuild") { dependsOn(cargoNdk) }
 
+dependencyLocking {
+    lockAllConfigurations()
+    lockMode = LockMode.STRICT
+}
+
 dependencies {
     implementation("androidx.activity:activity-ktx:1.13.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
     testImplementation("junit:junit:4.13.2")
-    // The coroutines version the AndroidX libraries bring, so the JVM tests
-    // run the coroutines runtime the APK ships.
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    // The activity and view model use coroutines directly. Keep the JVM test
+    // tools on the same version as the runtime shipped with the APK.
+    val coroutinesVersion = "1.9.0"
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:$coroutinesVersion")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:$coroutinesVersion")
 }

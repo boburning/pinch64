@@ -71,6 +71,28 @@ The `cargoNdk` task builds `libpinch64_android.so` for `arm64-v8a` and
 `x86_64` with `cargo ndk -P 26 build --locked --release -p pinch64-android`,
 and the APK packages them.
 
+## Updating Gradle dependencies
+
+Gradle locks the resolved build-plugin classpath and the app's compile, runtime,
+and test configurations. Ordinary builds use the checked-in lockfiles. To update
+them with the installed SDK and NDK, run from `android/`:
+
+```sh
+./gradlew buildEnvironment :app:dependencies :app:assembleDebug :app:assembleRelease \
+    :app:testDebugUnitTest --write-locks
+```
+
+The build tasks resolve configurations AGP creates during task execution.
+Review the lockfile diff and run the builds and tests again with the updated
+locks. Use Gradle's `dependencyInsight` on `debugRuntimeClasspath`,
+`releaseRuntimeClasspath`, and `debugUnitTestRuntimeClasspath` to confirm that
+the APK and JVM tests use the same coroutines runtime. When updating the
+wrapper, verify the distribution and committed wrapper JAR against Gradle's
+[published release checksums](https://gradle.org/release-checksums/).
+
+[M1-04 / #24](https://github.com/boburning/pinch64/issues/24) tracks verification
+of Maven artifact provenance. The locks record resolved versions.
+
 ## Checks
 
 - **Rust (no Android SDK needed).**
