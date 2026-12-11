@@ -119,16 +119,20 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
     if (phase() != Home) {
         session.insert(QStringLiteral("active_memory_mib"), expansionActive() ? 8 : 4);
         session.insert(QStringLiteral("cartridge_save"), cartridgeSave());
+        session.insert(QStringLiteral("temporary_state"), QString::fromLatin1(
+            QMetaEnum::fromType<StateResult>().valueToKey(stateResult())));
     }
+    const bool stateFailure = stateResult() == LoadFailed || stateResult() == RecoverRenderer;
+    const auto failure = stateFailure ? QStringLiteral("load_state") : QString::fromLatin1(
+        issue < problems.size() ? problems[issue] : "unknown");
 
     return QString::fromUtf8(QJsonDocument(QJsonObject{
         {QStringLiteral("schema"), 1},
         {QStringLiteral("scope"), QStringLiteral("pinch64-qt-player")},
         {QStringLiteral("build"), build},
         {QStringLiteral("backend"), backend},
-        {QStringLiteral("outcome"), issue == NoProblem ? QStringLiteral("observed") : QStringLiteral("error")},
-        {QStringLiteral("failure_category"), QString::fromLatin1(
-            issue < problems.size() ? problems[issue] : "unknown")},
+        {QStringLiteral("outcome"), issue == NoProblem && !stateFailure ? QStringLiteral("observed") : QStringLiteral("error")},
+        {QStringLiteral("failure_category"), failure},
         {QStringLiteral("session"), session},
     }).toJson());
 }
@@ -170,6 +174,8 @@ bool PlayerModel::returnFailed() const
 
 QString PlayerModel::problem() const
 {
+    if (stateResult() == RecoverRenderer)
+        return tr("Graphics stopped during loading. Open Game progress to recover your current game.");
     switch (m_view.problem) {
     case NoProblem: return {};
     case ReadGame: return tr("Pinch64 couldn’t read this file. Check that it’s accessible, then choose it again.");
@@ -250,6 +256,16 @@ bool PlayerModel::swapGamepads(int first, int second, quint32 revision)
     return accepted;
 }
 
+void PlayerModel::captureState()
+{
+    request(m_player && pinch_player_capture_state(m_player.get()));
+}
+
+void PlayerModel::loadState()
+{
+    request(m_player && pinch_player_load_state(m_player.get()));
+}
+
 void PlayerModel::keys(std::uint32_t keys, bool active, bool windowFocused)
 {
     if (m_player)
@@ -316,7 +332,8 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.controllerPauseAvailable != old.controllerPauseAvailable
         || m_view.expansionRequested != old.expansionRequested
         || m_view.expansionActive != old.expansionActive
-        || m_view.cartridgeSave != old.cartridgeSave)
+        || m_view.cartridgeSave != old.cartridgeSave
+        || m_view.hasState != old.hasState || m_view.stateResult != old.stateResult)
         emit statusChanged();
     if (m_view.fields != old.fields || m_view.guestTicks != old.guestTicks)
         emit progressChanged();

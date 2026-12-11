@@ -31,6 +31,8 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool cartridgeSave READ cartridgeSave NOTIFY statusChanged)
     Q_PROPERTY(QStringList gamepadNames READ gamepadNames NOTIFY gamepadsChanged)
     Q_PROPERTY(quint32 gamepadRevision READ gamepadRevision NOTIFY gamepadsChanged)
+    Q_PROPERTY(bool hasState READ hasState NOTIFY statusChanged)
+    Q_PROPERTY(StateResult stateResult READ stateResult NOTIFY statusChanged)
     Q_PROPERTY(bool audioUnavailable READ audioUnavailable NOTIFY statusChanged)
     Q_PROPERTY(qulonglong fields READ fields NOTIFY progressChanged)
     Q_PROPERTY(qulonglong guestTicks READ guestTicks NOTIFY progressChanged)
@@ -41,12 +43,15 @@ class PlayerModel final : public QObject {
 public:
     enum Phase { Home, Playing, Paused, Interrupted };
     Q_ENUM(Phase)
-    enum Pending { None, Opening, Pausing, Resuming, Returning };
+    enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState };
     Q_ENUM(Pending)
     enum MenuCommand { NoMenuCommand, TogglePause, PreviousControl, NextControl, ActivateControl };
     Q_ENUM(MenuCommand)
     enum ReportSave { ReportSaved, ReportNeedsJson, ReportAlreadyExists, ReportWriteError };
     Q_ENUM(ReportSave)
+    enum StateResult { Idle, Captured, Loaded, CaptureUnavailable, SavePending, ProtectProgress, LoadFailed,
+                       RecoverRenderer, Recovered };
+    Q_ENUM(StateResult)
 
     PlayerModel(QString profile, QString brand);
     ~PlayerModel() override;
@@ -63,6 +68,8 @@ public:
     bool cartridgeSave() const { return m_view.cartridgeSave; }
     QStringList gamepadNames() const;
     quint32 gamepadRevision() const { return m_view.gamepadRevision; }
+    bool hasState() const { return m_view.hasState; }
+    StateResult stateResult() const { return static_cast<StateResult>(m_view.stateResult); }
     void setExpansionRequested(bool requested);
     bool audioUnavailable() const { return m_view.audioUnavailable; }
     qulonglong fields() const { return m_view.fields; }
@@ -76,6 +83,8 @@ public:
     Q_INVOKABLE void pause();
     Q_INVOKABLE void resume();
     Q_INVOKABLE void endSession();
+    Q_INVOKABLE void captureState();
+    Q_INVOKABLE void loadState();
     Q_INVOKABLE QString diagnosticReport(QQuickWindow *window) const;
     Q_INVOKABLE ReportSave saveDiagnostic(const QUrl &file, const QString &report) const;
     Q_INVOKABLE bool swapGamepads(int first, int second, quint32 revision);

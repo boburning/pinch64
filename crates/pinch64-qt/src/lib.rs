@@ -128,6 +128,16 @@ extern "C" fn pinch_player_return(player: &mut Player) -> bool {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn pinch_player_capture_state(player: &mut Player) -> bool {
+    player.request(Action::CaptureState)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_load_state(player: &mut Player) -> bool {
+    player.request(Action::LoadState)
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn pinch_player_keys(
     player: &mut Player,
     keys: u32,

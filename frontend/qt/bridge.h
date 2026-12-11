@@ -30,6 +30,8 @@ struct PinchView {
     bool expansionActive;
     bool cartridgeSave;
     std::uint32_t gamepadRevision;
+    bool hasState;
+    std::uint32_t stateResult;
     std::uint64_t fields;
     std::uint64_t guestTicks;
     std::uint32_t width;
@@ -45,6 +47,8 @@ bool pinch_player_swap_gamepads(PinchPlayer *, std::size_t first, std::size_t se
 bool pinch_player_pause(PinchPlayer *);
 bool pinch_player_resume(PinchPlayer *);
 bool pinch_player_return(PinchPlayer *);
+bool pinch_player_capture_state(PinchPlayer *);
+bool pinch_player_load_state(PinchPlayer *);
 void pinch_player_keys(PinchPlayer *, std::uint32_t keys, bool active, bool windowFocused);
 void pinch_player_poll(PinchPlayer *, bool serviceIo, void *context, void (*receive)(void *, const PinchView *));
 }

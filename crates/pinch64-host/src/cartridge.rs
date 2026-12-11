@@ -137,6 +137,11 @@ pub struct CartridgeSnapshot {
 }
 
 impl CartridgeSnapshot {
+    /// Ordinary cartridge save bytes included in the checkpoint.
+    pub fn save(&self) -> Option<&[u8]> {
+        self.machine.cartridge_save_bytes()
+    }
+
     fn rendered(&self) -> bool {
         #[cfg(feature = "rdp")]
         {
@@ -674,11 +679,7 @@ impl CartridgeSession {
     /// Committed bytes of the cartridge's save board, for the adapter to store.
     /// `None` when the image declares no supported save.
     pub fn save(&self) -> Option<&[u8]> {
-        let machine = &self.machine;
-        machine
-            .cartridge_eeprom_bytes()
-            .or_else(|| machine.cartridge_sram_bytes())
-            .or_else(|| machine.cartridge_flashram().map(|bytes| bytes.as_slice()))
+        self.machine.cartridge_save_bytes()
     }
 
     /// Committed bytes of the Controller Pak in port 1, for the adapter to

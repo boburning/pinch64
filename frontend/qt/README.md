@@ -138,6 +138,12 @@ If a device connects or disconnects during selection, choose again. Keyboard
 input stays on controller port 1. Swaps apply to the current connections,
 while automatic reconnect and persistent remapping remain separate work.
 
+Open **Game progress…** in Pause to save or load one temporary state for the
+current session. It is stored in memory and clears when the session ends.
+The load stays paused and refuses to replace changed or uncommitted cartridge
+progress. If graphics stop during a load, use **Recover current game** when
+offered to rebuild the live session before attempting another load.
+
 When opening, running or saving a game fails, **Diagnostics…** previews a
 report before you choose a new `.json` file. The JSON includes the executable
 hash, Qt and renderer information, and the current session or failure

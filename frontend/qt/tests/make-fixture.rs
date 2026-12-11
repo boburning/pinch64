@@ -2,6 +2,7 @@
 
 //! A libdragon IPL3 image whose base RDP fill follows the Joybus A button.
 //! Expanded memory initially draws blue from a framebuffer above 4 MiB.
+//! Each new B press advances the same persistent SRAM counter as boot.
 
 #[path = "../../../crates/pinch64-desktop/tests/support/mod.rs"]
 mod support;
@@ -57,10 +58,23 @@ fn main() {
         code.extend(store(offset, value));
     }
     code.push(0x0000_8025); // or s0, zero, zero. The initial fill was already submitted.
+    code.push(0x0000_8825); // or s1, zero, zero. No previous B press.
     let read = code.len();
     code.extend(pif_exchange(POLL, REPLY));
     code.push(0x3c0c_a000); // lui t4, uncached RDRAM
     code.push(0x918d_0000 | (REPLY + 3)); // lbu t5, PIF controller reply
+    code.push(0x31ae_0040); // andi t6, t5, B button bit
+    let same_b = code.len();
+    code.extend([0x11d1_0000, 0]); // beq t6, s1, test_a
+    code.push(0x01c0_8825); // or s1, t6, zero
+    let released_b = code.len();
+    code.extend([0x11c0_0000, 0]); // beqz t6, test_a
+    code.extend(count_sram(0xc10));
+    let test_a = code.len();
+    branch(&mut code, same_b, test_a);
+    branch(&mut code, released_b, test_a);
+    code.push(0x3c0c_a000); // restore t4 after the PI wait loop
+    code.push(0x918d_0000 | (REPLY + 3)); // reload after SRAM DMA
     code.push(0x31ad_0080); // andi t5, t5, A button bit
     let same = code.len();
     code.extend([0x11b0_0000, 0]); // beq t5, s0, read
