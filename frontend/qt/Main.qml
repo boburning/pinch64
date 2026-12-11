@@ -148,7 +148,13 @@ ApplicationWindow {
             Qt.callLater(window.completeClose)
         }
         function onControllerCommand(command) {
-            if (!gameView.windowFocused || window.busy)
+            if (!gameView.windowFocused)
+                return
+            if (player.pending === PlayerModel.Choosing && archiveDialog.opened) {
+                archiveDialog.controllerCommand(command)
+                return
+            }
+            if (window.busy)
                 return
             const menu = controllerDialog.visible ? controllerDialog : progressDialog.visible ? progressDialog : null
             if (menu) {
@@ -212,6 +218,31 @@ ApplicationWindow {
                 player.cancelOpen()
             window.requestFocusRestore()
         }
+        background: Rectangle {
+            color: Theme.surface
+            border.color: Theme.controlLine
+            radius: 2 * Theme.corner
+        }
+
+        function controllerCommand(command) {
+            if (command === PlayerModel.TogglePause) {
+                reject()
+            } else if (command === PlayerModel.ActivateControl) {
+                if (archiveList.currentIndex >= 0)
+                    player.selectGame(archiveList.currentIndex)
+            } else if (archiveList.count) {
+                if (command === PlayerModel.NextControl) {
+                    archiveList.incrementCurrentIndex()
+                } else if (command === PlayerModel.PreviousControl) {
+                    if (archiveList.currentIndex < 0)
+                        archiveList.currentIndex = archiveList.count - 1
+                    else
+                        archiveList.decrementCurrentIndex()
+                }
+                if (archiveList.currentIndex >= 0)
+                    archiveList.positionViewAtIndex(archiveList.currentIndex, ListView.Contain)
+            }
+        }
 
         contentItem: ListView {
             id: archiveList
@@ -230,35 +261,57 @@ ApplicationWindow {
                 required property int index
                 required property string modelData
                 width: archiveList.width
-                height: 42
+                implicitHeight: Math.max(42, implicitContentHeight + topPadding + bottomPadding)
                 text: qsTr("%1. %2").arg(index + 1).arg(modelData)
                 highlighted: ListView.isCurrentItem
                 Accessible.name: text
+                Accessible.selectable: true
+                Accessible.selected: highlighted
                 onClicked: archiveList.currentIndex = index
                 onDoubleClicked: player.selectGame(index)
                 contentItem: Label {
                     text: archiveRow.text
+                    color: Theme.text
+                    font.weight: archiveRow.highlighted ? Font.DemiBold : Font.Normal
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                     verticalAlignment: Text.AlignVCenter
                 }
+                background: Rectangle {
+                    radius: Theme.corner
+                    color: archiveRow.highlighted ? Theme.selection : archiveRow.hovered ? Theme.hover : "transparent"
+                    border.color: archiveRow.highlighted ? Theme.controlLine : "transparent"
+                }
             }
         }
 
-        footer: DialogButtonBox {
-            alignment: Qt.AlignRight
-            PlayerButton {
-                text: qsTr("Cancel")
-                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
-                onClicked: archiveDialog.reject()
+        footer: ColumnLayout {
+            spacing: 0
+            Label {
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.space
+                Layout.rightMargin: Theme.space
+                visible: player.controllerPauseAvailable
+                text: qsTr("D-pad to choose · Bottom face button to open · Back to cancel")
+                color: Theme.secondary
+                wrapMode: Text.WordWrap
             }
-            PlayerButton {
-                objectName: "openArchiveGame"
-                text: qsTr("Open game")
-                primary: true
-                enabled: archiveList.currentIndex >= 0
-                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
-                onClicked: player.selectGame(archiveList.currentIndex)
+            DialogButtonBox {
+                Layout.fillWidth: true
+                alignment: Qt.AlignRight
+                PlayerButton {
+                    text: qsTr("Cancel")
+                    DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                    onClicked: archiveDialog.reject()
+                }
+                PlayerButton {
+                    objectName: "openArchiveGame"
+                    text: qsTr("Open game")
+                    primary: true
+                    enabled: archiveList.currentIndex >= 0
+                    DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                    onClicked: player.selectGame(archiveList.currentIndex)
+                }
             }
         }
     }
