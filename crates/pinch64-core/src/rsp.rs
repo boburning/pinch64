@@ -9,6 +9,8 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 
+mod local_vector_runs;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RspExit {
     Halted,
@@ -326,12 +328,34 @@ impl Rsp {
         now: GuestTime,
         limit: u64,
     ) -> (u64, Option<ExecutionExit>) {
+        self.run_local_clocks_mode::<true>(now, limit)
+    }
+
+    // Tests also instantiate the ordinary single-issue path.
+    fn run_local_clocks_mode<const BATCH_VECTORS: bool>(
+        &mut self,
+        now: GuestTime,
+        limit: u64,
+    ) -> (u64, Option<ExecutionExit>) {
         debug_assert!(self.local_clock_ready());
         let first_phase = (now.ticks() % 3 + 1) % 3;
         let mut next = if first_phase == 1 { 2 } else { 1 };
         let mut step = if first_phase == 0 { 2 } else { 1 };
         while next <= limit {
-            let word = self.memory.instruction(self.pc);
+            let mut word = self.memory.instruction(self.pc);
+            if BATCH_VECTORS
+                && local_vector_runs::vector_compute(word)
+                && limit - next >= 3
+                && self.resume_pc.is_none()
+                && !self.taken_slot
+                && self.pipeline.empty_issues_ready()
+            {
+                let Some(fallback) = self.try_local_vector_run(word, &mut next, &mut step, limit)
+                else {
+                    break;
+                };
+                word = fallback;
+            }
             // COP0 accesses SP status/DMA and the time-sensitive DPC port.
             // BREAK can halt and request an external interrupt.
             if word >> 26 == 0x10 || word >> 26 == 0 && word & 63 == 0x0d {
