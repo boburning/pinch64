@@ -53,6 +53,26 @@ impl SpLocalMemory {
         u32::from_be_bytes(bytes)
     }
 
+    /// A fixed-width byte range contained wholly in the canonical DMEM bank.
+    pub(crate) fn contiguous_dmem<const WIDTH: usize>(&self, address: u32) -> Option<&[u8; WIDTH]> {
+        let start = address as usize & (BANK_BYTES - 1);
+        self.0[..BANK_BYTES]
+            .get(start..start + WIDTH)?
+            .try_into()
+            .ok()
+    }
+
+    pub(crate) fn contiguous_dmem_mut<const WIDTH: usize>(
+        &mut self,
+        address: u32,
+    ) -> Option<&mut [u8; WIDTH]> {
+        let start = address as usize & (BANK_BYTES - 1);
+        self.0[..BANK_BYTES]
+            .get_mut(start..start + WIDTH)?
+            .try_into()
+            .ok()
+    }
+
     // The RSP scalar data port supports misalignment and wraps each byte
     // within DMEM. CPU accesses use the separately decoded aperture above.
     pub(crate) fn read_dmem<const WIDTH: usize>(&self, address: u32) -> [u8; WIDTH] {

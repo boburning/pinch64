@@ -2180,6 +2180,99 @@ fn sized_vector_transfers_wrap_dmem_and_keep_the_load_store_asymmetry() {
 }
 
 #[test]
+fn sized_vector_transfers_preserve_bytes_at_contiguous_and_wrapped_boundaries() {
+    // The sized load ends at $fff, writes from vector byte 3, and preserves
+    // the other vector bytes. The same sized store begins at odd DMEM $61.
+    // A second store at $fff wraps within DMEM and leaves IMEM word zero alone.
+    for (subtype, last_span, vector_words, odd_store, wrapped_store) in [
+        (
+            1,
+            0xffe,
+            [0xa0a1_a277u32, 0x88a5_a6a7, 0xa8a9_aaab, 0xacad_aeaf],
+            [0xd077_88d3, 0xd4d5_d6d7, 0xd8d9_dadb],
+            [0x5566_7777, 0x8861_6263, 0x6465_6667],
+        ),
+        (
+            2,
+            0xffc,
+            [0xa0a1_a255, 0x6677_88a7, 0xa8a9_aaab, 0xacad_aeaf],
+            [0xd055_6677, 0x88d5_d6d7, 0xd8d9_dadb],
+            [0x5566_7755, 0x6677_8863, 0x6465_6667],
+        ),
+        (
+            3,
+            0xff8,
+            [0xa0a1_a211, 0x2233_4455, 0x6677_88ab, 0xacad_aeaf],
+            [0xd011_2233, 0x4455_6677, 0x88d9_dadb],
+            [0x5566_7711, 0x2233_4455, 0x6677_8867],
+        ),
+    ] {
+        let mut words = Vec::new();
+        for (address, value) in [
+            (0x000, 0x6061_6263u32),
+            (0x004, 0x6465_6667),
+            (0x020, 0xa0a1_a2a3),
+            (0x024, 0xa4a5_a6a7),
+            (0x028, 0xa8a9_aaab),
+            (0x02c, 0xacad_aeaf),
+            (0x060, 0xd0d1_d2d3),
+            (0x064, 0xd4d5_d6d7),
+            (0x068, 0xd8d9_dadb),
+            (0xff8, 0x1122_3344),
+            (0xffc, 0x5566_7788),
+        ] {
+            words.extend([
+                0x3c01_0000 | (value >> 16),
+                0x3421_0000 | (value & 0xffff),
+                0xac01_0000 | address,
+            ]);
+        }
+        let sized = (subtype << 11) | (3 << 7);
+        words.extend([
+            0xc801_2002, // lqv v1, $20(zero), the untouched-byte template
+            0x3408_0000 | last_span,
+            0xc901_0000 | sized, // sized load into v1[3]
+            0xe801_2004,         // sqv v1, $40(zero), the observed full vector
+            0x3408_0061,
+            0xe901_0000 | sized, // sized store from v1[3] to odd DMEM
+            0x3408_0fff,
+            0xe901_0000 | sized, // sized store from v1[3] across the DMEM boundary
+            0x0000_000d,
+        ]);
+        let offsets = [
+            0x40, 0x44, 0x48, 0x4c, 0x60, 0x64, 0x68, 0xffc, 0, 4, 0x1000,
+        ];
+        let readback: [u32; 11] =
+            std::array::from_fn(|index| 0x8de0_0000 | ((4 + index as u32) << 16) | offsets[index]);
+        let mut machine = load_with_readback(&words, &readback);
+        run_upload(&mut machine, words.len());
+        assert_eq!(
+            machine.run_rsp(words.len() as u64),
+            Some(RspRunReport {
+                exit: RspExit::Break,
+                retired: words.len() as u64,
+            })
+        );
+        run_cpu(&mut machine, ENTRY + 0x50 + 4 * readback.len() as u64);
+        let cpu = machine.observe_cpu();
+        for (index, expected) in vector_words
+            .into_iter()
+            .chain(odd_store)
+            .chain(wrapped_store)
+            .chain([0x3c01_6061]) // the independently uploaded first IMEM word
+            .enumerate()
+        {
+            assert_eq!(
+                cpu.register(4 + index as u8),
+                Some(expected as i32 as i64 as u64),
+                "subtype {subtype}, SP-memory offset {:#05x}",
+                offsets[index],
+            );
+        }
+    }
+}
+
+#[test]
 fn vco_transfers_sign_extend_and_respect_control_register_aliases() {
     let words = [
         0x3401_80ff, // ori r1, zero, $80ff

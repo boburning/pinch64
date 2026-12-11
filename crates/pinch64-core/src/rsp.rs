@@ -582,11 +582,32 @@ impl Rsp {
                 let address = left.wrapping_add_signed(offset * width as i32);
                 let element = ((word >> 7) & 15) as usize;
                 match (opcode, subtype) {
-                    (0x32, 0..=3) => {
+                    (0x32, 1) => self
+                        .vector
+                        .load_sized::<2>(&self.memory, rt, element, address),
+                    (0x32, 2) => self
+                        .vector
+                        .load_sized::<4>(&self.memory, rt, element, address),
+                    (0x32, 3) => self
+                        .vector
+                        .load_sized::<8>(&self.memory, rt, element, address),
+                    (0x3a, 1) => {
+                        self.vector
+                            .store_sized::<2>(&mut self.memory, rt, element, address)
+                    }
+                    (0x3a, 2) => {
+                        self.vector
+                            .store_sized::<4>(&mut self.memory, rt, element, address)
+                    }
+                    (0x3a, 3) => {
+                        self.vector
+                            .store_sized::<8>(&mut self.memory, rt, element, address)
+                    }
+                    (0x32, 0) => {
                         self.vector
                             .load_bytes(&self.memory, rt, element, address, width);
                     }
-                    (0x3a, 0..=3) => {
+                    (0x3a, 0) => {
                         self.vector
                             .store_bytes(&mut self.memory, rt, element, address, width);
                     }
