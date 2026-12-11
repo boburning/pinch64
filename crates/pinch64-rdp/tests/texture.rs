@@ -335,3 +335,94 @@ fn a_16_bit_load_block_without_dxt_copies_rdram_to_tmem_unchanged() {
     );
     assert_eq!(rdp.tmem().unwrap(), pattern);
 }
+
+#[test]
+fn guarded_block_host_copy_matches_vulkan_and_preserves_other_tmem() {
+    use pinch64_rdp::{RDRAM_BASE_BYTES, Rdp};
+
+    const BLOCK: u32 = TEX + 0x1000;
+    const OUTSIDE: u8 = 0xa5;
+    const SOURCE: [u8; 16] = [
+        0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+        0x88,
+    ];
+    const SWAPPED: [u8; 16] = [
+        0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x55, 0x66, 0x77, 0x88, 0x11, 0x22, 0x33,
+        0x44,
+    ];
+    const SHIFTED_SWAPPED: [u8; 16] = [
+        0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x11, 0x22, 0x77, 0x88, 0x91, 0x92, 0x33, 0x44, 0x55,
+        0x66,
+    ];
+
+    for enabled in [false, true] {
+        let mut rdp = Rdp::new_for_host_block_probe(RDRAM_BASE_BYTES, enabled).unwrap();
+        let (capable, copied) = rdp.host_block_probe_stats().unwrap();
+        if enabled && std::env::var_os("PINCH64_RDP_HOST_BLOCK_TEST_REQUIRE_CAPABLE").is_some() {
+            assert!(capable, "this device is expected to exercise the host copy");
+        }
+        assert!(!capable || (enabled && rdp.device().rdram_imported));
+        assert_eq!(copied, 0);
+
+        let mut expected = vec![OUTSIDE; TMEM_BYTES];
+        {
+            let mut rdram = rdp.rdram().unwrap();
+            rdram.write(TEX as usize, &expected).unwrap();
+            rdram.write(BLOCK as usize, &SOURCE).unwrap();
+            rdram
+                .write(BLOCK as usize + SOURCE.len(), &[0x91, 0x92])
+                .unwrap();
+        }
+        // A full zero-DXT load supplies nonzero untouched bytes and retires
+        // the first real GPU fence. It normalizes to Tile and stays on Vulkan.
+        submit(
+            &mut rdp,
+            &[
+                set_texture_image(FORMAT_RGBA, SIZE_16, 1, TEX),
+                set_tile(FORMAT_RGBA, SIZE_16, 0, 0, 0),
+                [0x3300_0000, 0x007f_f000],
+                sync_load(),
+            ],
+        );
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_block_probe_stats().unwrap().1, 0);
+
+        let load_eight = |rdp: &mut Rdp, source, tmem_word| {
+            submit(
+                rdp,
+                &[
+                    set_texture_image(FORMAT_RGBA, SIZE_16, 4, source),
+                    set_tile(FORMAT_RGBA, SIZE_16, 0, tmem_word, 0),
+                    [0x3300_0000, 0x0000_7800],
+                    sync_load(),
+                ],
+            );
+            rdp.flush_commands().unwrap();
+        };
+        // DXT 2048 swaps the second 64-bit word's two 32-bit halves.
+        load_eight(&mut rdp, BLOCK, 4);
+        expected[32..48].copy_from_slice(&SWAPPED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        let copied = u64::from(capable);
+        assert_eq!(rdp.host_block_probe_stats().unwrap().1, copied);
+
+        // The same normalized Block at a halfword offset must use Vulkan.
+        load_eight(&mut rdp, BLOCK + 2, 8);
+        expected[64..80].copy_from_slice(&SHIFTED_SWAPPED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_block_probe_stats().unwrap().1, copied);
+
+        // Scanout ends the retirement proof even when the next load qualifies.
+        rdp.scanout().unwrap();
+        load_eight(&mut rdp, BLOCK, 12);
+        expected[96..112].copy_from_slice(&SWAPPED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_block_probe_stats().unwrap().1, copied);
+
+        // Retiring that ordinary load reopens the path for a fresh Block.
+        load_eight(&mut rdp, BLOCK, 16);
+        expected[128..144].copy_from_slice(&SWAPPED);
+        assert_eq!(rdp.tmem().unwrap(), expected);
+        assert_eq!(rdp.host_block_probe_stats().unwrap().1, 2 * copied);
+    }
+}

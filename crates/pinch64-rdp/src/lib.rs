@@ -267,6 +267,25 @@ impl Rdp {
     }
 
     fn with_rdram_alignment(rdram_bytes: usize, alignment: usize) -> Result<Self, RdpError> {
+        let mode = match std::env::var("PINCH64_RDP_HOST_BLOCK").as_deref() {
+            Ok("1") => 1,
+            Ok("2") => 2,
+            _ => 0,
+        };
+        Self::with_host_block_mode(rdram_bytes, alignment, mode)
+    }
+
+    /// Select the Vulkan or counted host Block path for a directed regression.
+    #[doc(hidden)]
+    pub fn new_for_host_block_probe(rdram_bytes: usize, enabled: bool) -> Result<Self, RdpError> {
+        Self::with_host_block_mode(rdram_bytes, RDRAM_ALIGNMENT, if enabled { 2 } else { 0 })
+    }
+
+    fn with_host_block_mode(
+        rdram_bytes: usize,
+        alignment: usize,
+        host_block_mode: u32,
+    ) -> Result<Self, RdpError> {
         if rdram_bytes != RDRAM_BASE_BYTES && rdram_bytes != RDRAM_EXPANDED_BYTES {
             return Err(RdpError::InvalidArgument);
         }
@@ -281,6 +300,7 @@ impl Rdp {
                 rdram_bytes,
                 rdram.layout.align(),
                 rdram_bytes / HIDDEN_DIVISOR,
+                host_block_mode,
                 &mut raw,
                 &mut info,
             )
@@ -412,6 +432,17 @@ impl Rdp {
         })?;
         // Upstream keeps TMEM, like RDRAM, as little-endian 32-bit words.
         Ok((0..TMEM_BYTES).map(|b| words[host_index(b)]).collect())
+    }
+
+    /// Return whether the probe can run and how many copies it retired.
+    #[doc(hidden)]
+    pub fn host_block_probe_stats(&self) -> Result<(bool, u64), RdpError> {
+        let (mut capable, mut copied) = (0, 0);
+        // SAFETY: raw and both output pointers remain live throughout the call.
+        check(unsafe {
+            ffi::p64_rdp_host_block_stats(self.raw.as_ptr(), &mut capable, &mut copied)
+        })?;
+        Ok((capable != 0, copied))
     }
 
     /// Enqueues a render-pass flush before the next commands without waiting.

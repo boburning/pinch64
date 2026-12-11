@@ -43,11 +43,13 @@ fn main() {
     let volk = manifest.join("native/volk");
     println!("cargo:rerun-if-changed={}", volk.display());
     let renderer_patches = [
+        "native/host-texture-block.patch",
         "native/continuation.patch",
         "native/texture-load-tile-state.patch",
         "native/host-import.patch",
     ];
     let granite_patches = [
+        "native/host-texture-allocation.patch",
         "native/empty-render-pass-attachments.patch",
         "native/instance-table.patch",
     ];

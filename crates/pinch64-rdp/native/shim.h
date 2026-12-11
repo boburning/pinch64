@@ -48,7 +48,7 @@ struct p64_rdp_device_info
 // `rdram_size` must be a power of two; the allocation must cover it rounded up
 // to `rdram_alignment`, and `rdram` must be aligned to it.
 int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
-                   p64_rdp **out, struct p64_rdp_device_info *info);
+                   unsigned host_block_mode, p64_rdp **out, struct p64_rdp_device_info *info);
 void p64_rdp_destroy(p64_rdp *rdp);
 
 // Enqueues one complete RDP command: an even count of 2 to 44 words (two per 64-bit
@@ -74,6 +74,9 @@ int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uint8_t *in, s
 
 // Copies the 4 KiB TMEM in upstream's representation after a full wait.
 int p64_rdp_read_tmem(p64_rdp *rdp, uint8_t *out, size_t size);
+
+// Scratch diagnostics from completed work. Does not drain queued commands.
+int p64_rdp_host_block_stats(const p64_rdp *rdp, unsigned *capable, uint64_t *copied);
 
 // Scalar continuation for the current scanout options. No Vulkan resources.
 struct p64_rdp_continuation
