@@ -3058,9 +3058,13 @@ Use smaller exits or qualified helpers where a larger region cannot preserve it.
 The reference CPU can retire a cached kernel `beq $zero, $zero, .` with a
 `nop` delay slot from the current instruction-cache contents. During active
 RSP execution or SP DMA, this path preserves the CPU's branch and delay-slot
-phases and advances Count, Random, devices, DMA and RSP in their ordinary
-order on every retirement. The run loop handles request stops, timer and
-device deadlines, RSP faults, deliverable interrupts and RDP publication.
+phases. Before the next timer, device or request boundary, a running RSP with
+no SP DMA, single-step or owed tick can advance local instructions on each
+due 2:3 clock. The CPU commits the resulting Count, Random, time and branch
+phase together. COP0 and BREAK use the ordinary tick path with the real SP
+and DPC interfaces. An unsupported local word publishes the completed CPU
+prefix and leaves the RSP tick owed for ordinary retry. The run loop handles
+request stops, deliverable interrupts and RDP publication.
 
 ### Implemented CPU IR
 

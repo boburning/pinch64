@@ -35,6 +35,23 @@ pub(crate) trait DpcPort {
     fn output_pending(&self) -> bool;
 }
 
+/// A local issue prefix checks the live opcode before using this port.
+struct NoLocalDpc;
+
+impl DpcPort for NoLocalDpc {
+    fn read(&mut self, _: u32) -> Option<u32> {
+        unreachable!("local RSP slice excludes COP0 reads")
+    }
+
+    fn write(&mut self, _: u32, _: u32, _: &SpLocalMemory) -> bool {
+        unreachable!("local RSP slice excludes COP0 writes")
+    }
+
+    fn output_pending(&self) -> bool {
+        unreachable!("local RSP slice cannot submit output")
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RspRunReport {
     pub exit: RspExit,
@@ -265,11 +282,16 @@ impl Rsp {
     }
 
     pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
+        self.cpu_clock_instruction(self.memory.instruction(self.pc), dpc)
+    }
+
+    fn cpu_clock_instruction(
+        &mut self,
+        word: u32,
+        dpc: &mut dyn DpcPort,
+    ) -> Result<(), ExecutionExit> {
         // An interlock or a taken branch's idle cycle uses this tick.
-        if self
-            .pipeline
-            .wait(Operands::decode(self.memory.instruction(self.pc)))
-        {
+        if self.pipeline.wait(Operands::decode(word)) {
             self.clock = ExecutionClock::CpuRetirement {
                 tick_pending: false,
             };
@@ -284,6 +306,44 @@ impl Rsp {
             .map_err(|UnsupportedInstruction { pc, word }| {
                 ExecutionExit::RspUnsupportedInstruction { pc, word }
             })
+    }
+
+    pub(crate) fn local_clock_ready(&self) -> bool {
+        matches!(
+            self.clock,
+            ExecutionClock::CpuRetirement {
+                tick_pending: false
+            }
+        ) && !self.halted
+            && !self.single_step
+            && !self.dma_active()
+    }
+
+    /// Advance the local prefix of an idle CPU window. The caller already
+    /// bounded time and established that the CPU and devices cannot observe it.
+    pub(crate) fn run_local_clocks(
+        &mut self,
+        now: GuestTime,
+        limit: u64,
+    ) -> (u64, Option<ExecutionExit>) {
+        debug_assert!(self.local_clock_ready());
+        let first_phase = (now.ticks() % 3 + 1) % 3;
+        let mut next = if first_phase == 1 { 2 } else { 1 };
+        let mut step = if first_phase == 0 { 2 } else { 1 };
+        while next <= limit {
+            let word = self.memory.instruction(self.pc);
+            // COP0 accesses SP status/DMA and the time-sensitive DPC port.
+            // BREAK can halt and request an external interrupt.
+            if word >> 26 == 0x10 || word >> 26 == 0 && word & 63 == 0x0d {
+                return (next - 1, None);
+            }
+            if let Err(exit) = self.cpu_clock_instruction(word, &mut NoLocalDpc) {
+                return (next, Some(exit));
+            }
+            next += step;
+            step = 3 - step;
+        }
+        (limit, None)
     }
 
     pub(crate) fn manually_clocked(&self) -> bool {

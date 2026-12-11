@@ -606,7 +606,6 @@ impl Machine {
 
     /// Retire the two idle CPU instructions without fetching or decoding them.
     /// The caller has handled owed ticks, CPU stalls and pending interrupts.
-    /// Each retirement still advances the timer, devices and RSP in order.
     #[inline(never)]
     fn retire_active_rsp_idle(
         &mut self,
@@ -651,31 +650,81 @@ impl Machine {
         };
         self.idle_hint = true;
         self.stall_accrued = 0;
-        for tick in 1..=ticks {
-            let retire_branch = tick % 2 == 1;
-            self.cpu.pc = if retire_branch { slot } else { branch };
-            self.cpu.delay_slot = retire_branch.then_some(delay_slot);
-            let time = crate::GuestTime::from_ticks(now.ticks() + tick);
+        let project_local = self
+            .rsp
+            .as_ref()
+            .is_some_and(crate::rsp::Rsp::local_clock_ready);
+        let mut elapsed = 0;
+        while elapsed < ticks {
+            let remaining = ticks - elapsed;
+            if project_local && remaining >= 3 {
+                let (projected, exit) =
+                    self.project_idle_rsp_clocks(remaining, elapsed, delay_slot);
+                elapsed += projected;
+                if exit.is_some() || elapsed == ticks {
+                    return (elapsed, exit);
+                }
+            }
+
+            elapsed += 1;
+            self.set_idle_branch_phase(delay_slot, elapsed);
+            let time = crate::GuestTime::from_ticks(now.ticks() + elapsed);
             self.cpu.time = time;
             self.advance_tick(time, true);
             // RSP issue is the only source of a new IRQ inside this window.
             // Return before another CPU instruction when it asserts one or
             // submits RDP work requiring host publication.
             match self.advance_rsp_clock() {
-                Err(exit) => return (tick, Some(exit)),
+                Err(exit) => return (elapsed, Some(exit)),
                 Ok(true)
                     if self.rdp_output_pending()
                         || rcp_interrupt_observable && self.rcp_interrupt_requested() =>
                 {
-                    return (tick, None);
+                    return (elapsed, None);
                 }
                 Ok(_) => {}
             }
             if !self.rsp_or_dma_active() {
-                return (tick, None);
+                return (elapsed, None);
             }
         }
-        (ticks, None)
+        (elapsed, None)
+    }
+
+    /// Commit a local RSP prefix inside an already-admitted idle window.
+    /// The caller bounded the window before every device, timer and request
+    /// deadline; until the first external RSP operation, nobody can observe
+    /// the individual idle CPU retirements.
+    fn project_idle_rsp_clocks(
+        &mut self,
+        limit: u64,
+        elapsed: u64,
+        delay_slot: DelaySlot,
+    ) -> (u64, Option<ExecutionExit>) {
+        let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.local_clock_ready()) else {
+            return (0, None);
+        };
+        let now = self.cpu.time;
+        let (projected, exit) = rsp.run_local_clocks(now, limit);
+        if projected != 0 {
+            self.cop0
+                .as_mut()
+                .expect("cached idle requires COP0")
+                .advance_without_timer(now, projected);
+            self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + projected);
+            self.set_idle_branch_phase(delay_slot, elapsed + projected);
+        }
+        (projected, exit)
+    }
+
+    fn set_idle_branch_phase(&mut self, delay_slot: DelaySlot, elapsed: u64) {
+        let in_slot = elapsed % 2 == 1;
+        self.cpu.pc = if in_slot {
+            VirtualAddress(delay_slot.branch_pc.0.wrapping_add(4))
+        } else {
+            delay_slot.resume_pc
+        };
+        self.cpu.delay_slot = in_slot.then_some(delay_slot);
     }
 
     /// Resolve a cached address in kernel mode without guest side effects.
