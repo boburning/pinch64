@@ -222,15 +222,22 @@ ApplicationWindow {
                 anchors.fill: parent
                 enabled: window.canOpen
 
-                function localCartridge(event) {
-                    return event.hasUrls && event.urls.length === 1
+                function canCopyCartridge(event) {
+                    return (event.supportedActions & Qt.CopyAction) && event.hasUrls && event.urls.length === 1
                         && event.urls[0].toString().startsWith("file:")
                 }
 
-                onEntered: function(drag) { drag.accepted = localCartridge(drag) }
+                onEntered: function(drag) {
+                    if (canCopyCartridge(drag))
+                        drag.accept(Qt.CopyAction)
+                    else
+                        drag.accepted = false
+                }
                 onDropped: function(drop) {
-                    if (!localCartridge(drop))
+                    if (!canCopyCartridge(drop)) {
+                        drop.accepted = false
                         return
+                    }
                     player.openGame(drop.urls[0])
                     drop.accept(Qt.CopyAction)
                 }

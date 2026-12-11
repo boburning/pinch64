@@ -55,10 +55,10 @@ QString PlayerModel::problem() const
     case ReadGame: return tr("Pinch64 couldn’t read this file. Check that it’s accessible, then choose it again.");
     case Boot: return tr("Pinch64 couldn’t start this cartridge. Try a supported .z64, .v64, or .n64 image.");
     case Renderer: return tr("Graphics couldn’t start. Check that your graphics driver supports Vulkan, then try again.");
-    case GameStopped: return tr("Pinch64 stopped running this cartridge. You can return to Play and open another game.");
+    case GameStopped: return tr("Pinch64 stopped running this cartridge. End this session to open another game.");
     case ReadSave: return tr("Pinch64 couldn’t read this game’s save or open its save folder. Check the folder before trying again.");
     case WriteSave: return tr("Game progress couldn’t be written. Free some space or reconnect the save drive, then retry. The game is still open.");
-    case GameInUse: return tr("This game is open in another Pinch64 window. Return to Play there before opening it here.");
+    case GameInUse: return tr("This game is open in another Pinch64 window. End that session before opening it here.");
     case Worker: return tr("The player session is unavailable. Restart Pinch64 to try again.");
     default: return {};
     }

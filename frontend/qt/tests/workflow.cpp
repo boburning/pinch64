@@ -156,17 +156,25 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QDragEnterEvent multiple(dropPoint, Qt::CopyAction, &fileDrag, Qt::LeftButton, Qt::NoModifier);
     QGuiApplication::sendEvent(window, &multiple);
     QVERIFY(!multiple.isAccepted());
-    QDragLeaveEvent leave;
-    QGuiApplication::sendEvent(window, &leave);
+    QDragLeaveEvent leaveMultiple;
+    QGuiApplication::sendEvent(window, &leaveMultiple);
     QCOMPARE(player.phase(), PlayerModel::Home);
 
     fileDrag.setUrls({fixture});
+    QDragEnterEvent moveOnly(dropPoint, Qt::MoveAction, &fileDrag, Qt::LeftButton, Qt::NoModifier);
+    QGuiApplication::sendEvent(window, &moveOnly);
+    QVERIFY(!moveOnly.isAccepted());
+    QDragLeaveEvent leaveMove;
+    QGuiApplication::sendEvent(window, &leaveMove);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+
     QDragEnterEvent enter(dropPoint, Qt::CopyAction, &fileDrag, Qt::LeftButton, Qt::NoModifier);
     QGuiApplication::sendEvent(window, &enter);
     QVERIFY(enter.isAccepted());
     QDropEvent drop(dropPoint, Qt::CopyAction, &fileDrag, Qt::LeftButton, Qt::NoModifier);
     QGuiApplication::sendEvent(window, &drop);
     QVERIFY(drop.isAccepted());
+    QCOMPARE(drop.dropAction(), Qt::CopyAction);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     auto *view = item(window, "gameView");
     QVERIFY(view);
