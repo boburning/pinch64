@@ -109,6 +109,7 @@ public:
     void keys(std::uint32_t keys, bool active, bool windowFocused);
 
 signals:
+    void openRequested();
     void phaseChanged();
     void pendingChanged();
     void statusChanged();

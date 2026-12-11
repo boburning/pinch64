@@ -65,6 +65,8 @@ ApplicationWindow {
         if (target.activeFocus) {
             focusRestorePending = false
             focusRestoreTarget = null
+            if (openError.announcementPending)
+                Qt.callLater(openError.announceProblem)
         }
     }
 
@@ -128,6 +130,9 @@ ApplicationWindow {
 
     Connections {
         target: player
+        function onOpenRequested() {
+            openError.scheduleAnnouncement()
+        }
         function onPhaseChanged() {
             if (window.home && window.fullscreen)
                 window.toggleFullscreen()
@@ -726,12 +731,25 @@ ApplicationWindow {
                         Label {
                             id: openError
                             objectName: "openError"
+                            property bool announcementPending: false
                             Layout.fillWidth: true
                             visible: !window.busy && player.problem.length > 0
                             text: player.problem
                             color: Theme.error
                             wrapMode: Text.WordWrap
-                            onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+                            onVisibleChanged: if (visible) scheduleAnnouncement()
+                            function scheduleAnnouncement() {
+                                announcementPending = true
+                                window.requestFocusRestore()
+                            }
+                            function announceProblem() {
+                                if (!announcementPending || window.busy)
+                                    return
+                                announcementPending = false
+                                // Let the focus announcement precede the recovery message.
+                                if (visible)
+                                    Accessible.announce(player.problem, Accessible.Polite)
+                            }
                         }
                         PlayerButton {
                             id: homeDiagnosticButton

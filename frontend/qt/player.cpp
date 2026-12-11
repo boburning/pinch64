@@ -217,6 +217,7 @@ void PlayerModel::openGame(const QUrl &file)
     const auto profile = m_profile.toUtf8();
     if (pinch_player_open(m_player.get(), borrowed(path), borrowed(profile))) {
         m_gameName = file.fileName();
+        emit openRequested();
         emit statusChanged();
         request(true);
     }
