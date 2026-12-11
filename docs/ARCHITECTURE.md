@@ -1748,14 +1748,16 @@ registers expose active and queued state. Writes to the read-only DMA_FULL
 and DMA_BUSY mirrors retire without changing the transfer or queue on
 both the CPU and RSP COP0 paths. Reprogramming a full queue remains uncovered.
 
-The reference publishes one eight-byte DMA beat per two VR4300
-retirements, counting the retirement of a CPU start store. Each beat uses
-physical RDRAM and becomes visible after that CPU instruction. SP DMA
-follows PI DMA at a shared retirement boundary. The test RSP driver does
-not advance this clock. The transfer runs while the RSP is halted and
-completion raises no SP interrupt. In this reference, beats above installed
-RDRAM supply zeros on read and discard writes. This enables the cold
-libdragon IMEM clear and does not prescribe physical open-bus data.
+The reference publishes one eight-byte DMA beat per two VR4300 ticks,
+counting the retirement tick of a CPU start store. Cold-cartridge memory
+stall ticks also advance DMA without retiring an instruction. Each beat
+uses physical RDRAM and becomes visible after any CPU instruction's
+effects on that tick. SP DMA follows PI DMA when both are due on the same
+tick. The test RSP driver does not advance this clock. The transfer runs
+while the RSP is halted and completion raises no SP interrupt. In this
+reference, beats above installed RDRAM supply zeros on read and discard
+writes. This enables the cold libdragon IMEM clear and does not prescribe
+physical open-bus data.
 
 The [RSP interface rev. 5376](https://n64brew.dev/wiki/Reality_Signal_Processor/Interface?oldid=5376#DMA_transfers)
 describes the registers and estimates 3.7 bytes per VR4300 PClock cycle.

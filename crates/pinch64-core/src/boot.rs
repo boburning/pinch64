@@ -1288,6 +1288,113 @@ mod tests {
     }
 
     #[test]
+    fn uncached_reads_observe_an_sp_dma_beat_during_the_first_stall() {
+        let engines: [fn(&mut Machine, RunRequest) -> RunReport; 2] =
+            [Machine::run, |machine, request| {
+                let report = machine.run_integer_ir(request);
+                assert_eq!(report.ir_retired, report.run.retired);
+                report.run
+            }];
+        let request = RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        };
+        let completed_load = RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 1,
+        };
+        for run in engines {
+            let mut machine = stall_probe(
+                UNCACHED_CODE,
+                &[
+                    0x8d02_0000, // lw v0, 0(t0)
+                    0x8d03_0000, // lw v1, 0(t0)
+                ],
+            );
+            machine.cpu.gpr[8] = 0xffff_ffff_a000_1200; // Uncached RDRAM.
+            machine.cpu.gpr[3] = 0;
+            machine.cop0.as_mut().unwrap().status &= !1; // IE
+            let target = 0x1200..0x1208;
+            let before = [1, 2, 3, 4, 5, 6, 7, 8];
+            let after = [0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80];
+            machine.ram[target.clone()].copy_from_slice(&before);
+
+            let sp = machine.rsp.as_mut().unwrap();
+            assert!(sp.cpu_clock_idle());
+            assert!(sp.write_local_word(PhysicalAddress(0x0400_0000), 0x1020_3040));
+            assert!(sp.write_local_word(PhysicalAddress(0x0400_0004), 0x5060_7080));
+            assert!(sp.write_reg(PhysicalAddress(0x0404_0000), 0));
+            assert!(sp.write_reg(PhysicalAddress(0x0404_0004), target.start as u32));
+            assert!(sp.write_reg(PhysicalAddress(0x0404_000c), 7)); // WR_LEN: one eight-byte beat.
+
+            let start = machine.cpu.time.ticks();
+            let mut uninterrupted = Machine::new(VirtualAddress(0));
+            uninterrupted.restore(&machine.snapshot());
+            assert_eq!(run(&mut machine, request), completed_load);
+            assert_eq!(machine.cpu.time.ticks(), start + 1);
+            assert_eq!(machine.cpu.register(2), Some(0x0102_0304));
+            assert_eq!(machine.ram[target.clone()], before);
+            assert!(machine.rsp.as_ref().unwrap().dma_active());
+            // Both the uncached fetch and load owe 38 PClocks in this model.
+            assert_eq!(pending_stall(&machine), 76);
+            let mut restored = Machine::new(VirtualAddress(0));
+            restored.restore(&machine.snapshot());
+
+            // The first DMA beat needs two CPU ticks, including the load's
+            // retirement. Its second tick is part of the still-owed stall.
+            let at = crate::GuestTime::from_ticks(start + 2);
+            assert_eq!(
+                run(
+                    &mut machine,
+                    RunRequest {
+                        event_at: Some(at),
+                        ..request
+                    }
+                ),
+                RunReport {
+                    exit: ExecutionExit::EventDue { at },
+                    retired: 0
+                }
+            );
+            assert_eq!(machine.cpu.time, at);
+            assert_eq!(machine.cpu.pc, VirtualAddress(UNCACHED_CODE + 4));
+            assert_eq!(machine.cpu.register(3), Some(0));
+            assert_eq!(pending_stall(&machine), 75);
+            assert_eq!(machine.ram[target.clone()], after);
+            assert!(!machine.rsp.as_ref().unwrap().dma_active());
+
+            // The restored request crosses the DMA deadline without a caller stop.
+            for candidate in [&mut machine, &mut restored] {
+                assert_eq!(run(candidate, request), completed_load);
+            }
+            assert_eq!(
+                run(
+                    &mut uninterrupted,
+                    RunRequest {
+                        instruction_budget: 2,
+                        ..request
+                    }
+                ),
+                RunReport {
+                    retired: 2,
+                    ..completed_load
+                }
+            );
+            for candidate in [&machine, &restored, &uninterrupted] {
+                assert_eq!(candidate.cpu.time.ticks(), start + 1 + 76 + 1);
+                assert_eq!(candidate.cpu.register(2), Some(0x0102_0304));
+                assert_eq!(candidate.cpu.register(3), Some(0x1020_3040));
+                assert_eq!(candidate.ram[target.clone()], after);
+                assert!(!candidate.rsp.as_ref().unwrap().dma_active());
+                assert_eq!(pending_stall(candidate), 76);
+            }
+            assert_eq!(machine.state_digest(), restored.state_digest());
+            assert_eq!(machine.state_digest(), uninterrupted.state_digest());
+        }
+    }
+
+    #[test]
     fn an_interrupt_waits_for_the_stall_and_random_skips_it() {
         let mut machine = stall_probe(UNCACHED_CODE, &[0, 0]);
         assert_eq!(run_probe(&mut machine, 1).retired, 1);
