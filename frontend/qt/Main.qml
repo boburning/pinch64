@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Controls.Basic as Basic
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Window
@@ -26,13 +27,14 @@ ApplicationWindow {
 
     readonly property bool home: player.phase === PlayerModel.Home
     readonly property bool busy: player.pending !== PlayerModel.None
-    readonly property bool canOpen: home && !busy && !gamePicker.visible
+    readonly property bool canOpen: home && !busy && !gamePicker.visible && !reportDialog.visible
     readonly property bool paused: player.phase === PlayerModel.Paused || player.phase === PlayerModel.Interrupted
     readonly property bool fullscreen: visibility === Window.FullScreen
     readonly property real inset: width < 640 ? 2 * Theme.space : 4 * Theme.space
     property int windowedVisibility: Window.Windowed
     property bool closeAfterReturn: false
     property bool focusRestorePending: false
+    property Item focusRestoreTarget: null
     property bool gameSetupOpen: false
 
     function toggleFullscreen() {
@@ -50,15 +52,19 @@ ApplicationWindow {
     }
 
     function restoreFocus() {
-        if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible || busy)
+        if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible || reportDialog.visible || busy)
             return
-        const target = home ? openButton : !paused ? gameView
+        const preferred = focusRestoreTarget
+        const target = preferred && preferred.visible && preferred.enabled ? preferred
+            : home ? openButton : !paused ? gameView
             : resumeButton.visible ? resumeButton : returnButton
         if (!target.visible || !target.enabled)
             return
         target.forceActiveFocus(Qt.ShortcutFocusReason)
-        if (target.activeFocus)
+        if (target.activeFocus) {
             focusRestorePending = false
+            focusRestoreTarget = null
+        }
     }
 
     onActiveFocusItemChanged: if (focusRestorePending) Qt.callLater(window.restoreFocus)
@@ -108,6 +114,12 @@ ApplicationWindow {
         function onControllerCommand(command) {
             if (!gameView.windowFocused || window.busy)
                 return
+            if (reportDialog.visible) {
+                if (!reportPicker.visible && (command === PlayerModel.TogglePause
+                    || command === PlayerModel.ActivateControl))
+                    reportDialog.close()
+                return
+            }
             if (command === PlayerModel.TogglePause) {
                 if (player.phase === PlayerModel.Playing)
                     player.pause()
@@ -117,12 +129,15 @@ ApplicationWindow {
             }
             if (!window.paused || !pauseDialog.opened)
                 return
-            const actions = [resumeButton, fullscreenAction, returnButton]
+            const actions = [resumeButton, fullscreenAction, returnButton, pauseDiagnosticButton]
                 .filter(button => button.visible && button.enabled)
             const index = actions.indexOf(window.activeFocusItem)
             if (command === PlayerModel.ActivateControl) {
-                if (index >= 0)
+                if (index >= 0) {
                     actions[index].click()
+                    if (reportDialog.opened)
+                        reportCloseButton.forceActiveFocus(Qt.TabFocusReason)
+                }
             } else if (actions.length > 0) {
                 const next = command === PlayerModel.NextControl ? index + 1
                     : index < 0 ? actions.length - 1 : index - 1
@@ -144,6 +159,120 @@ ApplicationWindow {
         onVisibleChanged: if (!visible) window.requestFocusRestore()
     }
 
+    FileDialog {
+        id: reportPicker
+        objectName: "reportPicker"
+        title: qsTr("Save diagnostics")
+        fileMode: FileDialog.SaveFile
+        nameFilters: [qsTr("JSON files (*.json)")]
+        options: FileDialog.DontConfirmOverwrite
+        onAccepted: {
+            const result = player.saveDiagnostic(selectedFile, reportDialog.report)
+            reportDialog.feedback = result === PlayerModel.ReportSaved ? qsTr("Report saved.")
+                : result === PlayerModel.ReportNeedsJson ? qsTr("Use a file name ending in .json.")
+                : result === PlayerModel.ReportAlreadyExists ? qsTr("That file already exists. Choose a new name.")
+                : qsTr("Report couldn’t be saved. Choose a writable folder and try again.")
+            reportDialog.saveFailed = result !== PlayerModel.ReportSaved
+        }
+    }
+
+    Basic.Dialog {
+        id: reportDialog
+        parent: Overlay.overlay
+        objectName: "reportDialog"
+        anchors.centerIn: parent
+        width: Math.min(580, window.width - 4 * Theme.space)
+        height: Math.min(490, window.height - 4 * Theme.space)
+        padding: 3 * Theme.space
+        topPadding: 2 * Theme.space
+        modal: true
+        focus: true
+        title: qsTr("Diagnostics report")
+        property string report: ""
+        property string feedback: ""
+        property bool saveFailed: false
+        property Item invoker: null
+
+        function preview(button) {
+            invoker = button
+            report = player.diagnosticReport(window)
+            feedback = ""
+            saveFailed = false
+            open()
+        }
+
+        onOpened: reportPreview.forceActiveFocus(Qt.OtherFocusReason)
+        onClosed: {
+            window.focusRestoreTarget = invoker
+            window.requestFocusRestore()
+            invoker = null
+        }
+
+        background: Rectangle {
+            color: Theme.surface
+            border.color: Theme.controlLine
+            radius: 2 * Theme.corner
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.space
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("This report omits game names, file paths and save data.")
+                color: Theme.secondary
+                wrapMode: Text.WordWrap
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                TextArea {
+                    id: reportPreview
+                    objectName: "reportPreview"
+                    text: reportDialog.report
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextEdit.WrapAnywhere
+                    font.family: "monospace"
+                    color: Theme.text
+                    Accessible.name: qsTr("Report preview")
+                    background: Rectangle {
+                        color: Theme.background
+                        border.color: reportPreview.activeFocus ? Theme.focusRing : Theme.divider
+                        radius: Theme.corner
+                    }
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: reportDialog.feedback
+                color: reportDialog.saveFailed ? Theme.error : Theme.text
+                wrapMode: Text.WordWrap
+                onTextChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                PlayerButton {
+                    id: reportCloseButton
+                    objectName: "reportCloseButton"
+                    text: qsTr("Close")
+                    onClicked: reportDialog.close()
+                }
+                PlayerButton {
+                    objectName: "reportSaveButton"
+                    text: qsTr("Save report…")
+                    primary: true
+                    onClicked: {
+                        reportDialog.feedback = ""
+                        reportPicker.open()
+                    }
+                }
+            }
+        }
+    }
+
     Shortcut {
         sequences: [StandardKey.Open]
         enabled: window.canOpen
@@ -157,7 +286,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "F11"
-        enabled: !window.home
+        enabled: !window.home && !reportDialog.visible
         onActivated: window.toggleFullscreen()
     }
 
@@ -344,6 +473,14 @@ ApplicationWindow {
                             wrapMode: Text.WordWrap
                             onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
                         }
+                        PlayerButton {
+                            id: homeDiagnosticButton
+                            objectName: "homeDiagnosticButton"
+                            text: qsTr("Diagnostics…")
+                            visible: openError.visible
+                            enabled: window.canOpen
+                            onClicked: reportDialog.preview(homeDiagnosticButton)
+                        }
                     }
                     Image {
                         id: mascot
@@ -514,6 +651,14 @@ ApplicationWindow {
                             : player.saveBlocked ? qsTr("Retry save and end session") : qsTr("End session")
                         onClicked: player.endSession()
                     }
+                }
+                PlayerButton {
+                    id: pauseDiagnosticButton
+                    objectName: "pauseDiagnosticButton"
+                    text: qsTr("Diagnostics…")
+                    visible: player.problem.length > 0 || player.saveBlocked
+                    enabled: !window.busy
+                    onClicked: reportDialog.preview(pauseDiagnosticButton)
                 }
                 Label {
                     visible: player.controllerPauseAvailable

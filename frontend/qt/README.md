@@ -130,3 +130,8 @@ before restoring gameplay focus after the chooser. The
 [SDL diagnostic](../../crates/pinch64-desktop/README.md#agent-control) owns its
 existing agent endpoint. See the [evidence and limits](../../docs/TESTING.md#frontend-integration-qualification)
 for the Qt controls, packaging and platform scope.
+
+When opening, running or saving a game fails, **Diagnostics…** previews a
+report before you choose a new `.json` file. The JSON includes the executable
+hash, Qt and renderer information, and the current session or failure
+category. It omits game names, private paths, and game and save bytes.

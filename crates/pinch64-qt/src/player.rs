@@ -67,7 +67,9 @@ enum MenuCommand {
 
 fn menu_command(phase: Phase, button: Button) -> MenuCommand {
     match (phase, button) {
-        (Phase::Playing | Phase::Paused, Button::Back) => MenuCommand::TogglePause,
+        (Phase::Playing | Phase::Paused | Phase::Interrupted, Button::Back) => {
+            MenuCommand::TogglePause
+        }
         (Phase::Paused | Phase::Interrupted, Button::DPadUp | Button::DPadLeft) => {
             MenuCommand::Previous
         }
