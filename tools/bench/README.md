@@ -40,6 +40,21 @@ idle advancement. A request that ends without a field counts only
 toward the request total. This measures unpaced execution from boot.
 Presentation cadence and sustained gameplay need separate measurements.
 
+For unattended comparisons, save the per-round wall times and set a host
+timeout for each cartridge invocation.
+
+```sh
+python3 -I tools/bench/bench.py --fields 15 --runs 4 --timeout 30 --format json \
+  /tmp/bench/compute.z64 /tmp/base /tmp/candidate > /tmp/bench/compute-comparison.json
+```
+
+The version 1 `pinch64-throughput-benchmark` result includes the common guest
+progress and each build's wall-clock seconds in round order, best time, and
+rates from that best time. It is emitted only after every run passes the same
+guest-report comparison as the text mode. A timeout, failed invocation, or
+different guest report exits nonzero and leaves no summary on stdout. Choose a
+timeout for the workload and host. It does not limit guest time.
+
 This command compares builds of the same reference workload. Builds must emit
 equivalent version 2 JSON cartridge reports with positive guest-time progress.
 For reference/native comparisons, use the
@@ -53,9 +68,10 @@ Pass additional `cartridge run` options in the `--arg=` form, for example
 `--arg=--memory --arg=0x300000:8` on the idle image. The idle image finishes
 120 fields in well under a second, so give it `--fields 3000` or more.
 
-Shared and virtual hosts are noisy. Alternate builds, use the best of
-several runs, and treat differences under about 5% as noise. Record the
-host, OS, toolchain, both commits and the command with any result.
+Shared and virtual hosts are noisy. Run the same executable twice under
+different build labels to estimate the spread before interpreting a difference.
+Alternate builds and retain the round samples. Record the host, OS, toolchain,
+both commits and the command with any result.
 
 Retail titles need rendering to get past their first RDP command:
 `--features rdp` on the build and `--render` on the run. Keep private ROMs
@@ -66,14 +82,34 @@ describe; publish only cleared aggregates such as fields/s.
 
 ## Profile
 
-On Linux, `perf` works without hardware counters:
+First build a release executable with source line information.
 
 ```sh
 CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --locked --release -p pinch64-headless
-perf record -g -o compute.data target/release/pinch64 cartridge run --fields 60 /tmp/bench/compute.z64
-perf report -i compute.data --no-children --sort symbol
-perf report -i compute.data --no-children --sort srcline
 ```
 
-The reference loop inlines into `Machine::run`, so use `--sort srcline` to
-split it.
+On Linux with access to perf events, sample user-space CPU time with a software
+event and read the report in a terminal. The reference loop inlines into
+`Machine::run`. Sort by source line to break that total down. Use the profile to
+locate the cost and take throughput measurements in a separate unprofiled run.
+[perf record](https://man7.org/linux/man-pages/man1/perf-record.1.html)
+
+```sh
+perf record -e cpu-clock:u --call-graph dwarf -o /tmp/bench/compute.data -- \
+  target/release/pinch64 cartridge run --fields 60 /tmp/bench/compute.z64
+perf report --stdio -i /tmp/bench/compute.data --no-children --sort symbol
+perf report --stdio -i /tmp/bench/compute.data --no-children --sort srcline
+```
+
+If perf events are unavailable, as on some WSL and cloud hosts, GNU binutils
+`gprofng` can use clock sampling and print an offline function breakdown.
+This covers CPU time. Cache misses, GPU execution, and presentation latency
+need separate measurements. [GNU gprofng](https://www.sourceware.org/binutils/docs/gprofng.html)
+
+```sh
+gprofng collect app -o /tmp/bench/compute.er \
+  target/release/pinch64 cartridge run --fields 60 /tmp/bench/compute.z64
+gprofng display text -limit 15 -functions /tmp/bench/compute.er
+gprofng display text -source '<pinch64_core::machine::Machine>::run' \
+  /tmp/bench/compute.er > /tmp/bench/compute-source.txt
+```
