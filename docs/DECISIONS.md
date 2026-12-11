@@ -325,6 +325,15 @@ graphics/audio substitution in the default machine are not approved by this
 experiment. Each stage ends with executable evidence and an adopt, narrow,
 defer or reject decision; an API stub or architecture diagram cannot close it.
 
+## Graphics portability
+
+D07–D09 and D13–D14 remain the PC direction. D15/D16 and E04 remain bounded
+experiments. CPU comparison can inform M2-05. Apple translation and
+cross-renderer restore are conditional feasibility work. Preserve D21–D23 and
+D29–D30 for guest execution and recovery. A second production renderer, a
+different product support envelope or altered default fidelity needs owner
+approval after evidence. See [renderer dispositions](GRAPHICS_STRATEGY.md#api-and-renderer-dispositions).
+
 ## Reconsidering a choice
 
 Record the actual limitation, applicable contract, candidates, reproducible evidence, costs and decision in a focused change. Update this register and affected contracts; change the plan when scope, sequencing or acceptance changes. Retain the provenance of the old decision and remove failed experimental production paths rather than accumulating dormant backends. No benchmark count, compiler count or AI productivity claim substitutes for measured product behavior.
