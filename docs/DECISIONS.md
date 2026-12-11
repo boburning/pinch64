@@ -52,6 +52,16 @@ The project does not commit to shipping Cranelift, LLVM, a custom optimizing
 emitter and copy-and-patch simultaneously. A small direct-emission kernel can
 be a useful comparison without becoming a permanent full backend.
 
+The December 11 [comparative engineering review](ECOSYSTEM.md#comparative-engineering-findings)
+reaffirms D01/D03–D07, D10, D13/D14, D18 and D21/D29/D30. Mature emulators
+support shared semantic facts, exact exits, explicit code lifetime and measured
+host boundaries; their different scheduling assumptions are not a substitute
+for N64 evidence. Local sustained-runtime failures keep the tested broader
+graphics designs deferred. Gopher64 comparison and conditional RSP SIMD work
+refine existing owners in the [follow-through plan](IMPLEMENTATION_PLAN.md#comparative-engineering-follow-through).
+This revalidation adds no backend, runtime, universal effect abstraction or beta
+prerequisite. Existing alternatives remain open when new evidence warrants them.
+
 ## D13 frontend delivery boundaries
 
 The December 9, 2026 [frontend decision](FRONTEND.md) supersedes the planned

@@ -486,6 +486,18 @@ short explanation. Identify the source of expected behavior before deriving test
 from new code. An illustrative API in the plan or a model's recollection does not
 establish an implemented capability or a hardware requirement.
 
+For consequential original engineering, check the relevant established solutions
+and the project's previous experiments before choosing an approach. Follow the
+closest useful source, history or hardware research far enough to understand its
+constraints; record the revision, transferable lesson, and why it fits or differs
+in the existing issue/PR. Distinguish documented rationale from inference and
+shared implementation lineage from independent confirmation. Use the
+[ecosystem findings](ECOSYSTEM.md#comparative-engineering-findings) and
+[dependency workflow](DEPENDENCIES.md#agent-workflow) as starting points. Routine
+changes need no ecosystem survey, extra report or new approval gate. Preserve
+negative results so a later investigation can identify what new evidence warrants
+reopening them.
+
 For uncertain hardware behavior, inspect the relevant specification, source, or
 diagnostic and retain the applicable revision/section and limits beside the code
 or case. Separate observation, inference, and unresolved hypothesis. Do not invent

@@ -26,13 +26,20 @@ comparisons, see [product and interoperability research](PRODUCT_RESEARCH.md).
 
 ## Pinch64 baseline and opportunity
 
+Refreshed against [main `b6c67cc6`](https://github.com/boburning/pinch64/tree/b6c67cc6b41843f4d044da15b73871e90dcb1406)
+on December 11, 2026, then reconciled with [the #614 integration at `333937a5`](https://github.com/boburning/pinch64/commit/333937a5d5e916acb1c41188c1faf1ea0cc4d137).
+Earlier dated investigations retain their original scope;
+issue/PR evidence below identifies subsequent changes. In particular, the
+pre-production Cranelift/license experiment is historical, not the current
+backend status.
+
 | Boundary | Evidence at the investigation base | Next useful result |
 | --- | --- | --- |
-| Guest execution | Reference CPU and arbitrary RSP instruction execution within modeled coverage. Executable CPU IR expands as directed cases qualify the operations. D18 selected paraLLEl-RSP as an external comparator after testing a bounded adaptation and finding a delay-slot divergence. | Use decompilation and hardware probes to localize general behavior gaps. Continue the existing [CPU/RSP work](https://github.com/boburning/pinch64/issues/32). |
-| Native CPU | [M3-02's disposable Cranelift probes](https://github.com/boburning/pinch64/issues/2) entered generated code during boot. The four-instruction guarded probe matched continuation and fingerprints; timing overlapped and the current dependency policy rejected exact license expressions in the experimental graph. Main had no production Cranelift backend at the [reviewed baseline](https://github.com/boburning/pinch64/tree/1c4d55eb6ac49b97c9154925a186d4e1addcd7e3). | Qualify block execution, event exits and visibility first. Attribute costs to dispatch, helpers, memory and compilation before spending effort on earlier discovery. |
+| Guest execution | Reference CPU, executable integer IR and arbitrary RSP instruction execution within modeled coverage. Deadline caching, cached translation, CPU idle projection, local RSP batching and vector-run batching already exist. D18 keeps paraLLEl-RSP as a comparator after a delay-slot divergence. [Current execution](https://github.com/boburning/pinch64/tree/b6c67cc6b41843f4d044da15b73871e90dcb1406/crates/pinch64-core/src/reference) · [Vector batching #604](https://github.com/boburning/pinch64/pull/604) | Preserve the existing optimizations and negative experiments. Continue hardware-led timing calibration and use an emitted-code census to select further RSP work under [#29](https://github.com/boburning/pinch64/issues/29)/[#32](https://github.com/boburning/pinch64/issues/32). |
+| Native CPU | The integrated opt-in Cranelift backend compiles guarded loops, keeps values in SSA and reconstructs written state at exits. Recent successor/width/multiple-base censuses found little additional eligible work under the current RSP, DMA, cache and event guards. [Lowering](https://github.com/boburning/pinch64/blob/b6c67cc6b41843f4d044da15b73871e90dcb1406/crates/pinch64-native/src/lib.rs) · [Latest coverage](https://github.com/boburning/pinch64/issues/2#issuecomment-7622223851) | Keep Cranelift and measure jointly eligible execution and all guard/transfer costs before widening the decoder, changing compilers or preparing more code. Preserve [#2](https://github.com/boburning/pinch64/issues/2)/[#5](https://github.com/boburning/pinch64/issues/5) ownership. |
 | Identity and preparation | Canonical SHA-256 already covers every normalized byte for the three recognized cartridge byte orders. M4-01 owns automatic hardware selection. D21 stages code lifetime, persistent reuse and known-code preparation; D29/D30 extend the planned analysis/native direction. | Keep those owners. Compare with locally observed code, define outside-hint authority, and qualify native behavior separately from recognition. |
-| Diagnostics and rendering | Bounded case traces, headless cartridge field reports, and desktop input replay already exist. Renderer-backed cartridge restore has outstanding state work. Pinned paraLLEl-RDP and existing shaders are the selected rendering path. Desktop, Android and libretro have different ownership and qualification envelopes. | Exercise existing traces and independent fixtures. Retain the existing renderer, pacing, state and host owners. |
-| Compatibility | [Private retail smoke evidence](https://github.com/boburning/pinch64/issues/39) reaches common hardware boundaries, with limited execution and no playability claim. [Joybus](https://github.com/boburning/pinch64/issues/343) provides an example of matching an SDK-shaped probe to general PIF/accessory behavior. | Compare matched and unresearched content by mechanism. Carry confirmed cases into M5 without publishing private inputs. |
+| Diagnostics, rendering and persistence | Dirty tracking and bounded readbacks already exist. Failed renderer restore now retains the live guest state; diagnostic destinations and save staging were repaired; incompatible host-memory alignment can use mirroring; Vulkan dispatch is instance-owned. [#573](https://github.com/boburning/pinch64/pull/573) · [#577](https://github.com/boburning/pinch64/pull/577) · [#580](https://github.com/boburning/pinch64/pull/580) · [#594](https://github.com/boburning/pinch64/pull/594) | Do not reopen those repaired defects from the earlier architecture audit. Continue first-observer ordering, deferred publication, complete continuation and actual adapter/package qualification. |
+| Compatibility and performance | Public diagnostics, private retail report comparisons and a first matched ares RDPQ background comparison are recorded. The latter covers texture placement, not equivalent guest times or throughput. Native Windows profiling and publicly trained PGO holdouts now distinguish reference execution, renderer waits and actual host cost. [Comparator](https://github.com/boburning/pinch64/issues/40#issuecomment-7620698804) · [Profile](https://github.com/boburning/pinch64/issues/10#issuecomment-7629187206) · [PGO holdouts](https://github.com/boburning/pinch64/issues/10#issuecomment-7631879017) | Broaden by mechanism with the same workload and qualified outputs. Headless throughput, paced player delivery and physical latency remain different claims; no overall playability conclusion follows from these comparisons. |
 
 A useful first result is a shorter hardware investigation. A symbol or overlay
 map can identify the wait loop, register exchange or DMA consumer at a divergence.
@@ -48,6 +55,245 @@ remain hypotheses until measured. Preserve useful diagnostic knowledge even
 when a proposed optimization is declined. Unknown content retains ordinary
 execution within the machine's coverage, without research files or a per-game
 build workflow.
+
+## Comparative engineering findings
+
+The December 11 comparative audit is a source/history review against the baseline
+above and the live [M5-03 claim](https://github.com/boburning/pinch64/issues/40#issuecomment-7632726485).
+It incorporates the existing ecosystem, hardware, product and Joey64 research
+rather than starting another roadmap. Source observations below establish what a
+particular revision does. Developer explanations are identified explicitly;
+applicability to Pinch64 is engineering inference. Existing Pinch64 measurements
+remain attributed to their original runners. This audit adds no cross-emulator
+speed measurement, emulator implementation code, upstream contribution or new
+dependency.
+
+### What the current evidence prioritizes
+
+The Windows/Radeon steady-play stack sample found 12.635 weighted elapsed
+stack-seconds in named renderer waits during a 20.031-second sample, mostly under
+`Renderer::complete` → `Rdp::rdram`. These are sampled elapsed stacks, including
+blocked states, not CPU utilization or an estimate of removable time. The RSP and
+ordinary CPU paths still account for substantial work. The separate graphics
+census recorded 680,359 publication opens over the qualified 4,020-request SM64
+route and 968,709 over the 3,025-request MK64 route. Publication opens, actual
+submissions and expensive waits are different quantities.
+[Stack sample](https://github.com/boburning/pinch64/issues/10#issuecomment-7629187206) ·
+[SM64 census](https://github.com/boburning/pinch64/issues/9#issuecomment-7632056039) ·
+[MK64 census](https://github.com/boburning/pinch64/issues/9#issuecomment-7632277021)
+
+This keeps publication and its observers relevant to profiling, but the local
+experiments below have already tested broader windows and several synchronization
+designs. Their sustained-runtime results take precedence over passive opportunity
+counts or another emulator's architecture. The evidence does not establish a
+replacement renderer, a CPU JIT rewrite, a universal event quantum, or a particular
+speedup. The existing native
+loop already retains register values in SSA and writes its outputs at exits;
+per-instruction full-state spilling is not its current problem.
+[Native exits](https://github.com/boburning/pinch64/blob/b6c67cc6b41843f4d044da15b73871e90dcb1406/crates/pinch64-native/src/lib.rs#L220-L347)
+
+Keep the active runners' negative results available when choosing an experiment:
+
+| Tested Pinch64 approach | Disposition and what would justify revisiting it |
+| --- | --- |
+| Prepared RSP issue shapes, a host-word I-cache layout and removing a duplicate pending-stage check | Native comparisons regressed. Another emulator's use of predecode does not invalidate these results; a different emitted-code or dispatch hypothesis needs its own evidence. [Prepared issue](https://github.com/boburning/pinch64/issues/32#issuecomment-7609949808) · [Cache layout](https://github.com/boburning/pinch64/issues/10#issuecomment-7607917997) · [Stage check](https://github.com/boburning/pinch64/issues/10#issuecomment-7629269794) |
+| Wider RSP contiguous copies; single prepared regions; scalar bridges | The exact production copy candidate and prepared-region executor were slower on retail. Scalar bridges projected under 1% of local clocks; a second prepared region added 1.03% under its existing limits. Revisit only with a materially different admission cost or useful span, preserving these controls. [#605](https://github.com/boburning/pinch64/pull/605) · [Prepared regions](https://github.com/boburning/pinch64/issues/32#issuecomment-7626879641) · [Scalar reach](https://github.com/boburning/pinch64/issues/32#issuecomment-7614718424) · [Second region](https://github.com/boburning/pinch64/issues/32#issuecomment-7627117396) |
+| Six partial-product opcode specializations and split accumulator arithmetic | Kernel gains did not establish an integrated win; code size or unrelated controls regressed. These are distinct from a future measured SIMD design. [Specialization](https://github.com/boburning/pinch64/issues/32#issuecomment-7629855901) · [Accumulator](https://github.com/boburning/pinch64/issues/32#issuecomment-7630493828) |
+| Extra native CPU widths, terminal jumps and multiple invariant bases | Current guarded cohorts offered little additional one-pass work: narrow accesses estimated 0.17% of the reported reference scope, and the multi-base follow-up 0.0010%. These are sampled, workload-specific bounds, excluding protected renderer windows; they are not a limit on all possible JIT coverage. [Width/jump](https://github.com/boburning/pinch64/issues/2#issuecomment-7621936663) · [Multi-base](https://github.com/boburning/pinch64/issues/2#issuecomment-7622223851) |
+| Moving compute work to another Vulkan queue family | Both clean retail full-loop comparisons slowed. Retain the selected queue; different stage timings alone did not justify deployment. [Disposition](https://github.com/boburning/pinch64/issues/9#issuecomment-7630432923) |
+
+Publicly trained host PGO is already a measured, general-purpose toolchain option:
+the recorded headless holdouts improved across two retail routes, with full guest
+reports preserved. Its recipe landed in #612. Paced retail, packaging and release
+defaults remain separate qualification. The guarded host texture-block experiment
+landed in #614 during this audit, with its own focused correctness and native
+retail evidence. It remains opt-in; stock Vulkan behavior is the default. Read its
+#9 ownership and qualification before proposing overlapping work or enabling it
+for releases. These are independent deliveries, not gains produced by this audit.
+[PGO recipe](../tools/bench/README.md) ·
+[Holdouts](https://github.com/boburning/pinch64/issues/10#issuecomment-7631879017) ·
+[#614](https://github.com/boburning/pinch64/pull/614)
+
+### Gopher64's interpreter economics
+
+At `c1175d49034bfdf2f8380a18a736dd3b5bc06d19`, Gopher64 combines several mechanisms
+whose costs should be considered together:
+
+- CPU guest I-cache lines contain the original words and decoded handler pointers.
+  A fill decodes eight words; a hit dispatches through the saved handler. This
+  respects a cached instruction stream that can differ from backing RDRAM.
+  The CPU still translates and checks the next event during ordinary instruction
+  execution. This is function-pointer dispatch, not evidence of direct threading.
+  [Caches](https://github.com/gopher64/gopher64/blob/c1175d49034bfdf2f8380a18a736dd3b5bc06d19/src/device/cache.rs) ·
+  [CPU loop](https://github.com/gopher64/gopher64/blob/c1175d49034bfdf2f8380a18a736dd3b5bc06d19/src/device/cpu.rs#L261-L328)
+- RSP IMEM has 1,024 decoded entries updated by writes/DMA. Native SIMD vector
+  registers, accumulator slices and flags avoid repeatedly expressing all vector
+  work as scalar byte operations. Bursts end at meaningful synchronization points.
+  These mechanisms support arbitrary covered microcode, without requiring known
+  graphics-task substitution. [RSP execution](https://github.com/gopher64/gopher64/blob/c1175d49034bfdf2f8380a18a736dd3b5bc06d19/src/device/rsp_cpu.rs) ·
+  [Vectors](https://github.com/gopher64/gopher64/blob/c1175d49034bfdf2f8380a18a736dd3b5bc06d19/src/device/rsp_vu_instructions.rs)
+- Direct segments, physical dispatch tables, small TLB front caches, a cached
+  next-event deadline and narrow idle-loop recognition reduce common-path work.
+  Pinch64 already has counterparts for several of these. The useful comparison
+  is their observed cost and interaction, not whether the feature name exists.
+  [Memory](https://github.com/gopher64/gopher64/blob/c1175d49034bfdf2f8380a18a736dd3b5bc06d19/src/device/memory.rs) ·
+  [TLB](https://github.com/gopher64/gopher64/blob/c1175d49034bfdf2f8380a18a736dd3b5bc06d19/src/device/tlb.rs) ·
+  [Events](https://github.com/gopher64/gopher64/blob/c1175d49034bfdf2f8380a18a736dd3b5bc06d19/src/device/events.rs)
+
+There is no isolated benchmark establishing how much each mechanism contributes.
+Gopher64 also uses different scheduling approximations, compatibility adjustments
+and host targets. Its inspected build selects x86-64-v3 and specific ARM CPU
+targets and uses an sse2neon bridge. Those conditions belong in a comparison;
+Pinch64's supported host floor does not change with them.
+[Target settings](https://github.com/gopher64/gopher64/blob/c1175d49034bfdf2f8380a18a736dd3b5bc06d19/.cargo/config.toml) ·
+[ARM bridge](https://github.com/gopher64/gopher64/blob/c1175d49034bfdf2f8380a18a736dd3b5bc06d19/src/compat/aarch64.c)
+
+History prevents overly simple conclusions. Gopher64 replaced dense TLB maps
+with hash maps, then added small front caches; the code changes are clear, but
+their inspected PRs provide no quantitative speed or memory result. More
+consequentially, its burst scheduler later needed pending SP-status publication
+and elapsed RSP time in DMA deadlines. Its hardware-benchmark-based timing
+revision distinguishes target, access width, DMA direction and row count.
+These are questions for Pinch64's #29/#497 calibration, not constants to copy.
+[TLB change](https://github.com/gopher64/gopher64/commit/19432f33bab4e9423b2d970e4c9c3bc7cb5b86c4) ·
+[Front cache](https://github.com/gopher64/gopher64/commit/7523c6afa85fb66585b906c190dfd36b4c97baee) ·
+[Burst ordering repair](https://github.com/gopher64/gopher64/commit/7071e90579fb2ef5bece3adb2b89c3a50a60751d) ·
+[Timing probes](https://github.com/gopher64/gopher64/commit/3ee52c6b6a95abf5d5c37c31ab55bb91f1c0e8d3)
+
+**Decision:** retain Pinch64's reference/IR and current successful batching.
+Evaluate a targeted original RSP SIMD path only after the existing opcode and
+linked-code censuses, supplemented where necessary, show a gap. Scalar Rust source does not prove LLVM emitted
+scalar instructions. Count conversion, selector, flag/accumulator, dispatch and
+code-size costs, and retain portable continuation. Make Gopher64 the next
+practical executed interpreter comparator under #40, using the same public
+audio/graphics work and explicit timing/target settings.
+[Existing native opcode census](https://github.com/boburning/pinch64/issues/10#issuecomment-7605591751) ·
+[Linked-loop inspection](https://github.com/boburning/pinch64/issues/32#issuecomment-7629357586)
+
+### Graphics publication and historical source bytes
+
+Gopher64's inspected integration tracks pending GPU reads/writes by timeline.
+CPU/DMA reads wait on overlapping GPU writes; writes wait on overlapping reads
+or writes. `SyncFull` signals work and schedules a modeled DP event without an
+unconditional host wait at that point. Its renderer fork can snapshot CPU-owned
+texture source bytes at enqueue, while retaining GPU dependencies for rendered
+sources. That enqueue-time capture is available only with single-threaded command
+processing in the inspected fork; Pinch64's command worker cannot inherit that
+assumption. Delaying a load without preserving its source version would let a later
+CPU write alter an earlier texture transfer.
+[Integration and access checks](https://github.com/gopher64/gopher64/blob/c1175d49034bfdf2f8380a18a736dd3b5bc06d19/parallel-rdp/interface.cpp) ·
+[Range tracker](https://github.com/gopher64/gopher64/blob/c1175d49034bfdf2f8380a18a736dd3b5bc06d19/parallel-rdp/rdram_tracker.hpp) ·
+[Source-snapshot interface and worker restriction](https://github.com/gopher64/parallel-rdp-standalone/blob/c2d02a6c140775f34eca86b4c7c9af83598eac46/parallel-rdp/rdp_device.hpp#L144-L153)
+
+The development history contains useful counterexamples. A once-per-VI full-sync
+shortcut was removed after Custom Robo black screens. Reintroduced tracking
+initially acknowledged intermittent text corruption. Later mirrored-memory
+tracking had to account for retained GPU write masks: an old GPU write could be
+replayed by a subsequent page download until an upload cleared the mask. A newer
+change narrowed tracked rows to the scissor top to avoid unrelated live data.
+This is an evolving correctness problem, not a ready-made tracker to translate.
+[Full-sync repair](https://github.com/gopher64/gopher64/commit/7b8c549e8eee04284afeb7e62f84f2b33da55428) ·
+[Tracking reintroduction](https://github.com/gopher64/gopher64/pull/573) ·
+[Retained masks](https://github.com/gopher64/gopher64/pull/1414) ·
+[Scissored rows](https://github.com/gopher64/gopher64/pull/1472)
+
+paraLLEl-RDP's author documented related lessons in 2020. The rewrite replaced a
+difficult framebuffer-coherency design with direct RDRAM compute access, while
+retaining synchronization for CPU feedback. A later update explained that
+starting frame contexts too frequently destroyed overlap, and that submitting
+each small render pass separately performed poorly; tiny passes needed grouping
+and large passes useful earlier submission. This is documented developer
+rationale. Pinch64 already reuses the renderer's pass and hazard machinery and
+should avoid recreating it inside the core.
+[Rewrite rationale](https://www.libretro.com/index.php/reviving-and-rewriting-parallel-rdp-fast-and-accurate-low-level-n64-rdp-emulation/) ·
+[Submission history](https://www.libretro.com/index.php/parallel-rdp-update/) ·
+[Pinned device operations](https://github.com/Themaister/parallel-rdp/blob/1cecd042b2619bc505c12bfdc713808386f2b54d/parallel-rdp/rdp_device.cpp)
+
+Pinch64 currently publishes native/hidden changes and a complete TMEM copy through
+a synchronous host boundary. Its zero-guest-time DPC model and deferred tick tail
+are explicit provisional choices. Dirty ranges and clipped readbacks already
+exist; the problem is not an unconditional full-RDRAM copy. The bounded
+load/draw window already demonstrates that host completion can move while the
+qualified guest observations remain fixed.
+[DPC model](https://github.com/boburning/pinch64/blob/b6c67cc6b41843f4d044da15b73871e90dcb1406/crates/pinch64-core/src/dp.rs) ·
+[Publication](https://github.com/boburning/pinch64/blob/b6c67cc6b41843f4d044da15b73871e90dcb1406/crates/pinch64-host/src/render.rs#L379-L480) ·
+[Existing window](https://github.com/boburning/pinch64/blob/b6c67cc6b41843f4d044da15b73871e90dcb1406/crates/pinch64-core/src/reference/rdp_window.rs)
+
+The complete local experiment history changes the disposition of the apparent
+opportunities. These are already tested alternatives, not new audit proposals:
+
+| Existing graphics experiment | Evidence and retained disposition |
+| --- | --- |
+| Broader cache/COP1 admission | The first refusal census, complete I-cache-line proof, clean D-cache/COP1 transfers and later dirty-victim/source-write accounting already exist. The newer one-cold-I-cache-fill trial preserved literal 48-clock stalls, last-byte overlap, refusal boundaries and both actual memory modes, but steady retail regressed in both launch orders. Keep the qualified guard; another full-line-fill experiment would duplicate this work. [Initial census](https://github.com/boburning/pinch64/issues/9#issuecomment-7607986161) · [Dirty-victim proof](https://github.com/boburning/pinch64/issues/9#issuecomment-7614083173) · [One-fill disposition](https://github.com/boburning/pinch64/issues/9#issuecomment-7628974837) |
+| Owned source versions, bounded epochs/readback and CPU/AI/VI continuation | Source mutation, hidden/TMEM/VI effects, bounded lifecycle/injected-failure cases and actual imported/mirrored execution were exercised. Full host restore, device loss and other unexecuted failures remained pending. A passive 49.83% pairing ceiling shrank under executable guards. The broader candidate removed 21,004 steady publications but slowed steady play by 1.250 seconds and the complete loop by about 3.917 seconds. Preserve the measured deferral. [Passive versus guarded reach](https://github.com/boburning/pinch64/issues/9#issuecomment-7612553690) · [Executable proof](https://github.com/boburning/pinch64/issues/9#issuecomment-7613756901) · [Full-route result](https://github.com/boburning/pinch64/issues/9#issuecomment-7615123838) |
+| Direct imported writes and Draw→Load joining | Direct imported source writes improved a full-loop measure but worsened steady play. The separate version-preserving Draw→Load path also regressed. These are existing negative comparisons, not missing zero-copy or ordering designs. [Direct writes](https://github.com/boburning/pinch64/issues/9#issuecomment-7620093525) · [Draw→Load](https://github.com/boburning/pinch64/issues/9#issuecomment-7620466267) |
+| Co-submission and compatible native-pass retention | Both unconditional and successor-confirmed co-submit candidates lost retail throughput despite short/public gains. An 18.2% native-pass reduction also failed to transfer to runtime benefit. Fewer submissions/passes alone do not justify adoption. [Co-submit](https://github.com/boburning/pinch64/issues/9#issuecomment-7623470611) · [Confirmed successor](https://github.com/boburning/pinch64/issues/9#issuecomment-7623958455) · [Pass-retention result](https://github.com/boburning/pinch64/issues/9#issuecomment-7625389156) |
+| Unchanged-TMEM omission and larger numeric windows | Conditional TMEM readback failed to establish a native gain; draw-only omission also failed its software-Vulkan screen. A later duplicate claim was closed without rerunning it. Cap-three found zero additional eligible draws under existing bounds; the broad-cap screen found only a 1.57% optimistic additional-publication ceiling. Retain these dispositions. [Native TMEM result](https://github.com/boburning/pinch64/issues/9#issuecomment-7599255905) · [Draw-only result](https://github.com/boburning/pinch64/issues/9#issuecomment-7607509041) · [Duplicate closed](https://github.com/boburning/pinch64/issues/10#issuecomment-7622558523) · [Cap three](https://github.com/boburning/pinch64/issues/9#issuecomment-7606942323) · [Broad-cap ceiling](https://github.com/boburning/pinch64/issues/9#issuecomment-7607835422) |
+
+**Decision:** retain paraLLEl-RDP/Vulkan and the qualified bounded publication
+design; defer the tested broader alternatives. This audit establishes no new
+graphics redesign premise. Reopening E05 needs a materially changed mechanism,
+host/workload condition or independently supported missing assumption, explaining
+why the prior results no longer decide it. #614's isolated host Load Block path
+is distinct and remains under its existing owner. Changing modeled DPC completion
+timing still requires separate #29 hardware evidence. Imported host-coherent
+memory does not permit host/GPU races; every actual observer, source version,
+pending operation and failure generation remains part of the contract.
+
+The transferable coverage questions are historical source mutation, retained
+mirrored write masks, scissor-clipped live data and offset feedback. Existing
+Pinch64 tests already cover many of them; establish a missing expectation before
+adding another test. Avoid optimizing transferred bytes in isolation: PCSX2's
+developers explicitly found cases where one larger download beats several smaller
+readbacks. The objective is total submission, wait, copy and observation cost.
+[PCSX2 rationale and measured scope](https://github.com/PCSX2/pcsx2/pull/14541) ·
+[Merged change](https://github.com/PCSX2/pcsx2/commit/4b76157b9e0be3b7a8937d93e981c4380cce35b4)
+
+### Broader engineering lessons and limits
+
+| Source and inspected mechanism | Pinch64 disposition |
+| --- | --- |
+| **ares** bounds CPU regions by event/clock targets; **Mupen64Plus** prepares cached interpreter records and branch forms. **Project64** recently repaired interrupt/timer exits after COP0 changes and reverted an RSP cache-size choice that caused excessive rebuilding. [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/cpu.cpp#L56-L184) · [Mupen](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/r4300/cached_interp.c) · [Project64 exits](https://github.com/project64/project64/commit/382c1a26b19057f87972c1eb9e9211533ff638c7) · [Cache churn](https://github.com/project64/project64/commit/922ced1cd9dcc54aa1830ba53de8b17b7bf03e09) | **Retain/refine** bounded execution and exact exits. A timer deadline does not cover an intervening DMA memory observer. Bigger caches and more prepared fields are hypotheses, not inherently better designs. |
+| **CEN64** models pipeline/interlock/fault timing; its v0.3 maintainer described the limit of continuing small interpreter optimizations. **MiSTer N64** models hardware concurrency but also has FPGA timing compromises and software-derived subsystems. [CEN64 pipeline](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/pipeline.c#L484-L540) · [Historical rationale](https://github.com/n64dev/cen64/releases/tag/v0.3) · [MiSTer source](https://github.com/MiSTer-devel/N64_MiSTer/tree/5725381706e0710c1eb6d38b46f6675fc05a12ce/rtl) | **Retain** hardware-led calibration without making a complete cycle simulator a beta prerequisite. FPGA implementation is useful comparison evidence, not original-console truth by definition. |
+| **PPSSPP** consolidated CPU native backends around shared IR, moved optimization metadata out of guest memory, and added bounded interpreter block chaining. Its compile-cost work separates analysis, optimization, code generation and publication. [IR consolidation](https://github.com/hrydgard/ppsspp/pull/22563) · [Shadow metadata](https://github.com/hrydgard/ppsspp/commit/f70df399ab3fd58ac36aae79622f55717d137d13) · [Chaining](https://github.com/hrydgard/ppsspp/commit/9df6ba203141520f2747dbc5afe9981478ece4ab) · [Compile stages](https://github.com/hrydgard/ppsspp/commit/5108c39cec5321c27710f591a4fe0f6c1c41da84) | **Reaffirm** D03/D29 shared semantic facts for real consumers and metadata outside guest bytes. Inspect linked code on each claimed host before choosing dispatch. PSP/HLE scheduling and upstream speed reports do not establish N64 behavior or Pinch64 gains. |
+| **Dolphin** reconstructs pre-fault state and unlinks incoming/outgoing native edges; **QEMU** documents state-specialized blocks, precise recovery and dispatcher returns when changes may unmask interrupts. [Dolphin faults](https://github.com/dolphin-emu/dolphin/blob/18e22a31290c16bbe7d313c43f0eb8f9bed6ec9d/Source/Core/Core/PowerPC/Jit64/Jit.cpp#L1213-L1251) · [Link retirement](https://github.com/dolphin-emu/dolphin/blob/18e22a31290c16bbe7d313c43f0eb8f9bed6ec9d/Source/Core/Core/PowerPC/JitCommon/JitCache.cpp#L478-L523) · [QEMU rationale](https://github.com/qemu/qemu/blob/20c0565dea3cafee2ac9f1e9e28b4ee2b1df7746/docs/devel/tcg.rst) | **Retain** Cranelift and current owned synchronous calls. Add incoming-link retirement and stale-job publication checks if those mechanisms are introduced; do not prebuild them. Keep delay-slot faults and instruction-cache visibility independently tested. |
+| **DuckStation** and **PCSX2** vary write protection, code comparison/revalidation and fallback for frequently changing or mixed code/data pages. Their comments explain churn and policy costs. [DuckStation](https://github.com/stenzek/duckstation/blob/ada62605141b8847e8d85d90ff978ba9c5228a1d/src/core/cpu_code_cache.cpp#L646-L716) · [PCSX2](https://github.com/PCSX2/pcsx2/blob/cf68d519363259a07ac114a8aecb4bf9080fcd50/pcsx2/x86/ix86-32/iR5900.cpp#L2020-L2103) | **Defer** fastmem/page-protection machinery until current validation cost warrants it. N64 cached instructions can remain old after backing RAM changes. Exact guest fetch visibility remains authoritative. DuckStation is a design comparator; its inspected [license](https://github.com/stenzek/duckstation/blob/ada62605141b8847e8d85d90ff978ba9c5228a1d/LICENSE) is CC-BY-NC-ND-4.0, not a reusable GPL dependency. |
+| **RPCS3** stores observed SPU guest code and reanalyzes/compiles it locally with managed workers. [Observed programs](https://github.com/RPCS3/rpcs3/blob/33afa21ffc9df88724b54fe610661dff569353ef/rpcs3/Emu/Cell/SPUCommonRecompiler.cpp#L731-L833) · [Preparation](https://github.com/RPCS3/rpcs3/blob/33afa21ffc9df88724b54fe610661dff569353ef/rpcs3/Emu/Cell/SPUCommonRecompiler.cpp#L970-L1061) | **Retain** D21's staged comparison: demand execution, local portable hints, useful preparation, then native artifacts only if justified. Measure startup plus play, unused preparation and foreground contention. |
+| **N64Recomp/N64ModernRuntime/RSPRecomp** use known function/overlay structure and host services; configured static RSP handling simplifies DMA/status. **RT64** separates native RAM effects from enhanced/interpolated presentation. The [pinned comparison below](#recompilation-and-native-ports) records these assumptions and their history. | **Reaffirm** D29/D30. Use symbols and control-flow recovery for diagnosis/preparation; prove an equivalent routine or service can return to ordinary execution at each exposed boundary. Full decompilation is unnecessary, but recognized code is not proof of an equivalent replacement. Defer a separate port runtime and dual authoritative renderers. |
+| **Mupen64Plus-Next** fixed EGL integration by using the frontend-owned current display rather than opening another default display. **simple64X** continues a Windows/Mupen-derived product branch; **Joey64** has the existing pinned Android automation audit. [EGL repair](https://github.com/libretro/mupen64plus-libretro-nx/commit/8623e490a8773fcb6c10f424cebbdb0ac44e88ea) · [simple64X](https://github.com/GamesExObscura/simple64X/tree/59673bdcea962732c981fb8610c65ffe224554e9) · [Joey64](JOEY64_RESEARCH.md) | **Retain** frontend ownership, current SDL/Qt services and shared machine policy. Compare exact recovery/input/package journeys, not marketing feature parity. No new settings database or plugin/backend selection layer is justified. |
+
+### Independence, coverage and remaining uncertainty
+
+Gopher64's maintainer explicitly describes the CPU/cache implementation as
+original and most RSP opcodes as derived from ares. ModernRuntime's RSP vector
+headers also credit ares. paraLLEl-RDP integrations share renderer lineage and
+its Angrylion comparison history; paraLLEl-RSP credits CEN64 and other work.
+Mupen64Plus, Next, simple64 descendants and Joey64 are related implementations.
+Agreement must be attributed at the specific subsystem. Use discrepancies to
+select hardware or independently authored probes; do not count related projects
+as independent votes.
+[Gopher developer explanation](https://github.com/gopher64/gopher64/discussions/386) ·
+[ModernRuntime attribution](https://github.com/N64Recomp/N64ModernRuntime/blob/e4342ae030a9d94aa97a81aafd3368ed7daa74df/librecomp/include/librecomp/rsp_vu.hpp) ·
+[RSP credits](https://github.com/libretro/parallel-rsp/blob/9ab776a2ce28899769c4f911403234cac62fc799/CREDITS.txt)
+
+Angrylion and GLideN64 remain useful external raster/feedback and texture-format
+comparators. Their global state, compatibility modes, HLE assumptions or legacy
+terms do not justify adding shipping backends. The [primary-source inventory](#emulation-graphics-and-performance-counterexamples)
+and [hardware fixtures](#hardware-and-independently-authored-fixtures) retain
+their exact references. Product, cartridge identity, peripherals, persistence,
+input, diagnostics, libretro and packaging use the existing
+[product research](PRODUCT_RESEARCH.md), [hardware research](HARDWARE_RESEARCH.md),
+[peripheral inventory](PERIPHERALS.md) and [dependency policy](DEPENDENCIES.md).
+The [follow-through table](IMPLEMENTATION_PLAN.md#comparative-engineering-follow-through)
+maps the additional questions to existing acceptance and owners.
+
+The principal unresolved measurements are matched Gopher64 throughput, the payoff
+of a demonstrably different RSP SIMD design, and paced-player gains. Broader
+graphics-window reach has already been measured; a new proposal must account for
+those results before reopening it. The source/history review does not complete
+the remaining experiments. Missing historical rationale is left unknown. Upstream
+contribution restrictions are respected, and the inspected source or a public
+repository license does not authorize incorporating reconstructed game data.
 
 ## Where research enters the machine
 
