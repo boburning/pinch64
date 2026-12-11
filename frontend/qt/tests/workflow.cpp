@@ -89,9 +89,6 @@ void Workflow::playPauseAndReturn()
     qputenv("SDL_AUDIO_DRIVER", "disk");
     qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(pcm));
     exercise(profile, pcm);
-    // On Windows SDL writes the disk sink through an exclusive file handle.
-    // Destruction of the player closes it before this portable read.
-    QVERIFY(nonzeroAudioBytes(pcm) > 0);
 }
 
 void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
@@ -354,6 +351,9 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(QDir().rmdir(blocked));
     press(returnButton);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    // On Windows SDL opens the disk sink exclusively. Returning Home must
+    // release it while the player remains available for another game.
+    QVERIFY(nonzeroAudioBytes(pcm) > 0);
     QVERIFY(save.open(QIODevice::ReadOnly));
     auto committed = original;
     committed.replace(0, 4, QByteArray(4, '\0')); // erased 0xffffffff + 1 on boot

@@ -313,10 +313,15 @@ impl Player {
         }
         output.pending = pending;
         drop(output);
-        if pending == Pending::Opening && self.sdl.is_none() {
-            self.sdl = DesktopIo::new(Arc::clone(&self.exchange.audio))
-                .inspect_err(|error| eprintln!("desktop input/audio: {error}"))
-                .ok();
+        if pending == Pending::Opening {
+            if self.sdl.is_none() {
+                self.sdl = DesktopIo::new()
+                    .inspect_err(|error| eprintln!("desktop input/audio: {error}"))
+                    .ok();
+            }
+            if let Some(io) = &mut self.sdl {
+                io.open_audio(Arc::clone(&self.exchange.audio));
+            }
         }
         self.sampled_menu_phase = None;
         self.reserve_resuming_buttons = pending == Pending::Resuming;
@@ -392,6 +397,12 @@ impl Player {
                 output.pending,
             )
         };
+        if phase == Phase::Home
+            && pending == Pending::None
+            && let Some(io) = &mut self.sdl
+        {
+            io.audio = None;
+        }
         let playing = phase == Phase::Playing && pending == Pending::None;
         let mut menu_commands = Vec::new();
         if service_io {
@@ -468,29 +479,37 @@ struct DesktopIo {
     events: EventPump,
     menu_buttons_held: [u16; gamepad::PORTS],
     gamepad_revision: u32,
-    _sdl: Sdl,
+    sdl: Sdl,
 }
 
 impl DesktopIo {
-    fn new(buffer: Arc<AudioBuffer>) -> Result<Self, String> {
+    fn new() -> Result<Self, String> {
         let sdl = sdl3::init().map_err(|error| error.to_string())?;
         let events = sdl.event_pump().map_err(|error| error.to_string())?;
-        let audio = sdl
-            .audio()
-            .inspect_err(|error| eprintln!("audio: {error}"))
-            .ok();
         let gamepads = sdl
             .gamepad()
             .inspect_err(|error| eprintln!("gamepads: {error}"))
             .ok();
         Ok(Self {
-            audio: audio.map(|subsystem| DeviceOutput::new(subsystem, buffer)),
+            audio: None,
             gamepads: gamepads.map(gamepad::Gamepads::new),
             events,
             menu_buttons_held: [0; gamepad::PORTS],
             gamepad_revision: 0,
-            _sdl: sdl,
+            sdl,
         })
+    }
+
+    fn open_audio(&mut self, buffer: Arc<AudioBuffer>) {
+        // A new request can arrive after Return finished but before the GUI
+        // polled Home. Retire that owner before opening against its buffer.
+        self.audio = None;
+        self.audio = self
+            .sdl
+            .audio()
+            .inspect_err(|error| eprintln!("audio: {error}"))
+            .ok()
+            .map(|subsystem| DeviceOutput::new(subsystem, buffer));
     }
 
     fn pump_events(&mut self, phase: Phase, ready: bool) -> Vec<MenuCommand> {
@@ -849,6 +868,23 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reopening_playback_before_home_is_sampled_keeps_the_buffer_available() {
+        assert!(sdl3::hint::set_with_priority(
+            "SDL_AUDIO_DRIVER",
+            "dummy",
+            &sdl3::hint::Hint::Override,
+        ));
+        let buffer = Arc::new(AudioBuffer::default());
+        let mut io = DesktopIo::new().unwrap();
+        io.open_audio(Arc::clone(&buffer));
+        assert!(buffer.available());
+        io.open_audio(Arc::clone(&buffer));
+        assert!(buffer.available());
+        drop(io);
+        assert!(!buffer.available());
+    }
 
     #[test]
     fn fast_resume_discards_queued_menu_edges_and_samples_held_buttons() {
