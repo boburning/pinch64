@@ -222,9 +222,9 @@ struct Rdram {
 }
 
 impl Rdram {
-    fn new(bytes: usize) -> Result<Self, RdpError> {
-        let layout = Layout::from_size_align(bytes, RDRAM_ALIGNMENT)
-            .map_err(|_| RdpError::InvalidArgument)?;
+    fn new(bytes: usize, alignment: usize) -> Result<Self, RdpError> {
+        let layout =
+            Layout::from_size_align(bytes, alignment).map_err(|_| RdpError::InvalidArgument)?;
         // SAFETY: the layout has a non-zero size (checked by the caller).
         let ptr = unsafe { alloc_zeroed(layout) };
         NonNull::new(ptr)
@@ -263,10 +263,14 @@ impl Rdp {
     /// Creates a renderer with zeroed RDRAM of `rdram_bytes`
     /// ([`RDRAM_BASE_BYTES`] or [`RDRAM_EXPANDED_BYTES`]).
     pub fn new(rdram_bytes: usize) -> Result<Self, RdpError> {
+        Self::with_rdram_alignment(rdram_bytes, RDRAM_ALIGNMENT)
+    }
+
+    fn with_rdram_alignment(rdram_bytes: usize, alignment: usize) -> Result<Self, RdpError> {
         if rdram_bytes != RDRAM_BASE_BYTES && rdram_bytes != RDRAM_EXPANDED_BYTES {
             return Err(RdpError::InvalidArgument);
         }
-        let rdram = Rdram::new(rdram_bytes)?;
+        let rdram = Rdram::new(rdram_bytes, alignment)?;
         let mut info = ffi::DeviceInfo::zeroed();
         let mut raw = std::ptr::null_mut();
         // SAFETY: `rdram` is a live, aligned allocation of `rdram_bytes` that this
@@ -275,7 +279,7 @@ impl Rdp {
             ffi::p64_rdp_create(
                 rdram.ptr.as_ptr().cast(),
                 rdram_bytes,
-                RDRAM_ALIGNMENT,
+                rdram.layout.align(),
                 rdram_bytes / HIDDEN_DIVISOR,
                 &mut raw,
                 &mut info,
@@ -613,5 +617,43 @@ impl From<ffi::DeviceInfo> for DeviceInfo {
             rdram_imported: info.rdram_imported != 0,
             import_alignment: info.import_alignment,
         }
+    }
+}
+
+#[cfg(test)]
+mod import_alignment_tests {
+    use super::*;
+
+    #[test]
+    fn insufficient_import_alignment_still_publishes_native_effects() {
+        // Smaller than llvmpipe's external-host requirement. The caller owns
+        // only this alignment even if its pointer happens to be more aligned.
+        const ALLOCATION_ALIGNMENT: usize = 64;
+        let mut rdp = Rdp::with_rdram_alignment(RDRAM_BASE_BYTES, ALLOCATION_ALIGNMENT).unwrap();
+        eprintln!(
+            "{}, advertised import alignment {} bytes",
+            rdp.device(),
+            rdp.device().import_alignment,
+        );
+        if rdp.device().import_alignment > ALLOCATION_ALIGNMENT as u64 {
+            assert!(!rdp.device().rdram_imported);
+        }
+
+        // Authored RGBA16 fill of a 64×32 framebuffer. Command fields follow
+        // N64brew RDP Commands rev. 5947. The sample is inside the scissor.
+        const FB: usize = 0x10_0000;
+        for command in [
+            [0x3f10_003f, FB as u32],   // SetColorImage
+            [0x2d00_0000, 0x000f_c080], // SetScissor
+            [0x2f30_0000, 0],           // SetOtherModes: FILL
+            [0x3700_0000, 0x07c1_07c1], // SetFillColor
+            [0x360f_c07c, 0],           // FillRectangle
+            [0x2900_0000, 0],           // SyncFull
+        ] {
+            rdp.command(&command).unwrap();
+        }
+        let ram = rdp.rdram().unwrap();
+        assert_eq!(ram.read_u16(FB + (64 + 1) * 2), Some(0x07c1));
+        assert_eq!(ram.read_u16(FB - 2), Some(0));
     }
 }
