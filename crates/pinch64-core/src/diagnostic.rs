@@ -100,6 +100,14 @@ pub struct Snapshot {
     cpu_stall: Option<crate::cpu_stall::CpuStall>,
 }
 
+impl Snapshot {
+    /// RDP state to rebuild a renderer for this checkpoint, when the snapshot
+    /// has a command interface and no submission awaiting host output.
+    pub fn rdp_state(&self) -> Option<crate::RdpStateRecord<'_>> {
+        self.dp.as_ref()?.restoration_record()
+    }
+}
+
 impl Machine {
     /// Load big-endian words into the zeroed direct-test environment.
     /// The aligned, sign-extended KSEG1 entry must point into those words.

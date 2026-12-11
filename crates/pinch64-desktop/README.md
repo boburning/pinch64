@@ -124,6 +124,13 @@ exit report give the current engine's cumulative execution counts. All
 | Rumble Pak | `--rumble-pak` inserts a Rumble Pak in controller 1 instead; it holds no data and conflicts with `--controller-pak`. While the guest runs its motor, controller 1's gamepad vibrates at full strength on both of SDL's motors. The request expires after 250 ms and is renewed each field; because it expires, SDL stops the pad when it is closed, on an error exit too. SDL enforces the expiry only when the adapter pumps events, so a stall inside a field does not stop the pad. The pad stops when the guest halts, when F1 or F7 changes the timeline (the next field's motor state decides), and at exit. A pad that cannot vibrate is reported once. The first field whose motor runs without a gamepad in controller 1 is reported. The motor follows the guest when an input script plays controller 1, too. `--port-rumble-pak PORT` inserts a Rumble Pak in controller 2, 3 or 4 and vibrates that controller's gamepad the same way. |
 | Keys | As above. F1 cold-boots the same image with the current committed save and the same Paks in every controller, a Rumble Pak's motor stopped. F5/F7 save and load one in-memory state, which includes the save board and every controller's Pak, so a load also restores all their files at the end of the next field. With the renderer attached, a load rebuilds its RDP state and the next field redraws the image. |
 
+If the renderer rebuild fails, the current timeline, save and Controller Paks
+stay in place. If the current renderer also fails to rebuild, F7 first retries
+that renderer so the current session can resume. A later F7 loads the saved
+state. Recording and tracing end before the first request after a renderer
+rebuild attempt retires the live renderer. This preserves a replayable prefix
+while the current game can continue after recovery.
+
 `--input`, `--record` and `--trace` work as in [Automation](#automation) and
 [Replay and restore](#replay-and-restore-m1-05), with one field per request
 (blank and halted requests included). A recording's `program` line is the
@@ -139,8 +146,8 @@ files back first; a replay with other files, or another choice of Pak, is
 refused. The trace's scanout is the renderer's image at each field start, so it
 is `-` without `--features rdp` or a usable Vulkan device. Traces compare only
 between runs with the same renderer and device: the renderer writes RDRAM, which
-the state digest covers, and without one a guest that draws stops. F1 and F7 end
-the recording and the trace, as for the diagnostic. `--state`, `--restore` and
+the state digest covers, and without one a guest that draws stops. F1 and a
+successful F7 state load end the recording and the trace. `--state`, `--restore` and
 `--save-state-at` do not apply to cartridges yet: cartridge states exist only in
 memory.
 

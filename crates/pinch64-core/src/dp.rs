@@ -514,6 +514,23 @@ pub(crate) enum Submitter {
 }
 
 impl Dpc {
+    pub(crate) fn restoration_record(&self) -> Option<RdpStateRecord<'_>> {
+        if self.output_pending() {
+            return None;
+        }
+        let state = &self.state;
+        Some(RdpStateRecord {
+            commands: (0..STATE_SLOTS)
+                .filter(|slot| state.framed & 1 << slot != 0)
+                .map(|slot| {
+                    let word = state.words[slot];
+                    [(word >> 32) as u32, word as u32]
+                })
+                .collect(),
+            tmem: &state.tmem,
+        })
+    }
+
     /// The register offset for a physical address in the DPC window. The eight
     /// registers mirror every 0x20 bytes through 0x041F_FFFF.
     pub(crate) fn register(physical: u32) -> Option<u32> {
@@ -1111,20 +1128,7 @@ impl crate::Machine {
     /// complete undrained capture holds no loads or draws that read RDRAM, so
     /// replaying it after the record changes nothing. Reading has no guest effect.
     pub fn rdp_state(&self) -> Option<RdpStateRecord<'_>> {
-        if self.rdp_output_pending() {
-            return None;
-        }
-        let state = &self.dp.as_ref()?.state;
-        Some(RdpStateRecord {
-            commands: (0..STATE_SLOTS)
-                .filter(|slot| state.framed & 1 << slot != 0)
-                .map(|slot| {
-                    let word = state.words[slot];
-                    [(word >> 32) as u32, word as u32]
-                })
-                .collect(),
-            tmem: &state.tmem,
-        })
+        self.dp.as_ref()?.restoration_record()
     }
 
     /// The RSP and the DPC it reaches through COP0 $c8–$c15, if the profile has an RSP.

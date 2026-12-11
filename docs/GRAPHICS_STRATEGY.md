@@ -28,7 +28,7 @@ results narrow the open work.
 
 | Evidence | Remaining work |
 | --- | --- |
-| [#544](https://github.com/boburning/pinch64/pull/544) preserves RDP/VI dither positions and the previous-blank flag for successful same-renderer restoration. | The no-op load/tile discrepancy is still recorded. Rebuild failure can still replace the live machine and return success before the next run reports a render halt. |
+| [#544](https://github.com/boburning/pinch64/pull/544) preserves RDP/VI dither positions and the previous-blank flag. [#562](https://github.com/boburning/pinch64/issues/562) covers preserving the current session and media when rebuilding fails. | The no-op load/tile discrepancy and cross-renderer continuation remain separate. |
 | [#545](https://github.com/boburning/pinch64/pull/545) qualifies a guarded RSP draw pair with source-version checks on the tested path. | [#561](https://github.com/boburning/pinch64/pull/561) was an open candidate at the integration baseline and covers a guarded texture-load extension. Additional overlap depends on first-observer, read-version and old-write isolation checks. |
 | [#554](https://github.com/boburning/pinch64/pull/554) fixes signed X binning and regenerates the pinned shader bank. [#30's dependency audit](https://github.com/boburning/pinch64/issues/30#issuecomment-7606126285) found no proven move to another paraLLEl-RDP lineage. | Qualify the actual runtime capabilities and preserve pin, patch and fixture provenance. The bank contains 37 SPIR-V 1.3 modules. There are 24 declarations each for 8-bit and 16-bit storage-buffer access across those modules and zero Int64 capability declarations. [Bank provenance](DEPENDENCIES.md#parallel-rdp-integration) |
 | [#549](https://github.com/boburning/pinch64/pull/549) improved Qt frame wake. [#555](https://github.com/boburning/pinch64/pull/555) verified the public Qt 6.12.1 SDK in scoped workflows. [#559](https://github.com/boburning/pinch64/pull/559) removed the worker's full CPU frame copy. | Readback, Qt image copy and texture upload remain. Use the [frontend evidence](TESTING.md#frontend-integration-qualification) for measured Qt/SDL comparisons, including the WSLg compositor-input latency gap and limits of each result. |
@@ -98,9 +98,10 @@ Record unsupported and unavailable reasons through initialization, shader
 creation, representative rendering and presentation. A Vulkan Profile can
 capture a stable reproducible intersection and aid measurement. The shipping
 decision depends on runtime capabilities, device/driver evidence and the
-frontend contract. The current reset/restore and interim libretro cold-boot
-paths create a replacement before retiring the old renderer. Exercise those
-paths as well as any proposed staging or shared-device path under per-instance
+frontend contract. Restore retires its old Vulkan instance before rebuilding.
+The current reset and interim libretro cold-boot paths create a replacement
+before retiring the old renderer. Exercise those paths and any proposed
+overlapping staging or shared-device path under per-instance
 dispatch qualification. The scoped loader probe in #8 observed a first
 renderer's scanout reaching a second instance's format callback. Direct
 lavapipe can mask that issue. [Dispatch evidence](https://github.com/boburning/pinch64/issues/8#issuecomment-7605487404) Khronos CTS qualifies API behavior at a submitted scope.

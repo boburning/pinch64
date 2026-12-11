@@ -2965,13 +2965,15 @@ Zero TMEM is not uploaded, so the 4-bit power-on texture image stays too.
 Tile 0's size returns to the record's, or to the power-on zeros through a
 Set Tile Size. The next submission or field then sends all
 of RDRAM and hidden RDRAM. Debug builds compare the rebuilt TMEM with the
-record. On failure the current session stores a render halt and returns
-success after replacing the machine. [#562](https://github.com/boburning/pinch64/issues/562)
-owns explicit failure and protection of the last confirmed progress. Each
-restore creates a new paraLLEl-RDP instance, with its Vulkan device and
-shaders, so it costs far more than a machine restore; rewind and rollback
-need a cheaper path. One case can still differ from an uninterrupted
-session: a load that paraLLEl-RDP treats as a no-op keeps its tile's old size
+record. The session retires the old Vulkan renderer before creating its
+replacement and applies the machine snapshot after the replacement succeeds.
+If the rebuild fails, the session reports it and rebuilds the previous renderer
+from the live machine. If both rebuilds fail, the session halts with the live
+machine, its media views and its latest available CPU frame. An explicit retry
+can rebuild that renderer without changing the guest timeline.
+Each restore creates a new paraLLEl-RDP instance with its Vulkan device and
+shaders. Rewind and rollback need a cheaper path. One case can still differ
+from an uninterrupted session. A load that paraLLEl-RDP treats as a no-op keeps its tile's old size
 there, while the record and so the rebuilt renderer take the load's
 coordinates, as angrylion-rdp-plus does. Without a renderer, a guest submission that reaches RDRAM
 halts with the core's unsupported-access exit. `cargo test -p pinch64-host

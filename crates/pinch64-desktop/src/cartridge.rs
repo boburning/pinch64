@@ -399,7 +399,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         )),
         None => None,
     };
-    // A reset or state load from the keyboard leaves the recorded timeline.
+    // Keyboard timeline changes and renderer reconstruction end capture.
     let mut replayable = true;
     let mut recorded_until = None;
     // The run stopped where a replayed recording ends.
@@ -459,10 +459,8 @@ pub fn run(options: &Options) -> Result<(), String> {
         None => None,
     };
     let keyboard_focus = sdl.keyboard();
-    // The latest new image presented, and the last halt, for the control
-    // client.
+    // The latest new image presented, for the control client.
     let mut image: Option<control::Image> = None;
-    let mut halt: Option<String> = None;
     // Why the loop ended, for a control client's step in progress.
     let mut stop = "quit";
     let mut reported_no_pad_rumble = [false; gamepad::PORTS];
@@ -496,26 +494,46 @@ pub fn run(options: &Options) -> Result<(), String> {
                         scancode: Some(key),
                         repeat: false,
                         ..
-                    } if command(key, &mut session, &mut slot) => {
-                        #[cfg(feature = "native-cpu")]
-                        if let Some(engine) = native.as_mut() {
-                            *engine = pinch64_core::NativeCpu::default();
+                    } => match command(key, &mut session, &mut slot) {
+                        CommandOutcome::Unchanged => {}
+                        #[cfg(feature = "rdp")]
+                        CommandOutcome::RendererInterrupted => {
+                            reported.halt = false;
+                            if session.halted().is_some()
+                                && let Some(gamepads) = gamepads.as_mut()
+                            {
+                                gamepads.stop_rumble();
+                            }
+                            if replayable {
+                                replayable = false;
+                                recorded_until = Some(run);
+                                if options.record.is_some() || trace.is_some() {
+                                    eprintln!(
+                                        "renderer reconstruction before field {run}. Replay capture stops here."
+                                    );
+                                }
+                            }
                         }
-                        sound.clear();
-                        // The next field's motor state decides, from the new timeline.
-                        if let Some(gamepads) = gamepads.as_mut() {
-                            gamepads.stop_rumble();
+                        CommandOutcome::TimelineChanged => {
+                            #[cfg(feature = "native-cpu")]
+                            if let Some(engine) = native.as_mut() {
+                                *engine = pinch64_core::NativeCpu::default();
+                            }
+                            sound.clear();
+                            // The next field's motor state decides, from the new timeline.
+                            if let Some(gamepads) = gamepads.as_mut() {
+                                gamepads.stop_rumble();
+                            }
+                            reported.halt = false;
+                            if replayable
+                                && let Some(note) = timeline_left(options, trace.is_some(), false)
+                            {
+                                replayable = false;
+                                recorded_until = Some(run);
+                                eprintln!("{note} before field {run}");
+                            }
                         }
-                        reported.halt = false;
-                        halt = None;
-                        if replayable
-                            && let Some(note) = timeline_left(options, trace.is_some(), false)
-                        {
-                            replayable = false;
-                            recorded_until = Some(run);
-                            eprintln!("{note} before field {run}");
-                        }
-                    }
+                    },
                     _ => {}
                 }
             }
@@ -541,7 +559,7 @@ pub fn run(options: &Options) -> Result<(), String> {
                     field: run,
                     image,
                     focus,
-                    halted: halt.clone(),
+                    halted: session.halted().map(|halt| format!("{halt:?}")),
                     audio: control::AudioView {
                         last: last_audio.as_ref().map(|(field, audio)| (*field, audio)),
                         total_frames: guest_frames,
@@ -604,17 +622,11 @@ pub fn run(options: &Options) -> Result<(), String> {
                     );
                 }
             }
-            let outcome_name = match &outcome {
-                CartridgeField::Field => "field",
-                CartridgeField::NoField => "no_field",
-                CartridgeField::Halted(stopped) => {
-                    halt = Some(format!("{stopped:?}"));
-                    "halted"
-                }
+            let (outcome_name, field_halt) = match &outcome {
+                CartridgeField::Field => ("field", None),
+                CartridgeField::NoField => ("no_field", None),
+                CartridgeField::Halted(stopped) => ("halted", Some(format!("{stopped:?}"))),
             };
-            let field_halt = matches!(outcome, CartridgeField::Halted(_))
-                .then(|| halt.clone())
-                .flatten();
             match outcome {
                 CartridgeField::Field => {}
                 CartridgeField::NoField if !reported.video => {
@@ -857,44 +869,97 @@ fn frame(_: &CartridgeSession) -> Option<Image<'_>> {
     None
 }
 
-/// F1 resets, keeping the committed save; F5/F7 save and load one in-memory
-/// state, which includes the save board, so a load also restores its save.
-/// Returns whether the guest timeline changed.
+#[derive(Debug, Eq, PartialEq)]
+enum CommandOutcome {
+    Unchanged,
+    #[cfg(feature = "rdp")]
+    RendererInterrupted,
+    TimelineChanged,
+}
+
+/// F1 resets, keeping the committed save. F5/F7 save and load one in-memory
+/// state, including its save board. F7 first recovers a stopped renderer if owed.
 fn command(
     key: Scancode,
     session: &mut CartridgeSession,
     slot: &mut Option<CartridgeSnapshot>,
-) -> bool {
+) -> CommandOutcome {
     match key {
         Scancode::F1 => {
             session.reset();
-            true
+            CommandOutcome::TimelineChanged
         }
         Scancode::F5 => {
             match session.snapshot() {
                 Some(snapshot) => *slot = Some(snapshot),
                 None => eprintln!("no state while an RDP submission awaits the renderer"),
             }
-            false
+            CommandOutcome::Unchanged
         }
         // The slot holds only this session's states, taken with the renderer
         // choice it keeps for its whole run.
-        Scancode::F7 => match slot {
-            Some(snapshot) => {
-                session
-                    .restore(snapshot)
-                    .expect("the slot holds this session's state");
-                true
+        Scancode::F7 => {
+            #[cfg(feature = "rdp")]
+            match session.recover_renderer() {
+                Ok(true) => {
+                    eprintln!("renderer recovered. Press F7 again to load the saved state.");
+                    return CommandOutcome::RendererInterrupted;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!("could not recover the current renderer: {error}");
+                    return CommandOutcome::Unchanged;
+                }
             }
-            None => false,
-        },
-        _ => false,
+            let Some(snapshot) = slot else {
+                return CommandOutcome::Unchanged;
+            };
+            match session.restore(snapshot) {
+                Ok(()) => CommandOutcome::TimelineChanged,
+                Err(error) => {
+                    eprintln!("could not load the saved state: {error}");
+                    #[cfg(feature = "rdp")]
+                    if matches!(error, host::RestoreError::Renderer { .. }) {
+                        if session.renderer_recovery_pending() {
+                            eprintln!("press F7 to rebuild the current session's renderer");
+                        }
+                        return CommandOutcome::RendererInterrupted;
+                    }
+                    CommandOutcome::Unchanged
+                }
+            }
+        }
+        _ => CommandOutcome::Unchanged,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_f7_leaves_the_current_timeline_in_place() {
+        let image = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let mut session = CartridgeSession::boot(image.to_vec(), None).unwrap();
+        let other = CartridgeSession::boot_with_hardware(
+            image.to_vec(),
+            None,
+            LaunchHardware {
+                expansion_pak: true,
+                ..LaunchHardware::default()
+            },
+        )
+        .unwrap();
+        let mut slot = Some(other.snapshot().unwrap());
+        let before = session.machine().state_digest();
+
+        assert_eq!(
+            command(Scancode::F7, &mut session, &mut slot),
+            CommandOutcome::Unchanged
+        );
+        assert_eq!(session.machine().state_digest(), before);
+        assert!(slot.is_some());
+    }
 
     #[test]
     fn only_a_running_motor_of_a_live_guest_vibrates() {
