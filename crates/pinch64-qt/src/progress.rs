@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{CARTRIDGE_ROM_MAX_BYTES, CartridgeImage};
-use pinch64_host::CartridgeSession;
 use pinch64_host::write_state;
+use pinch64_host::{CartridgeSession, LaunchHardware};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -22,6 +22,7 @@ impl Progress {
     pub(crate) fn boot(
         path: &Path,
         profile: &Path,
+        hardware: LaunchHardware,
     ) -> Result<(CartridgeSession, Option<Self>), Problem> {
         let bytes = read_file(path, CARTRIDGE_ROM_MAX_BYTES).map_err(|error| {
             eprintln!("read cartridge: {error}");
@@ -32,7 +33,7 @@ impl Progress {
             Problem::Boot
         })?;
         let Some(capacity) = image.save_capacity() else {
-            return Ok((boot(image, None)?, None));
+            return Ok((boot(image, None, hardware)?, None));
         };
         let stem: String = image
             .sha256()
@@ -58,7 +59,7 @@ impl Progress {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(save_problem(error)),
         };
-        let session = boot(image, existing.clone())?;
+        let session = boot(image, existing.clone(), hardware)?;
         let committed = existing.or_else(|| session.save().map(Box::from));
         Ok((
             session,
@@ -82,8 +83,12 @@ impl Progress {
     }
 }
 
-fn boot(image: CartridgeImage, save: Option<Box<[u8]>>) -> Result<CartridgeSession, Problem> {
-    CartridgeSession::boot_image(image, save).map_err(|error| {
+fn boot(
+    image: CartridgeImage,
+    save: Option<Box<[u8]>>,
+    hardware: LaunchHardware,
+) -> Result<CartridgeSession, Problem> {
+    CartridgeSession::boot_image(image, save, hardware).map_err(|error| {
         eprintln!("boot game: {error}");
         if matches!(
             error,
@@ -154,11 +159,16 @@ mod tests {
         }
         fs::write(&v64, &bytes).unwrap();
 
-        let (_, owned) = Progress::boot(&z64, &profile).unwrap();
+        let standard = LaunchHardware::default();
+        let expanded = LaunchHardware {
+            expansion_pak: true,
+            ..standard
+        };
+        let (_, owned) = Progress::boot(&z64, &profile, standard).unwrap();
         let owned = owned.unwrap();
         let save = owned.path.clone();
         assert!(matches!(
-            Progress::boot(&v64, &profile),
+            Progress::boot(&v64, &profile, expanded),
             Err(Problem::GameInUse)
         ));
         drop(owned);
@@ -166,7 +176,7 @@ mod tests {
         // A malformed existing file must survive an unsuccessful boot.
         fs::write(&save, b"original").unwrap();
         assert!(matches!(
-            Progress::boot(&v64, &profile),
+            Progress::boot(&v64, &profile, expanded),
             Err(Problem::ReadSave)
         ));
         assert_eq!(fs::read(&save).unwrap(), b"original");
@@ -175,8 +185,9 @@ mod tests {
         // alias, through the same session and save board.
         let expected = vec![0x55; 32 * 1024];
         fs::write(&save, &expected).unwrap();
-        let (session, alias) = Progress::boot(&v64, &profile).unwrap();
+        let (session, alias) = Progress::boot(&v64, &profile, expanded).unwrap();
         assert_eq!(alias.unwrap().path, save);
+        assert!(session.hardware().expansion_pak);
         assert_eq!(session.save(), Some(expected.as_slice()));
     }
 }

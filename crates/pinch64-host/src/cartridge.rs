@@ -247,8 +247,9 @@ impl CartridgeSession {
     pub fn boot_image(
         cartridge: CartridgeImage,
         save: Option<Box<[u8]>>,
+        hardware: LaunchHardware,
     ) -> Result<Self, CartridgeLoadError> {
-        Self::launch_image(cartridge, save, LaunchHardware::default(), None)
+        Self::launch_image(cartridge, save, hardware, None)
     }
 
     fn launch_image(

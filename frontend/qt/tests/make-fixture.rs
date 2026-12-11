@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A libdragon IPL3 image whose RDP fill follows the Joybus A button.
+//! A libdragon IPL3 image whose base RDP fill follows the Joybus A button.
+//! Expanded memory initially draws blue from a framebuffer above 4 MiB.
 
 #[path = "../../../crates/pinch64-desktop/tests/support/mod.rs"]
 mod support;
@@ -8,6 +9,7 @@ mod support;
 use support::{count_sram, fill_list, pif_exchange, rom, store, vi_ntsc};
 
 const FRAMEBUFFER: u32 = 0x0010_0000;
+const EXPANDED_FRAMEBUFFER: u32 = 0x0050_0000;
 const POLL: u32 = 0xa00;
 const REPLY: u32 = 0xa40;
 const LIST: u32 = 0xd00;
@@ -27,7 +29,22 @@ fn branch(code: &mut [u32], index: usize, target: usize) {
 
 fn main() {
     let mut code = count_sram(0xc00);
+    // The pinned libdragon compatibility loader leaves installed memory
+    // size at 0x80000318 (boot/loader_compat.c). Read through KSEG1.
+    code.extend([0x3c0c_a000, 0x8d8d_0318, 0x3c0e_0080]); // t5 = size, t6 = 8 MiB
+    let standard = code.len();
+    code.extend([0x15ae_0000, 0]); // bne t5, t6, standard
+    code.extend(vi_ntsc(EXPANDED_FRAMEBUFFER));
+    code.push(0x3c08_a000); // lui t0, uncached RDRAM
+    code.extend(store(LIST + 4, EXPANDED_FRAMEBUFFER)); // SET_COLOR_IMAGE address
+    code.extend(store(LIST + 28, 0x003f_003f)); // two blue RGBA5551 pixels
+    let start = code.len();
+    code.extend([0x1000_0000, 0]); // b start
+    let standard_target = code.len();
     code.extend(vi_ntsc(FRAMEBUFFER));
+    let kick_target = code.len();
+    branch(&mut code, standard, standard_target);
+    branch(&mut code, start, kick_target);
     kick(&mut code);
     code.push(0x3c08_a450); // lui t0, AI
     for (offset, value) in [
@@ -39,7 +56,7 @@ fn main() {
     ] {
         code.extend(store(offset, value));
     }
-    code.push(0x0000_8025); // or s0, zero, zero. Red was already submitted.
+    code.push(0x0000_8025); // or s0, zero, zero. The initial fill was already submitted.
     let read = code.len();
     code.extend(pif_exchange(POLL, REPLY));
     code.push(0x3c0c_a000); // lui t4, uncached RDRAM

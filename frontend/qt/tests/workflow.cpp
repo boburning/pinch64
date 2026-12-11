@@ -189,6 +189,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(drop.isAccepted());
     QCOMPARE(drop.dropAction(), Qt::CopyAction);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QVERIFY(!player.expansionActive());
+    QVERIFY(player.cartridgeSave());
     auto *view = item(window, "gameView");
     QVERIFY(view);
     QTRY_COMPARE(QGuiApplication::focusWindow(), window);
@@ -289,6 +291,28 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     save.close();
     QTRY_VERIFY(visibleFocus(open));
     QCOMPARE(player.pending(), PlayerModel::None);
+
+    press(item(window, "gameSetupButton"));
+    auto *expansion = item(window, "expansionPak");
+    QVERIFY(expansion && expansion->isVisible() && expansion->isEnabled());
+    const auto point = expansion->mapToScene(expansion->boundingRect().center()).toPoint();
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, point);
+    QTRY_VERIFY(player.expansionRequested());
+    player.openGame(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QVERIFY(player.expansionActive());
+    QVERIFY(player.cartridgeSave());
+    // A blue frame requires the guest to observe expanded memory and the
+    // renderer to scan out the guest's framebuffer above 4 MiB.
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,0,31"), 15000);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    press(returnButton);
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(save.open(QIODevice::ReadOnly));
+    committed[3] = 1; // expansion reopened and advanced the same cartridge save
+    QCOMPARE(save.readAll(), committed);
+    save.close();
 
     player.openGame(fixture);
     // Close immediately after requesting a real open. The normal close

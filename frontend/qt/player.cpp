@@ -76,7 +76,10 @@ QString PlayerModel::problem() const
     case NoProblem: return {};
     case ReadGame: return tr("Pinch64 couldn’t read this file. Check that it’s accessible, then choose it again.");
     case Boot: return tr("Pinch64 couldn’t start this cartridge. Try a supported .z64, .v64, or .n64 image.");
-    case Renderer: return tr("Graphics couldn’t start. Check that your graphics driver supports Vulkan, then try again.");
+    case Renderer:
+        if (expansionRequested())
+            return tr("Graphics couldn’t start. Try standard memory in Game setup or check your Vulkan graphics driver.");
+        return tr("Graphics couldn’t start. Check that your graphics driver supports Vulkan, then try again.");
     case GameStopped: return tr("Pinch64 stopped running this cartridge. End this session to open another game.");
     case ReadSave: return tr("Pinch64 couldn’t read this game’s save or open its save folder. Check the folder before trying again.");
     case WriteSave: return tr("Game progress couldn’t be written. Free some space or reconnect the save drive, then retry. The game is still open.");
@@ -96,6 +99,14 @@ void PlayerModel::openGame(const QUrl &file)
         m_gameName = file.fileName();
         emit statusChanged();
         request(true);
+    }
+}
+
+void PlayerModel::setExpansionRequested(bool requested)
+{
+    if (m_player) {
+        pinch_player_expansion_pak(m_player.get(), requested);
+        poll(false);
     }
 }
 
@@ -175,7 +186,10 @@ void PlayerModel::poll(bool serviceIo)
         emit pendingChanged();
     if (m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
         || m_view.saveBlocked != old.saveBlocked
-        || m_view.controllerPauseAvailable != old.controllerPauseAvailable)
+        || m_view.controllerPauseAvailable != old.controllerPauseAvailable
+        || m_view.expansionRequested != old.expansionRequested
+        || m_view.expansionActive != old.expansionActive
+        || m_view.cartridgeSave != old.cartridgeSave)
         emit statusChanged();
     if (m_view.fields != old.fields || m_view.guestTicks != old.guestTicks)
         emit progressChanged();

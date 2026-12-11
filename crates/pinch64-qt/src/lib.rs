@@ -74,7 +74,12 @@ unsafe extern "C" fn pinch_player_open(player: &mut Player, path: Text, profile:
     let (Some(path), Some(profile)) = (unsafe { path.path() }, unsafe { profile.path() }) else {
         return false;
     };
-    player.request(Action::Open(path, profile))
+    player.open(path, profile)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_expansion_pak(player: &mut Player, requested: bool) {
+    player.set_expansion_pak(requested);
 }
 
 #[unsafe(no_mangle)]

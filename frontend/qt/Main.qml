@@ -33,6 +33,7 @@ ApplicationWindow {
     property int windowedVisibility: Window.Windowed
     property bool closeAfterReturn: false
     property bool focusRestorePending: false
+    property bool gameSetupOpen: false
 
     function toggleFullscreen() {
         if (fullscreen) {
@@ -302,6 +303,32 @@ ApplicationWindow {
                             color: Theme.secondary
                             wrapMode: Text.WordWrap
                         }
+                        PlayerButton {
+                            objectName: "gameSetupButton"
+                            text: window.gameSetupOpen ? qsTr("Hide game setup")
+                                : player.expansionRequested ? qsTr("Game setup · Expansion Pak")
+                                : qsTr("Game setup")
+                            enabled: window.canOpen
+                            onClicked: window.gameSetupOpen = !window.gameSetupOpen
+                        }
+                        ColumnLayout {
+                            visible: window.gameSetupOpen
+                            Layout.fillWidth: true
+                            spacing: Theme.space
+                            CheckBox {
+                                objectName: "expansionPak"
+                                text: qsTr("Use Expansion Pak (8 MB)")
+                                enabled: window.canOpen
+                                checked: player.expansionRequested
+                                onToggled: player.expansionRequested = checked
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Standard memory is the default. This setting applies to games opened in this window.")
+                                color: Theme.secondary
+                                wrapMode: Text.WordWrap
+                            }
+                        }
                         Label {
                             id: openError
                             objectName: "openError"
@@ -431,6 +458,15 @@ ApplicationWindow {
                     text: player.gameName
                     color: Theme.secondary
                     wrapMode: Text.Wrap
+                }
+                Label {
+                    objectName: "gameHardware"
+                    Layout.fillWidth: true
+                    text: qsTr("%1 · %2")
+                        .arg(player.expansionActive ? qsTr("Expansion Pak · 8 MB") : qsTr("Standard memory · 4 MB"))
+                        .arg(player.cartridgeSave ? qsTr("Cartridge save") : qsTr("No cartridge save detected"))
+                    color: Theme.secondary
+                    wrapMode: Text.WordWrap
                 }
                 Label {
                     Layout.fillWidth: true
