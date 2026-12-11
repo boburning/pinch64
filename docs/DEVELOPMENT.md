@@ -103,6 +103,11 @@ defines which execution results can support a claim and what remains pending.
   inputs. Ordinary reference diagnostics must run without an online service.
   Keep caches disposable and derive required state from recorded inputs. Reusing
   a prepared environment does not prove that a fresh checkout can reproduce it.
+- Share dependency download caches across checkouts. Give each checkout its
+  own Cargo `target/` (or `CARGO_TARGET_DIR`) and native CMake build directories.
+  With a shared target, `cargo build` can report success and leave the executable
+  built from another checkout. Run qualification against the executable from
+  the checkout being verified.
 - Use repository-relative paths and isolated temporary development data. Required
   baseline fixtures must be authored or redistributable with recorded provenance,
   available from committed inputs or documented pinned sources. Private games,
