@@ -32,6 +32,7 @@ struct PinchView {
     bool controllerPakRequested;
     bool controllerPakActive;
     std::uint32_t gamepadRevision;
+    std::uint32_t movingGamepadSticks;
     bool hasState;
     std::uint32_t stateResult;
     std::uint64_t fields;

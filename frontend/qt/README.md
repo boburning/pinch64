@@ -133,8 +133,9 @@ before restoring gameplay focus after the chooser. The
 existing agent endpoint. See the [evidence and limits](../../docs/TESTING.md#frontend-integration-qualification)
 for the Qt controls, packaging and platform scope.
 
-Open **Controllers…** in Pause to see all four current assignments. While
-paused, select two connected gamepads to swap their ports. Use the same D-pad
+Open **Controllers…** in Pause to see all four current assignments. Tilt a
+gamepad's left stick to see which controller it drives. Select two connected
+gamepads to swap their ports. Use the same D-pad
 and bottom face button as the Pause menu, or use the keyboard or pointer.
 If a device connects or disconnects during selection, choose again. Keyboard
 input stays on controller port 1. Swaps apply to the current connections,

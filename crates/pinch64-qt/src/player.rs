@@ -120,6 +120,7 @@ pub(crate) struct View {
     controller_pak_requested: bool,
     controller_pak_active: bool,
     gamepad_revision: u32,
+    moving_gamepad_sticks: u32,
     has_state: bool,
     state_result: u32,
     fields: u64,
@@ -190,6 +191,7 @@ pub(crate) struct Player {
     worker: Option<JoinHandle<()>>,
     sdl: Option<DesktopIo>,
     controller_pause_available: bool,
+    moving_gamepad_sticks: u32,
     launch_hardware: LaunchHardware,
     use_controller_pak: bool,
     keys: u32,
@@ -213,6 +215,7 @@ impl Player {
             worker: Some(worker),
             sdl: None,
             controller_pause_available: false,
+            moving_gamepad_sticks: 0,
             launch_hardware: LaunchHardware::default(),
             use_controller_pak: false,
             keys: 0,
@@ -335,6 +338,7 @@ impl Player {
         self.window_focused = window_focused;
         if !window_focused {
             self.sampled_menu_phase = None;
+            self.moving_gamepad_sticks = 0;
         }
         if !active {
             release_controls(&mut self.exchange.ports.lock().unwrap());
@@ -382,6 +386,7 @@ impl Player {
                     controller_pak_requested: self.use_controller_pak,
                     controller_pak_active: output.controller_pak_active,
                     gamepad_revision: 0,
+                    moving_gamepad_sticks: 0,
                     has_state: output.has_state,
                     state_result: output.state_result as u32,
                     fields: output.fields,
@@ -404,6 +409,9 @@ impl Player {
             io.audio = None;
         }
         let playing = phase == Phase::Playing && pending == Pending::None;
+        let identifying = self.window_focused
+            && pending == Pending::None
+            && matches!(phase, Phase::Paused | Phase::Interrupted);
         let mut menu_commands = Vec::new();
         if service_io {
             let active = playing && self.input_active;
@@ -413,6 +421,20 @@ impl Player {
                 .as_mut()
                 .map(|io| io.pump(phase, ready, reserve_buttons))
                 .unwrap_or_default();
+            self.moving_gamepad_sticks = if identifying {
+                ports.iter().enumerate().fold(0, |mask, (port, state)| {
+                    // A deliberate half-stick tilt distinguishes a device
+                    // from ordinary resting stick drift. Gameplay is unchanged.
+                    if state.is_some_and(|pad| pad.x.unsigned_abs().max(pad.y.unsigned_abs()) >= 64)
+                    {
+                        mask | (1 << port)
+                    } else {
+                        mask
+                    }
+                })
+            } else {
+                0
+            };
             self.controller_pause_available = can_pause;
             view.controller_pause_available = can_pause;
             menu_commands = commands;
@@ -433,6 +455,9 @@ impl Player {
         }
 
         view.gamepad_revision = self.sdl.as_ref().map_or(0, |io| io.gamepad_revision);
+        if identifying {
+            view.moving_gamepad_sticks = self.moving_gamepad_sticks;
+        }
         view.audio_unavailable = playing && !self.exchange.audio.available();
         receive(&view);
         drop(frame);
