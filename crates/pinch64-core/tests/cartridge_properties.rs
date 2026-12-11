@@ -90,9 +90,15 @@ fn a_final_partial_unit_is_accepted_only_in_formats_that_can_encode_it() {
         for tail in 1..=3 {
             let mut dump = vec![0; length + tail];
             dump[..4].copy_from_slice(&signature);
+            dump[length..].copy_from_slice(&[0x34, 0x12, 0x56][..tail]);
             let actual = CartridgeImage::from_bytes(dump);
             if allowed_tails.contains(&tail) {
-                assert_eq!(actual.unwrap().bytes().len(), length + tail);
+                let image = actual.unwrap();
+                let expected = match signature {
+                    [0x37, 0x80, 0x40, 0x12] => &[0x12, 0x34][..],
+                    _ => &[0x34, 0x12, 0x56][..tail],
+                };
+                assert_eq!(&image.bytes()[length..], expected);
             } else {
                 assert!(matches!(actual, Err(CartridgeImageError::PartialSwapUnit)));
             }
