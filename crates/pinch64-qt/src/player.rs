@@ -218,6 +218,20 @@ impl Player {
         }
     }
 
+    fn sample_menu(&mut self, phase: Phase, pending: Pending) -> (bool, bool) {
+        // SDL edges belong to the same focused, settled phase as the
+        // previous service poll. A request can finish before this poll.
+        let settled = (self.window_focused && pending == Pending::None).then_some(phase);
+        let ready = std::mem::replace(&mut self.sampled_menu_phase, settled) == Some(phase)
+            && settled.is_some();
+        let reserve_buttons =
+            self.reserve_resuming_buttons || matches!(phase, Phase::Paused | Phase::Interrupted);
+        if (phase == Phase::Playing && pending == Pending::None) || phase == Phase::Home {
+            self.reserve_resuming_buttons = false;
+        }
+        (ready, reserve_buttons)
+    }
+
     pub(crate) fn poll(&mut self, service_io: bool, receive: impl FnOnce(&View)) {
         let (mut view, frame, phase, pending) = {
             let mut output = self.exchange.output.lock().unwrap();
@@ -256,16 +270,7 @@ impl Player {
         let mut menu_commands = Vec::new();
         if service_io {
             let active = playing && self.input_active;
-            // SDL edges belong to the same focused, settled phase as the
-            // previous service poll. A request can finish before this poll.
-            let settled = (self.window_focused && pending == Pending::None).then_some(phase);
-            let ready = std::mem::replace(&mut self.sampled_menu_phase, settled) == Some(phase)
-                && settled.is_some();
-            let reserve_buttons = self.reserve_resuming_buttons
-                || matches!(phase, Phase::Paused | Phase::Interrupted);
-            if playing || phase == Phase::Home {
-                self.reserve_resuming_buttons = false;
-            }
+            let (ready, reserve_buttons) = self.sample_menu(phase, pending);
             let (mut ports, commands, can_pause) = self
                 .sdl
                 .as_mut()
@@ -610,6 +615,38 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_resume_discards_queued_menu_edges_and_samples_held_buttons() {
+        extern "C" fn no_wake(_: *mut std::ffi::c_void) {}
+        let mut player = Player::new(FrameReady {
+            context: std::ptr::null_mut(),
+            notify: no_wake,
+        })
+        .unwrap();
+        player.exchange.output.lock().unwrap().phase = Phase::Paused;
+        player.set_keys(0, false, true);
+        assert_eq!(
+            player.sample_menu(Phase::Paused, Pending::None),
+            (false, true)
+        );
+        assert_eq!(
+            player.sample_menu(Phase::Paused, Pending::None),
+            (true, true)
+        );
+
+        assert!(player.request(Action::Resume));
+        // The worker may complete Resume before the GUI services SDL.
+        // Its first Playing sample must still treat held buttons as menu input.
+        assert_eq!(
+            player.sample_menu(Phase::Playing, Pending::None),
+            (false, true)
+        );
+        assert_eq!(
+            player.sample_menu(Phase::Playing, Pending::None),
+            (true, false)
+        );
+    }
 
     #[test]
     fn pause_buttons_stay_neutral_in_the_guest_until_released() {
