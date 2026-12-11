@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::AudioBatch;
-use pinch64_desktop::{QueuePlan, Sound};
 use pinch64_host::{OUTPUT_RATE, QueueSteering, Resampler};
+use pinch64_sdl::{QueuePlan, Sound};
 use sdl3::AudioSubsystem;
 use sdl3::audio::{AudioCallback, AudioFormat, AudioSpec, AudioStream, AudioStreamWithCallback};
 use sdl3::event::Event;

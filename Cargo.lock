@@ -563,8 +563,8 @@ dependencies = [
  "pinch64-core",
  "pinch64-host",
  "pinch64-libretro",
+ "pinch64-sdl",
  "sdl3",
- "sdl3-sys",
  "serde",
  "serde_json",
 ]
@@ -614,8 +614,8 @@ name = "pinch64-qt"
 version = "0.1.0"
 dependencies = [
  "pinch64-core",
- "pinch64-desktop",
  "pinch64-host",
+ "pinch64-sdl",
  "sdl3",
 ]
 
@@ -625,6 +625,16 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "pinch64-core",
+]
+
+[[package]]
+name = "pinch64-sdl"
+version = "0.1.0"
+dependencies = [
+ "pinch64-core",
+ "pinch64-host",
+ "sdl3",
+ "sdl3-sys",
 ]
 
 [[package]]

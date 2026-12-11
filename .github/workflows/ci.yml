@@ -122,8 +122,14 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Lint the workspace
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Lint the host, desktop and headless renderer integration
-        run: cargo clippy --locked -p pinch64-host -p pinch64-desktop -p pinch64-headless -p pinch64-libretro --features pinch64-host/rdp,pinch64-desktop/rdp,pinch64-headless/rdp,pinch64-libretro/rdp --all-targets -- -D warnings
+      - name: Lint the renderer integrations and Qt player Rust adapter
+        # The Rust adapter does not need a Qt SDK. The native player workflow is
+        # qualified separately with CMake and Qt.
+        run: >-
+          cargo clippy --locked -p pinch64-host -p pinch64-desktop -p pinch64-headless
+          -p pinch64-libretro -p pinch64-qt
+          --features pinch64-host/rdp,pinch64-desktop/rdp,pinch64-headless/rdp,pinch64-libretro/rdp,pinch64-qt/player
+          --all-targets -- -D warnings
       - name: Lint headless with only the host renderer feature
         # Cargo unifies features: another crate can enable pinch64-host/rdp alone.
         run: cargo clippy --locked -p pinch64-headless --features pinch64-host/rdp --all-targets -- -D warnings

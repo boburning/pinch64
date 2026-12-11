@@ -14,8 +14,8 @@ mod cartridge;
 mod control;
 
 use clap::{Parser, ValueEnum};
-use pinch64_desktop::{Pacer, Sound, gamepad, input, write_state};
-use pinch64_host::{self as host, FieldOutcome, Session, script};
+use pinch64_host::{self as host, FieldOutcome, Pacer, Session, script, write_state};
+use pinch64_sdl::{Sound, gamepad, input};
 use sdl3::event::Event;
 use sdl3::keyboard::Scancode;
 use sdl3::pixels::{Color, PixelFormat};

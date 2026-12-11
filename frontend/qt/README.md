@@ -46,8 +46,9 @@ and leaves destruction/recreation evidence to the native scene graph.
 
 ## Boundaries and qualification
 
-Qt owns the window, native dialogs, keyboard focus and its scene graph. The
-desktop Rust adapter reuses SDL for gamepads and audio. Qt's thread owns SDL
+Qt owns the window, native dialogs, keyboard focus and its scene graph.
+`pinch64-sdl` provides shared gamepad and audio-device services. `pinch64-host`
+provides guest-field pacing and save-file writes. Qt's thread owns SDL
 event pumping and the audio stream lifetime. The session worker owns PCM rate
 conversion and a bounded queue, and SDL's device callback consumes it without
 a Qt timer. The worker also owns the shared cartridge session, host pacing,
