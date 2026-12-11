@@ -100,10 +100,12 @@ capture a stable reproducible intersection and aid measurement. The shipping
 decision depends on runtime capabilities, device/driver evidence and the
 frontend contract. Restore and cartridge cold boot, including the interim
 libretro reset, retire the old Vulkan instance before creating a replacement.
-Any overlapping staging or shared-device path needs per-instance
-dispatch qualification. The scoped loader probe in #8 observed a first
-renderer's scanout reaching a second instance's format callback. Direct
-lavapipe can mask that issue. [Dispatch evidence](https://github.com/boburning/pinch64/issues/8#issuecomment-7605487404) Khronos CTS qualifies API behavior at a submitted scope.
+Standalone renderers use per-instance Vulkan dispatch. The scoped loader in
+#8 reproduced cross-instance format lookup and teardown on the old path and
+checks the new path while both renderers are live. Shared-device paths still
+need qualification of the frontend's loader, device and queue ownership.
+[Dispatch evidence](https://github.com/boburning/pinch64/issues/8#issuecomment-7605487404)
+Khronos CTS qualifies API behavior at a submitted scope.
 RDP/VI fixtures qualify emulation. [Vulkan Profiles](https://github.com/KhronosGroup/Vulkan-Profiles) · [Vulkan CTS 1.4.7.2](https://github.com/KhronosGroup/VK-GL-CTS/releases/tag/vulkan-cts-1.4.7.2)
 
 The current standalone Granite path scores enumerated devices by type

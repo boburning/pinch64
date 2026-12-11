@@ -4,8 +4,8 @@ Pinch64 patch against the paraLLEl-RDP standalone export 388d70f.
 Vulkan permits null pointers for zero-length color and input arrays.
 Avoid passing them to memcpy, which still requires non-null pointers.
 
---- a/render_pass.cpp
-+++ b/render_pass.cpp
+--- a/vulkan/render_pass.cpp
++++ b/vulkan/render_pass.cpp
 @@ -47,10 +47,12 @@
  		subpass_info.num_color_attachments = subpass.colorAttachmentCount;
  		subpass_info.num_input_attachments = subpass.inputAttachmentCount;

@@ -63,7 +63,8 @@ void describe(const Vulkan::Device &device, p64_rdp_device_info &info)
 	copy_string(info.driver_info, features.vk12_props.driverInfo);
 }
 
-// volk and Granite publish loader/instance entry points through process globals.
+// Volk uses a global vkGetDeviceProcAddr while loading a device table.
+// Serialize creation from loader initialization through table loading.
 std::mutex creation_lock;
 
 bool power_of_two(size_t value)

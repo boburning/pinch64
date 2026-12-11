@@ -344,6 +344,7 @@ execution.
 | bindgen-cli with libclang | 0.73.2; libclang 18 | crates.io; OS distribution | Optional regeneration check of the libretro binding |
 | C++17 compiler (`g++`/`c++`) | Host packages (`build-essential`) | OS distribution | `pinch64-rdp` native build only |
 | paraLLEl-RDP standalone export | Git submodule `third_party/parallel-rdp-standalone` at `388d70f` | github.com | `pinch64-rdp` native build only |
+| Volk Vulkan loader | `vulkan-sdk-1.4.350.0` (`3ca312a`), MIT | Upstream release files committed in `crates/pinch64-rdp/native/volk` | Instance and device dispatch in `pinch64-rdp` |
 | Vulkan loader and driver | Runtime packages (`libvulkan1`, `mesa-vulkan-drivers` in CI) | OS distribution or GPU vendor | Running the `pinch64-rdp` fixtures; not needed to build |
 | JDK | 17 or later (OpenJDK 21.0.13 used) | OS distribution | Gradle and AGP for `android/`; Java 17 bytecode |
 | Gradle | Wrapper 9.9.4. `android/gradle/wrapper/gradle-wrapper.properties` pins the distribution's SHA-256. The committed `gradle-wrapper.jar` matches the published `gradle-9.9.4-wrapper.jar.sha256` (`621008af…cdaf8`). | `services.gradle.org` | Building the Android app |
@@ -413,9 +414,10 @@ at `388d70f`, whose `COMMIT` file names upstream
 `1cecd042b2619bc505c12bfdc713808386f2b54d` (2024-11-09, the latest upstream
 commit when pinned). The submodule checkout stays at the export's pinned tree.
 
-- **Incorporated files.** The build compiles the sources named by the export's
+- **Incorporated files.** The build takes its source list from the export's
   `config.mk`: `parallel-rdp/*.cpp`, the listed Granite `vulkan/` and `util/`
-  files, and `volk/volk.c`, with the export's Khronos Vulkan headers. It embeds
+  files, and `volk/volk.c`. It uses the selected Volk files described below
+  with the export's Khronos Vulkan headers. It embeds
   the SPIR-V bank `crates/pinch64-rdp/generated/slangmosh.hpp`, regenerated
   from recorded inputs (see *Shader bank* below), not the export's own
   `parallel-rdp/shaders/slangmosh.hpp`. No `PARALLEL_RDP_SHADER_DIR` is
@@ -444,14 +446,37 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   alignment exceeds the caller's allocation guarantee. The upstream
   mirror path still uses that caller's RDRAM. Compatible allocations
   retain upstream import selection and its diagnostic environment option.
-- **Empty render-pass attachments.** The build stages Granite's
-  `vulkan/render_pass.cpp` alongside the renderer sources and applies the
+- **Empty render-pass attachments.** The build stages Granite's Vulkan sources
+  and applies the
   [empty attachment patch](../crates/pinch64-rdp/native/empty-render-pass-attachments.patch).
   It skips array copies at zero count, where Vulkan permits null color and
   input attachment pointers. A native UBSan build reported the null input
   pointer in the authored VI scanout fixture. Reassess the guards on a
   Granite update. [Vulkan subpass contract](https://docs.vulkan.org/refpages/latest/refpages/source/VkSubpassDescription2.html) ·
   [Finding](https://github.com/boburning/pinch64/issues/30#issuecomment-7607074509)
+- **Instance dispatch.** The export's Volk has a device dispatch table but
+  loads instance commands into process globals. A scoped Vulkan loader caught
+  early destruction and format queries reaching the wrong instance when two
+  standalone renderers were live. The selected Volk provides `VolkInstanceTable`.
+  The unmodified `volk.c`, `volk.h`, and MIT notice are from the official
+  `3ca312a4f38baa63d8006b6905abbeeb89c8087d` release commit. The build uses
+  them from the source tree. The pinned Vulkan headers and shader inputs stay
+  part of the standalone export and shader build respectively.
+  [Volk release](https://github.com/zeux/volk/releases/tag/vulkan-sdk-1.4.350.0)
+  · [License](../crates/pinch64-rdp/native/volk/LICENSE.md)
+  · [Vulkan dispatch contract](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetInstanceProcAddr.html)
+- **Granite instance table patch.** The
+  [staged patch](../crates/pinch64-rdp/native/instance-table.patch) moves
+  instance-dispatched Granite calls to the owning `Context`. The build stages
+  Granite's Vulkan sources and headers together so their class layouts agree
+  through quoted includes. The shim serializes loader initialization and
+  table construction because this Volk version uses a global
+  `vkGetDeviceProcAddr` while constructing a device table. Each context owns
+  its steady execution and teardown dispatch. The dispatch fixture resolves
+  distinct instance functions through actual lavapipe, checks scanout from
+  separate rendering threads, and exercises early retirement. Reassess the
+  native input and migration patch together on an export update. Frontend-owned
+  Vulkan loader, context, and queue negotiation are tracked under #33.
 - **Shader bank.** The export's bank (SHA-256
   `105b29237da8510e1ac41760111030733ca679575e295b65d4bbb799fe811493`) came from
   an unrecorded `slangmosh`: the export history alternates between two header
@@ -506,11 +531,11 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   `16d1f6c503980077dbbe5baadcaa18659a7cd6e60e56fffa6d490a467a47bf60`)
   was reproduced with CMake 4.2.3 and GCC 15.2.0.
 - **Licenses.** paraLLEl-RDP and the Granite subset (`vulkan/`, `util/`) are MIT;
-  volk is MIT (notice at the end of `volk.h`); the Khronos headers are
-  Apache-2.0. Notices stay in the submodule files, except for the committed
-  shader bank: its paraLLEl-RDP and Granite MIT notices sit beside it in
-  `crates/pinch64-rdp/generated/`. A redistributed binary must
-  carry these notices; packaging (M5-05) owns that.
+  Volk is MIT and the Khronos headers are Apache-2.0. Notices stay with their
+  source in the submodule, beside the selected Volk files in
+  `crates/pinch64-rdp/native/volk/`, and beside the committed shader bank in
+  `crates/pinch64-rdp/generated/`. Packaging (M5-05) carries those notices
+  with redistributed binaries.
 - **Build.** `cc` compiles C++17 (C for volk), with upstream warnings suppressed
   and `VK_USE_PLATFORM_WIN32_KHR` on Windows as `config.mk` specifies. Linux
   links `pthread` and `dl`. Built with GCC 15.2.0 and binutils 2.46 on Ubuntu
@@ -561,8 +586,8 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   context (`begin_frame_context`). Apart from `Device::wait_idle`, which the
   shim calls only at destruction, Granite recycles command pools and staging
   memory and destroys released objects only when a frame context rotates.
-  Renderer creation is serialized because volk and Granite publish Vulkan entry
-  points through process globals.
+  Renderer creation is serialized while Volk fills the instance and device
+  tables. Runtime dispatch and teardown use the tables owned by each context.
 
 **Local evidence (2026-12-07).** The [initial renderer qualification record](https://github.com/boburning/pinch64/blob/709df5c37ed1aa3580ea7b4d06d31448795d6403/docs/DEPENDENCIES.md#parallel-rdp-integration)
 preserves the exact fixture expectations, comparator results, negative controls

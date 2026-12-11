@@ -149,6 +149,16 @@ jobs:
         env:
           PARALLEL_RDP_ALLOW_EXTERNAL_HOST: "0"
         run: cargo test --locked -p pinch64-rdp -- --nocapture
+      - name: Qualify Vulkan dispatch across two live instances
+        shell: bash
+        run: |
+          loader="$(mktemp --suffix=.so)"
+          trap 'rm -f "$loader"' EXIT
+          c++ -std=c++17 -Wall -Wextra -Werror -fPIC -shared -pthread \
+            -Ithird_party/parallel-rdp-standalone/vulkan-headers/include \
+            crates/pinch64-rdp/tests/support/vulkan-instance-loader.cpp -ldl -o "$loader"
+          GRANITE_VULKAN_LIBRARY="$loader" cargo test --locked -p pinch64-rdp \
+            --test vi_scanout independent_vulkan_contexts -- --test-threads=1 --nocapture
       - name: Run the host cartridge sessions with paraLLEl-RDP
         run: |
           cargo test --locked -p pinch64-core --features rdp-output-window --lib dp::tests

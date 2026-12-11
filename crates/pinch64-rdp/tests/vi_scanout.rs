@@ -218,3 +218,38 @@ fn scanout_observes_rdp_fill() {
         }
     });
 }
+
+#[test]
+fn independent_vulkan_contexts_render_on_separate_threads_and_survive_early_retirement() {
+    let mut first = renderer();
+    write_pattern(&mut first, 240);
+    program_vi(&mut first, TYPE_16 | AA_REPLICATE);
+    assert_scanout(&first.scanout().unwrap(), pattern);
+
+    let (child_ready, wait_for_child) = std::sync::mpsc::sync_channel(0);
+    let (first_retired, wait_for_first_retirement) = std::sync::mpsc::sync_channel(0);
+    let worker = std::thread::spawn(move || {
+        const GREEN: u16 = 0x07c1;
+        let pixels = GREEN.to_be_bytes().repeat((FB_WIDTH * 240) as usize);
+        let mut second = renderer();
+        second.rdram().unwrap().write(FB as usize, &pixels).unwrap();
+        program_vi(&mut second, TYPE_16 | AA_REPLICATE);
+        child_ready.send(()).unwrap();
+        assert_scanout(&second.scanout().unwrap(), |_, _| GREEN);
+        wait_for_first_retirement.recv().unwrap();
+        assert_scanout(&second.scanout().unwrap(), |_, _| GREEN);
+    });
+    wait_for_child.recv().unwrap();
+    assert_scanout(&first.scanout().unwrap(), pattern);
+    drop(first);
+    first_retired.send(()).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn independent_vulkan_contexts_can_drop_the_first_while_the_second_is_live() {
+    let first = renderer();
+    let second = renderer();
+    drop(first);
+    drop(second);
+}
