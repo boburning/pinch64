@@ -36,9 +36,9 @@ python3 -I tools/bench/roms.py "$comparison"
 
 Run this block from the root of each clean checkout. Set `label=base`
 in the base checkout and `label=candidate` in the candidate checkout.
-Cargo's final and intermediate directories are both anchored to that
-checkout, even if the shell has a shared output directory configured.
-Keep each checkout and its build directories idle until its copy finishes.
+Explicitly select the native Rust target and anchor both Cargo output
+directories to the checkout. Keep each checkout and its build directories
+idle until its copy finishes.
 
 ```sh
 label=base
@@ -47,9 +47,10 @@ label=base
   output="$comparison/$label"
   mkdir "$output"
   build_dir="$PWD/target/bench"
+  host=$(rustc --print host-tuple)
   CARGO_BUILD_BUILD_DIR="$build_dir" cargo build --locked --release \
-    --target-dir "$build_dir" -p pinch64-headless --bin pinch64
-  cp "$build_dir/release/pinch64" "$output/pinch64"
+    --target "$host" --target-dir "$build_dir" -p pinch64-headless --bin pinch64
+  cp "$build_dir/$host/release/pinch64" "$output/pinch64"
   git rev-parse HEAD > "$output/commit"
   (cd "$output" && sha256sum pinch64 > SHA256SUMS)
 )
