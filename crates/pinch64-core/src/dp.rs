@@ -1131,14 +1131,13 @@ impl crate::Machine {
 
     /// The RSP and the DPC it reaches through COP0 $c8–$c15, if the profile has an RSP.
     pub(crate) fn rsp_with_dpc(&mut self) -> Option<(&mut crate::rsp::Rsp, DpcBus<'_>)> {
-        let layout = self.rdram_map();
         let rsp = self.rsp.as_mut()?;
         Some((
             rsp,
             DpcBus {
                 dp: self.dp.as_mut(),
                 ram: &self.ram,
-                layout,
+                ri: self.ri.as_ref(),
                 time: self.cpu.time,
             },
         ))
@@ -1149,8 +1148,17 @@ impl crate::Machine {
 pub(crate) struct DpcBus<'a> {
     dp: Option<&'a mut Dpc>,
     ram: &'a [u8],
-    layout: crate::ri::RdramMap,
+    ri: Option<&'a crate::ri::RdramInterface>,
     time: GuestTime,
+}
+
+impl DpcBus<'_> {
+    fn rdram_map(&self) -> crate::ri::RdramMap {
+        self.ri
+            .map_or(crate::ri::RdramMap::Linear(self.ram.len()), |ri| {
+                ri.memory_map(self.ram.len(), self.time)
+            })
+    }
 }
 
 impl crate::rsp::DpcPort for DpcBus<'_> {
@@ -1163,7 +1171,7 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
     }
 
     fn write(&mut self, register: u32, value: u32, dmem: &crate::sp_memory::SpLocalMemory) -> bool {
-        let (ram, layout) = (self.ram, self.layout);
+        let (ram, layout) = (self.ram, self.rdram_map());
         let Some(dp) = self.dp.as_mut() else {
             return false;
         };
@@ -1196,8 +1204,11 @@ impl crate::rsp::DpcPort for DrawDpc<'_, '_, '_> {
     }
 
     fn write(&mut self, register: u32, value: u32, dmem: &crate::sp_memory::SpLocalMemory) -> bool {
-        let (ram, layout) = (self.bus.ram, self.bus.layout);
-        if !matches!(register, 0x00 | 0x04) || !layout.is_identity(ram.len()) {
+        if !matches!(register, 0x00 | 0x04) {
+            return false;
+        }
+        let (ram, layout) = (self.bus.ram, self.bus.rdram_map());
+        if !layout.is_identity(ram.len()) {
             return false;
         }
         let Some(dp) = self.bus.dp.as_mut() else {
