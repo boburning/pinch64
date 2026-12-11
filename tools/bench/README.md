@@ -122,9 +122,10 @@ describe; publish only cleared aggregates such as fields/s.
 ## Profile-guided builds on Windows
 
 Use Rust host profile-guided optimization (PGO) to compare Windows x64 MSVC
-release builds of the rendered headless executable. From an x64 Visual Studio
-Developer PowerShell in the checkout, initialize the renderer submodule and
-install `llvm-tools-preview` for the checkout's pinned Rust toolchain.
+release builds of the rendered headless executable. Open a dedicated x64 Visual
+Studio Developer PowerShell in the checkout for all the blocks below. Close
+that shell before returning to ordinary builds. Initialize the renderer
+submodule and install `llvm-tools-preview` for the checkout's pinned Rust toolchain.
 The explicit Cargo target keeps instrumentation out of host build scripts.
 [Rust PGO workflow](https://doc.rust-lang.org/rustc/profile-guided-optimization.html)
 
@@ -140,16 +141,18 @@ $raw = Join-Path $work 'raw'
 $env:RUSTFLAGS = $null
 $env:LLVM_PROFILE_FILE = $null
 
-function Build-PgoArm($name, $flags) {
+function Build-PgoArm([string] $name, [string[]] $profileFlags = @()) {
     $env:CARGO_TARGET_DIR = Join-Path $work $name
     $env:CARGO_BUILD_BUILD_DIR = $env:CARGO_TARGET_DIR
-    $env:CARGO_ENCODED_RUSTFLAGS = $flags
+    # Keep a nonempty encoded flag list so all arms use the same Cargo flag precedence.
+    $flags = @('--cfg=pinch64_host_pgo_bench') + $profileFlags
+    $env:CARGO_ENCODED_RUSTFLAGS = [string]::Join([char]31, $flags)
     cargo build --locked --release --target $target -p pinch64-headless --features rdp
     if ($LASTEXITCODE -ne 0) { throw "Build failed for $name" }
 }
 
-Build-PgoArm 'stock' $null
-Build-PgoArm 'instrumented' "-Cprofile-generate=$raw"
+Build-PgoArm 'stock'
+Build-PgoArm 'instrumented' @("-Cprofile-generate=$raw")
 $stock = Join-Path $work "stock\$target\release\pinch64.exe"
 $instrumented = Join-Path $work "instrumented\$target\release\pinch64.exe"
 python -I tools/bench/roms.py (Join-Path $work 'roms')
@@ -187,10 +190,7 @@ $merged = Join-Path $work 'merged.profdata'
 if ($LASTEXITCODE -ne 0) { throw 'Profile merge failed' }
 & $profdata show --all-functions --counts $merged |
     Select-String -Pattern 'Machine3run|VectorUnit7execute' -Context 0,3
-$profileUse = [string]::Join([char]31, @(
-    "-Cprofile-use=$merged", '-Cllvm-args=-pgo-warn-missing-function'
-))
-Build-PgoArm 'optimized' $profileUse
+Build-PgoArm 'optimized' @("-Cprofile-use=$merged", '-Cllvm-args=-pgo-warn-missing-function')
 $optimized = Join-Path $work "optimized\$target\release\pinch64.exe"
 Get-FileHash -Algorithm SHA256 $stock, $optimized, $merged
 ```
