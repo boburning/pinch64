@@ -276,6 +276,17 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     const auto pausedAt = player.guestTicks();
     auto *resume = item(window, "resumeButton");
     QTRY_VERIFY(resume && visibleFocus(resume));
+    auto *accessibleResume = QAccessible::queryAccessibleInterface(resume);
+    QVERIFY(accessibleResume);
+    int pauseDialogs = 0;
+    for (auto *ancestor = accessibleResume->parent(); ancestor; ancestor = ancestor->parent()) {
+        if (ancestor->role() == QAccessible::Dialog) {
+            if (QAccessible::isActive())
+                QCOMPARE(ancestor->text(QAccessible::Name), QStringLiteral("Game paused"));
+            ++pauseDialogs;
+        }
+    }
+    QCOMPARE(pauseDialogs, 1);
     QTest::keyRelease(window, Qt::Key_X);
     window->resize(640, 440);
     QTRY_COMPARE(view->width(), 640);

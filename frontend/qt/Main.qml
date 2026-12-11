@@ -805,7 +805,7 @@ ApplicationWindow {
         background: Rectangle { color: Theme.header }
     }
 
-    Popup {
+    Basic.Dialog {
         id: pauseDialog
         objectName: "pauseOverlay"
         parent: Overlay.overlay
@@ -816,6 +816,8 @@ ApplicationWindow {
         modal: true
         focus: true
         visible: window.paused
+        title: player.phase === PlayerModel.Interrupted ? qsTr("Game stopped") : qsTr("Game paused")
+        header: null
         onOpened: window.requestFocusRestore()
         onClosed: window.requestFocusRestore()
         closePolicy: Popup.NoAutoClose
@@ -845,8 +847,6 @@ ApplicationWindow {
                 if (event.accepted && !event.isAutoRepeat)
                     player.resume()
             }
-            Accessible.role: Accessible.Dialog
-            Accessible.name: player.phase === PlayerModel.Interrupted ? qsTr("Game stopped") : qsTr("Game paused")
             contentWidth: availableWidth
             contentHeight: pauseContent.implicitHeight + 2 * pauseContent.y
             onAvailableHeightChanged: if (pauseDialog.opened) Qt.callLater(pauseDialog.revealFocusedAction)
@@ -861,7 +861,7 @@ ApplicationWindow {
 
                 Label {
                     Layout.fillWidth: true
-                    text: player.phase === PlayerModel.Interrupted ? qsTr("Game stopped") : qsTr("Game paused")
+                    text: pauseDialog.title
                     color: Theme.text
                     font.family: Theme.titleFamily
                     font.pointSize: window.font.pointSize * 2
@@ -874,6 +874,7 @@ ApplicationWindow {
                     textFormat: Text.PlainText
                     color: Theme.secondary
                     wrapMode: Text.Wrap
+                    Accessible.role: Accessible.Paragraph
                 }
                 Label {
                     objectName: "gameHardware"
@@ -885,6 +886,7 @@ ApplicationWindow {
                             : player.installedPak === PlayerModel.RumblePak ? qsTr(" · Rumble Pak on controller 1") : "")
                     color: Theme.secondary
                     wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Paragraph
                 }
                 Label {
                     Layout.fillWidth: true
@@ -963,6 +965,7 @@ ApplicationWindow {
                         : qsTr("D-pad to move · Bottom face button to select")
                     color: Theme.secondary
                     wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Paragraph
                 }
                 Rectangle {
                     visible: resumeButton.visible
@@ -984,6 +987,7 @@ ApplicationWindow {
                     text: qsTr("Stick: arrow keys · Start: Enter · A/B/Z: X/C/Z\nL/R: A/S · D-pad ↑←↓→: T/F/G/H\nC buttons ↑←↓→: I/J/K/L")
                     color: Theme.secondary
                     wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Paragraph
                 }
             }
         }
