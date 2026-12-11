@@ -8,6 +8,8 @@
 #include <QDragEnterEvent>
 #include <QFile>
 #include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMimeData>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
@@ -277,6 +279,48 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(player.saveBlocked());
     press(returnButton);
     QTRY_VERIFY(player.returnFailed());
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+
+    auto *diagnostics = item(window, "pauseDiagnosticButton");
+    press(diagnostics);
+    auto *preview = item(window, "reportPreview");
+    QTRY_VERIFY(preview && preview->isVisible());
+    const auto report = preview->property("text").toString();
+    const auto object = QJsonDocument::fromJson(report.toUtf8()).object();
+    QCOMPARE(object.value("schema").toInt(), 1);
+    QCOMPARE(object.value("scope").toString(), QStringLiteral("pinch64-qt-player"));
+    QCOMPARE(object.value("outcome").toString(), QStringLiteral("error"));
+    QCOMPARE(object.value("failure_category").toString(), QStringLiteral("write_save"));
+    QCOMPARE(object.value("session").toObject().value("active_memory_mib").toInt(), 4);
+    QVERIFY(object.value("session").toObject().value("save_blocked").toBool());
+    QFile executable(QCoreApplication::applicationFilePath());
+    QVERIFY(executable.open(QIODevice::ReadOnly));
+    const auto buildHash = QCryptographicHash::hash(executable.readAll(), QCryptographicHash::Sha256).toHex();
+    QCOMPARE(object.value("build").toObject().value("executable_sha256").toString(), QString::fromLatin1(buildHash));
+    QVERIFY(!report.contains(profile.path()));
+    QVERIFY(!report.contains(fixture.fileName()));
+    QVERIFY(!report.contains(QString::fromLatin1(digest)));
+
+    QFile exportFile(profile.filePath(QStringLiteral("diagnostics.json")));
+    QCOMPARE(player.saveDiagnostic(QUrl::fromLocalFile(exportFile.fileName()), report), PlayerModel::ReportSaved);
+    QVERIFY(exportFile.open(QIODevice::ReadOnly));
+    QCOMPARE(exportFile.readAll(), report.toUtf8());
+    exportFile.close();
+    QCOMPARE(player.saveDiagnostic(QUrl::fromLocalFile(exportFile.fileName()), QStringLiteral("{}")),
+        PlayerModel::ReportAlreadyExists);
+    QVERIFY(exportFile.open(QIODevice::ReadOnly));
+    QCOMPARE(exportFile.readAll(), report.toUtf8());
+    exportFile.close();
+    QCOMPARE(player.saveDiagnostic(QUrl::fromLocalFile(save.fileName()), report), PlayerModel::ReportNeedsJson);
+    QCOMPARE(player.saveDiagnostic(QUrl::fromLocalFile(profile.filePath(QStringLiteral("missing/report.json"))), report),
+        PlayerModel::ReportWriteError);
+    player.controllerCommand(PlayerModel::TogglePause);
+    QTRY_VERIFY(visibleFocus(diagnostics));
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QTRY_VERIFY(visibleFocus(item(window, "reportCloseButton")));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QTRY_VERIFY(visibleFocus(diagnostics));
     QCOMPARE(player.phase(), PlayerModel::Paused);
     QVERIFY(save.open(QIODevice::ReadOnly));
     QCOMPARE(save.readAll(), original);

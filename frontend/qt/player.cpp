@@ -2,16 +2,28 @@
 
 #include "player.h"
 
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
 #include <QDir>
 #include <QDropEvent>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
+#include <QMetaEnum>
 #include <QMimeData>
 #include <QQuickWindow>
 #include <QSGImageNode>
+#include <QSGRendererInterface>
+#include <QSysInfo>
+#include <QTemporaryFile>
 #include <algorithm>
 #include <array>
+#include <filesystem>
+#include <system_error>
 #include <vector>
 
 namespace {
@@ -63,6 +75,92 @@ void PlayerModel::scheduleFrame(void *context) noexcept
         self->m_frameQueued = false;
         self->poll(false);
     }, Qt::QueuedConnection);
+}
+
+QString PlayerModel::diagnosticReport(QQuickWindow *window) const
+{
+    static constexpr std::array problems{
+        "none", "read_game", "boot", "renderer", "game_stopped",
+        "read_save", "write_save", "game_in_use", "worker"
+    };
+
+    QFile executable(QCoreApplication::applicationFilePath());
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    const auto buildHash = executable.open(QIODevice::ReadOnly) && hash.addData(&executable)
+        ? QJsonValue(QString::fromLatin1(hash.result().toHex())) : QJsonValue();
+
+    const auto *renderer = window && window->isSceneGraphInitialized()
+        ? window->rendererInterface() : nullptr;
+    const auto graphicsApi = renderer ? renderer->graphicsApi() : QSGRendererInterface::Unknown;
+    static constexpr std::array graphicsNames{
+        "unavailable", "software", "openvg", "opengl", "direct3d11",
+        "vulkan", "metal", "null", "direct3d12"
+    };
+
+    const auto issue = m_view.problem == NoProblem && saveBlocked()
+        ? static_cast<std::uint32_t>(WriteSave) : m_view.problem;
+    const QJsonObject build{
+        {QStringLiteral("executable_sha256"), buildHash},
+        {QStringLiteral("qt_runtime"), QString::fromLatin1(qVersion())},
+        {QStringLiteral("architecture"), QSysInfo::currentCpuArchitecture()},
+    };
+    const QJsonObject backend{
+        {QStringLiteral("window_system"), QGuiApplication::platformName()},
+        {QStringLiteral("qt_graphics"), QString::fromLatin1(
+            std::size_t(graphicsApi) < graphicsNames.size() ? graphicsNames[graphicsApi] : "unknown")},
+        {QStringLiteral("configured_guest_renderer"), QStringLiteral("parallel-rdp-vulkan")},
+    };
+    QJsonObject session{
+        {QStringLiteral("phase"), QString::fromLatin1(QMetaEnum::fromType<Phase>().valueToKey(phase()))},
+        {QStringLiteral("requested_memory_mib"), expansionRequested() ? 8 : 4},
+        {QStringLiteral("save_blocked"), saveBlocked()},
+        {QStringLiteral("primary_controller_pause"), controllerPauseAvailable()},
+    };
+    if (phase() != Home) {
+        session.insert(QStringLiteral("active_memory_mib"), expansionActive() ? 8 : 4);
+        session.insert(QStringLiteral("cartridge_save"), cartridgeSave());
+    }
+
+    return QString::fromUtf8(QJsonDocument(QJsonObject{
+        {QStringLiteral("schema"), 1},
+        {QStringLiteral("scope"), QStringLiteral("pinch64-qt-player")},
+        {QStringLiteral("build"), build},
+        {QStringLiteral("backend"), backend},
+        {QStringLiteral("outcome"), issue == NoProblem ? QStringLiteral("observed") : QStringLiteral("error")},
+        {QStringLiteral("failure_category"), QString::fromLatin1(
+            issue < problems.size() ? problems[issue] : "unknown")},
+        {QStringLiteral("session"), session},
+    }).toJson());
+}
+
+PlayerModel::ReportSave PlayerModel::saveDiagnostic(const QUrl &file, const QString &report) const
+{
+    if (!file.isLocalFile() || report.isEmpty())
+        return ReportWriteError;
+    QFileInfo destination(file.toLocalFile());
+    if (destination.suffix().compare(QStringLiteral("json"), Qt::CaseInsensitive) != 0)
+        return ReportNeedsJson;
+    QTemporaryFile output(destination.absoluteDir().filePath(QStringLiteral(".pinch64-report-XXXXXX")));
+    const auto bytes = report.toUtf8();
+    if (!output.open() || output.write(bytes) != bytes.size() || !output.flush())
+        return ReportWriteError;
+    // Publish the complete file without replacing any existing destination.
+#ifdef Q_OS_WIN
+    if (output.rename(destination.absoluteFilePath())) {
+        output.setAutoRemove(false);
+        return ReportSaved;
+    }
+#else
+    // Qt 6.12's Unix rename can fall through to a replacing rename if the
+    // filesystem supports neither exclusive rename nor hard links.
+    std::error_code error;
+    std::filesystem::create_hard_link(
+        output.filesystemFileName(), destination.filesystemAbsoluteFilePath(), error);
+    if (!error)
+        return ReportSaved;
+#endif
+    destination.refresh();
+    return destination.exists() || destination.isSymLink() ? ReportAlreadyExists : ReportWriteError;
 }
 
 bool PlayerModel::returnFailed() const

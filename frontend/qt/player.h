@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QQuickItem>
+#include <QQuickWindow>
 #include <QTimer>
 #include <QUrl>
 #include <QtQml/qqmlregistration.h>
@@ -41,6 +42,8 @@ public:
     Q_ENUM(Pending)
     enum MenuCommand { NoMenuCommand, TogglePause, PreviousControl, NextControl, ActivateControl };
     Q_ENUM(MenuCommand)
+    enum ReportSave { ReportSaved, ReportNeedsJson, ReportAlreadyExists, ReportWriteError };
+    Q_ENUM(ReportSave)
 
     PlayerModel(QString profile, QString brand);
     ~PlayerModel() override;
@@ -68,6 +71,8 @@ public:
     Q_INVOKABLE void pause();
     Q_INVOKABLE void resume();
     Q_INVOKABLE void endSession();
+    Q_INVOKABLE QString diagnosticReport(QQuickWindow *window) const;
+    Q_INVOKABLE ReportSave saveDiagnostic(const QUrl &file, const QString &report) const;
     void keys(std::uint32_t keys, bool active, bool windowFocused);
 
 signals:
