@@ -123,6 +123,7 @@ void PlayerModel::keys(std::uint32_t keys, bool active, bool windowFocused)
 void PlayerModel::request(bool accepted)
 {
     if (accepted) {
+        ++m_requestGeneration;
         m_poll.start();
         poll(true);
     }
@@ -180,9 +181,12 @@ void PlayerModel::poll(bool serviceIo)
         emit progressChanged();
     const auto commandPhase = phase();
     const auto commandPending = pending();
+    const auto commandGeneration = m_requestGeneration;
     for (auto command : result.menuCommands) {
         emit controllerCommand(static_cast<MenuCommand>(command));
-        if (phase() != commandPhase || pending() != commandPending)
+        // A fast failed request can leave the phase and pending state unchanged.
+        if (m_requestGeneration != commandGeneration || phase() != commandPhase
+            || pending() != commandPending)
             break;
     }
 }

@@ -85,6 +85,7 @@ private:
     QTimer m_poll;
     QImage m_frame;
     PinchView m_view{};
+    std::uint64_t m_requestGeneration = 0;
     bool m_frameChanged = false;
 };
 
