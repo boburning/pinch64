@@ -56,6 +56,37 @@ presentation while the guest renderer still requires Vulkan. The software
 scene graph retains resources on hide, so that run checks the restored view
 and leaves destruction/recreation evidence to the native scene graph.
 
+## Edit and check QML
+
+Use the tools from the same SDK as the configured player. Qt's CMake module
+generates lint targets that load the project's imports and C++ type metadata.
+From the repository root, using the configured build directory above:
+
+```sh
+cmake --build target/qt --config Release --target pinch64_qmllint
+cmake --build target/qt --config Release --target pinch64_qmllint_json
+```
+
+The JSON report is `target/qt/pinch64_qmllint.json`. Inspect each file's
+`success` and `warnings` fields as well as the command status. A successful
+build of the JSON target can still report QML warnings. The first run can
+build native prerequisites to generate QML type information. A warmed Ninja
+build can repeat the lint without relinking the player.
+
+For editor completion and navigation, select the SDK's `qmlls` executable and
+use `--build-dir` with the absolute path to the configured build directory.
+Build the lint target once so Qt writes its module metadata. Use
+`--no-cmake-calls` if you want to control rebuilds yourself, and rerun the
+CMake target after changing QML types exposed by C++. With Ninja or Makefiles,
+configure with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` and point clangd at the
+same directory for C++ navigation and diagnostics. To preview formatting,
+run the SDK's `qmlformat` on the edited file without `--inplace`.
+
+These are local iteration checks. Run the native workflow for behavior that
+depends on the player, renderer, or integration with Qt and SDL.
+[Qt lint targets](https://doc.qt.io/qt-6/qt-add-qml-module.html#linting-qml-sources)
+· [QML Language Server](https://doc.qt.io/qt-6/qtqml-tooling-qmlls.html)
+
 ## Boundaries and qualification
 
 Qt owns the window, native dialogs, keyboard focus and its scene graph.
