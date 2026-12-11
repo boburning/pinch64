@@ -373,8 +373,7 @@ ApplicationWindow {
         parent: Overlay.overlay
         anchors.centerIn: parent
         width: Math.min(490, window.width - 4 * Theme.space)
-        height: Math.min(window.height - 4 * Theme.space,
-            pauseContent.implicitHeight + pauseScroll.topPadding + pauseScroll.bottomPadding + 2 * padding)
+        height: Math.min(window.height - 4 * Theme.space, pauseScroll.contentHeight + 2 * padding)
         padding: window.width < 560 ? 3 * Theme.space : 4 * Theme.space
         modal: true
         focus: true
@@ -391,14 +390,16 @@ ApplicationWindow {
 
         contentItem: ScrollView {
             id: pauseScroll
-            // Leave room for the buttons' focus outlines inside the clip.
-            padding: 4
             Accessible.role: Accessible.Dialog
             Accessible.name: player.phase === PlayerModel.Interrupted ? qsTr("Game stopped") : qsTr("Game paused")
             contentWidth: availableWidth
+            contentHeight: pauseContent.implicitHeight + 2 * pauseContent.y
             ColumnLayout {
                 id: pauseContent
-                width: pauseScroll.availableWidth
+                // Keep the focus outline within the scroll viewport.
+                x: 4
+                y: x
+                width: pauseScroll.contentWidth - 2 * x
                 spacing: 2 * Theme.space
 
                 Label {
