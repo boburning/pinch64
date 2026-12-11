@@ -797,6 +797,7 @@ ApplicationWindow {
         rightPadding: window.inset
         text: player.saveBlocked ? qsTr("Game progress couldn’t be written. Pinch64 will retry.")
             : player.audioUnavailable ? qsTr("Audio output is unavailable.")
+            : player.missingGamepads ? qsTr("Gamepad disconnected · Esc, then Controllers to reconnect")
             : player.controllerPauseAvailable
                 ? qsTr("Esc or controller Back to pause · F11 for fullscreen")
                 : qsTr("Esc to pause · F11 for fullscreen")

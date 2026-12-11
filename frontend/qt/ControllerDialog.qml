@@ -13,8 +13,8 @@ Dialog {
     title: qsTr("Controllers")
     readonly property var names: player.gamepadNames
     readonly property int connected: names.filter(name => name.length > 0).length
-    readonly property bool canSwap: connected >= 2
-        && player.phase === PlayerModel.Paused && !window.busy
+    readonly property bool canAssign: player.phase === PlayerModel.Paused && !window.busy
+    readonly property bool canSwap: connected >= 2 && canAssign
     property int selected: -1
     property real selectedRevision: 0
     property string feedback: ""
@@ -22,6 +22,8 @@ Dialog {
     readonly property string selectLabel: qsTr("Select")
     readonly property string selectedLabel: qsTr("Selected")
     readonly property string swapLabel: qsTr("Swap here")
+    readonly property string reconnectLabel: qsTr("Reconnect")
+    readonly property string cancelLabel: qsTr("Cancel")
 
     function actions() {
         const result = []
@@ -45,6 +47,11 @@ Dialog {
                 ? qsTr("Controllers %1 and %2 swapped.").arg(first + 1).arg(port + 1)
                 : qsTr("Controllers changed. Select again.")
         }
+    }
+
+    function restoreActionFocus() {
+        if (opened && !actions().some(action => action.activeFocus))
+            closeControllerDialog.forceActiveFocus(Qt.TabFocusReason)
     }
 
     function identifySticks(announce) {
@@ -89,6 +96,8 @@ Dialog {
         identifySticks(true)
     }
     onClosed: {
+        if (player.reconnectPort >= 0)
+            player.reconnectGamepad(-1, player.gamepadRevision)
         selected = -1
         feedback = ""
         lastMovedSticks = 0
@@ -104,6 +113,7 @@ Dialog {
                 controllerDialog.selected = -1
                 controllerDialog.feedback = qsTr("Controllers changed. Select again.")
             }
+            Qt.callLater(controllerDialog.restoreActionFocus)
         }
     }
     background: Rectangle {
@@ -131,7 +141,9 @@ Dialog {
             Label {
                 id: stickHint
                 Layout.fillWidth: true
-                text: controllerDialog.canSwap ? qsTr("Tilt a left stick to find its gamepad. Select two to swap their ports.")
+                text: player.missingGamepads
+                    ? qsTr("Choose Reconnect for a disconnected controller.")
+                    : controllerDialog.canSwap ? qsTr("Tilt a left stick to find its gamepad. Select two to swap their ports.")
                     : controllerDialog.connected > 0 ? qsTr("Tilt a left stick to find its gamepad.")
                     : qsTr("Connect a gamepad to see its assignment.")
                 color: Theme.secondary
@@ -144,6 +156,8 @@ Dialog {
                     id: portRow
                     required property int index
                     readonly property string gamepadName: controllerDialog.names[index]
+                    readonly property bool missing: (player.missingGamepads & (1 << index)) !== 0
+                    readonly property bool reconnecting: player.reconnectPort === index
                     property alias action: assignmentButton
                     Layout.fillWidth: true
                     onYChanged: if (assignmentButton.activeFocus) Qt.callLater(controllerDialog.revealFocusedAssignment)
@@ -160,12 +174,24 @@ Dialog {
                         Label {
                             Layout.fillWidth: true
                             color: Theme.secondary
-                            text: portRow.index === 0
+                            text: portRow.missing
+                                ? portRow.index === 0 ? qsTr("Gamepad disconnected · Keyboard available")
+                                    : qsTr("Gamepad disconnected")
+                                : portRow.index === 0
                                 ? portRow.gamepadName.length ? qsTr("Keyboard + %1").arg(portRow.gamepadName)
                                     : qsTr("Keyboard")
                                 : portRow.gamepadName || qsTr("No gamepad")
                             textFormat: Text.PlainText
-                            elide: Text.ElideRight
+                            elide: portRow.missing ? Text.ElideNone : Text.ElideRight
+                            wrapMode: portRow.missing ? Text.Wrap : Text.NoWrap
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            visible: portRow.reconnecting
+                            text: qsTr("Connect a gamepad, then press its bottom face button.")
+                            color: Theme.secondary
+                            wrapMode: Text.Wrap
+                            onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
                         }
                         Label {
                             Layout.fillWidth: true
@@ -181,13 +207,29 @@ Dialog {
                         Layout.preferredWidth: leftPadding + rightPadding + Math.ceil(Math.max(
                             buttonMetrics.advanceWidth(controllerDialog.selectLabel),
                             buttonMetrics.advanceWidth(controllerDialog.selectedLabel),
-                            buttonMetrics.advanceWidth(controllerDialog.swapLabel)))
-                        visible: controllerDialog.canSwap && portRow.gamepadName.length > 0
-                        primary: controllerDialog.selected === portRow.index
-                        text: primary ? controllerDialog.selectedLabel
+                            buttonMetrics.advanceWidth(controllerDialog.swapLabel),
+                            buttonMetrics.advanceWidth(controllerDialog.reconnectLabel),
+                            buttonMetrics.advanceWidth(controllerDialog.cancelLabel)))
+                        visible: portRow.missing ? controllerDialog.canAssign
+                            : controllerDialog.canSwap && portRow.gamepadName.length > 0
+                        primary: portRow.reconnecting || controllerDialog.selected === portRow.index
+                        text: portRow.missing
+                            ? portRow.reconnecting ? controllerDialog.cancelLabel : controllerDialog.reconnectLabel
+                            : primary ? controllerDialog.selectedLabel
                             : controllerDialog.selected < 0 ? controllerDialog.selectLabel : controllerDialog.swapLabel
                         Accessible.name: qsTr("%1, controller %2").arg(text).arg(portRow.index + 1)
-                        onClicked: controllerDialog.choose(portRow.index)
+                        onClicked: {
+                            if (portRow.missing) {
+                                controllerDialog.selected = -1
+                                controllerDialog.feedback = player.reconnectGamepad(
+                                    portRow.reconnecting ? -1 : portRow.index, player.gamepadRevision)
+                                    ? "" : qsTr("Controllers changed. Select again.")
+                            } else {
+                                if (player.reconnectPort >= 0)
+                                    player.reconnectGamepad(-1, player.gamepadRevision)
+                                controllerDialog.choose(portRow.index)
+                            }
+                        }
                         onActiveFocusChanged: if (activeFocus) Qt.callLater(controllerDialog.revealFocusedAssignment)
                         FontMetrics { id: buttonMetrics; font: assignmentButton.font }
                     }

@@ -161,14 +161,40 @@ impl Gamepads {
     /// the port (0 for port 1), or `None` when all ports are taken, it was
     /// already open, or SDL cannot open it.
     pub fn add(&mut self, id: JoystickId) -> Option<usize> {
+        let port = self.ports.iter().position(Option::is_none)?;
+        self.attach(port, self.open(id)?).ok()?;
+        Some(port)
+    }
+
+    /// Open an input source without assigning it a guest port.
+    pub fn open(&self, id: JoystickId) -> Option<Gamepad> {
         if self.port_of(id).is_some() {
             return None;
         }
-        let port = self.ports.iter().position(Option::is_none)?;
-        let pad = self.subsystem.open(id).ok()?;
+        self.subsystem.open(id).ok()
+    }
+
+    /// Assign an open source to an empty port, returning it if assignment fails.
+    pub fn attach(&mut self, port: usize, pad: Gamepad) -> Result<(), Gamepad> {
+        if !pad.connected() || pad.id().ok().is_none_or(|id| self.port_of(id).is_some()) {
+            return Err(pad);
+        }
+        let Some(slot) = self.ports.get_mut(port) else {
+            return Err(pad);
+        };
+        if slot.is_some() {
+            return Err(pad);
+        }
         // Pads with player lights show the controller number; SDL counts from 0.
         let _ = pad.set_player_index(port as u16);
-        self.ports[port] = Some(pad);
+        *slot = Some(pad);
+        Ok(())
+    }
+
+    /// Adopt an unassigned source in the lowest free port.
+    pub fn attach_first_free(&mut self, pad: Gamepad) -> Option<usize> {
+        let port = self.ports.iter().position(Option::is_none)?;
+        self.attach(port, pad).ok()?;
         Some(port)
     }
 

@@ -14,7 +14,8 @@ use pinch64_host::{
 };
 use pinch64_sdl::{gamepad, input};
 use sdl3::event::Event;
-use sdl3::gamepad::Button;
+use sdl3::gamepad::{Button, Gamepad};
+use sdl3::joystick::JoystickId;
 use sdl3::keyboard::Scancode;
 use sdl3::{EventPump, Sdl};
 
@@ -134,6 +135,8 @@ pub(crate) struct View {
     installed_pak: u32,
     gamepad_revision: u32,
     moving_gamepad_sticks: u32,
+    missing_gamepads: u32,
+    reconnect_port: u32,
     has_state: bool,
     state_result: u32,
     fields: u64,
@@ -337,7 +340,7 @@ impl Player {
         };
         // A hotplug event can be pending between GUI polls. Reconcile the
         // whole list before acting on the revision shown in the dialog.
-        io.pump_events(None);
+        io.pump_events(None, true);
         self.sampled_menu = None;
         if io.gamepad_revision != revision {
             return false;
@@ -355,6 +358,32 @@ impl Player {
         }
         io.gamepad_revision = io.gamepad_revision.wrapping_add(1);
         io.menu_buttons_held.swap(first, second);
+        true
+    }
+
+    pub(crate) fn reconnect_gamepad(&mut self, port: Option<usize>, revision: u32) -> bool {
+        let Some(io) = self.sdl.as_mut() else {
+            return false;
+        };
+        io.reconnect_port = None;
+        let Some(port) = port else {
+            return true;
+        };
+        let output = self.exchange.output.lock().unwrap();
+        if output.phase != Phase::Paused || output.pending != Pending::None || !self.window_focused
+        {
+            return false;
+        }
+        drop(output);
+        // Ignore edges that were already queued before the player chose a seat.
+        io.pump_events(None, true);
+        if revision != io.gamepad_revision
+            || port >= gamepad::PORTS
+            || io.missing & (1 << port) == 0
+        {
+            return false;
+        }
+        io.arm_reconnect(port);
         true
     }
 
@@ -396,6 +425,9 @@ impl Player {
         }
         output.pending = pending;
         drop(output);
+        if let Some(io) = &mut self.sdl {
+            io.reconnect_port = None;
+        }
         if prepare_audio {
             if self.sdl.is_none() {
                 self.sdl = DesktopIo::new()
@@ -403,6 +435,9 @@ impl Player {
                     .ok();
             }
             if let Some(io) = &mut self.sdl {
+                if matches!(pending, Pending::Opening) {
+                    io.end_controller_session();
+                }
                 io.rumble_tick = None;
                 io.open_audio(Arc::clone(&self.exchange.audio));
             }
@@ -419,6 +454,9 @@ impl Player {
         if !window_focused {
             self.sampled_menu = None;
             self.moving_gamepad_sticks = 0;
+            if let Some(io) = &mut self.sdl {
+                io.reconnect_port = None;
+            }
         }
         // The Qt key event already arrived on the GUI thread. Publish it at
         // once, then combine it with SDL's latest sample at the guest step.
@@ -492,6 +530,8 @@ impl Player {
                     installed_pak: output.installed_pak as u32,
                     gamepad_revision: 0,
                     moving_gamepad_sticks: 0,
+                    missing_gamepads: 0,
+                    reconnect_port: 0,
                     has_state: output.has_state,
                     state_result: output.state_result as u32,
                     fields: output.fields,
@@ -526,7 +566,7 @@ impl Player {
             let (mut ports, commands, can_pause) = self
                 .sdl
                 .as_mut()
-                .map(|io| io.pump(menu, reserve_buttons, rumble_tick))
+                .map(|io| io.pump(menu, reserve_buttons, rumble_tick, phase != Phase::Home))
                 .unwrap_or_default();
             self.moving_gamepad_sticks = if identifying {
                 ports.iter().enumerate().fold(0, |mask, (port, state)| {
@@ -553,7 +593,11 @@ impl Player {
             self.exchange.input.lock().unwrap().gamepads = ports;
         }
 
-        view.gamepad_revision = self.sdl.as_ref().map_or(0, |io| io.gamepad_revision);
+        if let Some(io) = &self.sdl {
+            view.gamepad_revision = io.gamepad_revision;
+            view.missing_gamepads = io.missing;
+            view.reconnect_port = io.reconnect_port.map_or(0, |port| port as u32 + 1);
+        }
         if identifying {
             view.moving_gamepad_sticks = self.moving_gamepad_sticks;
         }
@@ -605,8 +649,23 @@ struct DesktopIo {
     events: EventPump,
     menu_buttons_held: [u16; gamepad::PORTS],
     gamepad_revision: u32,
+    missing: u32,
+    unassigned: Vec<UnassignedPad>,
+    reconnect_port: Option<usize>,
     rumble_tick: Option<u64>,
     sdl: Sdl,
+}
+
+struct UnassignedPad {
+    id: JoystickId,
+    pad: Gamepad,
+    confirm_held: bool,
+}
+
+fn guest_button(button: Button) -> Option<u16> {
+    gamepad::BUTTONS
+        .iter()
+        .find_map(|&(key, bit, _)| (key == button).then_some(bit))
 }
 
 impl DesktopIo {
@@ -623,6 +682,9 @@ impl DesktopIo {
             events,
             menu_buttons_held: [0; gamepad::PORTS],
             gamepad_revision: 0,
+            missing: 0,
+            unassigned: Vec::new(),
+            reconnect_port: None,
             rumble_tick: None,
             sdl,
         })
@@ -640,34 +702,115 @@ impl DesktopIo {
             .map(|subsystem| DeviceOutput::new(subsystem, buffer));
     }
 
-    fn pump_events(&mut self, menu: Option<ControllerMenu>) -> Vec<MenuCommand> {
+    fn end_controller_session(&mut self) {
+        if self.missing == 0 && self.unassigned.is_empty() {
+            return;
+        }
+        self.missing = 0;
+        self.reconnect_port = None;
+        self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
+        self.assign_unclaimed();
+    }
+
+    fn assign_unclaimed(&mut self) {
+        if let Some(gamepads) = &mut self.gamepads {
+            for candidate in self.unassigned.drain(..) {
+                if let Some(port) = gamepads.attach_first_free(candidate.pad) {
+                    self.menu_buttons_held[port] = guest_button(Button::South).unwrap();
+                    self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
+                }
+            }
+        }
+    }
+
+    fn arm_reconnect(&mut self, port: usize) {
+        for candidate in &mut self.unassigned {
+            candidate.confirm_held = candidate.pad.button(Button::South);
+        }
+        self.reconnect_port = Some(port);
+    }
+
+    fn pump_events(&mut self, menu: Option<ControllerMenu>, in_session: bool) -> Vec<MenuCommand> {
+        if !in_session {
+            self.end_controller_session();
+        }
         let mut commands = Vec::new();
+        let mut menu_acted = false;
         for event in self.events.poll_iter() {
             if let Some(audio) = &mut self.audio {
                 audio.event(&event);
             }
             if let Some(gamepads) = &mut self.gamepads {
                 match event {
+                    Event::GamepadAdded { which, .. }
+                        if self.missing != 0 || !self.unassigned.is_empty() =>
+                    {
+                        if !self
+                            .unassigned
+                            .iter()
+                            .any(|candidate| candidate.id == which)
+                            && let Some(pad) = gamepads.open(which)
+                        {
+                            self.unassigned.push(UnassignedPad {
+                                id: which,
+                                confirm_held: pad.button(Button::South),
+                                pad,
+                            });
+                        }
+                        continue;
+                    }
+                    Event::GamepadButtonDown {
+                        which,
+                        button: Button::South,
+                        ..
+                    } if menu == Some(ControllerMenu::Pause)
+                        // An earlier menu command can close or cancel the chooser.
+                        && !menu_acted
+                        && let Some(port) = self.reconnect_port
+                        && let Some(index) = self.unassigned.iter().position(|candidate| {
+                            candidate.id == which && !candidate.confirm_held
+                        }) =>
+                    {
+                        let pad = self.unassigned.remove(index).pad;
+                        if gamepads.attach(port, pad).is_ok() {
+                            self.missing &= !(1 << port);
+                            self.reconnect_port = None;
+                            self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
+                            self.menu_buttons_held[port] = guest_button(Button::South).unwrap();
+                        }
+                    }
                     Event::GamepadButtonDown { which, button, .. }
                         if gamepads.port_of(which) == Some(0) =>
                     {
                         if let Some(menu) = menu {
                             let command = menu_command(menu, button);
                             if command != MenuCommand::None {
+                                menu_acted = true;
                                 commands.push(command);
                             }
                         }
                     }
                     Event::GamepadButtonUp { which, button, .. } => {
                         if let Some(port) = gamepads.port_of(which)
-                            && let Some((_, bit, _)) =
-                                gamepad::BUTTONS.iter().find(|(key, _, _)| *key == button)
+                            && let Some(bit) = guest_button(button)
                         {
                             self.menu_buttons_held[port] &= !bit;
                         }
+                        if button == Button::South
+                            && let Some(candidate) = self
+                                .unassigned
+                                .iter_mut()
+                                .find(|candidate| candidate.id == which)
+                        {
+                            candidate.confirm_held = false;
+                        }
                     }
                     Event::GamepadRemoved { which, .. } => {
+                        self.unassigned.retain(|candidate| candidate.id != which);
                         if let Some(port) = gamepads.port_of(which) {
+                            if in_session {
+                                self.missing |= 1 << port;
+                            }
                             self.menu_buttons_held[port] = 0;
                             if port == 0 {
                                 commands.clear();
@@ -680,6 +823,9 @@ impl DesktopIo {
                     self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
                 }
             }
+        }
+        if self.missing == 0 && !self.unassigned.is_empty() {
+            self.assign_unclaimed();
         }
         commands
     }
@@ -702,8 +848,9 @@ impl DesktopIo {
         menu: Option<ControllerMenu>,
         reserve_buttons: bool,
         rumble_tick: Option<u64>,
+        in_session: bool,
     ) -> (Ports, Vec<MenuCommand>, bool) {
-        let commands = self.pump_events(menu);
+        let commands = self.pump_events(menu, in_session);
         self.update_rumble(rumble_tick);
         let Some(gamepads) = &self.gamepads else {
             return Default::default();
@@ -715,6 +862,9 @@ impl DesktopIo {
                 reserve_buttons && port == 0,
                 state,
             );
+            if self.missing & (1 << port) != 0 {
+                *state = Some(ControllerState::default());
+            }
         }
         let can_pause = gamepads
             .pad(0)
@@ -1070,6 +1220,95 @@ fn content_problem(error: content::Error) -> Problem {
 mod tests {
     use super::*;
 
+    fn check_reconnect(io: &mut DesktopIo) {
+        use sdl3::joystick::{JoystickType, VirtualJoystickDescription};
+
+        // SDL's virtual mapping packs the selected buttons into raw indices.
+        const SOUTH: u32 = 0;
+        const DPAD_UP: u32 = 1;
+        let joysticks = io.sdl.joystick().unwrap();
+        let attach = || {
+            joysticks
+                .attach_virtual_joystick(
+                    VirtualJoystickDescription::new()
+                        .joystick_type(JoystickType::Gamepad)
+                        .with_buttons([Button::South, Button::DPadUp]),
+                )
+                .unwrap()
+        };
+        let first = attach();
+        let second = attach();
+        let neutral = Some(ControllerState::default());
+        assert_eq!(io.pump(None, false, None, true).0[1], neutral);
+
+        drop(second);
+        assert_eq!(io.pump(None, false, None, true).0[1], neutral);
+        assert_eq!(io.missing, 0b0010);
+
+        let returning = attach();
+        let spare = attach();
+        let joystick = joysticks.open(returning.id()).unwrap();
+        joystick.set_virtual_button(SOUTH, true).unwrap();
+        assert_eq!(io.pump(None, false, None, true).0[1], neutral);
+        assert_eq!(io.missing, 0b0010);
+        io.arm_reconnect(1);
+        assert_eq!(
+            io.pump(Some(ControllerMenu::Pause), true, None, true).0[1],
+            neutral
+        );
+        assert_eq!(
+            io.missing, 0b0010,
+            "press before arming does not claim a seat"
+        );
+
+        joystick.set_virtual_button(SOUTH, false).unwrap();
+        io.pump(Some(ControllerMenu::Pause), true, None, true);
+        let events = io.sdl.event().unwrap();
+        for (which, button) in [(first.id(), Button::Back), (returning.id(), Button::South)] {
+            events
+                .push_event(Event::GamepadButtonDown {
+                    timestamp: 0,
+                    which,
+                    button,
+                })
+                .unwrap();
+        }
+        let (ports, commands, _) = io.pump(Some(ControllerMenu::Pause), true, None, true);
+        assert_eq!(commands, [MenuCommand::TogglePause]);
+        assert_eq!(ports[1], neutral);
+        assert_eq!(
+            io.missing, 0b0010,
+            "an earlier menu action takes precedence"
+        );
+
+        joystick.set_virtual_button(DPAD_UP, true).unwrap();
+        joystick.set_virtual_button(SOUTH, true).unwrap();
+        let direction = Some(ControllerState {
+            buttons: 0x0800,
+            ..ControllerState::default()
+        });
+        assert_eq!(
+            io.pump(Some(ControllerMenu::Pause), true, None, true).0[1],
+            direction
+        );
+        assert_eq!(io.missing, 0);
+        assert_eq!(
+            io.gamepads.as_ref().unwrap().port_of(returning.id()),
+            Some(1)
+        );
+        assert_eq!(io.gamepads.as_ref().unwrap().port_of(spare.id()), Some(2));
+        assert_eq!(io.pump(None, false, None, true).0[1], direction);
+
+        joystick.set_virtual_button(DPAD_UP, false).unwrap();
+        joystick.set_virtual_button(SOUTH, false).unwrap();
+        io.pump(None, false, None, true);
+        joystick.set_virtual_button(SOUTH, true).unwrap();
+        assert_eq!(
+            io.pump(None, false, None, true).0[1].unwrap().buttons,
+            0x8000
+        );
+    }
+
     #[test]
     fn qt_keys_publish_before_device_poll_and_leave_gamepad_input_intact() {
         extern "C" fn unused(_: *mut std::ffi::c_void) {}
@@ -1153,14 +1392,21 @@ mod tests {
     }
 
     #[test]
-    fn reopening_playback_before_home_is_sampled_keeps_the_buffer_available() {
+    fn desktop_io_recovers_pad_assignment_and_playback_ownership() {
+        // Both behaviors use SDL's thread-owned initializer and event pump.
         assert!(sdl3::hint::set_with_priority(
             "SDL_AUDIO_DRIVER",
             "dummy",
             &sdl3::hint::Hint::Override,
         ));
+        assert!(sdl3::hint::set_with_priority(
+            "SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT",
+            "0x0000/0x0000",
+            &sdl3::hint::Hint::Override,
+        ));
         let buffer = Arc::new(AudioBuffer::default());
         let mut io = DesktopIo::new().unwrap();
+        check_reconnect(&mut io);
         io.open_audio(Arc::clone(&buffer));
         assert!(buffer.available());
         io.open_audio(Arc::clone(&buffer));
