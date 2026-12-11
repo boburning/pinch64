@@ -246,10 +246,10 @@ struct Cartridge {
 // set): the device uses one index, every thread that registers takes
 // index 0, and an unregistered thread falls back to 0 with a log line, so use
 // from another thread stays memory-safe. Libretro calls entry points from one
-// thread (module contract), so no such log is expected. `Renderer::reset`
-// creates a new device on the thread that runs it, and dropping the renderer
-// idles and joins its own threads from any thread. The rest of a `Cartridge`
-// is `Send` (`SaveMemory` states why).
+// thread (module contract), so no such log is expected. A cold boot creates a
+// new device on its calling thread. Dropping the renderer idles and joins its
+// own threads from any thread. The rest of a `Cartridge` is `Send`
+// (`SaveMemory` states why).
 unsafe impl Send for Cartridge {}
 
 impl Cartridge {

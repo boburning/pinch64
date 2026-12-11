@@ -2901,7 +2901,10 @@ and the libretro adapter uses it for the Pak its frontend loads before play.
 `reset_with_save` cold-boots with bytes the adapter supplies, refusing a size
 the board does not accept without a change; the libretro adapter uses it for the
 save its frontend loads before play. `reset` cold-boots the same image with the
-committed save and gives an attached renderer fresh RDP state and no frame.
+committed save. For a rendered session the old Vulkan instance is destroyed
+before creating the fresh RDP state. The new boot starts without a frame.
+If renderer creation fails, the guest stays halted with its committed media
+until a subsequent reset can create the renderer.
 `snapshot` returns a `CartridgeSnapshot` of the machine tagged with the
 cartridge identity, launch hardware and renderer choice, except while an RDP
 submission awaits the renderer; `restore` refuses another cartridge's

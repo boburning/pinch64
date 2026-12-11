@@ -2197,7 +2197,7 @@ mod rendered {
             CartridgeField::Field
         );
         let first = session.machine().state_digest();
-        assert!(session.frame().is_some());
+        let frame = session.frame().unwrap().clone();
         session.reset();
         // Fresh RDP state: no frame until the next field start.
         assert!(session.frame().is_none());
@@ -2206,6 +2206,7 @@ mod rendered {
             CartridgeField::Field
         );
         assert_eq!(session.machine().state_digest(), first);
+        assert_eq!(session.frame(), Some(&frame));
     }
 }
 

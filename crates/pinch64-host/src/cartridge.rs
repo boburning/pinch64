@@ -359,9 +359,9 @@ impl CartridgeSession {
     /// Cold-boot the same image again, keeping the committed save bytes, as a console
     /// reset keeps the cartridge's save, and each port's accessory: a Controller Pak with
     /// its contents, a Rumble Pak with its motor stopped, or an unpowered Transfer Pak
-    /// with its Game Boy cartridge and that cartridge's RAM. An attached renderer
-    /// stays attached with fresh RDP state and no frame; if that state cannot be
-    /// created, the session halts with the error until the next reset.
+    /// with its Game Boy cartridge and that cartridge's RAM. A rendered session
+    /// retires its old renderer and starts with fresh RDP state and no frame.
+    /// If the new renderer cannot be created, the session halts until the next reset.
     pub fn reset(&mut self) {
         let save = self.save().map(Box::from);
         let pak = self.pak_copy();
@@ -484,21 +484,16 @@ impl CartridgeSession {
         #[cfg(feature = "rdp")]
         if self.renderer_attached() {
             assert!(self.machine.set_rdp_output(pinch64_core::RdpOutput::Host));
-            if let Some(renderer) = self.renderer.as_mut() {
-                if let Err(error) = renderer.reset() {
-                    self.halted = Some(Halt::Render(error));
+            // Cold boot discards the previous frame and continuation. Destroy
+            // its Vulkan instance before creation can change the loader's dispatch.
+            drop(self.renderer.take());
+            self.renderer_recovery = Some(RendererRecovery::default());
+            match Renderer::with_rdram_bytes(self.renderer_rdram_bytes()) {
+                Ok(renderer) => {
+                    self.renderer = Some(renderer);
+                    self.renderer_recovery = None;
                 }
-            } else {
-                // A deliberate cold boot leaves the previous frame and
-                // continuation behind, but still needs the configured RDP.
-                self.renderer_recovery = Some(RendererRecovery::default());
-                match Renderer::with_rdram_bytes(self.renderer_rdram_bytes()) {
-                    Ok(renderer) => {
-                        self.renderer = Some(renderer);
-                        self.renderer_recovery = None;
-                    }
-                    Err(error) => self.halted = Some(Halt::Render(RenderError::Renderer(error))),
-                }
+                Err(error) => self.halted = Some(Halt::Render(RenderError::Renderer(error))),
             }
         }
         Ok(())
