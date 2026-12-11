@@ -208,14 +208,17 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTest::keyPress(window, Qt::Key_X);
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
     if (QGuiApplication::platformName() == QStringLiteral("xcb")) {
-        QWindow other;
-        other.resize(160, 90);
-        other.show();
-        other.requestActivate();
-        QTRY_COMPARE(QGuiApplication::focusWindow(), &other);
-        QTest::keyRelease(&other, Qt::Key_X);
-        QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
-        other.hide();
+        {
+            QWindow other;
+            other.resize(160, 90);
+            other.show();
+            other.requestActivate();
+            QTRY_COMPARE(QGuiApplication::focusWindow(), &other);
+            QTest::keyRelease(&other, Qt::Key_X);
+            QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+        }
+        // Closing the temporary native surface can itself change activation.
+        // Wait for the game to regain focus after that surface is gone.
         window->requestActivate();
         QTRY_COMPARE(QGuiApplication::focusWindow(), window);
         QTRY_VERIFY(view->hasActiveFocus());
