@@ -271,6 +271,56 @@ renderer, first-use cost and memory observations. Check the optimized executable
 with the training files absent. SDL and packaged Qt builds each need their
 own measurements.
 
+### Windows SDL profile training and holdout
+
+In a fresh shell and work directory, reuse the setup through the
+`Build-PgoArm` definition. Change its Cargo package to `pinch64-desktop`,
+keep `--features rdp` and the explicit MSVC target, and use
+`pinch64-desktop.exe` in each arm's release directory. Build the stock and
+instrumented arms with the same flags as above. The SDL build uses profiles
+collected on its own cartridge path.
+
+Stage copies of the same six public training inputs and use the request
+counts above. Use the original libdragon examples from the pinned revision.
+Pass `--input $audioInput` only for Audio Player, with `$audioInput` pointing
+to the script above. From a separate output directory for each run, launch
+the selected executable with `--cartridge --scale 1 --frames $requests $rom`.
+Use absolute executable, ROM, input and profile paths. Keep normal pacing
+and the same effective GPU, RDRAM mode, SDL presentation and audio drivers
+in every arm. The measured host used `SDL_VIDEO_DRIVER=windows` and
+`SDL_AUDIO_DRIVER=wasapi` with the host Block and Tile overrides unset.
+
+For a correctness pair on each input, add `--trace fields.trace
+--audio-dump guest.pcm --screenshot final.bmp` to both the stock and
+instrumented launches. Require a successful exit after the requested count
+and byte equality for all three artifacts. Treat guest halts and
+renderer or audio fallback as failures. Direct profiles from these
+instrumented proof runs to a separate directory outside `$raw`. For each
+input, run the instrumented executable again at the same request limit
+with the capture flags omitted, and use a distinct `LLVM_PROFILE_FILE`
+pattern under `$raw` as above. Use the existing merge step with only those
+lean profiles. Check for live counts in `Machine::run`, the SDL cartridge
+entry, and `Sound::play` before building the profile-use arm.
+
+With the staged training inputs and profiles absent from their original
+paths and `LLVM_PROFILE_FILE` unset, repeat the stock and profile-use
+correctness pair on `examples/rspqdemo/rspqdemo.z64` from the same libdragon revision
+(SHA-256 `b8d8bc04465fcc1abcfdc2806928a4e0eb22e1507d1fade62e0fe798812dfe53`).
+Use `--cartridge --scale 1 --frames 60 $rom` with the same capture flags.
+In separate timing runs, use that 60-request invocation plus
+`--no-pacing`, with the capture flags omitted. Measure whole-process time
+with a monotonic clock. Include repeated stock/stock pairs and alternate
+the launch order of stock/profile-use pairs.
+
+The measured SDL builds used a shared local overlay to record actual host
+configuration at startup and request completion at exit. On the Radeon
+RX 9070 XT they used imported 4 MiB RDRAM, a 320×240 Direct3D 11 window and
+WASAPI. All 60 holdout requests, guest PCM and the final image matched
+exactly. Median paired savings were 0.291 s stock-first and 0.311 s
+profile-use-first, with a maximum absolute stock/stock difference of
+0.021 s. These measurements cover unpaced public RSPQ whole-process
+time. [Native SDL measurement and executable hashes](https://github.com/boburning/pinch64/issues/10#issuecomment-7638695294)
+
 ## Profile
 
 First build a release executable with source line information.
