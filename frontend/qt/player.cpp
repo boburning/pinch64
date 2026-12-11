@@ -164,12 +164,9 @@ GameView::GameView(QQuickItem *parent) : QQuickItem(parent)
 {
     setFlag(ItemHasContents);
     connect(this, &QQuickItem::activeFocusChanged, this, &GameView::sendKeys);
-    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, &GameView::sendKeys);
-    connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *window) {
-        if (window)
-            connect(window, &QWindow::activeChanged, this, &GameView::sendKeys, Qt::UniqueConnection);
-        sendKeys();
-    });
+    connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, &GameView::windowFocusChanged);
+    connect(this, &QQuickItem::windowChanged, this, &GameView::windowFocusChanged);
+    connect(this, &GameView::windowFocusChanged, this, &GameView::sendKeys);
 }
 
 void GameView::setPlayer(PlayerModel *player)
@@ -229,10 +226,15 @@ void GameView::geometryChange(const QRectF &geometry, const QRectF &oldGeometry)
         update();
 }
 
+bool GameView::windowFocused() const
+{
+    // Active window groups can include a transient that receives the keys.
+    return window() && QGuiApplication::focusWindow() == window();
+}
+
 void GameView::sendKeys()
 {
-    const bool active = m_player && window() && window()->isActive() && hasActiveFocus()
-        && QGuiApplication::applicationState() == Qt::ApplicationActive
+    const bool active = m_player && windowFocused() && hasActiveFocus()
         && m_player->phase() == PlayerModel::Playing && m_player->pending() == PlayerModel::None;
     if (!active)
         m_keys = 0;

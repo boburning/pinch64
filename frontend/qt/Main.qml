@@ -26,12 +26,13 @@ ApplicationWindow {
 
     readonly property bool home: player.phase === PlayerModel.Home
     readonly property bool busy: player.pending !== PlayerModel.None
+    readonly property bool canOpen: home && !busy && !gamePicker.visible
     readonly property bool paused: player.phase === PlayerModel.Paused || player.phase === PlayerModel.Interrupted
     readonly property bool fullscreen: visibility === Window.FullScreen
     readonly property real inset: width < 640 ? 2 * Theme.space : 4 * Theme.space
     property int windowedVisibility: Window.Windowed
     property bool closeAfterReturn: false
-    property bool restorePickerFocus: false
+    property bool focusRestorePending: false
 
     function toggleFullscreen() {
         if (fullscreen) {
@@ -42,35 +43,25 @@ ApplicationWindow {
         }
     }
 
+    function requestFocusRestore() {
+        focusRestorePending = true
+        Qt.callLater(window.restoreFocus)
+    }
+
     function restoreFocus() {
-        if (paused) {
-            pauseDialog.open()
-            if (resumeButton.enabled)
-                resumeButton.forceActiveFocus(Qt.ShortcutFocusReason)
-            else if (returnButton.enabled)
-                returnButton.forceActiveFocus(Qt.ShortcutFocusReason)
-        } else {
-            pauseDialog.close()
-            if (home) {
-                if (fullscreen)
-                    toggleFullscreen()
-                if (!busy)
-                    openButton.forceActiveFocus(Qt.ShortcutFocusReason)
-            } else if (!busy) {
-                gameView.forceActiveFocus(Qt.OtherFocusReason)
-            }
-        }
+        if (!focusRestorePending || !gameView.windowFocused || gamePicker.visible || busy)
+            return
+        const target = home ? openButton : !paused ? gameView
+            : resumeButton.visible ? resumeButton : returnButton
+        if (!target.visible || !target.enabled)
+            return
+        target.forceActiveFocus(Qt.ShortcutFocusReason)
+        if (target.activeFocus)
+            focusRestorePending = false
     }
 
-    function restoreAfterPicker() {
-        if (active && restorePickerFocus && !gamePicker.visible) {
-            restorePickerFocus = false
-            restoreFocus()
-        }
-    }
-
-    onActiveChanged: restoreAfterPicker()
-    Component.onCompleted: restoreFocus()
+    onActiveFocusItemChanged: if (focusRestorePending) Qt.callLater(window.restoreFocus)
+    Component.onCompleted: requestFocusRestore()
 
     function completeClose() {
         if (!closeAfterReturn || busy)
@@ -99,12 +90,14 @@ ApplicationWindow {
     Connections {
         target: player
         function onPhaseChanged() {
-            Qt.callLater(window.restoreFocus)
+            if (window.home && window.fullscreen)
+                window.toggleFullscreen()
+            window.requestFocusRestore()
             Qt.callLater(window.completeClose)
         }
         function onPendingChanged() {
             if (!window.busy) {
-                Qt.callLater(window.restoreFocus)
+                window.requestFocusRestore()
                 Qt.callLater(window.completeClose)
             }
         }
@@ -118,16 +111,16 @@ ApplicationWindow {
         objectName: "gamePicker"
         title: qsTr("Open an N64 game")
         nameFilters: [qsTr("N64 cartridge images (*.z64 *.v64 *.n64 *.Z64 *.V64 *.N64)"), qsTr("All files (*)")]
-        onAccepted: player.openGame(selectedFile)
-        onRejected: {
-            window.restorePickerFocus = true
-            Qt.callLater(window.restoreAfterPicker)
+        onAccepted: {
+            player.openGame(selectedFile)
+            window.requestFocusRestore()
         }
+        onVisibleChanged: if (!visible) window.requestFocusRestore()
     }
 
     Shortcut {
         sequence: StandardKey.Open
-        enabled: window.home && !window.busy && !gamePicker.visible
+        enabled: window.canOpen
         onActivated: gamePicker.open()
     }
     Shortcut {
@@ -223,6 +216,26 @@ ApplicationWindow {
             width: homeView.width
             height: Math.max(homeView.height, welcome.implicitHeight + 2 * window.inset)
 
+            DropArea {
+                id: cartridgeDrop
+                objectName: "cartridgeDrop"
+                anchors.fill: parent
+                enabled: window.canOpen
+
+                function localCartridge(event) {
+                    return event.hasUrls && event.urls.length === 1
+                        && event.urls[0].toString().startsWith("file:")
+                }
+
+                onEntered: function(drag) { drag.accepted = localCartridge(drag) }
+                onDropped: function(drop) {
+                    if (!localCartridge(drop))
+                        return
+                    player.openGame(drop.urls[0])
+                    drop.accept(Qt.CopyAction)
+                }
+            }
+
             Rectangle {
                 id: welcome
                 width: Math.min(parent.width - 2 * window.inset, mascot.visible ? 880 : 700)
@@ -231,7 +244,7 @@ ApplicationWindow {
                 anchors.centerIn: parent
                 radius: 2 * Theme.corner
                 color: Theme.surface
-                border.color: Theme.divider
+                border.color: cartridgeDrop.containsDrag ? Theme.action : Theme.divider
 
                 RowLayout {
                     id: welcomeContent
@@ -271,13 +284,15 @@ ApplicationWindow {
                             Layout.topMargin: Theme.space
                             primary: true
                             text: player.pending === PlayerModel.Opening ? qsTr("Opening game…") : qsTr("Open game")
-                            enabled: !window.busy
-                                onClicked: gamePicker.open()
+                            enabled: window.canOpen
+                            onClicked: gamePicker.open()
                         }
                         Label {
                             visible: !openError.visible
                             Layout.fillWidth: true
-                            text: qsTr(".z64, .v64, or .n64 cartridge images")
+                            text: cartridgeDrop.containsDrag
+                                ? qsTr("Drop to open this game")
+                                : qsTr("You can also drop a .z64, .v64, or .n64 file here.")
                             color: Theme.secondary
                             wrapMode: Text.WordWrap
                         }
@@ -316,6 +331,7 @@ ApplicationWindow {
             player: window.player
             anchors.fill: parent
             activeFocusOnTab: true
+            onWindowFocusChanged: if (windowFocused) Qt.callLater(window.restoreFocus)
             Accessible.name: qsTr("Gameplay")
             Accessible.role: Accessible.Pane
             TapHandler { onTapped: gameView.forceActiveFocus(Qt.MouseFocusReason) }
@@ -350,10 +366,14 @@ ApplicationWindow {
         parent: Overlay.overlay
         anchors.centerIn: parent
         width: Math.min(490, window.width - 4 * Theme.space)
-        height: Math.min(window.height - 4 * Theme.space, pauseContent.implicitHeight + 2 * padding)
+        height: Math.min(window.height - 4 * Theme.space,
+            pauseContent.implicitHeight + pauseScroll.topPadding + pauseScroll.bottomPadding + 2 * padding)
         padding: window.width < 560 ? 3 * Theme.space : 4 * Theme.space
         modal: true
         focus: true
+        visible: window.paused
+        onOpened: window.requestFocusRestore()
+        onClosed: window.requestFocusRestore()
         closePolicy: Popup.NoAutoClose
         Overlay.modal: Rectangle { color: "#9e100d15" }
         background: Rectangle {
@@ -363,12 +383,15 @@ ApplicationWindow {
         }
 
         contentItem: ScrollView {
+            id: pauseScroll
+            // Leave room for the buttons' focus outlines inside the clip.
+            padding: 4
             Accessible.role: Accessible.Dialog
             Accessible.name: player.phase === PlayerModel.Interrupted ? qsTr("Game stopped") : qsTr("Game paused")
             contentWidth: availableWidth
             ColumnLayout {
                 id: pauseContent
-                width: parent.width
+                width: pauseScroll.availableWidth
                 spacing: 2 * Theme.space
 
                 Label {
@@ -394,24 +417,6 @@ ApplicationWindow {
                     wrapMode: Text.WordWrap
                     onTextChanged: if (visible) Accessible.announce(text, Accessible.Polite)
                 }
-                Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: 1
-                    color: Theme.divider
-                }
-                Label {
-                    visible: resumeButton.visible
-                    text: qsTr("Keyboard controls")
-                    color: Theme.text
-                    font.weight: Font.DemiBold
-                }
-                Label {
-                    visible: resumeButton.visible
-                    Layout.fillWidth: true
-                    text: qsTr("Arrows for the stick, X for A, C for B, Z for Z, and Enter for Start. Use A and S for the shoulder buttons.")
-                    color: Theme.secondary
-                    wrapMode: Text.WordWrap
-                }
                 PlayerButton {
                     id: resumeButton
                     objectName: "resumeButton"
@@ -423,21 +428,49 @@ ApplicationWindow {
                     text: qsTr("Resume game")
                     onClicked: player.resume()
                 }
-                PlayerButton {
-                    objectName: "pauseFullscreenButton"
+                GridLayout {
                     Layout.fillWidth: true
-                    enabled: !window.busy
-                    text: window.fullscreen ? qsTr("Exit fullscreen") : qsTr("Fullscreen")
-                    onClicked: window.toggleFullscreen()
+                    columns: width >= fullscreenAction.implicitWidth + returnButton.implicitWidth + columnSpacing ? 2 : 1
+                    columnSpacing: Theme.space
+                    rowSpacing: Theme.space
+                    PlayerButton {
+                        id: fullscreenAction
+                        objectName: "pauseFullscreenButton"
+                        Layout.fillWidth: true
+                        enabled: !window.busy
+                        text: window.fullscreen ? qsTr("Exit fullscreen") : qsTr("Fullscreen")
+                        onClicked: window.toggleFullscreen()
+                    }
+                    PlayerButton {
+                        id: returnButton
+                        objectName: "returnButton"
+                        Layout.fillWidth: true
+                        enabled: !window.busy
+                        text: player.pending === PlayerModel.Returning ? qsTr("Ending session…")
+                            : player.saveBlocked ? qsTr("Retry save and end session") : qsTr("End session")
+                        onClicked: player.endSession()
+                    }
                 }
-                PlayerButton {
-                    id: returnButton
-                    objectName: "returnButton"
+                Rectangle {
+                    visible: resumeButton.visible
                     Layout.fillWidth: true
-                    enabled: !window.busy
-                    text: player.pending === PlayerModel.Returning ? qsTr("Returning…")
-                        : player.saveBlocked ? qsTr("Retry saving and return") : qsTr("Return to Play")
-                    onClicked: player.endSession()
+                    Layout.topMargin: Theme.space
+                    implicitHeight: 1
+                    color: Theme.divider
+                }
+                Label {
+                    visible: resumeButton.visible
+                    text: qsTr("Keyboard controls")
+                    color: Theme.text
+                    font.weight: Font.DemiBold
+                    Accessible.role: Accessible.Heading
+                }
+                Label {
+                    visible: resumeButton.visible
+                    Layout.fillWidth: true
+                    text: qsTr("Stick: arrow keys · Start: Enter · A/B/Z: X/C/Z\nL/R: A/S · D-pad ↑←↓→: T/F/G/H\nC buttons ↑←↓→: I/J/K/L")
+                    color: Theme.secondary
+                    wrapMode: Text.WordWrap
                 }
             }
         }

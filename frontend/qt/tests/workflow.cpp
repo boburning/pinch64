@@ -5,7 +5,10 @@
 #include <QAccessible>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDragEnterEvent>
 #include <QFile>
+#include <QGuiApplication>
+#include <QMimeData>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -115,12 +118,19 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
     QVERIFY(picker);
     QTRY_VERIFY(picker->property("visible").toBool());
-    QVERIFY(QMetaObject::invokeMethod(picker, "reject"));
+    if (QGuiApplication::platformName() == QStringLiteral("xcb")) {
+        // The Qt Quick fallback puts the picker in a separate window. Wait
+        // for the window manager to hand it the keyboard before cancelling.
+        QTRY_VERIFY(QGuiApplication::focusWindow() && QGuiApplication::focusWindow() != window);
+        QTest::keyClick(QGuiApplication::focusWindow(), Qt::Key_Escape);
+    } else {
+        QVERIFY(QMetaObject::invokeMethod(picker, "reject"));
+    }
     QTRY_VERIFY(!picker->property("visible").toBool());
-    // A synthetic rejection can leave activation with the closed platform
-    // dialog on QPA plugins without a window manager.
-    window->requestActivate();
-    QVERIFY(QTest::qWaitForWindowActive(window));
+    // The offscreen platform has no window manager to restore activation.
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        window->requestActivate();
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
     QTRY_VERIFY(visibleFocus(open));
     QCOMPARE(player.phase(), PlayerModel::Home);
 
@@ -138,12 +148,29 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(save.open(QIODevice::WriteOnly));
     QCOMPARE(save.write(original), original.size());
     save.close();
-    // With the native picker closed, set up this half of the test at the same
-    // normal open command used by the picker. Gameplay actions are UI events.
-    player.openGame(fixture);
+    auto *dropArea = item(window, "cartridgeDrop");
+    QVERIFY(dropArea && dropArea->isVisible());
+    const QPoint dropPoint = dropArea->mapToScene(dropArea->boundingRect().center()).toPoint();
+    QMimeData fileDrag;
+    fileDrag.setUrls({fixture, fixture});
+    QDragEnterEvent multiple(dropPoint, Qt::CopyAction, &fileDrag, Qt::LeftButton, Qt::NoModifier);
+    QGuiApplication::sendEvent(window, &multiple);
+    QVERIFY(!multiple.isAccepted());
+    QDragLeaveEvent leave;
+    QGuiApplication::sendEvent(window, &leave);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+
+    fileDrag.setUrls({fixture});
+    QDragEnterEvent enter(dropPoint, Qt::CopyAction, &fileDrag, Qt::LeftButton, Qt::NoModifier);
+    QGuiApplication::sendEvent(window, &enter);
+    QVERIFY(enter.isAccepted());
+    QDropEvent drop(dropPoint, Qt::CopyAction, &fileDrag, Qt::LeftButton, Qt::NoModifier);
+    QGuiApplication::sendEvent(window, &drop);
+    QVERIFY(drop.isAccepted());
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     auto *view = item(window, "gameView");
     QVERIFY(view);
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
     QTRY_VERIFY(view->hasActiveFocus());
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
 #ifndef Q_OS_WIN
@@ -159,6 +186,22 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
 #endif
     QTest::keyPress(window, Qt::Key_X);
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+    if (QGuiApplication::platformName() == QStringLiteral("xcb")) {
+        QWindow other;
+        other.resize(160, 90);
+        other.show();
+        other.requestActivate();
+        QTRY_COMPARE(QGuiApplication::focusWindow(), &other);
+        QTest::keyRelease(&other, Qt::Key_X);
+        QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+        other.hide();
+        window->requestActivate();
+        QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+        QTRY_VERIFY(view->hasActiveFocus());
+        QCOMPARE(center(window, view), QStringLiteral("31,0,0"));
+        QTest::keyPress(window, Qt::Key_X);
+        QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+    }
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     const auto pausedAt = player.guestTicks();

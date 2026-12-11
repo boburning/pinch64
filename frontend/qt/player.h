@@ -82,14 +82,17 @@ class GameView : public QQuickItem {
     Q_OBJECT
     QML_ELEMENT
     Q_PROPERTY(PlayerModel *player READ player WRITE setPlayer NOTIFY playerChanged)
+    Q_PROPERTY(bool windowFocused READ windowFocused NOTIFY windowFocusChanged)
 
 public:
     explicit GameView(QQuickItem *parent = nullptr);
     PlayerModel *player() const { return m_player; }
     void setPlayer(PlayerModel *player);
+    bool windowFocused() const;
 
 signals:
     void playerChanged();
+    void windowFocusChanged();
 
 protected:
     QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
