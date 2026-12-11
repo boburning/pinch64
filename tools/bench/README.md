@@ -273,9 +273,19 @@ own measurements.
 
 ### Windows SDL profile training and holdout
 
-In a fresh shell and work directory, reuse the setup through the
-`Build-PgoArm` definition. Change its Cargo package to `pinch64-desktop`,
-keep `--features rdp` and the explicit MSVC target, and use
+In a fresh shell and isolated benchmark checkout, apply the
+[startup and exit observation patch](sdl-pgo-observations.patch) before
+building any arms. Use the same patched runtime source for every arm.
+
+```powershell
+git apply --whitespace=error-all tools/bench/sdl-pgo-observations.patch
+if ($LASTEXITCODE -ne 0) { throw 'SDL observation patch did not apply' }
+$env:PINCH64_SDL_HOST_PROOF = '1'
+```
+
+Reuse the setup through the `Build-PgoArm` definition in a fresh work
+directory. Change its Cargo package to `pinch64-desktop`, keep
+`--features rdp` and the explicit MSVC target, and use
 `pinch64-desktop.exe` in each arm's release directory. Build the stock and
 instrumented arms with the same flags as above. The SDL build uses profiles
 collected on its own cartridge path.
@@ -290,11 +300,16 @@ and the same effective GPU, RDRAM mode, SDL presentation and audio drivers
 in every arm. The measured host used `SDL_VIDEO_DRIVER=windows` and
 `SDL_AUDIO_DRIVER=wasapi` with the host Block and Tile overrides unset.
 
+For every accepted launch, require a successful process exit,
+`p64-sdl-exit requests=$requests reason=frames`, and matching effective
+configuration in the `p64-sdl-window` and `p64-sdl-rdp` startup lines.
+Reject any guest halt or renderer or audio fallback, including during
+lean profile generation and timing.
+
 For a correctness pair on each input, add `--trace fields.trace
 --audio-dump guest.pcm --screenshot final.bmp` to both the stock and
-instrumented launches. Require a successful exit after the requested count
-and byte equality for all three artifacts. Treat guest halts and
-renderer or audio fallback as failures. Direct profiles from these
+instrumented launches. Require exactly the requested number of trace rows
+and byte equality for all three artifacts. Direct profiles from these
 instrumented proof runs to a separate directory outside `$raw`. For each
 input, run the instrumented executable again at the same request limit
 with the capture flags omitted, and use a distinct `LLVM_PROFILE_FILE`
@@ -312,14 +327,14 @@ In separate timing runs, use that 60-request invocation plus
 with a monotonic clock. Include repeated stock/stock pairs and alternate
 the launch order of stock/profile-use pairs.
 
-The measured SDL builds used a shared local overlay to record actual host
-configuration at startup and request completion at exit. On the Radeon
-RX 9070 XT they used imported 4 MiB RDRAM, a 320×240 Direct3D 11 window and
-WASAPI. All 60 holdout requests, guest PCM and the final image matched
-exactly. Median paired savings were 0.291 s stock-first and 0.311 s
+The measured SDL builds used this patch. On the Radeon RX 9070 XT they used
+imported 4 MiB RDRAM, a 320×240 Direct3D 11 window and WASAPI. The 60-request
+holdout traces and final images matched exactly. Both holdout PCM dumps
+were empty. Median paired savings were 0.291 s stock-first and 0.311 s
 profile-use-first, with a maximum absolute stock/stock difference of
-0.021 s. These measurements cover unpaced public RSPQ whole-process
-time. [Native SDL measurement and executable hashes](https://github.com/boburning/pinch64/issues/10#issuecomment-7638695294)
+0.021 s. These measurements cover unpaced public RSPQ whole-process time.
+Paced retail audio and presentation remain separate qualification.
+[Native SDL measurement and executable hashes](https://github.com/boburning/pinch64/issues/10#issuecomment-7638695294)
 
 ## Profile
 

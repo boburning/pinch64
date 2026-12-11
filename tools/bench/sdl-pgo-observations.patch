@@ -1,0 +1,55 @@
+--- a/crates/pinch64-desktop/src/cartridge.rs
++++ b/crates/pinch64-desktop/src/cartridge.rs
+@@ -374,6 +374,7 @@
+ }
+ 
+ pub fn run(options: &Options) -> Result<(), String> {
++    let host_proof = std::env::var_os("PINCH64_SDL_HOST_PROOF").is_some();
+     let use_native = options.engine == Some(crate::CartridgeEngine::Native);
+     #[cfg(not(feature = "native-cpu"))]
+     if use_native {
+@@ -453,6 +454,18 @@
+         .build()
+         .map_err(|e| e.to_string())?;
+     let mut canvas = window.into_canvas();
++    if host_proof {
++        let (width, height) = canvas.window().size();
++        let (pixels_wide, pixels_high) = canvas.window().size_in_pixels();
++        let audio_driver = audio
++            .as_ref()
++            .map_or("unavailable", |audio| audio.current_audio_driver());
++        eprintln!(
++            "p64-sdl-window client={width}x{height} pixels={pixels_wide}x{pixels_high} renderer={} video={} audio={audio_driver}",
++            canvas.renderer_name,
++            video.current_video_driver(),
++        );
++    }
+     canvas
+         .set_logical_size(VIEW.0, VIEW.1, SDL_RendererLogicalPresentation::LETTERBOX)
+         .map_err(|e| e.to_string())?;
+@@ -812,6 +825,9 @@
+         };
+         eprintln!("{note}");
+     }
++    if host_proof {
++        eprintln!("p64-sdl-exit requests={run} reason={stop} guest_pcm_frames={guest_frames}");
++    }
+     Ok(())
+ }
+ 
+--- a/crates/pinch64-host/src/render.rs
++++ b/crates/pinch64-host/src/render.rs
+@@ -114,8 +114,12 @@
+     }
+ 
+     pub(crate) fn with_rdram_bytes(bytes: usize) -> Result<Self, RdpError> {
++        let rdp = Rdp::new(bytes)?;
++        if std::env::var_os("PINCH64_SDL_HOST_PROOF").is_some() {
++            eprintln!("p64-sdl-rdp bytes={bytes} {}", rdp.device());
++        }
+         Ok(Self {
+-            rdp: Rdp::new(bytes)?,
++            rdp,
+             rdram: vec![0; bytes],
+             hidden: vec![0; bytes / 2],
+             scratch: vec![0; bytes],

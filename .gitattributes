@@ -8,3 +8,4 @@ android/gradlew.bat text eol=crlf
 *.jar binary
 conformance/**/*.patch whitespace=-blank-at-eol
 tools/bench/rdpq-fixed-work.patch whitespace=-blank-at-eol
+tools/bench/sdl-pgo-observations.patch whitespace=-blank-at-eol
