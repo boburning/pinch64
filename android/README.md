@@ -97,9 +97,16 @@ resolution metadata. When updating dependencies, append
 `--write-verification-metadata sha256` to the update command to generate
 candidate entries. Confirm new hashes against a publisher's SHA-256 or SHA-512,
 a publisher signature with a known trusted key, or bytes from an independently
-trusted archive. Record the source in each checksum's `origin` field. Rerun
-the locked builds and tests without the metadata-writing flag. Review any
-bot-generated checksums the same way. [Gradle dependency verification](https://docs.gradle.org/current/userguide/dependency_verification.html)
+trusted archive. Record the source in each checksum's `origin` field. Review
+bot-generated checksums the same way.
+
+When AGP changes its selected AAPT2 version, verify the `linux`, `windows`, and
+`osx` classifier JARs for that exact version. Run the metadata-generation build
+on each host, or resolve the three explicit classifiers and add their reviewed
+publisher checksums to the artifact entries. A local build selects its host's
+JAR. Rerun the locked APK builds, JVM tests and `:app:lintDebug` in strict mode
+without the metadata-writing flag.
+[Gradle dependency verification](https://docs.gradle.org/current/userguide/dependency_verification.html)
 
 The initial records use publisher checksums or Gradle module metadata,
 Google Cloud's Maven Central mirror, and the AndroidX prebuilts at
