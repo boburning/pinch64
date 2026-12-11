@@ -565,7 +565,7 @@ impl VectorUnit {
         let left = &self.registers[vs];
         let right = &self.registers[vt];
         let [high, middle, low] = &mut self.accumulator;
-        if ACCUMULATE && (element < 2 || element >= 8) {
+        if ACCUMULATE && !(2..8).contains(&element) {
             let right = if element < 2 {
                 signed_lanes(right)
             } else {
