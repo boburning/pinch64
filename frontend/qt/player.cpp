@@ -3,9 +3,11 @@
 #include "player.h"
 
 #include <QDir>
+#include <QDropEvent>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QMimeData>
 #include <QQuickWindow>
 #include <QSGImageNode>
 #include <algorithm>
@@ -159,6 +161,65 @@ QUrl PlayerModel::asset(const QString &relative) const
 QUrl PlayerModel::lightWordmark() const { return asset(QStringLiteral("wordmarks/pinch64-flat.svg")); }
 QUrl PlayerModel::darkWordmark() const { return asset(QStringLiteral("wordmarks/pinch64-flat-dark.svg")); }
 QUrl PlayerModel::mascot() const { return asset(QStringLiteral("illustrations/mascot-384.png")); }
+
+CartridgeDrop::CartridgeDrop(QQuickItem *parent) : QQuickItem(parent)
+{
+    connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *window) {
+        if (m_window)
+            m_window->removeEventFilter(this);
+        m_window = window;
+        if (m_window)
+            m_window->installEventFilter(this);
+        setContainsDrag(false);
+    });
+}
+
+void CartridgeDrop::setContainsDrag(bool containsDrag)
+{
+    if (m_containsDrag == containsDrag)
+        return;
+    m_containsDrag = containsDrag;
+    emit containsDragChanged();
+}
+
+bool CartridgeDrop::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched != m_window)
+        return false;
+    if (event->type() == QEvent::DragLeave) {
+        setContainsDrag(false);
+        return false;
+    }
+    if (event->type() != QEvent::DragEnter && event->type() != QEvent::DragMove
+        && event->type() != QEvent::Drop)
+        return false;
+
+    auto *drag = static_cast<QDropEvent *>(event);
+    const bool inside = isVisible() && isEnabled() && m_player
+        && contains(mapFromScene(drag->position()));
+    if (!inside) {
+        setContainsDrag(false);
+        return false;
+    }
+
+    const auto urls = drag->mimeData()->urls();
+    const bool canCopy = (drag->possibleActions() & Qt::CopyAction)
+        && urls.size() == 1 && urls.constFirst().isLocalFile();
+    const bool dropping = event->type() == QEvent::Drop;
+    setContainsDrag(canCopy && !dropping);
+    if (!canCopy) {
+        drag->ignore();
+        return true;
+    }
+
+    // The platform reports the original window event's action to the
+    // source. Qt Quick's translated enter/move events may leave it as Move.
+    drag->setDropAction(Qt::CopyAction);
+    drag->accept();
+    if (dropping)
+        m_player->openGame(urls.constFirst());
+    return true;
+}
 
 GameView::GameView(QQuickItem *parent) : QQuickItem(parent)
 {

@@ -5,6 +5,7 @@
 
 #include <QImage>
 #include <QObject>
+#include <QPointer>
 #include <QQuickItem>
 #include <QTimer>
 #include <QUrl>
@@ -76,6 +77,29 @@ private:
     QImage m_frame;
     PinchView m_view{};
     bool m_frameChanged = false;
+};
+
+class CartridgeDrop : public QQuickItem {
+    Q_OBJECT
+    QML_ELEMENT
+    Q_PROPERTY(PlayerModel *player MEMBER m_player)
+    Q_PROPERTY(bool containsDrag READ containsDrag NOTIFY containsDragChanged)
+
+public:
+    explicit CartridgeDrop(QQuickItem *parent = nullptr);
+    bool containsDrag() const { return m_containsDrag; }
+
+signals:
+    void containsDragChanged();
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+    void setContainsDrag(bool containsDrag);
+    QPointer<QQuickWindow> m_window;
+    QPointer<PlayerModel> m_player;
+    bool m_containsDrag = false;
 };
 
 class GameView : public QQuickItem {

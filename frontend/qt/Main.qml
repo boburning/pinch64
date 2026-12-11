@@ -216,31 +216,12 @@ ApplicationWindow {
             width: homeView.width
             height: Math.max(homeView.height, welcome.implicitHeight + 2 * window.inset)
 
-            DropArea {
+            CartridgeDrop {
                 id: cartridgeDrop
                 objectName: "cartridgeDrop"
                 anchors.fill: parent
+                player: window.player
                 enabled: window.canOpen
-
-                function canCopyCartridge(event) {
-                    return (event.supportedActions & Qt.CopyAction) && event.hasUrls && event.urls.length === 1
-                        && event.urls[0].toString().startsWith("file:")
-                }
-
-                onEntered: function(drag) {
-                    if (canCopyCartridge(drag))
-                        drag.accept(Qt.CopyAction)
-                    else
-                        drag.accepted = false
-                }
-                onDropped: function(drop) {
-                    if (!canCopyCartridge(drop)) {
-                        drop.accepted = false
-                        return
-                    }
-                    player.openGame(drop.urls[0])
-                    drop.accept(Qt.CopyAction)
-                }
             }
 
             Rectangle {

@@ -172,10 +172,19 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QGuiApplication::sendEvent(window, &leaveMove);
     QCOMPARE(player.phase(), PlayerModel::Home);
 
-    QDragEnterEvent enter(dropPoint, Qt::CopyAction, &fileDrag, Qt::LeftButton, Qt::NoModifier);
+    const auto actions = Qt::CopyAction | Qt::MoveAction;
+    QDragEnterEvent enter(dropPoint, actions, &fileDrag, Qt::LeftButton, Qt::ShiftModifier);
+    enter.setDropAction(Qt::MoveAction);
     QGuiApplication::sendEvent(window, &enter);
     QVERIFY(enter.isAccepted());
-    QDropEvent drop(dropPoint, Qt::CopyAction, &fileDrag, Qt::LeftButton, Qt::NoModifier);
+    QCOMPARE(enter.dropAction(), Qt::CopyAction);
+    QDragMoveEvent move(dropPoint, actions, &fileDrag, Qt::LeftButton, Qt::ShiftModifier);
+    move.setDropAction(Qt::MoveAction);
+    QGuiApplication::sendEvent(window, &move);
+    QVERIFY(move.isAccepted());
+    QCOMPARE(move.dropAction(), Qt::CopyAction);
+    QDropEvent drop(dropPoint, actions, &fileDrag, Qt::LeftButton, Qt::ShiftModifier);
+    drop.setDropAction(Qt::MoveAction);
     QGuiApplication::sendEvent(window, &drop);
     QVERIFY(drop.isAccepted());
     QCOMPARE(drop.dropAction(), Qt::CopyAction);
