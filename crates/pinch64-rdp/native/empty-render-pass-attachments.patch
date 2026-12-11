@@ -1,0 +1,25 @@
+SPDX-License-Identifier: MIT
+
+Pinch64 patch against the paraLLEl-RDP standalone export 388d70f.
+Vulkan permits null pointers for zero-length color and input arrays.
+Avoid passing them to memcpy, which still requires non-null pointers.
+
+--- a/render_pass.cpp
++++ b/render_pass.cpp
+@@ -47,10 +47,12 @@
+ 		subpass_info.num_color_attachments = subpass.colorAttachmentCount;
+ 		subpass_info.num_input_attachments = subpass.inputAttachmentCount;
+ 		subpass_info.depth_stencil_attachment = *subpass.pDepthStencilAttachment;
+-		memcpy(subpass_info.color_attachments, subpass.pColorAttachments,
+-		       subpass.colorAttachmentCount * sizeof(*subpass.pColorAttachments));
+-		memcpy(subpass_info.input_attachments, subpass.pInputAttachments,
+-		       subpass.inputAttachmentCount * sizeof(*subpass.pInputAttachments));
++		if (subpass.colorAttachmentCount)
++			memcpy(subpass_info.color_attachments, subpass.pColorAttachments,
++			       subpass.colorAttachmentCount * sizeof(*subpass.pColorAttachments));
++		if (subpass.inputAttachmentCount)
++			memcpy(subpass_info.input_attachments, subpass.pInputAttachments,
++			       subpass.inputAttachmentCount * sizeof(*subpass.pInputAttachments));
+ 
+ 		unsigned samples = 0;
+ 		for (unsigned att = 0; att < subpass_info.num_color_attachments; att++)
