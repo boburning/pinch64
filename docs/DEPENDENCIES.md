@@ -1326,8 +1326,9 @@ upstream advisories. For wrapper updates verify the distribution SHA-256 and
 regenerated scripts/JAR against the official Gradle release. If the hosted app
 cannot regenerate them, run the supported wrapper task in an owned checkout and
 verify the published wrapper JAR hash before executing the new wrapper. Review
-the Android build-plugin and app lockfiles with each relevant update. If Renovate
-cannot refresh both locks with the required Android inputs, regenerate them with
+the Android build-plugin and app lockfiles and independently verify new artifact
+checksums with each relevant update. If Renovate cannot refresh the locks or
+verification metadata with the required Android inputs, regenerate them with
 the configured SDK and NDK. Inspect the resolved classpaths with Gradle's
 dependency reports and `dependencyInsight`, and exercise the locked builds and
 tests. See [updating Gradle dependencies](../android/README.md#updating-gradle-dependencies).
