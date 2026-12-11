@@ -1,0 +1,16 @@
+SPDX-License-Identifier: MIT
+
+Backport of https://github.com/Themaister/parallel-rdp/pull/79
+(7e17a7d5ea1ce56fc1884d6ce86830df8b58c1fb) to 1cecd042b261.
+
+--- a/parallel-rdp/shaders/binning.h
++++ b/parallel-rdp/shaders/binning.h
+@@ -50,7 +50,7 @@
+ 	imulExtended(a, ivec4(b), hi, lo);
+ 	uvec4 carry;
+ 	lo = ivec4(uaddCarry(lo, uvec4(c), carry));
+-	hi += ivec4(carry);
++	hi += ivec4(carry) + ivec4(c >> 31);
+ 	hi_bits = hi;
+ 	return lo;
+ }
