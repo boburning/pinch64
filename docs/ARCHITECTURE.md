@@ -249,6 +249,15 @@ wrapping separately from host bookkeeping. Keep typed operation identities and
 explicit, serializable progress for interruptible operations so continuation
 preserves effects exactly once. Add timing detail when N64 evidence requires it.
 
+Treat the current stall costs and batching rules as a modeled profile. Keep
+retirement counts, elapsed guest ticks and observation deadlines explicit.
+Optimized execution can commit a prefix that reaches the same observation
+boundary or hand control back before a relevant access. If independent evidence
+shows that a transfer, interrupt or first observer can interleave inside an
+access or region, expose that unfinished work at the point of interleaving.
+Keep calibrated timing and due-event order in the machine so the compiler,
+renderer and host pacing can consume a refined model.
+
 Host pacing may wait for results while guest order stays fixed. Host elapsed time, thermal pressure and GPU completion must not choose guest event order. VI fields and region behavior determine output progression; there is no universal fixed 60 Hz machine loop.
 
 ## Peripheral state and host boundaries
@@ -3222,6 +3231,17 @@ details in the renderer integration and surface/image handoff in presenters.
 See the [graphics strategy](GRAPHICS_STRATEGY.md#architecture-and-safeguards).
 
 ## Player workflows and host boundaries
+
+An attempted restore, reset or resource replacement publishes a new session
+view only when its required state and resources are usable. During a recoverable
+attempt, preserve the previous machine and output view. Where native resource
+ownership requires a contained halt, surface failure, retire unusable output,
+and preserve or recover the pre-attempt session and its confirmed progress,
+including accepted media changes that have yet to reach durable storage.
+Hold save, accessory and other irreversible effects from rejected or
+speculative timelines. Check
+freshness at the affected owner before accepting delayed work or committing
+output. Use the existing session and adapter ownership boundaries.
 
 Give each host enough session information to explain whether content is ready,
 which accessories and input ports are active, what progress is committed,

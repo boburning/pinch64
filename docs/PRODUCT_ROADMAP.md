@@ -51,6 +51,14 @@ the remaining player, Android and packaging work and the
 [qualification record](TESTING.md#frontend-integration-qualification) for the
 tested scope. Optional library, achievements and online play remain M6 work.
 
+The [December 11 assessment](audits/2026-12-11-architecture.md) adds current
+implementation evidence after the historical baseline below. Headless and SDL
+can opt in to guarded Cranelift execution, while the current Qt player uses
+reference execution. The SDL diagnostic can load separate Pak files for all
+four ports. Qt's current player stores cartridge progress and still needs the
+product controller and Pak flow. The next release evidence is a recoverable
+standalone and libretro player journey within their qualified host scope.
+
 ## Common enhancements — December 9, 2026
 
 D28 approves the staged [enhancement roadmap](ENHANCEMENTS.md), which owns

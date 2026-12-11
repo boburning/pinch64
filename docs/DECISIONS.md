@@ -336,6 +336,14 @@ approval after evidence. See [renderer dispositions](GRAPHICS_STRATEGY.md#api-an
 
 ## Reconsidering a choice
 
+The [December 11 architectural assessment](audits/2026-12-11-architecture.md)
+retains D10, D13, D18, D21 and D29–D30 in their scoped roles. Evidence of
+useful native entry or a recognized exact revision qualifies that claim.
+Widening default execution requires the ordinary workload and recovery evidence.
+Changing the production compiler, adding a production renderer or separate
+native runtime, or broadening release support requires project-owner approval
+after the applicable experiment and evidence.
+
 Record the actual limitation, applicable contract, candidates, reproducible evidence, costs and decision in a focused change. Update this register and affected contracts; change the plan when scope, sequencing or acceptance changes. Retain the provenance of the old decision and remove failed experimental production paths rather than accumulating dormant backends. No benchmark count, compiler count or AI productivity claim substitutes for measured product behavior.
 
 For details, read [architecture](ARCHITECTURE.md), [dependencies](DEPENDENCIES.md), and the [experiment register](IMPLEMENTATION_PLAN.md#9-experiment-register).
