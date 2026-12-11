@@ -173,6 +173,80 @@ N64brew and libdragon revisions cited in each file, not from renderer output. Th
 [integration record](DEPENDENCIES.md#parallel-rdp-integration) lists the
 reused upstream facilities, evidence and open gaps.
 
+### Vulkan validation and capture
+
+Use the existing fixtures with [Khronos Vulkan Validation Layers](https://vulkan.lunarg.com/doc/view/latest/windows/khronos_validation_layer.html)
+to diagnose API errors, resource lifetimes and synchronization. On Ubuntu,
+the optional `vulkan-validationlayers` and `vulkan-tools` packages provide the
+layer and `vulkaninfo`. On Windows, use the
+[Vulkan SDK](https://vulkan.lunarg.com/) in an MSVC developer shell. Run
+`vulkaninfo --summary` to check layer discovery and record the loader and
+device. Start with an ordinary fixture run. Compare core validation and
+[synchronization validation](https://vulkan.lunarg.com/doc/view/latest/windows/synchronization_usage.html)
+when diagnosing a reported hazard.
+
+On Linux, scope the settings to the invocation.
+
+```bash
+scratch=$(mktemp -d)
+cat > "$scratch/vk_layer_settings.txt" <<'EOF'
+khronos_validation.validate_sync = true
+khronos_validation.report_flags = info,warn,error
+khronos_validation.debug_action = VK_DBG_LAYER_ACTION_LOG_MSG
+EOF
+(
+  set -o pipefail
+  VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation VK_LOADER_DEBUG=layer \
+    VK_LAYER_SETTINGS_PATH="$scratch/vk_layer_settings.txt" \
+    cargo test --locked -p pinch64-rdp --test binning --test vi_scanout \
+    -- --nocapture --test-threads=1 2>&1 | tee "$scratch/validation.log"
+)
+```
+
+Set the same loader and settings variables in the Windows developer shell for
+a native run. Check the log for the loader's insertion of
+`VK_LAYER_KHRONOS_validation`, the layer's enabled checks and the fixture's
+actual device and RDRAM mode. If layer discovery fails, check the SDK setup
+or use [Vulkan Configurator](https://vulkan.lunarg.com/doc/view/latest/windows/vkconfig.html).
+Rerun an affected test with synchronization disabled for a core-only control.
+For memory-mode comparisons, rerun with `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`
+and confirm the fixture reports mirroring. Preserve the logs even if every
+fixture assertion passes. Layer diagnostics and fixture outcomes are separate
+observations.
+
+At `644bc38` on Ubuntu 24.04 x86-64 with llvmpipe (Mesa 25.2.8, Vulkan
+1.4.318), these four fixtures passed in both actual RDRAM modes. Layer
+1.3.275 reported a read-after-write hazard in `scanout_observes_rdp_fill`.
+Khronos layer 1.4.370 with synchronization enabled did not reproduce it.
+The shader-module validation error remained on both layer versions, and
+standalone `spirv-val` reported the same error class in five variants of the
+checked-in bank. Track shader work with [#30](https://github.com/boburning/pinch64/issues/30)
+and synchronization triage with [#9](https://github.com/boburning/pinch64/issues/9).
+Keep tool versions and exact messages with any follow-up. This run covers the
+software Vulkan device.
+
+For shader edits or regeneration, install `spirv-tools` or use the SDK's
+`spirv-val` and follow the [shader bank check](../crates/pinch64-rdp/generated/README.md#validate-the-bank).
+
+- [RenderDoc](https://github.com/baldurk/renderdoc/blob/v1.47/docs/how/how_capture_frame.rst)
+  can inspect events, resources and shader bindings for a captured frame.
+  The standalone UI presents CPU scanout on a separate presentation path.
+  Inspect which API, device and events were captured before drawing
+  conclusions about the RDP. A headless renderer has no window present
+  for the usual frame trigger. RenderDoc provides
+  [explicit application capture boundaries](https://github.com/baldurk/renderdoc/blob/v1.47/docs/in_application_api.rst)
+  when a planned capture needs them.
+- [Radeon GPU Profiler](https://gpuopen.com/manuals/rgp_manual/) can inspect
+  Vulkan queue, barrier and pipeline timings on a supported Radeon driver.
+  Radeon Developer Panel enables capture on supported Windows drivers. For
+  newer Linux RADV drivers see Mesa's trace capture support in the tool
+  manual. [Radeon GPU Detective](https://gpuopen.com/manuals/rgd_manual/)
+  serves post-mortem GPU hangs on supported Windows configurations.
+
+Use redistributable fixtures for shareable captures. Keep game-derived
+captures private. Use separate runs without layers or capture hooks for
+performance comparisons.
+
 ### Instructions, capabilities, and handoff
 
 [AGENTS.md](../AGENTS.md) is the shared policy. [CLAUDE.md](../CLAUDE.md) uses

@@ -22,3 +22,21 @@ Granite's `LICENSE` at the revisions above.
 The reproduction steps and the reason this file replaces the export's own bank
 are in [docs/DEPENDENCIES.md](../../../docs/DEPENDENCIES.md#parallel-rdp-integration).
 Regenerate it whenever the paraLLEl-RDP pin changes.
+
+## Validate the bank
+
+With Python 3 and Khronos `spirv-val` from SPIRV-Tools or the Vulkan SDK on
+`PATH`, run the check from the repository root.
+
+```sh
+python3 tools/graphics/validate_shader_bank.py
+```
+
+Pass a generated header as an argument to check a candidate before replacing
+the committed bank. The command validates every module referenced by the
+generated header under Vulkan 1.1 rules. It prints each failed shader and its
+word offset, then exits with failure if any module fails or the references do
+not cover the bank. With SPIRV-Tools 2025.1, the current bank reports five
+8-bit constant errors among its 37 modules. Follow the
+[Vulkan validation workflow](../../../docs/DEVELOPMENT.md#vulkan-validation-and-capture)
+to compare errors on the actual renderer path.
