@@ -18,11 +18,14 @@ to achieve that result. Keep host automation outside the deterministic machine.
 The source audit at [`5d7e5a4`](https://github.com/boburning/pinch64/tree/5d7e5a44a1a17c3d30ece0efdeb911b92d6b4ee7)
 found existing [case/result contracts](../cases/README.md), SDL virtual-device
 tests, four-port cartridge scripts and recordings, captures, and a
-[Linux uinput verifier](../tools/virtual-gamepad/README.md). Reuse those paths.
-The uinput verifier currently waits for human stderr wording, holds input for
-wall-clock intervals, and exercises port 1. It does not qualify ports 2–4,
-physical rumble, or Windows/macOS devices. Its offscreen video and dummy audio
-defaults do not qualify real presentation or audio delivery.
+[Linux uinput verifier](../tools/virtual-gamepad/README.md). The verifier's
+single-pad `verify` uses stderr and timed holds. Its `ports` mode exercises
+four distinct pads through the SDL diagnostic control endpoint. Use the
+[scope for each mode](../tools/virtual-gamepad/README.md#scope).
+The [SDL agent endpoint](../crates/pinch64-desktop/README.md#agent-control)
+implements local diagnostic control. The [Qt tests](TESTING.md#frontend-integration-qualification)
+cover scoped semantic interactions on the native player. The table below
+defines the remaining shared and adapter qualification.
 
 | Delivery | Owner | Acceptance added by this roadmap |
 | --- | --- | --- |

@@ -46,9 +46,9 @@ includes the negative control and defines its nonzero exit.
   which needs the pinned submodule and a C++17 compiler. Renderer tests also
   need a usable Vulkan implementation. Use the [renderer setup](#parallel-rdp-fixtures)
   when that path is in scope.
-- For Android app packaging and device work, start at the
-  [Android build guide](../android/README.md). The Cargo adapter can be checked
-  separately from the APK.
+- For the Qt player, use the [native build and stage guide](../frontend/qt/README.md).
+- For Android app packaging and device work, use the [Android build guide](../android/README.md).
+  The Cargo adapter can be checked separately from the APK.
 
 For an ARM64 Linux compilation check from the same x86-64 checkout, install
 Rust's AArch64 musl target and link via the bundled LLVM linker and target
@@ -157,10 +157,10 @@ cargo test --locked -p pinch64-libretro --features rdp --test cartridge -- --noc
 compiler and loads Vulkan at run time. It is outside the workspace's default
 members and only `pinch64-host`'s optional `rdp` feature depends on it (the
 desktop's, headless executable's and libretro core's `rdp` features forward
-to it), so plain
-`cargo build`/`cargo test` need no submodule or Vulkan; `--workspace`,
-`-p pinch64-rdp` and `--features rdp` on the host, desktop, headless or libretro crate
-include it. The host feature's cartridge sessions render authored guest
+to it, as does the Qt Rust adapter's `player` feature). Plain
+`cargo build`/`cargo test` need no renderer submodule or Vulkan. The full
+workspace, `-p pinch64-rdp` and builds enabling `pinch64-host/rdp` include
+the renderer. The host feature's cartridge sessions render authored guest
 submissions the same way. The fixtures
 need a real Vulkan device and fail when none is available. On Debian/Ubuntu,
 `libvulkan1` and `mesa-vulkan-drivers` supply the loader and Mesa lavapipe, a
@@ -231,8 +231,11 @@ Link any owning issue. Use `Refs #…` while acceptance remains open, including
 required device, gameplay, or restore evidence. Keep candidate, review,
 verification, and merge details in the PR record. Update acceptance in the owning
 issue and link the record if a PR cross-reference does not already point to it.
-Normative contracts and their implementation change together. Historical evidence
-remains dated and scoped to the inputs it actually covered.
+Use the [documentation index](README.md) to find the owner of changed behavior.
+Update that document when a public command, architectural contract, support
+claim or required check changes. Check affected links and examples during
+review, and record runtime evidence in the owning PR or issue with its host,
+workload and limits. Keep historical evidence tied to its original inputs.
 
 In this pre-release foundation, remove obsolete internal APIs, unused exports,
 superseded paths, and temporary workarounds. Do not retain adapters for hypothetical
@@ -571,7 +574,9 @@ for PRs, `main` pushes, weekly advisory rechecks, and manual dispatch. It checks
 repository and workflow hygiene, the conformance result parser, formatting, lint,
 build, tests, and dependency policy. Dedicated runs cover opt-in native CPU
 execution and Vulkan across the renderer and the host, desktop, headless, and
-libretro cartridge paths. CI also reports the effective SDL configuration.
+libretro cartridge paths. Its renderer lint includes the opt-in Qt Rust
+adapter. The [native Qt workflow](../frontend/qt/README.md#build-and-stage)
+uses CMake and the Qt SDK. CI also reports the effective SDL configuration.
 The headless renderer lint checks the host-only
 feature combination because Cargo unifies features. Vulkan fixtures run with
 default selection and forced mirroring. Use the reported RDRAM mode to

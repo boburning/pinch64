@@ -8,12 +8,17 @@ recompilation and native execution technology. Knowledge recovered from games
 should improve the common compiler and diagnostics; native experiments should
 contribute reusable behavior and evidence back to the machine.
 
-The headless executable runs public diagnostic cases and bounded authenticated
-cartridge boot. It can also report memory and scanout digests from cartridge
-fields with the required renderer enabled. Desktop and libretro support covered
-cartridge sessions. See the project board for current acceptance and the
-[host verification scope](docs/TESTING.md#current-host-verification-scope)
-for platform and compatibility claims.
+| Interface | Implemented path |
+| --- | --- |
+| [Qt standalone](frontend/qt/README.md) | Load a local cartridge, play, pause/resume, end the session and save ordinary cartridge progress on the tested Linux and Windows configurations. |
+| [SDL desktop diagnostic](crates/pinch64-desktop/README.md) | Exercise covered cartridge sessions, input, renderer, audio and diagnostic control. |
+| [Libretro core](crates/pinch64-libretro/README.md) | Exercise covered cartridge sessions through the frontend's callbacks and save memory. |
+| [Android diagnostic](android/README.md) | Run the M1 diagnostic through the Kotlin/JNI APK. |
+| [Headless diagnostics](docs/TESTING.md#headless-cartridge-field-runs) | Run public cases, bounded authenticated boot and renderer-backed field checks. |
+
+See [host verification scope](docs/TESTING.md#current-host-verification-scope)
+and [Qt evidence](docs/TESTING.md#frontend-integration-qualification) for the
+tested boundaries.
 
 [Project board](https://github.com/users/boburning/projects/3) ·
 [Implementation issues](https://github.com/boburning/pinch64/issues) ·

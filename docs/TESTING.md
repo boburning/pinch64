@@ -16,53 +16,31 @@ passing them is merge evidence, not feature or hardware acceptance.
 
 ## Current host verification scope
 
-**Routine development, review, and merge do not require access to the owner's
-PC.** Authorized local or cloud runners may supply applicable build and execution
-evidence when they have the capabilities needed by the changed behavior. Equivalent
-evidence needs no duplicate run on the owner's PC. The PC remains the current
-reference for hardware-specific gameplay, graphics, input/audio, and performance
-qualification; a cloud result does not establish those results on that PC.
+Use applicable build and execution evidence from capable authorized local or
+cloud runners for routine development, review and merge. The
+[owner's PC](#development-targets-and-release-qualification) remains the reference
+for hardware-specific gameplay, graphics, input/audio and performance claims.
+Record the exact OS, driver, backend, frontend and workload exercised.
 
-No Steam Deck, other ARM64 machine, Android device, H700/RK3566 handheld, or
-additional product-device run is a prerequisite for shared-milestone progression
-or a release scoped to the qualified PC paths. The owner reports a PC, Steam Deck,
-Xiaomi "9T/K20 Pro"
-(exact model/variant to confirm), and Xiaomi Redmi Note 7. The Deck and phones
-are available for optional testing; ownership does not establish qualification.
-See the [host inventory](#development-targets-and-release-qualification).
+Qualify the changed boundary with its actual capabilities. A compatible cloud
+host can execute a native diagnostic; a JIT claim also requires the generated
+code to run. Report cross-builds, simulated/emulated execution, native
+execution, adapter/driver checks and performance separately. Renderer-dependent
+checks exercise a real renderer. Missing capabilities end the affected run
+with an explicit non-pass outcome.
 
-Preserve portability through explicit contracts, capability checks, cross-builds,
-and useful execution. A compatible cloud host executing the reference diagnostic
-provides native execution evidence for that host, not merely compilation evidence.
-The same applies to a JIT case only when the relevant generated code actually
-executes and its CPU/OS/executable-memory requirements are met. Record compilation,
-simulated/emulated execution, actual native execution, adapter/driver checks, and
-performance separately. A Linux run does not qualify Windows-specific behavior;
-cross-builds or resource limits do not establish native ARM64 or handheld support.
+Preserve ARM64/Android portability through explicit boundaries, cross-builds
+and useful execution. Steam Deck, Android devices, additional ARM64 machines
+and H700/RK3566 handhelds are outside the current PC progression and release
+gates. Each host's product and performance scope remains provisional until
+qualified. Use the [host inventory](#development-targets-and-release-qualification)
+for reported device availability and the [portable workflow](DEVELOPMENT.md#portable-local-and-cloud-development)
+for suitable runners.
 
-Select checks by the affected contract and actual capabilities. A CPU diagnostic
-must not acquire a GPU prerequisite. A rendering-dependent case needs a valid
-renderer; a dummy renderer or interpreter-only fallback cannot qualify renderer
-or JIT execution. Missing required capabilities produce the existing explicit
-non-pass outcome and leave affected acceptance pending. Continue unrelated work;
-do not waive required review/checks or enable an unqualified path to avoid a gap.
-Use the [portable development workflow](DEVELOPMENT.md#portable-local-and-cloud-development)
-with existing authorized CI/test capacity; no device lab or paid runner is added.
-
-Qualify the OS, backend, driver, frontend, and workload actually exercised.
-Untested hosts remain unverified or experimental, and their native/performance
-claims await appropriate later evidence. Current PC acceptance can complete
-while that other-host qualification stays pending; downstream PC dependencies
-use the completed behavior. Do not count deferred checks as passes or require
-them to close before continuing PC work. Windows/Linux and ARM64/Android targets
-remain in the roadmap without an all-host release prerequisite.
-
-For unverified host-specific paths, keep production claims and default enablement
-within demonstrated coverage; use a qualified fallback or contain the path as
-experimental when needed. A known correctness or data-safety defect still needs
-repair or containment. Hardware unavailability does not waive that contract, and
-does not stop unrelated development. No extra device purchase or runner service
-is required by this scope.
+Keep defaults within demonstrated coverage, with qualified fallbacks or
+experimental scope for uncertain host paths. Repair or contain known
+correctness or data-safety defects. Record pending host checks, then continue
+independent PC work against the accepted behavior.
 
 ## Optional Android development on the PC
 
@@ -194,6 +172,13 @@ the underlying assumption and add or improve the smallest meaningful regression
 or diagnostic that would have exposed it.
 
 ## Observe the real contract
+
+Declare each automated case's completion condition, required capabilities,
+expected observations, comparison rules and provenance before executing it.
+Report actual completion separately from comparisons, including omitted or
+unavailable fields. Use a tolerance only when the behavior under test justifies
+it. Preserve guest-visible distinctions, including relevant NaN encodings and
+pixel or memory values, through any normalization.
 
 Assert guest-visible results, ordered effects, and preserved state. Keep exact
 checks for bytes, numeric semantics, event ordering, access permissions, structured
@@ -1250,6 +1235,26 @@ claim through the existing tradeoff workflow. Keep the budget separate from
 the measured result and from any optional feature comparison.
 
 ## Frontend integration qualification
+
+Run the [Qt native workflow](../frontend/qt/README.md#build-and-stage) for
+changes to the player. The early evidence uses Qt 6.8.3. The current build
+uses [Qt 6.12.1](../frontend/qt/README.md#build-and-stage). These records use
+a redistributable cartridge fixture with real paraLLEl-RDP.
+
+| Evidence | Scope |
+| --- | --- |
+| [Initial player and deployment (#542)](https://github.com/boburning/pinch64/pull/542) | Windows 11/RX 9070 XT Vulkan and WSL2/llvmpipe workflows exercised guest pixels, keyboard and accessible actions, save failure/retry and disk-sink PCM. Windows launched a CMake stage with the Qt SDK off PATH. The Linux offscreen path retained its scene graph on hide. |
+| [Picker, focus and input (#548)](https://github.com/boburning/pinch64/pull/548) | Windows UI Automation and WSLg/XCB/AT-SPI exercised launcher and gameplay actions. Native drag checks covered Copy negotiation and Move-only rejection on Windows and X11. Linux XCB exercised focus loss/recovery, recreation and held-input clearing, closing the earlier synthetic-picker focus gap in the tested configuration. A Linux uinput controller drove the guest and went neutral on unplug. |
+| [Frame wake and measurements (#549)](https://github.com/boburning/pinch64/pull/549) | Repeated WSLg/XCB runs exercised focus between actual windows. Windows D3D11 presentation with Vulkan guest rendering and an SDK-free stage preserved expected SRAM. Linux included 150% scaling and actual navigation. Matched WSL2 software/offscreen runs measured earlier GUI delivery; a separate WSLg XCB/OpenGL comparison measured slower Qt input-to-compositor timing (39.45/48.67 ms p50/p95 versus 28.01/35.02 ms for SDL). |
+| [Public Qt 6.12 SDK and pause routing (#555)](https://github.com/boburning/pinch64/pull/555) | The reviewed workflow passed on Windows/MSVC with Qt D3D11 and Radeon Vulkan, and on Linux offscreen with llvmpipe Vulkan. Staged Windows also exercised guest output, fullscreen, and Escape pause/resume. See the review and test comments for exact XCB scope. |
+| [Move scanout into the handoff (#559)](https://github.com/boburning/pinch64/pull/559) | The Qt 6.12.1 workflow passed on Linux offscreen with llvmpipe. The move eliminates one RGBA CPU copy while retaining GPU readback, the Qt image copy and texture upload. The transfer count comes from source inspection. |
+
+The input evidence covers synthetic and virtual events. The latency evidence
+ends at software presentation or compositor input. [M4-09 / #370](https://github.com/boburning/pinch64/issues/370)
+still owns the clean-profile product journey, physical controllers, applicable
+screen-reader and audio endpoint behavior, and representative presentation
+performance. Android, shipped packages/upgrades, and compatibility claims
+retain their own acceptance.
 
 M4-09 owns the first [D13 integration slice](FRONTEND.md) before broad desktop
 screen work. Use the real renderer/session or a representative redistributable

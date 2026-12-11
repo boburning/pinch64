@@ -42,24 +42,14 @@ content, feature and progress compatibility at launch.
 
 ## Frontend direction — December 9, 2026
 
-The revised D13 selects **Qt Quick/QML with shared Rust application/session
-services and a narrow native presentation boundary**. It supersedes the planned
-egui product UI and separate Kotlin product-shell assumption. Existing SDL3 and
-Kotlin diagnostics remain real implemented paths; the Qt product is planned.
-The [frontend plan](FRONTEND.md) records the comparison, ownership and criteria
-for reconsidering Slint or another alternative.
-
-Start M4-09 with a small real-renderer/session integration and early packaged
-launch before broad desktop UI work, then complete the normal player journey.
-Prepare the preferred shared Android QML path early under M4-05 and D23's host
-scope; missing AVD/device evidence does not gate qualified PC delivery. M5-05
-owns release packaging and recovery. Reuse the existing agent/session contracts
-and keep optional library, achievements and expanded UI scope in their current
-M6 packages. See [frontend qualification](TESTING.md#frontend-integration-qualification).
-
-M4-09 uses the [v0.3 workflow and v3.1 brand handoff](FRONTEND.md#product-design-and-brand-sources).
-The Play entry point comes first. Add optional collection, progress, settings
-and contextual capabilities as their authoritative services are qualified.
+D13 selects Qt Quick/QML with shared Rust session services. The
+[standalone player](../frontend/qt/README.md) now opens local cartridges, presents
+real renderer output, and supports play, pause, end session and ordinary
+cartridge saves. SDL desktop and Kotlin Android diagnostics remain available.
+See the [frontend plan](FRONTEND.md#delivery-through-existing-work-packages) for
+the remaining player, Android and packaging work and the
+[qualification record](TESTING.md#frontend-integration-qualification) for the
+tested scope. Optional library, achievements and online play remain M6 work.
 
 ## Common enhancements — December 9, 2026
 
@@ -96,7 +86,8 @@ or coupling the existing library, patch and capture slices.
 
 ## December 2026 baseline
 
-Implementation was audited on [`7a20757`](https://github.com/boburning/pinch64/tree/7a20757f34ad2c96cac0a74524d89678bd71af70).
+This is a historical snapshot of [`7a20757`](https://github.com/boburning/pinch64/tree/7a20757f34ad2c96cac0a74524d89678bd71af70). See the [repository overview](../README.md) for implemented paths and
+[Project #3](https://github.com/users/boburning/projects/3) for current status.
 GitHub issues, milestones, Project fields and active PRs were inspected on
 December 9. The initial capture contained 53 open and 24 closed issues,
 75 visible Project cards and seven milestones. M0 was closed. M1 PC diagnostics had landed, with separate native
@@ -104,7 +95,7 @@ ARM64 and Android verification remaining on [#24](https://github.com/boburning/p
 The [current host scope](TESTING.md#current-host-verification-scope) continues to
 govern PC progression.
 
-| Area | Implementation and current ownership |
+| Area | Implementation and ownership at the audit |
 | --- | --- |
 | Machine | Cartridge boot, selected CIC/board configuration, 4/8 MiB configurations, interpreted CPU/RSP, executable CPU IR, incremental cache and device timing, and bounded field execution exist within modeled coverage. The checked-in [nemu64-test baseline](../conformance/nemu64-test/README.md) records 1,038 named pass entries and two blocked entries on its own pinned run. Its skip procedure and dependencies limit the claim. Retail observations remain scoped by scenario. [M2](IMPLEMENTATION_PLAN.md#m2--coherent-machine-and-reproducible-gameplay) remains in progress. |
 | Acceleration and research | No production Cranelift path, persistent native cache, or static preparation. [#2](https://github.com/boburning/pinch64/issues/2) tracks guarded native execution and dependency acceptance. D18 selected paraLLEl-RSP as a comparator for M2. [#372](https://github.com/boburning/pinch64/pull/372) already integrated decompilation-assisted diagnosis and staged use of reusable code knowledge under D21. |

@@ -18,6 +18,10 @@ device regardless of the Qt scene-graph backend.
 See the [Qt supported configurations](https://doc.qt.io/qt-6.12/supported-platforms.html)
 and [Qt 6.12.1 release announcement](https://www.qt.io/blog/qt-6.12.1-released).
 
+Install the [source-built SDL prerequisites](../../crates/pinch64-desktop/README.md#building)
+and, on Debian/Ubuntu, the OpenGL development files (`libgl-dev`) used by Qt
+SDK discovery, including for the software scene-graph test.
+
 From the repository root, set `QtSdk` to the Qt installation prefix and run:
 
 ```sh
@@ -29,8 +33,9 @@ cmake --install target/qt --config Release --prefix "$PWD/target/qt-stage"
 
 Use `$env:QtSdk` in PowerShell. Launch `target/qt-stage/bin/pinch64`
 (`pinch64.exe` on Windows) from any working directory. A local cartridge can be
-selected in the file picker or passed as a positional path. To keep validation
-away from ordinary user data, pass `--profile <directory>`. To evaluate the
+selected in the file picker, dropped on Home as a single copy-capable local
+file, or passed as a positional path. All three use the same cartridge and
+save path. Pass `--profile <directory>` to isolate validation data. To evaluate the
 unpublished v3.1 artwork privately, pass `--brand-dir <production/runtime>`.
 The staged package is a local verification artifact. Release notices, any
 official icons, installer and update evidence belong to
@@ -67,19 +72,21 @@ This early layout is subject to M4-03's protection and compatibility work
 before public release.
 
 The current graphics path starts the existing Vulkan renderer on the session
-worker. The synchronized CPU scanout crosses a latest-frame handoff to Qt-owned
-image memory and is uploaded into the Qt scene graph when needed. The baseline
-view presents the N64 4:3 display aperture with black gutters. A VI scanout can
+worker. The synchronized CPU scanout moves into a latest-frame handoff. Qt
+copies those bytes into its own image memory and uploads the image into the
+scene graph as needed. Publication queues a coalesced GUI wake to read the
+latest frame. The GUI poll still pumps SDL device events and observes session
+status. The view presents the N64 4:3 display aperture with black gutters. A VI scanout can
 contain only one field's rows and need not have 4:3 sample dimensions. A Qt
 scene-graph recreation can upload the retained frame without changing guest
-or renderer state. This path includes GPU readback and CPU copies. Vulkan image
+or renderer state. This path includes GPU readback and the Qt-owned image copy. Vulkan image
 sharing would need qualified shared device and queue ownership, producer and
 consumer synchronization, and a tested per-surface lifecycle.
 
 Use `Esc` to pause or resume and `F11` to toggle fullscreen. The pause overlay
-lists basic keyboard controls. The shared SDL diagnostic still owns its
-existing agent endpoint and diagnostic options. The player exposes the same
-underlying Rust session behavior with Qt actions, focus and operation completion
-for accessible interaction. Full progress management, recovery, additional
-presentation modes, Android, and release qualification remain with their
-[existing owners](../../docs/FRONTEND.md#delivery-through-existing-work-packages).
+offers Resume, Fullscreen and End session above the keyboard reference. Qt
+clears held gameplay input on loss of focus and waits for window activation
+before restoring gameplay focus after the chooser. The
+[SDL diagnostic](../../crates/pinch64-desktop/README.md#agent-control) owns its
+existing agent endpoint. See the [evidence and limits](../../docs/TESTING.md#frontend-integration-qualification)
+for the Qt controls, packaging and platform scope.

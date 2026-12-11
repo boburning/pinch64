@@ -515,88 +515,11 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   Renderer creation is serialized because volk and Granite publish Vulkan entry
   points through process globals.
 
-**Local evidence (2026-12-07).** WSL2 on x86-64, Ubuntu 26.04, Mesa 26.0.8.
-This host exposes no D3D12-backed Vulkan driver, so every run used Mesa
-lavapipe: `llvmpipe (LLVM 21.1.8, 256 bits)`, Vulkan 1.4.335, a
-`VK_PHYSICAL_DEVICE_TYPE_CPU` device with RDRAM imported through
-`VK_EXT_external_memory_host`. This is real Vulkan execution of the upstream
-shaders, not GPU or PC-product qualification (M3-04). With
-`PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`, upstream's mirrored path passed the same
-fixtures and reported `rdram_imported = false`. `Required` CI runs the fixtures
-in both modes on the Ubuntu 24.04 runner's lavapipe (Mesa 25.2.8, LLVM 20.1.2,
-Vulkan 1.4.318 on the first run). CI installs Mesa unpinned from the Ubuntu
-archive and logs its version; a driver change can alter results without a
-repository change.
-
-- `cargo test -p pinch64-rdp` passed 14 fixtures. Command-boundary fixtures
-  submit every opcode 0x00–0x07 with zero and all-ones operand words, plus 0x10
-  and 0x31, before 200 full-framebuffer FILLs and require every pixel to be final
-  at host access, within a 120 s host bound. With the NOP filters removed, the
-  fixture failed: after NOP 0x01 host access did not complete. FILL fixtures
-  check inclusive rectangle edges, alternating 16-bit fill halves, fractional
-  upper-left rounding, scissor upper-left clipping, every pixel of the
-  framebuffer plus guard rows, host RDRAM writes ordered between two command batches, and
-  rejection of a truncated command before submission. VI
-  fixtures scan a 640×200 RGBA5551 window in REPLICATE mode, a FILL drawn into
-  the scanned framebuffer, and a steady TYPE 0 frame. Expectations come from
-  N64brew [Commands rev. 5947](https://n64brew.dev/wiki/Reality_Display_Processor/Commands?oldid=5947)
-  and [Video Interface rev. 5791](https://n64brew.dev/wiki/Video_Interface?oldid=5791).
-- Texture fixtures read TMEM back in hardware byte order (`Rdp::tmem`; upstream
-  keeps TMEM, like RDRAM, as little-endian 32-bit words, per its sampling
-  shaders). After a full-TMEM pattern load, a 6×4 RGBA16 Load Tile must place
-  rows at the tile's `line` stride from its TMEM word, with the 32-bit halves of
-  each word swapped on odd lines, and leave all other TMEM unchanged; padding
-  bytes are unasserted. The odd-line swap under Load Tile is an inference: the
-  page states it in its Load Block section for sampling reasons, and its Load
-  Tile section only says Load Tile has "no issues with word-swapping". A COPY-mode
-  Texture Rectangle with `dsdx` 4.0 must copy an 8×4 texture verbatim, including
-  alpha-0 texels, into a sentinel-filled framebuffer. N64brew rev. 5947 supplies
-  the layout, swap and COPY rules. It does not say whether Load Tile's lower-right
-  texel is inclusive, and it labels `dsdx` both 5.10 and 10.5. libdragon
-  `98154dafd5ac50e74ee09a5de1035d24a53f54f0` (Unlicense; `rdpq.h` encodes an
-  exclusive API corner as `s1 - 4`, and `rdpq_rect.h` uses 10.5 s/t and 5.10
-  dsdx) resolves both. Removing the expected odd-line swap, or using `dsdx` 1.0,
-  made the respective fixture fail. The independent review of PR #122 also made
-  the fixtures fail with a short Load Tile corner, a 10.5 `dsdx` and wrong TMEM
-  byte mappings.
-- Two first drafts failed where they encoded an undocumented or conflicting
-  claim; the fixtures were narrowed and the questions are listed below. The
-  failures show that the comparisons detect output differences.
-- Guest-submission fixtures (`tests/guest_submission.rs`, a dev-dependency on
-  `pinch64-core`) run a cartridge test program that points DPC_START and
-  DPC_END at a recorded command list, with `RdpOutput::Host`. The END store
-  must retire and `run` must stop with `RdpOutputPending`. The fixture mirrors
-  the machine's RDRAM into the renderer, feeds the capture unchanged and
-  returns every changed byte run with `Machine::complete_rdp`. The guest then
-  continues and loads framebuffer words. The capture must equal the submitted words.
-  DPC_CURRENT must equal DPC_END, MI_INTR must show DP, and DPC_STATUS must
-  read CBUF_READY alone, as the pinned nemu64-test StatusFlagsDuringRun case
-  expects after SYNC_FULL. The sentinel framebuffer and guard rows are
-  seeded into the machine, not the renderer. The renderer's RDRAM must hold
-  the FILL rectangle's inclusive edges and alternating halves, with sentinel
-  guard rows. The guest's loads must return the corner pixel pair and the
-  untouched sentinel pair beside it.
-  A second fixture frames one command per opcode, with and without bits 63:62
-  set, padded to `command_doublewords`; the machine's capture must equal those
-  128 commands word for word; it completes with no writes and renders
-  nothing. Both tables derive from the same N64brew page,
-  so that check shows agreement between the two framers, not hardware
-  behavior.
-  A third fixture submits two FILL lists from one program, each rendered by a
-  new renderer that receives the machine's hidden RDRAM. Every filled
-  halfword's two ninth bits must equal its color LSB, and the bits outside the
-  framebuffer must stay at power-on. HailToDodongo's repeater64 "RDRAM 9th
-  Bit" demo depends on this behavior on hardware
-  ([HiddenBits.cpp](https://github.com/HailToDodongo/repeater64/blob/main/src/demos/HiddenBits.cpp), MIT).
-  The second renderer starts from upstream's cleared buffer, so the bits from
-  the first submission survive only if the upload works.
-- `tests/rsp_submission.rs` has RSP code store a FILL list in DMEM and submit
-  it over XBUS through COP0 $c11, $c8 and $c9, with `RdpOutput::Host`. The
-  DPC_END move must retire and `run_rsp` must stop with
-  `RspExit::RdpOutputPending`. The capture must equal the stored words, and
-  the RSP must reach its break only after completion. CPU loads must then
-  return the filled pair at two opposite corners and the sentinel pair beside
-  and below the rectangle.
+**Local evidence (2026-12-07).** The [initial renderer qualification record](https://github.com/boburning/pinch64/blob/709df5c37ed1aa3580ea7b4d06d31448795d6403/docs/DEPENDENCIES.md#parallel-rdp-integration)
+preserves the exact fixture expectations, comparator results, negative controls
+and their scope. The first local runs used WSL2, Ubuntu 26.04 and Mesa 26.0.8
+lavapipe, with both imported RDRAM and forced mirroring. `Required` exercises
+both selections on Ubuntu 24.04 and logs the actual device and memory mode.
 
 **Reused upstream facilities.** Evaluated by building upstream `1cecd04` with its
 own CMake and submodules (Granite `cf71dee71fb00110749a9a3fcbd87b0297e49b6a`,
@@ -681,125 +604,24 @@ records the integration background.
 - *Host-visible buffers.* See the creation-flag note above; readback on a
   device-local GPU buffer is unverified.
 
-**Fixture coverage and limits.**
-
-The fixtures mirror all of RDRAM at each submission completion. Their
-expectations and unasserted behavior are scoped below.
-
-- *Blending, depth and 2-cycle combining* (`blend_depth.rs`). Fixtures cover a
-  primitive-color combiner, a covered pixel without force blend taking P
-  unblended (cross-checked with angrylion-rdp-plus), forced blends at fog alpha
-  0xff (P: fog color) and 0 (M: blend color), and primitive-depth Z compare and
-  update ordered by `PixZ < MemZ`. Expectations avoid undocumented blender
-  rounding: channels `8k + 7` with `k` up to 27 and framebuffer memory of 3 per
-  5-bit channel at alpha 0xff, or alpha 0 where the result is exactly M.
-  Upstream, like angrylion's `+ 1` on the B weight, lets a small part of M
-  through when B is one minus a full A: white memory under fog `8k + 7` came out
-  one 5-bit step brighter (unasserted), while memory of 3 stays below a step and
-  still catches a B of one. Partial blends at fog alpha 0x80 and 0x40 over
-  memory must land within the 5-bit results of the documented formula and of the
-  5-bit weights with one added to B (paraLLEl-RDP `blender.h`, angrylion), for
-  either widening of memory; for red and green the bracket lies strictly between
-  P and M, and blue, equal in both, must stay put. In 2-cycle mode, the second
-  combiner cycle multiplies the first cycle's result (COMBINED, here the
-  primitive color) by the environment color, with products that are whole over
-  256 and stay in the same 5-bit step over 255 or with rounding; the blender
-  passes the color through both cycles. Equal depths, coverage bits, stored Z
-  values and 2-cycle blending are not asserted.
-- *Triangles* (`triangle.rs`). Fill Triangle (0x08) in 1-cycle mode with a
-  primitive-color combiner: left-major and right-major triangles with vertical
-  major edges, one with three slanted edges, and one with a flat bottom.
-  Expectations come from the vertices alone; only pixels at least one pixel
-  clear of every edge are asserted, inside and outside, because edge pixels
-  depend on subpixel coverage. Shade Triangle (0x0C) with a SHADE combiner
-  follows a shade plane given at the top vertex, with a vertical and a slanted
-  major edge, so DxDe is checked. Each channel may differ from the plane at the
-  pixel center by one pixel's change in X and Y plus one, since the sampling
-  point is undocumented; within that slack the DxDy words are not checked. Fill
-  Triangle with Z (0x09) draws a constant-depth red triangle, then a green one
-  whose depth plane crosses it, with pixel-Z compare and update: green must win
-  where its plane at the pixel center is clearly nearer (`PixZ < MemZ`), red
-  must stay where it is clearly farther, and pixels whose plane lies within
-  twice its change over one pixel in X and one scanline in Y of red's depth are
-  skipped. A slanted major edge checks DzDe. Stored Z values and their
-  compression, dz, the DzDy words, edge inclusion, coverage values and shade
-  alpha are not asserted. Texture Triangle (0x0A) samples an 8x8 RGBA 16-bit
-  texture with a TEXEL0 combiner, RGB filtering, point sampling and no
-  perspective, with S and T as 10.5 texels (libdragon scales by 32). Each texel
-  covers 8x8 pixels (a parallelogram of that area in the slanted fixture); only
-  pixels whose neighborhood, half a pixel beyond them on every side, selects one
-  texel are asserted, because the sampling point is undocumented. A slanted
-  major edge with S changing in Y checks DsDe. Only texels with S and T from 1
-  to 3 are reached, so each read stays in a row's first TMEM word and the tile
-  line is not discriminated here (`texture.rs` covers Load Tile rows).
-  Perspective, W, the DsDy and DtDy words, shifts of up to one pixel, filtering,
-  wrapping, clamping and mirroring are not asserted.
-- *Texel formats* (`texel_formats.rs`). 1-cycle texture rectangles with a
-  TEXEL0 combiner draw an 8x8 texture at one texel per pixel, and every pixel
-  of the framebuffer is checked. Load TLUT puts a 256-entry palette at TMEM
-  byte 0x800 through a 4-bit tile, as libdragon does. CI8 texels look up RGBA
-  16-bit entries and ignore the tile's palette number; with TLUT type IA 16 the
-  same entries show their high byte as intensity. CI4 texels read entry
-  `palette * 16 + index`, high nibble first, after a half-width 8-bit load. I8
-  texels put their byte in every channel and IA8 texels widen the high nibble
-  to `i << 4 | i`. Expectations follow angrylion-rdp-plus `fetch_texel` and
-  `fetch_texel_entlut_quadro_nearest`. Coverage bits, filtering, 4-bit I and
-  IA, 16-bit IA and CI, TLUT lookups of I and IA textures and palette loads
-  that start past entry 0 are not asserted.
-- *Stored Z* (`stored_z.rs`). Primitive-depth rectangles with Z update and
-  no compare store one 15.3 Z in each exponent's range of the Programming
-  Manual's 14-bit floating-point format (15.5.9: 3-bit exponent, 11-bit
-  mantissa, its decoding table read backwards with the mantissa truncated),
-  with Set Primitive Depth's z as `z << 3`. Power-of-two DeltaZ values, as
-  libdragon requires, are stored as `log2`: the top two bits in the
-  halfword's bits 1:0 and the low two as its hidden bits, the layout of
-  angrylion-rdp-plus `z_store`. Every encoding of both halves is used. Z from
-  triangles, partial coverage, DeltaZ other than a power of two (where
-  angrylion and paraLLEl-RDP OR the bit positions instead of encoding the
-  priority) and Z compare against stored values are not asserted.
-- *Coverage* (`coverage.rs`). Fully covered pixels of primitive-color
-  rectangles over a 16-bit color image whose memory coverage is 2 or 6 store a
-  3-bit coverage value, its top bit in pixel bit 0 and its low two bits as the
-  hidden bits (angrylion-rdp-plus `fbwrite_16`): 7 with clamp (no blending)
-  and zap, the memory coverage with wrap and save under image read, and 7 with
-  wrap without image read, where memory coverage reads as 7. The modes and
-  their bits follow the Programming Manual's RenderMode table (15.7.9, whose
-  clamp cell reads "new if blend_en" where angrylion writes the new coverage
-  without blending) and libdragon; the arithmetic and storage follow
-  angrylion. Clamp and zap, and wrap and save, store the same values at full
-  coverage, so neither pair is told apart. Edge pixels, blended clamping,
-  coverage times alpha, alpha from coverage, color on coverage overflow and
-  32-bit color images are not asserted.
-- *Not yet covered.* YUV, RGBA 32-bit and the other texel sizes, 2-cycle
-  texturing, 1-cycle filtering, texture shift, mask, clamp and mirror, blends
-  other than fog-alpha forced blends, triangle edges, perspective, partial
-  coverage, Z stored by triangles, other hidden-RDRAM contents, VI filters,
-  interlace, upscaling and per-scanline registers. Load Block has one fixture:
-  a 16-bit load with `dxt` 0 copies 4 KiB unchanged (`texture.rs`).
+**Current fixture coverage.** The [renderer tests](../crates/pinch64-rdp/tests)
+own their format, pixel, memory and command expectations. The
+[cartridge integration tests](../crates/pinch64-host/tests/cartridge.rs)
+exercise renderer continuation, including RDP/VI dithering ([#544](https://github.com/boburning/pinch64/pull/544)),
+and ordered draw publication ([#545](https://github.com/boburning/pinch64/pull/545)).
+The [negative-X binning fixture](../crates/pinch64-rdp/tests/binning.rs) checks
+the current shader backport ([#554](https://github.com/boburning/pinch64/pull/554)).
+Use the [renderer fixture commands](DEVELOPMENT.md#parallel-rdp-fixtures) and
+[M3-04](https://github.com/boburning/pinch64/issues/8) for actual device scope.
 
 ## Planned adoption
 
-These approved starting choices and evaluations come from
-[Implementation Plan v1.5](IMPLEMENTATION_PLAN.md). Preserve their staged scope.
-Apply the [current host verification scope](TESTING.md#current-host-verification-scope):
-qualify integrations in capable authorized local/cloud environments and scope each
-result to the host actually exercised. The owner's PC remains the current
-hardware-specific product/performance reference; routine work needs no PC access.
-Follow the [portable setup contract](DEVELOPMENT.md#portable-local-and-cloud-development)
-and keep untested host claims pending without blocking unrelated work.
-
-| Component | Role | Adoption/qualification requirement |
-| --- | --- | --- |
-| Rust/Cargo | D02; machine, tools, shared host logic | Pin the stable toolchain, commit applicable lockfiles, and use locked verification. Keep diagnostic dependencies small. |
-| [paraLLEl-RDP](https://github.com/Themaister/parallel-rdp) | D07/D09; initial production renderer and existing shaders | Qualify the selected renderer, Granite subset, shader inputs, and native build together. Reuse export/conformance/replay tools. Preserve source-memory visibility, completion, auxiliary state, VI, lifetime, and snapshots. |
-| Vulkan integration/tooling | D08; graphics host interface | Separate SDK version from runtime requirements. Inspect upstream profiles and fallback code, then exercise required/optional capabilities through the PC desktop/libretro paths. Qualify Android and other drivers separately when pursued. |
-| [Cranelift](https://cranelift.dev/) | D10; first native CPU backend | Select a compatible patched crate family. Evaluate existing module/JIT allocation, symbols, and relocation facilities before custom machinery. Qualify native execution, guest exits, code lifetime, and deployment cost. |
-| [paraLLEl-RSP](https://github.com/libretro/parallel-rsp) | D18; reuse evaluation | Inspect actual native inputs and reuse relevant instruction/fuzzer tools. Check exits, scheduling, DMA/status, state, invalidation, and debugging. A comparator remains a valid outcome. |
-| Qt Quick/QML and a narrow Rust bridge | Revised D13; product interface | Follow the [frontend plan](FRONTEND.md). Evaluate maintained integration such as CXX-Qt before custom glue. Pin a compatible Qt/module/bridge/native-build set; qualify Vulkan ownership, update compatibility, Android build limits, clean setup and packaged runtime/plugin loading. Record module licenses and redistribution obligations. No commercial tooling purchase is implied. Keep Qt out of core/headless/libretro dependencies. |
-| SDL3 | D13; implemented diagnostics and reusable input/audio services | Retain qualified services while Qt takes product window/event-loop ownership. Qualify event pumping, focus and device lifetimes together; do not add competing windows, swapchains or pacing loops. No intermediate egui product is required. |
-| Kotlin and Android native tooling | Implemented diagnostic shell and platform integration; shared Qt product direction subject to qualification | Select compatible AGP/Kotlin/Gradle/JDK/NDK and Qt/bridge inputs where used. Retain useful JNI/native services and avoid a parallel complete Android UI without a demonstrated need. Preserve early build/model checks; [Android Studio/AVD execution](TESTING.md#optional-android-development-on-the-pc) remains optional, without a PC setup/success gate. Physical-device and Android product claims require their own evidence. |
-| [Libretro headers/interfaces](https://github.com/libretro/libretro-common/blob/master/include/libretro.h) | D14; frontend adapter | Pin canonical interfaces actually used and verify wrapper/generated-binding coverage. Qualify ABI, callback/resource ownership, and Vulkan negotiation against a real frontend. |
-| [nemu64-test](https://github.com/thelemmy/nemu64-test), [libdragon](https://github.com/n64brew/libdragon) | Diagnostic/evidence candidates; nemu64-test `9a8b9f7` is adopted for the [tracked baseline](../conformance/nemu64-test/README.md) | Pin redistributable fixtures and their build inputs separately from the emulator toolchain. Reuse suitable diagnostic output and tests as behavior becomes implemented. |
+Use [Decisions](DECISIONS.md#register) for approved technology choices and
+the [implementation plan](IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages)
+for staged qualification. The [adopted inputs](#adopted-inputs) and
+[versions and patches](#versions-provenance-and-patches) describe what the
+repository actually consumes. For a candidate, start with the requirement and
+evidence below.
 
 ## Candidates at their first use
 

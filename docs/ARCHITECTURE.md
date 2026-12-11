@@ -80,9 +80,8 @@ contracts. Add interfaces when a diagnostic, compiler or service consumes them.
 
 The core, shared host library, headless binary and desktop binary forbid unsafe
 Rust in first-party production code. JNI, libretro and the renderer own their
-foreign interfaces. The planned Qt bridge must isolate any required foreign
-interface in its own narrow integration boundary rather than relaxing those
-existing prohibitions. Document the safety obligations at those interfaces.
+foreign interfaces. The `pinch64-qt` adapter owns the Qt bridge's foreign
+interface. Document the safety obligations at those interfaces.
 Integration tests may exercise a foreign interface directly when that is the
 boundary being verified.
 
@@ -2915,12 +2914,13 @@ the machine. It compares only the pages the machine reports as written since
 the previous update (`Machine::take_rdram_writes_for_rdp`, described with
 hidden RDRAM above), so comparing costs about as much as the pages the guest
 wrote.
-After the commands run, it reads back only the images that drawing
-commands can write. These are the bound color image and depth image, from the
-pixel holding their start address down to the scissor's lower bound, wrapping
-at the RDRAM size, as paraLLEl-RDP writes back a render pass. Debug builds
-compare all of RDRAM and hidden RDRAM to check that bound, and that each update
-leaves the renderer holding exactly the machine's contents.
+After drawing, the host reads potentially written spans of the bound color and
+depth images, including the corresponding hidden RDRAM. Rectangles use a
+conservative span down through the scissor's lower row. Triangle spans use
+the first and last rows intersecting the signed primitive bounds clipped to
+the scissor. Addresses wrap at the active RDRAM size. The
+[write tracker](../crates/pinch64-host/src/render.rs) owns the exact bounds;
+debug builds compare whole RDRAM and hidden RDRAM to detect escaped writes.
 
 The session loads hidden RDRAM alongside RDRAM through `Rdp::set_hidden_rdram`
 or `Rdp::write_hidden_rdram`. It returns only each value's two ninth bits to
