@@ -33,6 +33,7 @@ ApplicationWindow {
     property int windowedVisibility: Window.Windowed
     property bool closeAfterReturn: false
     property bool focusRestorePending: false
+    property bool gameSetupOpen: false
 
     function toggleFullscreen() {
         if (fullscreen) {
@@ -284,14 +285,27 @@ ApplicationWindow {
                             lineHeight: 1.18
                             wrapMode: Text.WordWrap
                         }
-                        PlayerButton {
-                            id: openButton
-                            objectName: "openGameButton"
+                        Flow {
+                            Layout.fillWidth: true
                             Layout.topMargin: Theme.space
-                            primary: true
-                            text: player.pending === PlayerModel.Opening ? qsTr("Opening game…") : qsTr("Open game")
-                            enabled: window.canOpen
-                            onClicked: gamePicker.open()
+                            spacing: Theme.space
+                            PlayerButton {
+                                id: openButton
+                                objectName: "openGameButton"
+                                primary: true
+                                text: player.pending === PlayerModel.Opening ? qsTr("Opening game…") : qsTr("Open game")
+                                enabled: window.canOpen
+                                onClicked: gamePicker.open()
+                            }
+                            PlayerButton {
+                                id: gameSetupButton
+                                objectName: "gameSetupButton"
+                                text: window.gameSetupOpen ? qsTr("Hide game setup")
+                                    : player.expansionRequested ? qsTr("Game setup · Expansion Pak")
+                                    : qsTr("Game setup")
+                                enabled: window.canOpen
+                                onClicked: window.gameSetupOpen = !window.gameSetupOpen
+                            }
                         }
                         Label {
                             visible: !openError.visible
@@ -301,6 +315,24 @@ ApplicationWindow {
                                 : qsTr("You can also drop a .z64, .v64, or .n64 file here.")
                             color: Theme.secondary
                             wrapMode: Text.WordWrap
+                        }
+                        ColumnLayout {
+                            visible: window.gameSetupOpen
+                            Layout.fillWidth: true
+                            spacing: 0
+                            CheckBox {
+                                objectName: "expansionPak"
+                                text: qsTr("Use Expansion Pak (8 MB)")
+                                enabled: window.canOpen
+                                checked: player.expansionRequested
+                                onToggled: player.expansionRequested = checked
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Applies to games opened in this window.")
+                                color: Theme.secondary
+                                wrapMode: Text.WordWrap
+                            }
                         }
                         Label {
                             id: openError
@@ -431,6 +463,15 @@ ApplicationWindow {
                     text: player.gameName
                     color: Theme.secondary
                     wrapMode: Text.Wrap
+                }
+                Label {
+                    objectName: "gameHardware"
+                    Layout.fillWidth: true
+                    text: qsTr("%1 · %2")
+                        .arg(player.expansionActive ? qsTr("Expansion Pak · 8 MB") : qsTr("Standard memory · 4 MB"))
+                        .arg(player.cartridgeSave ? qsTr("Cartridge save") : qsTr("No cartridge save detected"))
+                    color: Theme.secondary
+                    wrapMode: Text.WordWrap
                 }
                 Label {
                     Layout.fillWidth: true

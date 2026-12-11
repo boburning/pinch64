@@ -35,7 +35,12 @@ Use `$env:QtSdk` in PowerShell. Launch `target/qt-stage/bin/pinch64`
 (`pinch64.exe` on Windows) from any working directory. A local cartridge can be
 selected in the file picker, dropped on Home as a single copy-capable local
 file, or passed as a positional path. All three use the same cartridge and
-save path. Pass `--profile <directory>` to isolate validation data. To evaluate the
+save path. Game setup on Home chooses whether to attach an Expansion Pak to
+subsequent launches in that window. A fresh window uses 4 MiB by default.
+The pause overlay shows the active memory and whether the cartridge has an
+ordinary save. Exact-title automatic selection remains under
+[M4-01 / #34](https://github.com/boburning/pinch64/issues/34).
+Pass `--profile <directory>` to isolate validation data. To evaluate the
 unpublished v3.1 artwork privately, pass `--brand-dir <production/runtime>`.
 The staged package is a local verification artifact. Release notices, any
 official icons, installer and update evidence belong to

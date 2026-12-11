@@ -7,7 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use pinch64_core::ControllerState;
-use pinch64_host::{CartridgeField, CartridgeSession, Pacer, Renderer, pace_for};
+use pinch64_host::{CartridgeField, CartridgeSession, LaunchHardware, Pacer, Renderer, pace_for};
 use pinch64_sdl::{gamepad, input};
 use sdl3::event::Event;
 use sdl3::gamepad::Button;
@@ -90,6 +90,9 @@ pub(crate) struct View {
     save_blocked: bool,
     audio_unavailable: bool,
     frame_changed: bool,
+    expansion_requested: bool,
+    expansion_active: bool,
+    cartridge_save: bool,
     fields: u64,
     guest_ticks: u64,
     width: u32,
@@ -98,7 +101,11 @@ pub(crate) struct View {
 }
 
 pub(crate) enum Action {
-    Open(PathBuf, PathBuf),
+    Open {
+        game: PathBuf,
+        profile: PathBuf,
+        hardware: LaunchHardware,
+    },
     Pause,
     Resume,
     Return,
@@ -125,6 +132,8 @@ struct Output {
     pending: Pending,
     problem: Problem,
     save_blocked: bool,
+    expansion_active: bool,
+    cartridge_save: bool,
     fields: u64,
     guest_ticks: u64,
     frame: Option<Frame>,
@@ -146,6 +155,7 @@ pub(crate) struct Player {
     worker: Option<JoinHandle<()>>,
     sdl: Option<DesktopIo>,
     controller_pause_available: bool,
+    launch_hardware: LaunchHardware,
     keys: u32,
     input_active: bool,
     window_focused: bool,
@@ -167,6 +177,7 @@ impl Player {
             worker: Some(worker),
             sdl: None,
             controller_pause_available: false,
+            launch_hardware: LaunchHardware::default(),
             keys: 0,
             input_active: false,
             window_focused: false,
@@ -175,13 +186,28 @@ impl Player {
         })
     }
 
+    pub(crate) fn open(&mut self, game: PathBuf, profile: PathBuf) -> bool {
+        self.request(Action::Open {
+            game,
+            profile,
+            hardware: self.launch_hardware,
+        })
+    }
+
+    pub(crate) fn set_expansion_pak(&mut self, requested: bool) {
+        let output = self.exchange.output.lock().unwrap();
+        if output.phase == Phase::Home && output.pending == Pending::None {
+            self.launch_hardware.expansion_pak = requested;
+        }
+    }
+
     pub(crate) fn request(&mut self, action: Action) -> bool {
         let mut output = self.exchange.output.lock().unwrap();
         if output.pending != Pending::None {
             return false;
         }
         let pending = match (&action, output.phase) {
-            (Action::Open(..), Phase::Home) => Pending::Opening,
+            (Action::Open { .. }, Phase::Home) => Pending::Opening,
             (Action::Pause, Phase::Playing) => Pending::Pausing,
             (Action::Resume, Phase::Paused) => Pending::Resuming,
             (Action::Return, Phase::Playing | Phase::Paused | Phase::Interrupted) => {
@@ -253,6 +279,9 @@ impl Player {
                     save_blocked: output.save_blocked,
                     audio_unavailable: false,
                     frame_changed: std::mem::take(&mut output.frame_changed),
+                    expansion_requested: self.launch_hardware.expansion_pak,
+                    expansion_active: output.expansion_active,
+                    cartridge_save: output.cartridge_save,
                     fields: output.fields,
                     guest_ticks: output.guest_ticks,
                     width: frame.as_ref().map_or(0, |frame| frame.width),
@@ -442,9 +471,14 @@ struct Active {
 }
 
 impl Active {
-    fn open(game: &Path, profile: &Path) -> Result<Self, Problem> {
-        let (mut session, progress) = Progress::boot(game, profile)?;
-        let renderer = Renderer::new().map_err(|error| {
+    fn open(game: &Path, profile: &Path, hardware: LaunchHardware) -> Result<Self, Problem> {
+        let (mut session, progress) = Progress::boot(game, profile, hardware)?;
+        let renderer = if session.hardware().expansion_pak {
+            Renderer::with_expansion_pak()
+        } else {
+            Renderer::new()
+        };
+        let renderer = renderer.map_err(|error| {
             eprintln!("start renderer: {error}");
             Problem::Renderer
         })?;
@@ -551,12 +585,18 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
             continue;
         };
         match action {
-            Action::Open(game, profile) => {
-                let result = Active::open(&game, &profile);
+            Action::Open {
+                game,
+                profile,
+                hardware,
+            } => {
+                let result = Active::open(&game, &profile, hardware);
                 let mut output = exchange.output.lock().unwrap();
                 *output = Output::default();
                 match result {
                     Ok(session) => {
+                        output.expansion_active = session.session.hardware().expansion_pak;
+                        output.cartridge_save = session.progress.is_some();
                         active = Some(session);
                         deadline = Instant::now();
                         output.phase = Phase::Playing;

@@ -26,6 +26,9 @@ struct PinchView {
     bool saveBlocked;
     bool audioUnavailable;
     bool frameChanged;
+    bool expansionRequested;
+    bool expansionActive;
+    bool cartridgeSave;
     std::uint64_t fields;
     std::uint64_t guestTicks;
     std::uint32_t width;
@@ -35,6 +38,7 @@ struct PinchView {
 PinchPlayer *pinch_player_create(void *context, void (*frameReady)(void *));
 void pinch_player_destroy(PinchPlayer *);
 bool pinch_player_open(PinchPlayer *, PinchText path, PinchText profile);
+void pinch_player_expansion_pak(PinchPlayer *, bool requested);
 bool pinch_player_pause(PinchPlayer *);
 bool pinch_player_resume(PinchPlayer *);
 bool pinch_player_return(PinchPlayer *);
