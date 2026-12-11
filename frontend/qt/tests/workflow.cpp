@@ -333,6 +333,10 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     player.controllerCommand(PlayerModel::TogglePause);
     QTRY_VERIFY(visibleFocus(controllers));
     QCOMPARE(player.phase(), PlayerModel::Paused);
+    press(controllers);
+    QTRY_VERIFY(visibleFocus(closeControllers));
+    player.controllerCommand(PlayerModel::ActivateControl);
+    QTRY_VERIFY(visibleFocus(controllers));
     press(resume);
     QTRY_COMPARE(player.phase(), PlayerModel::Playing);
     QTRY_VERIFY(view->hasActiveFocus());
@@ -350,7 +354,9 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     auto *loadState = item(window, "loadStateButton");
     auto *closeProgress = item(window, "closeProgressButton");
     QTRY_VERIFY(visibleFocus(closeProgress));
-    press(captureState);
+    player.controllerCommand(PlayerModel::NextControl);
+    QTRY_VERIFY(visibleFocus(captureState));
+    player.controllerCommand(PlayerModel::ActivateControl);
     QTRY_COMPARE(player.stateResult(), PlayerModel::Captured);
     const auto blockedTicks = player.guestTicks();
     press(loadState);
