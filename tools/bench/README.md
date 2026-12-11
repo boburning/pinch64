@@ -26,11 +26,46 @@ build them.
 
 ## Compare builds
 
+Create a fresh directory for the fixture, binaries and results. Set
+`comparison` to its absolute path and keep it for both builds.
+
 ```sh
-python3 -I tools/bench/roms.py /tmp/bench
-cargo build --locked --release -p pinch64-headless
-cp target/release/pinch64 /tmp/candidate   # and a base build the same way
-python3 -I tools/bench/bench.py --runs 4 /tmp/bench/compute.z64 /tmp/base /tmp/candidate
+comparison=$(mktemp -d)
+python3 -I tools/bench/roms.py "$comparison"
+```
+
+Run this block from the root of each clean checkout. Set `label=base`
+in the base checkout and `label=candidate` in the candidate checkout.
+Explicitly select the native Rust target and anchor both Cargo output
+directories to the checkout. Keep each checkout and its build directories
+idle until its copy finishes.
+
+```sh
+label=base
+(
+  set -eu
+  output="$comparison/$label"
+  mkdir "$output"
+  build_dir="$PWD/target/bench"
+  host=$(rustc --print host-tuple)
+  CARGO_BUILD_BUILD_DIR="$build_dir" cargo build --locked --release \
+    --target "$host" --target-dir "$build_dir" -p pinch64-headless --bin pinch64
+  cp "$build_dir/$host/release/pinch64" "$output/pinch64"
+  git rev-parse HEAD > "$output/commit"
+  (cd "$output" && sha256sum pinch64 > SHA256SUMS)
+)
+```
+
+The copy and its recorded checksum follow a successful build. After a
+failure or interruption, retry in a fresh comparison directory if the
+artifact directory already exists. Check both copies against the recorded
+checksums before comparing them.
+
+```sh
+(cd "$comparison/base" && sha256sum -c SHA256SUMS) &&
+(cd "$comparison/candidate" && sha256sum -c SHA256SUMS) &&
+python3 -I tools/bench/bench.py --runs 4 "$comparison/compute.z64" \
+  "$comparison/base/pinch64" "$comparison/candidate/pinch64"
 ```
 
 `bench.py` rotates build order each round and uses the best wall time for
@@ -45,15 +80,19 @@ timeout for each cartridge invocation.
 
 ```sh
 python3 -I tools/bench/bench.py --fields 15 --runs 4 --timeout 30 --format json \
-  /tmp/bench/compute.z64 /tmp/base /tmp/candidate > /tmp/bench/compute-comparison.json
+  "$comparison/compute.z64" "$comparison/base/pinch64" \
+  "$comparison/candidate/pinch64" > "$comparison/compute-comparison.json"
 ```
 
 The version 1 `pinch64-throughput-benchmark` result includes the common guest
-progress and each build's wall-clock seconds in round order, best time, and
-rates from that best time. It is emitted only after every run passes the same
-guest-report comparison as the text mode. A timeout, failed invocation, or
-different guest report exits nonzero and leaves no summary on stdout. Choose a
-timeout for the workload and host. It does not limit guest time.
+progress and each build's executable SHA-256, wall-clock seconds in round
+order, best time, and rates from that best time. Both modes interpret build
+arguments as file paths, including bare filenames in the current directory.
+They hash the executable files outside the measured interval and require the
+same hashes after the last sample. Use the staged copies for the entire run
+and match the reported hashes to the recorded build hashes. A changed
+executable, timeout, failed invocation, or different guest report exits nonzero
+and leaves no summary on stdout. Choose a host timeout for the workload.
 
 This command compares builds of the same reference workload. Builds must emit
 equivalent version 2 JSON cartridge reports with positive guest-time progress.
