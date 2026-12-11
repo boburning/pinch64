@@ -3,6 +3,43 @@
 use crate::{rsp_divider::Divider, sp_memory::SpLocalMemory};
 use sha2::{Digest, Sha256};
 
+#[inline]
+fn signed_lanes(bytes: &[u8; 16]) -> [i16; 8] {
+    let (pairs, []) = bytes.as_chunks::<2>() else {
+        unreachable!("a vector contains eight halfwords")
+    };
+    let pairs: &[[u8; 2]; 8] = pairs.try_into().expect("eight lanes");
+    pairs.map(i16::from_be_bytes)
+}
+
+#[inline]
+fn vector_from_lanes(lanes: [i16; 8]) -> [u8; 16] {
+    lanes
+        .map(i16::to_be_bytes)
+        .as_flattened()
+        .try_into()
+        .expect("sixteen vector bytes")
+}
+
+#[inline(never)]
+fn accumulate_high_product(
+    left: [i16; 8],
+    right: [i16; 8],
+    high: &mut [u8; 16],
+    middle: &mut [u8; 16],
+) -> [u8; 16] {
+    let prior_high = signed_lanes(high);
+    let prior_middle = signed_lanes(middle);
+    let upper: [i32; 8] = std::array::from_fn(|lane| {
+        let prior = (i32::from(prior_high[lane]) << 16) | i32::from(prior_middle[lane] as u16);
+        let product = i32::from(left[lane]) * i32::from(right[lane]);
+        prior.wrapping_add(product)
+    });
+    *high = vector_from_lanes(upper.map(|lane| (lane >> 16) as i16));
+    *middle = vector_from_lanes(upper.map(|lane| lane as i16));
+    vector_from_lanes(upper.map(|lane| lane.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16))
+}
+
 struct ElementSelector {
     lane_mask: usize,
     element_bits: usize,
@@ -525,10 +562,19 @@ impl VectorUnit {
         vs: usize,
         vt: usize,
     ) -> [u8; 16] {
-        let selector = ElementSelector::new(element);
         let left = &self.registers[vs];
         let right = &self.registers[vt];
         let [high, middle, low] = &mut self.accumulator;
+        if ACCUMULATE && !(2..8).contains(&element) {
+            let right = if element < 2 {
+                signed_lanes(right)
+            } else {
+                let byte = 2 * (element & 7);
+                [i16::from_be_bytes([right[byte], right[byte + 1]]); 8]
+            };
+            return accumulate_high_product(signed_lanes(left), right, high, middle);
+        }
+        let selector = ElementSelector::new(element);
         let mut result = [0; 16];
         if !ACCUMULATE {
             *low = [0; 16];
@@ -848,5 +894,60 @@ mod tests {
         assert!(vector.execute(0x4a02_0807));
         assert_eq!(vector.accumulator[2], [0; 16]);
         assert_eq!(vector.registers[0], [0, 1].repeat(8).as_slice());
+    }
+
+    #[test]
+    fn high_product_direct_and_broadcast_wrap_saturate_and_preserve_low() {
+        let bytes = |lanes: [u16; 8]| -> [u8; 16] {
+            lanes
+                .map(u16::to_be_bytes)
+                .as_flattened()
+                .try_into()
+                .unwrap()
+        };
+        let mut initial = VectorUnit::default();
+        initial.registers[1] = bytes([1, 0xfffd, 0x7fff, 0x8000, 4, 0xfffe, 0x7fff, 0x8000]);
+        initial.registers[2] = bytes([0xfffe, 7, 0x7fff, 0x8000, 0xfffb, 123, 0xff80, 127]);
+        initial.accumulator[0] = bytes([0, 0, 0x7fff, 0x7fff, 0x8000, 0x8000, 0xffff, 0]);
+        initial.accumulator[1] = bytes([0, 3, 0xffff, 0, 0, 2, 0xffff, 0]);
+        initial.accumulator[2] = [0xab, 0xcd].repeat(8).try_into().unwrap();
+
+        // VMADH rotates through the upper 32 bits of its 48-bit accumulator.
+        // VD aliases VS in direct mode and VT in broadcast mode.
+        let mut direct = initial.clone();
+        assert!(direct.execute(0x4a02_084f)); // VMADH v1, v1, v2[0]
+        assert_eq!(
+            direct.accumulator,
+            [
+                bytes([
+                    0xffff, 0xffff, 0xbfff, 0xbfff, 0x7fff, 0x7fff, 0xffc0, 0xffc0
+                ]),
+                bytes([0xfffe, 0xffee, 0, 0, 0xffec, 0xff0c, 0x007f, 0x8000]),
+                initial.accumulator[2],
+            ]
+        );
+        assert_eq!(
+            direct.registers[1],
+            bytes([
+                0xfffe, 0xffee, 0x8000, 0x8000, 0x7fff, 0x7fff, 0x8000, 0x8000
+            ]),
+        );
+
+        let mut broadcast = initial.clone();
+        assert!(broadcast.execute(0x4bc2_088f)); // VMADH v2, v1, v2[14]
+        assert_eq!(
+            broadcast.accumulator,
+            [
+                bytes([0xffff, 0, 0x7fc0, 0x803f, 0x7fff, 0x8000, 0xffc0, 0x0040]),
+                bytes([0xff80, 0x0183, 0x007f, 0, 0xfe00, 0x0102, 0x007f, 0]),
+                initial.accumulator[2],
+            ]
+        );
+        assert_eq!(
+            broadcast.registers[2],
+            bytes([
+                0xff80, 0x0183, 0x7fff, 0x8000, 0x7fff, 0x8000, 0x8000, 0x7fff
+            ]),
+        );
     }
 }
