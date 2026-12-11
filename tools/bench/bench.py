@@ -14,13 +14,28 @@ Exit status: 0 when all output matches, 1 when any output differs or a
 run fails, 2 for a usage error.
 """
 import argparse
+import hashlib
 import json
 import math
+from pathlib import Path
 import subprocess
 import sys
 import time
 
 GUEST_TICKS_PER_SECOND = 93_750_000  # CPU PClock (pinch64-core/src/m1.rs).
+
+
+def executable_sha256(path):
+    digest = hashlib.sha256()
+    try:
+        if not path.is_file():
+            sys.exit(f"{path}: expected an executable file")
+        with path.open("rb") as executable:
+            for chunk in iter(lambda: executable.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError as error:
+        sys.exit(f"{path}: could not fingerprint the executable: {error}")
+    return digest.hexdigest()
 
 
 def read_report(stdout):
@@ -75,20 +90,24 @@ def main():
                         help="summary format (default: text)")
     parser.add_argument("--arg", action="append", default=[], help="extra cartridge run option")
     parser.add_argument("rom")
-    parser.add_argument("builds", nargs="+")
+    parser.add_argument("builds", nargs="+", metavar="BUILD", help="path to a headless executable")
     args = parser.parse_args()
     if args.runs < 1 or args.fields < 1:
         parser.error("--runs and --fields must be at least 1")
     if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout <= 0):
         parser.error("--timeout must be a finite positive number of seconds")
 
-    count = len(args.builds)
-    samples = [[] for _ in args.builds]
+    # Anchor even a bare filename to this directory. Letting subprocess
+    # search PATH can run a different executable than the one we record.
+    executables = [Path(build).absolute() for build in args.builds]
+    digests = [executable_sha256(path) for path in executables]
+    count = len(executables)
+    samples = [[] for _ in executables]
     reference = None
     for round_index in range(args.runs):
         for offset in range(count):
             index = (round_index + offset) % count
-            command = [args.builds[index], "cartridge", "run", "--format", "json",
+            command = [str(executables[index]), "cartridge", "run", "--format", "json",
                        "--fields", str(args.fields), *args.arg, args.rom]
             start = time.perf_counter()
             try:
@@ -118,8 +137,12 @@ def main():
                 sys.exit(f"{args.builds[index]}: cartridge report differs from {args.builds[0]}")
             samples[index].append(elapsed)
 
+    for path, digest in zip(executables, digests):
+        if executable_sha256(path) != digest:
+            sys.exit(f"{path}: executable changed during the comparison")
+
     results = []
-    for build, wall_seconds in zip(args.builds, samples):
+    for build, digest, wall_seconds in zip(args.builds, digests, samples):
         seconds = min(wall_seconds)
         fields_per_second = fields / seconds
         ticks_per_second = ticks / seconds
@@ -131,9 +154,11 @@ def main():
                   f"({clock_ratio:.2f}x guest clock); "
                   f"best {seconds:.3f} s of {args.runs}; output same"
                   + ("; halted on the marker request" if halted else ""))
+            print(f"  executable SHA-256 {digest}")
         else:
             results.append({
                 "path": build,
+                "executable_sha256": digest,
                 "wall_seconds": wall_seconds,
                 "best_wall_seconds": seconds,
                 "vi_fields_per_second": fields_per_second,
