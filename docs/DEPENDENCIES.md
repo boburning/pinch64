@@ -421,20 +421,24 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   pinned Granite `cf71dee71fb00110749a9a3fcbd87b0297e49b6a`, reproduces every
   exported source and header byte for byte. The only differences are the bank
   and a stale, unreferenced `vulkan-headers/include/vulkan/vk_sdk_platform.h`
-  left in the export. The regenerated bank (SHA-256
-  `16d1f6c503980077dbbe5baadcaa18659a7cd6e60e56fffa6d490a467a47bf60`,
-  5,252,286 bytes) was identical across three runs and is committed as
-  `generated/slangmosh.hpp`. `build.rs` stages the export's `parallel-rdp/`
-  files with it in `OUT_DIR`, because upstream includes the bank relative to
-  each source file. With the export's bank replaced by `#error` the crate still
-  built and passed every fixture; with the committed bank replaced the build
-  failed. Its inputs are upstream's GLSL (MIT) and Granite's shader include
-  files (MIT). To reproduce it from a disposable directory:
+  left in the export. The current bank applies the MIT
+  [binning patch](../crates/pinch64-rdp/generated/binning-start-x.patch)
+  from [upstream PR #79](https://github.com/Themaister/parallel-rdp/pull/79)
+  at shader generation. The patch sign-extends the starting X before the
+  64-bit edge addition, keeping triangles starting left of the scissor from
+  exceeding the tile budget and losing framebuffer pixels. The
+  [generated bank record](../crates/pinch64-rdp/generated/README.md) gives
+  the current hash. `build.rs` stages the export's `parallel-rdp/` files in
+  `OUT_DIR` with the committed bank, because upstream includes it relative
+  to each source file. Earlier replacement with `#error` verified that the
+  export's bank is unused. To reproduce the bank from a disposable directory,
+  set `Pinch64ShaderPatch` to the absolute path of the patch in this checkout:
 
   ```sh
   git clone https://github.com/Themaister/parallel-rdp
   git -C parallel-rdp checkout 1cecd042b2619bc505c12bfdc713808386f2b54d
   git -C parallel-rdp submodule update --init --recursive
+  git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderPatch"
   cmake -S parallel-rdp -B build -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 '-DCMAKE_CXX_FLAGS=-include cstdint'
   cmake --build build --target slangmosh --parallel
@@ -443,9 +447,10 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   sha256sum slangmosh.hpp
   ```
 
-  This used CMake 4.2.3 and GCC 15.2.0; the SPIR-V comes from Granite's pinned
-  glslang and SPIRV-Tools, not from the host compiler. The hash has been
-  reproduced on that one host only; another host's reproduction is unverified.
+  The SPIR-V comes from Granite's pinned glslang and SPIRV-Tools. The
+  original regenerated bank (SHA-256
+  `16d1f6c503980077dbbe5baadcaa18659a7cd6e60e56fffa6d490a467a47bf60`)
+  was reproduced with CMake 4.2.3 and GCC 15.2.0.
 - **Licenses.** paraLLEl-RDP and the Granite subset (`vulkan/`, `util/`) are MIT;
   volk is MIT (notice at the end of `volk.h`); the Khronos headers are
   Apache-2.0. Notices stay in the submodule files, except for the committed
@@ -458,9 +463,10 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   26.04 x86-64 (about 30 s on 16 threads).
 - **Pin updates.** A submodule bump (manual or Renovate) must regenerate
   `generated/slangmosh.hpp` with the procedure above at the new upstream and
-  Granite revisions, update the revisions, hashes and license inventory in this
-  section, rerun the fixtures in both RDRAM modes, and reassess the integration
-  constraints and evidence gaps below. Re-derive `WriteTargets` in
+  Granite revisions, removing the binning patch once the selected source covers
+  its regression. Update the revisions, hashes and license inventory, rerun the
+  fixtures in both RDRAM modes, and reassess the integration constraints and
+  evidence gaps below. Re-derive `WriteTargets` in
   `pinch64-host/src/render.rs` from every upstream RDRAM/hidden-RDRAM writer,
   deduced height, address indexing and wrap. Release builds cannot detect a
   wrong readback bound. Run the rendered debug tests, which check that bound
