@@ -12,6 +12,9 @@ use crate::rsp::Rsp;
 use crate::{Access, Machine, VirtualAddress};
 use std::ops::Range;
 
+#[cfg(test)]
+mod project_draw_idle_tests;
+
 /// Work already performed while the first submission remained pending.
 #[derive(Default)]
 #[must_use]
@@ -32,6 +35,16 @@ impl Machine {
         &mut self,
         instruction_budget: u64,
         targets: &[Range<usize>],
+        admit_draw: impl FnMut(RdpDrawRegisters, &Range<usize>) -> bool,
+    ) -> RdpDrawProgress {
+        self.advance_pending_draw_mode::<true>(instruction_budget, targets, admit_draw)
+    }
+
+    // Tests also instantiate the ordinary single-clock path.
+    fn advance_pending_draw_mode<const PROJECT_IDLE: bool>(
+        &mut self,
+        instruction_budget: u64,
+        targets: &[Range<usize>],
         mut admit_draw: impl FnMut(RdpDrawRegisters, &Range<usize>) -> bool,
     ) -> RdpDrawProgress {
         let Some(vi) = self.vi.as_ref().filter(|_| self.can_extend_pending_draw()) else {
@@ -49,7 +62,9 @@ impl Machine {
         let mut retired = 0;
         // The scheduler yields even when a guest never submits another draw.
         const WINDOW_TICKS: u64 = 1024;
-        for _ in 0..WINDOW_TICKS {
+        let mut elapsed = 0;
+        let mut ordinary_next = false;
+        while elapsed < WINDOW_TICKS {
             let Some(next_tick) = self.cpu.time.checked_next() else {
                 break;
             };
@@ -57,6 +72,25 @@ impl Machine {
                 || next_tick.ticks() >= line.min(self.device_deadline)
             {
                 break;
+            }
+            if PROJECT_IDLE && !std::mem::take(&mut ordinary_next) && self.cpu.delay_slot.is_none()
+            {
+                let limit = (WINDOW_TICKS - elapsed).min(instruction_budget - retired - 1);
+                let (projected, fault) =
+                    self.project_draw_idle(limit, line.min(self.device_deadline));
+                if projected != 0 {
+                    elapsed += projected;
+                    retired += projected;
+                    if fault {
+                        // The guarded loop leaves the failing SP clock owed. Host
+                        // publication still occurs before ordinary execution retries it.
+                        break;
+                    }
+                    // Any first COP0, BREAK or Count/Compare tick still inside
+                    // the original limits goes through the ordinary guarded path.
+                    ordinary_next = true;
+                    continue;
+                }
             }
             let mut dirty = None;
             if let Some((address, writes_rdram)) = self.rsp.as_ref().and_then(Rsp::due_dma_beat) {
@@ -80,6 +114,7 @@ impl Machine {
                 self.step::<false, true>().expect("qualified CPU step");
                 retired += 1;
             }
+            elapsed += 1;
             if let Some(beat) = dirty {
                 let start = beat.start / WRITTEN_PAGE_BYTES * WRITTEN_PAGE_BYTES;
                 let end = beat.end.div_ceil(WRITTEN_PAGE_BYTES) * WRITTEN_PAGE_BYTES;
@@ -107,6 +142,55 @@ impl Machine {
             retired,
             joined: window.joined,
         }
+    }
+
+    #[inline(never)]
+    fn project_draw_idle(&mut self, limit: u64, deadline: u64) -> (u64, bool) {
+        if limit < 3
+            || self.devices.is_some()
+            || self
+                .cpu_stall
+                .as_ref()
+                .is_some_and(|stall| stall.pending != 0)
+            || !self.rsp.as_ref().is_some_and(Rsp::local_clock_ready)
+        {
+            return (0, false);
+        }
+        let Some(cop0) = self.cop0.as_ref() else {
+            return (0, false);
+        };
+        let limit = limit.min(
+            deadline
+                .min(cop0.next_timer_tick(self.cpu.time))
+                .saturating_sub(self.cpu.time.ticks())
+                .saturating_sub(1),
+        );
+        let branch = self.cpu.pc;
+        if limit < 3
+            || !branch.is_kseg0()
+            || cop0.tlb_shut_down()
+            || cop0.interrupt_ready(self.rcp_interrupt_requested())
+            || !self.cached_idle_loop(cop0, branch)
+        {
+            return (0, false);
+        }
+
+        // The exact branch and NOP leave mapping, cache and renderer inputs
+        // untouched. The local SP clock path cannot begin DMA or use the DPC.
+        let slot = crate::DelaySlot {
+            branch_pc: branch,
+            resume_pc: branch,
+        };
+        let (projected, fault) = self.project_idle_rsp_clocks(limit, 0, slot);
+        if projected != 0 {
+            self.stall_accrued = 0;
+            // One retirement is only the branch. The NOP delay slot sets the
+            // hint on an ordinary tick, and later iterations keep it set.
+            if projected >= 2 {
+                self.idle_hint = true;
+            }
+        }
+        (projected, fault.is_some())
     }
 
     fn can_step_with_draw_pending(&self) -> bool {
