@@ -140,7 +140,16 @@ fn cpu_request(budget: u64) -> RunRequest {
 
 #[test]
 fn projection_reserves_one_retirement_and_honors_the_original_clock_cap() {
-    let machine = setup(36, 0, &[IDLE_BRANCH, 0]);
+    // Four VXOR v0, v0, v0 instructions, a branch back, and its delay slot.
+    let vectors = [
+        0x4a00_002c,
+        0x4a00_002c,
+        0x4a00_002c,
+        0x4a00_002c,
+        0x1000_fffb,
+        0,
+    ];
+    let machine = setup(36, 0, &vectors);
     let [mut direct, _] = pair(&machine);
     assert_eq!(direct.project_draw_idle(7, FIRST_VI_LINE), (7, false));
     expect_slot(&direct);
