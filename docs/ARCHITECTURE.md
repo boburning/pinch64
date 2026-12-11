@@ -3031,6 +3031,13 @@ different values when SP DMA advances during the first read's modeled stall.
 Computing both reads before advancing that work changes the second observation.
 Use smaller exits or qualified helpers where a larger region cannot preserve it.
 
+The reference CPU can retire a cached kernel `beq $zero, $zero, .` with a
+`nop` delay slot from the current instruction-cache contents. During active
+RSP execution or SP DMA, this path preserves the CPU's branch and delay-slot
+phases and advances Count, Random, devices, DMA and RSP in their ordinary
+order on every retirement. The run loop handles request stops, timer and
+device deadlines, RSP faults, deliverable interrupts and RDP publication.
+
 ### Implemented CPU IR
 
 The executable CPU IR lowers LUI, logical operations and signed and unsigned

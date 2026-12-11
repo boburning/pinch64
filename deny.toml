@@ -3,9 +3,10 @@
 # Run: cargo deny --locked check
 
 [graph]
-# No target filter: assess every platform's resolved dependencies, including
-# the AArch64/Android paths that a host-only build would not resolve.
-all-features = false
+# No target filter: assess platform-specific dependencies, including paths
+# that a host-only build would not resolve. Enable workspace features so
+# optional production and diagnostic integrations are included in the audit.
+all-features = true
 no-default-features = false
 
 [advisories]
