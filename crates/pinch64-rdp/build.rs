@@ -72,6 +72,12 @@ fn main() {
         normalize_source(&renderer.join(file));
     }
     apply_patches(&manifest, &renderer, "-p1", &renderer_patches);
+    apply_patches(
+        &manifest,
+        &renderer,
+        "-p1",
+        &["native/host-tile-overlap.patch"],
+    );
 
     let granite = staging.join("vulkan");
     if granite.exists() {
