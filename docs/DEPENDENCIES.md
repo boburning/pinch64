@@ -246,21 +246,17 @@ the boundary expands enough that generated bindings would remove manual code.
   need no paraLLEl-RDP submodule, C++ compiler or Vulkan for the renderer;
   `--workspace`, `-p pinch64-rdp`, the applicable `rdp` features, and the
   Qt `player` feature include it.
-- **Licenses.** Every package is `MIT OR Apache-2.0`, except `memchr`
-  (`Unlicense OR MIT`), `zmij` (`MIT`), `unicode-ident` (adds `Unicode-3.0`),
-  `sdl3` (`MIT`), `sdl3-sys` and `sdl3-src` (`Zlib`), `rpkg-config` (adds
-  `Zlib`), `combine` and `bytes` (`MIT`), `walkdir`, `same-file` and
-  `winapi-util` (`Unlicense OR MIT`) and `rustc_apfloat`
-  (`Apache-2.0 WITH LLVM-exception`).
-  `r-efi` (UEFI targets only, via `cc` → `jobserver` → `getrandom`)
-  offers `MIT OR Apache-2.0 OR LGPL-2.1-or-later`.
-  The APFloat allowance is scoped to the adopted crate version.
+- **Licenses.** Use the resolved Cargo graph for package licenses and
+  [deny.toml](../deny.toml) for the Cargo license policy. The workspace uses
+  `GPL-3.0-or-later`. APFloat and applicable Cranelift/Wasmtime packages use
+  version-scoped `Apache-2.0 WITH LLVM-exception` allowances.
   [Apache-2.0 is compatible with GPLv3](https://www.gnu.org/licenses/license-list.html#apache2).
   The [LLVM exception](https://spdx.org/licenses/LLVM-exception.html)
   grants additional permissions for embedded code and GPLv2 linking.
   Preserve its license and notices with redistribution.
-  The workspace crates are GPL-3.0-or-later by contributor policy. No `[patch]`
-  or Cargo git source exists. Three files are derived.
+  M5-05 verifies the notices and corresponding source for the actual package,
+  including linked native code and runtime libraries. No `[patch]` or Cargo
+  git source exists. Three files are derived.
   `crates/pinch64-core/src/ipl2_checksum.rs` is described under
   [IPL2 bootcode checksum](#ipl2-bootcode-checksum).
   `crates/pinch64-libretro/src/sys.rs` holds bindgen declarations generated from the
@@ -641,7 +637,7 @@ current releases, maintenance, features, and compatibility at adoption.
 | Commands and structured evidence | Clap; Serde/serde_json (adopted in M0-04; see [adopted inputs](#adopted-inputs)) | Command package and typed result/manifests. Define stable consumed schemas; do not grow a custom parser or report encoder unnecessarily. |
 | Errors, identity, observation | thiserror; BLAKE3; tracing | Add where useful. Preserve explicit guest outcomes, canonical bytes for digests, and bounded host logging separate from deterministic guest records. |
 | Compact snapshots | Postcard evaluation if a binary codec is needed | Check maintenance/advisories and optional features. The audit found Bincode unmaintained and Postcard defaults selecting an older heapless; reassess the actual graph. A codec does not define schema compatibility, bounded decoding, complete state, or canonical floating-point bits. |
-| Standalone save replacement | Desktop adapter writer (`write_state`); atomic-write-file evaluated and deferred; tempfile for fixtures | Qualify durability/recovery and platform semantics. Atomic rename alone does not establish durable storage; retain exactly one save owner per adapter. The [atomic-write-file 0.3.1](https://docs.rs/atomic-write-file/0.3.1/atomic_write_file/) trial (#36, Dec 2026) passed the desktop save, Pak and symlink tests, but a failed `commit()` (for example a rename onto a directory) leaves its randomly named temporary file behind, which the caller cannot name to remove, and it adds `rand`, `chacha20`, `rand_core`, `nix` and `cfg_aliases` and a BSD-3-Clause license. Its directory-relative calls and mode/owner preservation do not outweigh that for one single-writer adapter. Reassess when a second standalone writer or a fixed release removes the leak. |
+| Standalone save replacement | Shared host writer (`write_state`) used by Qt and SDL. Evaluated and deferred atomic-write-file. | M4-03 qualifies ownership, durability and recovery across both callers and their filesystems. Qt holds a per-content lock and SDL requires exclusive explicit destinations. The [atomic-write-file 0.3.1](https://docs.rs/atomic-write-file/0.3.1/atomic_write_file/) trial (#36, Dec 2026) passed the desktop save, Pak and symlink tests. A failed commit left a temporary file behind, and the candidate added native/transitive inputs. Reassess a maintained facility when reproduced failure, temporary-file lifetime, or platform semantics justify changing the shared writer. |
 | CPU floating-point reference | Berkeley SoftFloat/TestFloat; rustc_apfloat evaluation | Bounded M2 COP1 comparison/slow-path investigation. Check operation coverage, guest NaN/rounding/flag behavior, and instance state. These do not replace RSP vector semantics or require all runtime arithmetic in software. |
 | Focused testing and measurement | cargo test first; Proptest, cargo-fuzz, Criterion, or another tool at an actual need | Reuse generation/shrinking/benchmarks instead of custom frameworks. Preserve minimized regression inputs and independent expectations. Keep specialist toolchains separate when appropriate. |
 | Host audio queue | Existing host queue; rtrb only for a demonstrated SPSC gap | Preserve ownership and bounded full/empty/lifecycle behavior; avoid a second audio stack or a custom lock-free buffer. |

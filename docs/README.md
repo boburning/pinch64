@@ -49,6 +49,7 @@ owns adoption and provenance. Run commands from the linked adapter or tool guide
 | Plan or deliver emulator enhancements | [Enhancement scope and owners](ENHANCEMENTS.md), [shared ownership](ARCHITECTURE.md#enhancement-ownership), [qualification](TESTING.md#enhancement-qualification) |
 | Audit automatic player behavior | [Joey64 sources and dispositions](JOEY64_RESEARCH.md), [automation contract](ARCHITECTURE.md#automatic-player-decisions), [qualification](TESTING.md#automatic-behavior-qualification) |
 | Revisit the December 9 strategic audit | [Dated assessment, scores and risks](audits/2026-12-09-roadmap.md), [near-term evidence](IMPLEMENTATION_PLAN.md#near-term-evidence-and-parallel-work) |
+| Review architecture and portability findings | [December 11 assessment and owners](audits/2026-12-11-architecture.md), [near-term delivery](IMPLEMENTATION_PLAN.md#near-term-evidence-and-parallel-work) |
 
 [AGENTS.md](../AGENTS.md) is the shared agent entry point.
 [CONTRIBUTING.md](../CONTRIBUTING.md) covers contribution and publication rules.

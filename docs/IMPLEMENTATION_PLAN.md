@@ -748,6 +748,15 @@ does not close a package or waive its later integration evidence. M3-07 baseline
 profiling and M4-04 pacing need not wait for whole-M3 completion. Retain current
 slice ownership and integrate shared session changes through the existing claims.
 
+The [December 11 architectural assessment](audits/2026-12-11-architecture.md#delivery-and-experiments)
+prioritizes the failure and qualification slices of these packages. Protect
+confirmed progress on failed renderer reconstruction and diagnostic export
+first. Add native publication and media-identity safeguards before widening
+execution or automation. Continue timing calibration and measured renderer/CPU
+work in parallel with the standalone and libretro qualification slices.
+Evaluate known-program compilation and native-service experiments when their
+consumed behavior is ready. Qualify additional devices against evidence from
+their own build, runtime and product paths under the existing beta scope.
 
 Dependencies identify required behavior on the current PC path rather than full issue/milestone closure across hosts. In particular, M1-05 PC replay does not wait for M1-04's later native ARM64/Android checks, and M3-07 consumes the relevant qualified portions of M3-03/M3-06. Preserve early portable design and useful cross-build/model checks; Android Studio/AVD use is an optional preparation method. Keep additional product-device qualification pending without blocking implementation, merge, shared progression, or PC release. Applicable local/cloud execution evidence can satisfy the covered behavior; a cross-build remains compilation evidence and no missing check becomes a pass.
 
