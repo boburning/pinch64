@@ -219,9 +219,15 @@ struct Output {
 #[derive(Default)]
 struct Exchange {
     output: Mutex<Output>,
-    ports: Mutex<Ports>,
+    input: Mutex<InputSample>,
     audio: Arc<AudioBuffer>,
     cancel_open: AtomicBool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct InputSample {
+    keyboard: ControllerState,
+    gamepads: Ports,
 }
 
 /// The handle stays on the Qt GUI thread. The emulated machine, renderer and
@@ -235,7 +241,6 @@ pub(crate) struct Player {
     moving_gamepad_sticks: u32,
     launch_hardware: LaunchHardware,
     requested_pak: PakChoice,
-    keys: u32,
     input_active: bool,
     window_focused: bool,
     sampled_menu: Option<ControllerMenu>,
@@ -259,7 +264,6 @@ impl Player {
             moving_gamepad_sticks: 0,
             launch_hardware: LaunchHardware::default(),
             requested_pak: PakChoice::NoPak,
-            keys: 0,
             input_active: false,
             window_focused: false,
             sampled_menu: None,
@@ -410,18 +414,33 @@ impl Player {
     }
 
     pub(crate) fn set_keys(&mut self, keys: u32, active: bool, window_focused: bool) {
-        self.keys = keys;
         self.input_active = active;
         self.window_focused = window_focused;
         if !window_focused {
             self.sampled_menu = None;
             self.moving_gamepad_sticks = 0;
         }
-        if !active {
-            release_controls(&mut self.exchange.ports.lock().unwrap());
-            if let Some(io) = &mut self.sdl {
-                io.update_rumble(None);
+        // The Qt key event already arrived on the GUI thread. Publish it at
+        // once, then combine it with SDL's latest sample at the guest step.
+        let keyboard = if active {
+            input::controller(|key| {
+                KEY_ORDER
+                    .iter()
+                    .position(|&candidate| candidate == key)
+                    .is_some_and(|index| keys & (1 << index) != 0)
+            })
+        } else {
+            ControllerState::default()
+        };
+        {
+            let mut input = self.exchange.input.lock().unwrap();
+            input.keyboard = keyboard;
+            if !active {
+                release_controls(&mut input.gamepads);
             }
+        }
+        if !active && let Some(io) = &mut self.sdl {
+            io.update_rumble(None);
         }
     }
 
@@ -528,18 +547,10 @@ impl Player {
             menu_commands = commands;
             view.menu_command_count = menu_commands.len();
             view.menu_commands = menu_commands.as_ptr();
-            if active {
-                let keyboard = input::controller(|key| {
-                    KEY_ORDER
-                        .iter()
-                        .position(|&candidate| candidate == key)
-                        .is_some_and(|index| self.keys & (1 << index) != 0)
-                });
-                ports[0] = Some(gamepad::combine(keyboard, ports[0]));
-            } else {
+            if !active {
                 release_controls(&mut ports);
             }
-            *self.exchange.ports.lock().unwrap() = ports;
+            self.exchange.input.lock().unwrap().gamepads = ports;
         }
 
         view.gamepad_revision = self.sdl.as_ref().map_or(0, |io| io.gamepad_revision);
@@ -826,11 +837,11 @@ impl Active {
     }
 
     fn step(&mut self, exchange: &Exchange, frame_ready: &FrameReady) -> Duration {
-        let [first, a, b, c] = *exchange.ports.lock().unwrap();
+        let input = *exchange.input.lock().unwrap();
+        let [first, a, b, c] = input.gamepads;
+        let primary = gamepad::combine(input.keyboard, first);
         let before = self.session.machine().observe_cpu().time.ticks();
-        let outcome = self
-            .session
-            .run_field_with_controllers(first.unwrap_or_default(), [a, b, c]);
+        let outcome = self.session.run_field_with_controllers(primary, [a, b, c]);
         let ticks = self.session.machine().observe_cpu().time.ticks();
         self.sync_save();
         let batches = self.session.take_audio();
@@ -1058,6 +1069,39 @@ fn content_problem(error: content::Error) -> Problem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qt_keys_publish_before_device_poll_and_leave_gamepad_input_intact() {
+        extern "C" fn unused(_: *mut std::ffi::c_void) {}
+        let mut player = Player::new(FrameReady {
+            context: std::ptr::null_mut(),
+            notify: unused,
+        })
+        .unwrap();
+        let pad = ControllerState {
+            buttons: 0x4000,
+            x: 23,
+            y: 0,
+        };
+        player.exchange.input.lock().unwrap().gamepads[0] = Some(pad);
+        // Qt's X and Left bits are A and full left on the keyboard stick.
+        player.set_keys((1 << 8) | 1, true, true);
+        let input = *player.exchange.input.lock().unwrap();
+        assert_eq!(input.gamepads[0], Some(pad));
+        assert_eq!(
+            gamepad::combine(input.keyboard, input.gamepads[0]),
+            ControllerState {
+                buttons: 0xc000,
+                x: -127,
+                y: 0
+            }
+        );
+
+        player.set_keys(0, false, false);
+        let input = *player.exchange.input.lock().unwrap();
+        assert_eq!(input.keyboard, ControllerState::default());
+        assert_eq!(input.gamepads[0], Some(ControllerState::default()));
+    }
 
     #[test]
     fn archive_controls_arm_only_in_the_focused_chooser() {
