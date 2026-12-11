@@ -48,7 +48,7 @@ impl FrameReady {
 
 // Safety contract for all exports: one Qt GUI thread owns the opaque handle.
 // It is initialized by create and destroyed exactly once via destroy. Only the
-// two path calls borrow incoming byte buffers. Views borrow data only for the
+// path arguments borrow incoming byte buffers. Names and views borrow data only for the
 // synchronous callback, which may copy it and must not reenter this API.
 #[unsafe(no_mangle)]
 extern "C" fn pinch_player_create(
@@ -80,6 +80,36 @@ unsafe extern "C" fn pinch_player_open(player: &mut Player, path: Text, profile:
 #[unsafe(no_mangle)]
 extern "C" fn pinch_player_expansion_pak(player: &mut Player, requested: bool) {
     player.set_expansion_pak(requested);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_gamepad_name(
+    player: &Player,
+    port: usize,
+    context: *mut c_void,
+    receive: extern "C" fn(*mut c_void, Text),
+) -> bool {
+    let Some(name) = player.gamepad_name(port) else {
+        return false;
+    };
+    receive(
+        context,
+        Text {
+            data: name.as_ptr(),
+            size: name.len(),
+        },
+    );
+    true
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_swap_gamepads(
+    player: &mut Player,
+    first: usize,
+    second: usize,
+    revision: u32,
+) -> bool {
+    player.swap_gamepads(first, second, revision)
 }
 
 #[unsafe(no_mangle)]

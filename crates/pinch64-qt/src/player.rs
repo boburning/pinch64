@@ -95,6 +95,7 @@ pub(crate) struct View {
     expansion_requested: bool,
     expansion_active: bool,
     cartridge_save: bool,
+    gamepad_revision: u32,
     fields: u64,
     guest_ticks: u64,
     width: u32,
@@ -203,6 +204,46 @@ impl Player {
         }
     }
 
+    pub(crate) fn gamepad_name(&self, port: usize) -> Option<String> {
+        if port >= gamepad::PORTS {
+            return None;
+        }
+        let pad = self.sdl.as_ref()?.gamepads.as_ref()?.pad(port)?;
+        pad.connected().then(|| pad.name().unwrap_or_default())
+    }
+
+    pub(crate) fn swap_gamepads(&mut self, first: usize, second: usize, revision: u32) -> bool {
+        let output = self.exchange.output.lock().unwrap();
+        if output.phase != Phase::Paused || output.pending != Pending::None {
+            return false;
+        }
+        drop(output);
+        let Some(io) = self.sdl.as_mut() else {
+            return false;
+        };
+        // A hotplug event can be pending between GUI polls. Reconcile the
+        // whole list before acting on the revision shown in the dialog.
+        io.pump_events(Phase::Paused, false);
+        self.sampled_menu_phase = None;
+        if io.gamepad_revision != revision {
+            return false;
+        }
+        let Some(pads) = io.gamepads.as_mut() else {
+            return false;
+        };
+        if first == 0 || second == 0 {
+            // Reserve buttons against the old ownership before moving its
+            // mask. A press can arrive between the last poll and this swap.
+            mask_menu_buttons(&mut io.menu_buttons_held[0], true, &mut pads.states()[0]);
+        }
+        if !pads.swap_connected(first, second) {
+            return false;
+        }
+        io.gamepad_revision = io.gamepad_revision.wrapping_add(1);
+        io.menu_buttons_held.swap(first, second);
+        true
+    }
+
     pub(crate) fn request(&mut self, action: Action) -> bool {
         let mut output = self.exchange.output.lock().unwrap();
         if output.pending != Pending::None {
@@ -284,6 +325,7 @@ impl Player {
                     expansion_requested: self.launch_hardware.expansion_pak,
                     expansion_active: output.expansion_active,
                     cartridge_save: output.cartridge_save,
+                    gamepad_revision: 0,
                     fields: output.fields,
                     guest_ticks: output.guest_ticks,
                     width: frame.as_ref().map_or(0, |frame| frame.width),
@@ -326,6 +368,7 @@ impl Player {
             *self.exchange.ports.lock().unwrap() = ports;
         }
 
+        view.gamepad_revision = self.sdl.as_ref().map_or(0, |io| io.gamepad_revision);
         view.audio_unavailable = playing && !self.exchange.audio.available();
         receive(&view);
         drop(frame);
@@ -370,7 +413,8 @@ struct DesktopIo {
     audio: Option<DeviceOutput>,
     gamepads: Option<gamepad::Gamepads>,
     events: EventPump,
-    menu_buttons_held: u16,
+    menu_buttons_held: [u16; gamepad::PORTS],
+    gamepad_revision: u32,
     _sdl: Sdl,
 }
 
@@ -390,17 +434,13 @@ impl DesktopIo {
             audio: audio.map(|subsystem| DeviceOutput::new(subsystem, buffer)),
             gamepads: gamepads.map(gamepad::Gamepads::new),
             events,
-            menu_buttons_held: 0,
+            menu_buttons_held: [0; gamepad::PORTS],
+            gamepad_revision: 0,
             _sdl: sdl,
         })
     }
 
-    fn pump(
-        &mut self,
-        phase: Phase,
-        ready: bool,
-        reserve_buttons: bool,
-    ) -> (Ports, Vec<MenuCommand>, bool) {
+    fn pump_events(&mut self, phase: Phase, ready: bool) -> Vec<MenuCommand> {
         let mut commands = Vec::new();
         for event in self.events.poll_iter() {
             if let Some(audio) = &mut self.audio {
@@ -416,29 +456,50 @@ impl DesktopIo {
                             commands.push(command);
                         }
                     }
-                    Event::GamepadButtonUp { which, button, .. }
-                        if gamepads.port_of(which) == Some(0) =>
-                    {
-                        if let Some((_, bit, _)) =
-                            gamepad::BUTTONS.iter().find(|(key, _, _)| *key == button)
+                    Event::GamepadButtonUp { which, button, .. } => {
+                        if let Some(port) = gamepads.port_of(which)
+                            && let Some((_, bit, _)) =
+                                gamepad::BUTTONS.iter().find(|(key, _, _)| *key == button)
                         {
-                            self.menu_buttons_held &= !bit;
+                            self.menu_buttons_held[port] &= !bit;
                         }
                     }
-                    Event::GamepadRemoved { which, .. } if gamepads.port_of(which) == Some(0) => {
-                        commands.clear();
-                        self.menu_buttons_held = 0;
+                    Event::GamepadRemoved { which, .. } => {
+                        if let Some(port) = gamepads.port_of(which) {
+                            self.menu_buttons_held[port] = 0;
+                            if port == 0 {
+                                commands.clear();
+                            }
+                        }
                     }
                     _ => {}
                 }
-                gamepads.event(&event);
+                if gamepads.event(&event) {
+                    self.gamepad_revision = self.gamepad_revision.wrapping_add(1);
+                }
             }
         }
+        commands
+    }
+
+    fn pump(
+        &mut self,
+        phase: Phase,
+        ready: bool,
+        reserve_buttons: bool,
+    ) -> (Ports, Vec<MenuCommand>, bool) {
+        let commands = self.pump_events(phase, ready);
         let Some(gamepads) = &self.gamepads else {
             return Default::default();
         };
         let mut ports = gamepads.states();
-        mask_menu_buttons(&mut self.menu_buttons_held, reserve_buttons, &mut ports[0]);
+        for (port, state) in ports.iter_mut().enumerate() {
+            mask_menu_buttons(
+                &mut self.menu_buttons_held[port],
+                reserve_buttons && port == 0,
+                state,
+            );
+        }
         let can_pause = gamepads
             .pad(0)
             .is_some_and(|pad| pad.has_button(Button::Back));
