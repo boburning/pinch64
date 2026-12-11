@@ -154,7 +154,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     save.close();
     auto *dropArea = item(window, "cartridgeDrop");
     QVERIFY(dropArea && dropArea->isVisible());
-    const QPoint dropPoint = dropArea->mapToScene(dropArea->boundingRect().center()).toPoint();
+    const QPointF dropPoint = dropArea->mapToScene(dropArea->boundingRect().center()).toPoint();
     QMimeData fileDrag;
     fileDrag.setUrls({fixture, fixture});
     QDragEnterEvent multiple(dropPoint, Qt::CopyAction, &fileDrag, Qt::LeftButton, Qt::NoModifier);

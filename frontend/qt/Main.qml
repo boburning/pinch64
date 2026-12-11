@@ -119,7 +119,7 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: StandardKey.Open
+        sequences: [StandardKey.Open]
         enabled: window.canOpen
         onActivated: gamePicker.open()
     }

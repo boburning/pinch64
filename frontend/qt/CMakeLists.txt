@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 project(Pinch64 LANGUAGES CXX)
 
-find_package(Qt6 6.8.3 REQUIRED COMPONENTS Quick QuickControls2 Widgets)
+find_package(Qt6 6.12.1 REQUIRED COMPONENTS Quick QuickControls2 Widgets)
 find_program(CARGO cargo REQUIRED)
 qt_standard_project_setup(REQUIRES 6.8)
 include(GNUInstallDirs)

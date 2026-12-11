@@ -6,10 +6,16 @@ standalone player. See the [product design and brand handoff](../../docs/FRONTEN
 ## Build and stage
 
 Use the repository's Rust toolchain, CMake 3.24 or newer, a C++17 compiler and
-Qt 6.8.3. Use the SDK for your native compiler (`gcc_64` on Linux, `msvc2022_64`
-for x64 Windows in a Visual Studio Developer shell). The session needs a
-working Vulkan loader and device. Qt needs its normal platform dependencies,
-such as Wayland or XCB with the installed Qt runtime support libraries on Linux.
+Qt 6.12.1 or a later qualified patch in the Qt 6.12 series. Use the open-source
+SDK for your native compiler (`gcc_64` on Linux, `msvc2022_64` for x64 Windows
+in a Visual Studio Developer shell). The official Linux x64 SDK requires
+glibc 2.39. Include the SDK's ICU archive when installing Qt manually on Linux.
+Use the Qt runtime dependencies for your platform plugin, such as the XCB
+libraries for an X11 session. The emulator needs a working Vulkan loader and
+device regardless of the Qt scene-graph backend.
+
+See the [Qt supported configurations](https://doc.qt.io/qt-6.12/supported-platforms.html)
+and [Qt 6.12.1 release announcement](https://www.qt.io/blog/qt-6.12.1-released).
 
 From the repository root, set `QtSdk` to the Qt installation prefix and run:
 
@@ -17,7 +23,7 @@ From the repository root, set `QtSdk` to the Qt installation prefix and run:
 git submodule update --init third_party/parallel-rdp-standalone
 cmake -S frontend/qt -B target/qt -DCMAKE_PREFIX_PATH="$QtSdk" -DCMAKE_BUILD_TYPE=Release
 cmake --build target/qt --config Release --parallel
-cmake --install target/qt --config Release --prefix target/qt-stage
+cmake --install target/qt --config Release --prefix "$PWD/target/qt-stage"
 ```
 
 Use `$env:QtSdk` in PowerShell. Launch `target/qt-stage/bin/pinch64`
