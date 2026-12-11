@@ -285,14 +285,29 @@ ApplicationWindow {
                             lineHeight: 1.18
                             wrapMode: Text.WordWrap
                         }
-                        PlayerButton {
-                            id: openButton
-                            objectName: "openGameButton"
+                        GridLayout {
+                            Layout.fillWidth: true
                             Layout.topMargin: Theme.space
-                            primary: true
-                            text: player.pending === PlayerModel.Opening ? qsTr("Opening game…") : qsTr("Open game")
-                            enabled: window.canOpen
-                            onClicked: gamePicker.open()
+                            columns: width >= openButton.implicitWidth + gameSetupButton.implicitWidth + columnSpacing ? 2 : 1
+                            columnSpacing: Theme.space
+                            rowSpacing: Theme.space
+                            PlayerButton {
+                                id: openButton
+                                objectName: "openGameButton"
+                                primary: true
+                                text: player.pending === PlayerModel.Opening ? qsTr("Opening game…") : qsTr("Open game")
+                                enabled: window.canOpen
+                                onClicked: gamePicker.open()
+                            }
+                            PlayerButton {
+                                id: gameSetupButton
+                                objectName: "gameSetupButton"
+                                text: window.gameSetupOpen ? qsTr("Hide game setup")
+                                    : player.expansionRequested ? qsTr("Game setup · Expansion Pak")
+                                    : qsTr("Game setup")
+                                enabled: window.canOpen
+                                onClicked: window.gameSetupOpen = !window.gameSetupOpen
+                            }
                         }
                         Label {
                             visible: !openError.visible
@@ -303,18 +318,10 @@ ApplicationWindow {
                             color: Theme.secondary
                             wrapMode: Text.WordWrap
                         }
-                        PlayerButton {
-                            objectName: "gameSetupButton"
-                            text: window.gameSetupOpen ? qsTr("Hide game setup")
-                                : player.expansionRequested ? qsTr("Game setup · Expansion Pak")
-                                : qsTr("Game setup")
-                            enabled: window.canOpen
-                            onClicked: window.gameSetupOpen = !window.gameSetupOpen
-                        }
                         ColumnLayout {
                             visible: window.gameSetupOpen
                             Layout.fillWidth: true
-                            spacing: Theme.space
+                            spacing: 0
                             CheckBox {
                                 objectName: "expansionPak"
                                 text: qsTr("Use Expansion Pak (8 MB)")
@@ -324,7 +331,7 @@ ApplicationWindow {
                             }
                             Label {
                                 Layout.fillWidth: true
-                                text: qsTr("Standard memory is the default. This setting applies to games opened in this window.")
+                                text: qsTr("Applies to games opened in this window.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
