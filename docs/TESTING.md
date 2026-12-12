@@ -803,7 +803,12 @@ restore with ordinary execution.
 
 The native diagnostic discovers short loops that already took a backward edge.
 Register-only loops can leave through a forward, non-link, non-likely branch
-with its delay slot committed and its exact prefix retired. Mixed loops support
+with its delay slot committed and its exact prefix retired. Loops with likely
+branches at both the head and backedge can also take this exit and read cached
+words in one line. Generated execution skips the head slot on fallthrough and
+returns to ordinary execution at the head if taken. Backedge fallthrough counts
+as a side exit before the annulled slot. Check each prefix against guest time,
+retired instructions, and executed reads. Mixed loops support
 aligned words in one cached line. For a linear fill, a loop can instead store
 one invariant doubleword to uncached KSEG1 RDRAM and advance the pointer
 by eight in the branch slot. Generated code computes the register effects and

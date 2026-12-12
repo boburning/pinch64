@@ -18,9 +18,9 @@ mod leaf;
 #[derive(Default)]
 pub struct NativeCpu {
     regions: [Option<CachedRegion>; REGION_SLOTS],
-    // Keep two displaced regions across collisions with loops
+    // Keep four displaced regions across collisions with loops
     // that cannot compile. All entries require the same live guards.
-    displaced: [Option<CachedRegion>; 2],
+    displaced: [Option<CachedRegion>; 4],
     stats: NativeCpuStats,
 }
 
@@ -69,6 +69,7 @@ enum Plan {
 }
 
 struct Region {
+    annul_head_slot: bool,
     data: RegionData,
     side_exits: Box<[PrefixExit]>,
     code: CompiledLoop,
@@ -213,15 +214,18 @@ impl Machine {
             if let Some(old) = region_slot.take()
                 && matches!(old.plan, Plan::Ready(_))
             {
-                // A hit can swap a declined plan into either spare.
-                // Prefer replacing it. When both hold generated code,
-                // move the first to the second and replace the first.
-                if engine.displaced[0]
-                    .as_ref()
-                    .is_some_and(|cached| matches!(cached.plan, Plan::Ready(_)))
-                {
-                    engine.displaced.swap(0, 1);
-                }
+                // Promote the displaced code, dropping a declined plan
+                // or empty slot first, otherwise the last spare.
+                let last = engine
+                    .displaced
+                    .iter()
+                    .position(|entry| {
+                        !entry
+                            .as_ref()
+                            .is_some_and(|cached| matches!(cached.plan, Plan::Ready(_)))
+                    })
+                    .unwrap_or(engine.displaced.len() - 1);
+                engine.displaced[..=last].rotate_right(1);
                 engine.displaced[0] = Some(old);
             }
             *region_slot = Some(CachedRegion {
@@ -242,6 +246,9 @@ impl Machine {
                 return None;
             }
         };
+        // Revalidate all words, even when the first likely branch skips
+        // its slot. Only executed instructions retire and advance time.
+        let elapsed = elapsed - u64::from(region.annul_head_slot);
         let limit = NonZeroU32::new((available / elapsed).min(u64::from(u32::MAX)) as u32)
             .expect("at least one iteration fits");
         let mut stalls = 0;
@@ -358,6 +365,7 @@ impl Machine {
 }
 
 struct DecodedLoop {
+    annul_head_slot: bool,
     operations: Vec<Operation>,
     condition: Expression,
     take_when_true: bool,
@@ -384,6 +392,7 @@ impl DecodedLoop {
         stats.compiled_regions += 1;
         stats.compiled_bytes += code.code_bytes() as u64;
         Plan::Ready(Box::new(Region {
+            annul_head_slot: self.annul_head_slot,
             data: self.data,
             side_exits: prefixes.into(),
             code,
@@ -403,7 +412,7 @@ fn decode_loop(
     let Some(IntegerOp(Action::Branch {
         condition,
         take_when_true,
-        likely: false,
+        likely,
         link: false,
         displacement,
     })) = IntegerOp::lower(*branch, Some(cop0))
@@ -423,13 +432,47 @@ fn decode_loop(
         .chain([slot])
         .map(|word| IntegerOp::lower(*word, Some(cop0)))
         .collect::<Option<Vec<_>>>()?;
-    let side_exit = if let Some(index) = operations
+    let mut side_exits = Vec::new();
+    // Compile the fallthrough of a likely branch at the loop head. On
+    // taken, leave the branch itself (and its slot) to ordinary execution.
+    // The no-op anchors a guard even if the next instruction is a branch.
+    // Limit this path to paired likely branches with measured workload coverage.
+    if likely {
+        if body.len() < 2 {
+            return None;
+        }
+        let IntegerOp(Action::Branch {
+            condition,
+            take_when_true,
+            likely: true,
+            link: false,
+            ..
+        }) = operations.remove(0)
+        else {
+            return None;
+        };
+        side_exits.push((
+            SideExit {
+                operation: 0,
+                condition: lower_expression(condition),
+                take_when_true,
+                execute_slot: false,
+            },
+            PrefixExit {
+                retired: 0,
+                reads: 0,
+                target: start,
+            },
+        ));
+        operations[0] = IntegerOp::lower(0, Some(cop0))?;
+    }
+    if let Some(index) = operations
         .iter()
         .position(|op| matches!(op.0, Action::Branch { .. }))
     {
         // Leave a real body instruction for the slot. The terminal branch
         // and its slot cannot serve as a nested branch's delay slot.
-        if index + 1 >= body.len() {
+        if index + 2 >= operations.len() {
             return None;
         }
         let IntegerOp(Action::Branch {
@@ -442,8 +485,8 @@ fn decode_loop(
         else {
             return None;
         };
-        let target =
-            (start.0 + (index as u64 + 1) * 4).checked_add_signed(i64::from(displacement) * 4)?;
+        let target = (start.0 + (index as u64 + 1 + u64::from(likely)) * 4)
+            .checked_add_signed(i64::from(displacement) * 4)?;
         if target < end.0 {
             return None;
         }
@@ -458,11 +501,9 @@ fn decode_loop(
             reads: 0,
             target: VirtualAddress(target),
         };
-        Some((branch, prefix))
-    } else {
-        None
-    };
-    let fill = if side_exit.is_none() {
+        side_exits.push((branch, prefix));
+    }
+    let fill = if side_exits.is_empty() {
         fill::Fill::extract(&mut operations)
     } else {
         None
@@ -516,7 +557,7 @@ fn decode_loop(
         RegionData::Fill(fill)
     } else if let Some(base) = base_register {
         let width = i32::from(max_displacement) - i32::from(min_displacement) + 4;
-        if side_exit.is_some()
+        if (!side_exits.is_empty() && (!likely || writes != 0))
             || registers_written & (1 << base) != 0
             || width > dcache::LINE_BYTES as i32
         {
@@ -532,7 +573,7 @@ fn decode_loop(
     } else {
         RegionData::None
     };
-    let operations = operations
+    let mut operations: Vec<_> = operations
         .into_iter()
         .map(|op| match op.0 {
             Action::Write { output, expression } => Operation::Write {
@@ -558,12 +599,44 @@ fn decode_loop(
             _ => unreachable!("validated loop operations"),
         })
         .collect();
+    let (condition, take_when_true) = if likely {
+        // Exit on fallthrough before the slot runs. The remaining path
+        // always takes the backedge, after executing the real slot.
+        side_exits.push((
+            SideExit {
+                operation: operations.len() - 1,
+                condition: lower_expression(condition),
+                take_when_true: !take_when_true,
+                execute_slot: false,
+            },
+            PrefixExit {
+                retired: words.len() as u8 - 2,
+                reads: 0,
+                target: end,
+            },
+        ));
+        operations.push(Operation::Write {
+            output: 0,
+            expression: lower_expression(Expression::Value(Operand::Constant(0))),
+        });
+        (Expression::Value(Operand::Constant(1)), true)
+    } else {
+        (condition, take_when_true)
+    };
+    for (exit, prefix) in &mut side_exits {
+        let executed = exit.operation + usize::from(exit.execute_slot);
+        prefix.reads = operations[..executed]
+            .iter()
+            .filter(|op| matches!(op, Operation::LoadWord { .. }))
+            .count() as u8;
+    }
     Some(DecodedLoop {
+        annul_head_slot: likely,
         operations,
         condition,
         take_when_true,
         data,
-        side_exits: side_exit.into_iter().collect(),
+        side_exits,
     })
 }
 
